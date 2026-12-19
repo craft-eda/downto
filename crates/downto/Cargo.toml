@@ -6,3 +6,6 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+salsa = { version = "0.29", default-features = false, features = ["macros"] }

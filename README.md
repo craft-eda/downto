@@ -24,6 +24,25 @@ The output `0..25 Entity cpu` identifies the declaration by its half-open byte s
 
 After a syntax error the parser looks for the next `entity NAME is` header. It prints complete units in source order and exits with status 1 if any diagnostic was emitted. The library's `parse(Source)` retains source text, tokens, missing-token positions and diagnostics. `Parsed::lookup` returns all matching units in that file, including duplicates. Each parse rebuilds the index.
 
+## Edit sources in memory
+
+The library's `Session` caches analysis per source ID. The host assigns stable IDs and supplies UTF-8 text. Unknown IDs return `None`.
+
+```rust
+use downto::{Session, SourceId};
+
+let mut session = Session::default();
+let id = SourceId(1);
+session.set_source(id, "entity cpu is end");
+let before = session.analyze(id).unwrap();
+session.set_source(id, "entity cpu is end;");
+let after = session.analyze(id).unwrap();
+assert!(!before.diagnostics().is_empty());
+assert_eq!(after.lookup("CPU").count(), 1);
+```
+
+An edit triggers a full parse of that file on its next query. Identical edits and changes to unrelated files reuse the cached result. Retaining an `Arc<Analysis>` keeps its source text and syntax tables alive across edits or session drop. Each snapshot covers one file. Cross-file binding, incremental reparsing inside a file, source removal and persistent storage are outside this milestone.
+
 ## Design
 
 - [Founding specification](docs/spec.md)
