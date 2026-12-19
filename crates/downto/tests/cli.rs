@@ -1,0 +1,61 @@
+use std::process::{Command, Output};
+
+fn cli(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_downto"))
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn fixture_token_spans() {
+    let args = ["lex", "tests/fixtures/entity.vhd"];
+    let out = cli(&args);
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    assert_eq!(out.stdout, cli(&args).stdout);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut lines = stdout.lines();
+    let checks = include_str!("fixtures/entity.vhd")
+        .lines()
+        .filter_map(|s| s.strip_prefix("-- CHECK: "))
+        .collect::<Vec<_>>();
+    assert_eq!(checks.len(), 6);
+    for expected in checks {
+        assert!(
+            lines.any(|line| line == expected),
+            "missing {expected} in {stdout}"
+        );
+    }
+    assert!(stdout.contains("6..7 Whitespace\n"));
+    assert!(stdout.lines().any(|line| line.ends_with(" Comment")));
+}
+
+#[test]
+fn unsupported_recovers_with_byte_offsets() {
+    let out = cli(&["lex", "tests/fixtures/recover.vhd"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        out.stdout
+            .starts_with(b"0..3 Unsupported\n3..4 Whitespace\n4..10 Entity\n")
+    );
+    assert!(
+        out.stderr
+            .starts_with(b"tests/fixtures/recover.vhd:0..3: error[DT0001]")
+    );
+}
+
+#[test]
+fn usage_and_io_are_distinct_from_source_errors() {
+    for args in [
+        &["lex"][..],
+        &["lex", "tests/fixtures/no-such.vhd"],
+        &["parse", "tests/fixtures/entity.vhd"],
+    ] {
+        let out = cli(args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(!out.stderr.is_empty());
+    }
+}

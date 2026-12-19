@@ -1,2 +1,5 @@
 DT-03	mixed_case
 DT-03	recover_at_next_entity
+DT-03	fixture_token_spans
+DT-01	unsupported_recovers_with_byte_offsets
+DT-01	usage_and_io_are_distinct_from_source_errors
