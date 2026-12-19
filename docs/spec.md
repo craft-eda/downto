@@ -1,0 +1,55 @@
+# Downto • Founding specification
+
+Draft 0.1 · Review before implementation · Stable Rust 2024 · Proposed MIT OR Apache-2.0 for original code
+
+## DT-01 • Product contract
+
+Build a general-purpose VHDL analysis and elaboration library. SiliconCraft is the first consumer. The standalone CLI and minimal language server exercise the same public Rust API. A simulator, synthesis eligibility, hardware inference, mixed-language coordination, package management, vendor project import, JIT and persistent semantic caches are outside the initial project.
+
+Implement VHDL-2008 first. Design for IEEE 1076-2019, including mode views. Track 1993, 2000 and 2002 profiles separately. Aim for full language coverage including sequential code used during elaboration. Use strict semantics by default. Identify vendor extensions explicitly. Unsupported inputs receive a diagnostic. Keep PSL syntax for later consumers where possible.
+
+## DT-02 • Inputs and binding
+
+The host provides a snapshot of logical paths, text, target library per source, edition, compatibility options, bindings, generic overrides, permitted virtual files, limits and cancellation. No required host I/O. The root request selects an entity and optional architecture or configuration. Return diagnostics with source spans and an immutable result. A partial IDE answer cannot masquerade as successful elaboration.
+
+Index primary and secondary units before demand-driven analysis. Preserve context clauses per design unit and WORK relative to the current library. In native unordered mode diagnose duplicate units. Honor explicit VHDL bindings and configurations. Where architecture selection would otherwise rely on absent analysis history, use an applicable host default, the sole candidate or a diagnostic listing candidates. Document this as project policy. Ordered mode separately models analysis history, replacement and obsolescence. Never choose by traversal or thread order.
+
+A check request examines the supplied project. An elaboration request follows the selected root and its required dependencies. Distinguish unrelated diagnostics from failures that invalidate the root.
+
+## DT-03 • Representations and queries
+
+| Representation | Retained information | First verification |
+|---|---|---|
+| Lossless syntax | Tokens, trivia, malformed input, missing tokens and spans | Exact round trip and recovery at next design unit |
+| Arena HIR | Declarations, scopes, expressions, ambiguous applications and source map | Stable dump across equivalent sessions |
+| Typed bodies | Resolved declarations, subtype constraints, staticness, overload decisions | Context-sensitive calls, indexing and conversions |
+| Sequential IR | Typed operations, control flow, calls, checks and source provenance | Interpreter agrees with direct evaluation |
+| Elaborated design | Instances, bindings, concrete objects, ports, drivers, processes and origins | Same specialization, distinct instance identities |
+
+Start with a handwritten lexer and recursive descent parser. Use compact local IDs and immutable tables. Keep semantic results outside syntax nodes. Use Salsa behind the API for file parsing, unit indices, interfaces, bodies and pure derived results. Track lookup failures so newly introduced declarations invalidate older answers. Separate interface dependencies from body evaluation. Avoid recording a query per expression. Keep semantic and evaluation interfaces acyclic at the crate level. Begin with modules and split crates as independent responsibilities become clear.
+
+Snapshots support independent sessions, cancellation and bounded concurrency supplied by the host. Deterministic dumps must avoid addresses and allocation order. Expose a printer per stage. Keep the core portable to WebAssembly. Do not require LLVM.
+
+## DT-04 • Types and resolution
+
+Separate nominal type identity, structural representation, subtype constraints, resolution and storage. Preserve symbolic generic-dependent bounds, direction, null ranges, dimensions, partially constrained arrays and records. Fresh generic package instances can introduce distinct types even with identical arguments. Carry the declaring instance in identities where required.
+
+Resolve visibility and overloads using candidate propagation in both directions subject to the edition's permitted contexts. Keep rejection reasons. Test ambiguous and ill-typed cases separately. Classify staticness using language rules independently of whether the evaluator happens to compute a value. Recover through explicit error values and suppress cascades without losing unrelated errors.
+
+## DT-05 • Execution and elaboration
+
+Evaluate simple expressions directly. Lower needed bodies lazily to shared sequential IR interpreted in Rust. Share checked arithmetic, bounds, arrays, records and calls. Preserve language limits even with wide internal intermediates. Model activation frames, mutable locals, object lifetimes and effects. Leave scheduling, event advancement and suspension to a future simulator.
+
+Compile versioned STD and IEEE sources with explicit bootstrap support for predefined semantics. Track origin and redistribution terms before bundling. Accelerate eligible operations only by resolved trusted declaration identity and version. Compare with acceleration disabled. A user-defined function of the same name must retain its own behavior.
+
+Keep impure execution ordered and session-local. Record file contents and failed lookups as dependencies. Do not memoize observable effects as pure values. Reject undeclared file access. Bound instructions, recursion, allocated storage and generated hierarchy with source-linked diagnostics. Never cache cancellation as a semantic error.
+
+Bind the root and children, evaluate associations and constraints, expand generates, create fresh objects and establish connectivity. Reuse templates only when every relevant dependency is accounted for, including actual port bounds, generic identities and configuration. Evaluate instance-sensitive attributes and effects per occurrence. Preserve hierarchy and source paths. The SiliconCraft adapter owns Word IR lowering and any flattening.
+
+## DT-06 • Correctness and performance
+
+Use native Rust tests, shared Craft Lit fixtures and selected UI snapshots. Preserve VHDL line numbers. Verify exact diagnostics and reject unexpected ones. Maintain requirement IDs mapped to edition, clause, support status and positive, negative, boundary and differential cases. Pin GHDL and NVC and record disagreements for standards review. Compare equivalent phases. Exclude simulation-only tests from elaboration results. Never vote on legality.
+
+For edit sequences compare normalized results with fresh compilation after every edit. Repeat with different worker counts, source permutations in unordered mode, specialization sharing off and intrinsics off. Fuzz malformed inputs and minimize regressions. Test a browser-compatible build and each supported native platform.
+
+Track single-core throughput, peak memory, allocations, incremental latency, cold and warm timings and parallel efficiency. Report tool revisions, corpus hash, hardware, thread budget and library preparation costs. Start with small synthetic cases and two available real designs once identified. Optimize 8–16 cores first and measure scaling to larger machines. Set regression thresholds only after baseline variance is known.
