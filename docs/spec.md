@@ -16,6 +16,12 @@ Index primary and secondary units before demand-driven analysis. Preserve contex
 
 A check request examines the supplied project. An elaboration request follows the selected root and its required dependencies. Distinguish unrelated diagnostics from failures that invalidate the root.
 
+### DT2.1 implementation boundary
+
+Bind a host-supplied list of files in two passes. Collect primary and secondary declarations before resolving references. Fold ASCII case, map WORK relative to each file and scope architecture names by entity. A library prefix on an import must be WORK, STD or declared earlier in that unit’s context. The host supplies library contents, including any standard packages. A lookup into an ambiguous or missing primary returns a diagnostic without choosing a target.
+
+Keep syntax snapshots and byte ranges together for navigation. Sort diagnostics by source ID and offset. Rebuild this index per binding request so newly added files repair prior misses. This covers simple unit references only. Full visibility within bodies, inherited declarations, package members, dependency cycles, configuration binding and the language server remain future work.
+
 ## DT-03 • Representations and queries
 
 | Representation | Retained information | First verification |

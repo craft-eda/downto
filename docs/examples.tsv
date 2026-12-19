@@ -14,3 +14,15 @@ DT-03	malformed_basic_names
 DT-03	file_granularity_and_old_snapshot
 DT-06	edits_match_fresh_parse
 DT-03	independent_sessions
+DT-02	unit_context_spans
+DT-03	recover_context_and_units
+DT-02	selected_architecture_target
+DT-03	parse_dump_lists_all_units
+DT-02	imports_follow_edits_and_keep_old_text
+DT-02	secondary_units_are_library_relative
+DT-02	ambiguous_primary_has_no_arbitrary_winner
+DT-02	imports_are_local_and_ordered
+DT-02	invalid_host_mappings_are_rejected
+DT-02	architecture_names_are_scoped_by_entity
+DT-02	wrong_kind_and_library_do_not_bind
+DT-02	invalid_targets_do_not_shadow_local_architectures

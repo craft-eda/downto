@@ -119,3 +119,72 @@ fn malformed_basic_names() {
         assert!(r.diagnostics.iter().any(|d| d.code == "DT0003"));
     }
 }
+
+#[test]
+fn unit_context_spans() {
+    use downto::UnitKind::*;
+    let text = include_str!("fixtures/units.vhd");
+    let r = checked(text);
+    assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
+    assert_eq!(
+        r.units.iter().map(|u| u.kind).collect::<Vec<_>>(),
+        [Package, PackageBody, Entity, Architecture]
+    );
+    assert_eq!(r.entities.len(), 1);
+    for u in &r.units {
+        assert_eq!(&text[u.name_span.range.clone()], u.name);
+        if u.kind != Entity {
+            assert!(u.libraries.is_empty() && u.uses.is_empty());
+        }
+    }
+    let chip = &r.units[2];
+    assert_eq!(chip.libraries[1].text, "Aux");
+    let clause = &chip.uses[0];
+    assert_eq!(&text[clause.span.range.clone()], "use Lib.Types.all;");
+    assert_eq!(&text[clause.library.span.range.clone()], "Lib");
+    assert_eq!(&text[clause.package.span.range.clone()], "Types");
+    let target = r.units[3].entity.as_ref().unwrap();
+    assert_eq!(target.text, "CHIP");
+    assert_eq!(&text[target.span.range.clone()], "CHIP");
+    let mut session = downto::Session::default();
+    session.set_source(SourceId(7), text);
+    assert_eq!(session.analyze(SourceId(7)).unwrap().units(), r.units);
+}
+
+#[test]
+fn recover_context_and_units() {
+    for prefix in [
+        "library first; architecture rtl of x is end;",
+        "package body p is end package;",
+        "package a is end",
+        "library first; use first.p.name;",
+        "library first; package bad is end other;",
+        "use first.p.all; entity e is end architecture;",
+    ] {
+        let text = format!("{prefix} library good; use good.pkg.all; package ok is end;");
+        let r = checked(&text);
+        assert!(!r.diagnostics.is_empty(), "{text}");
+        assert_eq!(r.units.len(), 1, "{text}");
+        assert_eq!(r.units[0].name, "ok");
+        assert_eq!(r.units[0].libraries.len(), 1);
+        assert_eq!(r.units[0].uses.len(), 1);
+    }
+    assert!(!checked("library foo;").diagnostics.is_empty());
+    for header in [
+        "package p is end;",
+        "package body p is end;",
+        "architecture a of x is begin end;",
+    ] {
+        let r = checked(&format!("package b is end {header}")).units;
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].span.range.start, 17);
+    }
+}
+
+#[test]
+fn selected_architecture_target() {
+    let r = checked("architecture rtl of Work.Chip is begin end;");
+    assert!(r.diagnostics.is_empty());
+    assert_eq!(r.units[0].entity_library.as_ref().unwrap().text, "Work");
+    assert_eq!(r.units[0].entity.as_ref().unwrap().text, "Chip");
+}

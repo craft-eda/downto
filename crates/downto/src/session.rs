@@ -1,5 +1,5 @@
 //! On-demand, per-source analysis. The database and input handles stay private.
-use crate::{Diagnostic, Source, SourceId, Span, Token, parse};
+use crate::{Diagnostic, Source, SourceId, Span, Token, Unit, parse};
 use salsa::Setter;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,6 +19,7 @@ pub struct Analysis {
     missing: Vec<Token>,
     diagnostics: Vec<Diagnostic>,
     entities: Vec<IndexedEntity>,
+    units: Vec<Unit>,
     names: HashMap<String, Vec<usize>>,
 }
 
@@ -34,6 +35,9 @@ impl Analysis {
     }
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
+    }
+    pub fn units(&self) -> &[Unit] {
+        &self.units
     }
     pub fn entities(&self) -> &[IndexedEntity] {
         &self.entities
@@ -77,6 +81,7 @@ fn analyze_file(db: &dyn salsa::Database, file: File) -> Arc<Analysis> {
         missing: parsed.missing,
         diagnostics: parsed.diagnostics,
         entities,
+        units: parsed.units,
         names: parsed.names,
         text,
     })

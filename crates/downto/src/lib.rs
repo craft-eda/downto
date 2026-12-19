@@ -1,4 +1,4 @@
-//! Lossless lexer and simple entity parser for VHDL sources.
+//! Lossless lexer and simple design-unit parser for VHDL sources.
 use std::ops::Range;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -19,8 +19,18 @@ pub struct Span {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Kind {
     Entity,
+    Architecture,
+    Of,
     Is,
     End,
+    Begin,
+    Package,
+    Body,
+    Library,
+    Use,
+    All,
+    Dot,
+    Comma,
     Identifier,
     Semicolon,
     Whitespace,
@@ -34,7 +44,7 @@ pub struct Token {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: &'static str,
     pub message: &'static str,
@@ -47,7 +57,7 @@ pub struct Lexed {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// ASCII words other than entity, is and end remain unclassified identifiers.
+/// Recognizes the keywords in the simple design-unit grammar.
 /// Quoted strings and extended names are opaque until their syntax is supported.
 /// Other unsupported characters are retained one UTF-8 scalar at a time.
 pub fn lex(source: Source<'_>) -> Lexed {
@@ -57,6 +67,8 @@ pub fn lex(source: Source<'_>) -> Lexed {
         let mut issue = None;
         let kind = match ch {
             ';' => Kind::Semicolon,
+            '.' => Kind::Dot,
+            ',' => Kind::Comma,
             '-' if chars.peek().is_some_and(|&(_, c)| c == '-') => {
                 while chars.next_if(|&(_, c)| !matches!(c, '\r' | '\n')).is_some() {}
                 Kind::Comment
@@ -100,14 +112,24 @@ pub fn lex(source: Source<'_>) -> Lexed {
                 if word.ends_with('_') || word.contains("__") {
                     issue = Some(("DT0003", "invalid underscore in basic identifier"));
                     Kind::Unsupported
-                } else if word.eq_ignore_ascii_case("entity") {
-                    Kind::Entity
-                } else if word.eq_ignore_ascii_case("is") {
-                    Kind::Is
-                } else if word.eq_ignore_ascii_case("end") {
-                    Kind::End
                 } else {
-                    Kind::Identifier
+                    const KEYWORDS: &[(&str, Kind)] = &[
+                        ("entity", Kind::Entity),
+                        ("architecture", Kind::Architecture),
+                        ("of", Kind::Of),
+                        ("is", Kind::Is),
+                        ("end", Kind::End),
+                        ("begin", Kind::Begin),
+                        ("package", Kind::Package),
+                        ("body", Kind::Body),
+                        ("library", Kind::Library),
+                        ("use", Kind::Use),
+                        ("all", Kind::All),
+                    ];
+                    KEYWORDS
+                        .iter()
+                        .find(|(kw, _)| word.eq_ignore_ascii_case(kw))
+                        .map_or(Kind::Identifier, |&(_, kind)| kind)
                 }
             }
             _ => {
@@ -136,7 +158,8 @@ pub fn lex(source: Source<'_>) -> Lexed {
 }
 
 mod parser;
-pub use parser::{Entity, Parsed, parse};
+pub use parser::{Entity, Name, Parsed, Unit, UnitKind, UseClause, parse};
 
 mod session;
 pub use session::{Analysis, IndexedEntity, Session};
+pub mod binding;

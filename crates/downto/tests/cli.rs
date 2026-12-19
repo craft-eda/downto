@@ -76,3 +76,21 @@ fn parse_dump_is_stable() {
             .contains("error[DT0101]")
     );
 }
+
+#[test]
+fn parse_dump_lists_all_units() {
+    let out = cli(&["parse", "tests/fixtures/units.vhd"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        text.lines()
+            .map(|l| l.split_once(' ').unwrap().1)
+            .collect::<Vec<_>>(),
+        [
+            "Package Types",
+            "PackageBody Types",
+            "Entity Chip",
+            "Architecture rtl of CHIP"
+        ]
+    );
+}
