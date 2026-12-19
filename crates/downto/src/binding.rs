@@ -1,5 +1,5 @@
 //! Design-unit navigation for an unordered set of host-supplied source files.
-use crate::{Analysis, Diagnostic, Name, Session, SourceId, Span, Unit, UnitKind};
+use crate::{Analysis, Diagnostic, Initializer, Name, Session, SourceId, Span, Unit, UnitKind};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ impl Bindings {
     pub fn text(&self, source: SourceId) -> Option<&str> {
         self.files.get(&source.0).map(|(_, file)| file.text())
     }
-    /// Resolve a byte inside a secondary unit's target or an imported package name.
+    /// Resolve a byte inside a secondary target, package or member import, or initializer.
     pub fn definition_at(&self, source: SourceId, byte: usize) -> Option<&Span> {
         let (_, (end, target)) = self
             .definitions
@@ -63,6 +63,28 @@ struct Links {
     diagnostics: Vec<Diagnostic>,
 }
 
+// An occupied entry without a unique declaration represents an ambiguity.
+// Repeated imports of the same declaration do not introduce another candidate.
+#[derive(Default)]
+struct Scope(HashMap<String, Option<Span>>);
+impl Scope {
+    fn add(&mut self, name: &Name) -> bool {
+        use std::collections::hash_map::Entry;
+        match self.0.entry(name.text.to_ascii_lowercase()) {
+            Entry::Vacant(slot) => {
+                slot.insert(Some(name.span.clone()));
+                true
+            }
+            Entry::Occupied(mut slot) => {
+                if slot.get().as_ref() != Some(&name.span) {
+                    slot.insert(None);
+                }
+                false
+            }
+        }
+    }
+}
+
 impl Links {
     fn error(&mut self, span: &Span, code: &'static str, message: &'static str) {
         self.diagnostics.push(Diagnostic {
@@ -71,14 +93,14 @@ impl Links {
             span: span.clone(),
         });
     }
-    fn resolve(
+    fn resolve<'a>(
         &mut self,
-        index: &Index<'_>,
+        index: &Index<'a>,
         library: &str,
         name: &str,
         span: &Span,
         expected: UnitKind,
-    ) {
+    ) -> Option<&'a Unit> {
         let candidates = index.get(&Key::Primary(library.to_owned(), name.to_ascii_lowercase()));
         match candidates.map(Vec::as_slice) {
             None | Some([]) => {
@@ -89,10 +111,12 @@ impl Links {
                     (span.source.0, span.range.start),
                     (span.range.end, unit.name_span.clone()),
                 );
+                return Some(unit);
             }
             Some([_]) => self.error(span, "DT0204", "primary unit has the wrong kind"),
             Some(_) => self.error(span, "DT0203", "reference to ambiguous primary unit"),
         }
+        None
     }
 
     fn library(&mut self, work: &str, unit: &Unit, prefix: &Name) -> Option<String> {
@@ -111,16 +135,68 @@ impl Links {
         self.error(&prefix.span, "DT0200", "library is not visible here");
         None
     }
-    fn bind_unit(&mut self, index: &Index<'_>, work: &str, unit: &Unit) {
-        for import in &unit.uses {
-            if let Some(lib) = self.library(work, unit, &import.library) {
-                self.resolve(
-                    index,
-                    &lib,
-                    &import.package.text,
-                    &import.package.span,
-                    UnitKind::Package,
+    fn link_member(&mut self, name: &Name, candidate: Option<&Option<Span>>) {
+        match candidate {
+            Some(Some(target)) => {
+                self.definitions.insert(
+                    (name.span.source.0, name.span.range.start),
+                    (name.span.range.end, target.clone()),
                 );
+            }
+            Some(None) => self.error(&name.span, "DT0207", "ambiguous constant reference"),
+            None => self.error(&name.span, "DT0206", "constant is not visible here"),
+        }
+    }
+    fn bind_unit(&mut self, index: &Index<'_>, work: &str, unit: &Unit) {
+        let mut imported = Scope::default();
+        for import in &unit.uses {
+            let Some(lib) = self.library(work, unit, &import.library) else {
+                continue;
+            };
+            let Some(package) = self.resolve(
+                index,
+                &lib,
+                &import.package.text,
+                &import.package.span,
+                UnitKind::Package,
+            ) else {
+                continue;
+            };
+            if package.name_span == unit.name_span {
+                self.error(
+                    &import.package.span,
+                    "DT0209",
+                    "package cannot import itself",
+                );
+                continue;
+            }
+            if let Some(member) = &import.member {
+                // Resolve the selected name in its package only. Another
+                // import may make the unqualified name ambiguous later.
+                let mut selected = Scope::default();
+                for c in &package.constants {
+                    if c.name.text.eq_ignore_ascii_case(&member.text) {
+                        selected.add(&c.name);
+                        imported.add(&c.name);
+                    }
+                }
+                self.link_member(member, selected.0.get(&member.text.to_ascii_lowercase()));
+            } else {
+                for c in &package.constants {
+                    imported.add(&c.name);
+                }
+            }
+        }
+        let mut local = Scope::default();
+        for c in &unit.constants {
+            if let Initializer::Reference(name) = &c.initializer {
+                let key = name.text.to_ascii_lowercase();
+                let candidate = local.0.get(&key).or_else(|| imported.0.get(&key));
+                self.link_member(name, candidate);
+            }
+            // Only earlier declarations are visible in a constant's initializer.
+            if !local.add(&c.name) {
+                self.error(&c.name.span, "DT0208", "duplicate constant declaration");
             }
         }
         if unit.kind == UnitKind::PackageBody {

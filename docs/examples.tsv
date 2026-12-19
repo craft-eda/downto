@@ -26,3 +26,9 @@ DT-02	invalid_host_mappings_are_rejected
 DT-02	architecture_names_are_scoped_by_entity
 DT-02	wrong_kind_and_library_do_not_bind
 DT-02	invalid_targets_do_not_shadow_local_architectures
+DT-02	constant_edits_rebind
+DT-02	local_visibility_and_selective_import
+DT-02	ambiguity_is_not_order_dependent
+DT-02	duplicate_members_and_forward_reference
+DT-02	bad_constants_recover
+DT-02	self_import_cannot_expose_later_members

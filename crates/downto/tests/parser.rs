@@ -157,7 +157,7 @@ fn recover_context_and_units() {
         "library first; architecture rtl of x is end;",
         "package body p is end package;",
         "package a is end",
-        "library first; use first.p.name;",
+        "library first; use first.p.;",
         "library first; package bad is end other;",
         "use first.p.all; entity e is end architecture;",
     ] {

@@ -22,6 +22,8 @@ Bind a host-supplied list of files in two passes. Collect primary and secondary 
 
 Keep syntax snapshots and byte ranges together for navigation. Sort diagnostics by source ID and offset. Rebuild this index per binding request so newly added files repair prior misses. This covers simple unit references only. Full visibility within bodies, inherited declarations, package members, dependency cycles, configuration binding and the language server remain future work.
 
+For DT2.2 resolve one selected member or all directly declared constants per use clause. Resolve initializers in declaration order, before introducing the current declaration. Normalize ASCII case and deduplicate repeated imports by declaration span. A local declaration hides imported homographs. Missing (DT0206) and ambiguous (DT0207) references have no definition link. Flag repeated local declarations (DT0208) and direct self-imports (DT0209). Check navigation independently of numeric evaluation.
+
 ## DT-03 • Representations and queries
 
 | Representation | Retained information | First verification |
