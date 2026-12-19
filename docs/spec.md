@@ -8,6 +8,8 @@ Build a general-purpose VHDL analysis and elaboration library. SiliconCraft is t
 
 Implement VHDL-2008 first. Design for IEEE 1076-2019, including mode views. Track 1993, 2000 and 2002 profiles separately. Aim for full language coverage including sequential code used during elaboration. Use strict semantics by default. Identify vendor extensions explicitly. Unsupported inputs receive a diagnostic. Keep PSL syntax for later consumers where possible.
 
+The [stdio adapter](decisions/0003-stdio.md) implements initialization, full document sync, push diagnostics, definition requests, shutdown and exit. Use UTF-16 positions, opaque URIs and optional initializationOptions.libraries mapping exact URIs to logical libraries (default work). Bind all open documents after each accepted change. Ignore stale versions and unsupported ranged updates. Clear diagnostics on close and rebind the remaining buffers. No project discovery. Limit framed headers to 8 KiB and each incoming message body to 16 MiB. Invalid framing terminates the server.
+
 ## DT-02 • Inputs and binding
 
 The host provides a snapshot of logical paths, text, target library per source, edition, compatibility options, bindings, generic overrides, permitted virtual files, limits and cancellation. No required host I/O. The root request selects an entity and optional architecture or configuration. Return diagnostics with source spans and an immutable result. A partial IDE answer cannot masquerade as successful elaboration.
@@ -20,7 +22,7 @@ A check request examines the supplied project. An elaboration request follows th
 
 Bind a host-supplied list of files in two passes. Collect primary and secondary declarations before resolving references. Fold ASCII case, map WORK relative to each file and scope architecture names by entity. A library prefix on an import must be WORK, STD or declared earlier in that unit’s context. The host supplies library contents, including any standard packages. A lookup into an ambiguous or missing primary returns a diagnostic without choosing a target.
 
-Keep syntax snapshots and byte ranges together for navigation. Sort diagnostics by source ID and offset. Rebuild this index per binding request so newly added files repair prior misses. This covers simple unit references only. Full visibility within bodies, inherited declarations, package members, dependency cycles, configuration binding and the language server remain future work.
+Keep syntax snapshots and byte ranges together for navigation. Sort diagnostics by source ID and offset. Rebuild this index per binding request so newly added files repair prior misses. This covers simple unit references only. Full visibility within bodies, inherited declarations, general package members, dependency cycles and configuration binding remain future work.
 
 For DT2.2 resolve one selected member or all directly declared constants per use clause. Resolve initializers in declaration order, before introducing the current declaration. Normalize ASCII case and deduplicate repeated imports by declaration span. A local declaration hides imported homographs. Missing (DT0206) and ambiguous (DT0207) references have no definition link. Flag repeated local declarations (DT0208) and direct self-imports (DT0209). Check navigation independently of numeric evaluation.
 
