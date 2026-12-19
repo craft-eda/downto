@@ -3,3 +3,11 @@ DT-03	recover_at_next_entity
 DT-03	fixture_token_spans
 DT-01	unsupported_recovers_with_byte_offsets
 DT-01	usage_and_io_are_distinct_from_source_errors
+DT-03	simple_entities
+DT-03	broken_then_valid
+DT-03	missing_semicolon_at_eof
+DT-02	fresh_edit_reindexes
+DT-03	parse_dump_is_stable
+DT-03	delimited_comments_are_trivia
+DT-03	opaque_delimiters_hide_headers
+DT-03	malformed_basic_names
