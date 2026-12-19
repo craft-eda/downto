@@ -13,8 +13,20 @@ fn run(path: &Path, parse_units: bool) -> io::Result<ExitCode> {
     let mut stdout = BufWriter::new(io::stdout().lock());
     let diagnostics = if parse_units {
         let result = parse(source);
-        for e in result.entities {
-            writeln!(stdout, "{:?} Entity {}", e.span.range, e.name)?;
+        for unit in result.units {
+            write!(
+                stdout,
+                "{:?} {:?} {}",
+                unit.span.range, unit.kind, unit.name
+            )?;
+            if let Some(target) = unit.entity {
+                write!(stdout, " of ")?;
+                if let Some(lib) = unit.entity_library {
+                    write!(stdout, "{}.", lib.text)?;
+                }
+                write!(stdout, "{}", target.text)?;
+            }
+            writeln!(stdout)?;
         }
         result.diagnostics
     } else {

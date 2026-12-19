@@ -1,4 +1,4 @@
-//! First design-unit grammar: entity NAME is end [entity] [NAME] ;
+//! Empty design units and their explicit context clauses.
 use crate::{Diagnostic, Kind, Source, Span, Token, lex};
 use std::collections::HashMap;
 
@@ -7,6 +7,41 @@ pub struct Entity<'a> {
     pub name: &'a str,
     /// From the opening keyword through the semicolon, including interior trivia.
     pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name {
+    pub text: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseClause {
+    pub library: Name,
+    pub package: Name,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitKind {
+    Entity,
+    Architecture,
+    Package,
+    PackageBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unit {
+    pub kind: UnitKind,
+    pub name: String,
+    pub name_span: Span,
+    /// Opening keyword through final semicolon, excluding context.
+    pub span: Span,
+    /// Optional library prefix on an architecture's entity target.
+    pub entity_library: Option<Name>,
+    pub entity: Option<Name>,
+    pub libraries: Vec<Name>,
+    pub uses: Vec<UseClause>,
 }
 
 #[derive(Debug, Default)]
@@ -18,6 +53,7 @@ pub struct Parsed<'a> {
     pub missing: Vec<Token>,
     pub diagnostics: Vec<Diagnostic>,
     /// Complete declarations in source order.
+    pub units: Vec<Unit>,
     pub entities: Vec<Entity<'a>>,
     pub(crate) names: HashMap<String, Vec<usize>>,
 }
@@ -82,39 +118,149 @@ impl<'a> Parser<'a> {
         None
     }
 
-    // An opening keyword after a missing semicolon can look like a closing one.
+    fn take(&mut self, k: Kind) -> bool {
+        if self.current() == Some(k) {
+            self.advance();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn name(&mut self) -> Option<Name> {
+        let span = self.expect(Kind::Identifier, "expected a basic identifier")?;
+        Some(Name {
+            text: self.source.text[span.range.clone()].to_owned(),
+            span,
+        })
+    }
+
+    // Distinguish a closing keyword from the next header after a missing ';'.
     fn starts_header(&self) -> bool {
+        use Kind::*;
         let mut ahead = self.result.tokens[self.pos..]
             .iter()
             .map(|t| t.kind)
-            .filter(|k| !matches!(k, Kind::Comment | Kind::Whitespace));
-        ahead.next() == Some(Kind::Entity)
-            && ahead.next() == Some(Kind::Identifier)
-            && ahead.next() == Some(Kind::Is)
+            .filter(|k| !matches!(k, Comment | Whitespace))
+            .peekable();
+        let Some(keyword) = ahead.next() else {
+            return false;
+        };
+        match keyword {
+            Use | Library => return true,
+            Package => {
+                ahead.next_if_eq(&Body);
+            }
+            Entity | Architecture => {}
+            _ => return false,
+        }
+        ahead.next() == Some(Identifier)
+            && ahead.next() == Some(if keyword == Architecture { Of } else { Is })
     }
 
-    fn entity(&mut self) -> Option<Entity<'a>> {
-        let mut span = self.advance();
-        let id = self.expect(Kind::Identifier, "expected entity name")?;
-        let name = &self.source.text[id.range];
-        self.expect(Kind::Is, "expected 'is'")?;
-        self.expect(Kind::End, "expected 'end' in simple entity")?;
-        if self.current() == Some(Kind::Entity) && !self.starts_header() {
-            self.advance();
+    fn unit(&mut self) -> Option<Unit> {
+        use Kind::*;
+        let mut libraries = Vec::new();
+        let mut uses = Vec::new();
+        while let Some(kind @ (Library | Use)) = self.current() {
+            let mut span = self.advance();
+            let library = self.name()?;
+            if kind == Library {
+                libraries.push(library);
+                while self.take(Comma) {
+                    libraries.push(self.name()?);
+                }
+                self.expect(Semicolon, "expected ';' after library clause")?;
+            } else {
+                self.expect(Dot, "expected '.' after library name")?;
+                let package = self.name()?;
+                self.expect(Dot, "expected '.' after package name")?;
+                self.expect(All, "expected 'all'")?;
+                span.range.end = self
+                    .expect(Semicolon, "expected ';' after use clause")?
+                    .range
+                    .end;
+                uses.push(UseClause {
+                    library,
+                    package,
+                    span,
+                });
+            }
         }
-        if self.current() == Some(Kind::Identifier) {
+        let Some(keyword @ (Entity | Architecture | Package)) = self.current() else {
+            let span = if let Some(k) = self.current() {
+                let span = self.advance();
+                if k == Unsupported {
+                    return None;
+                }
+                span
+            } else {
+                let at = self.source.text.len();
+                Span {
+                    source: self.source.id,
+                    range: at..at,
+                }
+            };
+            self.result.diagnostics.push(Diagnostic {
+                code: "DT0100",
+                message: "expected design unit",
+                span,
+            });
+            return None;
+        };
+        let mut span = self.advance();
+        let kind = match keyword {
+            Entity => UnitKind::Entity,
+            Architecture => UnitKind::Architecture,
+            _ if self.take(Body) => UnitKind::PackageBody,
+            _ => UnitKind::Package,
+        };
+        let id = self.name()?;
+        let mut entity_library = None;
+        let mut entity = None;
+        if kind == UnitKind::Architecture {
+            self.expect(Of, "expected 'of'")?;
+            let prefix = self.name()?;
+            entity = Some(if self.take(Dot) {
+                entity_library = Some(prefix);
+                self.name()?
+            } else {
+                prefix
+            });
+        }
+        self.expect(Is, "expected 'is'")?;
+        if kind == UnitKind::Architecture {
+            self.expect(Begin, "expected 'begin'")?;
+        }
+        self.expect(End, "expected 'end' in empty design unit")?;
+        if !self.starts_header() && self.take(keyword) && kind == UnitKind::PackageBody {
+            self.expect(Body, "expected 'body'")?;
+        }
+        if self.current() == Some(Identifier) {
             let closing = self.advance();
-            if !name.eq_ignore_ascii_case(&self.source.text[closing.range.clone()]) {
+            if !id
+                .text
+                .eq_ignore_ascii_case(&self.source.text[closing.range.clone()])
+            {
                 self.result.diagnostics.push(Diagnostic {
                     code: "DT0102",
-                    message: "closing name differs from entity name",
+                    message: "closing name differs from opening name",
                     span: closing,
                 });
                 return None;
             }
         }
-        span.range.end = self.expect(Kind::Semicolon, "expected ';'")?.range.end;
-        Some(Entity { name, span })
+        span.range.end = self.expect(Semicolon, "expected ';'")?.range.end;
+        Some(Unit {
+            kind,
+            name: id.text,
+            name_span: id.span,
+            span,
+            entity_library,
+            entity,
+            libraries,
+            uses,
+        })
     }
 }
 
@@ -131,31 +277,28 @@ pub fn parse(source: Source<'_>) -> Parsed<'_> {
         },
     };
     parser.skip_trivia();
-    while let Some(kind) = parser.current() {
-        if kind == Kind::Entity {
-            if let Some(entity) = parser.entity() {
-                let result = &mut parser.result;
+
+    while parser.current().is_some() {
+        if let Some(unit) = parser.unit() {
+            let result = &mut parser.result;
+            if unit.kind == UnitKind::Entity {
+                let name = &source.text[unit.name_span.range.clone()];
                 result
                     .names
-                    .entry(entity.name.to_ascii_lowercase())
+                    .entry(name.to_ascii_lowercase())
                     .or_default()
                     .push(result.entities.len());
-                result.entities.push(entity);
-                continue;
-            }
-        } else {
-            let span = parser.advance();
-            if kind != Kind::Unsupported {
-                parser.result.diagnostics.push(Diagnostic {
-                    code: "DT0100",
-                    message: "expected entity declaration",
-                    span,
+                result.entities.push(Entity {
+                    name,
+                    span: unit.span.clone(),
                 });
             }
-        }
-        // Both branches consumed at least one token. Skip stray closing keywords.
-        while parser.current().is_some() && !parser.starts_header() {
-            parser.advance();
+            result.units.push(unit);
+        } else {
+            // unit consumed a context clause, a keyword or one invalid token.
+            while parser.current().is_some() && !parser.starts_header() {
+                parser.advance();
+            }
         }
     }
     parser

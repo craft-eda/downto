@@ -15,7 +15,7 @@ Start DT0 independently of Craft Lit. Pin the first working runner revision when
 
 ## Progress
 
-DT0 landed in #3, #4 and #6. DT1.1 (#10) indexes simple empty entities and recovers after a malformed unit. DT1.2 (#11) adds [per-file Salsa queries](decisions/0002-salsa.md). The grammar remains partial. Project-wide snapshots, context clauses and multi-file visibility need separate coverage before a language server can rely on them.
+DT0 landed in #3, #4 and #6. DT1.1 (#10) indexes simple empty entities and recovers after a malformed unit. DT1.2 (#11) adds [per-file Salsa queries](decisions/0002-salsa.md). DT2.1 (#13) adds explicit context clauses and cross-file navigation for empty design units. Next, exercise these results in a minimal language server and extend package declarations.
 
 ## First agent issue • DT0.1
 
