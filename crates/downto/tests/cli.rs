@@ -51,11 +51,28 @@ fn usage_and_io_are_distinct_from_source_errors() {
     for args in [
         &["lex"][..],
         &["lex", "tests/fixtures/no-such.vhd"],
-        &["parse", "tests/fixtures/entity.vhd"],
+        &["unknown", "tests/fixtures/entity.vhd"],
     ] {
         let out = cli(args);
         assert_eq!(out.status.code(), Some(2));
         assert!(out.stdout.is_empty());
         assert!(!out.stderr.is_empty());
     }
+}
+
+#[test]
+fn parse_dump_is_stable() {
+    let args = ["parse", "tests/fixtures/entity.vhd"];
+    let out = cli(&args);
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"0..25 Entity cpu\n");
+    assert_eq!(out.stdout, cli(&args).stdout);
+    let bad = cli(&["parse", "tests/fixtures/broken.vhd"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(bad.stdout.ends_with(b"Entity good\n"));
+    assert!(
+        String::from_utf8(bad.stderr)
+            .unwrap()
+            .contains("error[DT0101]")
+    );
 }

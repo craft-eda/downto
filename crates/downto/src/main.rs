@@ -1,23 +1,33 @@
-//! Minimal host for the in-memory lexer.
-use downto::{Source, SourceId, lex};
+//! Minimal host for the in-memory front end.
+use downto::{Source, SourceId, lex, parse};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-fn run(path: &Path) -> io::Result<ExitCode> {
+fn run(path: &Path, parse_units: bool) -> io::Result<ExitCode> {
     let text = std::fs::read_to_string(path)?;
-    let result = lex(Source {
+    let source = Source {
         id: SourceId(0),
         text: &text,
-    });
+    };
     let mut stdout = BufWriter::new(io::stdout().lock());
-    for token in result.tokens {
-        writeln!(stdout, "{:?} {:?}", token.span.range, token.kind)?;
-    }
+    let diagnostics = if parse_units {
+        let result = parse(source);
+        for e in result.entities {
+            writeln!(stdout, "{:?} Entity {}", e.span.range, e.name)?;
+        }
+        result.diagnostics
+    } else {
+        let result = lex(source);
+        for token in result.tokens {
+            writeln!(stdout, "{:?} {:?}", token.span.range, token.kind)?;
+        }
+        result.diagnostics
+    };
     stdout.flush()?;
 
     let mut stderr = io::stderr().lock();
-    for diagnostic in &result.diagnostics {
+    for diagnostic in &diagnostics {
         writeln!(
             stderr,
             "{}:{:?}: error[{}]: {}",
@@ -27,7 +37,7 @@ fn run(path: &Path) -> io::Result<ExitCode> {
             diagnostic.message
         )?;
     }
-    Ok(if result.diagnostics.is_empty() {
+    Ok(if diagnostics.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -37,9 +47,9 @@ fn run(path: &Path) -> io::Result<ExitCode> {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next(), args.next()) {
-        (Some(command), Some(file), None) if command == "lex" => {
+        (Some(command), Some(file), None) if command == "lex" || command == "parse" => {
             let path = Path::new(&file);
-            match run(path) {
+            match run(path, command == "parse") {
                 Ok(status) => return status,
                 Err(error) => {
                     let _ = writeln!(io::stderr(), "downto: {}: {error}", path.display());
@@ -47,7 +57,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            let _ = writeln!(io::stderr(), "usage: downto lex <file.vhd>");
+            let _ = writeln!(io::stderr(), "usage: downto <lex|parse> <file.vhd>");
         }
     }
     ExitCode::from(2)
