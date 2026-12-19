@@ -1,0 +1,6 @@
+[workspace]
+members = ["crates/downto"]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
