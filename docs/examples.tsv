@@ -32,3 +32,8 @@ DT-02	ambiguity_is_not_order_dependent
 DT-02	duplicate_members_and_forward_reference
 DT-02	bad_constants_recover
 DT-02	self_import_cannot_expose_later_members
+DT-01	cross_library_edits_refresh_navigation
+DT-01	server_rejects_invalid_requests
+DT-01	imported_constant_tracks_reopened_buffer
+DT-01	invalid_envelopes_leave_server_uninitialized
+DT-01	lsp::reject_malformed_framing

@@ -87,3 +87,15 @@ This slice accepts one name per constant in package declarations and entities, w
 - [Agent operating agreement](AGENTS.md)
 
 The owner approves scope. Agents write implementation, tests and documentation. The proposed controls below require separate configuration before autonomous merges.
+
+## Use the language server
+
+Configure your editor to launch `downto lsp` over stdio. Open both the consumer and the file that declares the package. Downto publishes diagnostics for all open documents and supports go-to-definition on unit references, selected imports and simple constant references. Edits use full document synchronization.
+
+All buffers default to logical library `work`. For a cross-library example, pass the following client settings when initializing the server.
+
+```json
+{"initializationOptions":{"libraries":{"file:///rtl/defs.vhd":"util"}}}
+```
+
+Open `file:///rtl/defs.vhd` with `package defs is constant Width : integer := 8; end;`. In a second buffer enter `library util; use util.defs.all; package consumer is constant N : integer := Width; end;`. Jump from `Width` to its declaration. Rename it in the first buffer to see the unresolved reference in the second. Closing a document removes it from analysis. The server never scans the filesystem.

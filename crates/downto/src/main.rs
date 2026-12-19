@@ -1,4 +1,5 @@
 //! Minimal host for the in-memory front end.
+mod lsp;
 use downto::{Source, SourceId, lex, parse};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -59,6 +60,12 @@ fn run(path: &Path, parse_units: bool) -> io::Result<ExitCode> {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next(), args.next()) {
+        (Some(command), None, None) if command == "lsp" => {
+            return lsp::run().unwrap_or_else(|e| {
+                eprintln!("downto: {e}");
+                ExitCode::from(2)
+            });
+        }
         (Some(command), Some(file), None) if command == "lex" || command == "parse" => {
             let path = Path::new(&file);
             match run(path, command == "parse") {
@@ -69,7 +76,10 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            let _ = writeln!(io::stderr(), "usage: downto <lex|parse> <file.vhd>");
+            let _ = writeln!(
+                io::stderr(),
+                "usage: downto <lex|parse> <file.vhd> | downto lsp"
+            );
         }
     }
     ExitCode::from(2)
