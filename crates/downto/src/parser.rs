@@ -19,7 +19,7 @@ pub struct Parsed<'a> {
     pub diagnostics: Vec<Diagnostic>,
     /// Complete declarations in source order.
     pub entities: Vec<Entity<'a>>,
-    names: HashMap<String, Vec<usize>>,
+    pub(crate) names: HashMap<String, Vec<usize>>,
 }
 
 impl<'a> Parsed<'a> {

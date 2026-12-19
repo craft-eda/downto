@@ -30,6 +30,10 @@ Start with a handwritten lexer and recursive descent parser. Use compact local I
 
 Snapshots support independent sessions, cancellation and bounded concurrency supplied by the host. Deterministic dumps must avoid addresses and allocation order. Expose a printer per stage. Keep the core portable to WebAssembly. Do not require LLVM.
 
+### DT1.2 implementation boundary
+
+The [first Salsa integration](decisions/0002-salsa.md) caches a complete syntax result per source ID. Session owns the inputs. Its analyze method returns a shared immutable result or None for an unknown source. Lookups in that result describe the same source revision even after edits. Changing one buffer invalidates that file's parse. Whole-project snapshots, cross-file dependencies, cancellation and within-file incremental parsing remain future work.
+
 ## DT-04 • Types and resolution
 
 Separate nominal type identity, structural representation, subtype constraints, resolution and storage. Preserve symbolic generic-dependent bounds, direction, null ranges, dimensions, partially constrained arrays and records. Fresh generic package instances can introduce distinct types even with identical arguments. Carry the declaring instance in identities where required.

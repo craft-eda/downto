@@ -13,6 +13,10 @@ Start DT0 independently of Craft Lit. Pin the first working runner revision when
 | DT6 | Real IEEE subset and consumer pilot | Compare pinned VHDL fixtures with GHDL and NVC and exercise an independent SiliconCraft adapter |
 | DT7 | Broader conformance and performance | Track standards coverage, generative packages, configurations, impure ROM loads and pinned design benchmarks |
 
+## Progress
+
+DT0 landed in #3, #4 and #6. DT1.1 (#10) indexes simple empty entities and recovers after a malformed unit. DT1.2 (#11) adds [per-file Salsa queries](decisions/0002-salsa.md). The grammar remains partial. Project-wide snapshots, context clauses and multi-file visibility need separate coverage before a language server can rely on them.
+
 ## First agent issue • DT0.1
 
 Create a stable Rust 2024 library workspace and minimal in-memory source API. Add the fixture `entity e is end entity;` with mixed case, CRLF and a trailing comment. Test exact token-to-source reconstruction, byte offsets and recovery from one invalid token before a second entity. Implement only this lexical slice. Emit an explicit unsupported diagnostic for unimplemented input. No package manager, full parser, filesystem access or dependency on unpublished crates. Run cargo fmt --check, cargo test --workspace and cargo clippy --workspace --all-targets -- -D warnings. Provide failing and passing results. Reviewer tests an edit changing only trivia. DT0.2 adds the CLI printer and first shared fixture.

@@ -11,3 +11,6 @@ DT-03	parse_dump_is_stable
 DT-03	delimited_comments_are_trivia
 DT-03	opaque_delimiters_hide_headers
 DT-03	malformed_basic_names
+DT-03	file_granularity_and_old_snapshot
+DT-06	edits_match_fresh_parse
+DT-03	independent_sessions

@@ -1,7 +1,7 @@
 //! Lossless lexer and simple entity parser for VHDL sources.
 use std::ops::Range;
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct SourceId(pub u32);
 
 #[derive(Debug, Copy, Clone)]
@@ -28,13 +28,13 @@ pub enum Kind {
     Unsupported,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Token {
     pub kind: Kind,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: &'static str,
     pub message: &'static str,
@@ -137,3 +137,6 @@ pub fn lex(source: Source<'_>) -> Lexed {
 
 mod parser;
 pub use parser::{Entity, Parsed, parse};
+
+mod session;
+pub use session::{Analysis, IndexedEntity, Session};
