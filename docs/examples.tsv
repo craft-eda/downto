@@ -49,3 +49,14 @@ DT-04	semantic_dump_shows_both_type_sites
 DT-04	related_type_sites_across_buffers
 DT-04	semantic_dump_distinguishes_call_and_index
 DT-04	imported_overload_set_tracks_edits
+DT-04	nested_context_selects_inner_overload
+DT-04	conversions_are_explicit
+DT-04	local_homograph_only_hides_same_profile
+DT-04	arithmetic_order_and_vhdl_signs
+DT-04	ambiguous_conversion_has_no_invented_target
+DT-04	nested_index_and_array_rejections
+DT-04	arithmetic_preserves_integer_identity
+DT-04	long_chains_and_nesting_recovery
+DT-04	independent_operand_errors_survive_recovery
+DT-04	nested_expression_dump
+DT-04	signed_minimum_does_not_bypass_constraints

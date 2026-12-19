@@ -17,7 +17,7 @@ Start DT0 independently of Craft Lit. Pin the first working runner revision when
 
 DT0 landed in #3, #4 and #6. DT1.1 (#10) indexes simple empty entities and recovers after a malformed unit. DT1.2 (#11) adds [per-file Salsa queries](decisions/0002-salsa.md). DT2.1 (#13) adds explicit context clauses and cross-file navigation for empty design units. DT2.2 adds simple integer constants, selected and wildcard imports and initializer navigation across edits. DT2.3 (#16) exposes diagnostics and definition navigation over stdio for open documents.
 
-DT3.1 (#19) adds nominal integer types, scalar subtypes, constrained arrays, basic overload selection and a semantic dump. Next, expand visibility and expression coverage before evaluation.
+DT3.1 (#19) adds nominal integer types, scalar subtypes, constrained arrays, basic overload selection and a semantic dump. DT3.2 (#21) adds nested expressions, predefined integer arithmetic, integer conversions and imported overload visibility. Value evaluation remains in DT4.
 
 ## First agent issue • DT0.1
 

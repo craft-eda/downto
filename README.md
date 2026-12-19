@@ -76,7 +76,7 @@ entity chip is
 end entity;
 ```
 
-Call `Session::bind` with the source ID and its library. Query a byte in `WIDTH` with `definition_at` to get the declaration span for `Width`. An explicit `use work.sizes.Width;` also links the selected name itself. Imports expose types, subtypes, functions and constants declared directly in the package. Earlier declarations in the same unit take precedence over imports.
+Call `Session::bind` with the source ID and its library. Query a byte in `WIDTH` with `definition_at` to get the declaration span for `Width`. An explicit `use work.sizes.Width;` also links the selected name itself. Imports expose types, subtypes, functions and constants declared directly in the package. A local function hides imported functions with the same parameter and result base types. Other imported overloads remain visible.
 
 The parse command checks syntax. Use the binding API, language server or check command for semantic diagnostics.
 
@@ -95,7 +95,13 @@ package choices is
 end;
 ```
 
-The first initializer indexes the result of the parameterless function. The second calls the unary function. In Rust, inspect `Bindings::expressions` for expected types, decisions and rejected candidates. See the [implementation boundary](docs/spec.md#dt31-implementation-boundary) for the supported syntax. The CLI checks a single file in work. The library and language server also resolve cross-file references.
+The first initializer indexes the result of the parameterless function. The second calls the unary function. In Rust, inspect `Bindings::expressions` for expected types, decisions and rejected candidates. See the [implementation boundary](docs/spec.md#dt32-implementation-boundary) for the supported syntax. The CLI checks a single file in work. The library and language server also resolve cross-file references.
+
+## Inspect nested expressions
+
+Run `cargo run --quiet -- check crates/downto/tests/fixtures/expressions.vhd`. The [fixture](crates/downto/tests/fixtures/expressions.vhd) has two functions called read_word. In `widen(read_word(1) + 2 * 3)`, the parameter of widen selects the overload returning Word. The next two initializers explicitly convert between Word and integer. The command reports Call, Conversion and Arithmetic. It does not evaluate the values.
+
+For a uniquely resolved expression, each entry in `Expression::decisions` corresponds to the same index in `Initializer::nodes`. The root is last. A missing decision base denotes a universal integer. Use `Bindings::definition_at` on nested names to navigate to the selected declarations.
 
 ## Design
 

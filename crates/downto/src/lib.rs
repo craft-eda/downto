@@ -42,6 +42,12 @@ pub enum Kind {
     RightParen,
     Plus,
     Minus,
+    Star,
+    Slash,
+    Power,
+    Mod,
+    Rem,
+    Abs,
     Colon,
     Assign,
     Decimal,
@@ -109,6 +115,8 @@ pub fn lex(source: Source<'_>) -> Lexed {
             ')' => Kind::RightParen,
             '-' => Kind::Minus,
             '+' => Kind::Plus,
+            '*' if chars.next_if(|&(_, c)| c == '*').is_some() => Kind::Power,
+            '*' => Kind::Star,
             '/' if chars.next_if(|&(_, c)| c == '*').is_some() => {
                 // VHDL-2008 delimited comments end at the first closing pair.
                 let mut closed = false;
@@ -134,6 +142,7 @@ pub fn lex(source: Source<'_>) -> Lexed {
                 issue = Some(("DT0001", "strings and extended identifiers are unsupported"));
                 Kind::Unsupported
             }
+            '/' => Kind::Slash,
             c if c.is_ascii_whitespace() => {
                 while chars.next_if(|&(_, c)| c.is_ascii_whitespace()).is_some() {}
                 Kind::Whitespace
@@ -151,6 +160,9 @@ pub fn lex(source: Source<'_>) -> Lexed {
                 } else {
                     const KEYWORDS: &[(&str, Kind)] = &[
                         ("entity", Kind::Entity),
+                        ("mod", Kind::Mod),
+                        ("rem", Kind::Rem),
+                        ("abs", Kind::Abs),
                         ("architecture", Kind::Architecture),
                         ("of", Kind::Of),
                         ("is", Kind::Is),
@@ -204,8 +216,8 @@ pub fn lex(source: Source<'_>) -> Lexed {
 
 mod parser;
 pub use parser::{
-    Atom, Bounds, DeclKind, Declaration, Direction, Entity, Initializer, Name, Parsed, Unit,
-    UnitKind, UseClause, parse,
+    Bounds, DeclKind, Declaration, Direction, Entity, ExprKind, ExprNode, Initializer, Name,
+    Parsed, Unit, UnitKind, UseClause, parse,
 };
 
 mod session;

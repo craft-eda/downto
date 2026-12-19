@@ -1,6 +1,6 @@
 //! Collect visible names before following type dependencies. No file order is required.
 use super::{Links, Scope};
-use crate::{Atom, Bounds, DeclKind, Declaration, Initializer, Name, Span};
+use crate::{Bounds, DeclKind, Declaration, ExprKind, Name, Span};
 use std::collections::{HashMap, HashSet};
 
 /// Identity within a binding snapshot. Subtypes retain their parent's base.
@@ -24,6 +24,8 @@ pub enum Resolution {
     Reference,
     Call,
     Index,
+    Arithmetic,
+    Conversion,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
@@ -40,7 +42,15 @@ pub struct Candidate {
     pub rejection: Option<Rejection>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub resolution: Resolution,
+    /// None denotes a universal integer before contextual conversion.
+    pub base: Option<Base>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expression {
+    /// One decision per syntax node in postorder for a uniquely resolved tree.
+    pub decisions: Vec<Decision>,
     pub span: Span,
     pub expected: Type,
     pub resolution: Option<Resolution>,
@@ -52,6 +62,7 @@ pub(super) struct Checker<'a> {
     declarations: Vec<&'a Declaration>,
     names: HashMap<Span, Vec<&'a Declaration>>,
     types: HashMap<Span, Option<Type>>,
+    imports: Vec<(Span, Vec<&'a Declaration>)>,
     overloads: Vec<(&'a Declaration, Vec<&'a Declaration>)>,
 }
 
@@ -108,7 +119,21 @@ impl<'a> Checker<'a> {
                     _ => links.error(&name.span, "DT0207", "ambiguous type mark"),
                 }
             } else if visible.is_empty() {
-                links.error(&name.span, "DT0206", "name is not visible here");
+                if name.text.eq_ignore_ascii_case("integer") {
+                    self.types.insert(name.span.clone(), Some(builtin()));
+                } else {
+                    links.error(&name.span, "DT0206", "name is not visible here");
+                }
+            } else if !local_names.is_empty() && local_names.iter().all(|d| is_function(d)) {
+                let extras: Vec<_> = imported
+                    .get(name)
+                    .iter()
+                    .copied()
+                    .filter(|d| is_function(d))
+                    .collect();
+                if !extras.is_empty() {
+                    self.imports.push((name.span.clone(), extras));
+                }
             }
             self.names.insert(name.span.clone(), visible.to_vec());
         };
@@ -124,17 +149,10 @@ impl<'a> Checker<'a> {
             }
             DeclKind::Constant { mark, initializer } => {
                 record(mark, true);
-                let atom = match initializer {
-                    Initializer::Simple(a) => a,
-                    Initializer::Apply {
-                        prefix, argument, ..
-                    } => {
-                        record(prefix, false);
-                        argument
+                for node in &initializer.nodes {
+                    if let ExprKind::Name(n) | ExprKind::Apply { prefix: n, .. } = &node.kind {
+                        record(n, false);
                     }
-                };
-                if let Atom::Reference(n) = atom {
-                    record(n, false)
                 }
             }
         }
@@ -242,6 +260,16 @@ impl<'a> Checker<'a> {
                 links.error(&d.name.span, "DT0208", "duplicate function signature");
             }
         }
+        // Only local homographs hide imported functions. Compare resolved
+        // base types rather than spelling, so aliases share a profile.
+        for (span, mut imported) in std::mem::take(&mut self.imports) {
+            let local = &self.names[&span];
+            imported.retain(|d| {
+                self.signature(d)
+                    .is_some_and(|sig| !local.iter().any(|l| self.signature(l) == Some(sig)))
+            });
+            self.names.get_mut(&span).unwrap().extend(imported);
+        }
         let mut expressions = Vec::new();
         for d in declarations {
             if let DeclKind::Constant { mark, initializer } = &d.kind
@@ -254,156 +282,4 @@ impl<'a> Checker<'a> {
     }
 }
 
-impl Checker<'_> {
-    fn check(&self, links: &mut Links, init: &Initializer, expected: &Type) -> Expression {
-        let span = match init {
-            Initializer::Simple(a) => a.span(),
-            Initializer::Apply { span, .. } => span,
-        };
-        let mut expr = Expression {
-            span: span.clone(),
-            expected: expected.clone(),
-            resolution: None,
-            candidates: vec![],
-        };
-        let (prefix, argument) = match init {
-            Initializer::Simple(Atom::Decimal { value, .. }) => {
-                if expected.element.is_some() {
-                    links.error(
-                        span,
-                        "DT0302",
-                        "expected an array, found an integer literal",
-                    );
-                } else if expected.bounds.is_some_and(|b| !b.contains(*value)) {
-                    links.error(span, "DT0304", "literal outside subtype range");
-                } else {
-                    expr.resolution = Some(Resolution::Literal);
-                }
-                return expr;
-            }
-            Initializer::Simple(Atom::Reference(n)) => (n, None),
-            Initializer::Apply {
-                prefix, argument, ..
-            } => (prefix, Some(argument)),
-        };
-        let visible = &self.names[&prefix.span];
-        if visible.is_empty() {
-            return expr;
-        }
-        if visible.len() > 1 && !visible.iter().all(|d| is_function(d)) {
-            links.error(&prefix.span, "DT0207", "ambiguous reference");
-            return expr;
-        }
-        let arg_type = if let Some(Atom::Reference(n)) = argument {
-            match self.names[&n.span].as_slice() {
-                [] => return expr,
-                [only] => {
-                    let DeclKind::Constant { mark, .. } = &only.kind else {
-                        links.error(&n.span, "DT0301", "expected a constant argument");
-                        return expr;
-                    };
-                    links.link(n, only);
-                    let Some(t) = self.mark(mark) else {
-                        return expr;
-                    };
-                    Some(&t.base)
-                }
-                _ => {
-                    links.error(&n.span, "DT0207", "ambiguous argument");
-                    return expr;
-                }
-            }
-        } else {
-            None
-        };
-        let mut matches = Vec::new();
-        let mut invalid = false;
-        for &d in visible {
-            let mut candidate = Candidate {
-                declaration: d.name.span.clone(),
-                result: None,
-                rejection: None,
-            };
-            let mut kind = Resolution::Reference;
-            let mut index = None;
-            let result = match &d.kind {
-                DeclKind::Function { parameter, result } => {
-                    kind = Resolution::Call;
-                    if let Some(p) = parameter {
-                        let Some(t) = self.mark(p) else {
-                            invalid = true;
-                            continue;
-                        };
-                        if argument.is_none() {
-                            candidate.rejection = Some(Rejection::MissingArgument)
-                        } else if arg_type.map_or(t.element.is_some(), |a| *a != t.base) {
-                            candidate.rejection = Some(Rejection::Argument)
-                        }
-                    }
-                    self.mark(result)
-                }
-                DeclKind::Constant { mark, .. } => self.mark(mark),
-                _ => {
-                    candidate.rejection = Some(Rejection::NotValue);
-                    expr.candidates.push(candidate);
-                    continue;
-                }
-            };
-            let Some(result) = result else {
-                invalid = true;
-                continue;
-            };
-            let applied = matches!(
-                d.kind,
-                DeclKind::Function {
-                    parameter: Some(_),
-                    ..
-                }
-            );
-            if argument.is_some() && !applied {
-                kind = Resolution::Index;
-                candidate.result = result.element.clone();
-                index = result.bounds;
-                if result.element.is_none() {
-                    candidate.rejection = Some(Rejection::NotIndexable)
-                } else if arg_type.is_some_and(|a| *a != Base::Integer) {
-                    candidate.rejection = Some(Rejection::Argument)
-                }
-            } else {
-                candidate.result = Some(result.base.clone());
-            }
-            if candidate.rejection.is_none() {
-                if candidate.result.as_ref() != Some(&expected.base) {
-                    candidate.rejection = Some(Rejection::Result)
-                } else {
-                    matches.push((d, kind, index))
-                }
-            }
-            expr.candidates.push(candidate);
-        }
-        match matches.as_slice() {
-            [(d, kind, index)] => {
-                links.link(prefix, d);
-                expr.resolution = Some(*kind);
-                if let (Some(b), Some(Atom::Decimal { value, span })) = (index, argument)
-                    && !b.contains(*value)
-                {
-                    links.error(span, "DT0304", "index outside array range");
-                }
-            }
-            [] if invalid => {}
-            [] => {
-                if let [only] = visible.as_slice() {
-                    links.link(prefix, only)
-                }
-                links.error(
-                    span,
-                    "DT0302",
-                    "no interpretation matches the required types",
-                );
-            }
-            _ => links.error(span, "DT0305", "ambiguous expression"),
-        }
-        expr
-    }
-}
+mod expressions;
