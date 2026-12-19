@@ -2,7 +2,7 @@
 
 An incremental VHDL compiler and elaborator in Rust for SiliconCraft and other consumers.
 
-Downto currently lexes and indexes empty entities, architectures, packages and package bodies. Type checking and elaboration are still planned.
+Downto currently lexes and indexes entities, architectures, packages and package bodies. Type checking and elaboration are still planned.
 
 ## Try the lexer
 
@@ -20,7 +20,7 @@ cargo run --quiet -- lex crates/downto/tests/fixtures/entity.vhd
 cargo run --quiet -- parse crates/downto/tests/fixtures/entity.vhd
 ```
 
-The output `0..25 Entity cpu` identifies the declaration by its half-open byte span and original spelling. The initial grammar accepts `entity NAME is end [entity] [NAME];`. The closing name, when present, must match ignoring ASCII case. Basic names start with an ASCII letter and allow alphanumeric characters separated by single underscores. Only the keywords in the supported grammar are reserved. Other reserved words can still be indexed as names. The lexer preserves VHDL-2008 delimited comments and reports an unfinished comment at EOF. Double-quoted strings and extended identifiers are preserved as single unsupported tokens so that embedded text cannot create declarations. The parser also accepts empty architectures, packages and package bodies, library lists and individual `use library_name.package_name.all;` clauses. Ports, generics, package contents and architecture statements are outside this slice.
+The output `0..25 Entity cpu` identifies the declaration by its half-open byte span and original spelling. The initial grammar accepts `entity NAME is end [entity] [NAME];`. The closing name, when present, must match ignoring ASCII case. Basic names start with an ASCII letter and allow alphanumeric characters separated by single underscores. Only the keywords in the supported grammar are reserved. Other reserved words can still be indexed as names. The lexer preserves VHDL-2008 delimited comments and reports an unfinished comment at EOF. Double-quoted strings and extended identifiers are preserved as single unsupported tokens so that embedded text cannot create declarations. The parser also accepts empty architectures, packages and package bodies, library lists and individual `use library_name.package_name.all;` clauses. Ports, generics, subprograms and architecture statements are outside this slice.
 
 After a syntax error the parser looks for the next context clause or supported unit header. It prints complete units in source order and exits with status 1 if any diagnostic was emitted. The library's `parse(Source)` retains source text, tokens, missing-token positions and diagnostics. `Parsed::lookup` returns all matching units in that file, including duplicates. Each parse rebuilds the index.
 
@@ -41,7 +41,7 @@ assert!(!before.diagnostics().is_empty());
 assert_eq!(after.lookup("CPU").count(), 1);
 ```
 
-An edit triggers a full parse of that file on its next query. Identical edits and changes to unrelated files reuse the cached result. Retaining an `Arc<Analysis>` keeps its source text and syntax tables alive across edits or session drop. Each snapshot covers one file. Cross-file binding, incremental reparsing inside a file, source removal and persistent storage are outside this milestone.
+An edit triggers a full parse of that file on its next query. Identical edits and changes to unrelated files reuse the cached result. Retaining an `Arc<Analysis>` keeps its source text and syntax tables alive across edits or session drop. Each snapshot covers one file. Incremental reparsing inside a file, source removal and persistent storage are outside this milestone.
 
 ## Navigate across files
 
@@ -62,7 +62,23 @@ let span = links.definition_at(top, text.find("words").unwrap()).unwrap();
 assert_eq!(&links.text(span.source).unwrap()[span.range.clone()], "Words");
 ```
 
-Navigation covers package imports, the entity in an architecture header and the primary package for a body. Byte offsets refer to the text retained by the returned snapshot. Calling `bind` again reuses per-file analysis and rebuilds the cross-file index. No package members are imported yet.
+Navigation covers package imports, the entity in an architecture header and the primary package for a body. Byte offsets refer to the text retained by the returned snapshot. Calling `bind` again reuses per-file analysis and rebuilds the cross-file index. Use the same API for integer constants.
+
+## Navigate integer constants
+
+```vhdl
+package sizes is
+  constant Width : integer := 1_024;
+end package;
+use work.sizes.all;
+entity chip is
+  constant BusWidth : integer := WIDTH;
+end entity;
+```
+
+Call `Session::bind` with the source ID and its library. Query a byte in `WIDTH` with `definition_at` to get the declaration span for `Width`. An explicit `use work.sizes.Width;` also links the selected name itself. Only constants declared directly in the package are exported. Earlier declarations in the same unit take precedence over imports.
+
+This slice accepts one name per constant in package declarations and entities, with type spelled `integer` and an unsigned decimal literal or simple name initializer. It does not evaluate expressions, resolve types, analyze transitive package cycles or implement inherited contexts on secondary units. The parse command checks syntax. Binding diagnostics require the library API.
 
 ## Design
 

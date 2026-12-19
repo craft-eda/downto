@@ -29,6 +29,10 @@ pub enum Kind {
     Library,
     Use,
     All,
+    Constant,
+    Colon,
+    Assign,
+    Decimal,
     Dot,
     Comma,
     Identifier,
@@ -67,6 +71,22 @@ pub fn lex(source: Source<'_>) -> Lexed {
         let mut issue = None;
         let kind = match ch {
             ';' => Kind::Semicolon,
+            ':' if chars.next_if(|&(_, c)| c == '=').is_some() => Kind::Assign,
+            ':' => Kind::Colon,
+            c if c.is_ascii_digit() => {
+                while chars
+                    .next_if(|&(_, c)| c.is_ascii_digit() || c == '_')
+                    .is_some()
+                {}
+                let end = chars.peek().map_or(source.text.len(), |p| p.0);
+                let number = &source.text[start..end];
+                if number.ends_with('_') || number.contains("__") {
+                    issue = Some(("DT0004", "invalid underscore in decimal literal"));
+                    Kind::Unsupported
+                } else {
+                    Kind::Decimal
+                }
+            }
             '.' => Kind::Dot,
             ',' => Kind::Comma,
             '-' if chars.peek().is_some_and(|&(_, c)| c == '-') => {
@@ -125,6 +145,7 @@ pub fn lex(source: Source<'_>) -> Lexed {
                         ("library", Kind::Library),
                         ("use", Kind::Use),
                         ("all", Kind::All),
+                        ("constant", Kind::Constant),
                     ];
                     KEYWORDS
                         .iter()
@@ -158,7 +179,9 @@ pub fn lex(source: Source<'_>) -> Lexed {
 }
 
 mod parser;
-pub use parser::{Entity, Name, Parsed, Unit, UnitKind, UseClause, parse};
+pub use parser::{
+    ConstantDecl, Entity, Initializer, Name, Parsed, Unit, UnitKind, UseClause, parse,
+};
 
 mod session;
 pub use session::{Analysis, IndexedEntity, Session};

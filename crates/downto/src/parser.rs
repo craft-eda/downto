@@ -1,4 +1,4 @@
-//! Empty design units and their explicit context clauses.
+//! Simple design units and their explicit context clauses.
 use crate::{Diagnostic, Kind, Source, Span, Token, lex};
 use std::collections::HashMap;
 
@@ -19,7 +19,20 @@ pub struct Name {
 pub struct UseClause {
     pub library: Name,
     pub package: Name,
+    /// None imports all exported members.
+    pub member: Option<Name>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Initializer {
+    Decimal(Span),
+    Reference(Name),
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstantDecl {
+    pub name: Name,
+    pub initializer: Initializer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +55,7 @@ pub struct Unit {
     pub entity: Option<Name>,
     pub libraries: Vec<Name>,
     pub uses: Vec<UseClause>,
+    pub constants: Vec<ConstantDecl>,
 }
 
 #[derive(Debug, Default)]
@@ -158,6 +172,28 @@ impl<'a> Parser<'a> {
             && ahead.next() == Some(if keyword == Architecture { Of } else { Is })
     }
 
+    fn constant(&mut self) -> Option<ConstantDecl> {
+        let name = self.name()?;
+        self.expect(Kind::Colon, "expected ':' after constant name")?;
+        let ty = self.name()?;
+        if !ty.text.eq_ignore_ascii_case("integer") {
+            self.result.diagnostics.push(Diagnostic {
+                span: ty.span,
+                code: "DT0103",
+                message: "only integer constants are supported",
+            });
+            return None;
+        }
+        self.expect(Kind::Assign, "expected ':='")?;
+        let initializer = if self.current() == Some(Kind::Decimal) {
+            Initializer::Decimal(self.advance())
+        } else {
+            Initializer::Reference(self.name()?)
+        };
+        self.expect(Kind::Semicolon, "expected ';' after constant declaration")?;
+        Some(ConstantDecl { name, initializer })
+    }
+
     fn unit(&mut self) -> Option<Unit> {
         use Kind::*;
         let mut libraries = Vec::new();
@@ -175,7 +211,11 @@ impl<'a> Parser<'a> {
                 self.expect(Dot, "expected '.' after library name")?;
                 let package = self.name()?;
                 self.expect(Dot, "expected '.' after package name")?;
-                self.expect(All, "expected 'all'")?;
+                let member = if self.take(All) {
+                    None
+                } else {
+                    Some(self.name()?)
+                };
                 span.range.end = self
                     .expect(Semicolon, "expected ';' after use clause")?
                     .range
@@ -183,6 +223,7 @@ impl<'a> Parser<'a> {
                 uses.push(UseClause {
                     library,
                     package,
+                    member,
                     span,
                 });
             }
@@ -229,10 +270,16 @@ impl<'a> Parser<'a> {
             });
         }
         self.expect(Is, "expected 'is'")?;
+        let mut constants = Vec::new();
+        if matches!(kind, UnitKind::Entity | UnitKind::Package) {
+            while self.take(Constant) {
+                constants.push(self.constant()?);
+            }
+        }
         if kind == UnitKind::Architecture {
             self.expect(Begin, "expected 'begin'")?;
         }
-        self.expect(End, "expected 'end' in empty design unit")?;
+        self.expect(End, "expected 'end' in design unit")?;
         if !self.starts_header() && self.take(keyword) && kind == UnitKind::PackageBody {
             self.expect(Body, "expected 'body'")?;
         }
@@ -260,6 +307,7 @@ impl<'a> Parser<'a> {
             entity,
             libraries,
             uses,
+            constants,
         })
     }
 }
