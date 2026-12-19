@@ -123,3 +123,16 @@ fn semantic_dump_distinguishes_call_and_index() {
     assert!(lines[0].contains(" Index : T@"));
     assert!(lines[1].ends_with(" Call : integer"));
 }
+
+#[test]
+fn nested_expression_dump() {
+    let out = cli(&["check", "tests/fixtures/expressions.vhd"]);
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].ends_with(" Call : integer"));
+    assert!(lines[1].contains(" Conversion : Word@"));
+    assert!(lines[2].ends_with(" Arithmetic : integer"));
+}

@@ -5,7 +5,7 @@ use crate::{
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 mod types;
-pub use types::{Base, Candidate, Expression, Rejection, Resolution, Type};
+pub use types::{Base, Candidate, Decision, Expression, Rejection, Resolution, Type};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputError {

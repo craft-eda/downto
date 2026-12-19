@@ -25,26 +25,36 @@ pub struct UseClause {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Atom {
-    Decimal { value: i64, span: Span },
-    Reference(Name),
-}
-impl Atom {
-    pub fn span(&self) -> &Span {
-        match self {
-            Self::Decimal { span, .. } => span,
-            Self::Reference(name) => &name.span,
-        }
-    }
+pub enum ExprKind {
+    Decimal(u64),
+    Name(Name),
+    Apply { prefix: Name, argument: usize },
+    Group(usize),
+    Unary { op: Kind, operand: usize },
+    Binary { op: Kind, left: usize, right: usize },
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Initializer {
-    Simple(Atom),
-    Apply {
-        prefix: Name,
-        argument: Atom,
-        span: Span,
-    },
+pub struct ExprNode {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+/// Postorder arena. Child indices always precede the parent. The root is last.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Initializer {
+    pub nodes: Vec<ExprNode>,
+}
+impl Initializer {
+    fn push(&mut self, span: Span, kind: ExprKind) -> usize {
+        let id = self.nodes.len();
+        self.nodes.push(ExprNode { span, kind });
+        id
+    }
+    fn binary(&mut self, left: usize, op: Kind, right: usize) -> usize {
+        let mut span = self.nodes[left].span.clone();
+        span.range.end = self.nodes[right].span.range.end;
+        self.push(span, ExprKind::Binary { op, left, right })
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -271,28 +281,105 @@ impl<'a> Parser<'a> {
             right,
         })
     }
-    fn atom(&mut self) -> Option<Atom> {
-        if self.current() == Some(Kind::Identifier) {
-            return Some(Atom::Reference(self.name()?));
-        }
-        let (value, span) = self.number()?;
-        Some(Atom::Decimal { value, span })
-    }
     fn initializer(&mut self) -> Option<Initializer> {
-        let atom = self.atom()?;
-        if let Atom::Reference(prefix) = &atom
-            && self.take(Kind::LeftParen)
-        {
-            let argument = self.atom()?;
-            let mut span = prefix.span.clone();
-            span.range.end = self.expect(Kind::RightParen, "expected ')'")?.range.end;
-            return Some(Initializer::Apply {
-                prefix: prefix.clone(),
-                argument,
-                span,
+        let mut expr = Initializer::default();
+        self.sum(&mut expr, 0)?;
+        Some(expr)
+    }
+
+    // VHDL permits a leading sign on the first term of a simple expression.
+    fn sum(&mut self, e: &mut Initializer, depth: usize) -> Option<usize> {
+        use Kind::*;
+        if depth >= 64 {
+            self.result.diagnostics.push(Diagnostic {
+                span: self.result.tokens[self.pos - 1].span.clone(),
+                code: "DT0104",
+                message: "expression nesting limit exceeded",
             });
+            return None;
         }
-        Some(Initializer::Simple(atom))
+        let sign = self
+            .current()
+            .filter(|k| matches!(k, Plus | Minus))
+            .map(|k| (k, self.advance()));
+        let mut lhs = self.term(e, depth, sign.as_ref().is_some_and(|(k, _)| *k == Minus))?;
+        if let Some((op, mut span)) = sign {
+            span.range.end = e.nodes[lhs].span.range.end;
+            lhs = e.push(span, ExprKind::Unary { op, operand: lhs });
+        }
+        while let Some(op @ (Plus | Minus)) = self.current() {
+            self.advance();
+            let rhs = self.term(e, depth, false)?;
+            lhs = e.binary(lhs, op, rhs);
+        }
+        Some(lhs)
+    }
+    fn term(&mut self, e: &mut Initializer, depth: usize, negative: bool) -> Option<usize> {
+        use Kind::*;
+        let mut lhs = self.factor(e, depth, negative)?;
+        while let Some(op @ (Star | Slash | Mod | Rem)) = self.current() {
+            self.advance();
+            let rhs = self.factor(e, depth, false)?;
+            lhs = e.binary(lhs, op, rhs);
+        }
+        Some(lhs)
+    }
+    fn factor(&mut self, e: &mut Initializer, depth: usize, negative: bool) -> Option<usize> {
+        if self.current() == Some(Kind::Abs) {
+            let mut span = self.advance();
+            let operand = self.primary(e, depth, false)?;
+            span.range.end = e.nodes[operand].span.range.end;
+            return Some(e.push(
+                span,
+                ExprKind::Unary {
+                    op: Kind::Abs,
+                    operand,
+                },
+            ));
+        }
+        let lhs = self.primary(e, depth, negative)?;
+        if self.take(Kind::Power) {
+            let rhs = self.primary(e, depth, false)?;
+            return Some(e.binary(lhs, Kind::Power, rhs));
+        }
+        Some(lhs)
+    }
+    fn primary(&mut self, e: &mut Initializer, depth: usize, negative: bool) -> Option<usize> {
+        if self.current() == Some(Kind::Decimal) {
+            let span = self.advance();
+            let digits = self.source.text[span.range.clone()].replace('_', "");
+            let Ok(value) = digits.parse::<u64>() else {
+                return self.large_literal(span);
+            };
+            if value > i64::MAX as u64 + u64::from(negative) {
+                return self.large_literal(span);
+            }
+            return Some(e.push(span, ExprKind::Decimal(value)));
+        }
+        let (mut span, prefix) = if self.current() == Some(Kind::LeftParen) {
+            (self.advance(), None)
+        } else {
+            let name = self.name()?;
+            if !self.take(Kind::LeftParen) {
+                return Some(e.push(name.span.clone(), ExprKind::Name(name)));
+            }
+            (name.span.clone(), Some(name))
+        };
+        let argument = self.sum(e, depth + 1)?;
+        span.range.end = self.expect(Kind::RightParen, "expected ')'")?.range.end;
+        let kind = match prefix {
+            Some(prefix) => ExprKind::Apply { prefix, argument },
+            None => ExprKind::Group(argument),
+        };
+        Some(e.push(span, kind))
+    }
+    fn large_literal(&mut self, span: Span) -> Option<usize> {
+        self.result.diagnostics.push(Diagnostic {
+            span,
+            code: "DT0103",
+            message: "integer outside supported signed 64-bit range",
+        });
+        None
     }
     fn declaration(&mut self) -> Option<Declaration> {
         use Kind::*;
