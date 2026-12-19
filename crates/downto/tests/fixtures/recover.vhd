@@ -1,0 +1,1 @@
+€ entity ok is end;
