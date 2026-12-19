@@ -37,3 +37,15 @@ DT-01	server_rejects_invalid_requests
 DT-01	imported_constant_tracks_reopened_buffer
 DT-01	invalid_envelopes_leave_server_uninitialized
 DT-01	lsp::reject_malformed_framing
+DT-04	nominal_identity_and_subtype_edit
+DT-04	resolve_call_or_index
+DT-04	bounds_and_null_subtypes
+DT-04	ambiguity_and_rejections_are_distinct
+DT-04	unsupported_mark_is_a_binding_error
+DT-04	array_index_uses_element_and_checks_range
+DT-04	same_base_is_not_a_new_overload
+DT-04	cyclic_type_dependencies_terminate
+DT-04	semantic_dump_shows_both_type_sites
+DT-04	related_type_sites_across_buffers
+DT-04	semantic_dump_distinguishes_call_and_index
+DT-04	imported_overload_set_tracks_edits

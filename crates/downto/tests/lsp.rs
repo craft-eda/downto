@@ -137,3 +137,26 @@ fn invalid_envelopes_leave_server_uninitialized() {
         true
     );
 }
+
+#[test]
+fn related_type_sites_across_buffers() {
+    let a = "file:///a.vhd";
+    let b = "file:///b.vhd";
+    let msgs = finish(vec![
+        json!({"id":0,"method":"initialize","params":{"capabilities":{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}}}),
+        open(
+            b,
+            "package p is type Bytes is range 0 to 7; constant n:Bytes:=2; end;",
+        ),
+        open(
+            a,
+            "use work.p.all; entity e is type Bits is range 0 to 7; constant m:Bits:=n; end;",
+        ),
+    ]);
+    let diag = &msgs[2]["params"]["diagnostics"][0];
+    assert_eq!(diag["code"], "DT0302");
+    let notes = &diag["relatedInformation"];
+    assert_eq!(notes[0]["location"]["uri"], a);
+    assert_eq!(notes[1]["location"]["uri"], b);
+    assert_eq!(notes[1]["location"]["range"]["start"]["character"], 18);
+}

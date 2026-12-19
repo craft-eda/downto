@@ -10,7 +10,7 @@ pub struct Source<'a> {
     pub text: &'a str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Span {
     pub source: SourceId,
     pub range: Range<usize>,
@@ -30,6 +30,18 @@ pub enum Kind {
     Use,
     All,
     Constant,
+    Return,
+    Function,
+    Array,
+    Downto,
+    To,
+    Range,
+    Subtype,
+    Type,
+    LeftParen,
+    RightParen,
+    Plus,
+    Minus,
     Colon,
     Assign,
     Decimal,
@@ -93,6 +105,10 @@ pub fn lex(source: Source<'_>) -> Lexed {
                 while chars.next_if(|&(_, c)| !matches!(c, '\r' | '\n')).is_some() {}
                 Kind::Comment
             }
+            '(' => Kind::LeftParen,
+            ')' => Kind::RightParen,
+            '-' => Kind::Minus,
+            '+' => Kind::Plus,
             '/' if chars.next_if(|&(_, c)| c == '*').is_some() => {
                 // VHDL-2008 delimited comments end at the first closing pair.
                 let mut closed = false;
@@ -146,6 +162,14 @@ pub fn lex(source: Source<'_>) -> Lexed {
                         ("use", Kind::Use),
                         ("all", Kind::All),
                         ("constant", Kind::Constant),
+                        ("return", Kind::Return),
+                        ("function", Kind::Function),
+                        ("array", Kind::Array),
+                        ("downto", Kind::Downto),
+                        ("to", Kind::To),
+                        ("range", Kind::Range),
+                        ("subtype", Kind::Subtype),
+                        ("type", Kind::Type),
                     ];
                     KEYWORDS
                         .iter()
@@ -180,7 +204,8 @@ pub fn lex(source: Source<'_>) -> Lexed {
 
 mod parser;
 pub use parser::{
-    ConstantDecl, Entity, Initializer, Name, Parsed, Unit, UnitKind, UseClause, parse,
+    Atom, Bounds, DeclKind, Declaration, Direction, Entity, Initializer, Name, Parsed, Unit,
+    UnitKind, UseClause, parse,
 };
 
 mod session;

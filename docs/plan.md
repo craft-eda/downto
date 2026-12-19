@@ -17,6 +17,8 @@ Start DT0 independently of Craft Lit. Pin the first working runner revision when
 
 DT0 landed in #3, #4 and #6. DT1.1 (#10) indexes simple empty entities and recovers after a malformed unit. DT1.2 (#11) adds [per-file Salsa queries](decisions/0002-salsa.md). DT2.1 (#13) adds explicit context clauses and cross-file navigation for empty design units. DT2.2 adds simple integer constants, selected and wildcard imports and initializer navigation across edits. DT2.3 (#16) exposes diagnostics and definition navigation over stdio for open documents.
 
+DT3.1 (#19) adds nominal integer types, scalar subtypes, constrained arrays, basic overload selection and a semantic dump. Next, expand visibility and expression coverage before evaluation.
+
 ## First agent issue • DT0.1
 
 Create a stable Rust 2024 library workspace and minimal in-memory source API. Add the fixture `entity e is end entity;` with mixed case, CRLF and a trailing comment. Test exact token-to-source reconstruction, byte offsets and recovery from one invalid token before a second entity. Implement only this lexical slice. Emit an explicit unsupported diagnostic for unimplemented input. No package manager, full parser, filesystem access or dependency on unpublished crates. Run cargo fmt --check, cargo test --workspace and cargo clippy --workspace --all-targets -- -D warnings. Provide failing and passing results. Reviewer tests an edit changing only trivia. DT0.2 adds the CLI printer and first shared fixture.

@@ -113,6 +113,7 @@ struct Server {
     bindings: Bindings,
     docs: BTreeMap<String, Document>,
     libraries: Value,
+    related: bool,
     next: u32,
     free: Vec<SourceId>,
 }
@@ -175,13 +176,21 @@ impl Server {
                 .iter()
                 .take_while(|e| e.span.source == d.id)
                 .map(|e| {
-                    json!({
+                    let mut diagnostic=json!({
                         "range": d.range(&e.span),
                         "severity": 1,
                         "source": "downto",
                         "code": e.code,
                         "message": e.message
-                    })
+                    });
+                    if self.related {
+                        let notes:Vec<_>=self.bindings.related_types(e).into_iter().filter_map(|(message,span)|{
+                            let (uri,doc)=self.docs.iter().find(|(_,doc)|doc.id==span.source)?;
+                            Some(json!({"message":message,"location":{"uri":uri,"range":doc.range(span)}}))
+                        }).collect();
+                        if !notes.is_empty(){diagnostic["relatedInformation"]=Value::Array(notes)}
+                    }
+                    diagnostic
                 })
                 .collect();
             send(
@@ -269,6 +278,8 @@ pub fn run() -> io::Result<ExitCode> {
         }
         let reply = match method {
             "initialize" if !initialized => {
+                server.related = p["capabilities"]["textDocument"]["publishDiagnostics"]["relatedInformation"]
+                    == true;
                 server.libraries = p["initializationOptions"]["libraries"].clone();
                 initialized = true;
                 json!({"id":id,"result":{"capabilities":{"textDocumentSync":1,"positionEncoding":"utf-16","definitionProvider":true}}})

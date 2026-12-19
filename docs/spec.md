@@ -50,6 +50,14 @@ Separate nominal type identity, structural representation, subtype constraints, 
 
 Resolve visibility and overloads using candidate propagation in both directions subject to the edition's permitted contexts. Keep rejection reasons. Test ambiguous and ill-typed cases separately. Classify staticness using language rules independently of whether the evaluator happens to compute a value. Recover through explicit error values and suppress cascades without losing unrelated errors.
 
+### DT3.1 implementation boundary
+
+Use [snapshot-local type identity](decisions/0004-type-identity.md). Accept integer types with signed decimal bounds, scalar subtype indications, one-dimensional arrays with literal integer index ranges, constants and zero- or one-parameter function specifications in packages and entities. Bounds and literal values currently fit signed 64 bits. Preserve direction and null ranges. Reject incompatible non-null scalar constraints. No evaluation of named values or function bodies.
+
+Collect declarations in lexical order. Resolve explicit type marks across the input set before checking initializers. An unhidden integer denotes the built-in type. Use the DT2 local-before-imported lookup subset. Local overload sets currently hide the whole imported set of the same name. Full homograph visibility and implicit operators are deferred.
+
+An expression is a signed decimal, a simple name or one application with a decimal or constant as its argument. Use nominal argument and expected result types to distinguish calls from indexing an array constant or a parameterless function result. Literal range checks on direct initializers and indices follow type selection. Retain rejected candidates. Distinguish invalid marks (DT0300/DT0301), no match (DT0302), incompatible constraints (DT0303), out-of-range literals (DT0304), ambiguity (DT0305) and cyclic type definitions (DT0306). Related sites identify declared result types. No conversions, nested calls, generic bounds or arithmetic yet.
+
 ## DT-05 • Execution and elaboration
 
 Evaluate simple expressions directly. Lower needed bodies lazily to shared sequential IR interpreted in Rust. Share checked arithmetic, bounds, arrays, records and calls. Preserve language limits even with wide internal intermediates. Model activation frames, mutable locals, object lifetimes and effects. Leave scheduling, event advancement and suspension to a future simulator.
