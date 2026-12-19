@@ -25,14 +25,76 @@ pub struct UseClause {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Initializer {
-    Decimal(Span),
+pub enum Atom {
+    Decimal { value: i64, span: Span },
     Reference(Name),
 }
+impl Atom {
+    pub fn span(&self) -> &Span {
+        match self {
+            Self::Decimal { span, .. } => span,
+            Self::Reference(name) => &name.span,
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConstantDecl {
+pub enum Initializer {
+    Simple(Atom),
+    Apply {
+        prefix: Name,
+        argument: Atom,
+        span: Span,
+    },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    To,
+    Downto,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    pub left: i64,
+    pub direction: Direction,
+    pub right: i64,
+}
+impl Bounds {
+    pub fn is_null(self) -> bool {
+        match self.direction {
+            Direction::To => self.left > self.right,
+            Direction::Downto => self.left < self.right,
+        }
+    }
+    pub fn contains(self, n: i64) -> bool {
+        match self.direction {
+            Direction::To => (self.left..=self.right).contains(&n),
+            Direction::Downto => (self.right..=self.left).contains(&n),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declaration {
     pub name: Name,
-    pub initializer: Initializer,
+    pub kind: DeclKind,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclKind {
+    Integer(Bounds),
+    Subtype {
+        parent: Name,
+        constraint: Option<Bounds>,
+    },
+    Array {
+        index: Bounds,
+        element: Name,
+    },
+    Function {
+        parameter: Option<Name>,
+        result: Name,
+    },
+    Constant {
+        mark: Name,
+        initializer: Initializer,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +117,7 @@ pub struct Unit {
     pub entity: Option<Name>,
     pub libraries: Vec<Name>,
     pub uses: Vec<UseClause>,
-    pub constants: Vec<ConstantDecl>,
+    pub declarations: Vec<Declaration>,
 }
 
 #[derive(Debug, Default)]
@@ -172,26 +234,127 @@ impl<'a> Parser<'a> {
             && ahead.next() == Some(if keyword == Architecture { Of } else { Is })
     }
 
-    fn constant(&mut self) -> Option<ConstantDecl> {
-        let name = self.name()?;
-        self.expect(Kind::Colon, "expected ':' after constant name")?;
-        let ty = self.name()?;
-        if !ty.text.eq_ignore_ascii_case("integer") {
-            self.result.diagnostics.push(Diagnostic {
-                span: ty.span,
-                code: "DT0103",
-                message: "only integer constants are supported",
-            });
-            return None;
+    fn number(&mut self) -> Option<(i64, Span)> {
+        let start = self.result.tokens.get(self.pos).map(|t| t.span.range.start);
+        let minus = self.take(Kind::Minus);
+        if !minus {
+            self.take(Kind::Plus);
         }
-        self.expect(Kind::Assign, "expected ':='")?;
-        let initializer = if self.current() == Some(Kind::Decimal) {
-            Initializer::Decimal(self.advance())
+        let mut span = self.expect(Kind::Decimal, "expected decimal integer")?;
+        let digits = self.source.text[span.range.clone()].replace('_', "");
+        span.range.start = start?;
+        let sign = if minus { "-" } else { "" };
+        match format!("{sign}{digits}").parse() {
+            Ok(n) => Some((n, span)),
+            Err(_) => {
+                self.result.diagnostics.push(Diagnostic {
+                    span,
+                    code: "DT0103",
+                    message: "integer outside supported signed 64-bit range",
+                });
+                None
+            }
+        }
+    }
+    fn bounds(&mut self) -> Option<Bounds> {
+        let left = self.number()?.0;
+        let direction = if self.take(Kind::Downto) {
+            Direction::Downto
         } else {
-            Initializer::Reference(self.name()?)
+            self.expect(Kind::To, "expected 'to' or 'downto'")?;
+            Direction::To
         };
-        self.expect(Kind::Semicolon, "expected ';' after constant declaration")?;
-        Some(ConstantDecl { name, initializer })
+        let right = self.number()?.0;
+        Some(Bounds {
+            left,
+            direction,
+            right,
+        })
+    }
+    fn atom(&mut self) -> Option<Atom> {
+        if self.current() == Some(Kind::Identifier) {
+            return Some(Atom::Reference(self.name()?));
+        }
+        let (value, span) = self.number()?;
+        Some(Atom::Decimal { value, span })
+    }
+    fn initializer(&mut self) -> Option<Initializer> {
+        let atom = self.atom()?;
+        if let Atom::Reference(prefix) = &atom
+            && self.take(Kind::LeftParen)
+        {
+            let argument = self.atom()?;
+            let mut span = prefix.span.clone();
+            span.range.end = self.expect(Kind::RightParen, "expected ')'")?.range.end;
+            return Some(Initializer::Apply {
+                prefix: prefix.clone(),
+                argument,
+                span,
+            });
+        }
+        Some(Initializer::Simple(atom))
+    }
+    fn declaration(&mut self) -> Option<Declaration> {
+        use Kind::*;
+        let keyword = self.current()?;
+        self.advance();
+        let name = self.name()?;
+        let kind = match keyword {
+            Constant => {
+                self.expect(Colon, "expected ':' after constant name")?;
+                let mark = self.name()?;
+                self.expect(Assign, "expected ':='")?;
+                DeclKind::Constant {
+                    mark,
+                    initializer: self.initializer()?,
+                }
+            }
+            Type => {
+                self.expect(Is, "expected 'is'")?;
+                if self.take(Array) {
+                    self.expect(LeftParen, "expected '('")?;
+                    let index = self.bounds()?;
+                    self.expect(RightParen, "expected ')'")?;
+                    self.expect(Of, "expected 'of'")?;
+                    DeclKind::Array {
+                        index,
+                        element: self.name()?,
+                    }
+                } else {
+                    self.expect(Range, "expected 'range' or 'array'")?;
+                    DeclKind::Integer(self.bounds()?)
+                }
+            }
+            Subtype => {
+                self.expect(Is, "expected 'is'")?;
+                let parent = self.name()?;
+                let constraint = if self.take(Range) {
+                    Some(self.bounds()?)
+                } else {
+                    None
+                };
+                DeclKind::Subtype { parent, constraint }
+            }
+            Function => {
+                let parameter = if self.take(LeftParen) {
+                    self.name()?;
+                    self.expect(Colon, "expected ':' after parameter")?;
+                    let mark = self.name()?;
+                    self.expect(RightParen, "expected ')'")?;
+                    Some(mark)
+                } else {
+                    None
+                };
+                self.expect(Return, "expected 'return'")?;
+                DeclKind::Function {
+                    parameter,
+                    result: self.name()?,
+                }
+            }
+            _ => unreachable!(),
+        };
+        self.expect(Semicolon, "expected ';' after declaration")?;
+        Some(Declaration { name, kind })
     }
 
     fn unit(&mut self) -> Option<Unit> {
@@ -270,10 +433,10 @@ impl<'a> Parser<'a> {
             });
         }
         self.expect(Is, "expected 'is'")?;
-        let mut constants = Vec::new();
+        let mut declarations = Vec::new();
         if matches!(kind, UnitKind::Entity | UnitKind::Package) {
-            while self.take(Constant) {
-                constants.push(self.constant()?);
+            while matches!(self.current(), Some(Constant | Type | Subtype | Function)) {
+                declarations.push(self.declaration()?);
             }
         }
         if kind == UnitKind::Architecture {
@@ -307,7 +470,7 @@ impl<'a> Parser<'a> {
             entity,
             libraries,
             uses,
-            constants,
+            declarations,
         })
     }
 }

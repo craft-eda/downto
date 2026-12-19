@@ -85,7 +85,7 @@ fn duplicate_members_and_forward_reference() {
 fn bad_constants_recover() {
     for decl in [
         "constant a:integer:=2_;",
-        "constant b:boolean:=1;",
+        "constant b: :=1;",
         "constant c:integer:=;",
     ] {
         let mut s = Session::default();

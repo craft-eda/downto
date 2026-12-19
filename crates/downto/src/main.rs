@@ -1,18 +1,40 @@
 //! Minimal host for the in-memory front end.
 mod lsp;
-use downto::{Source, SourceId, lex, parse};
+use downto::{Session, Source, SourceId, binding::Base, lex, parse};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-fn run(path: &Path, parse_units: bool) -> io::Result<ExitCode> {
+fn run(path: &Path, command: &std::ffi::OsStr) -> io::Result<ExitCode> {
     let text = std::fs::read_to_string(path)?;
     let source = Source {
         id: SourceId(0),
         text: &text,
     };
     let mut stdout = BufWriter::new(io::stdout().lock());
-    let diagnostics = if parse_units {
+    let mut checked = None;
+    let diagnostics = if command == "check" {
+        let mut session = Session::default();
+        session.set_source(source.id, text.as_str());
+        let bindings = session
+            .bind(&[(source.id, "work")])
+            .expect("one known source");
+        for expr in &bindings.expressions {
+            let ty = match &expr.expected.base {
+                Base::Integer => "integer".to_string(),
+                Base::Declared(span) => {
+                    format!("{}@{}", &text[span.range.clone()], span.range.start)
+                }
+            };
+            let decision = expr
+                .resolution
+                .map_or_else(|| "Unresolved".to_owned(), |r| format!("{r:?}"));
+            writeln!(stdout, "{:?} {decision} : {ty}", expr.span.range)?;
+        }
+        let result = bindings.diagnostics.clone();
+        checked = Some(bindings);
+        result
+    } else if command == "parse" {
         let result = parse(source);
         for unit in result.units {
             write!(
@@ -49,6 +71,11 @@ fn run(path: &Path, parse_units: bool) -> io::Result<ExitCode> {
             diagnostic.code,
             diagnostic.message
         )?;
+        if let Some(b) = &checked {
+            for (note, site) in b.related_types(diagnostic) {
+                writeln!(stderr, "{}:{:?}: note: {note}", path.display(), site.range)?;
+            }
+        }
     }
     Ok(if diagnostics.is_empty() {
         ExitCode::SUCCESS
@@ -66,9 +93,11 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             });
         }
-        (Some(command), Some(file), None) if command == "lex" || command == "parse" => {
+        (Some(command), Some(file), None)
+            if command == "lex" || command == "parse" || command == "check" =>
+        {
             let path = Path::new(&file);
-            match run(path, command == "parse") {
+            match run(path, &command) {
                 Ok(status) => return status,
                 Err(error) => {
                     let _ = writeln!(io::stderr(), "downto: {}: {error}", path.display());
@@ -78,7 +107,7 @@ fn main() -> ExitCode {
         _ => {
             let _ = writeln!(
                 io::stderr(),
-                "usage: downto <lex|parse> <file.vhd> | downto lsp"
+                "usage: downto <lex|parse|check> <file.vhd> | downto lsp"
             );
         }
     }

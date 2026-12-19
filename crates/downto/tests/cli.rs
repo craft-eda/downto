@@ -94,3 +94,32 @@ fn parse_dump_lists_all_units() {
         ]
     );
 }
+
+#[test]
+fn semantic_dump_shows_both_type_sites() {
+    let args = ["check", "tests/fixtures/nominal.vhd"];
+    let out = cli(&args);
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let text = include_str!("fixtures/nominal.vhd");
+    for check in text.lines().filter_map(|s| s.strip_prefix("-- CHECK: ")) {
+        assert!(stdout.contains(check) || stderr.contains(check), "{check}");
+    }
+    for name in ["Bits", "Bytes"] {
+        let start = text.find(name).unwrap();
+        assert!(stderr.contains(&format!(":{}..{}: note:", start, start + name.len())));
+    }
+}
+
+#[test]
+fn semantic_dump_distinguishes_call_and_index() {
+    let out = cli(&["check", "tests/fixtures/decisions.vhd"]);
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].contains(" Index : T@"));
+    assert!(lines[1].ends_with(" Call : integer"));
+}

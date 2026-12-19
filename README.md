@@ -2,7 +2,7 @@
 
 An incremental VHDL compiler and elaborator in Rust for SiliconCraft and other consumers.
 
-Downto currently lexes and indexes entities, architectures, packages and package bodies. Type checking and elaboration are still planned.
+Downto currently lexes and indexes entities, architectures, packages and package bodies. It checks a first subset of typed constant initializers. Elaboration is still planned.
 
 ## Try the lexer
 
@@ -76,9 +76,26 @@ entity chip is
 end entity;
 ```
 
-Call `Session::bind` with the source ID and its library. Query a byte in `WIDTH` with `definition_at` to get the declaration span for `Width`. An explicit `use work.sizes.Width;` also links the selected name itself. Only constants declared directly in the package are exported. Earlier declarations in the same unit take precedence over imports.
+Call `Session::bind` with the source ID and its library. Query a byte in `WIDTH` with `definition_at` to get the declaration span for `Width`. An explicit `use work.sizes.Width;` also links the selected name itself. Imports expose types, subtypes, functions and constants declared directly in the package. Earlier declarations in the same unit take precedence over imports.
 
-This slice accepts one name per constant in package declarations and entities, with type spelled `integer` and an unsigned decimal literal or simple name initializer. It does not evaluate expressions, resolve types, analyze transitive package cycles or implement inherited contexts on secondary units. The parse command checks syntax. Binding diagnostics require the library API.
+The parse command checks syntax. Use the binding API, language server or check command for semantic diagnostics.
+
+## Check types
+
+Run `cargo run --quiet -- check crates/downto/tests/fixtures/nominal.vhd` to see an intentional error. The file declares Bytes and Bits with the same bounds. Downto reports both declarations and exits with status 1. The dump lists initializer byte ranges, decisions and expected base types. The number after @ is the declaration offset in that file.
+
+```vhdl
+package choices is
+  type T is range -1 to 5;
+  type Vec is array (3 downto 0) of T;
+  function f return Vec;
+  function f(x : integer) return integer;
+  constant a : T := f(1);
+  constant b : integer := f(1);
+end;
+```
+
+The first initializer indexes the result of the parameterless function. The second calls the unary function. In Rust, inspect `Bindings::expressions` for expected types, decisions and rejected candidates. See the [implementation boundary](docs/spec.md#dt31-implementation-boundary) for the supported syntax. The CLI checks a single file in work. The library and language server also resolve cross-file references.
 
 ## Design
 

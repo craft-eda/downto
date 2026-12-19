@@ -1,7 +1,11 @@
 //! Design-unit navigation for an unordered set of host-supplied source files.
-use crate::{Analysis, Diagnostic, Initializer, Name, Session, SourceId, Span, Unit, UnitKind};
+use crate::{
+    Analysis, DeclKind, Declaration, Diagnostic, Name, Session, SourceId, Span, Unit, UnitKind,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+mod types;
+pub use types::{Base, Candidate, Expression, Rejection, Resolution, Type};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputError {
@@ -15,6 +19,8 @@ pub enum InputError {
 pub struct Bindings {
     files: BTreeMap<u32, (String, Arc<Analysis>)>,
     definitions: BTreeMap<(u32, usize), (usize, Span)>,
+    /// Typed initializers in source order. Failed overloads retain their candidates.
+    pub expressions: Vec<Expression>,
     /// Syntax and binding diagnostics, ordered by source ID and byte position.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -63,25 +69,22 @@ struct Links {
     diagnostics: Vec<Diagnostic>,
 }
 
-// An occupied entry without a unique declaration represents an ambiguity.
-// Repeated imports of the same declaration do not introduce another candidate.
 #[derive(Default)]
-struct Scope(HashMap<String, Option<Span>>);
-impl Scope {
-    fn add(&mut self, name: &Name) -> bool {
-        use std::collections::hash_map::Entry;
-        match self.0.entry(name.text.to_ascii_lowercase()) {
-            Entry::Vacant(slot) => {
-                slot.insert(Some(name.span.clone()));
-                true
-            }
-            Entry::Occupied(mut slot) => {
-                if slot.get().as_ref() != Some(&name.span) {
-                    slot.insert(None);
-                }
-                false
-            }
+struct Scope<'a>(HashMap<String, Vec<&'a Declaration>>);
+impl<'a> Scope<'a> {
+    fn add(&mut self, decl: &'a Declaration) {
+        let group = self
+            .0
+            .entry(decl.name.text.to_ascii_lowercase())
+            .or_default();
+        if !group.iter().any(|d| d.name.span == decl.name.span) {
+            group.push(decl)
         }
+    }
+    fn get(&self, name: &Name) -> &[&'a Declaration] {
+        self.0
+            .get(&name.text.to_ascii_lowercase())
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -135,19 +138,19 @@ impl Links {
         self.error(&prefix.span, "DT0200", "library is not visible here");
         None
     }
-    fn link_member(&mut self, name: &Name, candidate: Option<&Option<Span>>) {
-        match candidate {
-            Some(Some(target)) => {
-                self.definitions.insert(
-                    (name.span.source.0, name.span.range.start),
-                    (name.span.range.end, target.clone()),
-                );
-            }
-            Some(None) => self.error(&name.span, "DT0207", "ambiguous constant reference"),
-            None => self.error(&name.span, "DT0206", "constant is not visible here"),
-        }
+    fn link(&mut self, name: &Name, target: &Declaration) {
+        self.definitions.insert(
+            (name.span.source.0, name.span.range.start),
+            (name.span.range.end, target.name.span.clone()),
+        );
     }
-    fn bind_unit(&mut self, index: &Index<'_>, work: &str, unit: &Unit) {
+    fn bind_unit<'a>(
+        &mut self,
+        index: &Index<'a>,
+        work: &str,
+        unit: &'a Unit,
+        checker: &mut types::Checker<'a>,
+    ) {
         let mut imported = Scope::default();
         for import in &unit.uses {
             let Some(lib) = self.library(work, unit, &import.library) else {
@@ -174,30 +177,30 @@ impl Links {
                 // Resolve the selected name in its package only. Another
                 // import may make the unqualified name ambiguous later.
                 let mut selected = Scope::default();
-                for c in &package.constants {
-                    if c.name.text.eq_ignore_ascii_case(&member.text) {
-                        selected.add(&c.name);
-                        imported.add(&c.name);
+                for d in &package.declarations {
+                    if d.name.text.eq_ignore_ascii_case(&member.text) {
+                        selected.add(d);
+                        imported.add(d);
                     }
                 }
-                self.link_member(member, selected.0.get(&member.text.to_ascii_lowercase()));
+                match selected.get(member) {
+                    [] => self.error(&member.span, "DT0206", "member is not visible here"),
+                    [only] => self.link(member, only),
+                    many if many
+                        .iter()
+                        .all(|d| matches!(d.kind, DeclKind::Function { .. })) => {}
+                    _ => self.error(&member.span, "DT0207", "ambiguous member"),
+                }
             } else {
-                for c in &package.constants {
-                    imported.add(&c.name);
+                for d in &package.declarations {
+                    imported.add(d);
                 }
             }
         }
         let mut local = Scope::default();
-        for c in &unit.constants {
-            if let Initializer::Reference(name) = &c.initializer {
-                let key = name.text.to_ascii_lowercase();
-                let candidate = local.0.get(&key).or_else(|| imported.0.get(&key));
-                self.link_member(name, candidate);
-            }
-            // Only earlier declarations are visible in a constant's initializer.
-            if !local.add(&c.name) {
-                self.error(&c.name.span, "DT0208", "duplicate constant declaration");
-            }
+        for d in &unit.declarations {
+            checker.collect(self, d, &local, &imported);
+            local.add(d);
         }
         if unit.kind == UnitKind::PackageBody {
             self.resolve(index, work, &unit.name, &unit.name_span, UnitKind::Package);
@@ -252,6 +255,7 @@ impl Session {
         }
         let mut index = Index::new();
         let mut links = Links::default();
+        let mut checker = types::Checker::default();
         for (lib, file) in files.values() {
             links.diagnostics.extend_from_slice(file.diagnostics());
             for unit in file.units() {
@@ -260,19 +264,53 @@ impl Session {
         }
         for (lib, file) in files.values() {
             for unit in file.units() {
-                links.bind_unit(&index, lib, unit);
+                links.bind_unit(&index, lib, unit, &mut checker);
             }
         }
         for (key, group) in &index {
             links.resolve_group(&index, key, group);
         }
+        let expressions = checker.finish(&mut links);
         links
             .diagnostics
             .sort_by_key(|d| (d.span.source.0, d.span.range.start, d.code));
         Ok(Bindings {
+            expressions,
             files,
             definitions: links.definitions,
             diagnostics: links.diagnostics,
         })
+    }
+}
+
+impl Bindings {
+    /// Type declaration sites for a rejected result. Built-in integer has no source span.
+    pub fn related_types(&self, diagnostic: &Diagnostic) -> Vec<(&'static str, &Span)> {
+        if diagnostic.code != "DT0302" {
+            return vec![];
+        }
+        let span = &diagnostic.span;
+        let Ok(at) = self
+            .expressions
+            .binary_search_by_key(&(span.source.0, span.range.start), |e| {
+                (e.span.source.0, e.span.range.start)
+            })
+        else {
+            return vec![];
+        };
+        let expr = &self.expressions[at];
+        let mut sites = Vec::new();
+        if let Base::Declared(s) = &expr.expected.base {
+            sites.push(("expected type declared here", s))
+        }
+        for c in &expr.candidates {
+            if c.rejection == Some(Rejection::Result)
+                && let Some(Base::Declared(s)) = &c.result
+                && !sites.iter().any(|(_, site)| *site == s)
+            {
+                sites.push(("candidate result type declared here", s))
+            }
+        }
+        sites
     }
 }
