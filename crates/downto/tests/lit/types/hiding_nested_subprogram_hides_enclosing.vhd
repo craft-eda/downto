@@ -1,7 +1,7 @@
 -- A subprogram declared inside another subprogram's body hides a
 -- homograph of the enclosing subprogram's body and of the package
--- (LRM 12.3). The parameter names differ from those of the package's g,
--- since a body with the same names would complete its specification.
+-- (LRM 12.3). The parameter names differ from those of the package's g;
+-- the nested bodies would be just as legal with the same names.
 -- RUN: downto types --overloads g t.vhd | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT: function work.p.g : [std.standard.integer return std.standard.integer]
