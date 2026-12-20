@@ -923,6 +923,21 @@ pub(crate) fn locate(db: &dyn Db, nodes: &Nodes, site: &Site) -> Option<Span> {
             let node = region_node(db, *scope)?;
             item_token(&node, *index).map(|t| span(db, unit, t.text_range()))
         }
+        Site::Alternative(scope) => {
+            let unit = scope.arena.unit();
+            let it = items(db, scope.arena);
+            let crate::hir::Owner::Alternative {
+                label: Some(label), ..
+            } = &it.tree().regions.get(scope.region.0 as usize)?.owner
+            else {
+                return None;
+            };
+            let node = region_node(db, *scope)?;
+            let t = significant(&node)
+                .into_iter()
+                .find(|t| t.kind() == Kind::Identifier && Name::new(t.text()) == *label)?;
+            Some(span(db, unit, t.text_range()))
+        }
         Site::BlockSpec(scope) => {
             let unit = scope.arena.unit();
             let node = region_node(db, *scope)?;

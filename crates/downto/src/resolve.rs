@@ -253,6 +253,8 @@ pub enum Site {
     RegionItem(ScopeId, u32),
     /// The name of a block configuration's block specification.
     BlockSpec(ScopeId),
+    /// The alternative label of an if or case generate alternative.
+    Alternative(ScopeId),
     /// Segment `seg` of the entity name after `of` in an architecture or
     /// configuration.
     Target(UnitSource, u32),

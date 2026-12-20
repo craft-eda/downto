@@ -310,6 +310,39 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+        // The alternative labels of one if or case generate statement are
+        // distinct (LRM 11.8).
+        let mut seen: HashMap<(FileAstId, Name), RegionId> = HashMap::new();
+        for (r, region) in tree.regions.iter().enumerate() {
+            let r = RegionId(r as u32);
+            let (Owner::Alternative { label: Some(l), .. }, Some(a)) =
+                (&region.owner, tree.alternative(r))
+            else {
+                continue;
+            };
+            let scope = |region| ScopeId {
+                arena: self.arena,
+                region,
+            };
+            match seen.entry((a.statement, l.clone())) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(r);
+                }
+                std::collections::hash_map::Entry::Occupied(o) => {
+                    self.out.issues.push(Issue {
+                        code: code::DUPLICATE_LABEL,
+                        site: Site::Alternative(scope(r)),
+                        message: format!(
+                            "alternative label {l} is already used in this generate statement"
+                        ),
+                        related: vec![(
+                            Site::Alternative(scope(*o.get())),
+                            "first used here".to_owned(),
+                        )],
+                    });
+                }
+            }
+        }
         // A region that extends another: an architecture its entity, a
         // package body its package, a subprogram body its specification.
         let partner = self.partner_region();
