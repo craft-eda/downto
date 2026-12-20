@@ -5,7 +5,7 @@
 mod common;
 
 use common::corpus::{Design, corpus_dir, designs};
-use downto::api::{Dependency, IndexReport, Lookup, Session, UnitKind};
+use downto::api::{Dependency, HirReport, IndexReport, Lookup, Session, UnitKind};
 use downto::{Source, SourceId, dump, lex, parse};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -269,6 +269,68 @@ fn corpus_units_dump_ignores_file_order() {
         orders.extend((1..=3).map(|seed| permutation(n, seed)));
         for order in orders {
             if dump::units(&index(design, &order).1) != expected {
+                failures.push(format!("{}: dump differs for order {order:?}", design.name));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Lower a design with its files in the given order.
+fn lower(design: &Design, order: &[usize]) -> HirReport {
+    let mut session = Session::default();
+    for (id, &i) in order.iter().enumerate() {
+        let file = &design.files[i];
+        session.set_file(
+            SourceId(id as u32),
+            &file.path,
+            &file.library,
+            file.text.as_str(),
+        );
+    }
+    session.hir()
+}
+
+/// Every unit of every design lowers to HIR without diagnostics.
+#[test]
+fn corpus_lowers_cleanly() {
+    let mut failures = Vec::new();
+    let mut units = 0;
+    let designs = designs();
+    for design in &designs {
+        let natural: Vec<usize> = (0..design.files.len()).collect();
+        let report = lower(design, &natural);
+        units += report.units.len();
+        for (path, d) in &report.diagnostics {
+            failures.push(format!(
+                "{}: {path}:{:?}: {} {}",
+                design.name, d.span.range, d.code, d.message
+            ));
+        }
+    }
+    assert!(units > 0);
+    assert!(
+        failures.is_empty(),
+        "{} designs, {} problems:\n{}",
+        designs.len(),
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// Permuting the source order of any corpus design leaves the HIR dump,
+/// bodies included, unchanged.
+#[test]
+fn corpus_hir_dump_ignores_file_order() {
+    let mut failures = Vec::new();
+    for design in &designs() {
+        let n = design.files.len();
+        let natural: Vec<usize> = (0..n).collect();
+        let expected = dump::hir(&lower(design, &natural), None, true);
+        let mut orders = vec![natural.iter().rev().copied().collect::<Vec<_>>()];
+        orders.extend((1..=3).map(|seed| permutation(n, seed)));
+        for order in orders {
+            if dump::hir(&lower(design, &order), None, true) != expected {
                 failures.push(format!("{}: dump differs for order {order:?}", design.name));
             }
         }
