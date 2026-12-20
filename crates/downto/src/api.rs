@@ -106,6 +106,7 @@ impl Default for Database {
                 .ingredient::<resolve::decl_kind_query>()
                 .ingredient::<resolve::spec_tokens_query>()
                 .ingredient::<resolve::instantiated_query>()
+                .ingredient::<resolve::subtype_mark_query>()
                 .ingredient::<resolve::resolve_unit_query>()
                 .ingredient::<resolve::resolve_body_query>()
                 .build(),

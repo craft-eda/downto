@@ -2298,7 +2298,22 @@ impl<'a> Walker<'a> {
                 }
             }
         } else if PREDEFINED_ATTRIBUTES.contains(&d.as_str()) {
-            self.record(site, d, Res::PredefinedAttribute);
+            self.record(site.clone(), d, Res::PredefinedAttribute);
+            // 'RANGE and 'REVERSE_RANGE need an array prefix (LRM 16.2.3).
+            if matches!(d.as_str(), "range" | "reverse_range")
+                && let Den::Defs(defs) = prefix
+                && let [def] = defs.as_slice()
+                && super::visible::is_scalar_type(self.db, self.project, def)
+            {
+                self.issue(
+                    code::WRONG_KIND,
+                    site,
+                    format!(
+                        "the prefix of '{d} must be an array, not scalar {}",
+                        what(self.db, def)
+                    ),
+                );
+            }
         } else {
             self.record(site.clone(), d, Res::Unresolved);
             if !quiet {

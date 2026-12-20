@@ -935,3 +935,60 @@ fn select_depth(
         }
     }
 }
+
+/// The type mark of a subtype declaration, resolved where it is written.
+/// A query of its own, so that a name using the subtype in another unit
+/// depends on the mark alone.
+#[salsa::tracked(returns(clone))]
+pub fn subtype_mark_query(
+    db: &dyn Db,
+    project: Project,
+    _file: crate::db::SourceFile,
+    key: DeclKey,
+) -> Option<Def> {
+    let (it, d) = decl_of(db, &key)?;
+    if !matches!(it.tree().decl(d).kind, DeclKind::Subtype) {
+        return None;
+    }
+    let exprs = super::data::exprs(db, key.arena);
+    let crate::hir::DeclData::Subtype(e) = exprs.decl(d) else {
+        return None;
+    };
+    let path = match exprs.expr(*e) {
+        crate::hir::Expr::Subtype(si) => super::data::name_path(&exprs, si.mark),
+        _ => super::data::name_path(&exprs, *e),
+    }?;
+    let (region, pos) = table(db, key.arena)
+        .at
+        .get(d.0 as usize)
+        .copied()
+        .unwrap_or((ItemTree::ROOT, Pos::END));
+    resolve_path(db, project, Frame::new(key.arena, region, pos), &path)
+}
+
+/// Whether a type or subtype declaration denotes a scalar type: an
+/// enumeration, integer, floating or physical type, or a subtype of one.
+pub(crate) fn is_scalar_type(db: &dyn Db, project: Project, def: &Def) -> bool {
+    let mut def = def.clone();
+    for _ in 0..16 {
+        let Def::Decl(k) = &def else { return false };
+        if k.instance.is_some() {
+            return false;
+        }
+        match decl_kind(db, &def) {
+            Some(DeclKind::Type(
+                crate::hir::TypeKind::Enumeration
+                | crate::hir::TypeKind::Range
+                | crate::hir::TypeKind::Physical,
+            )) => return true,
+            Some(DeclKind::Subtype) => {
+                match subtype_mark_query(db, project, k.arena.unit().file, k.clone()) {
+                    Some(next) => def = next,
+                    None => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}

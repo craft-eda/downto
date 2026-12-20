@@ -48,6 +48,7 @@ pub use report::{
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
 pub use visible::{
     Imported, Visible, alias_members_query, decl_kind_query, imported_query, resolve_name_query,
+    subtype_mark_query,
 };
 pub use walk::{resolve_body_query, resolve_unit_query};
 
