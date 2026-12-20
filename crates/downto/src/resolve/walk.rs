@@ -880,6 +880,21 @@ impl<'a> Walker<'a> {
             };
             let site = Site::Item(self.arena, d, i as u32);
             let defs = self.designated(f, designator, *class);
+            // Each designator must denote a named entity of the class
+            // (LRM 7.2).
+            if let (Some(c), [first, ..]) = (class, defs.as_slice())
+                && !defs.iter().any(|def| self.of_class(def, *c))
+            {
+                self.issue(
+                    code::WRONG_KIND,
+                    site.clone(),
+                    format!(
+                        "{designator} denotes {}, not a named entity of class {}",
+                        what(self.db, first),
+                        class_word(*c)
+                    ),
+                );
+            }
             match defs.as_slice() {
                 [] => {
                     self.record(site.clone(), designator, Res::Unresolved);
@@ -951,6 +966,73 @@ impl<'a> Walker<'a> {
             out.retain(|d| !matches!(d, Def::Unit(_)));
         }
         out
+    }
+
+    /// Whether a named entity belongs to an entity class (LRM 7.2). Aliases
+    /// and implicit declarations, whose class is that of what they denote,
+    /// and the PSL classes are not checked.
+    fn of_class(&self, def: &Def, class: crate::hir::EntityClass) -> bool {
+        use crate::hir::EntityClass as C;
+        use crate::hir::ObjectClass as O;
+        let unit = |k: UnitKind| matches!(def, Def::Unit(u) if unit_kind(self.db, *u) == Some(k));
+        let kind = match def {
+            Def::Decl(_) => decl_kind(self.db, def),
+            Def::Unit(_) => None,
+            _ => return true,
+        };
+        let object =
+            |o: O| matches!(kind, Some(DeclKind::InterfaceObject { class, .. }) if class == o);
+        match kind {
+            Some(DeclKind::Alias { .. }) => return true,
+            None if !matches!(def, Def::Unit(_)) => return true,
+            _ => {}
+        }
+        match class {
+            C::Entity => unit(UnitKind::Entity),
+            C::Architecture => unit(UnitKind::Architecture),
+            C::Configuration => unit(UnitKind::Configuration),
+            C::Package => {
+                unit(UnitKind::Package)
+                    || unit(UnitKind::PackageInstance)
+                    || matches!(
+                        kind,
+                        Some(DeclKind::Package { .. } | DeclKind::PackageInstance)
+                    )
+            }
+            C::Procedure => matches!(
+                kind,
+                Some(
+                    DeclKind::Subprogram {
+                        function: false,
+                        ..
+                    } | DeclKind::InterfaceSubprogram {
+                        function: false,
+                        ..
+                    }
+                )
+            ),
+            C::Function => matches!(
+                kind,
+                Some(
+                    DeclKind::Subprogram { function: true, .. }
+                        | DeclKind::InterfaceSubprogram { function: true, .. }
+                )
+            ),
+            C::Type => matches!(kind, Some(DeclKind::Type(_) | DeclKind::InterfaceType)),
+            C::Subtype => matches!(kind, Some(DeclKind::Subtype)),
+            C::Constant => matches!(kind, Some(DeclKind::Constant { .. })) || object(O::Constant),
+            C::Signal => {
+                matches!(kind, Some(DeclKind::Signal(_) | DeclKind::Guard)) || object(O::Signal)
+            }
+            C::Variable => matches!(kind, Some(DeclKind::Variable { .. })) || object(O::Variable),
+            C::File => matches!(kind, Some(DeclKind::File)) || object(O::File),
+            C::Component => matches!(kind, Some(DeclKind::Component)),
+            C::Label => matches!(kind, Some(DeclKind::Label(_))),
+            C::Literal => matches!(kind, Some(DeclKind::EnumLiteral)),
+            C::Units => matches!(kind, Some(DeclKind::PhysicalUnit { .. })),
+            C::Group => matches!(kind, Some(DeclKind::Group)),
+            C::Property | C::Sequence => true,
+        }
     }
 
     fn own_formals(&self, region: Option<RegionId>, list: ListKind) -> Formals {
@@ -2547,4 +2629,29 @@ enum Decorated {
     Yes,
     Later,
     No,
+}
+
+fn class_word(c: crate::hir::EntityClass) -> &'static str {
+    use crate::hir::EntityClass as C;
+    match c {
+        C::Entity => "entity",
+        C::Architecture => "architecture",
+        C::Configuration => "configuration",
+        C::Procedure => "procedure",
+        C::Function => "function",
+        C::Package => "package",
+        C::Type => "type",
+        C::Subtype => "subtype",
+        C::Constant => "constant",
+        C::Signal => "signal",
+        C::Variable => "variable",
+        C::Component => "component",
+        C::Label => "label",
+        C::Literal => "literal",
+        C::Units => "units",
+        C::Group => "group",
+        C::File => "file",
+        C::Property => "property",
+        C::Sequence => "sequence",
+    }
 }
