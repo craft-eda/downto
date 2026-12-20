@@ -63,7 +63,7 @@ mod db;
 pub mod dump;
 mod elab;
 mod eval;
-mod hir;
+pub mod hir;
 pub mod index;
 mod infer;
 mod ir;

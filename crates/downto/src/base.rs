@@ -27,6 +27,11 @@ impl Name {
         }
         Self(spelling.chars().map(fold_char).collect::<String>().into())
     }
+    /// A character literal used as a designator, such as `'A'`. Character
+    /// literals never fold, so `'A'` differs from `'a'`.
+    pub fn character(spelling: &str) -> Self {
+        Self(spelling.into())
+    }
     /// The folded spelling: lower case for basic identifiers, verbatim otherwise.
     pub fn as_str(&self) -> &str {
         &self.0

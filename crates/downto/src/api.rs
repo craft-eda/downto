@@ -4,8 +4,10 @@
 //!
 //! The older single-request binding API ([`crate::Session`]) is separate and
 //! unchanged; it will become a shim over these queries.
-use crate::base::{FileId, Name};
+use crate::base::{FileId, Name, Span};
 use crate::db::{Db, Options, Origin, Project, SourceFile, parse};
+use crate::hir;
+pub use crate::hir::{BodyKind, HirBody, HirReport, HirUnit};
 use crate::index;
 use salsa::Setter;
 use std::collections::BTreeMap;
@@ -50,6 +52,12 @@ impl Default for Database {
                 .ingredient::<index::secondaries>()
                 .ingredient::<index::context_of>()
                 .ingredient::<index::report>()
+                .ingredient::<hir::lower_unit_query>()
+                .ingredient::<hir::item_tree_query>()
+                .ingredient::<hir::decl_exprs_query>()
+                .ingredient::<hir::bodies_query>()
+                .ingredient::<hir::lower_body_query>()
+                .ingredient::<hir::body_query>()
                 .build(),
             executions: Arc::default(),
         }
@@ -177,5 +185,136 @@ impl Session {
     /// The architectures and package body of a primary unit, sorted.
     pub fn secondaries(&self, primary: &UnitId) -> Vec<UnitId> {
         index::secondaries(&self.db, self.project, primary.clone()).to_vec()
+    }
+}
+
+impl Session {
+    /// Lower every indexed design unit and all of its bodies.
+    pub fn hir(&self) -> HirReport {
+        let db = &self.db;
+        let mut report = HirReport::default();
+        let mut keyed = Vec::new();
+        for &file in self.files.values() {
+            let path = file.path(db);
+            let library = file.library(db);
+            for d in &parse(db, file).diagnostics {
+                report.diagnostics.push((path.clone(), Diagnostic::from(d)));
+            }
+            for stub in &index::file_units(db, file).units {
+                let unit = index::UnitSource {
+                    file,
+                    ast: stub.ast,
+                };
+                let (primary, secondary) = match stub.kind {
+                    UnitKind::Architecture => (
+                        stub.target
+                            .as_ref()
+                            .map_or(stub.name.clone(), |t| t.name.clone()),
+                        Some(stub.name.clone()),
+                    ),
+                    _ => (stub.name.clone(), None),
+                };
+                let id = UnitId {
+                    library: library.clone(),
+                    kind: stub.kind,
+                    primary,
+                    secondary,
+                };
+                let rank = match stub.kind {
+                    UnitKind::Architecture => 1,
+                    UnitKind::PackageBody => 2,
+                    _ => 0,
+                };
+                let key = (
+                    id.library.clone(),
+                    id.primary.clone(),
+                    rank,
+                    id.secondary.clone(),
+                    path.clone(),
+                    stub.ordinal,
+                );
+                let (exprs, map) = hir::decl_exprs_with_source_map(db, unit);
+                let tree = hir::item_tree(db, unit);
+                let mut problems = map.problems.clone();
+                let bodies = hir::bodies(db, unit)
+                    .iter()
+                    .map(|&b| self.hir_body(b, &tree, &mut problems))
+                    .collect();
+                for p in problems {
+                    let span = Span {
+                        source: file.id(db),
+                        range: p.range,
+                    };
+                    report
+                        .diagnostics
+                        .push((path.clone(), Diagnostic::error(p.code, span, p.message)));
+                }
+                keyed.push((
+                    key,
+                    HirUnit {
+                        id,
+                        file: file.id(db),
+                        path: path.clone(),
+                        tree,
+                        exprs,
+                        map,
+                        bodies,
+                    },
+                ));
+            }
+        }
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        report.units = keyed.into_iter().map(|(_, u)| u).collect();
+        report.diagnostics.sort_by(|(pa, a), (pb, b)| {
+            (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
+                pb,
+                b.span.range.start,
+                b.span.range.end,
+                b.code,
+                &b.message,
+            ))
+        });
+        report.diagnostics.dedup();
+        report
+    }
+
+    fn hir_body(
+        &self,
+        id: hir::BodyId,
+        owner: &hir::ItemTree,
+        problems: &mut Vec<hir::Problem>,
+    ) -> HirBody {
+        let db = &self.db;
+        let (body, map) = hir::body_with_source_map(db, id);
+        problems.extend(map.problems.iter().cloned());
+        let (kind, ast) = match id {
+            hir::BodyId::Concurrent(_) => (BodyKind::Concurrent, None),
+            hir::BodyId::Process(_, ast) => (BodyKind::Process, Some(ast)),
+            hir::BodyId::Subprogram(_, ast) => (BodyKind::Procedure, Some(ast)),
+        };
+        let decl = ast.and_then(|a| {
+            owner.decls_of_ast(a).map(|d| owner.decl(d)).find(|d| {
+                matches!(
+                    d.kind,
+                    hir::DeclKind::Label(_) | hir::DeclKind::Subprogram { .. }
+                )
+            })
+        });
+        let kind = match decl.map(|d| &d.kind) {
+            Some(hir::DeclKind::Subprogram { function: true, .. }) => BodyKind::Function,
+            _ => kind,
+        };
+        let nested = hir::nested_bodies(&body, id.unit())
+            .into_iter()
+            .map(|n| self.hir_body(n, &body.locals, problems))
+            .collect();
+        HirBody {
+            kind,
+            name: decl.and_then(|d| d.name.clone()),
+            ast,
+            body,
+            map,
+            nested,
+        }
     }
 }
