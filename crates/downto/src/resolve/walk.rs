@@ -1,5 +1,6 @@
 //! Resolution of every name use of a unit's declarations and of each body.
 use super::data::{Exprs, Items, exprs, items, name_path, stub, unit_kind};
+use super::conform::spec_tokens;
 use super::imports::{conflict_message, region_imports};
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
@@ -74,6 +75,7 @@ pub fn resolve_unit_query(
     let mut w = Walker::new(db, project, arena);
     w.imports_of_arena();
     w.duplicates();
+    w.completions();
     w.declarations();
     w.unit_regions(unit);
     w.targets(unit);
@@ -95,6 +97,7 @@ pub fn resolve_body_query(
     let mut w = Walker::new(db, project, arena);
     w.imports_of_arena();
     w.duplicates();
+    w.completions();
     w.declarations();
     let body = hir::body(db, id);
     let top = match id {
@@ -169,6 +172,8 @@ struct Walker<'a> {
     overlay: Option<Frame>,
     /// The loop statements enclosing the statement being walked.
     loops: Vec<StmtId>,
+    /// Declarations reported as duplicates, which need no completion.
+    duplicated: std::collections::HashSet<DeclId>,
     out: Resolved,
 }
 
@@ -184,6 +189,7 @@ impl<'a> Walker<'a> {
             body: None,
             overlay: None,
             loops: Vec::new(),
+            duplicated: Default::default(),
             out: Resolved::default(),
         }
     }
@@ -331,6 +337,190 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Every subprogram declaration, deferred constant and protected type
+    /// declaration whose completion belongs to a region of this arena has
+    /// one there (LRM 4.2, 4.3, 4.7, 5.6.3), and the completion conforms
+    /// to it (LRM 4.10). A package with no body in the project is not
+    /// checked: its body may be analysed into the library later.
+    fn completions(&mut self) {
+        let tree = self.items.tree().clone();
+        // (arena and region of the declarations, region of their
+        // completions here, whether the completion region is the same).
+        let mut pairs: Vec<(Arena, RegionId, RegionId, bool)> = Vec::new();
+        for (i, region) in tree.regions.iter().enumerate() {
+            let r = RegionId(i as u32);
+            let holds = match &region.owner {
+                Owner::Interface(_) => false,
+                Owner::Unit(kind) => !matches!(kind, UnitKind::Package | UnitKind::PackageInstance),
+                Owner::Decl(d) => !matches!(
+                    tree.decl(*d).kind,
+                    DeclKind::Package { .. }
+                        | DeclKind::Type(TypeKind::Protected | TypeKind::Record)
+                        | DeclKind::Component
+                ),
+                _ => true,
+            };
+            if holds {
+                pairs.push((self.arena, r, r, true));
+            }
+        }
+        let package = match self.arena {
+            Arena::Unit(u) if unit_kind(self.db, u) == Some(UnitKind::PackageBody) => {
+                extended_unit(self.db, self.project, u, UnitKind::PackageBody).map(Arena::Unit)
+            }
+            _ => None,
+        };
+        if let Some(p) = package {
+            pairs.push((p, ItemTree::ROOT, ItemTree::ROOT, false));
+        }
+        // Nested package bodies and protected type bodies complete the
+        // declaration of their name in the same region, or for a body in a
+        // package body, in the package.
+        for (i, decl) in tree.decls.iter().enumerate() {
+            let spec = match decl.kind {
+                DeclKind::PackageBody => |k: &DeclKind| matches!(k, DeclKind::Package { .. }),
+                DeclKind::Type(TypeKind::ProtectedBody) => {
+                    |k: &DeclKind| matches!(k, DeclKind::Type(TypeKind::Protected))
+                }
+                _ => continue,
+            };
+            let (Some(name), Some(body_region)) = (&decl.name, decl.region) else {
+                continue;
+            };
+            let parent = self.frame_of(DeclId(i as u32)).scope.region;
+            let mut found = find_named(&tree, parent, name, spec).map(|s| (self.arena, s));
+            if found.is_none()
+                && parent == ItemTree::ROOT
+                && let Some(p) = package
+            {
+                let pt = items(self.db, p);
+                found = find_named(pt.tree(), ItemTree::ROOT, name, spec).map(|s| (p, s));
+            }
+            if let Some((arena, s)) = found {
+                let st = items(self.db, arena);
+                if let Some(r) = st.tree().decl(s).region {
+                    pairs.push((arena, r, body_region, false));
+                }
+            }
+        }
+        for (arena, spec_region, body_region, same) in pairs {
+            self.complete(&tree, arena, spec_region, body_region, same);
+        }
+    }
+
+    fn complete(
+        &mut self,
+        tree: &ItemTree,
+        arena: Arena,
+        spec_region: RegionId,
+        body_region: RegionId,
+        same: bool,
+    ) {
+        let spec_items = items(self.db, arena);
+        let st = spec_items.tree();
+        let spec_table = table(self.db, arena);
+        let bodies: Vec<DeclId> = tree
+            .region(body_region)
+            .entries
+            .iter()
+            .filter_map(|e| match e.kind {
+                EntryKind::Decl(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        for e in &st.region(spec_region).entries {
+            let EntryKind::Decl(s) = e.kind else { continue };
+            if arena == self.arena && self.duplicated.contains(&s) {
+                continue;
+            }
+            let sd = st.decl(s);
+            let Some(name) = &sd.name else { continue };
+            let after = |b: DeclId| !same || tree.decl(b).ordinal > sd.ordinal;
+            let named = |b: &DeclId| tree.decl(*b).name.as_ref() == Some(name) && after(*b);
+            let Some(spec_key) = spec_table.key(s).cloned() else {
+                continue;
+            };
+            match sd.kind {
+                DeclKind::Subprogram {
+                    function,
+                    form: crate::hir::SubprogramForm::Declaration,
+                    ..
+                } => {
+                    let wanted = shape(st, s);
+                    let body = bodies.iter().copied().filter(named).find(|&b| {
+                        matches!(tree.decl(b).kind, DeclKind::Subprogram {
+                            function: f,
+                            form: crate::hir::SubprogramForm::Body,
+                            ..
+                        } if f == function)
+                            && shape(tree, b) == wanted
+                    });
+                    match body {
+                        None => {
+                            let what = if function { "function" } else { "procedure" };
+                            self.missing(spec_key, format!("{what} {name} has no body"));
+                        }
+                        Some(b) => self.conforms(b, &spec_key, || {
+                            format!("the body of {name} does not conform to its declaration")
+                        }),
+                    }
+                }
+                DeclKind::Constant { deferred: true } if !same => {
+                    let full = bodies.iter().copied().filter(named).find(|&b| {
+                        matches!(tree.decl(b).kind, DeclKind::Constant { deferred: false })
+                    });
+                    match full {
+                        None => self.missing(
+                            spec_key,
+                            format!("deferred constant {name} has no full declaration"),
+                        ),
+                        Some(b) => self.conforms(b, &spec_key, || {
+                            format!(
+                                "the subtype of constant {name} does not conform to its deferred declaration"
+                            )
+                        }),
+                    }
+                }
+                DeclKind::Type(TypeKind::Protected) => {
+                    let has_body = bodies.iter().copied().filter(named).any(|b| {
+                        matches!(tree.decl(b).kind, DeclKind::Type(TypeKind::ProtectedBody))
+                    });
+                    if !has_body {
+                        self.missing(spec_key, format!("protected type {name} has no body"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn missing(&mut self, key: super::DeclKey, message: String) {
+        self.out.issues.push(Issue {
+            code: code::MISSING_COMPLETION,
+            site: Site::Decl(key),
+            message,
+            related: Vec::new(),
+        });
+    }
+
+    /// Report a completion `b` of this arena that does not conform to the
+    /// declaration `spec`.
+    fn conforms(&mut self, b: DeclId, spec: &super::DeclKey, message: impl Fn() -> String) {
+        let key = self.key(b);
+        let (Some(ours), Some(theirs)) = (spec_tokens(self.db, &key), spec_tokens(self.db, spec))
+        else {
+            return;
+        };
+        if ours != theirs {
+            self.out.issues.push(Issue {
+                code: code::NONCONFORMING,
+                site: Site::Decl(key),
+                message: message(),
+                related: vec![(Site::Decl(spec.clone()), "declared here".to_owned())],
+            });
+        }
+    }
+
     /// The parameter and result type profile of a subprogram declaration,
     /// with each type mark resolved where it is written, and whether it is
     /// a function and a body. Two specifications or two bodies of one
@@ -405,6 +595,7 @@ impl<'a> Walker<'a> {
         } else {
             code::DUPLICATE
         };
+        self.duplicated.insert(later);
         let site = Site::Decl(self.key(later));
         self.out.issues.push(Issue {
             code,
@@ -2206,4 +2397,37 @@ fn completes(earlier: &DeclKind, later: &DeclKind) -> bool {
             DeclKind::Constant { deferred: false }
         )
     ) || matches!(earlier, DeclKind::Type(TypeKind::Incomplete))
+}
+
+/// The declaration named `name` of a kind `spec` accepts in `region`.
+fn find_named(
+    tree: &ItemTree,
+    region: RegionId,
+    name: &Name,
+    spec: fn(&DeclKind) -> bool,
+) -> Option<DeclId> {
+    tree.region(region).entries.iter().find_map(|e| match e.kind {
+        EntryKind::Decl(d) if tree.decl(d).name.as_ref() == Some(name) && spec(&tree.decl(d).kind) => {
+            Some(d)
+        }
+        _ => None,
+    })
+}
+
+/// The type marks of a subprogram's parameters and result as written, by
+/// their final segment: enough to pair a body with its declaration among
+/// overloads, as the type stage would by profile.
+fn shape(tree: &ItemTree, d: DeclId) -> (Vec<Option<Name>>, Option<Name>) {
+    let last = |m: &Option<crate::hir::Mark>| -> Option<Name> {
+        match m.as_ref()?.path.as_ref()?.last()? {
+            crate::hir::Seg::Name(n) => Some(n.clone()),
+            crate::hir::Seg::All => None,
+        }
+    };
+    let params = tree
+        .parameters(d)
+        .into_iter()
+        .map(|p| last(&tree.decl(p).mark))
+        .collect();
+    (params, last(&tree.decl(d).mark))
 }

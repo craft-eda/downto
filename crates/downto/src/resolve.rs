@@ -25,6 +25,8 @@
 //! typing. Overloadable declarations accumulate as candidate sets: profiles
 //! decide between them in the types stage. Positions become byte ranges only
 //! in [`report`].
+mod conform;
+pub use conform::spec_tokens_query;
 mod data;
 mod imports;
 mod report;
@@ -83,6 +85,11 @@ pub mod code {
     pub const WRONG_KIND: &str = "DT0218";
     /// A named association names no formal of the instantiated unit.
     pub const NO_SUCH_FORMAL: &str = "DT0219";
+    /// A subprogram declaration, deferred constant or protected type
+    /// declaration has no completion where the language requires one.
+    pub const MISSING_COMPLETION: &str = "DT0220";
+    /// A completion does not conform to its declaration.
+    pub const NONCONFORMING: &str = "DT0221";
 }
 
 /// The holder of declarations: the item tree of a design unit, or the local

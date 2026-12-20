@@ -104,6 +104,7 @@ impl Default for Database {
                 .ingredient::<resolve::alias_members_query>()
                 .ingredient::<resolve::imported_query>()
                 .ingredient::<resolve::decl_kind_query>()
+                .ingredient::<resolve::spec_tokens_query>()
                 .ingredient::<resolve::resolve_unit_query>()
                 .ingredient::<resolve::resolve_body_query>()
                 .build(),
