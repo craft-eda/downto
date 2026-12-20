@@ -541,7 +541,9 @@ fn stray_ends_stay_linear() {
 }
 
 /// Stray `end`s separated by nested constructs, alternating construct kinds,
-/// and stray ends in generate bodies: each must parse in linear time.
+/// and stray ends in generate bodies: each stray is reported once. The
+/// lookahead step count for the same shapes is bounded by the input length in
+/// `parser::grammar::statements::tests::stray_end_lookahead_is_linear`.
 #[test]
 fn stray_end_shapes_stay_linear() {
     let n = 100_000;
@@ -575,13 +577,50 @@ fn stray_end_shapes_stay_linear() {
         ),
     ];
     for (name, text, strays) in &shapes {
-        let start = std::time::Instant::now();
-        let r = parsed(text);
-        let elapsed = start.elapsed();
-        assert_eq!(r.diagnostics.len(), *strays, "{name}");
-        assert!(
-            elapsed < std::time::Duration::from_secs(10),
-            "{name}: {elapsed:?}"
-        );
+        assert_eq!(parsed(text).diagnostics.len(), *strays, "{name}");
     }
+}
+
+/// The byte ranges, as `(start, end)`, of the stray `end`s reported for a
+/// tree fixture.
+fn stray_end_ranges(fixture: &str) -> Vec<(usize, usize)> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/lit/tree")
+        .join(fixture)
+        .with_extension("vhd");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let r = parsed(&text);
+    assert!(!r.diagnostics.is_empty(), "{fixture}");
+    assert!(
+        r.diagnostics
+            .iter()
+            .all(|d| d.message == "'end' closes no open statement"),
+        "{fixture}: {:?}",
+        r.diagnostics
+    );
+    r.diagnostics
+        .iter()
+        .map(|d| (d.span.range.start, d.span.range.end))
+        .collect()
+}
+
+#[test]
+fn gen_extra_end_run_in_body() {
+    assert_eq!(stray_end_ranges("gen_extra_end_run_in_body"), [(116, 119)]);
+}
+
+#[test]
+fn gen_extra_end_run_in_if_alternative() {
+    assert_eq!(
+        stray_end_ranges("gen_extra_end_run_in_if_alternative"),
+        [(117, 120)]
+    );
+}
+
+#[test]
+fn seq_stray_ends_around_nested_constructs() {
+    assert_eq!(
+        stray_end_ranges("seq_stray_ends_around_nested_constructs"),
+        [(111, 114), (131, 134), (152, 155), (172, 175)]
+    );
 }
