@@ -269,3 +269,32 @@ end;
         assert!(!equal, "{edit} left the item trees equal");
     }
 }
+
+/// Alias and subprogram instantiation signatures record their marks, so an
+/// alias of an overloaded subprogram resolves from the item tree alone.
+#[test]
+fn signatures_record_their_marks() {
+    let r = report(&[(
+        "p.vhd",
+        "package p is
+  alias plus is \"+\" [work.p.vec, work.p.vec return integer];
+  alias put is write [line, t'base];
+  alias s is sig;
+  procedure sw is new swap [bit, bit];
+end package;
+",
+    )]);
+    let t = &unit(&r, "Package", "work.p").tree;
+    let plus = t.decl(id(t, "plus")).signature.clone().unwrap();
+    assert_eq!(
+        plus.params,
+        [mark(&["work", "p", "vec"]).unwrap(), mark(&["work", "p", "vec"]).unwrap()]
+    );
+    assert_eq!(plus.result, mark(&["integer"]));
+    let put = t.decl(id(t, "put")).signature.clone().unwrap();
+    assert_eq!(put.params, [mark(&["line"]).unwrap(), Mark { path: None }]);
+    assert_eq!(put.result, None);
+    assert_eq!(t.decl(id(t, "s")).signature, None);
+    let sw = t.decl(id(t, "sw")).signature.clone().unwrap();
+    assert_eq!(sw.params, [mark(&["bit"]).unwrap(), mark(&["bit"]).unwrap()]);
+}

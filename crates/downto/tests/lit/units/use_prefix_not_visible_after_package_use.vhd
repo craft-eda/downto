@@ -1,7 +1,8 @@
--- A prefix that no library clause or use clause makes visible is still
--- DT0200 after a use clause that selects from a package.
+-- A prefix that no earlier use clause could make visible is DT0200: naming
+-- a library unit itself, without a suffix or `all`, makes no member
+-- visible.
 -- RUN: not downto units outer.vhd user.vhd 2>&1 | FileCheck %s
--- CHECK: user.vhd:26..32: error[DT0200]: library nosuch is not visible here
+-- CHECK: user.vhd:20..26: error[DT0200]: library nosuch is not visible here
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: outer.vhd
 package outer is
@@ -10,6 +11,6 @@ package outer is
   end package;
 end package;
 -- FILE: user.vhd
-use work.outer.inner;
+use work.outer;
 use nosuch.all;
 entity user is end;
