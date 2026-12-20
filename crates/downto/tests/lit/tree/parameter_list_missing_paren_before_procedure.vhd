@@ -1,0 +1,64 @@
+package p is
+  procedure q(a : integer;
+  procedure r(b : integer);
+  function f return integer;
+end package;
+-- RUN: not downto tree %s 2>&1 | FileCheck %s
+-- CHECK: PackageDeclaration@0..109
+-- CHECK-NEXT: Package@0..7 package
+-- CHECK-NEXT: DefiningName@8..9
+-- CHECK-NEXT: Identifier@8..9 p
+-- CHECK-NEXT: Is@10..12 is
+-- CHECK-NEXT: DeclarativePart@15..96
+-- CHECK-NEXT: SubprogramDeclaration@15..39
+-- CHECK-NEXT: SubprogramSpecification@15..39
+-- CHECK-NEXT: Procedure@15..24 procedure
+-- CHECK-NEXT: DefiningName@25..26
+-- CHECK-NEXT: Identifier@25..26 q
+-- CHECK-NEXT: ParameterList@26..39
+-- CHECK-NEXT: InterfaceList@26..39
+-- CHECK-NEXT: LeftParen@26..27 (
+-- CHECK-NEXT: InterfaceObjectDeclaration@27..38
+-- CHECK-NEXT: IdentifierList@27..28
+-- CHECK-NEXT: DefiningName@27..28
+-- CHECK-NEXT: Identifier@27..28 a
+-- CHECK-NEXT: Colon@29..30 :
+-- CHECK-NEXT: SubtypeIndication@31..38
+-- CHECK-NEXT: SimpleName@31..38
+-- CHECK-NEXT: Identifier@31..38 integer
+-- CHECK-NEXT: Semicolon@38..39 ;
+-- CHECK-NEXT: RightParen@39..39 missing
+-- CHECK-NEXT: Semicolon@39..39 missing
+-- CHECK-NEXT: SubprogramDeclaration@42..67
+-- CHECK-NEXT: SubprogramSpecification@42..66
+-- CHECK-NEXT: Procedure@42..51 procedure
+-- CHECK-NEXT: DefiningName@52..53
+-- CHECK-NEXT: Identifier@52..53 r
+-- CHECK-NEXT: ParameterList@53..66
+-- CHECK-NEXT: InterfaceList@53..66
+-- CHECK-NEXT: LeftParen@53..54 (
+-- CHECK-NEXT: InterfaceObjectDeclaration@54..65
+-- CHECK-NEXT: IdentifierList@54..55
+-- CHECK-NEXT: DefiningName@54..55
+-- CHECK-NEXT: Identifier@54..55 b
+-- CHECK-NEXT: Colon@56..57 :
+-- CHECK-NEXT: SubtypeIndication@58..65
+-- CHECK-NEXT: SimpleName@58..65
+-- CHECK-NEXT: Identifier@58..65 integer
+-- CHECK-NEXT: RightParen@65..66 )
+-- CHECK-NEXT: Semicolon@66..67 ;
+-- CHECK-NEXT: SubprogramDeclaration@70..96
+-- CHECK-NEXT: SubprogramSpecification@70..95
+-- CHECK-NEXT: Function@70..78 function
+-- CHECK-NEXT: DefiningName@79..80
+-- CHECK-NEXT: Identifier@79..80 f
+-- CHECK-NEXT: Return@81..87 return
+-- CHECK-NEXT: SimpleName@88..95
+-- CHECK-NEXT: Identifier@88..95 integer
+-- CHECK-NEXT: Semicolon@95..96 ;
+-- CHECK-NEXT: End@97..100 end
+-- CHECK-NEXT: Package@101..108 package
+-- CHECK-NEXT: Semicolon@108..109 ;
+-- CHECK-NOT: error[
+-- CHECK: input.vhd:39..39: error[DT0101]: expected ')'
+-- CHECK-NOT: error[
