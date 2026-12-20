@@ -1,0 +1,3 @@
+-- An unreadable file is an I/O error with status 2.
+-- RUN: not --status 2 downto units absent.vhd 2>&1 | FileCheck %s
+-- CHECK: downto: absent.vhd:
