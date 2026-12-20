@@ -2,7 +2,8 @@
 //! only modules in earlier layers or in its own layer. Every path reaching
 //! the crate root in a module's sources counts, through `crate::` or
 //! `super::`, in `use` items and inline alike; aliasing the crate root is
-//! rejected. Root items
+//! rejected. Workspace crates sit in a layer too: `downto_stdlib` belongs to
+//! `api`, in any spelling. Root items
 //! defined in `lib.rs` belong to `base`; root re-exports belong to the module
 //! they come from.
 use std::collections::BTreeMap;
@@ -27,6 +28,10 @@ const LAYERS: &[&[&str]] = &[
     &["dump"],
     &["api"],
 ];
+
+/// Workspace crates and the lowest module that may name them; they sit in
+/// that module's layer.
+const CRATES: &[(&str, &str)] = &[("downto_stdlib", "api")];
 
 fn layer(module: &str) -> Option<usize> {
     LAYERS.iter().position(|l| l.contains(&module))
@@ -185,6 +190,18 @@ fn violations(module_path: &[&str], text: &str, roots: &BTreeMap<String, String>
         return vec![format!("module {module} is missing from the layer table")];
     };
     let mut out = Vec::new();
+    let code = code(text);
+    for (name, home) in CRATES {
+        let named = code.match_indices(name).any(|(i, _)| {
+            let before = code[..i].chars().next_back();
+            let after = code[i + name.len()..].chars().next();
+            let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !word(before) && !word(after)
+        });
+        if named && layer(home).is_some_and(|l| l > own) {
+            out.push(format!("{module} names the crate {name}, which only {home} may use"));
+        }
+    }
     for first in crate_paths(module_path, text) {
         if first == "crate" {
             out.push(format!("{module} aliases the crate root"));
