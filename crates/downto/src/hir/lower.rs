@@ -19,9 +19,10 @@ use super::stmt::{
     Waveform, Waveforms,
 };
 use super::tree::{
-    Decl, DeclId, DeclKind, Entities, EntityClass, Entry, EntryKind, Instances, ItemTree,
-    LabelClass, ListKind, Mode, ObjectClass, Owner, PackageActuals, Purity, Region, RegionId, Seg,
-    SignalKind, Src, SubprogramDefault, SubprogramForm, Target, TypeKind, UseClause,
+    Alternative, Decl, DeclId, DeclKind, Entities, EntityClass, Entry, EntryKind, GenerateKind,
+    Instances, ItemTree, LabelClass, ListKind, Mark, Mode, ObjectClass, Owner, PackageActuals,
+    Purity, Region, RegionId, Seg, SignalKind, Src, SubprogramDefault, SubprogramForm, Target,
+    TypeKind, UseClause,
 };
 use crate::Kind;
 use crate::base::Name;
@@ -215,6 +216,7 @@ impl<'a> Lower<'a> {
             sub,
             region: None,
             target: None,
+            mark: None,
         });
         self.data.push(data);
         self.tree.regions[region.0 as usize].entries.push(Entry {
@@ -292,6 +294,7 @@ impl<'a> Lower<'a> {
             UnitKind::Package => {
                 self.interfaces(root, &node);
                 if let Some(map) = child(&node, K::GenericMapAspect) {
+                    self.tree.set_generic_map(root);
                     let map = self.map_aspect(&map);
                     self.region_data[0] = RegionData::GenericMap(map);
                 }
@@ -404,7 +407,9 @@ impl<'a> Lower<'a> {
                         (ListKind::Parameter, _) => ObjectClass::Variable,
                     },
                 };
-                let subtype = self.subtype_opt(child(node, K::SubtypeIndication).as_ref());
+                let indication = child(node, K::SubtypeIndication);
+                let mark = type_mark(indication.as_ref());
+                let subtype = self.subtype_opt(indication.as_ref());
                 let default = after(node, Kind::Assign);
                 let init = default.as_ref().map(|d| self.expr(d));
                 let kind = DeclKind::InterfaceObject {
@@ -414,7 +419,11 @@ impl<'a> Lower<'a> {
                     bus: has_token(node, Kind::Bus),
                     default: init.is_some(),
                 };
+                let first = self.tree.decls.len();
                 self.names(region, node, kind, src, DeclData::Object { subtype, init });
+                for d in &mut self.tree.decls[first..] {
+                    d.mark = Some(mark.clone());
+                }
             }
             K::InterfaceTypeDeclaration => {
                 let name = defining_name(node);
@@ -450,6 +459,10 @@ impl<'a> Lower<'a> {
                     0,
                     DeclData::None,
                 );
+                if function {
+                    self.tree.decls[d.0 as usize].mark =
+                        Some(type_mark(after(&spec, Kind::Return).as_ref()));
+                }
                 let r = self.decl_region(region, d);
                 self.spec_interfaces(r, &spec);
                 let default = after(node, Kind::Is).map(|n| self.expr(&n));
@@ -741,6 +754,7 @@ impl<'a> Lower<'a> {
                 let r = self.decl_region(region, d);
                 self.interfaces(r, node);
                 if let Some(map) = child(node, K::GenericMapAspect) {
+                    self.tree.set_generic_map(r);
                     let map = self.map_aspect(&map);
                     self.data[d.0 as usize] = DeclData::Package {
                         uninstantiated: None,
@@ -1085,11 +1099,18 @@ impl<'a> Lower<'a> {
             0,
             DeclData::None,
         );
+        if function {
+            self.tree.decls[d.0 as usize].mark =
+                Some(type_mark(after(spec, Kind::Return).as_ref()));
+        }
         let r = self.decl_region(region, d);
         self.spec_interfaces(r, spec);
         let generic_map = header
             .and_then(|h| child(&h, K::GenericMapAspect))
             .map(|m| self.map_aspect(&m));
+        if generic_map.is_some() {
+            self.tree.set_generic_map(r);
+        }
         let result = after(spec, Kind::Return).map(|n| self.expr(&n));
         self.data[d.0 as usize] = DeclData::Subprogram {
             result,
@@ -1257,12 +1278,30 @@ impl<'a> Lower<'a> {
                     } else {
                         K::CaseGenerateAlternative
                     };
-                    for alt in s.children().filter(|n| n.kind() == alternative) {
+                    let kind = if s.kind() == K::IfGenerate {
+                        GenerateKind::If
+                    } else {
+                        GenerateKind::Case
+                    };
+                    let statement = ast;
+                    let generate_label = label_of(&s);
+                    for (position, alt) in
+                        s.children().filter(|n| n.kind() == alternative).enumerate()
+                    {
                         let Some(ast) = self.ast_id(&alt) else {
                             continue;
                         };
                         let label = label_of(&alt);
                         let r = self.region(Some(region), Owner::Alternative { ast, label });
+                        self.tree.set_alternative(
+                            r,
+                            Alternative {
+                                statement,
+                                label: generate_label.clone(),
+                                kind,
+                                position: position as u32,
+                            },
+                        );
                         if let Some(body) = child(&alt, K::GenerateStatementBody) {
                             self.block_body(r, &body);
                         }
@@ -2419,6 +2458,20 @@ fn tick_designator(node: &SyntaxNode) -> Option<Name> {
         }
     }
     None
+}
+
+/// The type mark of a subtype indication, or of a bare type mark such as a
+/// function's result.
+fn type_mark(node: Option<&SyntaxNode>) -> Mark {
+    let name = match node {
+        Some(n) if n.kind() == K::SubtypeIndication => n
+            .children()
+            .find(|c| is_name(c.kind()) || matches!(c.kind(), K::OperatorSymbol | K::Missing)),
+        other => other.cloned(),
+    };
+    Mark {
+        path: name.as_ref().and_then(target_path),
+    }
 }
 
 /// The class of the label of a statement of kind `kind`.

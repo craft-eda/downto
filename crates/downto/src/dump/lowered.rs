@@ -5,11 +5,11 @@
 //! iteratively, so chains of any length print without deep recursion.
 use crate::hir::{
     Actual, Assoc, Binding, Body, Choice, Constraint, Decl, DeclData, DeclExprs, DeclKind, Delay,
-    Direction, ElementAssoc, Entities, EntityAspect, EntryKind, Expr, ExprId, ExternalClass, Index,
-    Instances, InstantiatedUnit, ItemTree, LabelClass, ListKind, Literal, Mode, ObjectClass, Owner,
-    PackageActuals, PathKind, Purity, RegionData, RegionId, Resolution, Scheme, Seg, Sensitivity,
-    SignalKind, Signals, Signature, StmtId, StmtKind, SubprogramDefault, SubprogramForm, TypeDef,
-    TypeKind, Values, Waveform, Waveforms,
+    Direction, ElementAssoc, Entities, EntityAspect, EntryKind, Expr, ExprId, ExternalClass,
+    GenerateKind, Index, Instances, InstantiatedUnit, ItemTree, LabelClass, ListKind, Literal,
+    Mark, Mode, ObjectClass, Owner, PackageActuals, PathKind, Purity, RegionData, RegionId,
+    Resolution, Scheme, Seg, Sensitivity, SignalKind, Signals, Signature, StmtId, StmtKind,
+    SubprogramDefault, SubprogramForm, TypeDef, TypeKind, Values, Waveform, Waveforms,
 };
 use crate::hir::{BodyKind, HirBody, HirReport, HirUnit};
 use crate::index::FileAstId;
@@ -59,7 +59,11 @@ fn print_unit(out: &mut String, unit: &HirUnit, bodies: bool, with_digest: bool)
     if let Some(arch) = &id.secondary {
         let _ = write!(out, "({arch})");
     }
-    let _ = writeln!(out, " {} {}", id.kind.word(), unit.path);
+    let _ = write!(out, " {} {}", id.kind.word(), unit.path);
+    if unit.tree.has_generic_map(ItemTree::ROOT) {
+        out.push_str(" [mapped]");
+    }
+    out.push('\n');
     if with_digest {
         let _ = writeln!(out, "  digest {:016x}", digest(unit));
     }
@@ -173,6 +177,21 @@ fn opt_name(name: &Option<crate::base::Name>) -> String {
         .map_or_else(|| "<missing>".to_owned(), |n| n.to_string())
 }
 
+/// A type mark path joined by dots, or `?` when it has none.
+fn mark_text(mark: &Mark) -> String {
+    match &mark.path {
+        Some(segs) => segs
+            .iter()
+            .map(|s| match s {
+                Seg::Name(n) => n.to_string(),
+                Seg::All => "all".to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("."),
+        None => "?".to_owned(),
+    }
+}
+
 /// The word for a label class in label declarations.
 fn label_word(class: LabelClass) -> &'static str {
     match class {
@@ -232,10 +251,20 @@ impl Printer<'_> {
                 Owner::ForGenerate { ast } => {
                     format!("for-generate {}", self.label(*ast).unwrap_or_default())
                 }
-                Owner::Alternative { label, .. } => match label {
-                    Some(l) => format!("alternative {l}"),
-                    None => "alternative".to_owned(),
-                },
+                Owner::Alternative { label, .. } => {
+                    let mut h = match label {
+                        Some(l) => format!("alternative {l}"),
+                        None => "alternative".to_owned(),
+                    };
+                    if let Some(a) = self.tree.alternative(child) {
+                        let kind = match a.kind {
+                            GenerateKind::If => "if-generate",
+                            GenerateKind::Case => "case-generate",
+                        };
+                        let _ = write!(h, " [{} of {kind} {}]", a.position + 1, opt_name(&a.label));
+                    }
+                    h
+                }
                 Owner::BlockConfiguration { name, .. } => {
                     let mut h = format!("for {}", opt_name(name));
                     if let Some(RegionData::BlockConfiguration { index: Some(i) }) =
@@ -293,6 +322,12 @@ impl Printer<'_> {
                 EntryKind::Decl(d) => {
                     let decl = self.tree.decl(*d);
                     self.decl(out, decl, d.0 as usize);
+                    if let Some(mark) = &decl.mark {
+                        let _ = write!(out, " [mark {}]", mark_text(mark));
+                    }
+                    if decl.region.is_some_and(|r| self.tree.has_generic_map(r)) {
+                        out.push_str(" [mapped]");
+                    }
                     let list = self.tree.list(*d);
                     if list.len > 1 {
                         let _ = write!(out, " [name {} of {}]", list.position + 1, list.len);

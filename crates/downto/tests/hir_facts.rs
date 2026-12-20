@@ -142,7 +142,10 @@ end package;
     )]);
     let t = &unit(&r, "Package", "work.p").tree;
     let f = id(t, "f");
-    assert_eq!(t.decl(f).mark, mark(&["ieee", "std_logic_1164", "std_ulogic"]));
+    assert_eq!(
+        t.decl(f).mark,
+        mark(&["ieee", "std_logic_1164", "std_ulogic"])
+    );
     let params: Vec<_> = t
         .parameters(f)
         .into_iter()
@@ -155,7 +158,12 @@ end package;
                 panic!("{d:?}")
             };
             assert_eq!(list, ListKind::Parameter);
-            (d.name.clone().unwrap().to_string(), class, mode, d.mark.clone())
+            (
+                d.name.clone().unwrap().to_string(),
+                class,
+                mode,
+                d.mark.clone(),
+            )
         })
         .collect();
     assert_eq!(
@@ -173,7 +181,12 @@ end package;
                 Mode::In,
                 mark(&["work", "types", "word"])
             ),
-            ("s".to_owned(), ObjectClass::Signal, Mode::Out, mark(&["bit"])),
+            (
+                "s".to_owned(),
+                ObjectClass::Signal,
+                Mode::Out,
+                mark(&["bit"])
+            ),
         ]
     );
     let q = id(t, "q");
@@ -204,8 +217,7 @@ fn trees(text: &str, edits: &[(&str, &str)]) -> Vec<(bool, String)> {
         .map(|(old, new)| {
             assert!(text.contains(old), "{old}");
             s.set_file(SourceId(0), "x.vhd", "work", text.replacen(old, new, 1));
-            let after: Vec<Arc<ItemTree>> =
-                s.hir().units.iter().map(|u| u.tree.clone()).collect();
+            let after: Vec<Arc<ItemTree>> = s.hir().units.iter().map(|u| u.tree.clone()).collect();
             (before == after, format!("{old} -> {new}"))
         })
         .collect()
@@ -245,7 +257,10 @@ end;
     let changed = [
         ("  generic map (n => 4);\n", ""),
         ("f (a : integer) return bit;", "f (a : natural) return bit;"),
-        ("f (a : integer) return bit;", "f (a : integer) return boolean;"),
+        (
+            "f (a : integer) return bit;",
+            "f (a : integer) return boolean;",
+        ),
         ("f (a : integer)", "f (signal a : integer)"),
         ("  else generate\n", ""),
         ("g : if", "h : if"),

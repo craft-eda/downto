@@ -13,7 +13,7 @@
 -- CHECK-NEXT: 0 parameters
 -- CHECK-NEXT: 0 variable v inout : (subtype integer (range (to 0 7))) [mark integer]
 -- CHECK-NEXT: 1 constant x in : (subtype bit_vector (index (downto 3 0))) [mark bit_vector]
--- CHECK-NEXT: 2 constant y in : (subtype (attribute t base)) [mark ?]
+-- CHECK-NEXT: 2 constant y in : (subtype t'base) [mark ?]
 -- CHECK-NEXT: 2 procedure none
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
