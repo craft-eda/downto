@@ -691,6 +691,46 @@ fn gen_extra_end_run_before_when() {
     );
 }
 
+/// An inner generate without its `end generate`, then `end;` before an
+/// alternative of the enclosing generate: the `end;` closes the inner
+/// generate with its reserved word missing, reported once, and the
+/// alternative stays with the enclosing generate.
+fn inner_generate_missing_end(fixture: &str, outer: SyntaxKind, alternative: SyntaxKind) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/lit/tree")
+        .join(fixture)
+        .with_extension("vhd");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let r = parsed(&text);
+    assert_eq!(r.tree.text(), text, "{fixture}: reprint differs");
+    let messages: Vec<_> = r.diagnostics.iter().map(|d| d.message).collect();
+    assert_eq!(messages, ["expected the closing reserved word"], "{fixture}");
+    let generate = r.tree.descendants().find(|n| n.kind() == outer).unwrap();
+    let alternatives = generate
+        .children()
+        .filter(|n| n.kind() == alternative)
+        .count();
+    assert_eq!(alternatives, 2, "{fixture}");
+}
+
+#[test]
+fn gen_nested_if_missing_end_generate_before_elsif() {
+    inner_generate_missing_end(
+        "gen_nested_if_missing_end_generate_before_elsif",
+        SyntaxKind::IfGenerate,
+        SyntaxKind::IfGenerateBranch,
+    );
+}
+
+#[test]
+fn gen_nested_case_missing_end_generate_before_when() {
+    inner_generate_missing_end(
+        "gen_nested_case_missing_end_generate_before_when",
+        SyntaxKind::CaseGenerate,
+        SyntaxKind::CaseGenerateAlternative,
+    );
+}
+
 #[test]
 fn seq_stray_ends_around_nested_constructs() {
     assert_eq!(
