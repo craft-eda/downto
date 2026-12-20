@@ -576,7 +576,7 @@ impl<'a> Render<'a> {
                 };
                 format!("access {}", self.subtype(designated, &c))
             }
-            TypeKind::File { of } => format!("file of {}", self.subtype(of, "")),
+            TypeKind::File { of, .. } => format!("file of {}", self.subtype(of, "")),
             TypeKind::Protected => "protected".into(),
             TypeKind::Incomplete { completion } => match completion {
                 Some(k) => format!("incomplete, completed by {}", self.path(k)),

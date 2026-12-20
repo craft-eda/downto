@@ -198,6 +198,9 @@ pub enum TypeKind {
     },
     File {
         of: Subtype,
+        /// The element type mark denotes an unconstrained or partially
+        /// constrained array type, so READ returns the length (LRM 5.5.2).
+        unbounded: bool,
     },
     Protected,
     /// `type t;` whose full declaration is `completion`.

@@ -234,7 +234,7 @@ fn map_keys(t: &mut DeclTy, f: &dyn Fn(&mut DeclKey)) {
                         map_subtype(s, f);
                     }
                 }
-                TypeKind::Access { designated: s } | TypeKind::File { of: s } => map_subtype(s, f),
+                TypeKind::Access { designated: s } | TypeKind::File { of: s, .. } => map_subtype(s, f),
                 TypeKind::Incomplete {
                     completion: Some(k),
                 } => f(k),
@@ -688,7 +688,19 @@ impl<'a> Typer<'a> {
                 Err(u) => DeclTy::Untyped(u),
             },
             HirTypeDef::File(e) => match self.indication(e, Place::FileOf) {
-                Ok(of) => mk(TypeKind::File { of }),
+                Ok(of) => {
+                    // Only an array type mark gives the LENGTH form; a
+                    // record keeps the two-parameter READ (LRM 5.5.2).
+                    let array = matches!(
+                        self.def_of(&of.base),
+                        Some(TypeDef {
+                            kind: TypeKind::Array { .. },
+                            ..
+                        })
+                    );
+                    let unbounded = array && self.unbounded(&of, 0);
+                    mk(TypeKind::File { of, unbounded })
+                }
                 Err(u) => DeclTy::Untyped(u),
             },
             HirTypeDef::Protected => mk(TypeKind::Protected),

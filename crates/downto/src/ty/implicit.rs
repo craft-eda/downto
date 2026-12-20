@@ -276,7 +276,7 @@ pub(crate) fn ops(defs: &mut dyn Defs, lang: &LangItems, ty: &Ty) -> Vec<Implici
                 vec![param("p", ObjectClass::Variable, Mode::Inout, t)],
             );
         }
-        TypeKind::File { of } => {
+        TypeKind::File { of, unbounded } => {
             let kind = lang_ty(lang, Lang::FileOpenKind);
             let status = lang_ty(lang, Lang::FileOpenStatus);
             let f = || param("f", ObjectClass::File, Mode::In, t);
@@ -293,34 +293,14 @@ pub(crate) fn ops(defs: &mut dyn Defs, lang: &LangItems, ty: &Ty) -> Vec<Implici
                 ],
             );
             out.procedure("file_close", vec![f()]);
-            out.procedure(
-                "read",
-                vec![
-                    f(),
-                    param("value", ObjectClass::Variable, Mode::Out, &of.base),
-                ],
-            );
-            let unbounded = matches!(
-                defs.def(&of.base),
-                Some(TypeDef {
-                    kind: TypeKind::Array {
-                        constrained: false,
-                        ..
-                    },
-                    ..
-                })
-            ) && of.constraint.is_none()
-                && !of_is_constrained_subtype(defs, of);
-            if unbounded {
-                out.procedure(
-                    "read",
-                    vec![
-                        f(),
-                        param("value", ObjectClass::Variable, Mode::Out, &of.base),
-                        param("length", ObjectClass::Variable, Mode::Out, &integer),
-                    ],
-                );
+            // For an element type mark that denotes an unconstrained or
+            // partially constrained array type, READ has a LENGTH parameter
+            // instead (LRM 5.5.2).
+            let mut read = vec![f(), param("value", ObjectClass::Variable, Mode::Out, &of.base)];
+            if *unbounded {
+                read.push(param("length", ObjectClass::Variable, Mode::Out, &integer));
             }
+            out.procedure("read", read);
             out.procedure(
                 "write",
                 vec![
@@ -337,16 +317,6 @@ pub(crate) fn ops(defs: &mut dyn Defs, lang: &LangItems, ty: &Ty) -> Vec<Implici
         TypeKind::Protected | TypeKind::Incomplete { .. } => {}
     }
     out.ops
-}
-
-/// Whether the type mark of a file type denotes an index-constrained
-/// subtype of an unbounded array type.
-fn of_is_constrained_subtype(defs: &mut dyn Defs, of: &Subtype) -> bool {
-    let _ = defs;
-    match &of.mark {
-        Some(k) => !matches!(&of.base, Ty::Decl(b) if b == k),
-        None => false,
-    }
 }
 
 /// Operations of every scalar type (LRM 5.2.6, 9.2.3).
