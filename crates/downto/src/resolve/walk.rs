@@ -136,6 +136,14 @@ enum Want {
     Label,
     /// A resolution function.
     Function,
+    /// The callee of a procedure call statement.
+    Procedure,
+    /// A whole operand of an expression: a value, not a type, package,
+    /// label or procedure.
+    Expression,
+    /// The prefix of a function call, indexed name or conversion in an
+    /// operand.
+    Callee,
 }
 
 /// The interface a named association's formal belongs to.
@@ -1127,7 +1135,7 @@ impl<'a> Walker<'a> {
         match &stmt.kind {
             StmtKind::Wait { on, until, timeout } => {
                 for &e in on.iter().chain(until).chain(timeout) {
-                    self.expr(e, f);
+                    self.value(e, f);
                 }
             }
             StmtKind::Assert {
@@ -1136,12 +1144,12 @@ impl<'a> Walker<'a> {
                 severity,
             } => {
                 for &e in std::iter::once(condition).chain(report).chain(severity) {
-                    self.expr(e, f);
+                    self.value(e, f);
                 }
             }
             StmtKind::Report { message, severity } => {
                 for &e in std::iter::once(message).chain(severity) {
-                    self.expr(e, f);
+                    self.value(e, f);
                 }
             }
             StmtKind::SignalAssign {
@@ -1161,13 +1169,20 @@ impl<'a> Walker<'a> {
                 self.values(value, f);
             }
             StmtKind::Release { target, .. } => self.expr(*target, f),
-            StmtKind::Call(e) | StmtKind::InstanceOrCall(e) => {
+            StmtKind::Call(e) => {
+                let callee = match self.exprs.expr(*e) {
+                    Expr::Apply { prefix, .. } => *prefix,
+                    _ => *e,
+                };
+                self.name_at(*e, f, callee, Want::Procedure);
+            }
+            StmtKind::InstanceOrCall(e) => {
                 self.name(*e, f, Want::Value);
             }
             StmtKind::If { branches } => {
                 for (c, b) in branches {
                     if let Some(c) = c {
-                        self.expr(*c, f);
+                        self.value(*c, f);
                     }
                     self.statements(b, f);
                 }
@@ -1186,7 +1201,7 @@ impl<'a> Walker<'a> {
             StmtKind::Loop { scheme, body } => {
                 let inner = match scheme {
                     Scheme::While(c) => {
-                        self.expr(*c, f);
+                        self.value(*c, f);
                         f
                     }
                     Scheme::For { region, .. } => Frame::new(self.arena, *region, Pos::END),
@@ -1225,7 +1240,7 @@ impl<'a> Walker<'a> {
             }
             StmtKind::Return(e) => {
                 if let Some(e) = e {
-                    self.expr(*e, f);
+                    self.value(*e, f);
                 }
             }
             StmtKind::Null | StmtKind::Psl | StmtKind::Process { .. } => {}
@@ -1306,7 +1321,7 @@ impl<'a> Walker<'a> {
     fn waveform(&mut self, w: &Waveform, f: Frame) {
         if let Waveform::Elements(list) = w {
             for (v, after) in list {
-                self.expr(*v, f);
+                self.value(*v, f);
                 if let Some(a) = after {
                     self.expr(*a, f);
                 }
@@ -1341,12 +1356,12 @@ impl<'a> Walker<'a> {
 
     fn values(&mut self, v: &Values, f: Frame) {
         match v {
-            Values::Simple(e) => self.expr(*e, f),
+            Values::Simple(e) => self.value(*e, f),
             Values::Conditional(list) => {
                 for (e, c) in list {
-                    self.expr(*e, f);
+                    self.value(*e, f);
                     if let Some(c) = c {
-                        self.expr(*c, f);
+                        self.value(*c, f);
                     }
                 }
             }
@@ -1483,6 +1498,34 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// An expression whose operands must be values (LRM 9.1): names that
+    /// denote types, packages, labels or procedures are reported.
+    fn value(&mut self, e: ExprId, f: Frame) {
+        let mut stack = vec![e];
+        while let Some(e) = stack.pop() {
+            match self.exprs.expr(e).clone() {
+                Expr::Paren(x) => stack.push(x),
+                Expr::Unary { operand, .. } => stack.push(operand),
+                Expr::Binary { lhs, rhs, .. } => {
+                    stack.push(rhs);
+                    stack.push(lhs);
+                }
+                Expr::Name(_) | Expr::Selected { .. } => {
+                    self.name(e, f, Want::Expression);
+                }
+                Expr::Apply { prefix, .. }
+                    if matches!(
+                        self.exprs.expr(prefix),
+                        Expr::Name(_) | Expr::Selected { .. }
+                    ) =>
+                {
+                    self.name_at(e, f, prefix, Want::Callee);
+                }
+                _ => self.expr(e, f),
+            }
+        }
+    }
+
     fn is_char(&self, e: ExprId) -> bool {
         matches!(self.exprs.expr(e), Expr::Literal(Literal::Char(_)))
     }
@@ -1490,6 +1533,11 @@ impl<'a> Walker<'a> {
     /// Resolve a name and report it. Prefix chains are folded from the
     /// innermost prefix outward without recursion.
     fn name(&mut self, e: ExprId, f: Frame, want: Want) -> Den {
+        self.name_at(e, f, e, want)
+    }
+
+    /// Resolve a name whose link `target` must be of the kind `want`.
+    fn name_at(&mut self, e: ExprId, f: Frame, target: ExprId, want: Want) -> Den {
         let mut chain = vec![e];
         let mut cur = e;
         while let Expr::Selected { prefix, .. }
@@ -1501,7 +1549,7 @@ impl<'a> Walker<'a> {
         }
         let mut den: Option<Den> = None;
         for &x in chain.iter().rev() {
-            let w = if x == e { want } else { Want::Value };
+            let w = if x == target { want } else { Want::Value };
             den = Some(self.name_one(x, f, w, den));
         }
         den.unwrap_or(Den::Silent)
@@ -1651,10 +1699,8 @@ impl<'a> Walker<'a> {
                 Den::Defs(defs)
             }
             _ => {
-                if matches!(
-                    want,
-                    Want::Type | Want::Component | Want::Label | Want::Function
-                ) && defs.iter().all(|d| !self.fits(d, want))
+                if !matches!(want, Want::Value | Want::Unit)
+                    && defs.iter().all(|d| !self.fits(d, want))
                 {
                     self.check(&site, n, &defs[0], want);
                 }
@@ -1709,6 +1755,51 @@ impl<'a> Walker<'a> {
                     )
             }
             Want::Label => matches!(kind, Some(DeclKind::Label(crate::hir::LabelClass::Loop))),
+            Want::Procedure => {
+                matches!(def, Def::Implicit(_))
+                    || matches!(
+                        kind,
+                        None | Some(
+                            DeclKind::Subprogram { function: false, .. }
+                                | DeclKind::InterfaceSubprogram {
+                                    function: false,
+                                    ..
+                                }
+                                | DeclKind::Alias { .. }
+                        )
+                    )
+            }
+            Want::Expression | Want::Callee => {
+                let not_value = match def {
+                    Def::Library(_) | Def::Unit(_) | Def::Alternative(..) => true,
+                    Def::Implicit(_) => false,
+                    Def::Decl(_) => matches!(
+                        kind,
+                        Some(
+                            DeclKind::Package { .. }
+                                | DeclKind::PackageBody
+                                | DeclKind::PackageInstance
+                                | DeclKind::InterfacePackage { .. }
+                                | DeclKind::Component
+                                | DeclKind::Label(_)
+                                | DeclKind::GroupTemplate
+                                | DeclKind::Group
+                                | DeclKind::Subprogram { function: false, .. }
+                                | DeclKind::InterfaceSubprogram {
+                                    function: false,
+                                    ..
+                                }
+                        )
+                    ),
+                };
+                // A type mark may prefix a conversion, not stand alone.
+                let bare_type = want == Want::Expression
+                    && matches!(
+                        kind,
+                        Some(DeclKind::Type(_) | DeclKind::Subtype | DeclKind::InterfaceType)
+                    );
+                !not_value && !bare_type
+            }
             _ => true,
         }
     }
@@ -1720,6 +1811,9 @@ impl<'a> Walker<'a> {
                 Want::Component => "a component",
                 Want::Unit => "a design unit",
                 Want::Function => "a resolution function",
+                Want::Procedure => "a procedure",
+                Want::Expression => "a value",
+                Want::Callee => "a function, an object or a type",
                 _ => "a loop label",
             };
             self.issue(
@@ -1749,7 +1843,9 @@ impl<'a> Walker<'a> {
                             self.check(&site, s, &found[0], want);
                             self.record(site, s, Res::Def(found[0].clone()));
                         } else {
-                            if want == Want::Type || want == Want::Component {
+                            if !matches!(want, Want::Value | Want::Unit)
+                                && found.iter().all(|d| !self.fits(d, want))
+                            {
                                 self.check(&site, s, &found[0], want);
                             }
                             self.record(site, s, Res::Overloaded(found.clone().into()));
