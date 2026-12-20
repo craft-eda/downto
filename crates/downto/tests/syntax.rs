@@ -704,7 +704,11 @@ fn inner_generate_missing_end(fixture: &str, outer: SyntaxKind, alternative: Syn
     let r = parsed(&text);
     assert_eq!(r.tree.text(), text, "{fixture}: reprint differs");
     let messages: Vec<_> = r.diagnostics.iter().map(|d| d.message).collect();
-    assert_eq!(messages, ["expected the closing reserved word"], "{fixture}");
+    assert_eq!(
+        messages,
+        ["expected the closing reserved word"],
+        "{fixture}"
+    );
     let generate = r.tree.descendants().find(|n| n.kind() == outer).unwrap();
     let alternatives = generate
         .children()

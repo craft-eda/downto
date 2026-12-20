@@ -447,15 +447,22 @@ fn generate_body(p: &mut Parser<'_>, alternative: Option<Option<&str>>, stops: &
         p.bump();
         closing_label(p, alternative.flatten());
         p.expect(Kind::Semicolon, "expected ';'");
-        // A run of further `end [name] ;` directly before `end generate` or
-        // the next alternative closes nothing: one diagnostic and one error
-        // node for the run.
+        // A run of further `end [name] ;` directly before `end generate`
+        // closes nothing: one diagnostic and one error node for the run. So
+        // does a run before the next alternative, when no other open
+        // generate, if or case could own that alternative; otherwise the
+        // first `end` may close an inner construct that lacks its keyword.
         let mut run = 0;
         while let Some(len) = body_end_len(p, run) {
             run += len;
         }
         let closes_generate = p.nth_at(run, Kind::End) && p.nth_at(run + 1, Kind::Generate);
-        let next_alternative = p.nth(run).is_some_and(|k| stops.contains(&k));
+        let next_alternative = p.nth(run).is_some_and(|k| stops.contains(&k))
+            && p.open
+                .iter()
+                .filter(|k| matches!(k, Kind::Generate | Kind::If | Kind::Case))
+                .count()
+                == 1;
         if run > 0 && (closes_generate || next_alternative) {
             p.error_token(code::SYNTAX, "'end' closes no open statement");
             let e = p.start();
