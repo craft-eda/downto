@@ -1,0 +1,2 @@
+# Disputed reject cases: the reference tools disagree. Same format as
+# manifest.txt; see its header. Not gated.

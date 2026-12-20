@@ -1,0 +1,61 @@
+# Defect classes of the reject corpus: CLASS STAGE DESCRIPTION.
+# STAGE is the first downto stage that must diagnose the defect.
+
+undeclared-name               bind   a simple name with no visible declaration
+missing-selected-item         bind   a selected or expanded name whose prefix declares no such item
+missing-library-unit          bind   a reference to a design unit that its library does not contain
+undeclared-library            bind   a library logical name used without a library clause
+use-clause-conflict           bind   a name made visible by two use clauses as non-overloadable homographs
+duplicate-declaration         bind   two homographs declared in the same declarative region
+use-before-declaration        bind   a name referenced before its declaration in the same region
+out-of-scope                  bind   a name referenced outside the region that declares it
+wrong-kind-name               bind   a name that denotes a declaration of the wrong kind for its context
+loop-label-misuse             bind   exit or next naming a loop that does not enclose it
+missing-completion            bind   a deferred constant, subprogram, incomplete or protected type never completed
+
+type-mismatch                 types  an expression whose type differs from the expected type
+no-matching-operator          types  an operator with no visible overload for its operand types
+no-matching-overload          types  a subprogram call that no visible overload accepts
+ambiguous-overload            types  a call or literal that more than one visible overload accepts
+bad-subprogram-association    types  an unknown formal, a missing actual or too many actuals in a call
+bad-aggregate                 types  an aggregate that breaks the association or element rules
+unknown-record-element        types  a selected name on a record value with no such element
+bad-indexing                  types  wrong number of indices, or indexing or slicing a non-array
+illegal-conversion            types  a type conversion or qualified expression between unrelated types
+attribute-misuse              types  a predefined attribute applied to an illegal prefix
+target-class-violation        types  an assignment to a constant, generic or loop parameter, or with the wrong assignment symbol
+port-mode-violation           types  reading or updating a port against its mode
+purity-violation              types  a pure function with side effects or calling an impure function
+wait-misuse                   types  a wait statement where none is allowed
+return-misuse                 types  a return statement that does not fit its subprogram
+sensitivity-misuse            types  a sensitivity list naming something other than a readable signal
+object-class-misuse           types  an object class that its type does not allow
+protected-type-misuse         types  an illegal use of a protected type or of its methods
+physical-type-misuse          types  a missing or foreign unit, or a physical value mixed with another type
+access-file-misuse            types  an illegal allocator, deallocation, null or file operation
+force-misuse                  types  a force or release with an illegal target or mode
+generic-map-mismatch          types  a generic map with an unknown formal or an actual that does not fit it
+port-map-mismatch             types  a port map with an unknown, repeated or ill-typed association
+matching-op-misuse            types  a matching operator, condition operator or matching case on an unsupported type
+alias-misuse                  types  an alias whose subtype, signature or aliased name is illegal
+generic-package-misuse        types  an illegal instantiation or use of a generic package
+
+missing-choice                eval   case choices that do not cover the expression subtype
+duplicate-choice              eval   case choices that overlap
+non-static-choice             eval   a case choice that is not locally static
+non-static-required           eval   an expression that must be static but is not
+static-range-violation        eval   a locally static value outside its subtype
+static-length-mismatch        eval   a locally static array length mismatch
+static-evaluation-error       eval   a locally static expression whose evaluation fails
+elab-assertion-failure        eval   an assertion of severity failure reached while elaborating
+elab-evaluation-error         eval   an elaboration-time function or expression whose evaluation fails
+
+elab-range-violation          elab   a generic-dependent value outside its subtype during elaboration
+elab-length-mismatch          elab   a generic-dependent array length mismatch during elaboration
+missing-generic-actual        elab   a generic without default left unassociated
+missing-port-actual           elab   a port that needs an actual but has none
+unresolved-multiple-drivers   elab   an unresolved signal with more than one source
+misbound-component            elab   a component instance bound to an incompatible or missing entity or architecture
+configuration-mismatch        elab   a configuration that names a missing or wrong unit, label or index
+recursive-instantiation       elab   an instantiation hierarchy that never terminates
+external-name-mismatch        elab   an external name whose object is missing or of another class or subtype

@@ -1,0 +1,40 @@
+# Reject corpus manifest. Paths are relative to this directory.
+#
+# Each case is a small design with exactly one seeded defect that both
+# pinned reference tools reject. Lines of a case:
+#
+#   case NAME                    starts a case; names are unique
+#   stage bind|types|eval|elab   first downto stage that must diagnose it
+#   class CLASS                  defect class from classes.txt
+#   file LIBRARY PATH            source analysed into LIBRARY, in order
+#   top LIBRARY UNIT [G=V ...]   unit to elaborate (absent: analysis only)
+#   defect PATH LINE             file and 1-based line of the seeded defect
+#   fix LINE TEXT                optional positive twin, after `defect`: the defect file with
+#                                LINE replaced by TEXT (verbatim after one
+#                                space) is accepted by both tools
+#   reject TOOL analyse|elaborate  phase at which TOOL rejects the case
+#
+# disputed.txt uses the same format for cases the tools disagree on. There,
+# `accept TOOL` replaces `reject` for the accepting tool, and `note TEXT`
+# lines summarise each tool's output. Disputed cases are not gated.
+# tools/reject.sh revalidates every case and twin with NVC and GHDL.
+
+case type-mismatch-uart-divisor
+stage types
+class type-mismatch
+file work type-mismatch/uart_divisor.vhd
+top work uart_divisor
+defect type-mismatch/uart_divisor.vhd 28
+fix 28         count <= to_unsigned(DIVISOR - 1, count'length);
+reject nvc analyse
+reject ghdl analyse
+
+case elab-range-violation-fifo-depth
+stage elab
+class elab-range-violation
+file work elab-range-violation/fifo_depth.vhd
+top work rx_buffer
+defect elab-range-violation/fifo_depth.vhd 63
+fix 63     generic map (DEPTH => FRAMES * 256, WIDTH => 8)
+reject nvc elaborate
+reject ghdl elaborate
