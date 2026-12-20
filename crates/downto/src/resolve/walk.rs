@@ -653,7 +653,10 @@ impl<'a> Walker<'a> {
             arena: self.arena,
             region: Arc::from([]),
             name: Name::new(""),
-            nth: d.0,
+            which: super::Homograph {
+                profile: Arc::from(""),
+                nth: d.0,
+            },
             instance: None,
         })
     }

@@ -121,9 +121,10 @@ pub struct ScopeId {
 
 /// A stable declaration identity: its arena, the path of named regions
 /// from the arena's root to the region that declares it, its designator and
-/// its index among the declarations of that designator in the region.
-/// Adding or removing declarations of other designators, or adding one of
-/// the same designator after it, leaves it unchanged.
+/// which of the declarations of that designator in the region it is.
+/// Adding or removing declarations of other designators, adding one of
+/// the same designator after it, or adding a homograph with another
+/// profile anywhere leaves it unchanged.
 ///
 /// A declaration of an uninstantiated package seen through a package
 /// instance or an interface package also carries that instance: the same
@@ -133,8 +134,21 @@ pub struct DeclKey {
     pub arena: Arena,
     pub region: Arc<[RegionSeg]>,
     pub name: Name,
-    pub nth: u32,
+    pub which: Homograph,
     pub instance: Option<Arc<Instance>>,
+}
+
+/// Which of the declarations of one designator in one region a declaration
+/// is: its profile as written, and its index among the declarations of the
+/// designator with that profile. Homographs of different profiles keep
+/// their identities when another is inserted before them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Homograph {
+    /// The kind and the parameter and result type marks, by their final
+    /// segment, of a subprogram; the signature of an alias; the type of an
+    /// enumeration literal. Empty for other declarations.
+    pub profile: Arc<str>,
+    pub nth: u32,
 }
 
 /// The package instance or interface package a declaration is seen

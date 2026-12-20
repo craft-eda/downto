@@ -1,22 +1,23 @@
 //! Per-arena name tables: what each declarative region declares, at which
 //! position, and the stable key of every declaration.
 use super::data::{Items, items, stub};
-use super::{Arena, DeclKey, Pos};
+use super::{Arena, DeclKey, Homograph, Pos};
 use crate::base::Name;
 use crate::db::{Db, SourceFile};
 use crate::hir::{
-    BodyId, BodyKey, DeclId, DeclKind, EntryKind, ItemTree, ListKind, Owner, RegionId, TypeKind,
+    BodyId, BodyKey, DeclId, DeclKind, EntryKind, ItemTree, ListKind, Mark, Owner, RegionId, Seg,
+    Src, TypeKind,
 };
 use crate::index::{FileAstId, UnitKind, UnitSource};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-/// A step of a region path: the named declaration that opens it with its
-/// index among same-named declarations, the AST id of the statement or
-/// configuration item that owns it, or a loop of a body.
+/// A step of a region path: the named declaration that opens it with
+/// which of the same-named declarations it is, the AST id of the statement
+/// or configuration item that owns it, or a loop of a body.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RegionSeg {
-    Decl(Name, u32),
+    Decl(Name, Homograph),
     Ast(FileAstId),
     Loop(u32),
     /// A region opened by a declaration without a designator.
@@ -78,7 +79,10 @@ pub struct Table {
     pub at: Vec<(RegionId, Pos)>,
     /// Per region: the region whose table holds its entries.
     pub lookup: Vec<RegionId>,
-    pub by_key: BTreeMap<(Arc<[RegionSeg]>, Name, u32), DeclId>,
+    pub by_key: BTreeMap<(Arc<[RegionSeg]>, Name, Homograph), DeclId>,
+    /// Per declaration: its index among the declarations of its designator
+    /// in its region, in order, to tell homographs apart in descriptions.
+    pub ordinals: Vec<u32>,
     pub shapes: BTreeMap<DeclId, Shape>,
     /// Per region: the path of its lookup region.
     pub region_paths: Vec<Arc<[RegionSeg]>>,
@@ -93,7 +97,7 @@ pub struct Table {
 impl Table {
     pub fn find(&self, key: &DeclKey) -> Option<DeclId> {
         self.by_key
-            .get(&(key.region.clone(), key.name.clone(), key.nth))
+            .get(&(key.region.clone(), key.name.clone(), key.which.clone()))
             .copied()
     }
     pub fn key(&self, d: DeclId) -> Option<&DeclKey> {
@@ -310,6 +314,7 @@ fn build(
         at: vec![(ItemTree::ROOT, Pos::START); n_decls],
         lookup: (0..n_regions as u32).map(RegionId).collect(),
         by_key: BTreeMap::new(),
+        ordinals: Vec::new(),
         shapes: BTreeMap::new(),
         region_paths: Vec::new(),
         homographs: BTreeMap::new(),
@@ -381,9 +386,17 @@ fn build(
             let _ = i;
         }
     }
-    // Homograph indices, then keys.
-    let mut nth: Vec<u32> = vec![0; n_decls];
+    // Homograph identities, then keys.
+    let literal_types: HashMap<Src, Name> = tree
+        .decls
+        .iter()
+        .filter(|d| matches!(d.kind, DeclKind::Type(TypeKind::Enumeration)))
+        .filter_map(|d| Some((d.src, d.name.clone()?)))
+        .collect();
+    let mut nth: Vec<Homograph> = vec![Homograph::default(); n_decls];
+    let mut ordinals: Vec<u32> = vec![0; n_decls];
     let mut counts: BTreeMap<(RegionId, Name), u32> = BTreeMap::new();
+    let mut same: BTreeMap<(RegionId, Name, Arc<str>), u32> = BTreeMap::new();
     let mut home: Vec<RegionId> = vec![ItemTree::ROOT; n_decls];
     for (i, &lookup) in t.lookup.iter().enumerate() {
         let r = RegionId(i as u32);
@@ -394,8 +407,12 @@ fn build(
             let Some(name) = tree.decl(d).name.clone() else {
                 continue;
             };
-            let c = counts.entry((lookup, name)).or_default();
-            nth[d.0 as usize] = *c;
+            let c = counts.entry((lookup, name.clone())).or_default();
+            ordinals[d.0 as usize] = *c;
+            *c += 1;
+            let profile = profile(tree, d, &literal_types);
+            let c = same.entry((lookup, name, profile.clone())).or_default();
+            nth[d.0 as usize] = Homograph { profile, nth: *c };
             *c += 1;
         }
     }
@@ -403,6 +420,7 @@ fn build(
     for i in 0..n_regions {
         region_path(tree, RegionId(i as u32), &t.lookup, &nth, &mut paths);
     }
+    t.ordinals = ordinals;
     t.region_paths = paths
         .iter()
         .map(|p| p.clone().unwrap_or_else(|| Arc::from([])))
@@ -419,7 +437,7 @@ fn build(
             arena,
             region: region.clone(),
             name: name.clone(),
-            nth: nth[i],
+            which: nth[i].clone(),
             instance: None,
         };
         if !declares_nothing(&decl.kind) {
@@ -427,7 +445,8 @@ fn build(
                 .entry((region.clone(), name.clone()))
                 .or_default() += 1;
         }
-        t.by_key.insert((region, name, nth[i]), DeclId(i as u32));
+        t.by_key
+            .insert((region, name, nth[i].clone()), DeclId(i as u32));
         t.keys[i] = Some(key);
         if let DeclKind::Subprogram { function, form, .. } = decl.kind {
             let params = decl
@@ -601,11 +620,66 @@ fn collect_decls(tree: &ItemTree, r: RegionId, out: &mut Vec<DeclId>) {
     go(tree, r, out);
 }
 
+/// The profile of a declaration as written, which tells its homographs
+/// apart without depending on their order: see [`Homograph`].
+fn profile(tree: &ItemTree, d: DeclId, literal_types: &HashMap<Src, Name>) -> Arc<str> {
+    fn mark(out: &mut String, m: Option<&Mark>) {
+        match m.and_then(|m| m.path.as_ref()?.last()) {
+            Some(Seg::Name(n)) => out.push_str(n.as_str()),
+            Some(Seg::All) => out.push_str("all"),
+            None => out.push('?'),
+        }
+    }
+    let decl = tree.decl(d);
+    let mut out = String::new();
+    match &decl.kind {
+        DeclKind::Subprogram { function, .. } | DeclKind::InterfaceSubprogram { function, .. } => {
+            out.push_str(if *function { "function(" } else { "procedure(" });
+            for (i, p) in tree.parameters(d).into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                mark(&mut out, tree.decl(p).mark.as_ref());
+            }
+            out.push(')');
+            if *function {
+                mark(&mut out, decl.mark.as_ref());
+            }
+        }
+        DeclKind::Alias {
+            signature: true, ..
+        } => {
+            out.push_str("alias[");
+            if let Some(sig) = &decl.signature {
+                for (i, p) in sig.params.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    mark(&mut out, Some(p));
+                }
+                if let Some(r) = &sig.result {
+                    out.push_str(" return ");
+                    mark(&mut out, Some(r));
+                }
+            }
+            out.push(']');
+        }
+        DeclKind::EnumLiteral => {
+            out.push_str("literal of ");
+            if let Some(t) = literal_types.get(&decl.src) {
+                out.push_str(t.as_str());
+            }
+        }
+        _ => {}
+    }
+    Arc::from(out)
+}
+
 fn region_path(
     tree: &ItemTree,
     r: RegionId,
     lookup: &[RegionId],
-    nth: &[u32],
+    nth: &[Homograph],
     paths: &mut Vec<Option<Arc<[RegionSeg]>>>,
 ) -> Arc<[RegionSeg]> {
     if let Some(p) = &paths[r.0 as usize] {
@@ -621,7 +695,7 @@ fn region_path(
             let mut p = region_path(tree, lookup[parent.0 as usize], lookup, nth, paths).to_vec();
             p.push(match owner {
                 Owner::Decl(d) => match &tree.decl(*d).name {
-                    Some(n) => RegionSeg::Decl(n.clone(), nth[d.0 as usize]),
+                    Some(n) => RegionSeg::Decl(n.clone(), nth[d.0 as usize].clone()),
                     None => RegionSeg::Anonymous(tree.decl(*d).ordinal),
                 },
                 Owner::Process { ast }

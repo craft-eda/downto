@@ -613,10 +613,14 @@ fn path_text_from(db: &dyn Db, arena: Arena, path: &[RegionSeg], from: usize, ou
     for (i, seg) in path.iter().enumerate().skip(from) {
         out.push('.');
         match seg {
-            RegionSeg::Decl(n, nth) => {
+            RegionSeg::Decl(n, which) => {
                 out.push_str(n.as_str());
                 if count(&t, &path[..i], n) > 1 {
-                    out.push_str(&format!("[{}]", nth + 1));
+                    let d = t
+                        .by_key
+                        .get(&(Arc::from(&path[..i]), n.clone(), which.clone()));
+                    let ordinal = d.map_or(which.nth, |d| t.ordinals[d.0 as usize]);
+                    out.push_str(&format!("[{}]", ordinal + 1));
                 }
             }
             RegionSeg::Ast(ast) => ast_text(tree, *ast, out),
@@ -725,7 +729,8 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
     s.push_str(k.name.as_str());
     let t = table(db, k.arena);
     if count(&t, &k.region, &k.name) > 1 {
-        s.push_str(&format!("[{}]", k.nth + 1));
+        let ordinal = t.find(k).map_or(k.which.nth, |d| t.ordinals[d.0 as usize]);
+        s.push_str(&format!("[{}]", ordinal + 1));
     }
     s
 }

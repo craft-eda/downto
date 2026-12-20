@@ -444,6 +444,9 @@ impl Session {
 
 pub use crate::resolve::{BindReport, BindUnit, Category, ResolvedUse};
 
+#[cfg(test)]
+mod tests;
+
 impl Session {
     /// Resolve every name use of the host's design units. With `bundled`,
     /// the units of the bundled standard libraries are resolved too; their
