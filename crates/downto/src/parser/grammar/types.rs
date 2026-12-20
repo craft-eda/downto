@@ -364,7 +364,9 @@ fn at_record_constraint(p: &Parser<'_>) -> bool {
             Kind::LeftParen => depth += 1,
             Kind::RightParen => {
                 depth -= 1;
-                if depth == 0 {
+                // An element constraint may chain several groups, as in
+                // `a(open)(7 downto 0)`.
+                if depth == 0 && !p.nth_at(n + 1, Kind::LeftParen) {
                     return p.nth_at(n + 1, Kind::Comma) || p.nth_at(n + 1, Kind::RightParen);
                 }
             }
