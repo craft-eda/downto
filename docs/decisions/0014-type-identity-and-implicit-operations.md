@@ -12,7 +12,7 @@ Alternatives:
 
 Decision:
 
-- A type is `Decl(key)` for a type declaration, with the key of [0012](0012-resolution-identity.md) including the instance, or one of the anonymous universal integer and universal real types. Types are plain values compared by key and are not interned.
+- A type is `Decl(key)` for a type declaration, with the key of [0012](0012-resolution-identity.md) and [0013](0013-homograph-identity-and-subtype-aliases.md) including the instance, or one of the anonymous universal integer and universal real types. Types are plain values compared by key and are not interned.
 - A subtype is a base type, the mark it names, its resolution indication and the shape of its constraint. Constraint expressions stay in the HIR and are not evaluated.
 - Language items are the root declarations of the named types in STD.STANDARD, and STD_ULOGIC and STD_ULOGIC_VECTOR in IEEE.STD_LOGIC_1164. They are found by declaration and never by visibility. STANDARD is looked up once per project. An IEEE item is recognised from its own declaration, so designs that do not use IEEE never index it.
 - The implicit operations of a type are a function of its class, its element and index types and whether it or its element is a language item, as the specification lists. They are computed on demand per type and are not written as source.
@@ -30,6 +30,7 @@ Consequences:
 - Distinct declarations, including the members of distinct package instances, are distinct types. Structurally equal types never merge.
 - `--std=none` designs can declare BOOLEAN or INTEGER without becoming the language types. Their relations then have no result type to name.
 - Implicit operations cost nothing for types whose operations are never asked for. They print with the type in `downto types`.
-- Inserting a homograph type before an existing one renumbers its key, as for every declaration.
+- Inserting a declaration of the same name and profile before an existing one renumbers its key, as for every declaration ([0013](0013-homograph-identity-and-subtype-aliases.md)).
+- An incomplete type declaration and its full declaration have one key, so they are one type.
 - Generic types inside an uninstantiated unit are interface types. Substituting actuals is left to a later stage. Until then the members of an instance keep the generic type. That type's class is unknown, so checks that depend on it are skipped and never reported.
 - This decision supersedes [0004](0004-type-identity.md) for the type stage. `downto check` keeps 0004's snapshot-local identity for its subset until expression typing replaces it.

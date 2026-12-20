@@ -578,10 +578,13 @@ impl<'a> Render<'a> {
             }
             TypeKind::File { of, .. } => format!("file of {}", self.subtype(of, "")),
             TypeKind::Protected => "protected".into(),
-            TypeKind::Incomplete { completion } => match completion {
-                Some(k) => format!("incomplete, completed by {}", self.path(k)),
-                None => "incomplete, never completed".into(),
-            },
+            TypeKind::Incomplete { completed } => {
+                if *completed {
+                    "incomplete".into()
+                } else {
+                    "incomplete, never completed".into()
+                }
+            }
             TypeKind::Interface => "generic type".into(),
         }
     }

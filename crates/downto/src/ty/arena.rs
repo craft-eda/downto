@@ -237,9 +237,6 @@ fn map_keys(t: &mut DeclTy, f: &dyn Fn(&mut DeclKey)) {
                 TypeKind::Access { designated: s } | TypeKind::File { of: s, .. } => {
                     map_subtype(s, f)
                 }
-                TypeKind::Incomplete {
-                    completion: Some(k),
-                } => f(k),
                 _ => {}
             }
         }
@@ -307,6 +304,11 @@ pub(crate) struct Typer<'a> {
     out: Vec<Option<DeclTy>>,
     busy: Vec<bool>,
     issues: Vec<Issue>,
+    /// The declaration being typed, innermost first.
+    current: Option<DeclId>,
+    /// The incomplete type declarations of this arena, by the key of the
+    /// type they declare with their full declaration.
+    incompletes: HashMap<DeclKey, DeclId>,
 }
 
 impl<'a> Typer<'a> {
@@ -333,10 +335,19 @@ impl<'a> Typer<'a> {
             }
         }
         let table = table(db, arena);
-        let n = match &holder {
-            Holder::Unit(t, _) => t.decls.len(),
-            Holder::Body(b) => b.locals.decls.len(),
+        let tree = match &holder {
+            Holder::Unit(t, _) => &**t,
+            Holder::Body(b) => &b.locals,
         };
+        let n = tree.decls.len();
+        let mut incompletes = HashMap::new();
+        for (i, decl) in tree.decls.iter().enumerate() {
+            if matches!(decl.kind, DeclKind::Type(crate::hir::TypeKind::Incomplete))
+                && let Some(k) = table.key(DeclId(i as u32))
+            {
+                incompletes.entry(k.clone()).or_insert(DeclId(i as u32));
+            }
+        }
         Self {
             db,
             project,
@@ -348,6 +359,8 @@ impl<'a> Typer<'a> {
             out: vec![None; n],
             busy: vec![false; n],
             issues: Vec::new(),
+            current: None,
+            incompletes,
         }
     }
 
@@ -392,7 +405,9 @@ impl<'a> Typer<'a> {
             return DeclTy::Untyped(Untyped::Cycle);
         }
         self.busy[i] = true;
+        let outer = self.current.replace(d);
         let t = self.compute(d);
+        self.current = outer;
         self.busy[i] = false;
         self.out[i] = Some(t.clone());
         t
@@ -712,37 +727,18 @@ impl<'a> Typer<'a> {
             },
             HirTypeDef::Protected => mk(TypeKind::Protected),
             HirTypeDef::ProtectedBody => DeclTy::None,
-            HirTypeDef::Incomplete => {
-                let completion = self.completion(d);
-                DeclTy::Type(TypeDef {
-                    ty: completion.clone().map_or(ty.clone(), Ty::Decl),
-                    kind: TypeKind::Incomplete { completion },
-                    lang,
-                })
-            }
+            // With its full declaration it declares one type, whose key
+            // both share (LRM 5.4.2).
+            HirTypeDef::Incomplete => DeclTy::Type(TypeDef {
+                ty: ty.clone(),
+                kind: TypeKind::Incomplete {
+                    completed: matches!(&ty, Ty::Decl(k)
+                        if self.table.find(k).is_some_and(|f| f != d)),
+                },
+                lang,
+            }),
             HirTypeDef::Missing => DeclTy::Untyped(Untyped::Missing),
         }
-    }
-
-    /// The full type declaration that completes the incomplete type
-    /// declaration `d`: the next type declaration of that name in the same
-    /// region (LRM 5.4.2).
-    fn completion(&self, d: DeclId) -> Option<DeclKey> {
-        let tree = self.tree();
-        let decl = tree.decl(d);
-        let region = tree.region_of_decl(d);
-        let name = decl.name.as_ref()?;
-        let full = tree
-            .decls
-            .iter()
-            .enumerate()
-            .skip(d.0 as usize + 1)
-            .find(|(i, x)| {
-                x.name.as_ref() == Some(name)
-                    && matches!(x.kind, DeclKind::Type(k) if k != crate::hir::TypeKind::Incomplete)
-                    && tree.region_of_decl(DeclId(*i as u32)) == region
-            })?;
-        self.key(DeclId(full.0 as u32))
     }
 
     /// Whether the bounds of a range type definition are floating (true)
@@ -1230,18 +1226,6 @@ impl<'a> Typer<'a> {
     fn named(&mut self, k: &DeclKey, at: ExprId) -> Result<Subtype, Untyped> {
         let kind = self.kind_of(k);
         match kind {
-            Some(DeclKind::Type(crate::hir::TypeKind::Incomplete)) => {
-                let base = match self.of_key(k) {
-                    DeclTy::Type(t) => t.ty,
-                    _ => Ty::Decl(k.clone()),
-                };
-                Ok(Subtype {
-                    base,
-                    mark: Some(k.clone()),
-                    resolution: None,
-                    constraint: None,
-                })
-            }
             Some(DeclKind::Type(_) | DeclKind::InterfaceType) => Ok(Subtype {
                 base: Ty::Decl(k.clone()),
                 mark: Some(k.clone()),
@@ -1274,14 +1258,16 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Whether `s` denotes an incomplete type before its full declaration.
+    /// Whether `s` names a type declared incomplete, at a place before the
+    /// end of its full declaration.
     fn incomplete(&self, s: &Subtype) -> bool {
-        s.mark.as_ref().is_some_and(|k| {
-            matches!(
-                self.kind_of(k),
-                Some(DeclKind::Type(crate::hir::TypeKind::Incomplete))
-            )
-        })
+        let (Some(k), Some(here)) = (&s.mark, self.current) else {
+            return false;
+        };
+        if k.arena != self.arena || k.instance.is_some() || !self.incompletes.contains_key(k) {
+            return false;
+        }
+        self.table.find(k).is_none_or(|full| here <= full)
     }
 
     /// Report a subtype its place does not admit (LRM 5.3.2.1, 5.3.3.1,

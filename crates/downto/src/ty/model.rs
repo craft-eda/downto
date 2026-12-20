@@ -203,9 +203,10 @@ pub enum TypeKind {
         unbounded: bool,
     },
     Protected,
-    /// `type t;` whose full declaration is `completion`.
+    /// `type t;`, which with its full declaration declares one type.
     Incomplete {
-        completion: Option<DeclKey>,
+        /// A full declaration follows in the same region.
+        completed: bool,
     },
     Interface,
 }
