@@ -120,8 +120,17 @@ fn base_ten_matches_decimal_literals() {
         let decimal = format!("{whole}.{frac}E{exp}");
         let based = format!("10#{whole}.{frac}#E{exp}");
         let oracle: f64 = format!("{whole}.{frac}e{exp}").parse().unwrap();
-        assert_eq!(bits(&decimal), oracle.to_bits(), "{decimal}");
-        assert_eq!(bits(&based), oracle.to_bits(), "{based}");
+        for text in [&decimal, &based] {
+            if oracle.is_infinite() {
+                assert_eq!(
+                    real(text),
+                    Err(Some(LiteralError::OutOfRange("real"))),
+                    "{text}"
+                );
+            } else {
+                assert_eq!(bits(text), oracle.to_bits(), "{text}");
+            }
+        }
     }
 }
 

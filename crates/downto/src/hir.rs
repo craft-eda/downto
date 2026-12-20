@@ -22,8 +22,9 @@
 //! their dependents do not re-run. The `_with_source_map` queries add the
 //! syntax node of every expression and statement and the diagnostics of
 //! lowering; they change with every edit and are meant for reporting.
+mod bignum;
 mod expr;
-mod literal;
+pub mod literal;
 mod lower;
 mod stmt;
 mod tree;

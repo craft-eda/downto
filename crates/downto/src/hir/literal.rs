@@ -6,6 +6,8 @@
 //! bit strings that do not fit their length (DT0020) and lengths beyond the
 //! implementation limit (DT0021). A malformed literal decodes to
 //! [`Literal::Error`] without a second diagnostic.
+use super::bignum::{self, Big};
+use crate::base::Name;
 use std::fmt;
 
 /// The longest bit string a length prefix may request.
@@ -24,6 +26,18 @@ pub enum Literal {
     Null,
     /// A literal the lexer reported or whose value could not be represented.
     Error,
+}
+
+impl Literal {
+    /// The designator under which a character literal is looked up: an
+    /// overloadable enumeration literal name, spelled as in the item tree
+    /// (LRM 5.2.2.1, 9.3.2). None for other literals.
+    pub fn designator(&self) -> Option<Name> {
+        match self {
+            Self::Char(c) => Some(Name::character(&format!("'{c}'"))),
+            _ => None,
+        }
+    }
 }
 
 /// A universal real, compared by its bits so the HIR stays `Eq`.
@@ -50,10 +64,12 @@ impl fmt::Debug for Real {
 pub enum LiteralError {
     /// DT0103: beyond 128-bit integers or the finite range of reals.
     OutOfRange(&'static str),
-    /// DT0020: dropping characters to meet the length would change the value.
+    /// DT0020: dropping characters to meet the length would change the
+    /// value; `needed: 0` for a signed empty value that cannot be extended.
     DoesNotFit { length: u128, needed: usize },
     /// DT0021: the length prefix exceeds [`MAX_BIT_STRING`]; `u128::MAX`
-    /// for a length too large to represent.
+    /// for a length too large to represent and for a decimal value of more
+    /// than [`MAX_BIT_STRING`] bits.
     TooLong(u128),
 }
 
@@ -68,6 +84,9 @@ impl LiteralError {
     pub fn message(&self) -> String {
         match self {
             Self::OutOfRange(what) => format!("{what} literal is out of the supported range"),
+            Self::DoesNotFit { length, needed: 0 } => {
+                format!("signed bit string has no leftmost character to extend to length {length}")
+            }
             Self::DoesNotFit { length, needed } => format!(
                 "bit string value needs {needed} characters and does not fit length {length}"
             ),
@@ -141,12 +160,52 @@ fn integer(mantissa: u128, radix: u32, exponent: i64) -> Decoded {
         .map_err(|_| Some(LiteralError::OutOfRange("integer")))
 }
 
-fn real(value: f64) -> Decoded {
-    if value.is_finite() {
-        Ok(Literal::Real(Real::new(value)))
-    } else {
-        Err(Some(LiteralError::OutOfRange("real")))
+/// The value `digits * base**exponent`, rounded once to the nearest double
+/// with ties to even (LRM 15.5: abstract literals denote exact values).
+/// `digits` are most significant first, each below `base` (2 to 16). A
+/// value too small for the smallest subnormal rounds to zero; one beyond
+/// the largest finite double is [`LiteralError::OutOfRange`]. This is the
+/// one routine that turns real literals into floats.
+pub fn real_value(digits: &[u32], base: u32, exponent: i64) -> Result<f64, LiteralError> {
+    // Leading zeros do not count; trailing zeros move into the exponent.
+    let start = digits.iter().position(|&d| d != 0).unwrap_or(digits.len());
+    let end = digits
+        .iter()
+        .rposition(|&d| d != 0)
+        .map_or(start, |i| i + 1);
+    let trailing = digits.len() - end;
+    let digits = &digits[start..end];
+    if digits.is_empty() {
+        return Ok(0.0);
     }
+    let exponent = i128::from(exponent) + trailing as i128;
+    // log2 of the value lies in [lo, hi).
+    let log2 = f64::from(base).log2();
+    let n = digits.len() as i128;
+    let lo = (n - 1 + exponent) as f64 * log2;
+    let hi = (n + exponent) as f64 * log2;
+    let out_of_range = LiteralError::OutOfRange("real");
+    if lo > 1025.0 {
+        return Err(out_of_range);
+    }
+    if hi < -1076.0 {
+        return Ok(0.0);
+    }
+    // Both bounds are now within a few thousand of zero.
+    let mut num = Big::from_digits(digits, base);
+    let mut den = Big::from_u64(1);
+    if exponent >= 0 {
+        num.mul_pow(base, exponent as u64);
+    } else {
+        den.mul_pow(base, (-exponent) as u64);
+    }
+    bignum::round_ratio(num, den).ok_or(out_of_range)
+}
+
+fn real(digits: &[u32], base: u32, exponent: i64) -> Decoded {
+    real_value(digits, base, exponent)
+        .map(|v| Literal::Real(Real::new(v)))
+        .map_err(Some)
 }
 
 /// A decimal literal such as `1_000`, `1.5E-3` or `2E6`.
@@ -155,10 +214,11 @@ pub fn decimal(text: &str) -> Decoded {
     let (value, exp) = text.split_at(split);
     let exp = exponent(exp).ok_or(None)?;
     if let Some((whole, fraction)) = value.split_once('.') {
-        digits(whole, 10).ok_or(None)?;
-        digits(fraction, 10).ok_or(None)?;
-        let cleaned: String = text.chars().filter(|&c| c != '_').collect();
-        return real(cleaned.parse::<f64>().map_err(|_| None)?);
+        let mut d = digits(whole, 10).ok_or(None)?;
+        let fraction = digits(fraction, 10).ok_or(None)?;
+        let scale = exp.saturating_sub(fraction.len() as i64);
+        d.extend(fraction);
+        return real(&d, 10, scale);
     }
     let d = digits(value, 10).ok_or(None)?;
     let mantissa = accumulate(&d, 10).ok_or(Some(LiteralError::OutOfRange("integer")))?;
@@ -183,16 +243,11 @@ pub fn based(text: &str) -> Decoded {
             integer(mantissa, base, exp)
         }
         Some((whole, fraction)) => {
-            let whole = digits(whole, base).ok_or(None)?;
+            let mut d = digits(whole, base).ok_or(None)?;
             let fraction = digits(fraction, base).ok_or(None)?;
-            let mantissa = whole
-                .iter()
-                .chain(&fraction)
-                .fold(0f64, |v, &d| v * f64::from(base) + f64::from(d));
-            let scale = exp
-                .saturating_sub(fraction.len() as i64)
-                .clamp(-100_000, 100_000);
-            real(mantissa * f64::from(base).powi(scale as i32))
+            let scale = exp.saturating_sub(fraction.len() as i64);
+            d.extend(fraction);
+            real(&d, base, scale)
         }
     }
 }
@@ -274,7 +329,7 @@ pub fn bit_string(text: &str) -> Decoded {
             }
             out
         }
-        b'd' if signed.is_none() => decimal_bits(&chars).ok_or(None)?,
+        b'd' if signed.is_none() => decimal_bits(&chars)?,
         _ => return Err(None),
     };
     let Some(length) = length else {
@@ -286,6 +341,14 @@ pub fn bit_string(text: &str) -> Decoded {
     let length = length as usize;
     let n = expanded.chars().count();
     if length >= n {
+        // A signed string extends with its leftmost character (LRM 15.8);
+        // an empty one has none to extend with.
+        if signed == Some(true) && n == 0 && length > 0 {
+            return Err(Some(LiteralError::DoesNotFit {
+                length: length as u128,
+                needed: 0,
+            }));
+        }
         let fill = match signed {
             Some(true) => expanded.chars().next().unwrap_or('0'),
             _ => '0',
@@ -308,32 +371,35 @@ pub fn bit_string(text: &str) -> Decoded {
     Ok(Literal::BitString(kept))
 }
 
+/// Decimal digits beyond which a value always needs more than
+/// [`MAX_BIT_STRING`] bits: 10**315_653 > 2**(2**20).
+const MAX_DECIMAL_DIGITS: usize = 315_653;
+
 /// The binary digits of a decimal number without leading zeros; `0` for
-/// zero. Works on digit vectors, so any number of digits converts.
-fn decimal_bits(chars: &[char]) -> Option<String> {
-    let mut number: Vec<u32> = chars
+/// zero and empty for no digits. A value of more than [`MAX_BIT_STRING`]
+/// bits is DT0021. Converts 19 digits per step, so it is quadratic only in
+/// the number of 64-bit limbs.
+fn decimal_bits(chars: &[char]) -> Result<String, Option<LiteralError>> {
+    let digits: Vec<u32> = chars
         .iter()
         .map(|c| c.to_digit(10))
-        .collect::<Option<_>>()?;
-    if number.is_empty() {
-        return Some(String::new());
+        .collect::<Option<_>>()
+        .ok_or(None)?;
+    if digits.is_empty() {
+        return Ok(String::new());
     }
-    let mut bits = Vec::new();
-    let mut start = number.iter().position(|&d| d != 0).unwrap_or(number.len());
-    while start < number.len() {
-        let mut carry = 0;
-        for d in &mut number[start..] {
-            let v = carry * 10 + *d;
-            *d = v / 2;
-            carry = v % 2;
-        }
-        bits.push(if carry == 1 { '1' } else { '0' });
-        while start < number.len() && number[start] == 0 {
-            start += 1;
-        }
+    let start = digits.iter().position(|&d| d != 0).unwrap_or(digits.len());
+    let digits = &digits[start..];
+    if digits.is_empty() {
+        return Ok("0".to_owned());
     }
-    if bits.is_empty() {
-        bits.push('0');
+    let too_long = Some(LiteralError::TooLong(u128::MAX));
+    if digits.len() > MAX_DECIMAL_DIGITS {
+        return Err(too_long);
     }
-    Some(bits.iter().rev().collect())
+    let value = Big::from_digits(digits, 10);
+    if u128::from(value.bits()) > MAX_BIT_STRING {
+        return Err(too_long);
+    }
+    Ok(value.binary())
 }
