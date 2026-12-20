@@ -1,0 +1,5 @@
+-- nothing declared here
+-- RUN: downto lex %s | FileCheck %s
+-- CHECK: 0..24 Comment
+-- CHECK-NOT: Entity
+-- CHECK-NOT: Identifier

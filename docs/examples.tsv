@@ -60,3 +60,6 @@ DT-04	long_chains_and_nesting_recovery
 DT-04	independent_operand_errors_survive_recovery
 DT-04	nested_expression_dump
 DT-04	signed_minimum_does_not_bypass_constraints
+DT-06	lex
+DT-06	parse
+DT-06	check

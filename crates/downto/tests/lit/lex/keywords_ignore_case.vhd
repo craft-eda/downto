@@ -1,0 +1,14 @@
+ENTITY Cpu IS END Entity cpu;
+-- RUN: downto lex %s | FileCheck %s
+-- CHECK: 0..6 Entity
+-- CHECK-NEXT: 6..7 Whitespace
+-- CHECK-NEXT: 7..10 Identifier
+-- CHECK-NEXT: 10..11 Whitespace
+-- CHECK-NEXT: 11..13 Is
+-- CHECK-NEXT: 13..14 Whitespace
+-- CHECK-NEXT: 14..17 End
+-- CHECK-NEXT: 17..18 Whitespace
+-- CHECK-NEXT: 18..24 Entity
+-- CHECK-NEXT: 24..25 Whitespace
+-- CHECK-NEXT: 25..28 Identifier
+-- CHECK-NEXT: 28..29 Semicolon
