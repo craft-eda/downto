@@ -195,7 +195,89 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
     })
 }
 
-const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>\n       downto units [--assume-lib LIB]... [--] [LIB=]PATH...\n       downto lsp";
+/// Files named on the command line, each read once per library under any
+/// spelling of its path, at its first position.
+fn add_files(
+    session: &mut api::Session,
+    files: Vec<(String, PathBuf)>,
+) -> Result<Vec<String>, String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut paths = Vec::new();
+    for (library, path) in files {
+        let shown = path.to_string_lossy().into_owned();
+        let fail = |e: io::Error| format!("{shown}: {e}");
+        let canonical = std::fs::canonicalize(&path).map_err(fail)?;
+        if !seen.insert((library.clone(), canonical)) {
+            continue;
+        }
+        let text = read_source(&path).map_err(fail)?;
+        session.set_file(SourceId(paths.len() as u32), &shown, &library, text);
+        paths.push(shown);
+    }
+    Ok(paths)
+}
+
+/// `downto hir [--unit LIB.NAME] [--bodies] [--] [LIB=]PATH...`
+fn hir(args: &[OsString]) -> Result<ExitCode, String> {
+    let mut filter = None;
+    let mut bodies = false;
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut options = true;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().filter(|_| options);
+        let unit = if text == Some("--unit") {
+            let unit = args.next().ok_or("--unit needs LIB.NAME")?;
+            Some(unit.to_str().ok_or("--unit needs a UTF-8 name")?)
+        } else {
+            text.and_then(|t| t.strip_prefix("--unit="))
+        };
+        if let Some(unit) = unit {
+            let (library, name) = unit
+                .split_once('.')
+                .filter(|(l, n)| !l.is_empty() && !n.is_empty())
+                .ok_or_else(|| format!("--unit needs LIB.NAME, not {unit}"))?;
+            filter = Some((library.to_owned(), name.to_owned()));
+        } else if text == Some("--") {
+            options = false;
+        } else if text == Some("--bodies") {
+            bodies = true;
+        } else if options && arg.as_encoded_bytes().starts_with(b"-") {
+            return Err(format!("unknown option {}", arg.to_string_lossy()));
+        } else {
+            files.push(library_and_path(arg));
+        }
+    }
+    if files.is_empty() {
+        return Err("no source files".to_owned());
+    }
+    let mut session = api::Session::default();
+    add_files(&mut session, files)?;
+    let report = session.hir();
+    let filter = filter.as_ref().map(|(l, n)| (l.as_str(), n.as_str()));
+    let write = || -> io::Result<()> {
+        let mut stdout = BufWriter::new(io::stdout().lock());
+        stdout.write_all(dump::hir(&report, filter, bodies).as_bytes())?;
+        stdout.flush()?;
+        let mut stderr = io::stderr().lock();
+        for (path, d) in &report.diagnostics {
+            writeln!(
+                stderr,
+                "{path}:{:?}: {}[{}]: {}",
+                d.span.range, d.severity, d.code, d.message
+            )?;
+        }
+        Ok(())
+    };
+    write().map_err(|e| e.to_string())?;
+    Ok(if report.diagnostics.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>\n       downto units [--assume-lib LIB]... [--] [LIB=]PATH...\n       downto hir [--unit LIB.NAME] [--bodies] [--] [LIB=]PATH...\n       downto lsp";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -208,6 +290,12 @@ fn main() -> ExitCode {
             });
         }
         (Some("units"), _) => match units(&args[1..]) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
+        (Some("hir"), _) => match hir(&args[1..]) {
             Ok(status) => return status,
             Err(error) => {
                 let _ = writeln!(io::stderr(), "downto: {error}");
