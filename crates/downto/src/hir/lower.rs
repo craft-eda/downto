@@ -21,8 +21,8 @@ use super::stmt::{
 use super::tree::{
     Alternative, Decl, DeclId, DeclKind, Entities, EntityClass, Entry, EntryKind, GenerateKind,
     Instances, ItemTree, LabelClass, ListKind, Mark, Mode, ObjectClass, Owner, PackageActuals,
-    Purity, Region, RegionId, Seg, SignalKind, Src, SubprogramDefault, SubprogramForm, Target,
-    TypeKind, UseClause,
+    Purity, Region, RegionId, Seg, SignalKind, SignatureMarks, Src, SubprogramDefault,
+    SubprogramForm, Target, TypeKind, UseClause,
 };
 use crate::Kind;
 use crate::base::Name;
@@ -217,6 +217,7 @@ impl<'a> Lower<'a> {
             region: None,
             target: None,
             mark: None,
+            signature: None,
         });
         self.data.push(data);
         self.tree.regions[region.0 as usize].entries.push(Entry {
@@ -615,6 +616,7 @@ impl<'a> Lower<'a> {
                 };
                 let d = self.decl(region, name, kind, src, 0, data);
                 self.tree.decls[d.0 as usize].target = Some(path);
+                self.tree.decls[d.0 as usize].signature = signature_marks(node);
             }
             K::AttributeDeclaration => {
                 let mark = self.expr_opt(after(node, Kind::Colon).as_ref());
@@ -740,6 +742,7 @@ impl<'a> Lower<'a> {
                     },
                 );
                 self.tree.decls[d.0 as usize].target = Some(target);
+                self.tree.decls[d.0 as usize].signature = signature_marks(node);
             }
             K::PackageDeclaration => {
                 let generic = child(node, K::GenericClause).is_some();
@@ -2472,6 +2475,25 @@ fn type_mark(node: Option<&SyntaxNode>) -> Mark {
     Mark {
         path: name.as_ref().and_then(target_path),
     }
+}
+
+/// The marks of the signature that is a direct child of `node`, if any.
+fn signature_marks(node: &SyntaxNode) -> Option<SignatureMarks> {
+    let signature = child(node, K::Signature)?;
+    let mut marks = SignatureMarks {
+        params: Vec::new(),
+        result: None,
+    };
+    let mut returned = false;
+    for e in signature.children_with_tokens() {
+        match e {
+            SyntaxElement::Token(t) if t.kind() == Kind::Return => returned = true,
+            SyntaxElement::Token(_) => {}
+            SyntaxElement::Node(n) if returned => marks.result = Some(type_mark(Some(&n))),
+            SyntaxElement::Node(n) => marks.params.push(type_mark(Some(&n))),
+        }
+    }
+    Some(marks)
 }
 
 /// The class of the label of a statement of kind `kind`.

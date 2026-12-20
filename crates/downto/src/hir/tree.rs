@@ -551,6 +551,17 @@ pub struct Decl {
     /// The type mark of an interface object, or the result type mark of a
     /// function or interface function. None for other declarations.
     pub mark: Option<Mark>,
+    /// The type marks of the signature of an alias or subprogram
+    /// instantiation. None for other declarations and when no signature
+    /// follows.
+    pub signature: Option<SignatureMarks>,
+}
+
+/// The type marks of a signature (LRM 4.5.3), as written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SignatureMarks {
+    pub params: Vec<Mark>,
+    pub result: Option<Mark>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

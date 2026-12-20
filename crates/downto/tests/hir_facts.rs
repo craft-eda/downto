@@ -288,7 +288,10 @@ end package;
     let plus = t.decl(id(t, "plus")).signature.clone().unwrap();
     assert_eq!(
         plus.params,
-        [mark(&["work", "p", "vec"]).unwrap(), mark(&["work", "p", "vec"]).unwrap()]
+        [
+            mark(&["work", "p", "vec"]).unwrap(),
+            mark(&["work", "p", "vec"]).unwrap()
+        ]
     );
     assert_eq!(plus.result, mark(&["integer"]));
     let put = t.decl(id(t, "put")).signature.clone().unwrap();
@@ -296,5 +299,8 @@ end package;
     assert_eq!(put.result, None);
     assert_eq!(t.decl(id(t, "s")).signature, None);
     let sw = t.decl(id(t, "sw")).signature.clone().unwrap();
-    assert_eq!(sw.params, [mark(&["bit"]).unwrap(), mark(&["bit"]).unwrap()]);
+    assert_eq!(
+        sw.params,
+        [mark(&["bit"]).unwrap(), mark(&["bit"]).unwrap()]
+    );
 }

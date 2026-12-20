@@ -49,8 +49,8 @@ pub use stmt::{
 pub use tree::{
     Alternative, Decl, DeclId, DeclKind, Entities, EntityClass, Entry, EntryKind, GenerateKind,
     IdentifierList, Instances, ItemTree, LabelClass, ListKind, Mark, Mode, ObjectClass, Owner,
-    PackageActuals, Purity, Region, RegionId, Seg, SignalKind, Src, SubprogramDefault,
-    SubprogramForm, Target, TypeKind, UseClause,
+    PackageActuals, Purity, Region, RegionId, Seg, SignalKind, SignatureMarks, Src,
+    SubprogramDefault, SubprogramForm, Target, TypeKind, UseClause,
 };
 
 use crate::base::{Diagnostic, FileId, Name};

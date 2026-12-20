@@ -325,6 +325,14 @@ impl Printer<'_> {
                     if let Some(mark) = &decl.mark {
                         let _ = write!(out, " [mark {}]", mark_text(mark));
                     }
+                    if let Some(sig) = &decl.signature {
+                        let params: Vec<String> = sig.params.iter().map(mark_text).collect();
+                        let _ = write!(out, " [signature {}", params.join(", "));
+                        if let Some(r) = &sig.result {
+                            let _ = write!(out, " return {}", mark_text(r));
+                        }
+                        out.push(']');
+                    }
                     if decl.region.is_some_and(|r| self.tree.has_generic_map(r)) {
                         out.push_str(" [mapped]");
                     }

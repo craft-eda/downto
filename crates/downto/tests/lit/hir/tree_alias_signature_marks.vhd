@@ -6,7 +6,7 @@
 -- CHECK-NEXT: 0 alias plus is "+" [work.p.vec, work.p.vec return integer] [signature work.p.vec, work.p.vec return integer]
 -- CHECK-NEXT: 1 alias put is write [line, t'base] [signature line, ?]
 -- CHECK-NEXT: 2 alias s is sig
--- CHECK-NEXT: 3 procedure sw is new swap [bit, bit] [signature bit, bit]
+-- CHECK-NEXT: 3 procedure sw instance of swap [bit, bit] [signature bit, bit]
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
