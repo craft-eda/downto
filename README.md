@@ -224,6 +224,19 @@ nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghd
 
 The script prints one PASS, FAIL or SKIP line per tool and step. It exits non-zero on any failure, a malformed manifest, an unknown design name or a tool version other than the pinned one. Set `ALLOW_UNPINNED=1` to run other versions. Pass design names to check a subset. Set `TOOLS=nvc` to use one tool.
 
+## Reject corpus
+
+[crates/downto/tests/reject](crates/downto/tests/reject) holds small designs with one seeded semantic defect each. [classes.txt](crates/downto/tests/reject/classes.txt) lists the defect classes and the stage that must diagnose each one. [manifest.txt](crates/downto/tests/reject/manifest.txt) records each case's files, the defect line, how each reference tool rejects it and an optional fixed twin. `cargo test --test reject` checks the manifests and that every case parses and reprints cleanly. Stage tests load the cases through `tests/common/reject.rs`.
+
+```sh
+nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c tools/reject.sh
+```
+
+The script fails if either tool accepts a case, crashes, rejects it at another phase or with a message that does not match the recorded one, or rejects a twin.
+- `tools/reject.sh --disputed` checks that each tool still does what `disputed.txt` records for the cases on which the tools disagree.
+- `tools/reject.sh --self-test` runs the script against fake tools.
+- `tools/reject_record.py` records seeded lines and expected messages from tool logs, for review.
+
 ## Design
 
 - [Founding specification](docs/spec.md)
