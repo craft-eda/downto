@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 0 parameters
 -- CHECK-NEXT: 0 constant x in : (subtype integer)
 -- CHECK-NEXT: 1 procedure q body
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   function f (x : integer) return integer;

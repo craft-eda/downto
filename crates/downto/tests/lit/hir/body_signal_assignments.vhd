@@ -17,6 +17,7 @@
 -- CHECK-NEXT: signal-assign (apply v 0) <= unaffected
 -- CHECK-NEXT: signal-assign (aggregate s t) <= [(apply v (downto 1 0))]
 -- CHECK-NEXT: wait
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

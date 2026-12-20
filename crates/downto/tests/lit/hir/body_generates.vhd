@@ -29,6 +29,7 @@
 -- CHECK-NEXT: when "0000"
 -- CHECK-NEXT: signal-assign t <= ['1']
 -- CHECK-NEXT: when others
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

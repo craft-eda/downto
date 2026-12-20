@@ -8,6 +8,7 @@
 -- CHECK-NEXT: 0 field x : (subtype integer)
 -- CHECK-NEXT: 4 implicit r
 -- CHECK-NEXT: 5 constant n : (subtype a) := null
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   type r;

@@ -12,6 +12,7 @@
 -- CHECK-NEXT: 4 signal f linkage : (subtype bit)
 -- CHECK-NEXT: 5 signal g in : (subtype bit)
 -- CHECK-NEXT: 6 signal h in : (subtype resolved_bit) bus
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
   generic (n : natural := 4; constant m : integer);

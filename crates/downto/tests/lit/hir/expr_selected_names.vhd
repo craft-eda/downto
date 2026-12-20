@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 3 constant d : (subtype integer) := ptr.all.x
 -- CHECK-NEXT: 4 constant e : (subtype integer) := (apply pkg."+" 1 2)
 -- CHECK-NEXT: 5 constant f : (subtype character) := pkg.'a'
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := lib.pkg.c;

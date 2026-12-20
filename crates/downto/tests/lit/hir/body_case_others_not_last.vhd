@@ -21,6 +21,7 @@
 -- CHECK-NEXT: wait
 -- CHECK-NEXT: e.vhd:154..160: error[DT0112]: 'others' must be the only choice of the last alternative
 -- CHECK-NEXT: e.vhd:245..251: error[DT0112]: 'others' must be the only choice of the last alternative
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

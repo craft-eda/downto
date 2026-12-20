@@ -10,6 +10,7 @@
 -- CHECK-NEXT: 4 implicit cell
 -- CHECK-NEXT: 5 type int_file file of integer
 -- CHECK-NEXT: 6 implicit int_file
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   type cell;

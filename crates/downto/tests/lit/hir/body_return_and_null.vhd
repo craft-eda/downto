@@ -11,6 +11,7 @@
 -- CHECK-NEXT: body procedure q
 -- CHECK-NEXT: return
 -- CHECK-NEXT: null
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   function f return integer;

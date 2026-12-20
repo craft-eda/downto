@@ -7,6 +7,7 @@
 -- CHECK-NEXT: p.vhd:42..49: error[DT0020]: bit string value needs 9 characters and does not fit length 8
 -- CHECK-NEXT: p.vhd:80..87: error[DT0020]: bit string value needs 8 characters and does not fit length 4
 -- CHECK-NEXT: p.vhd:118..125: error[DT0020]: bit string value needs 8 characters and does not fit length 6
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : bit_vector := 8D"300";

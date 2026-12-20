@@ -20,6 +20,7 @@
 -- CHECK-NEXT: b: block guard (= t '1')
 -- CHECK-NEXT: signal-assign s guarded <= ['1']
 -- CHECK-NEXT: postponed signal-assign s <= [t]
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

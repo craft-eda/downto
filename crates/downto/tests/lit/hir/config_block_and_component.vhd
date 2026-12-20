@@ -9,6 +9,7 @@
 -- CHECK-NEXT: for gen (1)
 -- CHECK-NEXT: for u2, u3 : comp use entity work.leaf
 -- CHECK-NEXT: for arch
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: c.vhd
 configuration cfg of top is
   use work.p.all;

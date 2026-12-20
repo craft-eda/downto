@@ -15,6 +15,7 @@
 -- CHECK-NEXT: p.vhd:72..78: error[DT0110]: operator symbol "plus" does not name an operator
 -- CHECK-NEXT: p.vhd:176..181: error[DT0110]: operator symbol "xyz" does not name an operator
 -- CHECK-NEXT: p.vhd:235..240: error[DT0110]: operator symbol "min" does not name an operator
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   function "+" (a, b : integer) return integer;

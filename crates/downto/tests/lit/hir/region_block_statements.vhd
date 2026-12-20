@@ -15,6 +15,7 @@
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: b: block guard (= x '1') generic map ((=> g 3)) port map ((=> p x))
 -- CHECK-NEXT: signal-assign inner guarded <= [p]
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

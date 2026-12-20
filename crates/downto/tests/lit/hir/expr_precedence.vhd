@@ -8,6 +8,7 @@
 -- CHECK-NEXT: 4 constant e : (subtype integer) := (- (* 2 3))
 -- CHECK-NEXT: 5 constant f : (subtype integer) := (rem (mod (** 2 3) 5) 4)
 -- CHECK-NEXT: 6 constant g : (subtype bit_vector) := (sll (& u v) 2)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := 1 + 2 * 3 ** 2;

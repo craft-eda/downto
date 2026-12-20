@@ -5,6 +5,7 @@
 -- CHECK-NEXT: 1 constant b : (subtype std_ulogic) := (?/= x y)
 -- CHECK-NEXT: 2 constant c : (subtype std_ulogic) := (?< x y)
 -- CHECK-NEXT: 3 constant d : (subtype std_ulogic) := (?>= x y)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : std_ulogic := x ?= y;

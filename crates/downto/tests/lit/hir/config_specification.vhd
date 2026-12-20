@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 1 for u1 : c use entity work.leaf(rtl)
 -- CHECK-NEXT: 2 for all : c use open
 -- CHECK-NEXT: 3 for others : c use entity work.leaf generic map ((=> n 1))
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

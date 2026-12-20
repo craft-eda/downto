@@ -313,10 +313,8 @@ fn body_edits(text: &str, rng: &mut Rng, count: usize) -> Vec<String> {
     for node in root.descendants() {
         match node.kind() {
             K::Literal => {
-                // A block specification's index is part of its identity.
                 if let Some(t) = node.first_significant_token()
                     && t.kind() == Kind::DecimalLiteral
-                    && !node.ancestors().any(|a| a.kind() == K::BlockSpecification)
                     && t.text().bytes().all(|b| b.is_ascii_digit())
                 {
                     literals.push(t.text_range());
@@ -674,4 +672,85 @@ fn lowering_is_deterministic_across_sessions() {
         let b = dump::hir(&design_session(design).hir(), None, true);
         assert_eq!(a, b, "{}", design.name);
     }
+}
+
+/// Changing the form of a labelled concurrent statement, adding an
+/// unlabelled process or editing a block specification's index are body
+/// edits: the item tree stays equal.
+#[test]
+fn statement_forms_and_unlabelled_processes_leave_the_item_tree() {
+    let text = "\
+entity e is end;
+architecture a of e is
+  signal s, c : bit;
+begin
+  lbl : s <= c;
+  process begin wait; end process;
+  g : for i in 0 to 3 generate end generate;
+end;
+configuration cfg of e is
+  for a
+    for g(1)
+    end for;
+  end for;
+end;
+";
+    let edits = [
+        text.replace("lbl : s <= c;", "lbl : s <= c when c = '1' else '0';"),
+        text.replace("lbl : s <= c;", "lbl : assert c = '1';"),
+        text.replace(
+            "  process begin wait; end process;",
+            "  process begin wait; end process;\n  process begin wait; end process;",
+        ),
+        text.replace("  lbl :", "  process (s) begin end process;\n  lbl :"),
+        text.replace("for g(1)", "for g(2)"),
+        text.replace("for g(1)", "for g(1 to 2)"),
+    ];
+    let mut s = session(&[("e.vhd", "work", text)]);
+    let before = trees(&s.hir());
+    for edited in &edits {
+        s.set_file(SourceId(0), "e.vhd", "work", edited.as_str());
+        let after = trees(&s.hir());
+        assert_eq!(after, before, "{edited}");
+        s.set_file(SourceId(0), "e.vhd", "work", text);
+        s.hir();
+    }
+    // The statement form edit reruns nothing that reads only item trees.
+    s.take_executions();
+    s.set_file(SourceId(0), "e.vhd", "work", edits[0].as_str());
+    s.hir();
+    let runs = s.take_executions();
+    assert!(!runs.contains_key("bodies"), "{runs:?}");
+}
+
+/// Time to lower and dump one file.
+fn lower_and_dump(text: &str) -> Duration {
+    let start = Instant::now();
+    let s = session(&[("big.vhd", "work", text)]);
+    let report = s.hir();
+    assert!(report.diagnostics.is_empty());
+    let _ = dump::hir(&report, None, true);
+    start.elapsed()
+}
+
+/// Lookups by AST id and child regions are indexed, so many processes or
+/// subprograms in one unit lower and dump in linear time.
+#[test]
+fn large_units_lower_in_bounded_time() {
+    let processes: String = (0..10_000)
+        .map(|i| {
+            format!(
+                "  p{i} : process begin wait; end process;\n  process begin wait; end process;\n"
+            )
+        })
+        .collect();
+    let arch = format!("entity e is end;\narchitecture a of e is\nbegin\n{processes}end;\n");
+    let t = lower_and_dump(&arch);
+    assert!(t < Duration::from_secs(30), "10k processes took {t:?}");
+    let specs: String = (0..100_000)
+        .map(|_| "  function f return integer;\n")
+        .collect();
+    let package = format!("package p is\n{specs}end;\n");
+    let t = lower_and_dump(&package);
+    assert!(t < Duration::from_secs(60), "100k subprograms took {t:?}");
 }

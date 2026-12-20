@@ -27,6 +27,7 @@
 -- CHECK-NEXT: wait
 -- CHECK-NEXT: body process p4
 -- CHECK-NEXT: sensitivity s
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

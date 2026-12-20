@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 2 label mon process
 -- CHECK-NEXT: 3 constant k : (subtype integer) := 2
 -- CHECK-NEXT: process mon
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
   port (clk : in bit);

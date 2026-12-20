@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 2 constant c : (subtype bit_vector) := b"00000001"
 -- CHECK-NEXT: p.vhd:42..53: error[DT0021]: bit string length 1048577 exceeds the implementation limit of 1048576
 -- CHECK-NEXT: p.vhd:84..130: error[DT0021]: bit string length exceeds the implementation limit of 1048576
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : bit_vector := 1048577B"1";

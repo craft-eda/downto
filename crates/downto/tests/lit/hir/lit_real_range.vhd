@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 2 constant c : (subtype real) := <error>
 -- CHECK-NEXT: p.vhd:68..75: error[DT0103]: real literal is out of the supported range
 -- CHECK-NEXT: p.vhd:100..111: error[DT0103]: real literal is out of the supported range
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : real := 1.0E308;

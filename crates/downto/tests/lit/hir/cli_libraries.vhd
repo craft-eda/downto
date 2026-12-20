@@ -2,6 +2,7 @@
 -- RUN: downto hir lib=b.vhd a.vhd | FileCheck %s
 -- CHECK: lib.b package b.vhd
 -- CHECK-NEXT: work.a package a.vhd
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: b.vhd
 package b is
 end;

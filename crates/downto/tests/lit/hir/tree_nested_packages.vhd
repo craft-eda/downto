@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 1 package deeper
 -- CHECK-NEXT: 0 constant d : (subtype integer) := 2
 -- CHECK-NEXT: 1 package body inner
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

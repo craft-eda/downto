@@ -12,6 +12,7 @@
 -- CHECK-NEXT: 0 variable a : (subtype ip) := (new (subtype integer))
 -- CHECK-NEXT: 1 variable b : (subtype ip) := (new (qualified integer (paren 5)))
 -- CHECK-NEXT: 2 variable c : (subtype sp) := (new (subtype string (index (to 1 4))))
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   type ip is access integer;

@@ -8,6 +8,7 @@
 -- CHECK-NEXT: u: instance entity work.leaf generic map ((=> w 1) 2) port map ((=> a open) b)
 -- CHECK-NEXT: e.vhd:90..91: error[DT0111]: positional association after a named association
 -- CHECK-NEXT: e.vhd:114..115: error[DT0111]: positional association after a named association
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end;

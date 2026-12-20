@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 0 parameters
 -- CHECK-NEXT: 0 constant x in : (subtype integer)
 -- CHECK-NEXT: 1 constant w : (subtype natural) := width
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package gp is
   generic (

@@ -12,6 +12,7 @@
 -- CHECK-NEXT: when (?? s)
 -- CHECK-NEXT: null
 -- CHECK-NEXT: wait until (?? s)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

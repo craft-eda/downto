@@ -10,6 +10,7 @@
 -- CHECK-NEXT: a.vhd:70..70: error[DT0101]: expected an expression
 -- CHECK-NEXT: a.vhd:99..138: error[DT0103]: integer literal is out of the supported range
 -- CHECK-NEXT: b.vhd:40..46: error[DT0112]: 'others' must be the only choice of the last element association
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: b.vhd
 package b is
   constant c : integer := (others => 1, 2 => 3);

@@ -5,6 +5,7 @@
 -- CHECK-NEXT: 1 constant b : (subtype character) := '''
 -- CHECK-NEXT: 2 constant c : (subtype character) := ' '
 -- CHECK-NEXT: 3 constant d : (subtype character) := 'A'
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : character := 'a';

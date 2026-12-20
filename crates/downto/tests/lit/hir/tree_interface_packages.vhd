@@ -5,6 +5,7 @@
 -- CHECK-NEXT: 0 package a is new work.gp generic map (<>)
 -- CHECK-NEXT: 1 package b is new work.gp generic map (default)
 -- CHECK-NEXT: 2 package c is new work.gp generic map ((=> t bit))
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   generic (

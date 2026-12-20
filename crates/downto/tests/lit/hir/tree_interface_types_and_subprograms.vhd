@@ -12,6 +12,7 @@
 -- CHECK-NEXT: 0 parameters
 -- CHECK-NEXT: 0 constant x in : (subtype t)
 -- CHECK-NEXT: 4 function f return t
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   generic (

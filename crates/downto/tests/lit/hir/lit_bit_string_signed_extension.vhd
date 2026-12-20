@@ -5,6 +5,7 @@
 -- CHECK-NEXT: 1 constant b : (subtype bit_vector) := b"000000001111"
 -- CHECK-NEXT: 2 constant c : (subtype bit_vector) := b"0001110000"
 -- CHECK-NEXT: 3 constant d : (subtype bit_vector) := b"001111"
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : std_logic_vector := 12SX"F-";

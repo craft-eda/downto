@@ -4,6 +4,7 @@
 -- CHECK-NEXT: work.e(rtl) architecture z.vhd
 -- CHECK-NEXT: work.p package y.vhd
 -- CHECK-NEXT: work.p package body z.vhd
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: z.vhd
 architecture rtl of e is
 begin

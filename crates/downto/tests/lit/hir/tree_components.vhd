@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 1 signal b in : (subtype bit_vector (index (downto (- w 1) 0)))
 -- CHECK-NEXT: 2 signal s out : (subtype bit_vector (index (downto (- w 1) 0)))
 -- CHECK-NEXT: 1 component empty
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   component adder is

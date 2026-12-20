@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 3 subtype d is (subtype rec (record (x (index (to 0 3))) (y (index (to 1 2)))))
 -- CHECK-NEXT: 4 subtype e is (subtype real (range (to 0.0 1.0)))
 -- CHECK-NEXT: 5 subtype f is (subtype t (index s'range))
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   subtype a is bit_vector(7 downto 0);

@@ -10,6 +10,7 @@
 -- CHECK-NEXT: 6 shared variable v : (subtype counter)
 -- CHECK-NEXT: 7 file f : (subtype text) open read_mode is "in.txt"
 -- CHECK-NEXT: 8 file g : (subtype text)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a, b : integer := 1;

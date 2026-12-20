@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 2 constant b : (subtype integer) := 2
 -- CHECK-NEXT: p.vhd:42..42: error[DT0101]: expected an expression
 -- CHECK-NEXT: p.vhd:56..56: error[DT0101]: expected a subtype indication
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := 1 +;

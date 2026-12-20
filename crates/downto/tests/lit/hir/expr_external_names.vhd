@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 2 alias c is (external variable @lib.pkg.v (subtype integer))
 -- CHECK-NEXT: 3 alias d is (external signal dut.gen(1).s (subtype bit_vector (index (downto 7 0))))
 -- CHECK-NEXT: 4 alias e is (external signal ^.s (subtype bit))
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   alias a is <<signal .tb.dut.s : bit>>;

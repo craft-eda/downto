@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 5 disconnect a : resolved_bit after (phys 1 ns)
 -- CHECK-NEXT: 6 disconnect others : resolved_bit after (phys 2 ns)
 -- CHECK-NEXT: 7 disconnect all : resolved_bit after (phys 3 ns)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   group pair is (signal, signal);

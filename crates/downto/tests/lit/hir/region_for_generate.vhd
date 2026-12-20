@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 1 signal t : (subtype bit)
 -- CHECK-NEXT: for-generate h
 -- CHECK-NEXT: 0 parameter j in v'range
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

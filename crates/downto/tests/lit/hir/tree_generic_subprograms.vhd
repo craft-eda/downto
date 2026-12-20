@@ -16,6 +16,7 @@
 -- CHECK-NEXT: 0 variable a inout : (subtype t)
 -- CHECK-NEXT: 1 variable b inout : (subtype t)
 -- CHECK-NEXT: 3 procedure swap_bit instance of swap [bit, bit] generic map ((=> t bit))
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   function id generic (type t) parameter (x : t) return t;

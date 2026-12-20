@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 3 attribute size of others : type is 0
 -- CHECK-NEXT: 4 attribute size of "+"[integer return integer] : function is 2
 -- CHECK-NEXT: 5 attribute size of 'x' : literal is 3
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   attribute size : natural;

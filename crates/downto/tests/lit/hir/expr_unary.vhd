@@ -8,6 +8,7 @@
 -- CHECK-NEXT: 4 constant e : (subtype boolean) := (?? s)
 -- CHECK-NEXT: 5 constant f : (subtype bit) := (and v)
 -- CHECK-NEXT: 6 constant g : (subtype bit) := (xnor v)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := -x;

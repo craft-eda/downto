@@ -15,6 +15,7 @@
 -- CHECK-NEXT: wait until (= s '1')
 -- CHECK-NEXT: wait for (phys 10 ns)
 -- CHECK-NEXT: wait on s until (= t '0') for (phys 1 ns)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

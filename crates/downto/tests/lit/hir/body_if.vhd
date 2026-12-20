@@ -20,6 +20,7 @@
 -- CHECK-NEXT: if
 -- CHECK-NEXT: when (= s '1')
 -- CHECK-NEXT: wait
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

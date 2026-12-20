@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 2 subtype c is (subtype (resolved (element (element resolved))) matrix)
 -- CHECK-NEXT: 3 subtype d is (subtype (resolved (record (x resolved) (y (element resolved)))) rec)
 -- CHECK-NEXT: 4 subtype e is (subtype (resolved lib.pkg.f) t)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   subtype a is resolved std_ulogic;

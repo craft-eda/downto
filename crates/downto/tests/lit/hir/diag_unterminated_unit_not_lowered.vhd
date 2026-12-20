@@ -3,6 +3,7 @@
 -- CHECK: work.p package p.vhd
 -- CHECK-NEXT: 0 constant a : (subtype integer) := 1
 -- CHECK-NEXT: p.vhd:96..96: error[DT0101]: expected 'end' in design unit
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := 1;

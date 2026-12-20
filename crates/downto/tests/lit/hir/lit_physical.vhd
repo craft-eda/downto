@@ -5,6 +5,7 @@
 -- CHECK-NEXT: 1 constant b : (subtype time) := (phys 1.5 ns)
 -- CHECK-NEXT: 2 constant c : (subtype time) := ns
 -- CHECK-NEXT: 3 constant d : (subtype time) := (phys 10 ps)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : time := 10 ns;

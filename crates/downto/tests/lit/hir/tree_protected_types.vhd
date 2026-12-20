@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 0 variable n : (subtype integer) := 0
 -- CHECK-NEXT: 1 procedure inc body
 -- CHECK-NEXT: 2 impure function get body return integer
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   type counter is protected

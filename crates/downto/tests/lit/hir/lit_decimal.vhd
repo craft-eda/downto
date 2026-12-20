@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 3 constant d : (subtype real) := 1.5
 -- CHECK-NEXT: 4 constant e : (subtype real) := 0.001
 -- CHECK-NEXT: 5 constant f : (subtype real) := 3.1415
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := 1_000;

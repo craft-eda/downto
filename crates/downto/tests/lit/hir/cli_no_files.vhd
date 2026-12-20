@@ -1,3 +1,4 @@
 -- At least one source file is required.
 -- RUN: not --status 2 downto hir 2>&1 | FileCheck %s
 -- CHECK: downto: no source files
+-- CHECK-NOT: {{[a-z]}}

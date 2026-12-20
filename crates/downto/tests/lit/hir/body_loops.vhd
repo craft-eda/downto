@@ -19,6 +19,7 @@
 -- CHECK-NEXT: for parameter j in v'range loop
 -- CHECK-NEXT: exit when (= (apply v j) '1')
 -- CHECK-NEXT: wait
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

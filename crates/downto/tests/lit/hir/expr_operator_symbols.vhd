@@ -8,6 +8,7 @@
 -- CHECK-NEXT: 4 constant e : (subtype integer) := (apply pkg."mod " 1 2)
 -- CHECK-NEXT: p.vhd:111..116: error[DT0110]: operator symbol "foo" does not name an operator
 -- CHECK-NEXT: p.vhd:190..196: error[DT0110]: operator symbol "mod " does not name an operator
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := "+"(1, 2);

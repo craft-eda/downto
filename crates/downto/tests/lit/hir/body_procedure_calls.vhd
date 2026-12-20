@@ -14,6 +14,7 @@
 -- CHECK-NEXT: call (apply show 1 (=> x 2))
 -- CHECK-NEXT: call (apply work.pkg.show s)
 -- CHECK-NEXT: wait
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

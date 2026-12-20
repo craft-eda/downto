@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 2 constant c : (subtype integer_vector) := (aggregate (=> 0 1) 2)
 -- CHECK-NEXT: p.vhd:89..90: error[DT0111]: positional association after a named association
 -- CHECK-NEXT: p.vhd:135..136: error[DT0111]: positional association after a named association
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := f(1, y => 2);

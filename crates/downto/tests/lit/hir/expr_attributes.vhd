@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 3 constant d : (subtype boolean) := f[integer return bit]'foo
 -- CHECK-NEXT: 4 constant e : (subtype integer) := (apply s'delayed (phys 1 ns))'last_value
 -- CHECK-NEXT: 5 constant f : (subtype integer) := t'subtype'left
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := v'length;

@@ -3,6 +3,7 @@
 -- CHECK: work.e entity e.vhd
 -- CHECK-NEXT: 0 library lib
 -- CHECK-NEXT: 1 context lib.c
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 library lib;
 context lib.c;

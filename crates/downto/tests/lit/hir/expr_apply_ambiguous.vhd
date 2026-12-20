@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 3 constant d : (subtype integer) := (apply integer r)
 -- CHECK-NEXT: 4 constant e : (subtype integer) := (apply f (=> x 1) (=> y open))
 -- CHECK-NEXT: 5 constant g : (subtype integer) := f
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := f(1);

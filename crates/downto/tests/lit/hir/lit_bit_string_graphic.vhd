@@ -4,6 +4,7 @@
 -- CHECK-NEXT: 0 constant a : (subtype std_logic_vector) := b"1111----"
 -- CHECK-NEXT: 1 constant b : (subtype std_logic_vector) := b"ZZZ001"
 -- CHECK-NEXT: 2 constant c : (subtype std_logic_vector) := b"0X1"
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : std_logic_vector := X"F-";

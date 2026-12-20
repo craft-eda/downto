@@ -16,6 +16,7 @@
 -- CHECK-NEXT: body function g
 -- CHECK-NEXT: 0 variable z : (subtype integer)
 -- CHECK-NEXT: return (* y k)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
 end package;

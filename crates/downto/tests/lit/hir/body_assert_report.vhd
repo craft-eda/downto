@@ -15,6 +15,7 @@
 -- CHECK-NEXT: report "note"
 -- CHECK-NEXT: report "warn" severity warning
 -- CHECK-NEXT: wait
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 3 literal run
 -- CHECK-NEXT: 4 literal 'X'
 -- CHECK-NEXT: 5 implicit state
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   type state is (Idle, 'x', Run, 'X');

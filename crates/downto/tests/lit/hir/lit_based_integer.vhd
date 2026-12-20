@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 2 constant c : (subtype integer) := 511
 -- CHECK-NEXT: 3 constant d : (subtype integer) := 3840
 -- CHECK-NEXT: 4 constant e : (subtype integer) := 255
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := 16#FFFF_FFFF#;

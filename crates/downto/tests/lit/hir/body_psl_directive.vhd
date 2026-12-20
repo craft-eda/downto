@@ -12,6 +12,7 @@
 -- CHECK-NEXT: c1: psl
 -- CHECK-NEXT: e.vhd:113..119: error[DT0108]: PSL directives are not supported yet
 -- CHECK-NEXT: e.vhd:147..152: error[DT0108]: PSL directives are not supported yet
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

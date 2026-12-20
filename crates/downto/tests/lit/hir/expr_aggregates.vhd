@@ -8,6 +8,7 @@
 -- CHECK-NEXT: 4 constant e : (subtype matrix) := (aggregate (aggregate 1 2) (aggregate 3 4))
 -- CHECK-NEXT: 5 constant f : (subtype rec) := (aggregate (=> x 1) (=> y '0'))
 -- CHECK-NEXT: 6 constant g : (subtype integer_vector) := (aggregate (=> 1 7))
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer_vector := (1, 2, 3);

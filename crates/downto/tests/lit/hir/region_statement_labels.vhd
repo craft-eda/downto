@@ -14,6 +14,7 @@
 -- CHECK-NEXT: for-generate g1
 -- CHECK-NEXT: 0 parameter i in (to 0 1)
 -- CHECK-NEXT: alternative
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

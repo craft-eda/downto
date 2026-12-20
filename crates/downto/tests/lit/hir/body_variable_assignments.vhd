@@ -17,6 +17,7 @@
 -- CHECK-NEXT: variable-assign (apply w (downto 1 0)) := "10"
 -- CHECK-NEXT: variable-assign (aggregate x y) := (aggregate y x)
 -- CHECK-NEXT: wait
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

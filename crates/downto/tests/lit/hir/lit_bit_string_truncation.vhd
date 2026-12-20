@@ -4,6 +4,7 @@
 -- CHECK-NEXT: 0 constant a : (subtype bit_vector) := b"001111"
 -- CHECK-NEXT: 1 constant b : (subtype bit_vector) := b"111000"
 -- CHECK-NEXT: 2 constant c : (subtype bit_vector) := b"111"
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : bit_vector := 6UX"0F";

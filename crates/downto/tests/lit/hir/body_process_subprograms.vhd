@@ -16,6 +16,7 @@
 -- CHECK-NEXT: wait
 -- CHECK-NEXT: body procedure tick
 -- CHECK-NEXT: signal-assign s <= [(not s)]
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

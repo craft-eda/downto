@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 1 procedure inc body
 -- CHECK-NEXT: body procedure inc
 -- CHECK-NEXT: variable-assign n := (+ n 1)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   type counter is protected

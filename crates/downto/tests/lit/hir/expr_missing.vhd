@@ -8,6 +8,7 @@
 -- CHECK-NEXT: p.vhd:38..38: error[DT0101]: expected an expression
 -- CHECK-NEXT: p.vhd:70..70: error[DT0101]: expected an expression
 -- CHECK-NEXT: p.vhd:103..103: error[DT0101]: expected an expression
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := ;

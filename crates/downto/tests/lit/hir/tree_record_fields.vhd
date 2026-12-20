@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 1 field b : (subtype integer)
 -- CHECK-NEXT: 2 field c : (subtype bit_vector (index (downto 7 0)))
 -- CHECK-NEXT: 1 implicit rec
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   type rec is record

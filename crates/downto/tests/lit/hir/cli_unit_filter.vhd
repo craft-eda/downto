@@ -2,6 +2,7 @@
 -- RUN: downto hir --unit WORK.P a.vhd | FileCheck %s
 -- CHECK: work.p package a.vhd
 -- CHECK-NEXT: work.p package body a.vhd
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: a.vhd
 package p is
 end;

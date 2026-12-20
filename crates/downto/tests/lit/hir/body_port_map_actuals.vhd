@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 3 signal v : (subtype bit_vector (index (downto 3 0)))
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: u: instance entity work.leaf port map ((=> a (and s t)) (=> b (inertial t)) (=> c open) (=> (apply d 0) s) (=> (apply conv e) v))
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

@@ -4,6 +4,7 @@
 -- CHECK-NEXT: 0 library ieee
 -- CHECK-NEXT: 1 use ieee.std_logic_1164.all
 -- CHECK-NEXT: 2 context work.base
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: c.vhd
 context c is
   library ieee;

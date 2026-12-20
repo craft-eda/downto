@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 2 alias c is h [return integer]
 -- CHECK-NEXT: 3 attribute u : integer
 -- CHECK-NEXT: 4 attribute u of f[integer, bit return boolean] : function is 1
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   alias a is f [integer, bit return boolean];

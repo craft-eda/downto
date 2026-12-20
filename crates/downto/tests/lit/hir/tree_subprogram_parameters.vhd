@@ -21,6 +21,7 @@
 -- CHECK-NEXT: 5 function f3 return integer
 -- CHECK-NEXT: 0 parameters
 -- CHECK-NEXT: 0 constant x in : (subtype integer)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   procedure p1 (a : integer; b : out integer; c : inout integer);

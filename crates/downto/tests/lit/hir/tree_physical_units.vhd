@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 2 unit um = (phys 1000 nm)
 -- CHECK-NEXT: 3 unit mm = (phys 1000 um)
 -- CHECK-NEXT: 4 implicit distance
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   type distance is range 0 to 1E9

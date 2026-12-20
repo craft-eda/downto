@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 2 alias lo is (apply c (downto 3 0))
 -- CHECK-NEXT: 3 alias plus is "+" [integer, integer return integer]
 -- CHECK-NEXT: 4 alias std_bit is std.standard.bit
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant c : bit_vector(7 downto 0) := x"00";

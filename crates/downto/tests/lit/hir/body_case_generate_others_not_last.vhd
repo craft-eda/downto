@@ -18,6 +18,7 @@
 -- CHECK-NEXT: ['1'] when "0000"
 -- CHECK-NEXT: e.vhd:142..148: error[DT0112]: 'others' must be the only choice of the last alternative
 -- CHECK-NEXT: e.vhd:217..223: error[DT0112]: 'others' must be the only choice of the last alternative
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

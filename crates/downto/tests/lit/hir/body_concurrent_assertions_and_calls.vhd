@@ -13,6 +13,7 @@
 -- CHECK-NEXT: a: postponed assert (= s '1')
 -- CHECK-NEXT: call (apply show s)
 -- CHECK-NEXT: c: call (apply work.pkg.show t)
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

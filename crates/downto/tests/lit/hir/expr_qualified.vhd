@@ -4,6 +4,7 @@
 -- CHECK-NEXT: 0 constant a : (subtype integer) := (qualified integer (paren 1))
 -- CHECK-NEXT: 1 constant b : (subtype bit_vector) := (qualified bit_vector (aggregate (=> others '0')))
 -- CHECK-NEXT: 2 constant c : (subtype t) := (qualified lib.pkg.t (aggregate (=> x 1)))
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := integer'(1);

@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 5 implicit e
 -- CHECK-NEXT: 6 type f array (natural range <>, integer range <>) of (subtype bit)
 -- CHECK-NEXT: 7 implicit f
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   subtype a is integer range 0 to 7;

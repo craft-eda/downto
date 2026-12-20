@@ -27,6 +27,7 @@
 -- CHECK-NEXT: 21 implicit node
 -- CHECK-NEXT: 22 type pt protected
 -- CHECK-NEXT: 23 subtype s is (subtype i (range (to 0 3)))
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   type e is (a, b);

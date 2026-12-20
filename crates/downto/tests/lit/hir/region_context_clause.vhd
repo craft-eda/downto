@@ -5,6 +5,7 @@
 -- CHECK-NEXT: 1 library other
 -- CHECK-NEXT: 2 use ieee.std_logic_1164.all, other.p.c
 -- CHECK-NEXT: 3 use work.q
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 library ieee, other;
 use ieee.std_logic_1164.all, other.p.c;

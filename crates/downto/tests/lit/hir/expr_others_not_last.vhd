@@ -7,6 +7,7 @@
 -- CHECK-NEXT: p.vhd:47..53: error[DT0112]: 'others' must be the only choice of the last element association
 -- CHECK-NEXT: p.vhd:107..113: error[DT0112]: 'others' must be the only choice of the last element association
 -- CHECK-NEXT: p.vhd:155..161: error[DT0112]: 'others' must be the only choice of the last element association
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer_vector := (others => 0, 1 => 2);

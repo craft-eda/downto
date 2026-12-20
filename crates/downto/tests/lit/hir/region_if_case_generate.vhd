@@ -13,6 +13,7 @@
 -- CHECK-NEXT: alternative w1
 -- CHECK-NEXT: 0 signal t : (subtype bit)
 -- CHECK-NEXT: alternative
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
   generic (n : integer := 1);

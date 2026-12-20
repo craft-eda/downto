@@ -19,6 +19,7 @@
 -- CHECK-NEXT: u4: instance entity work.leaf
 -- CHECK-NEXT: u5: instance configuration work.cfg
 -- CHECK-NEXT: u6: instance-or-call comp
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

@@ -6,6 +6,7 @@
 -- CHECK-NEXT: process
 -- CHECK-NEXT: block b
 -- CHECK-NEXT: process
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;

@@ -5,6 +5,7 @@
 -- CHECK-NEXT: 1 use work.q.all
 -- CHECK-NEXT: 2 constant b : (subtype integer) := 2
 -- CHECK-NEXT: 3 use work.r.x, work.r.y
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is
   constant a : integer := 1;

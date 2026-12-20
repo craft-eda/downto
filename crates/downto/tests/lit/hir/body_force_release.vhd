@@ -16,6 +16,7 @@
 -- CHECK-NEXT: release s
 -- CHECK-NEXT: release out t
 -- CHECK-NEXT: wait
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is
 end entity;
