@@ -1065,7 +1065,13 @@ impl<'a> Walker<'a> {
                     site.clone(),
                     format!(
                         "{designator} denotes {}, not a named entity of class {}",
-                        what(self.db, first),
+                        match decl_kind(self.db, first) {
+                            Some(DeclKind::Type(k)) if names_subtype(k) => format!(
+                                "the named subtype of an anonymous type declared as {}",
+                                what(self.db, first)
+                            ),
+                            _ => what(self.db, first),
+                        },
                         class_word(*c)
                     ),
                 );
@@ -1193,8 +1199,18 @@ impl<'a> Walker<'a> {
                         | DeclKind::InterfaceSubprogram { function: true, .. }
                 )
             ),
-            C::Type => matches!(kind, Some(DeclKind::Type(_) | DeclKind::InterfaceType)),
-            C::Subtype => matches!(kind, Some(DeclKind::Subtype)),
+            // An integer, floating, physical or constrained array type
+            // definition defines an anonymous type and a named subtype
+            // (LRM 5.2.3.1, 5.2.4.1, 5.2.5.1, 5.3.2.1): its name denotes the
+            // subtype.
+            C::Type => {
+                matches!(kind, Some(DeclKind::Type(_) | DeclKind::InterfaceType))
+                    && !matches!(kind, Some(DeclKind::Type(k)) if names_subtype(k))
+            }
+            C::Subtype => {
+                matches!(kind, Some(DeclKind::Subtype))
+                    || matches!(kind, Some(DeclKind::Type(k)) if names_subtype(k))
+            }
             C::Constant => matches!(kind, Some(DeclKind::Constant { .. })) || object(O::Constant),
             C::Signal => {
                 matches!(kind, Some(DeclKind::Signal(_) | DeclKind::Guard)) || object(O::Signal)
@@ -2889,6 +2905,15 @@ fn shape(tree: &ItemTree, d: DeclId) -> (Vec<Option<Name>>, Option<Name>) {
         .map(|p| last(&tree.decl(p).mark))
         .collect();
     (params, last(&tree.decl(d).mark))
+}
+
+/// Whether a type declaration with this definition names a subtype of an
+/// anonymous type.
+fn names_subtype(kind: TypeKind) -> bool {
+    matches!(
+        kind,
+        TypeKind::Range | TypeKind::Physical | TypeKind::Array { constrained: true }
+    )
 }
 
 enum Decorated {
