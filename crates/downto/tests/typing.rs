@@ -98,12 +98,11 @@ fn bundled_libraries_type_cleanly() {
 /// rejected with a diagnostic of any stage on the recorded defect line, how
 /// many with a diagnostic elsewhere only and how many not at all, per class,
 /// and how many of them a typing diagnostic rejects at the line. The count
-/// is no gate; no positive twin has a typing diagnostic.
+/// is no gate; no positive twin has a diagnostic of any stage.
 #[test]
 fn reject_corpus_types_cases_report() {
     let mut classes: BTreeMap<String, [usize; 3]> = BTreeMap::new();
     let mut dirty_twins = Vec::new();
-    let mut earlier = Vec::new();
     let mut by_typing = 0;
     let mut total = [0usize; 3];
     for case in cases_at(Stage::Types) {
@@ -150,10 +149,8 @@ fn reject_corpus_types_cases_report() {
                 .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
                 .collect();
             let report = session(&files).types(false, &[]);
-            if !report.typing.is_empty() {
-                dirty_twins.push(format!("{}: {:?}", case.name, report.typing));
-            } else if !report.diagnostics.is_empty() {
-                earlier.push(format!("{}: {:?}", case.name, report.diagnostics));
+            if !report.diagnostics.is_empty() {
+                dirty_twins.push(format!("{}: {:?}", case.name, report.diagnostics));
             }
         }
     }
@@ -168,9 +165,6 @@ fn reject_corpus_types_cases_report() {
         total[2]
     );
     println!("rejected at the recorded line by a typing diagnostic: {by_typing}");
-    for twin in &earlier {
-        println!("twin with a diagnostic of an earlier stage: {twin}");
-    }
     assert!(dirty_twins.is_empty(), "{}", dirty_twins.join("\n"));
 }
 
