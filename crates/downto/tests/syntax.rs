@@ -360,6 +360,28 @@ fn long_operator_chains_stay_iterative() {
 }
 
 #[test]
+fn dump_of_extreme_nesting_stays_linear() {
+    on_small_stack(|| {
+        let levels = 70_000;
+        let text = format!(
+            "package p is constant c : t := a{}; constant d : t := x{}; end;",
+            ".a".repeat(levels),
+            "'b".repeat(levels)
+        );
+        let r = parsed(&text);
+        assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
+        let out = dump(&r.tree);
+        // Indentation is capped, so every line stays short.
+        let longest = out.lines().map(str::len).max().unwrap();
+        assert!(longest < 200, "{longest}");
+        assert!(out.lines().count() > 2 * levels);
+        assert!(out.contains(&format!("[{levels}] SelectedName@")));
+        assert!(out.contains("AttributeName@"));
+        drop(r);
+    });
+}
+
+#[test]
 fn incremental_session_tree_matches_fresh_parse() {
     let mut s = Session::default();
     let id = SourceId(9);

@@ -14,6 +14,19 @@ pub use node::{SyntaxElement, SyntaxNode, SyntaxToken, WalkEvent};
 
 use std::fmt::Write as _;
 
+/// Indentation levels printed as spaces. Deeper lines, which arise from long
+/// left-recursive chains such as `a.b.c...`, carry their depth as `[N]`.
+const MAX_INDENT: usize = 64;
+
+fn indent(out: &mut String, depth: usize) {
+    for _ in 0..depth.min(MAX_INDENT) {
+        out.push_str("  ");
+    }
+    if depth > MAX_INDENT {
+        let _ = write!(out, "[{depth}] ");
+    }
+}
+
 /// Deterministic indented dump: one line per node or significant token, with
 /// byte ranges. Trivia is omitted. Missing markers print as `missing`.
 pub fn dump(root: &SyntaxNode) -> String {
@@ -23,15 +36,8 @@ pub fn dump(root: &SyntaxNode) -> String {
         match event {
             WalkEvent::Enter(SyntaxElement::Node(node)) => {
                 let r = node.text_range();
-                let _ = writeln!(
-                    out,
-                    "{:indent$}{:?}@{}..{}",
-                    "",
-                    node.kind(),
-                    r.start,
-                    r.end,
-                    indent = depth * 2
-                );
+                indent(&mut out, depth);
+                let _ = writeln!(out, "{:?}@{}..{}", node.kind(), r.start, r.end);
                 depth += 1;
             }
             WalkEvent::Enter(SyntaxElement::Token(token)) => {
@@ -39,15 +45,8 @@ pub fn dump(root: &SyntaxNode) -> String {
                     continue;
                 }
                 let r = token.text_range();
-                let _ = write!(
-                    out,
-                    "{:indent$}{:?}@{}..{} ",
-                    "",
-                    token.kind(),
-                    r.start,
-                    r.end,
-                    indent = depth * 2
-                );
+                indent(&mut out, depth);
+                let _ = write!(out, "{:?}@{}..{} ", token.kind(), r.start, r.end);
                 if token.is_missing() {
                     out.push_str("missing");
                 } else {
