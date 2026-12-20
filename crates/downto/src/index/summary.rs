@@ -244,6 +244,10 @@ pub fn report(db: &dyn Db, project: Project) -> Arc<IndexReport> {
                 continue;
             };
             if j == i {
+                // A context declaration reports its own reference cycle.
+                if node.id.kind == UnitKind::Context {
+                    continue;
+                }
                 issues.push(Issue {
                     code: code::DEPENDENCY_CYCLE,
                     site: *site,
@@ -360,12 +364,16 @@ fn analysis_order(
                     .map(|(_, s)| *s)
                     .expect("cycle edge");
                 let chain: Vec<String> = cycle.iter().map(|&i| nodes[i].id.to_string()).collect();
-                issues.push(Issue {
-                    code: code::DEPENDENCY_CYCLE,
-                    site,
-                    message: format!("circular dependency: {}", chain.join(" -> ")),
-                    related: Vec::new(),
-                });
+                // A cycle of context declarations is a context reference
+                // cycle, which the first context on it already reports.
+                if cycle.iter().any(|&i| nodes[i].id.kind != UnitKind::Context) {
+                    issues.push(Issue {
+                        code: code::DEPENDENCY_CYCLE,
+                        site,
+                        message: format!("circular dependency: {}", chain.join(" -> ")),
+                        related: Vec::new(),
+                    });
+                }
                 start
             }
         };

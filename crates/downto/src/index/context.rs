@@ -306,7 +306,10 @@ impl Resolver<'_> {
         if self.stack.contains(&source) {
             // Only a cycle through the root is reported here; any other is
             // reported by the context_of of a context declaration on it.
-            if self.stack.first() == Some(&self.root) {
+            // Report once per cycle: at the context declaration that sorts
+            // first by library and name.
+            let first = self.stack.iter().map(|s| self.key(*s)).min();
+            if self.stack.first() == Some(&self.root) && first == Some(self.key(self.root)) {
                 let mut chain: Vec<String> = self.stack.iter().map(|s| self.describe(*s)).collect();
                 chain.push(id.to_string());
                 self.issues.push(Issue {
@@ -346,6 +349,13 @@ impl Resolver<'_> {
             self.in_context_declaration,
             self.cycle_site,
         ) = saved;
+    }
+
+    fn key(&self, source: UnitSource) -> (Name, Option<Name>) {
+        let name = file_units(self.db, source.file)
+            .get(source.ast)
+            .map(|stub| stub.name.clone());
+        (source.file.library(self.db), name)
     }
 
     fn describe(&self, source: UnitSource) -> String {
