@@ -1,0 +1,696 @@
+//! What a simple name denotes at a place (LRM 12.3 and 12.4), and what a
+//! selected name denotes given its prefix (LRM 8.3).
+use super::data::{decl_target, items, unit_kind};
+use super::imports::{Container, Import, ImportKind, exports, region_imports};
+use super::scope::{Frame, chain};
+use super::table::{Item, ItemDef, table};
+use super::{Arena, DeclKey, Def, Pos, ScopeId};
+use crate::base::Name;
+use crate::db::{Db, Project};
+use crate::hir::{BodyId, DeclId, DeclKind, ItemTree, Owner, Src};
+use crate::index::{Expect, UnitKind, UnitLookup, lookup_unit};
+use std::sync::Arc;
+
+/// The declarations a simple name may denote at a place, by how they became
+/// visible. Empty when nothing is visible; see `conflict` and `later`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Visible {
+    /// Declarations of enclosing regions: one non-overloadable declaration,
+    /// or overloadable ones of the innermost regions that declare the name.
+    pub direct: Vec<Def>,
+    /// Declarations made potentially visible by use clauses that are not
+    /// hidden by a direct homograph.
+    pub via_use: Vec<Def>,
+    /// Types whose implicitly declared operations have this designator.
+    pub implicit_from: Vec<Def>,
+    /// Use clauses make different declarations visible that are not all
+    /// overloadable, so none of them is (LRM 12.4).
+    pub conflict: bool,
+    /// The declarations hiding each other when `conflict` is set.
+    pub conflicting: Vec<Def>,
+    /// Nothing is visible, but an enclosing region declares the name after
+    /// this place or this place lies within that declaration.
+    pub later: bool,
+}
+
+impl Visible {
+    /// Every candidate, direct first, each once.
+    pub fn candidates(&self) -> Vec<Def> {
+        let mut out: Vec<Def> = Vec::new();
+        for d in self
+            .direct
+            .iter()
+            .chain(&self.via_use)
+            .chain(&self.implicit_from)
+        {
+            if !out.contains(d) {
+                out.push(d.clone());
+            }
+        }
+        out
+    }
+}
+
+/// Resolve a simple name at a position of a region.
+#[salsa::tracked(returns(clone), cycle_result = resolve_name_cycle)]
+pub fn resolve_name_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    pos: Pos,
+    name: Name,
+) -> Arc<Visible> {
+    db.note_execution("resolve_name");
+    let frames = chain(db, project, Frame { scope, pos });
+    Arc::new(lookup(db, project, &frames, &name, None))
+}
+
+fn resolve_name_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _scope: ScopeId,
+    _pos: Pos,
+    _name: Name,
+) -> Arc<Visible> {
+    Arc::default()
+}
+
+pub(crate) fn resolve_name(
+    db: &dyn Db,
+    project: Project,
+    frame: Frame,
+    name: &Name,
+) -> Arc<Visible> {
+    resolve_name_query(db, project, frame.scope, frame.pos, name.clone())
+}
+
+/// The definition an item of an arena's table stands for.
+pub(crate) fn item_def(db: &dyn Db, arena: Arena, item: &Item) -> Option<Def> {
+    let t = table(db, arena);
+    Some(match &item.def {
+        ItemDef::Decl(d) => Def::Decl(t.key(*d)?.clone()),
+        ItemDef::Implicit(d) => Def::Implicit(t.key(*d)?.clone()),
+        ItemDef::Library(n) => Def::Library(actual_library(db, arena, n)),
+        ItemDef::Unit => Def::Unit(arena.unit()),
+    })
+}
+
+/// WORK denotes the library of the file being analysed.
+pub(crate) fn actual_library(db: &dyn Db, arena: Arena, name: &Name) -> Name {
+    if name.as_str() == "work" {
+        arena.unit().file.library(db)
+    } else {
+        name.clone()
+    }
+}
+
+/// The declaration a key denotes, with its arena's item tree.
+pub(crate) fn decl_of(db: &dyn Db, key: &DeclKey) -> Option<(super::data::Items, DeclId)> {
+    let d = table(db, key.arena).find(key)?;
+    Some((items(db, key.arena), d))
+}
+
+pub(crate) fn decl_kind(db: &dyn Db, def: &Def) -> Option<DeclKind> {
+    match def {
+        Def::Decl(k) => {
+            let (items, d) = decl_of(db, k)?;
+            Some(items.tree().decl(d).kind.clone())
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn is_overloadable(db: &dyn Db, def: &Def) -> bool {
+    match def {
+        Def::Implicit(_) => true,
+        Def::Decl(_) => decl_kind(db, def).is_some_and(|k| super::table::overloadable(&k)),
+        _ => false,
+    }
+}
+
+/// The candidates a use clause import contributes for `name`.
+fn import_candidates(
+    db: &dyn Db,
+    project: Project,
+    import: &Import,
+    name: &Name,
+    out: &mut Vec<Def>,
+) {
+    match &import.kind {
+        ImportKind::All(c) => {
+            if let Some(defs) = exports(db, project, c.clone()).names.get(name) {
+                out.extend(defs.iter().cloned());
+            }
+        }
+        ImportKind::Item(c, item) => {
+            let e = exports(db, project, c.clone());
+            if item == name
+                && let Some(defs) = e.names.get(name)
+            {
+                out.extend(defs.iter().cloned());
+            }
+            if let Some(defs) = e.extras.get(item).and_then(|x| x.get(name)) {
+                out.extend(defs.iter().cloned());
+            }
+        }
+        ImportKind::Unit(source, unit) => {
+            if unit == name {
+                out.push(Def::Unit(*source));
+            }
+        }
+        ImportKind::LibraryAll(lib) => {
+            if let UnitLookup::Found(_, source) = lookup_unit(
+                db,
+                project,
+                lib.clone(),
+                Expect::Primary,
+                name.clone(),
+                None,
+            ) {
+                out.push(Def::Unit(source));
+            }
+        }
+        ImportKind::Library(_) => {}
+    }
+}
+
+/// Drop subprogram bodies whose specification is also a candidate: a body
+/// completes its declaration rather than overloading it.
+pub(crate) fn drop_completions(db: &dyn Db, defs: &mut Vec<Def>) {
+    if defs.len() < 2 {
+        return;
+    }
+    let shapes: Vec<Option<super::table::Shape>> = defs
+        .iter()
+        .map(|d| match d {
+            Def::Decl(k) => {
+                let t = table(db, k.arena);
+                t.find(k).and_then(|id| t.shapes.get(&id).cloned())
+            }
+            _ => None,
+        })
+        .collect();
+    let mut keep = vec![true; defs.len()];
+    for (i, s) in shapes.iter().enumerate() {
+        let Some(s) = s.as_ref().filter(|s| s.body) else {
+            continue;
+        };
+        let completes = shapes.iter().enumerate().any(|(j, o)| {
+            j != i
+                && keep[j]
+                && o.as_ref()
+                    .is_some_and(|o| !o.body && o.function == s.function && o.params == s.params)
+        });
+        if completes {
+            keep[i] = false;
+        }
+    }
+    let mut i = 0;
+    defs.retain(|_| {
+        i += 1;
+        keep[i - 1]
+    });
+}
+
+/// Visible items of one frame's region named `name`.
+fn frame_items(db: &dyn Db, frame: &Frame, name: &Name) -> Vec<Item> {
+    let t = table(db, frame.scope.arena);
+    let lookup = t
+        .lookup
+        .get(frame.scope.region.0 as usize)
+        .copied()
+        .unwrap_or(frame.scope.region);
+    t.region(lookup)
+        .names
+        .get(name)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|i| i.pos < frame.pos)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The core lookup over a chain of frames. `own` supplies the imports of
+/// one region while its use clauses are being resolved.
+pub(crate) fn lookup(
+    db: &dyn Db,
+    project: Project,
+    frames: &[Frame],
+    name: &Name,
+    own: Option<(ScopeId, &[Import])>,
+) -> Visible {
+    let mut v = Visible::default();
+    let mut stopped = false;
+    let mut imported: Vec<Def> = Vec::new();
+    for frame in frames {
+        let items = frame_items(db, frame, name);
+        let imports: Arc<[Import]> = match own {
+            Some((s, list)) if s == frame.scope => list.into(),
+            _ => region_imports(db, project, frame.scope)
+                .imports
+                .clone()
+                .into(),
+        };
+        let visible_imports = imports.iter().filter(|i| i.pos < frame.pos);
+        let mut plain: Vec<(Pos, Def)> = Vec::new();
+        let mut overloads: Vec<Def> = Vec::new();
+        let mut implicit: Vec<Def> = Vec::new();
+        for item in &items {
+            let Some(def) = item_def(db, frame.scope.arena, item) else {
+                continue;
+            };
+            match (&item.def, item.overloadable) {
+                (ItemDef::Implicit(_), _) => implicit.push(def),
+                (_, true) => overloads.push(def),
+                (_, false) => plain.push((item.pos, def)),
+            }
+        }
+        for import in visible_imports.clone() {
+            if let ImportKind::Library(lib) = &import.kind
+                && lib == name
+            {
+                plain.push((import.pos, Def::Library(lib.clone())));
+            }
+        }
+        if !plain.is_empty() {
+            if v.direct.is_empty() && v.implicit_from.is_empty() {
+                // The latest declaration: a full type completes an
+                // incomplete one; a declaration hides the unit's own name.
+                plain.sort_by_key(|(p, _)| *p);
+                v.direct.push(
+                    plain
+                        .pop()
+                        .map(|(_, d)| d)
+                        .unwrap_or(Def::Library(name.clone())),
+                );
+            }
+            stopped = true;
+            break;
+        }
+        v.direct.extend(overloads);
+        v.implicit_from.extend(implicit);
+        for import in visible_imports {
+            import_candidates(db, project, import, name, &mut imported);
+        }
+    }
+    if !stopped {
+        let mut distinct: Vec<Def> = Vec::new();
+        for d in imported {
+            if !distinct.contains(&d) {
+                distinct.push(d);
+            }
+        }
+        let (over, plain): (Vec<Def>, Vec<Def>) =
+            distinct.into_iter().partition(|d| is_overloadable(db, d));
+        let have_direct = !v.direct.is_empty() || !v.implicit_from.is_empty();
+        for d in over {
+            match d {
+                Def::Implicit(_) => v.implicit_from.push(d),
+                _ => v.via_use.push(d),
+            }
+        }
+        if !have_direct && !plain.is_empty() {
+            if plain.len() == 1 && v.via_use.is_empty() && v.implicit_from.is_empty() {
+                v.via_use = plain;
+            } else {
+                v.conflict = true;
+                v.conflicting = plain;
+                v.conflicting.append(&mut v.via_use);
+                v.conflicting.append(&mut v.implicit_from);
+            }
+        }
+    }
+    dedup(&mut v.direct);
+    dedup(&mut v.via_use);
+    dedup(&mut v.implicit_from);
+    let mut subprograms: Vec<Def> = v.direct.iter().chain(&v.via_use).cloned().collect();
+    let before = subprograms.clone();
+    drop_completions(db, &mut subprograms);
+    if subprograms.len() != before.len() {
+        v.direct.retain(|d| subprograms.contains(d));
+        v.via_use.retain(|d| subprograms.contains(d));
+    }
+    if v.direct.is_empty() && v.via_use.is_empty() && v.implicit_from.is_empty() && !v.conflict {
+        v.later = frames.iter().any(|f| {
+            let t = table(db, f.scope.arena);
+            let lookup = t
+                .lookup
+                .get(f.scope.region.0 as usize)
+                .copied()
+                .unwrap_or(f.scope.region);
+            t.region(lookup)
+                .names
+                .get(name)
+                .is_some_and(|items| items.iter().any(|i| i.pos >= f.pos))
+        });
+    }
+    v
+}
+
+fn dedup(defs: &mut Vec<Def>) {
+    let mut seen: Vec<Def> = Vec::new();
+    defs.retain(|d| {
+        if seen.contains(d) {
+            false
+        } else {
+            seen.push(d.clone());
+            true
+        }
+    });
+}
+
+/// What selecting a suffix from a prefix gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Selected {
+    Defs(Vec<Def>),
+    /// The prefix is an object or a call: the suffix is typed later.
+    Deferred,
+    /// The container does not declare the suffix.
+    Missing(String),
+    /// Nothing can be selected from the prefix.
+    NotSelectable(String),
+    /// A unit of a library the host declared external, or an earlier
+    /// failure: no diagnostic.
+    Silent,
+}
+
+/// Describe a definition for diagnostics.
+pub(crate) fn what(db: &dyn Db, def: &Def) -> String {
+    match def {
+        Def::Library(l) => format!("library {l}"),
+        Def::Unit(u) => match super::data::unit_id(db, *u) {
+            Some(id) => format!("{} {id}", id.kind.word()),
+            None => "design unit".to_owned(),
+        },
+        Def::Decl(k) => format!("{} {}", super::report::kind_word(db, def), k.name),
+        Def::Implicit(k) => format!("implicit operation of {}", k.name),
+    }
+}
+
+/// Whether a set of definitions is a container of named declarations.
+pub(crate) fn container_of(db: &dyn Db, project: Project, def: &Def) -> Option<Container> {
+    container_depth(db, project, def, 0)
+}
+
+fn container_depth(db: &dyn Db, project: Project, def: &Def, depth: u32) -> Option<Container> {
+    if depth > 16 {
+        return None;
+    }
+    match def {
+        Def::Unit(u) => matches!(
+            unit_kind(db, *u),
+            Some(UnitKind::Package | UnitKind::PackageInstance)
+        )
+        .then_some(Container::Unit(*u)),
+        Def::Decl(k) => match decl_kind(db, def)? {
+            DeclKind::Package { .. }
+            | DeclKind::PackageInstance
+            | DeclKind::InterfacePackage { .. } => Some(Container::Decl(k.clone())),
+            DeclKind::Alias {
+                signature: false, ..
+            } => {
+                let target = alias_target(db, project, k)?;
+                container_depth(db, project, &target, depth + 1)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The single definition an alias without signature denotes, when its
+/// target is a name path.
+pub(crate) fn alias_target(db: &dyn Db, project: Project, key: &DeclKey) -> Option<Def> {
+    let (_, d) = decl_of(db, key)?;
+    let path = decl_target(db, key.arena, d)?;
+    let t = table(db, key.arena);
+    let (region, pos) = t.at.get(d.0 as usize).copied()?;
+    resolve_path(db, project, Frame::new(key.arena, region, pos), &path)
+}
+
+/// Resolve a name path such as `lib.pkg` at a place to a single definition.
+pub(crate) fn resolve_path(
+    db: &dyn Db,
+    project: Project,
+    frame: Frame,
+    path: &[Name],
+) -> Option<Def> {
+    let (first, rest) = path.split_first()?;
+    let v = resolve_name(db, project, frame, first);
+    let mut defs = v.candidates();
+    if v.conflict {
+        return None;
+    }
+    let mut frames: Option<Vec<Frame>> = None;
+    for seg in rest {
+        let fr = frames.get_or_insert_with(|| chain(db, project, frame));
+        match select(db, project, fr, &defs, seg) {
+            Selected::Defs(d) => defs = d,
+            _ => return None,
+        }
+    }
+    match defs.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// The frames of `frames` that belong to the construct `def` names: an
+/// enclosing entity, architecture, subprogram, process, block, generate or
+/// loop.
+fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
+    match def {
+        Def::Unit(u) => frames
+            .iter()
+            .filter(|f| f.scope.arena == Arena::Unit(*u) && f.scope.region == ItemTree::ROOT)
+            .copied()
+            .collect(),
+        Def::Decl(k) => {
+            let Some((items, d)) = decl_of(db, k) else {
+                return Vec::new();
+            };
+            let decl = items.tree().decl(d).clone();
+            let t = table(db, k.arena);
+            frames
+                .iter()
+                .filter(|f| {
+                    let tree_f = super::data::items(db, f.scope.arena);
+                    let region = tree_f.tree().regions.get(f.scope.region.0 as usize);
+                    let Some(region) = region else { return false };
+                    // The region the declaration opens.
+                    if f.scope.arena == k.arena && decl.region == Some(f.scope.region) {
+                        return true;
+                    }
+                    match (&decl.kind, decl.src, &region.owner, f.scope.arena) {
+                        (_, Src::Ast(ast), Owner::Body, Arena::Body(b)) => matches!(
+                            b, BodyId::Process(_, a) | BodyId::Subprogram(_, a) if a == ast
+                        ),
+                        (
+                            DeclKind::Label(_),
+                            Src::Ast(ast),
+                            Owner::Process { ast: a }
+                            | Owner::Block { ast: a }
+                            | Owner::ForGenerate { ast: a },
+                            _,
+                        ) => *a == ast && f.scope.arena == k.arena,
+                        (DeclKind::Label(_), Src::Ast(_), Owner::Alternative { .. }, _) => {
+                            f.scope.arena == k.arena
+                                && region.parent == t.at.get(d.0 as usize).map(|(r, _)| *r)
+                        }
+                        (DeclKind::Label(_), Src::Stmt(s), Owner::Loop { stmt }, _) => {
+                            *stmt == s && f.scope.arena == k.arena
+                        }
+                        _ => false,
+                    }
+                })
+                .copied()
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Look a suffix up among the declarations immediately within the regions
+/// of an enclosing construct (an expanded name).
+fn within(db: &dyn Db, regions: &[Frame], suffix: &Name) -> Vec<Def> {
+    let mut over = Vec::new();
+    let mut plain: Vec<(Pos, Def)> = Vec::new();
+    for f in regions {
+        for item in frame_items(db, f, suffix) {
+            if matches!(item.def, ItemDef::Library(_) | ItemDef::Unit) {
+                continue;
+            }
+            let Some(def) = item_def(db, f.scope.arena, &item) else {
+                continue;
+            };
+            if item.overloadable {
+                over.push(def);
+            } else {
+                plain.push((item.pos, def));
+            }
+        }
+        if !plain.is_empty() {
+            break;
+        }
+    }
+    if !plain.is_empty() && over.is_empty() {
+        plain.sort_by_key(|(p, _)| *p);
+        return plain.pop().map(|(_, d)| vec![d]).unwrap_or_default();
+    }
+    let mut defs: Vec<Def> = over;
+    defs.extend(plain.into_iter().map(|(_, d)| d));
+    dedup(&mut defs);
+    drop_completions(db, &mut defs);
+    defs
+}
+
+/// Select `suffix` from a prefix denoting `prefix` at a place inside
+/// `frames`.
+pub(crate) fn select(
+    db: &dyn Db,
+    project: Project,
+    frames: &[Frame],
+    prefix: &[Def],
+    suffix: &Name,
+) -> Selected {
+    select_depth(db, project, frames, prefix, suffix, 0)
+}
+
+fn select_depth(
+    db: &dyn Db,
+    project: Project,
+    frames: &[Frame],
+    prefix: &[Def],
+    suffix: &Name,
+    depth: u32,
+) -> Selected {
+    if depth > 16 {
+        return Selected::Silent;
+    }
+    let found = |defs: Vec<Def>, what: String| {
+        if defs.is_empty() {
+            Selected::Missing(what)
+        } else {
+            Selected::Defs(defs)
+        }
+    };
+    match prefix {
+        [] => Selected::Silent,
+        [def] => match def {
+            Def::Library(lib) => match lookup_unit(
+                db,
+                project,
+                lib.clone(),
+                Expect::Primary,
+                suffix.clone(),
+                None,
+            ) {
+                UnitLookup::Found(_, source) => Selected::Defs(vec![Def::Unit(source)]),
+                UnitLookup::Missing if project.options(db).external_libraries.contains(lib) => {
+                    Selected::Silent
+                }
+                UnitLookup::WrongKind(UnitKind::Context) => {
+                    Selected::NotSelectable(format!("{lib}.{suffix} is a context declaration"))
+                }
+                UnitLookup::Ambiguous(_) => Selected::Missing(format!(
+                    "library {lib}, which has more than one unit of that name"
+                )),
+                _ => Selected::Missing(format!("library {lib}")),
+            },
+            Def::Unit(u) => match unit_kind(db, *u) {
+                Some(UnitKind::Package | UnitKind::PackageInstance) => {
+                    let e = exports(db, project, Container::Unit(*u));
+                    found(
+                        e.names.get(suffix).cloned().unwrap_or_default(),
+                        what(db, def),
+                    )
+                }
+                Some(UnitKind::Entity | UnitKind::Architecture | UnitKind::Configuration) => {
+                    let regions = enclosed_frames(db, frames, def);
+                    if regions.is_empty() {
+                        Selected::NotSelectable(format!(
+                            "{} does not enclose this place",
+                            what(db, def)
+                        ))
+                    } else {
+                        found(within(db, &regions, suffix), what(db, def))
+                    }
+                }
+                _ => Selected::NotSelectable(format!("{} cannot be selected from", what(db, def))),
+            },
+            Def::Implicit(_) => Selected::Deferred,
+            Def::Decl(k) => {
+                let Some(kind) = decl_kind(db, def) else {
+                    return Selected::Silent;
+                };
+                match kind {
+                    DeclKind::Package { .. }
+                    | DeclKind::PackageInstance
+                    | DeclKind::InterfacePackage { .. } => {
+                        let e = exports(db, project, Container::Decl(k.clone()));
+                        found(
+                            e.names.get(suffix).cloned().unwrap_or_default(),
+                            what(db, def),
+                        )
+                    }
+                    DeclKind::Label(_) => {
+                        let regions = enclosed_frames(db, frames, def);
+                        if regions.is_empty() {
+                            Selected::NotSelectable(format!(
+                                "label {} does not enclose this place",
+                                k.name
+                            ))
+                        } else {
+                            found(within(db, &regions, suffix), format!("label {}", k.name))
+                        }
+                    }
+                    DeclKind::Subprogram { .. } | DeclKind::InterfaceSubprogram { .. } => {
+                        let regions = enclosed_frames(db, frames, def);
+                        if regions.is_empty() {
+                            Selected::Deferred
+                        } else {
+                            found(within(db, &regions, suffix), what(db, def))
+                        }
+                    }
+                    DeclKind::Alias {
+                        signature: false, ..
+                    } => match alias_target(db, project, k) {
+                        Some(target) => {
+                            select_depth(db, project, frames, &[target], suffix, depth + 1)
+                        }
+                        None => Selected::Deferred,
+                    },
+                    DeclKind::Type(_)
+                    | DeclKind::Subtype
+                    | DeclKind::InterfaceType
+                    | DeclKind::Component
+                    | DeclKind::Attribute
+                    | DeclKind::GroupTemplate
+                    | DeclKind::Group => Selected::NotSelectable(format!(
+                        "{} cannot be selected from",
+                        what(db, def)
+                    )),
+                    _ => Selected::Deferred,
+                }
+            }
+        },
+        many => {
+            for def in many {
+                if matches!(
+                    decl_kind(db, def),
+                    Some(DeclKind::Subprogram { .. } | DeclKind::InterfaceSubprogram { .. })
+                ) {
+                    let regions = enclosed_frames(db, frames, def);
+                    if !regions.is_empty() {
+                        return found(within(db, &regions, suffix), what(db, def));
+                    }
+                }
+            }
+            Selected::Deferred
+        }
+    }
+}

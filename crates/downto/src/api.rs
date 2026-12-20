@@ -9,6 +9,7 @@ use crate::db::{Db, Options, Origin, Project, SourceFile, parse};
 use crate::hir;
 pub use crate::hir::{BodyKind, HirBody, HirReport, HirUnit};
 use crate::index::{self, Listing};
+use crate::resolve;
 use salsa::{Durability, Setter};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -95,6 +96,15 @@ impl Default for Database {
                 .ingredient::<hir::lower_body_query>()
                 .ingredient::<hir::body_query>()
                 .ingredient::<hir::body_scope_query>()
+                .ingredient::<resolve::instance_target_query>()
+                .ingredient::<resolve::decl_targets_query>()
+                .ingredient::<resolve::body_parents_query>()
+                .ingredient::<resolve::table_query>()
+                .ingredient::<resolve::exports_query>()
+                .ingredient::<resolve::region_imports_query>()
+                .ingredient::<resolve::resolve_name_query>()
+                .ingredient::<resolve::resolve_unit_query>()
+                .ingredient::<resolve::resolve_body_query>()
                 .build(),
             executions: Arc::default(),
         }

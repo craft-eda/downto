@@ -1,0 +1,570 @@
+//! Per-arena name tables: what each declarative region declares, at which
+//! position, and the stable key of every declaration.
+use super::data::{Items, items, stub};
+use super::{Arena, DeclKey, Pos};
+use crate::base::Name;
+use crate::db::{Db, SourceFile};
+use crate::hir::{
+    BodyId, BodyKey, DeclId, DeclKind, EntryKind, ItemTree, ListKind, Owner, RegionId, TypeKind,
+};
+use crate::index::{FileAstId, UnitKind, UnitSource};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// A step of a region path: the named declaration that opens it with its
+/// index among same-named declarations, the AST id of the statement or
+/// configuration item that owns it, or a loop of a body.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RegionSeg {
+    Decl(Name, u32),
+    Ast(FileAstId),
+    Loop(u32),
+    /// A region opened by a declaration without a designator.
+    Anonymous(u32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ItemDef {
+    Decl(DeclId),
+    /// The predefined operations of this type declaration.
+    Implicit(DeclId),
+    /// A library name from a library clause, or an implicit STD or WORK.
+    Library(Name),
+    /// The design unit's own name.
+    Unit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Item {
+    pub pos: Pos,
+    pub def: ItemDef,
+    pub overloadable: bool,
+}
+
+/// The names of one region. Interface lists contribute to their owner's
+/// region; a record's element region is never searched.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RTable {
+    pub names: BTreeMap<Name, Vec<Item>>,
+    /// Use clauses and context references: position and index into the
+    /// region's `uses`.
+    pub uses: Vec<(Pos, u32)>,
+    /// An interface list or record: not a lookup region of its own.
+    pub transparent: bool,
+}
+
+/// The parameter names of a subprogram, to pair a body with its
+/// specification.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Shape {
+    pub function: bool,
+    pub params: Vec<Option<Name>>,
+    pub body: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Table {
+    pub regions: Vec<RTable>,
+    /// Per declaration: its key, if it has a designator.
+    pub keys: Vec<Option<DeclKey>>,
+    /// Per declaration: the region whose table holds it and its position.
+    pub at: Vec<(RegionId, Pos)>,
+    /// Per region: the region whose table holds its entries.
+    pub lookup: Vec<RegionId>,
+    pub by_key: BTreeMap<(Arc<[RegionSeg]>, Name, u32), DeclId>,
+    pub shapes: BTreeMap<DeclId, Shape>,
+    /// Per region: the path of its lookup region.
+    pub region_paths: Vec<Arc<[RegionSeg]>>,
+}
+
+impl Table {
+    pub fn find(&self, key: &DeclKey) -> Option<DeclId> {
+        self.by_key
+            .get(&(key.region.clone(), key.name.clone(), key.nth))
+            .copied()
+    }
+    pub fn key(&self, d: DeclId) -> Option<&DeclKey> {
+        self.keys.get(d.0 as usize).and_then(Option::as_ref)
+    }
+    pub fn region(&self, r: RegionId) -> &RTable {
+        static EMPTY: std::sync::OnceLock<RTable> = std::sync::OnceLock::new();
+        self.regions
+            .get(r.0 as usize)
+            .unwrap_or_else(|| EMPTY.get_or_init(RTable::default))
+    }
+}
+
+/// Whether declarations of this kind are overloadable (LRM 4.5): subprograms,
+/// enumeration literals, physical units (following the semantic
+/// architecture) and aliases with signatures, which denote one of these.
+pub(crate) fn overloadable(kind: &DeclKind) -> bool {
+    matches!(
+        kind,
+        DeclKind::Subprogram { .. }
+            | DeclKind::InterfaceSubprogram { .. }
+            | DeclKind::EnumLiteral
+            | DeclKind::PhysicalUnit { .. }
+            | DeclKind::Alias {
+                signature: true,
+                ..
+            }
+    )
+}
+
+/// Whether a declaration with a name declares nothing that names can
+/// denote: completions and specifications.
+fn declares_nothing(kind: &DeclKind) -> bool {
+    matches!(
+        kind,
+        DeclKind::Type(TypeKind::ProtectedBody)
+            | DeclKind::PackageBody
+            | DeclKind::AttributeSpec { .. }
+            | DeclKind::ConfigurationSpec { .. }
+            | DeclKind::Disconnection
+    )
+}
+
+const EQ: &[&str] = &["\"=\"", "\"/=\""];
+const ORDER: &[&str] = &["\"<\"", "\"<=\"", "\">\"", "\">=\"", "minimum", "maximum"];
+const MATCHING: &[&str] = &[
+    "\"?=\"", "\"?/=\"", "\"?<\"", "\"?<=\"", "\"?>\"", "\"?>=\"",
+];
+const ARITHMETIC: &[&str] = &[
+    "\"+\"", "\"-\"", "\"*\"", "\"/\"", "\"mod\"", "\"rem\"", "\"abs\"", "\"**\"",
+];
+const PHYSICAL: &[&str] = &[
+    "\"+\"", "\"-\"", "\"*\"", "\"/\"", "\"mod\"", "\"rem\"", "\"abs\"",
+];
+const LOGICAL: &[&str] = &[
+    "\"and\"", "\"or\"", "\"nand\"", "\"nor\"", "\"xor\"", "\"xnor\"", "\"not\"",
+];
+const SHIFT: &[&str] = &[
+    "\"sll\"", "\"srl\"", "\"sla\"", "\"sra\"", "\"rol\"", "\"ror\"",
+];
+const BIT_STRINGS: &[&str] = &[
+    "to_bstring",
+    "to_binary_string",
+    "to_ostring",
+    "to_octal_string",
+    "to_hstring",
+    "to_hex_string",
+];
+const FILE: &[&str] = &[
+    "file_open",
+    "file_close",
+    "read",
+    "write",
+    "flush",
+    "endfile",
+];
+
+/// The designators of the operations a type declaration implicitly
+/// declares (LRM 5 and 9.2). Without element types the array set is the
+/// union over element classes; typing keeps only those that apply.
+pub(crate) fn implicit_names(kind: &DeclKind, name: Option<&Name>, standard: bool) -> Vec<Name> {
+    let named = |n: &str| standard && name.is_some_and(|x| x.as_str() == n);
+    let mut out: Vec<&str> = Vec::new();
+    match kind {
+        DeclKind::Type(TypeKind::Enumeration) => {
+            out.extend(EQ);
+            out.extend(ORDER);
+            out.push("to_string");
+            if named("boolean") || named("bit") {
+                out.extend(LOGICAL);
+                out.extend(["rising_edge", "falling_edge"]);
+            }
+            if named("bit") {
+                out.extend(MATCHING);
+                out.push("\"??\"");
+            }
+        }
+        DeclKind::Type(TypeKind::Range) => {
+            out.extend(EQ);
+            out.extend(ORDER);
+            out.extend(ARITHMETIC);
+            out.push("to_string");
+        }
+        DeclKind::Type(TypeKind::Physical) => {
+            out.extend(EQ);
+            out.extend(ORDER);
+            out.extend(PHYSICAL);
+            out.push("to_string");
+        }
+        DeclKind::Type(TypeKind::Array { .. }) => {
+            out.extend(EQ);
+            out.extend(ORDER);
+            out.push("\"&\"");
+            out.extend(LOGICAL);
+            out.extend(SHIFT);
+            out.extend(MATCHING);
+            out.push("to_string");
+            if named("bit_vector") {
+                out.extend(BIT_STRINGS);
+            }
+        }
+        DeclKind::Type(TypeKind::Record) | DeclKind::InterfaceType => out.extend(EQ),
+        DeclKind::Type(TypeKind::Access) => {
+            out.extend(EQ);
+            out.push("deallocate");
+        }
+        DeclKind::Type(TypeKind::File) => out.extend(FILE),
+        _ => {}
+    }
+    let mut names: Vec<Name> = out.into_iter().map(Name::new).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+pub(crate) fn table(db: &dyn Db, arena: Arena) -> Arc<Table> {
+    match arena {
+        Arena::Unit(u) => table_query(db, u.file, u.ast, None),
+        Arena::Body(b) => {
+            let (file, unit, key) = split(b);
+            table_query(db, file, unit, Some(key))
+        }
+    }
+}
+
+pub(crate) fn split(id: BodyId) -> (SourceFile, FileAstId, BodyKey) {
+    match id {
+        BodyId::Concurrent(u) => (u.file, u.ast, BodyKey::Concurrent),
+        BodyId::Process(u, a) => (u.file, u.ast, BodyKey::Process(a)),
+        BodyId::Subprogram(u, a) => (u.file, u.ast, BodyKey::Subprogram(a)),
+    }
+}
+
+pub(crate) fn join(file: SourceFile, unit: FileAstId, key: BodyKey) -> BodyId {
+    let u = UnitSource { file, ast: unit };
+    match key {
+        BodyKey::Concurrent => BodyId::Concurrent(u),
+        BodyKey::Process(a) => BodyId::Process(u, a),
+        BodyKey::Subprogram(a) => BodyId::Subprogram(u, a),
+    }
+}
+
+/// The name table of a unit (`key` None) or of one of its bodies.
+#[salsa::tracked(returns(clone))]
+pub fn table_query(
+    db: &dyn Db,
+    file: SourceFile,
+    ast: FileAstId,
+    key: Option<BodyKey>,
+) -> Arc<Table> {
+    db.note_execution("resolve_table");
+    let unit = UnitSource { file, ast };
+    let arena = match key {
+        None => Arena::Unit(unit),
+        Some(k) => Arena::Body(join(file, ast, k)),
+    };
+    let items = items(db, arena);
+    let mut stub_kind = None;
+    let mut standard = false;
+    let mut unit_name = None;
+    if key.is_none()
+        && let Some(s) = stub(db, unit)
+    {
+        stub_kind = Some(s.kind);
+        standard = file.library(db).as_str() == "std" && s.name.as_str() == "standard";
+        unit_name = Some(s.name.clone());
+    }
+    Arc::new(build(arena, &items, stub_kind, unit_name, standard))
+}
+
+fn build(
+    arena: Arena,
+    items: &Items,
+    kind: Option<UnitKind>,
+    unit_name: Option<Name>,
+    standard: bool,
+) -> Table {
+    let tree = items.tree();
+    let n_regions = tree.regions.len();
+    let n_decls = tree.decls.len();
+    let mut t = Table {
+        regions: vec![RTable::default(); n_regions],
+        keys: vec![None; n_decls],
+        at: vec![(ItemTree::ROOT, Pos::START); n_decls],
+        lookup: (0..n_regions as u32).map(RegionId).collect(),
+        by_key: BTreeMap::new(),
+        shapes: BTreeMap::new(),
+        region_paths: Vec::new(),
+    };
+    // Lookup regions: interface lists belong to their owner, transitively.
+    for i in 0..n_regions {
+        let mut r = RegionId(i as u32);
+        while let Owner::Interface(_) = tree.region(r).owner {
+            match tree.region(r).parent {
+                Some(p) => r = p,
+                None => break,
+            }
+        }
+        t.lookup[i] = r;
+        if matches!(tree.regions[i].owner, Owner::Interface(_)) {
+            t.regions[i].transparent = true;
+        }
+        if let Owner::Decl(d) = tree.regions[i].owner
+            && matches!(tree.decl(d).kind, DeclKind::Type(TypeKind::Record))
+        {
+            t.regions[i].transparent = true;
+        }
+    }
+    // Positions of declarations, flattened into their lookup region.
+    let mut entries: Vec<(RegionId, Pos, EntryKind)> = Vec::new();
+    for (i, region) in tree.regions.iter().enumerate() {
+        let r = RegionId(i as u32);
+        if matches!(region.owner, Owner::Interface(_)) {
+            continue;
+        }
+        for use_clause in region.uses.iter().enumerate() {
+            t.regions[i]
+                .uses
+                .push((Pos::at(use_clause.1.ordinal, 0), use_clause.0 as u32));
+        }
+        for entry in &region.entries {
+            let pos = Pos::at(entry.ordinal, 0);
+            match &entry.kind {
+                EntryKind::Interface(list) => {
+                    for e in &tree.region(*list).entries {
+                        let p = Pos::at(entry.ordinal, e.ordinal + 1);
+                        entries.push((r, p, e.kind.clone()));
+                    }
+                }
+                k => entries.push((r, pos, k.clone())),
+            }
+        }
+    }
+    for (r, pos, kind) in &entries {
+        match kind {
+            EntryKind::Decl(d) => t.at[d.0 as usize] = (*r, *pos),
+            EntryKind::ImplicitOps(_) | EntryKind::Library(_) | EntryKind::Interface(_) => {}
+        }
+    }
+    // Record elements are located before their record type, in the
+    // record's region: their subtypes cannot see the record.
+    for (i, region) in tree.regions.iter().enumerate() {
+        if let Owner::Decl(d) = region.owner
+            && matches!(tree.decl(d).kind, DeclKind::Type(TypeKind::Record))
+        {
+            let (outer, _) = t.at[d.0 as usize];
+            let pos = Pos::at(tree.decl(d).ordinal, 0);
+            for e in &region.entries {
+                if let EntryKind::Decl(f) = e.kind {
+                    t.at[f.0 as usize] = (outer, pos);
+                }
+            }
+            let _ = i;
+        }
+    }
+    // Homograph indices, then keys.
+    let mut nth: Vec<u32> = vec![0; n_decls];
+    let mut counts: BTreeMap<(RegionId, Name), u32> = BTreeMap::new();
+    let mut home: Vec<RegionId> = vec![ItemTree::ROOT; n_decls];
+    for i in 0..n_regions {
+        let r = RegionId(i as u32);
+        let mut list: Vec<DeclId> = Vec::new();
+        collect_decls(tree, r, &mut list);
+        for d in list {
+            home[d.0 as usize] = t.lookup[i];
+            let Some(name) = tree.decl(d).name.clone() else {
+                continue;
+            };
+            let c = counts.entry((t.lookup[i], name)).or_default();
+            nth[d.0 as usize] = *c;
+            *c += 1;
+        }
+    }
+    let mut paths: Vec<Option<Arc<[RegionSeg]>>> = vec![None; n_regions];
+    for i in 0..n_regions {
+        region_path(tree, RegionId(i as u32), &t.lookup, &nth, &mut paths);
+    }
+    t.region_paths = paths
+        .iter()
+        .map(|p| p.clone().unwrap_or_else(|| Arc::from([])))
+        .collect();
+    for (i, decl) in tree.decls.iter().enumerate() {
+        let Some(name) = decl.name.clone() else {
+            continue;
+        };
+        let home = home[i];
+        let region = paths[home.0 as usize]
+            .clone()
+            .unwrap_or_else(|| Arc::from([]));
+        let key = DeclKey {
+            arena,
+            region: region.clone(),
+            name: name.clone(),
+            nth: nth[i],
+        };
+        t.by_key.insert((region, name, nth[i]), DeclId(i as u32));
+        t.keys[i] = Some(key);
+        if let DeclKind::Subprogram { function, form, .. } = decl.kind {
+            let params = decl
+                .region
+                .map(|r| {
+                    tree.region(r)
+                        .entries
+                        .iter()
+                        .filter_map(|e| match e.kind {
+                            EntryKind::Interface(l)
+                                if tree.region(l).owner
+                                    == Owner::Interface(ListKind::Parameter) =>
+                            {
+                                Some(l)
+                            }
+                            _ => None,
+                        })
+                        .flat_map(|l| tree.region(l).entries.iter())
+                        .filter_map(|e| match e.kind {
+                            EntryKind::Decl(p) => Some(tree.decl(p).name.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            t.shapes.insert(
+                DeclId(i as u32),
+                Shape {
+                    function,
+                    params,
+                    body: form == crate::hir::SubprogramForm::Body,
+                },
+            );
+        }
+    }
+    // Names.
+    for (r, pos, kind) in entries {
+        let i = t.lookup[r.0 as usize].0 as usize;
+        match kind {
+            EntryKind::Decl(d) => {
+                let decl = tree.decl(d);
+                let Some(name) = decl.name.clone() else {
+                    continue;
+                };
+                if declares_nothing(&decl.kind) {
+                    continue;
+                }
+                t.regions[i].names.entry(name).or_default().push(Item {
+                    pos,
+                    def: ItemDef::Decl(d),
+                    overloadable: overloadable(&decl.kind),
+                });
+            }
+            EntryKind::ImplicitOps(d) => {
+                let decl = tree.decl(d);
+                for name in implicit_names(&decl.kind, decl.name.as_ref(), standard) {
+                    t.regions[i].names.entry(name).or_default().push(Item {
+                        pos,
+                        def: ItemDef::Implicit(d),
+                        overloadable: true,
+                    });
+                }
+            }
+            EntryKind::Library(name) => {
+                t.regions[i]
+                    .names
+                    .entry(name.clone())
+                    .or_default()
+                    .push(Item {
+                        pos,
+                        def: ItemDef::Library(name),
+                        overloadable: false,
+                    });
+            }
+            EntryKind::Interface(_) => {}
+        }
+    }
+    // A design unit's own name and the implicit library clause.
+    if let (Some(kind), Arena::Unit(_)) = (kind, arena)
+        && !t.regions.is_empty()
+    {
+        let root = &mut t.regions[0];
+        if kind != UnitKind::PackageBody
+            && let Some(name) = unit_name
+        {
+            root.names.entry(name).or_default().insert(
+                0,
+                Item {
+                    pos: Pos::START,
+                    def: ItemDef::Unit,
+                    overloadable: false,
+                },
+            );
+        }
+        if kind != UnitKind::Context {
+            for lib in ["std", "work"] {
+                let name = Name::new(lib);
+                root.names.entry(name.clone()).or_default().insert(
+                    0,
+                    Item {
+                        pos: Pos::START,
+                        def: ItemDef::Library(name),
+                        overloadable: false,
+                    },
+                );
+            }
+        }
+    }
+    for rt in &mut t.regions {
+        for items in rt.names.values_mut() {
+            items.sort_by_key(|i| i.pos);
+        }
+    }
+    t
+}
+
+/// Declarations of a region in entry order, interface lists flattened.
+fn collect_decls(tree: &ItemTree, r: RegionId, out: &mut Vec<DeclId>) {
+    if matches!(tree.region(r).owner, Owner::Interface(_)) {
+        return;
+    }
+    fn go(tree: &ItemTree, r: RegionId, out: &mut Vec<DeclId>) {
+        for e in &tree.region(r).entries {
+            match e.kind {
+                EntryKind::Decl(d) => out.push(d),
+                EntryKind::Interface(l) => go(tree, l, out),
+                _ => {}
+            }
+        }
+    }
+    go(tree, r, out);
+}
+
+fn region_path(
+    tree: &ItemTree,
+    r: RegionId,
+    lookup: &[RegionId],
+    nth: &[u32],
+    paths: &mut Vec<Option<Arc<[RegionSeg]>>>,
+) -> Arc<[RegionSeg]> {
+    if let Some(p) = &paths[r.0 as usize] {
+        return p.clone();
+    }
+    let region = tree.region(r);
+    let path: Arc<[RegionSeg]> = match (&region.owner, region.parent) {
+        (Owner::Interface(_), Some(_)) => {
+            region_path(tree, lookup[r.0 as usize], lookup, nth, paths)
+        }
+        (_, None) => Arc::from([]),
+        (owner, Some(parent)) => {
+            let mut p = region_path(tree, lookup[parent.0 as usize], lookup, nth, paths).to_vec();
+            p.push(match owner {
+                Owner::Decl(d) => match &tree.decl(*d).name {
+                    Some(n) => RegionSeg::Decl(n.clone(), nth[d.0 as usize]),
+                    None => RegionSeg::Anonymous(tree.decl(*d).ordinal),
+                },
+                Owner::Process { ast }
+                | Owner::Block { ast }
+                | Owner::ForGenerate { ast }
+                | Owner::Alternative { ast, .. }
+                | Owner::BlockConfiguration { ast, .. }
+                | Owner::ComponentConfiguration { ast, .. } => RegionSeg::Ast(*ast),
+                Owner::Loop { stmt } => RegionSeg::Loop(stmt.0),
+                _ => RegionSeg::Anonymous(r.0),
+            });
+            Arc::from(p)
+        }
+    };
+    paths[r.0 as usize] = Some(path.clone());
+    path
+}
