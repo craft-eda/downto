@@ -57,10 +57,14 @@ mod session;
 pub use session::{Analysis, IndexedEntity, Session};
 pub mod binding;
 
+pub mod api;
 pub mod base;
+mod db;
+pub mod dump;
 mod elab;
 mod eval;
 mod hir;
+pub mod index;
 mod infer;
 mod ir;
 mod resolve;
