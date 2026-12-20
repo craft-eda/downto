@@ -128,6 +128,8 @@ enum Want {
     Unit,
     Label,
     Choice,
+    /// A resolution function.
+    Function,
 }
 
 /// The interface a named association's formal belongs to.
@@ -849,7 +851,7 @@ impl<'a> Walker<'a> {
             self.record(site, name, Res::Unresolved);
             return;
         };
-        let defs = self.labels_in(outer, name);
+        let defs = self.labels_of(outer, name, &[LabelClass::Block, LabelClass::Generate]);
         match defs.as_slice() {
             [one] if label_region(self.db, outer, name, None).is_some() => {
                 self.record(site, name, Res::Def(one.clone()))
@@ -907,6 +909,23 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Labels named `name` of the given classes declared immediately within
+    /// the block of `f`; the first one when a label is duplicated.
+    fn labels_of(&self, f: Frame, name: &Name, classes: &[LabelClass]) -> Vec<Def> {
+        let it = items(self.db, f.scope.arena);
+        let mut all = self.labels_in(f, name);
+        all.retain(|d| {
+            match d {
+            Def::Decl(k) => decl_of(self.db, k).is_some_and(|(_, id)| {
+                matches!(it.tree().decl(id).kind, DeclKind::Label(c) if classes.contains(&c))
+            }),
+            _ => false,
+        }
+        });
+        all.truncate(1);
+        all
+    }
+
     /// Labels named `name` declared immediately within the block of `f`.
     fn labels_in(&self, f: Frame, name: &Name) -> Vec<Def> {
         let t = table(self.db, f.scope.arena);
@@ -933,7 +952,7 @@ impl<'a> Walker<'a> {
     /// A label in an instantiation list: a component instantiation
     /// statement of the block of `f`.
     fn instance_label(&mut self, f: Frame, label: &Name, site: Site) {
-        let defs = self.labels_in(f, label);
+        let defs = self.labels_of(f, label, &[LabelClass::Statement]);
         match defs.as_slice() {
             [one] => self.record(site, label, Res::Def(one.clone())),
             _ => {
@@ -1348,7 +1367,7 @@ impl<'a> Walker<'a> {
     fn resolution(&mut self, r: &Resolution, f: Frame) {
         match r {
             Resolution::Function(e) => {
-                self.name(*e, f, Want::Value);
+                self.name(*e, f, Want::Function);
             }
             Resolution::Element(r) => self.resolution(r, f),
             Resolution::Record(list) => {
@@ -1591,7 +1610,11 @@ impl<'a> Walker<'a> {
                 Den::Defs(defs)
             }
             _ => {
-                if want == Want::Type || want == Want::Component || want == Want::Label {
+                if matches!(
+                    want,
+                    Want::Type | Want::Component | Want::Label | Want::Function
+                ) && defs.iter().all(|d| !self.fits(d, want))
+                {
                     self.check(&site, n, &defs[0], want);
                 }
                 self.record(site, n, Res::Overloaded(defs.clone().into()));
@@ -1602,8 +1625,14 @@ impl<'a> Walker<'a> {
 
     /// Report a definition of the wrong kind for its place.
     fn check(&mut self, site: &Site, n: &Name, def: &Def, want: Want) {
+        let ok = self.fits(def, want);
+        self.report_kind(site, n, def, want, ok);
+    }
+
+    /// Whether a definition is of the kind its place needs.
+    fn fits(&self, def: &Def, want: Want) -> bool {
         let kind = decl_kind(self.db, def);
-        let ok = match want {
+        match want {
             Want::Type => matches!(
                 kind,
                 Some(
@@ -1614,13 +1643,42 @@ impl<'a> Walker<'a> {
                 )
             ),
             Want::Component => matches!(kind, Some(DeclKind::Component)),
+            Want::Function => {
+                matches!(def, Def::Implicit(_))
+                    || matches!(
+                        kind,
+                        Some(
+                            DeclKind::Subprogram { function: true, .. }
+                                | DeclKind::InterfaceSubprogram { function: true, .. }
+                                | DeclKind::Alias { .. }
+                        )
+                    )
+            }
+            Want::Unit => {
+                matches!(def, Def::Unit(_) | Def::Library(_))
+                    || matches!(
+                        kind,
+                        Some(
+                            DeclKind::Package { .. }
+                                | DeclKind::PackageInstance
+                                | DeclKind::InterfacePackage { .. }
+                                | DeclKind::Subprogram { .. }
+                                | DeclKind::Alias { .. }
+                        )
+                    )
+            }
             Want::Label => matches!(kind, Some(DeclKind::Label(crate::hir::LabelClass::Loop))),
             _ => true,
-        };
+        }
+    }
+
+    fn report_kind(&mut self, site: &Site, n: &Name, def: &Def, want: Want, ok: bool) {
         if !ok {
             let expected = match want {
                 Want::Type => "a type or subtype",
                 Want::Component => "a component",
+                Want::Unit => "a design unit",
+                Want::Function => "a resolution function",
                 _ => "a loop label",
             };
             self.issue(

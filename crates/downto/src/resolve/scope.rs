@@ -116,24 +116,21 @@ pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
                 | Owner::Loop { .. },
                 Some(p),
             ) => cur = Some(Frame::new(arena, p, Pos::END)),
-            (Owner::BlockConfiguration { .. } | Owner::ComponentConfiguration { .. }, _) => {
-                let config_root = Frame::new(arena, ItemTree::ROOT, Pos::END);
-                let target = match region.owner {
-                    Owner::BlockConfiguration { .. } => configured(db, project, f.scope),
-                    _ => region
-                        .parent
-                        .and_then(|p| configured(db, project, ScopeId { arena, region: p })),
-                };
-                if let Some(t) = target {
+            // A block configuration sees the block it configures, then its
+            // own enclosing configuration items; a component configuration
+            // sees through its enclosing block configuration.
+            (Owner::BlockConfiguration { .. }, _) => {
+                if let Some(t) = configured(db, project, f.scope) {
                     for frame in chain(db, project, t) {
                         if !frames.contains(&frame) {
                             frames.push(frame);
                         }
                     }
                 }
-                if !frames.contains(&config_root) {
-                    frames.push(config_root);
-                }
+                cur = region.parent.map(|p| Frame::new(arena, p, Pos::END));
+            }
+            (Owner::ComponentConfiguration { .. }, Some(p)) => {
+                cur = Some(Frame::new(arena, p, Pos::END));
             }
             (Owner::Unit(kind), None) => {
                 if let Arena::Unit(u) = arena

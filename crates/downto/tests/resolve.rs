@@ -380,29 +380,34 @@ fn mutated_inputs_resolve_without_panicking() {
     );
 }
 
-/// Long chains of names and operators resolve on a small stack.
+/// Long chains of names, attributes, calls and operators resolve on a small
+/// stack and in linear time.
 #[test]
 fn long_chains_resolve_on_a_small_stack() {
     std::thread::Builder::new()
         .stack_size(1 << 20)
         .spawn(|| {
-            let n = 20_000;
-            let sum = vec!["c"; n].join(" + ");
-            let selected = format!("work{}", ".p".repeat(1)) + &".x".repeat(n);
-            let call = format!("{}c{}", "f(".repeat(2_000), ")".repeat(2_000));
-            let src = format!(
-                "package p is constant c : integer := 1; function f(x : integer) return integer; end;\n\
-                 use work.p.all;\n\
-                 entity e is end;\n\
-                 architecture a of e is\n\
-                 constant s : integer := {sum};\n\
-                 constant t : integer := {selected};\n\
-                 constant u : integer := {call};\n\
-                 begin end;\n"
-            );
-            let s = session(&[("e.vhd", "work", &src)]);
-            let report = s.resolve(false);
-            let _ = dump::bind(&report, None, false);
+            let deep = 20_000;
+            let head = "package p is constant c : integer := 1; \
+                        function f (x : integer) return integer; end;\n\
+                        use work.p.all;\nentity e is end;\narchitecture a of e is\n";
+            let cases = [
+                format!("constant s : integer := c{};", " + c".repeat(deep)),
+                format!("constant s : integer := work.p.c{};", ".x".repeat(deep)),
+                format!("constant s : integer := c{};", "'high".repeat(deep)),
+                format!("constant s : integer := f{};", "(1)".repeat(deep)),
+            ];
+            for case in &cases {
+                let src = format!("{head}{case}\nbegin end;\n");
+                let start = Instant::now();
+                let report = session(&[("e.vhd", "work", &src)]).resolve(false);
+                let _ = dump::bind(&report, None, false);
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "{:?}",
+                    start.elapsed()
+                );
+            }
         })
         .unwrap()
         .join()

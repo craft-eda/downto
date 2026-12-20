@@ -415,7 +415,7 @@ fn path_text(db: &dyn Db, arena: Arena, path: &[RegionSeg], out: &mut String) {
         match seg {
             RegionSeg::Decl(n, nth) => {
                 out.push_str(n.as_str());
-                if count(&t, &path[..i], n) > 1 {
+                if count(db, arena, &t, &path[..i], n) > 1 {
                     out.push_str(&format!("[{}]", nth + 1));
                 }
             }
@@ -505,10 +505,14 @@ fn ast_text(
     out.push_str(&format!("{word}#{}", n + 1));
 }
 
-fn count(t: &Table, region: &[RegionSeg], name: &Name) -> usize {
+/// The declarations of `name` in a region, without attribute
+/// specifications and bodies, which declare nothing.
+fn count(db: &dyn Db, arena: Arena, t: &Table, region: &[RegionSeg], name: &Name) -> usize {
+    let it = items(db, arena);
     let region: Arc<[RegionSeg]> = Arc::from(region);
     t.by_key
         .range((region.clone(), name.clone(), 0)..=(region, name.clone(), u32::MAX))
+        .filter(|(_, d)| !super::table::declares_nothing(&it.tree().decl(**d).kind))
         .count()
 }
 
@@ -518,7 +522,7 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
     s.push('.');
     s.push_str(k.name.as_str());
     let t = table(db, k.arena);
-    if count(&t, &k.region, &k.name) > 1 {
+    if count(db, k.arena, &t, &k.region, &k.name) > 1 {
         s.push_str(&format!("[{}]", k.nth + 1));
     }
     s
@@ -823,7 +827,18 @@ fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
                 region,
             };
             let root = region_node(db, scope)?;
-            let t = labelled_statement(&root, decl.name.as_ref()?)?;
+            // Duplicated labels are told apart by their order.
+            let name = decl.name.as_ref()?;
+            let nth = (0..d.0)
+                .map(crate::hir::DeclId)
+                .filter(|&o| {
+                    let other = it.tree().decl(o);
+                    other.src == Src::Label
+                        && other.name.as_ref() == Some(name)
+                        && it.tree().region_of_decl(o) == region
+                })
+                .count();
+            let t = labelled_statement(&root, name, nth)?;
             return Some(span(db, unit, t.text_range()));
         }
         Src::Implicit => return None,
@@ -849,7 +864,8 @@ fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
 /// The label token of the statement labelled `name` directly within the
 /// statement part of `root`, not inside nested blocks, generates, processes
 /// or subprograms.
-fn labelled_statement(root: &SyntaxNode, name: &Name) -> Option<SyntaxToken> {
+fn labelled_statement(root: &SyntaxNode, name: &Name, nth: usize) -> Option<SyntaxToken> {
+    let mut seen = 0;
     let mut stack: Vec<SyntaxNode> = root.children().collect();
     stack.reverse();
     while let Some(n) = stack.pop() {
@@ -859,7 +875,10 @@ fn labelled_statement(root: &SyntaxNode, name: &Name) -> Option<SyntaxToken> {
                 .find(|t| is_designator(t.kind()))
             && Name::new(t.text()) == *name
         {
-            return Some(t);
+            if seen == nth {
+                return Some(t);
+            }
+            seen += 1;
         }
         if matches!(
             n.kind(),

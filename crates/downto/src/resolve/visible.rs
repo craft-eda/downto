@@ -349,13 +349,10 @@ pub(crate) fn lookup(
     dedup(&mut v.direct);
     dedup(&mut v.via_use);
     dedup(&mut v.implicit_from);
-    let mut subprograms: Vec<Def> = v.direct.iter().chain(&v.via_use).cloned().collect();
-    let before = subprograms.clone();
-    drop_completions(db, &mut subprograms);
-    if subprograms.len() != before.len() {
-        v.direct.retain(|d| subprograms.contains(d));
-        v.via_use.retain(|d| subprograms.contains(d));
-    }
+    // A body completes a specification visible the same way: a use clause
+    // never makes a body visible.
+    drop_completions(db, &mut v.direct);
+    drop_completions(db, &mut v.via_use);
     if v.direct.is_empty() && v.via_use.is_empty() && v.implicit_from.is_empty() && !v.conflict {
         v.later = frames.iter().any(|f| {
             let t = table(db, f.scope.arena);

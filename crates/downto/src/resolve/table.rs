@@ -117,7 +117,7 @@ pub(crate) fn overloadable(kind: &DeclKind) -> bool {
 
 /// Whether a declaration with a name declares nothing that names can
 /// denote: completions and specifications.
-fn declares_nothing(kind: &DeclKind) -> bool {
+pub(crate) fn declares_nothing(kind: &DeclKind) -> bool {
     matches!(
         kind,
         DeclKind::Type(TypeKind::ProtectedBody)
