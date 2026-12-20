@@ -1,84 +1,13 @@
 //! Checks every design of the reference-validated VHDL-2008 corpus.
 //!
-//! `tests/corpus/manifest.txt` lists each design's sources in analysis order
-//! with their logical libraries and the units to elaborate. Each pipeline stage
-//! adds its own per-design check here as it becomes able to process the corpus.
+//! Each pipeline stage adds its own per-design check here as it becomes able to
+//! process the corpus. The manifest loader lives in `common/corpus.rs`.
+mod common;
+
+use common::corpus::{corpus_dir, designs};
 use downto::{Source, SourceId, lex};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
-
-struct File {
-    library: String,
-    path: String,
-    text: String,
-}
-
-struct Top {
-    library: String,
-    unit: String,
-    generics: Vec<(String, String)>,
-}
-
-struct Design {
-    name: String,
-    files: Vec<File>,
-    tops: Vec<Top>,
-}
-
-fn corpus_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
-}
-
-fn designs() -> Vec<Design> {
-    let dir = corpus_dir();
-    let manifest = std::fs::read_to_string(dir.join("manifest.txt")).unwrap();
-    let mut designs: Vec<Design> = Vec::new();
-    for (number, line) in manifest.lines().enumerate() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let context = || format!("manifest.txt:{}: {line}", number + 1);
-        match fields.as_slice() {
-            [] => {}
-            [comment, ..] if comment.starts_with('#') => {}
-            ["design", name] => designs.push(Design {
-                name: name.to_string(),
-                files: Vec::new(),
-                tops: Vec::new(),
-            }),
-            ["file", library, path] => {
-                let design = designs
-                    .last_mut()
-                    .unwrap_or_else(|| panic!("{}", context()));
-                let text = std::fs::read_to_string(dir.join(path))
-                    .unwrap_or_else(|e| panic!("{}: {e}", context()));
-                design.files.push(File {
-                    library: library.to_string(),
-                    path: path.to_string(),
-                    text,
-                });
-            }
-            ["top", library, unit, generics @ ..] => {
-                let design = designs
-                    .last_mut()
-                    .unwrap_or_else(|| panic!("{}", context()));
-                let generics = generics
-                    .iter()
-                    .map(|g| {
-                        let (name, value) =
-                            g.split_once('=').unwrap_or_else(|| panic!("{}", context()));
-                        (name.to_string(), value.to_string())
-                    })
-                    .collect();
-                design.tops.push(Top {
-                    library: library.to_string(),
-                    unit: unit.to_string(),
-                    generics,
-                });
-            }
-            _ => panic!("malformed {}", context()),
-        }
-    }
-    designs
-}
+use std::path::Path;
 
 fn vhdl_files(dir: &Path, found: &mut BTreeSet<String>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -90,6 +19,20 @@ fn vhdl_files(dir: &Path, found: &mut BTreeSet<String>) {
             found.insert(relative.to_str().unwrap().replace('\\', "/"));
         }
     }
+}
+
+/// Whether `text` declares an entity or configuration named `unit`, by a
+/// whitespace-token scan that ignores case.
+fn declares(text: &str, unit: &str) -> bool {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let unit = unit.to_ascii_lowercase();
+    words.windows(3).any(|w| {
+        w[1] == unit
+            && ((w[0] == "entity" && w[2] == "is") || (w[0] == "configuration" && w[2] == "of"))
+    })
 }
 
 #[test]
@@ -106,6 +49,11 @@ fn manifest_is_complete_and_consistent() {
         );
         assert!(!design.files.is_empty(), "{} has no files", design.name);
         assert!(!design.tops.is_empty(), "{} has no top", design.name);
+        assert!(
+            !design.tools.is_empty(),
+            "{} has no reference tool",
+            design.name
+        );
         for file in &design.files {
             assert!(
                 file.path.starts_with(&format!("{}/", design.name)),
@@ -129,11 +77,13 @@ fn manifest_is_complete_and_consistent() {
         }
         for top in &design.tops {
             assert!(
-                design.files.iter().any(|f| f.library == top.library),
-                "{}: top {}.{} names a library with no sources",
+                design
+                    .files_in(&top.library)
+                    .any(|f| declares(&f.text, &top.unit)),
+                "{}: no entity or configuration {} in library {}",
                 design.name,
-                top.library,
-                top.unit
+                top.unit,
+                top.library
             );
             assert!(
                 top.generics

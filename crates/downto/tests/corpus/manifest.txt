@@ -4,6 +4,9 @@
 #   file LIBRARY PATH               source analysed into LIBRARY, in order
 #   top LIBRARY UNIT [G=VALUE ...]  entity or configuration to elaborate,
 #                                   with optional top-level generic overrides
+#   tools TOOL ...                  reference tools that validate the design
+#                                   (default: nvc ghdl); a comment above the
+#                                   line gives the reason for the restriction
 #
 # Every design is self-contained apart from the std and ieee libraries.
 # tools/corpus.sh analyses and elaborates each entry with NVC and GHDL.
