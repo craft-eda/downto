@@ -11,7 +11,7 @@ use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::hir::{DeclKind, EntryKind, ItemTree, RegionId, Seg};
 use crate::index::{Expect, UnitKind, UnitLookup, UnitSource, lookup_unit};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// Something declarations can be selected from by a use clause or an
@@ -30,6 +30,18 @@ pub struct Exports {
     /// Per type designator, the enumeration literals, physical units and
     /// implicit operations a use clause naming the type also makes visible.
     pub extras: BTreeMap<Name, BTreeMap<Name, Vec<Def>>>,
+    /// An instance whose uninstantiated package does not resolve, which
+    /// was reported there: it exports nothing, and names selected from it
+    /// or made visible by using it are not reported again.
+    pub broken: bool,
+}
+
+/// Exports of an instance whose package does not resolve.
+fn broken() -> Option<Exports> {
+    Some(Exports {
+        broken: true,
+        ..Exports::default()
+    })
 }
 
 pub(crate) fn exports(db: &dyn Db, project: Project, c: Container) -> Arc<Exports> {
@@ -91,7 +103,9 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
             UnitKind::PackageInstance => {
                 let path = instance_target(db, *u)?;
                 let frame = Frame::new(Arena::Unit(*u), ItemTree::ROOT, Pos::END);
-                let target = resolve_path(db, project, frame, &path)?;
+                let Some(target) = resolve_path(db, project, frame, &path) else {
+                    return broken();
+                };
                 let inner = container_of(db, project, &target)?;
                 (inner != *c).then(|| instantiate(db, project, c, &inner))
             }
@@ -115,8 +129,11 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
                 | DeclKind::Alias { .. } => {
                     let path = decl_target(db, k.arena, d)?;
                     let (region, pos) = t.at.get(d.0 as usize).copied()?;
-                    let target =
-                        resolve_path(db, project, Frame::new(k.arena, region, pos), &path)?;
+                    let Some(target) =
+                        resolve_path(db, project, Frame::new(k.arena, region, pos), &path)
+                    else {
+                        return broken();
+                    };
                     let inner = container_of(db, project, &target)?;
                     if inner == *c {
                         return None;
@@ -178,12 +195,25 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
     let mut out = Exports::default();
     let lookup = t.lookup.get(region.0 as usize).copied().unwrap_or(region);
     for (name, list) in &t.region(lookup).names {
+        let mut plain = false;
         for item in list {
             if matches!(item.def, ItemDef::Library(_) | ItemDef::Unit) {
                 continue;
             }
+            // A second non-overloadable declaration of the name is a
+            // duplicate, reported in its region: users see the first.
+            if matches!(item.def, ItemDef::Decl(_)) && !item.overloadable {
+                if plain {
+                    continue;
+                }
+                plain = true;
+            }
             if let Some(def) = item_def(db, arena, item) {
-                out.names.entry(name.clone()).or_default().push(def);
+                // An incomplete type and its full declaration are one.
+                let defs = out.names.entry(name.clone()).or_default();
+                if !defs.contains(&def) {
+                    defs.push(def);
+                }
             }
         }
     }
@@ -303,6 +333,7 @@ pub fn region_imports_query(
 ) -> Arc<RegionImports> {
     db.note_execution("region_imports");
     let mut out = RegionImports::default();
+    let mut seen = OwnIndex::default();
     let it = items(db, scope.arena);
     let tree = it.tree();
     let Some(region) = tree.regions.get(scope.region.0 as usize) else {
@@ -401,6 +432,7 @@ pub fn region_imports_query(
                 checked,
                 first_library: false,
                 out: &mut out,
+                seen: &mut seen,
             };
             if clause.context {
                 use_clause.context_reference(segs, &site);
@@ -449,6 +481,21 @@ struct UseClause<'a> {
     /// The first segment denotes a library.
     first_library: bool,
     out: &'a mut RegionImports,
+    seen: &'a mut OwnIndex,
+}
+
+/// What the imports of a region so far make visible without selecting
+/// from a container, by name: what a later clause needs to resolve a first
+/// segment that a declaration of the region already denotes, without
+/// scanning every earlier clause.
+#[derive(Default)]
+pub(crate) struct OwnIndex {
+    /// Positions of library clauses of referenced contexts, by name.
+    pub libraries: HashMap<Name, Vec<Pos>>,
+    /// The first clause that failed to resolve its `.all`.
+    pub unknown_all: Option<Pos>,
+    /// The first failed clause for each name it would have selected.
+    pub unknown_items: HashMap<Name, Pos>,
 }
 
 impl UseClause<'_> {
@@ -475,7 +522,7 @@ impl UseClause<'_> {
             self.project,
             self.frames,
             name,
-            Some((self.scope, &self.out.imports)),
+            Some((self.scope, &self.out.imports, &*self.seen)),
         );
         let defs = v.candidates();
         // The index checks library names only; resolution owns every other
@@ -499,6 +546,11 @@ impl UseClause<'_> {
                     );
                 } else if self.checked {
                     // The index reports a first segment it checked.
+                } else if name.as_str() == "work"
+                    && unit_kind(self.db, self.scope.arena.unit()) == Some(UnitKind::Context)
+                {
+                    // The index reports WORK in a context declaration
+                    // (DT0212).
                 } else if v.later {
                     self.issue(
                         code::BEFORE_DECLARATION,
@@ -548,7 +600,11 @@ impl UseClause<'_> {
                                 if !self.self_import(&c, site(0)) {
                                     self.uninstantiated(&c, site(k as u32 - 1));
                                 }
-                                self.push(ImportKind::All(c));
+                                if exports(self.db, self.project, c.clone()).broken {
+                                    self.push(ImportKind::Unknown(None));
+                                } else {
+                                    self.push(ImportKind::All(c));
+                                }
                             }
                             // A context clause's unit is checked by the index.
                             None if index_checks && k == if from_library { 2 } else { 1 } => {}
@@ -638,6 +694,21 @@ impl UseClause<'_> {
     }
 
     fn push(&mut self, kind: ImportKind) {
+        match &kind {
+            ImportKind::Library(l) => self
+                .seen
+                .libraries
+                .entry(l.clone())
+                .or_default()
+                .push(self.pos),
+            ImportKind::Unknown(None) => {
+                self.seen.unknown_all.get_or_insert(self.pos);
+            }
+            ImportKind::Unknown(Some(n)) => {
+                self.seen.unknown_items.entry(n.clone()).or_insert(self.pos);
+            }
+            _ => {}
+        }
         self.out.imports.push(Import {
             pos: self.pos,
             kind,
@@ -742,7 +813,7 @@ impl UseClause<'_> {
             self.project,
             self.frames,
             lib,
-            Some((self.scope, &self.out.imports)),
+            Some((self.scope, &self.out.imports, &*self.seen)),
         );
         let library = match v.candidates().as_slice() {
             [Def::Library(l)] => l.clone(),

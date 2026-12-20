@@ -28,12 +28,14 @@
 //! syntax node of every expression and statement and the diagnostics of
 //! lowering; they change with every edit and are meant for reporting.
 mod bignum;
+mod conform;
 mod expr;
 pub mod literal;
 mod lower;
 mod stmt;
 mod tree;
 
+pub use conform::spec_tokens_query;
 pub use expr::{
     Actual, Assoc, BinaryOp, Binding, Choice, Constraint, DeclData, DeclExprs, Direction,
     ElementAssoc, EntityAspect, Expr, ExprId, ExternalClass, ExternalPath, Index, NodeKey,

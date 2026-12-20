@@ -103,7 +103,13 @@ impl Default for Database {
                 .ingredient::<resolve::resolve_name_query>()
                 .ingredient::<resolve::alias_members_query>()
                 .ingredient::<resolve::imported_query>()
+                .ingredient::<resolve::alias_index_query>()
+                .ingredient::<resolve::providers_index_query>()
+                .ingredient::<resolve::providers_query>()
                 .ingredient::<resolve::decl_kind_query>()
+                .ingredient::<hir::spec_tokens_query>()
+                .ingredient::<resolve::instantiated_query>()
+                .ingredient::<resolve::subtype_mark_query>()
                 .ingredient::<resolve::resolve_unit_query>()
                 .ingredient::<resolve::resolve_body_query>()
                 .build(),
@@ -438,6 +444,9 @@ impl Session {
 }
 
 pub use crate::resolve::{BindReport, BindUnit, Category, ResolvedUse};
+
+#[cfg(test)]
+mod tests;
 
 impl Session {
     /// Resolve every name use of the host's design units. With `bundled`,

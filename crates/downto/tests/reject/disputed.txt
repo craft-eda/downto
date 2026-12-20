@@ -428,3 +428,17 @@ crash ghdl
 note nvc: rejects at elaboration: (init): maximum instantiation depth of 127 reached
 note ghdl: crashes at elaboration (--elab-run): GHDL Bug occurred, raised STORAGE_ERROR : stack overflow
 expect nvc \(init\): maximum instantiation depth of 127 reached
+
+case attribute-misuse-range-of-scalar-subtype
+stage types
+class attribute-misuse
+file work attribute-misuse/range_of_scalar_subtype.vhd
+top work count_scan
+defect attribute-misuse/range_of_scalar_subtype.vhd 11
+seeded     for i in count_t'range loop
+fix 11     for i in count_t loop
+accept nvc
+reject ghdl analyse
+note ghdl: rejects at analysis: prefix of range attribute must be an array type or object.
+note nvc: analyses and elaborates the design without a diagnostic.
+expect ghdl prefix of range attribute must be an array type or object

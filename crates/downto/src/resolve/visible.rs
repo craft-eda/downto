@@ -2,7 +2,7 @@
 //! selected name denotes given its prefix (LRM 8.3).
 use super::data::{decl_target, items, unit_kind};
 use super::imports::{
-    Container, Import, ImportKind, exported, imports_before, region_imports_query,
+    Container, Import, ImportKind, exported, exports, imports_before, region_imports_query,
 };
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, table};
@@ -11,7 +11,7 @@ use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::hir::{BodyId, DeclId, DeclKind, ItemTree, Owner, Src};
 use crate::index::{Expect, UnitKind, UnitLookup, lookup_unit};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// The declarations a simple name may denote at a place, by how they became
@@ -43,6 +43,17 @@ pub struct Visible {
 impl Visible {
     /// Every candidate, direct first, each once.
     pub fn candidates(&self) -> Vec<Def> {
+        // Each list is free of repeats already.
+        match (
+            self.direct.is_empty(),
+            self.via_use.is_empty(),
+            self.implicit_from.is_empty(),
+        ) {
+            (_, true, true) => return self.direct.clone(),
+            (true, _, true) => return self.via_use.clone(),
+            (true, true, _) => return self.implicit_from.clone(),
+            _ => {}
+        }
         let mut out: Vec<Def> = self
             .direct
             .iter()
@@ -94,8 +105,8 @@ pub(crate) fn resolve_name(
 
 /// The names an alias of a type implicitly declares with it (LRM 6.6.3):
 /// the literals of an enumeration type, the units of a physical type and
-/// the predefined operations of any type. Empty for other aliases and for
-/// an alias of a subtype, whose base type is known only to typing.
+/// the predefined operations of any type, also when the alias names a
+/// subtype of the type. Empty for other aliases.
 #[salsa::tracked(returns(clone), cycle_result = alias_members_cycle)]
 pub fn alias_members_query(
     db: &dyn Db,
@@ -105,18 +116,23 @@ pub fn alias_members_query(
     db.note_execution("alias_members");
     let mut out: BTreeMap<Name, Vec<Def>> = BTreeMap::new();
     let mut target = alias_target(db, project, &alias);
+    // Through aliases of aliases and subtypes to the base type: an alias of
+    // a subtype declares the literals, units and operations of its base
+    // type too (LRM 6.6.3 c to e).
     let mut depth = 0;
     while let Some(Def::Decl(k)) = &target
-        && matches!(
-            decl_kind(db, &Def::Decl(k.clone())),
-            Some(DeclKind::Alias {
-                signature: false,
-                ..
-            })
-        )
         && depth < 16
     {
-        target = alias_target(db, project, k);
+        let def = Def::Decl(k.clone());
+        target = match decl_kind(db, &def) {
+            Some(DeclKind::Alias {
+                signature: false, ..
+            }) => alias_target(db, project, k),
+            Some(DeclKind::Subtype) if k.instance.is_none() => {
+                subtype_mark_query(db, project, k.arena.unit().file, k.clone())
+            }
+            _ => break,
+        };
         depth += 1;
     }
     if let Some(Def::Decl(k)) = target {
@@ -350,17 +366,80 @@ fn frame_alias_members(
         .get(frame.scope.region.0 as usize)
         .copied()
         .unwrap_or(frame.scope.region);
-    let mut out = Vec::new();
-    for &(pos, d) in &t.region(lookup).aliases {
-        if pos >= frame.pos {
-            continue;
-        }
+    let aliases = &t.region(lookup).aliases;
+    let before = aliases.partition_point(|(pos, _)| *pos < frame.pos);
+    let chunk = before / ALIAS_CHUNK;
+    let scope = ScopeId {
+        arena: frame.scope.arena,
+        region: lookup,
+    };
+    let mut out: Vec<(Pos, Def)> = if chunk == 0 {
+        Vec::new()
+    } else {
+        alias_index_query(db, project, scope, chunk as u32)
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for &(pos, d) in &aliases[chunk * ALIAS_CHUNK..before] {
+        db.note_execution("alias scan");
         let Some(key) = t.key(d) else { continue };
         if let Some(defs) = alias_members(db, project, key).get(name) {
             out.extend(defs.iter().map(|def| (pos, def.clone())));
         }
     }
     out
+}
+
+/// Aliases per chunk of the alias index of a region.
+const ALIAS_CHUNK: usize = 64;
+
+/// What the first `chunks * ALIAS_CHUNK` aliases without a signature of a
+/// region implicitly alias, by name, built on the index of the chunks
+/// before: a name looked up after many aliases visits at most one chunk of
+/// them, so a region of aliases resolves in time linear in their number.
+#[salsa::tracked(returns(clone), cycle_result = alias_index_cycle)]
+pub fn alias_index_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    chunks: u32,
+) -> Arc<BTreeMap<Name, Vec<(Pos, Def)>>> {
+    db.note_execution("alias_index");
+    let mut out = if chunks > 1 {
+        alias_index_query(db, project, scope, chunks - 1)
+    } else {
+        Arc::default()
+    };
+    let t = table(db, scope.arena);
+    let aliases = &t.region(scope.region).aliases;
+    let start = (chunks as usize - 1) * ALIAS_CHUNK;
+    let end = (chunks as usize * ALIAS_CHUNK).min(aliases.len());
+    for &(pos, d) in aliases.get(start..end).unwrap_or_default() {
+        db.note_execution("alias scan");
+        let Some(key) = t.key(d) else { continue };
+        let members = alias_members(db, project, key);
+        if members.is_empty() {
+            continue;
+        }
+        let map = Arc::make_mut(&mut out);
+        for (name, defs) in members.iter() {
+            map.entry(name.clone())
+                .or_default()
+                .extend(defs.iter().map(|def| (pos, def.clone())));
+        }
+    }
+    out
+}
+
+fn alias_index_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _scope: ScopeId,
+    _chunks: u32,
+) -> Arc<BTreeMap<Name, Vec<(Pos, Def)>>> {
+    Arc::default()
 }
 
 /// Whether a declaration of `name` in the frame's region has begun but not
@@ -379,6 +458,49 @@ fn declaring(db: &dyn Db, frame: &Frame, name: &Name) -> bool {
     })
 }
 
+/// The deferred constant of its package that a full constant declaration
+/// of a library package body completes: a deferred constant and its full
+/// declaration declare one constant (LRM 4.8), whose identity is the
+/// deferred declaration that users of the package see.
+fn deferred_of(db: &dyn Db, frames: &[Frame], frame: &Frame, name: &Name) -> Option<Def> {
+    let Arena::Unit(u) = frame.scope.arena else {
+        return None;
+    };
+    if frame.scope.region != ItemTree::ROOT || unit_kind(db, u) != Some(UnitKind::PackageBody) {
+        return None;
+    }
+    let full = frame_items(db, frame, name)
+        .into_iter()
+        .any(|i| match i.def {
+            ItemDef::Decl(d) => matches!(
+                items(db, frame.scope.arena).tree().decl(d).kind,
+                DeclKind::Constant { deferred: false }
+            ),
+            _ => false,
+        });
+    if !full {
+        return None;
+    }
+    let package = frames.iter().find(|f| {
+        f.scope.region == ItemTree::ROOT
+            && matches!(f.scope.arena, Arena::Unit(p) if p != u && unit_kind(db, p) == Some(UnitKind::Package))
+    })?;
+    let it = items(db, package.scope.arena);
+    frame_items(db, package, name)
+        .into_iter()
+        .find_map(|i| match i.def {
+            ItemDef::Decl(d)
+                if matches!(
+                    it.tree().decl(d).kind,
+                    DeclKind::Constant { deferred: true }
+                ) =>
+            {
+                item_def(db, package.scope.arena, &i)
+            }
+            _ => None,
+        })
+}
+
 /// The core lookup over a chain of frames. `own` supplies the imports of
 /// one region while its use clauses are being resolved.
 pub(crate) fn lookup(
@@ -386,7 +508,7 @@ pub(crate) fn lookup(
     project: Project,
     frames: &[Frame],
     name: &Name,
-    own: Option<(ScopeId, &[Import])>,
+    own: Option<(ScopeId, &[Import], &super::imports::OwnIndex)>,
 ) -> Visible {
     let mut v = Visible::default();
     let mut stopped = false;
@@ -401,11 +523,29 @@ pub(crate) fn lookup(
         let items = frame_items(db, frame, name);
         let held;
         let scanned = match own {
-            Some((s, list)) if s == frame.scope => {
+            Some((s, list, seen)) if s == frame.scope => {
                 // Candidates only when no declaration of the region stops
-                // the search here.
+                // the search here; otherwise the index of library clauses
+                // and failed clauses answers without a scan.
                 let local = !items.iter().all(|i| i.overloadable);
-                held = Arc::new(scan_imports(db, project, list, frame.pos, name, !local));
+                held = Arc::new(if local {
+                    let before = |p: &Pos| *p < frame.pos;
+                    Imported {
+                        libraries: seen
+                            .libraries
+                            .get(name)
+                            .into_iter()
+                            .flatten()
+                            .filter(|p| before(p))
+                            .map(|p| (*p, Def::Library(name.clone())))
+                            .collect(),
+                        unknown: seen.unknown_all.as_ref().is_some_and(before)
+                            || seen.unknown_items.get(name).is_some_and(before),
+                        ..Imported::default()
+                    }
+                } else {
+                    scan_imports(db, project, list, frame.pos, name, true)
+                });
                 &held
             }
             _ => {
@@ -444,12 +584,12 @@ pub(crate) fn lookup(
                 // The latest declaration: a full type completes an
                 // incomplete one; a declaration hides the unit's own name.
                 plain.sort_by_key(|(p, _)| *p);
-                v.direct.push(
-                    plain
-                        .pop()
-                        .map(|(_, d)| d)
-                        .unwrap_or(Def::Library(name.clone())),
-                );
+                let def = plain
+                    .pop()
+                    .map(|(_, d)| d)
+                    .unwrap_or(Def::Library(name.clone()));
+                v.direct
+                    .push(deferred_of(db, frames, frame, name).unwrap_or(def));
             }
             stopped = true;
             break;
@@ -544,14 +684,115 @@ pub fn imported_query(
 ) -> Arc<Imported> {
     db.note_execution("imported");
     let imports = region_imports_query(db, project, scope, upto);
+    let providers = providers_query(db, project, scope, upto, name.clone());
     Arc::new(scan_imports(
         db,
         project,
-        &imports.imports,
+        providers.iter().map(|&i| &imports.imports[i as usize]),
         Pos::END,
         &name,
         true,
     ))
+}
+
+/// For each name, the use clauses among the first `upto` of a region that
+/// can make it visible, so that looking a name up visits those alone
+/// rather than every clause: a region using many packages resolves each
+/// name in time independent of their number.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Providers {
+    /// Indices of the clauses that can make each name visible, in order.
+    by_name: HashMap<Name, Vec<u32>>,
+    /// Clauses that can make any name visible: `use lib.all` and clauses
+    /// that did not resolve.
+    any: Vec<u32>,
+}
+
+#[salsa::tracked(returns(clone), cycle_result = providers_index_cycle)]
+pub fn providers_index_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    upto: u32,
+) -> Arc<Providers> {
+    db.note_execution("providers index");
+    let imports = region_imports_query(db, project, scope, upto);
+    let mut out = Providers::default();
+    for (i, import) in imports.imports.iter().enumerate() {
+        let i = u32::try_from(i).unwrap_or(u32::MAX);
+        let mut add = |n: &Name| {
+            let list = out.by_name.entry(n.clone()).or_default();
+            if list.last() != Some(&i) {
+                list.push(i);
+            }
+        };
+        match &import.kind {
+            ImportKind::All(c) => {
+                for n in exports(db, project, c.clone()).names.keys() {
+                    add(n);
+                }
+            }
+            ImportKind::Item(c, item) => {
+                add(item);
+                if let Some(extras) = exports(db, project, c.clone()).extras.get(item) {
+                    for n in extras.keys() {
+                        add(n);
+                    }
+                }
+            }
+            ImportKind::Unit(_, n) | ImportKind::Library(n) | ImportKind::Unknown(Some(n)) => {
+                add(n)
+            }
+            ImportKind::LibraryAll(_) | ImportKind::Unknown(None) => out.any.push(i),
+        }
+    }
+    Arc::new(out)
+}
+
+fn providers_index_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _scope: ScopeId,
+    _upto: u32,
+) -> Arc<Providers> {
+    Arc::default()
+}
+
+/// The clauses that can make `name` visible, in order: a name's lookups
+/// depend on its own providers alone, so a declaration added to a used
+/// package re-runs only the lookups of its name.
+#[salsa::tracked(returns(clone), cycle_result = providers_cycle)]
+pub fn providers_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    upto: u32,
+    name: Name,
+) -> Arc<[u32]> {
+    let index = providers_index_query(db, project, scope, upto);
+    let mut out: Vec<u32> = index
+        .by_name
+        .get(&name)
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+    out.extend(index.any.iter().copied());
+    out.sort_unstable();
+    out.dedup();
+    Arc::from(out)
+}
+
+fn providers_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _scope: ScopeId,
+    _upto: u32,
+    _name: Name,
+) -> Arc<[u32]> {
+    Arc::from([])
 }
 
 fn imported_cycle(
@@ -565,17 +806,17 @@ fn imported_cycle(
     Arc::default()
 }
 
-fn scan_imports(
+fn scan_imports<'i>(
     db: &dyn Db,
     project: Project,
-    imports: &[Import],
+    imports: impl IntoIterator<Item = &'i Import>,
     before: Pos,
     name: &Name,
     candidates: bool,
 ) -> Imported {
     let mut out = Imported::default();
     let mut defs = Vec::new();
-    for import in imports.iter().filter(|i| i.pos < before) {
+    for import in imports.into_iter().filter(|i| i.pos < before) {
         match &import.kind {
             ImportKind::Library(lib) if lib == name => {
                 out.libraries.push((import.pos, Def::Library(lib.clone())));
@@ -596,7 +837,7 @@ fn scan_imports(
 }
 
 /// Keep the first of equal definitions, in order.
-fn dedup(defs: &mut Vec<Def>) {
+pub(crate) fn dedup(defs: &mut Vec<Def>) {
     if defs.len() < 2 {
         return;
     }
@@ -847,7 +1088,11 @@ fn select_depth(
             },
             Def::Unit(u) => match unit_kind(db, *u) {
                 Some(UnitKind::Package | UnitKind::PackageInstance) => {
-                    let e = exported(db, project, &Container::Unit(*u), suffix);
+                    let c = Container::Unit(*u);
+                    let e = exported(db, project, &c, suffix);
+                    if e.is_empty() && exports(db, project, c).broken {
+                        return Selected::Silent;
+                    }
                     found(e.to_vec(), what(db, def))
                 }
                 Some(UnitKind::Entity | UnitKind::Architecture | UnitKind::Configuration) => {
@@ -875,7 +1120,11 @@ fn select_depth(
                     DeclKind::Package { .. }
                     | DeclKind::PackageInstance
                     | DeclKind::InterfacePackage { .. } => {
-                        let e = exported(db, project, &Container::Decl(k.clone()), suffix);
+                        let c = Container::Decl(k.clone());
+                        let e = exported(db, project, &c, suffix);
+                        if e.is_empty() && exports(db, project, c).broken {
+                            return Selected::Silent;
+                        }
                         found(e.to_vec(), what(db, def))
                     }
                     DeclKind::Label(_) => {
@@ -934,4 +1183,96 @@ fn select_depth(
             Selected::Deferred
         }
     }
+}
+
+/// The type mark of a subtype declaration, resolved where it is written.
+/// A query of its own, so that a name using the subtype in another unit
+/// depends on the mark alone.
+#[salsa::tracked(returns(clone), cycle_result = subtype_mark_cycle)]
+pub fn subtype_mark_query(
+    db: &dyn Db,
+    project: Project,
+    _file: crate::db::SourceFile,
+    key: DeclKey,
+) -> Option<Def> {
+    let (it, d) = decl_of(db, &key)?;
+    if !matches!(it.tree().decl(d).kind, DeclKind::Subtype) {
+        return None;
+    }
+    let exprs = super::data::exprs(db, key.arena);
+    let crate::hir::DeclData::Subtype(e) = exprs.decl(d) else {
+        return None;
+    };
+    let path = match exprs.expr(*e) {
+        crate::hir::Expr::Subtype(si) => super::data::name_path(&exprs, si.mark),
+        _ => super::data::name_path(&exprs, *e),
+    }?;
+    let (region, pos) = table(db, key.arena)
+        .at
+        .get(d.0 as usize)
+        .copied()
+        .unwrap_or((ItemTree::ROOT, Pos::END));
+    resolve_path(db, project, Frame::new(key.arena, region, pos), &path)
+}
+
+/// Whether a type or subtype declaration denotes a scalar type: an
+/// enumeration, integer, floating or physical type, or a subtype of one.
+pub(crate) fn is_scalar_type(db: &dyn Db, project: Project, def: &Def) -> bool {
+    let mut def = def.clone();
+    for _ in 0..16 {
+        let Def::Decl(k) = &def else { return false };
+        if k.instance.is_some() {
+            return false;
+        }
+        match decl_kind(db, &def) {
+            Some(DeclKind::Type(
+                crate::hir::TypeKind::Enumeration
+                | crate::hir::TypeKind::Range
+                | crate::hir::TypeKind::Physical,
+            )) => return true,
+            Some(DeclKind::Subtype) => {
+                match subtype_mark_query(db, project, k.arena.unit().file, k.clone()) {
+                    Some(next) => def = next,
+                    None => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The type a type mark denotes: a subtype's base type, found by following
+/// subtype marks and aliases without a signature.
+pub(crate) fn base_of(db: &dyn Db, project: Project, mut def: Def) -> Def {
+    for _ in 0..16 {
+        let Def::Decl(k) = &def else { break };
+        if k.instance.is_some() {
+            break;
+        }
+        let next = match decl_kind(db, &def) {
+            Some(DeclKind::Subtype) => {
+                subtype_mark_query(db, project, k.arena.unit().file, k.clone())
+            }
+            Some(DeclKind::Alias {
+                signature: false, ..
+            }) => alias_target(db, project, k),
+            _ => None,
+        };
+        match next {
+            Some(n) => def = n,
+            None => break,
+        }
+    }
+    def
+}
+
+fn subtype_mark_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _file: crate::db::SourceFile,
+    _key: DeclKey,
+) -> Option<Def> {
+    None
 }

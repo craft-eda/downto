@@ -613,10 +613,14 @@ fn path_text_from(db: &dyn Db, arena: Arena, path: &[RegionSeg], from: usize, ou
     for (i, seg) in path.iter().enumerate().skip(from) {
         out.push('.');
         match seg {
-            RegionSeg::Decl(n, nth) => {
+            RegionSeg::Decl(n, which) => {
                 out.push_str(n.as_str());
                 if count(&t, &path[..i], n) > 1 {
-                    out.push_str(&format!("[{}]", nth + 1));
+                    let d = t
+                        .by_key
+                        .get(&(Arc::from(&path[..i]), n.clone(), which.clone()));
+                    let ordinal = d.map_or(which.nth, |d| t.ordinals[d.0 as usize]);
+                    out.push_str(&format!("[{}]", ordinal + 1));
                 }
             }
             RegionSeg::Ast(ast) => ast_text(tree, *ast, out),
@@ -725,7 +729,8 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
     s.push_str(k.name.as_str());
     let t = table(db, k.arena);
     if count(&t, &k.region, &k.name) > 1 {
-        s.push_str(&format!("[{}]", k.nth + 1));
+        let ordinal = t.find(k).map_or(k.which.nth, |d| t.ordinals[d.0 as usize]);
+        s.push_str(&format!("[{}]", ordinal + 1));
     }
     s
 }
@@ -898,8 +903,14 @@ pub(crate) fn locate(db: &dyn Db, nodes: &Nodes, site: &Site) -> Option<Span> {
             let unit = b.unit();
             let (_, map) = hir::body_with_source_map(db, *b);
             let node = node_at(db, nodes, unit, map.stmt_node(*stmt)?)?;
-            let name = node.children().find(|n| n.kind() == K::SimpleName)?;
-            let t = significant(&name).into_iter().next()?;
+            // The loop label, or the keyword of a statement without one.
+            let t = match node.children().find(|n| n.kind() == K::SimpleName) {
+                Some(name) => significant(&name).into_iter().next()?,
+                None => significant(&node).into_iter().find(|t| {
+                    let text = t.text();
+                    text.eq_ignore_ascii_case("exit") || text.eq_ignore_ascii_case("next")
+                })?,
+            };
             Some(span(db, unit, t.text_range()))
         }
         Site::Decl(k) => decl_span_in(db, nodes, k),
@@ -916,6 +927,21 @@ pub(crate) fn locate(db: &dyn Db, nodes: &Nodes, site: &Site) -> Option<Span> {
             let unit = scope.arena.unit();
             let node = region_node(db, *scope)?;
             item_token(&node, *index).map(|t| span(db, unit, t.text_range()))
+        }
+        Site::Alternative(scope) => {
+            let unit = scope.arena.unit();
+            let it = items(db, scope.arena);
+            let crate::hir::Owner::Alternative {
+                label: Some(label), ..
+            } = &it.tree().regions.get(scope.region.0 as usize)?.owner
+            else {
+                return None;
+            };
+            let node = region_node(db, *scope)?;
+            let t = significant(&node)
+                .into_iter()
+                .find(|t| t.kind() == Kind::Identifier && Name::new(t.text()) == *label)?;
+            Some(span(db, unit, t.text_range()))
         }
         Site::BlockSpec(scope) => {
             let unit = scope.arena.unit();

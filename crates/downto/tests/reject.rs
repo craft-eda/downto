@@ -58,6 +58,15 @@ fn check_case(case: &Case, gated: bool, failures: &mut Vec<String>) {
     if line_range(&case.defect_file().text, case.defect_line).is_none() {
         fail(format!("defect line {} is past the end", case.defect_line));
     }
+    for (path, line) in &case.sites {
+        match case.files.iter().find(|f| &f.path == path) {
+            None => fail(format!("site file {path} is not listed")),
+            Some(f) if line_range(&f.text, *line).is_none() => {
+                fail(format!("site line {line} of {path} is past the end"))
+            }
+            Some(_) => {}
+        }
+    }
     let lines = case.defect_file().text.lines().count();
     if !(20..=80).contains(&lines) {
         fail(format!("defect file has {lines} lines, expected 20 to 80"));
