@@ -15,7 +15,13 @@
 //!   region, as a [`Visible`] candidate set, following the hiding rules of
 //!   LRM 12.3 and 12.4.
 //! - [`resolve_unit`] and [`resolve_body`] resolve every name use of the
-//!   declarations of a unit and of one body, with their diagnostics.
+//!   declarations of a unit and of one body, with their diagnostics, the
+//!   place each name was looked up from and the declaration each body
+//!   completes.
+//! - [`candidates_at`] gives each candidate of a simple name at a place
+//!   with how it became visible, for hiding by profile in the type stage;
+//!   [`decl_depth`], [`arena_depth`], [`body_parent`] and [`enclosing`]
+//!   describe how regions and bodies nest.
 //!
 //! Results refer to declarations by [`DeclKey`], a location made of names,
 //! labels and AST ids that survives edits elsewhere in the unit. Units other
@@ -41,12 +47,13 @@ pub use imports::{
 };
 pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,
-    unit_report,
+    report_with, resolved, unit_report, unit_report_with,
 };
+pub use scope::{Frame, arena_depth, body_parent, decl_depth, enclosing, extends, region_path};
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
 pub use visible::{
-    Imported, Visible, alias_index_query, alias_members_query, decl_kind_query, imported_query,
-    providers_index_query, providers_query, resolve_name_query, subtype_mark_query,
+    Imported, Visible, alias_index_query, alias_members_query, candidates_at, decl_kind_query,
+    imported_query, providers_index_query, providers_query, resolve_name_query, subtype_mark_query,
 };
 pub use walk::{resolve_body_query, resolve_unit_query};
 
@@ -278,6 +285,28 @@ pub struct NameUse {
     pub site: Site,
     pub name: Name,
     pub res: Res,
+    /// The region and position the name was looked up from, for a name of
+    /// an expression, a type mark or another name that names resolve at a
+    /// place; None for names resolved otherwise, such as use clauses,
+    /// labels of configuration items and formals.
+    pub at: Option<Frame>,
+}
+
+/// How an overloadable candidate became visible at a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Visibility {
+    /// Declared in an enclosing region, or a predefined operation of a type
+    /// declared there; a larger depth ([`decl_depth`]) is further inside.
+    Direct(u32),
+    /// Made potentially visible by a use clause.
+    Imported,
+}
+
+/// A candidate of an overload set with how it became visible.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Candidate {
+    pub def: Def,
+    pub visibility: Visibility,
 }
 
 /// An offset-free resolution diagnostic.
@@ -294,4 +323,9 @@ pub struct Issue {
 pub struct Resolved {
     pub uses: Vec<NameUse>,
     pub issues: Vec<Issue>,
+    /// Each subprogram body, protected type body and nested package body of
+    /// this arena that completes a declaration, with the key of that
+    /// declaration: the specification of the subprogram, the protected type
+    /// declaration or the package.
+    pub specs: Vec<(DeclKey, DeclKey)>,
 }

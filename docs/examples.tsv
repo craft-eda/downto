@@ -202,6 +202,7 @@ DT-04	api::tests::inserting_a_homograph_keeps_the_identities_of_the_others
 DT-06	alias_chains_scale_linearly
 DT-04	disputed_bind_rulings_reject_at_the_defect
 DT-04	api::tests::inserting_a_body_keeps_the_identities_of_the_other_bodies
+DT-04	api::tests::resolution_exposes_places_visibility_and_completions
 DT-04	types
 DT-04	language_items_are_found_by_declaration
 DT-04	edits_inside_a_unit_do_not_retype_its_users

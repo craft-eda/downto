@@ -24,8 +24,7 @@ use super::implicit::implicit_ops;
 use super::model::*;
 use crate::base::Name;
 use crate::db::{Db, Project};
-use crate::hir::{self, BodyId, ItemTree, RegionId};
-use crate::resolve::{Arena, DeclKey, Def, Pos, RegionSeg, ScopeId, resolve_name_query};
+use crate::resolve::{Def, Pos, ScopeId, candidates_at};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -235,12 +234,9 @@ impl Group {
     }
 }
 
-/// The overload set of `name` at a place, as name resolution collects it,
-/// after hiding by profile. Declarations of the regions around the place
-/// count as direct, ranked by how deeply their region is nested: the
-/// region path within the arena plus the nesting of the arena's body in
-/// the bodies and regions around it. Declarations that use clauses make
-/// visible count as imported.
+/// The overload set of `name` at a place, as name resolution collects it
+/// with the visibility of each candidate ([`candidates_at`]), after hiding
+/// by profile.
 pub fn overloads_at(
     db: &dyn Db,
     project: Project,
@@ -248,130 +244,6 @@ pub fn overloads_at(
     pos: Pos,
     name: &Name,
 ) -> Arc<Overloads> {
-    let v = resolve_name_query(db, project, scope, pos, name.clone());
-    let frames = frames(db, scope);
-    let unit = scope.arena.unit();
-    let depth = |k: &DeclKey| arena_depth(db, k.arena, 0) + k.region.len() as u32;
-    let mut candidates = Vec::new();
-    for d in &v.direct {
-        let visibility = match d {
-            Def::Decl(k) => Visibility::Direct(depth(k)),
-            _ => Visibility::Direct(0),
-        };
-        candidates.push(Candidate {
-            def: d.clone(),
-            visibility,
-        });
-    }
-    for d in &v.via_use {
-        candidates.push(Candidate {
-            def: d.clone(),
-            visibility: Visibility::Imported,
-        });
-    }
-    for d in &v.implicit_from {
-        let (Def::Decl(k) | Def::Implicit(k)) = d else {
-            continue;
-        };
-        // A predefined operation is direct when its type is declared in a
-        // region around the place, or at the root of the unit the place's
-        // unit extends.
-        let enclosing = k.instance.is_none()
-            && (frames
-                .iter()
-                .any(|(a, path)| *a == k.arena && path.starts_with(&k.region))
-                || matches!(k.arena, Arena::Unit(p)
-                    if k.region.is_empty() && extends(db, unit, p)));
-        candidates.push(Candidate {
-            def: d.clone(),
-            visibility: if enclosing {
-                Visibility::Direct(depth(k))
-            } else {
-                Visibility::Imported
-            },
-        });
-    }
+    let candidates = candidates_at(db, project, scope, pos, name);
     hide_by_profile(db, project, name, &candidates)
-}
-
-/// The region path of `region` in `arena`.
-fn region_path(db: &dyn Db, arena: Arena, region: RegionId) -> Arc<[RegionSeg]> {
-    super::arena::table(db, arena)
-        .region_paths
-        .get(region.0 as usize)
-        .cloned()
-        .unwrap_or_else(|| Arc::from(Vec::new()))
-}
-
-/// Where the local declarations of a body continue: the arena and region
-/// that enclose them, as name resolution chains them. None for a unit and
-/// for the concurrent statement part, whose declarations are the unit's.
-fn body_parent(db: &dyn Db, arena: Arena) -> Option<(Arena, RegionId)> {
-    let Arena::Body(b) = arena else {
-        return None;
-    };
-    let scope = hir::body_scope(db, b);
-    let u = b.unit();
-    let parent = scope.parent.map_or(Arena::Unit(u), Arena::Body);
-    let region = match (b, scope.decl) {
-        (BodyId::Concurrent(_), _) => return None,
-        (BodyId::Process(_, ast), Some(_)) => {
-            tree_of(db, parent, |t| t.region_of_ast(ast)).unwrap_or(scope.region)
-        }
-        (BodyId::Subprogram(..), Some(d)) => {
-            tree_of(db, parent, |t| t.decl(d).region).unwrap_or(scope.region)
-        }
-        _ => scope.region,
-    };
-    Some((parent, region))
-}
-
-fn tree_of<T>(db: &dyn Db, arena: Arena, f: impl FnOnce(&ItemTree) -> T) -> T {
-    match arena {
-        Arena::Unit(u) => f(&hir::item_tree(db, u)),
-        Arena::Body(b) => f(&hir::body(db, b).locals),
-    }
-}
-
-/// How deeply the root of an arena is nested: zero for a unit, and for a
-/// body one more than the depth of the region its declarations continue.
-fn arena_depth(db: &dyn Db, arena: Arena, guard: u32) -> u32 {
-    match body_parent(db, arena) {
-        Some((parent, region)) if guard < 256 => {
-            arena_depth(db, parent, guard + 1) + region_path(db, parent, region).len() as u32 + 1
-        }
-        _ => 0,
-    }
-}
-
-/// The arenas and region paths around a place, innermost first.
-fn frames(db: &dyn Db, scope: ScopeId) -> Vec<(Arena, Arc<[RegionSeg]>)> {
-    let mut out = vec![(scope.arena, region_path(db, scope.arena, scope.region))];
-    let mut arena = scope.arena;
-    while let Some((parent, region)) = body_parent(db, arena) {
-        if out.len() > 256 {
-            break;
-        }
-        out.push((parent, region_path(db, parent, region)));
-        arena = parent;
-    }
-    if let Arena::Body(BodyId::Concurrent(u)) = arena {
-        out.push((Arena::Unit(u), Arc::from(Vec::new())));
-    }
-    out
-}
-
-/// Whether `unit` is a secondary unit of `primary`.
-fn extends(db: &dyn Db, unit: crate::index::UnitSource, primary: crate::index::UnitSource) -> bool {
-    let (Some(a), Some(b)) = (
-        crate::resolve::unit_id(db, unit),
-        crate::resolve::unit_id(db, primary),
-    ) else {
-        return false;
-    };
-    (a.secondary.is_some() || a.kind == crate::index::UnitKind::PackageBody)
-        && a.library == b.library
-        && a.primary == b.primary
-        && b.secondary.is_none()
-        && b.kind != crate::index::UnitKind::PackageBody
 }

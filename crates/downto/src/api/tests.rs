@@ -101,3 +101,99 @@ end package body;
         assert_eq!(new.get(what), Some(key), "{what}");
     }
 }
+
+/// Name resolution exposes what typing needs without re-deriving it: the
+/// place of each name use, the visibility of each candidate there and the
+/// declaration each body completes.
+#[test]
+fn resolution_exposes_places_visibility_and_completions() {
+    use crate::hir::{BodyId, bodies};
+    use crate::resolve::{Arena, Def, Res, Visibility, candidates_at, resolved};
+    let text = "package p is
+  function g (x : integer) return integer;
+  type pt is protected
+    procedure m;
+  end protected;
+end package;
+package body p is
+  function g (x : integer) return integer is
+  begin
+    return x;
+  end function;
+  type pt is protected body
+    procedure m is
+    begin
+    end procedure;
+  end protected body;
+  function outer return integer is
+    function g (x : integer) return integer is
+    begin
+      return x + 1;
+    end function;
+  begin
+    return g(1);
+  end function;
+end package body;
+";
+    let mut s = Session::default();
+    s.set_file(FileId(0), "p.vhd", "work", text);
+    let (db, project, file) = (&s.db, s.project, s.files[&FileId(0)]);
+    let units = &file_units(db, file).units;
+    let (package, body) = (
+        UnitSource {
+            file,
+            ast: units[0].ast,
+        },
+        UnitSource {
+            file,
+            ast: units[1].ast,
+        },
+    );
+    // The bodies of the package body complete the package's declarations.
+    let specs = &resolved(db, project, Arena::Unit(body)).specs;
+    let completed: Vec<(String, Arena)> = specs
+        .iter()
+        .map(|(b, s)| (format!("{}->{}", b.name, s.name), s.arena))
+        .collect();
+    assert!(
+        completed.contains(&("g->g".to_owned(), Arena::Unit(package))),
+        "{completed:?}"
+    );
+    assert!(
+        completed.contains(&("pt->pt".to_owned(), Arena::Unit(package))),
+        "{completed:?}"
+    );
+    // The call of g in the body of outer: its place, and both g visible
+    // there, the nested one deeper.
+    let outer = bodies(db, body)
+        .iter()
+        .copied()
+        .find(|b| {
+            matches!(b, BodyId::Subprogram(..))
+                && resolved(db, project, Arena::Body(*b))
+                    .uses
+                    .iter()
+                    .any(|u| u.name.as_str() == "g")
+        })
+        .expect("the body of outer");
+    let r = resolved(db, project, Arena::Body(outer));
+    let call = r.uses.iter().find(|u| u.name.as_str() == "g").unwrap();
+    assert!(
+        matches!(&call.res, Res::Overloaded(d) if d.len() == 2),
+        "{:?}",
+        call.res
+    );
+    let at = call.at.expect("the place of the call");
+    let seen = candidates_at(db, project, at.scope, at.pos, &call.name);
+    let depth = |arena: &dyn Fn(&Arena) -> bool| {
+        seen.iter()
+            .find_map(|c| match (&c.def, c.visibility) {
+                (Def::Decl(k), Visibility::Direct(d)) if arena(&k.arena) => Some(d),
+                _ => None,
+            })
+            .expect("a direct candidate")
+    };
+    let nested = depth(&|a| matches!(a, Arena::Body(_)));
+    let enclosing = depth(&|a| *a == Arena::Unit(package));
+    assert!(nested > enclosing, "{seen:?}");
+}

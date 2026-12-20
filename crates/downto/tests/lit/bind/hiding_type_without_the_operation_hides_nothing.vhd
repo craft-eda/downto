@@ -1,6 +1,7 @@
--- MAXIMUM is predefined only for arrays of scalar elements (LRM 5.3.2.4).
--- Implicit operations are kept as a superset by type class, so they never
--- hide: the outer constant stays a candidate and typing keeps it.
+-- MAXIMUM is predefined only for arrays of scalar elements (LRM 5.3.2.4):
+-- recs, an array of records, declares none, so nothing in the architecture
+-- hides the entity's constant MAXIMUM and the name denotes it.
+-- NVC 1.23.1 and GHDL 6.1.0 both analyse this design.
 -- RUN: downto bind --candidates e.vhd | FileCheck %s
 -- CHECK: work.c19(a) architecture e.vhd
 -- CHECK-NEXT: 79..82 c19 -> work.c19@entity
@@ -8,9 +9,7 @@
 -- CHECK-NEXT: 160..167 natural -> std.standard.natural@subtype
 -- CHECK-NEXT: 181..184 rec -> work.c19(a).rec@type
 -- CHECK-NEXT: 201..208 integer -> std.standard.integer@type
--- CHECK-NEXT: 212..219 maximum -> overloaded(2)
--- CHECK-NEXT: work.c19(a).maximum(recs)@implicit
--- CHECK-NEXT: work.c19.maximum@constant
+-- CHECK-NEXT: 212..219 maximum -> work.c19.maximum@constant
 -- CHECK-NOT: unresolved
 -- FILE: e.vhd
 entity c19 is

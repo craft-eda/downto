@@ -103,6 +103,66 @@ pub(crate) fn resolve_name(
     resolve_name_query(db, project, frame.scope, frame.pos, name.clone())
 }
 
+/// The candidates of a simple name at a place, direct first, each with how
+/// it became visible: declarations of the regions around the place are
+/// direct, ranked by [`super::decl_depth`]; declarations use clauses make visible
+/// are imported. The predefined operations of a type are direct when the
+/// type is declared in a region around the place, or at the root of the
+/// unit the place's unit extends, and imported otherwise. Empty when the
+/// name is not visible or use clauses conflict.
+pub fn candidates_at(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    pos: Pos,
+    name: &Name,
+) -> Vec<super::Candidate> {
+    use super::{Candidate, Visibility};
+    let v = resolve_name_query(db, project, scope, pos, name.clone());
+    let direct = |d: &Def| match d {
+        Def::Decl(k) | Def::Implicit(k) => Visibility::Direct(super::decl_depth(db, k)),
+        _ => Visibility::Direct(0),
+    };
+    let mut out: Vec<Candidate> = Vec::new();
+    for d in &v.direct {
+        out.push(Candidate {
+            def: d.clone(),
+            visibility: direct(d),
+        });
+    }
+    for d in &v.via_use {
+        out.push(Candidate {
+            def: d.clone(),
+            visibility: Visibility::Imported,
+        });
+    }
+    if v.implicit_from.is_empty() {
+        return out;
+    }
+    let frames = super::enclosing(db, scope);
+    let unit = scope.arena.unit();
+    for d in &v.implicit_from {
+        let (Def::Decl(k) | Def::Implicit(k)) = d else {
+            continue;
+        };
+        let enclosing = k.instance.is_none()
+            && (frames
+                .iter()
+                .any(|(a, path)| *a == k.arena && path.starts_with(&k.region))
+                || matches!(k.arena, Arena::Unit(p)
+                    if k.region.is_empty() && super::extends(db, unit, p)));
+        out.push(Candidate {
+            def: d.clone(),
+            visibility: if enclosing {
+                direct(d)
+            } else {
+                Visibility::Imported
+            },
+        });
+    }
+    out
+}
+
 /// The names an alias of a type implicitly declares with it (LRM 6.6.3):
 /// the literals of an enumeration type, the units of a physical type and
 /// the predefined operations of any type, also when the alias names a
@@ -331,6 +391,41 @@ pub(crate) fn drop_completions(db: &dyn Db, defs: &mut Vec<Def>) {
     });
 }
 
+/// Whether `next` is the declaration whose region `frame` completes or
+/// extends, as [`chain`] lists it right after it: a package body's package,
+/// a protected type body's declaration or an architecture's entity. The
+/// subprogram bodies of `frame` complete specifications of `next`.
+fn completes_next(db: &dyn Db, frame: &Frame, next: &Frame) -> bool {
+    use crate::hir::TypeKind as T;
+    // 1 and 2: a unit extending another; 3 and 4: a nested package body
+    // and its package; 5 and 6: a protected type body and its declaration.
+    let owner = |f: &Frame| {
+        let held = items(db, f.scope.arena);
+        let tree = held.tree();
+        match tree
+            .regions
+            .get(f.scope.region.0 as usize)
+            .map(|r| &r.owner)
+        {
+            Some(Owner::Unit(UnitKind::PackageBody | UnitKind::Architecture)) => 1,
+            Some(Owner::Unit(UnitKind::Package | UnitKind::Entity)) => 2,
+            Some(Owner::Decl(d)) => match tree.decl(*d).kind {
+                DeclKind::PackageBody => 3,
+                DeclKind::Package { .. } => 4,
+                DeclKind::Type(T::ProtectedBody) => 5,
+                DeclKind::Type(T::Protected) => 6,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    };
+    match owner(frame) {
+        1 => owner(next) == 2,
+        o @ (3 | 5) => next.pos == Pos::END && owner(next) == o + 1,
+        _ => false,
+    }
+}
+
 /// Visible items of one frame's region named `name`.
 fn frame_items(db: &dyn Db, frame: &Frame, name: &Name) -> Vec<Item> {
     let t = table(db, frame.scope.arena);
@@ -513,7 +608,14 @@ pub(crate) fn lookup(
     let mut v = Visible::default();
     let mut stopped = false;
     let mut imported: Vec<Arc<Imported>> = Vec::new();
-    for frame in frames {
+    // The completion group of each direct overload: a frame and the
+    // declaration it completes, which `chain` lists right after it.
+    let mut groups: Vec<usize> = Vec::new();
+    let mut group = 0;
+    for (i, frame) in frames.iter().enumerate() {
+        if i > 0 && !completes_next(db, &frames[i - 1], frame) {
+            group += 1;
+        }
         // Inside the declaration of a non-overloadable homograph of this
         // region: the name is hidden but not yet visible.
         if declaring(db, frame, name) {
@@ -594,6 +696,7 @@ pub(crate) fn lookup(
             stopped = true;
             break;
         }
+        groups.extend(std::iter::repeat_n(group, overloads.len()));
         v.direct.extend(overloads);
         v.implicit_from.extend(implicit);
         if !scanned.over.is_empty() || !scanned.plain.is_empty() {
@@ -633,12 +736,27 @@ pub(crate) fn lookup(
             }
         }
     }
-    dedup(&mut v.direct);
+    // A body completes a specification of its own region, or of the
+    // declaration its region completes: a use clause never makes a body
+    // visible, and a nested body of the same shape as a specification
+    // around it is another subprogram.
+    if groups.len() == v.direct.len() && groups.first() != groups.last() {
+        let mut by_group: BTreeMap<usize, Vec<Def>> = BTreeMap::new();
+        for (d, g) in v.direct.drain(..).zip(&groups) {
+            by_group.entry(*g).or_default().push(d);
+        }
+        for (_, mut defs) in by_group {
+            dedup(&mut defs);
+            drop_completions(db, &mut defs);
+            v.direct.extend(defs);
+        }
+        dedup(&mut v.direct);
+    } else {
+        dedup(&mut v.direct);
+        drop_completions(db, &mut v.direct);
+    }
     dedup(&mut v.via_use);
     dedup(&mut v.implicit_from);
-    // A body completes a specification visible the same way: a use clause
-    // never makes a body visible.
-    drop_completions(db, &mut v.direct);
     if v.direct.is_empty() && v.via_use.is_empty() && v.implicit_from.is_empty() && !v.conflict {
         v.later = frames.iter().any(|f| {
             let t = table(db, f.scope.arena);

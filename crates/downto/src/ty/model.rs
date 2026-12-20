@@ -6,7 +6,7 @@
 //! body of the declaring unit changes.
 use crate::base::Name;
 use crate::hir::{Mode, ObjectClass};
-use crate::resolve::{DeclKey, Def};
+use crate::resolve::DeclKey;
 
 /// A type, identified by the declaration that declares it and the package
 /// instance it is seen through ([`DeclKey::instance`]): two instances of one
@@ -412,18 +412,6 @@ pub struct OpParam {
     pub ty: Ty,
 }
 
-/// How an overloadable candidate became visible at a place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Visibility {
-    /// Declared in an enclosing region; a larger depth is further inside.
-    Direct(u32),
-    /// Made potentially visible by a use clause.
-    Imported,
-}
-
-/// A candidate of an overload set with how it became visible.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Candidate {
-    pub def: Def,
-    pub visibility: Visibility,
-}
+/// How an overloadable candidate became visible at a place: a fact of
+/// name resolution.
+pub use crate::resolve::{Candidate, Visibility};
