@@ -32,12 +32,15 @@ pub struct Context {
     /// diagnosed here.
     pub binds: Vec<(UnitId, bool)>,
     /// STD.STANDARD, which every design unit other than a context
-    /// declaration and STANDARD itself uses implicitly (LRM 13.4), when it
+    /// declaration and STANDARD itself uses implicitly (LRM 13.2), when it
     /// resolves or its library is external.
     pub implicit: Option<Dep>,
     /// The unit needs STD.STANDARD and the project has none. The report
     /// diagnoses this once per project.
     pub standard_missing: bool,
+    /// The kind of the unit named STANDARD in library STD when it is not a
+    /// package. The report diagnoses this once per project.
+    pub standard_kind: Option<UnitKind>,
     pub issues: Vec<Issue>,
 }
 
@@ -659,7 +662,7 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
     let is_standard = library == std
         && matches!(stub.kind, UnitKind::Package | UnitKind::PackageBody)
         && stub.name == standard;
-    let (mut implicit, mut standard_missing) = (None, false);
+    let (mut implicit, mut standard_missing, mut standard_kind) = (None, false, None);
     if stub.kind != UnitKind::Context && !is_standard {
         match r.lookup(&std, Expect::Package, &standard, None) {
             UnitLookup::Found(id, source) => {
@@ -676,9 +679,9 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
                 implicit = Some(Dep::External(std, standard));
             }
             UnitLookup::Missing => standard_missing = true,
-            // A duplicate or a unit of another kind is diagnosed where it
-            // is declared.
-            UnitLookup::Ambiguous(_) | UnitLookup::WrongKind(_) => {}
+            UnitLookup::WrongKind(kind) => standard_kind = Some(kind),
+            // Duplicates are diagnosed where they are declared.
+            UnitLookup::Ambiguous(_) => {}
         }
     }
     let mut libraries = r.libraries;
@@ -690,6 +693,7 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         binds,
         implicit,
         standard_missing,
+        standard_kind,
         issues: r.issues,
     })
 }

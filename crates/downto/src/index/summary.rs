@@ -152,6 +152,7 @@ struct Node {
     deps: Vec<Dep>,
     implicit: Option<Dep>,
     standard_missing: bool,
+    standard_kind: Option<UnitKind>,
     binds: Vec<(UnitId, bool)>,
     bundled: bool,
 }
@@ -226,6 +227,7 @@ fn node(db: &dyn Db, project: Project, source: UnitSource, stub: &UnitStub) -> (
         deps: context.deps.clone(),
         implicit: context.implicit.clone(),
         standard_missing: context.standard_missing,
+        standard_kind: context.standard_kind,
         binds: context.binds.clone(),
         bundled: matches!(file.origin(db), Origin::Bundled(_)),
     };
@@ -310,6 +312,30 @@ pub fn report(db: &dyn Db, project: Project, listing: Listing) -> Arc<IndexRepor
             message: "no package std.standard, which every design unit uses implicitly".to_owned(),
             related: Vec::new(),
         });
+    }
+    // A STANDARD of another kind is reported once, at its declaration.
+    if let Some(kind) = nodes.iter().find_map(|n| n.standard_kind) {
+        let declared = nodes.iter().find(|n| {
+            n.id.library.as_str() == "std"
+                && n.id.primary.as_str() == "standard"
+                && n.id.kind == kind
+        });
+        let first = nodes.iter().find(|n| n.standard_kind.is_some());
+        if let Some(at) = declared.or(first) {
+            issues.push(Issue {
+                code: code::WRONG_KIND,
+                site: Site {
+                    unit: at.source,
+                    loc: Loc::UnitName,
+                },
+                message: format!(
+                    "std.standard is {} {}, expected the package every design unit uses implicitly",
+                    if kind == UnitKind::Entity { "an" } else { "a" },
+                    kind.word()
+                ),
+                related: Vec::new(),
+            });
+        }
     }
 
     let index: HashMap<UnitSource, usize> = nodes
