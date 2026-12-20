@@ -239,15 +239,17 @@ reject ghdl analyse
 expect nvc design unit SYNC_FIFO not found in library WORK
 expect ghdl unit "sync_fifo" not found in library "work"
 
-case missing-library-unit-architecture-name
-stage bind
-class missing-library-unit
-file work missing-library-unit/architecture_name_cell.vhd
-file work missing-library-unit/architecture_name_top.vhd
+case misbound-component-instance-architecture
+stage elab
+class misbound-component
+file work misbound-component/architecture_name_cell.vhd
+file work misbound-component/architecture_name_top.vhd
 top work button_events
-defect missing-library-unit/architecture_name_top.vhd 14
+defect misbound-component/architecture_name_top.vhd 14
 seeded     det : entity work.edge_detect(registered)
 fix 14     det : entity work.edge_detect(rtl)
+note The architecture of an entity instantiation is required to exist only when the
+note hierarchy is elaborated (LRM 7.3.2.2, 11.7.1, 13.5); GHDL rejects it at elaboration.
 reject nvc analyse
 reject ghdl elaborate
 expect nvc design unit EDGE_DETECT-REGISTERED not found in library WORK
@@ -5417,14 +5419,16 @@ reject ghdl elaborate
 expect nvc \(init\): generic PARITY not found in entity WORK\.UART_TX
 expect ghdl constant interface "PARITY" has no association in entity "uart_tx"
 
-case configuration-mismatch-missing-arch
-stage bind
-class configuration-mismatch
-file work configuration-mismatch/missing_arch.vhd
+case misbound-component-specification-architecture
+stage elab
+class misbound-component
+file work misbound-component/missing_arch.vhd
 top work console
-defect configuration-mismatch/missing_arch.vhd 52
+defect misbound-component/missing_arch.vhd 52
 seeded   for tx0 : uart_tx use entity work.uart_tx(fast);
 fix 52   for tx0 : uart_tx use entity work.uart_tx(rtl);
+note The architecture named by a configuration specification is required to exist only
+note when the hierarchy is elaborated (LRM 7.3.2.2); GHDL rejects it at elaboration.
 reject nvc analyse
 reject ghdl elaborate
 expect nvc design unit UART_TX-FAST not found in library WORK
