@@ -8,7 +8,7 @@
 --   * the predefined operators of 9.2 and the predefined operations of
 --     5.2.6, 5.3.2.4, 5.4 and 5.5.2 for every scalar, array and file type
 --     (relational operators, logical and reduction operators, "??" for
---     BIT and BOOLEAN, shift and concatenation operators, arithmetic
+--     BIT (9.2.9), shift and concatenation operators, arithmetic
 --     operators, MINIMUM, MAXIMUM, TO_STRING and its REAL and TIME
 --     variants, RISING_EDGE and FALLING_EDGE for BIT and BOOLEAN,
 --     TO_BSTRING, TO_BINARY_STRING, TO_OSTRING, TO_OCTAL_STRING,

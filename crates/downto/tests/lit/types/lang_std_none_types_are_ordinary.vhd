@@ -1,0 +1,45 @@
+-- Without the standard libraries no declaration is a language item, so a
+-- user BOOLEAN is just an enumeration type and the relations of a user
+-- type have no result type to name. Resolve reports the missing
+-- STD.STANDARD.
+-- RUN: not downto types --std=none t.vhd 2>&1 | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: type work.p.boolean : enumeration (false, true)
+-- CHECK-NEXT: implicit "=" [work.p.boolean, work.p.boolean return ?]
+-- CHECK-NEXT: implicit "/=" [work.p.boolean, work.p.boolean return ?]
+-- CHECK-NEXT: implicit "<" [work.p.boolean, work.p.boolean return ?]
+-- CHECK-NEXT: implicit "<=" [work.p.boolean, work.p.boolean return ?]
+-- CHECK-NEXT: implicit ">" [work.p.boolean, work.p.boolean return ?]
+-- CHECK-NEXT: implicit ">=" [work.p.boolean, work.p.boolean return ?]
+-- CHECK-NEXT: implicit minimum [work.p.boolean, work.p.boolean return work.p.boolean]
+-- CHECK-NEXT: implicit maximum [work.p.boolean, work.p.boolean return work.p.boolean]
+-- CHECK-NEXT: implicit to_string [work.p.boolean return ?]
+-- CHECK-NEXT: literal work.p.false : work.p.boolean
+-- CHECK-NEXT: literal work.p.true : work.p.boolean
+-- CHECK-NEXT: type work.p.counter : integer range 0 to 3
+-- CHECK-NEXT: implicit "=" [work.p.counter, work.p.counter return ?]
+-- CHECK-NEXT: implicit "/=" [work.p.counter, work.p.counter return ?]
+-- CHECK-NEXT: implicit "<" [work.p.counter, work.p.counter return ?]
+-- CHECK-NEXT: implicit "<=" [work.p.counter, work.p.counter return ?]
+-- CHECK-NEXT: implicit ">" [work.p.counter, work.p.counter return ?]
+-- CHECK-NEXT: implicit ">=" [work.p.counter, work.p.counter return ?]
+-- CHECK-NEXT: implicit minimum [work.p.counter, work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit maximum [work.p.counter, work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit to_string [work.p.counter return ?]
+-- CHECK-NEXT: implicit "+" [work.p.counter, work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit "-" [work.p.counter, work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit "+" [work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit "-" [work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit "abs" [work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit "*" [work.p.counter, work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit "/" [work.p.counter, work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit "mod" [work.p.counter, work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit "rem" [work.p.counter, work.p.counter return work.p.counter]
+-- CHECK-NEXT: implicit "**" [work.p.counter, ? return work.p.counter]
+-- CHECK-NEXT: t.vhd:8..9: error[DT0202]: no package std.standard, which every design unit uses implicitly
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+  type boolean is (false, true);
+  type counter is range 0 to 3;
+end;

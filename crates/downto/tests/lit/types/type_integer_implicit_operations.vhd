@@ -1,0 +1,31 @@
+-- An integer type gets the arithmetic operators of LRM 9.2.6-9.2.8: the
+-- adding, multiplying, mod and rem operators, unary sign operators, abs and
+-- exponentiation with an INTEGER right operand, besides the relational
+-- operators, MINIMUM, MAXIMUM and TO_STRING.
+-- RUN: downto types t.vhd | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: type work.p.count : integer range 0 to 255
+-- CHECK-NEXT: implicit "=" [work.p.count, work.p.count return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.count, work.p.count return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.count, work.p.count return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.count, work.p.count return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.count, work.p.count return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.count, work.p.count return std.standard.boolean]
+-- CHECK-NEXT: implicit minimum [work.p.count, work.p.count return work.p.count]
+-- CHECK-NEXT: implicit maximum [work.p.count, work.p.count return work.p.count]
+-- CHECK-NEXT: implicit to_string [work.p.count return std.standard.string]
+-- CHECK-NEXT: implicit "+" [work.p.count, work.p.count return work.p.count]
+-- CHECK-NEXT: implicit "-" [work.p.count, work.p.count return work.p.count]
+-- CHECK-NEXT: implicit "+" [work.p.count return work.p.count]
+-- CHECK-NEXT: implicit "-" [work.p.count return work.p.count]
+-- CHECK-NEXT: implicit "abs" [work.p.count return work.p.count]
+-- CHECK-NEXT: implicit "*" [work.p.count, work.p.count return work.p.count]
+-- CHECK-NEXT: implicit "/" [work.p.count, work.p.count return work.p.count]
+-- CHECK-NEXT: implicit "mod" [work.p.count, work.p.count return work.p.count]
+-- CHECK-NEXT: implicit "rem" [work.p.count, work.p.count return work.p.count]
+-- CHECK-NEXT: implicit "**" [work.p.count, std.standard.integer return work.p.count]
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+  type count is range 0 to 255;
+end;

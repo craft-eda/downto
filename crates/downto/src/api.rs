@@ -10,6 +10,7 @@ use crate::hir;
 pub use crate::hir::{BodyKind, HirBody, HirReport, HirUnit};
 use crate::index::{self, Listing};
 use crate::resolve;
+use crate::ty;
 use salsa::{Durability, Setter};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -112,6 +113,11 @@ impl Default for Database {
                 .ingredient::<resolve::subtype_mark_query>()
                 .ingredient::<resolve::resolve_unit_query>()
                 .ingredient::<resolve::resolve_body_query>()
+                .ingredient::<ty::lang_items_query>()
+                .ingredient::<ty::arena_types_query>()
+                .ingredient::<ty::decl_type_query>()
+                .ingredient::<ty::implicit_ops_query>()
+                .ingredient::<ty::hide_by_profile_query>()
                 .build(),
             executions: Arc::default(),
         }
@@ -483,5 +489,19 @@ impl Session {
     /// denotes, when it denotes exactly one.
     pub fn declaration_at(&self, file: FileId, byte: usize) -> Option<Span> {
         self.resolution_at(file, byte)?.target
+    }
+}
+
+pub use crate::ty::{TypeMetrics, TypesReport, TypesUnit};
+
+impl Session {
+    /// Type every declaration of the host's design units. With `bundled`,
+    /// the units of the bundled standard libraries are typed too; their
+    /// diagnostics go to [`TypesReport::bundled`]. For each name of
+    /// `probe`, each host unit lists the overload set of that name at the
+    /// end of its declarative region after hiding by profile.
+    pub fn types(&self, bundled: bool, probe: &[&str]) -> TypesReport {
+        let probe: Vec<Name> = probe.iter().map(|n| Name::new(n)).collect();
+        ty::report(&self.db, self.project, bundled, &probe)
     }
 }

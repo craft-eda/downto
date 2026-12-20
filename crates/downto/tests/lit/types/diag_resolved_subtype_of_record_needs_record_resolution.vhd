@@ -1,0 +1,63 @@
+-- An element resolution of a non-array type is not allowed (LRM 6.3).
+-- RUN: not downto types t.vhd 2>&1 | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: type work.p.wires : array (std.standard.natural (base std.standard.integer) range <>) of std.standard.bit
+-- CHECK-NEXT: implicit "=" [work.p.wires, work.p.wires return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.wires, work.p.wires return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.wires, work.p.wires return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.wires, work.p.wires return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.wires, work.p.wires return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.wires, work.p.wires return std.standard.boolean]
+-- CHECK-NEXT: implicit "&" [work.p.wires, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "&" [work.p.wires, std.standard.bit return work.p.wires]
+-- CHECK-NEXT: implicit "&" [std.standard.bit, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "&" [std.standard.bit, std.standard.bit return work.p.wires]
+-- CHECK-NEXT: implicit minimum [work.p.wires, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit maximum [work.p.wires, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit minimum [work.p.wires return std.standard.bit]
+-- CHECK-NEXT: implicit maximum [work.p.wires return std.standard.bit]
+-- CHECK-NEXT: implicit "and" [work.p.wires, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "or" [work.p.wires, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "nand" [work.p.wires, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "nor" [work.p.wires, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "xor" [work.p.wires, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "xnor" [work.p.wires, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "and" [work.p.wires, std.standard.bit return work.p.wires]
+-- CHECK-NEXT: implicit "or" [work.p.wires, std.standard.bit return work.p.wires]
+-- CHECK-NEXT: implicit "nand" [work.p.wires, std.standard.bit return work.p.wires]
+-- CHECK-NEXT: implicit "nor" [work.p.wires, std.standard.bit return work.p.wires]
+-- CHECK-NEXT: implicit "xor" [work.p.wires, std.standard.bit return work.p.wires]
+-- CHECK-NEXT: implicit "xnor" [work.p.wires, std.standard.bit return work.p.wires]
+-- CHECK-NEXT: implicit "and" [std.standard.bit, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "or" [std.standard.bit, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "nand" [std.standard.bit, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "nor" [std.standard.bit, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "xor" [std.standard.bit, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "xnor" [std.standard.bit, work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "not" [work.p.wires return work.p.wires]
+-- CHECK-NEXT: implicit "and" [work.p.wires return std.standard.bit]
+-- CHECK-NEXT: implicit "or" [work.p.wires return std.standard.bit]
+-- CHECK-NEXT: implicit "nand" [work.p.wires return std.standard.bit]
+-- CHECK-NEXT: implicit "nor" [work.p.wires return std.standard.bit]
+-- CHECK-NEXT: implicit "xor" [work.p.wires return std.standard.bit]
+-- CHECK-NEXT: implicit "xnor" [work.p.wires return std.standard.bit]
+-- CHECK-NEXT: implicit "sll" [work.p.wires, std.standard.integer return work.p.wires]
+-- CHECK-NEXT: implicit "srl" [work.p.wires, std.standard.integer return work.p.wires]
+-- CHECK-NEXT: implicit "sla" [work.p.wires, std.standard.integer return work.p.wires]
+-- CHECK-NEXT: implicit "sra" [work.p.wires, std.standard.integer return work.p.wires]
+-- CHECK-NEXT: implicit "rol" [work.p.wires, std.standard.integer return work.p.wires]
+-- CHECK-NEXT: implicit "ror" [work.p.wires, std.standard.integer return work.p.wires]
+-- CHECK-NEXT: implicit "?=" [work.p.wires, work.p.wires return std.standard.bit]
+-- CHECK-NEXT: implicit "?/=" [work.p.wires, work.p.wires return std.standard.bit]
+-- CHECK-NEXT: implicit to_string [work.p.wires return std.standard.string]
+-- CHECK-NEXT: function work.p.r : [std.standard.bit_vector return std.standard.bit]
+-- CHECK-NEXT: parameter work.p.r.v : std.standard.bit_vector
+-- CHECK-NEXT: subtype work.p.t : std.standard.bit
+-- CHECK-NEXT: t.vhd:122..125: error[DT0310]: an element resolution needs an array type, not bit
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+  type wires is array (natural range <>) of bit;
+  function r(v : bit_vector) return bit;
+  subtype t is (r) bit;
+end;

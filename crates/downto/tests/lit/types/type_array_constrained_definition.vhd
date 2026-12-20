@@ -1,0 +1,58 @@
+-- A constrained array definition declares an anonymous unbounded base type
+-- and names a subtype of it (LRM 5.3.2.1); the dump shows the index range.
+-- RUN: downto types t.vhd | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: type work.p.byte : array (7 downto 0 : std.standard.integer) of std.standard.bit
+-- CHECK-NEXT: implicit "=" [work.p.byte, work.p.byte return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.byte, work.p.byte return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.byte, work.p.byte return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.byte, work.p.byte return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.byte, work.p.byte return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.byte, work.p.byte return std.standard.boolean]
+-- CHECK-NEXT: implicit "&" [work.p.byte, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "&" [work.p.byte, std.standard.bit return work.p.byte]
+-- CHECK-NEXT: implicit "&" [std.standard.bit, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "&" [std.standard.bit, std.standard.bit return work.p.byte]
+-- CHECK-NEXT: implicit minimum [work.p.byte, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit maximum [work.p.byte, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit minimum [work.p.byte return std.standard.bit]
+-- CHECK-NEXT: implicit maximum [work.p.byte return std.standard.bit]
+-- CHECK-NEXT: implicit "and" [work.p.byte, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "or" [work.p.byte, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "nand" [work.p.byte, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "nor" [work.p.byte, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "xor" [work.p.byte, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "xnor" [work.p.byte, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "and" [work.p.byte, std.standard.bit return work.p.byte]
+-- CHECK-NEXT: implicit "or" [work.p.byte, std.standard.bit return work.p.byte]
+-- CHECK-NEXT: implicit "nand" [work.p.byte, std.standard.bit return work.p.byte]
+-- CHECK-NEXT: implicit "nor" [work.p.byte, std.standard.bit return work.p.byte]
+-- CHECK-NEXT: implicit "xor" [work.p.byte, std.standard.bit return work.p.byte]
+-- CHECK-NEXT: implicit "xnor" [work.p.byte, std.standard.bit return work.p.byte]
+-- CHECK-NEXT: implicit "and" [std.standard.bit, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "or" [std.standard.bit, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "nand" [std.standard.bit, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "nor" [std.standard.bit, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "xor" [std.standard.bit, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "xnor" [std.standard.bit, work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "not" [work.p.byte return work.p.byte]
+-- CHECK-NEXT: implicit "and" [work.p.byte return std.standard.bit]
+-- CHECK-NEXT: implicit "or" [work.p.byte return std.standard.bit]
+-- CHECK-NEXT: implicit "nand" [work.p.byte return std.standard.bit]
+-- CHECK-NEXT: implicit "nor" [work.p.byte return std.standard.bit]
+-- CHECK-NEXT: implicit "xor" [work.p.byte return std.standard.bit]
+-- CHECK-NEXT: implicit "xnor" [work.p.byte return std.standard.bit]
+-- CHECK-NEXT: implicit "sll" [work.p.byte, std.standard.integer return work.p.byte]
+-- CHECK-NEXT: implicit "srl" [work.p.byte, std.standard.integer return work.p.byte]
+-- CHECK-NEXT: implicit "sla" [work.p.byte, std.standard.integer return work.p.byte]
+-- CHECK-NEXT: implicit "sra" [work.p.byte, std.standard.integer return work.p.byte]
+-- CHECK-NEXT: implicit "rol" [work.p.byte, std.standard.integer return work.p.byte]
+-- CHECK-NEXT: implicit "ror" [work.p.byte, std.standard.integer return work.p.byte]
+-- CHECK-NEXT: implicit "?=" [work.p.byte, work.p.byte return std.standard.bit]
+-- CHECK-NEXT: implicit "?/=" [work.p.byte, work.p.byte return std.standard.bit]
+-- CHECK-NEXT: implicit to_string [work.p.byte return std.standard.string]
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+  type byte is array (7 downto 0) of bit;
+end;

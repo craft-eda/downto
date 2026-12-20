@@ -1,0 +1,76 @@
+-- Each discrete range of an index constraint must be of the type of the
+-- corresponding index (LRM 5.3.2.2).
+-- RUN: not downto types t.vhd 2>&1 | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: type work.p.state : enumeration (idle, load, run, done)
+-- CHECK-NEXT: implicit "=" [work.p.state, work.p.state return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.state, work.p.state return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.state, work.p.state return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.state, work.p.state return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.state, work.p.state return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.state, work.p.state return std.standard.boolean]
+-- CHECK-NEXT: implicit minimum [work.p.state, work.p.state return work.p.state]
+-- CHECK-NEXT: implicit maximum [work.p.state, work.p.state return work.p.state]
+-- CHECK-NEXT: implicit to_string [work.p.state return std.standard.string]
+-- CHECK-NEXT: literal work.p.idle : work.p.state
+-- CHECK-NEXT: literal work.p.load : work.p.state
+-- CHECK-NEXT: literal work.p.run : work.p.state
+-- CHECK-NEXT: literal work.p.done : work.p.state
+-- CHECK-NEXT: type work.p.regs : array (std.standard.natural (base std.standard.integer) range <>) of std.standard.bit
+-- CHECK-NEXT: implicit "=" [work.p.regs, work.p.regs return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.regs, work.p.regs return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.regs, work.p.regs return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.regs, work.p.regs return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.regs, work.p.regs return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.regs, work.p.regs return std.standard.boolean]
+-- CHECK-NEXT: implicit "&" [work.p.regs, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "&" [work.p.regs, std.standard.bit return work.p.regs]
+-- CHECK-NEXT: implicit "&" [std.standard.bit, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "&" [std.standard.bit, std.standard.bit return work.p.regs]
+-- CHECK-NEXT: implicit minimum [work.p.regs, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit maximum [work.p.regs, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit minimum [work.p.regs return std.standard.bit]
+-- CHECK-NEXT: implicit maximum [work.p.regs return std.standard.bit]
+-- CHECK-NEXT: implicit "and" [work.p.regs, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "or" [work.p.regs, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "nand" [work.p.regs, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "nor" [work.p.regs, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "xor" [work.p.regs, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "xnor" [work.p.regs, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "and" [work.p.regs, std.standard.bit return work.p.regs]
+-- CHECK-NEXT: implicit "or" [work.p.regs, std.standard.bit return work.p.regs]
+-- CHECK-NEXT: implicit "nand" [work.p.regs, std.standard.bit return work.p.regs]
+-- CHECK-NEXT: implicit "nor" [work.p.regs, std.standard.bit return work.p.regs]
+-- CHECK-NEXT: implicit "xor" [work.p.regs, std.standard.bit return work.p.regs]
+-- CHECK-NEXT: implicit "xnor" [work.p.regs, std.standard.bit return work.p.regs]
+-- CHECK-NEXT: implicit "and" [std.standard.bit, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "or" [std.standard.bit, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "nand" [std.standard.bit, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "nor" [std.standard.bit, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "xor" [std.standard.bit, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "xnor" [std.standard.bit, work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "not" [work.p.regs return work.p.regs]
+-- CHECK-NEXT: implicit "and" [work.p.regs return std.standard.bit]
+-- CHECK-NEXT: implicit "or" [work.p.regs return std.standard.bit]
+-- CHECK-NEXT: implicit "nand" [work.p.regs return std.standard.bit]
+-- CHECK-NEXT: implicit "nor" [work.p.regs return std.standard.bit]
+-- CHECK-NEXT: implicit "xor" [work.p.regs return std.standard.bit]
+-- CHECK-NEXT: implicit "xnor" [work.p.regs return std.standard.bit]
+-- CHECK-NEXT: implicit "sll" [work.p.regs, std.standard.integer return work.p.regs]
+-- CHECK-NEXT: implicit "srl" [work.p.regs, std.standard.integer return work.p.regs]
+-- CHECK-NEXT: implicit "sla" [work.p.regs, std.standard.integer return work.p.regs]
+-- CHECK-NEXT: implicit "sra" [work.p.regs, std.standard.integer return work.p.regs]
+-- CHECK-NEXT: implicit "rol" [work.p.regs, std.standard.integer return work.p.regs]
+-- CHECK-NEXT: implicit "ror" [work.p.regs, std.standard.integer return work.p.regs]
+-- CHECK-NEXT: implicit "?=" [work.p.regs, work.p.regs return std.standard.bit]
+-- CHECK-NEXT: implicit "?/=" [work.p.regs, work.p.regs return std.standard.bit]
+-- CHECK-NEXT: implicit to_string [work.p.regs return std.standard.string]
+-- CHECK-NEXT: subtype work.p.per_state : work.p.regs(idle to done)
+-- CHECK-NEXT: t.vhd:130..142: error[DT0309]: the index constraint is a range of state, but must be of integer
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+  type state is (idle, load, run, done);
+  type regs is array (natural range <>) of bit;
+  subtype per_state is regs(idle to done);
+end;
