@@ -153,6 +153,21 @@ Run `cargo run --quiet -- check crates/downto/tests/fixtures/expressions.vhd`. T
 
 For a uniquely resolved expression, each entry in `Expression::decisions` corresponds to the same index in `Initializer::nodes`. The root is last. A missing decision base denotes a universal integer. Use `Bindings::definition_at` on nested names to navigate to the selected declarations.
 
+## Standard library sources
+
+The `downto-stdlib` crate supplies VHDL-2008 standard library source text. It does not analyse that text. `downto_stdlib::std_2008()` returns STD.STANDARD, STD.TEXTIO and STD.ENV in analysis order. The project wrote these packages from IEEE 1076-2008 clauses 16.3 to 16.5. Implicit operations are not written out. Each subprogram carries a `FOREIGN` value of the form `"downto:intrinsic std.textio.read [line, bit, boolean]"`, which marks it for an intrinsic implementation. [PROVENANCE.md](crates/downto-stdlib/PROVENANCE.md) records the clauses and conventions.
+
+`downto_stdlib::ieee_2008()` returns the IEEE packages, such as std_logic_1164, numeric_std, math_real and the fixed and float packages, in analysis order with library `ieee`. They are vendored unmodified in [crates/downto-stdlib/vendor/ieee](crates/downto-stdlib/vendor/ieee) under the Apache License 2.0. That directory holds the upstream LICENSE, a [NOTICE](crates/downto-stdlib/vendor/ieee/NOTICE) and a [PROVENANCE](crates/downto-stdlib/vendor/ieee/PROVENANCE.md) table with per-file SHA-256. They are the upstream 1076-2019 tag of https://opensource.ieee.org/vasg/Packages, used with the 2008 profile because upstream publishes no 2008 edition. `cargo test` lexes and parses every vendored file and checks its bytes against [ieee-2008.sha256](crates/downto-stdlib/ieee-2008.sha256). `downto_stdlib::load_ieee_2008(dir)` reads a host-supplied copy with the same order and decoding.
+
+To verify the vendored copy against upstream, or to fetch a copy elsewhere:
+
+```sh
+tools/fetch-ieee.sh --check-vendored   # fetch the pinned commit and compare with vendor/ieee
+tools/fetch-ieee.sh                    # fetch and verify into target/ieee-2008
+```
+
+The script checks every file's SHA-256 and prints the upstream licence. On any mismatch it fails without changing the destination. To move to another upstream revision, update the commit and hashes in the manifest, fetch, copy the files into `vendor/ieee`, and update its PROVENANCE.md and NOTICE.
+
 ## Run the lit suites
 
 Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse`, `tree`, `check` and `units`. A fixture may hold several files, each starting at a `-- FILE: name.vhd` line; they are staged next to `input.vhd` and can be passed to the command by name, as in `-- RUN: downto units util=pkg.vhd top.vhd | FileCheck %s`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.
@@ -179,7 +194,7 @@ The script prints one PASS, FAIL or SKIP line per tool and step. It exits non-ze
 ## Design
 
 - [Founding specification](docs/spec.md)
-- [Delivery plan and first issue](docs/plan.md)
+- [Delivery plan](docs/plan.md)
 - [Agent operating agreement](AGENTS.md)
 
 The owner approves scope. Agents write implementation, tests and documentation. The proposed controls below require separate configuration before autonomous merges.

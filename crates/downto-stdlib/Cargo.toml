@@ -1,0 +1,11 @@
+[package]
+name = "downto-stdlib"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "VHDL-2008 standard library source text for downto"
+
+[lints]
+workspace = true
+
+[dependencies]
