@@ -806,7 +806,10 @@ impl<'a> Walker<'a> {
                 {
                     for (i, label) in labels.iter().enumerate() {
                         let Some(label) = label else { continue };
-                        self.instance_label(f, label, Site::Item(self.arena, d, i as u32));
+                        let site = Site::Item(self.arena, d, i as u32);
+                        if let Some(instance) = self.instance_label(f, label, site.clone()) {
+                            self.instance_of(&instance, label, &comp, site);
+                        }
                     }
                 }
                 self.binding(binding, f, &comp);
@@ -1118,7 +1121,11 @@ impl<'a> Walker<'a> {
                                 k as u32,
                             );
                             match block {
-                                Some(b) => self.instance_label(b, label, site),
+                                Some(b) => {
+                                    if let Some(i) = self.instance_label(b, label, site.clone()) {
+                                        self.instance_of(&i, label, &comp, site);
+                                    }
+                                }
                                 None => self.record(site, label, Res::Unresolved),
                             }
                         }
@@ -1282,10 +1289,60 @@ impl<'a> Walker<'a> {
 
     /// A label in an instantiation list: a component instantiation
     /// statement of the block of `f`.
-    fn instance_label(&mut self, f: Frame, label: &Name, site: Site) {
+    /// Check that the labelled statement of a configuration specification
+    /// instantiates the specification's component (LRM 7.3.1).
+    fn instance_of(&mut self, label: &Def, name: &Name, component: &Den, site: Site) {
+        let (Def::Decl(k), Den::Defs(comp)) = (label, component) else {
+            return;
+        };
+        let [comp] = comp.as_slice() else { return };
+        // A component name of the wrong kind is reported already.
+        if !matches!(decl_kind(self.db, comp), Some(DeclKind::Component)) {
+            return;
+        }
+        let Arena::Unit(unit) = k.arena else { return };
+        let Some((it, d)) = decl_of(self.db, k) else {
+            return;
+        };
+        if it.tree().decl(d).src != Src::Label {
+            return;
+        }
+        let region = it.tree().region_of_decl(d);
+        match super::data::instantiated_query(self.db, unit.file, unit.ast, region, k.name.clone())
+        {
+            super::data::Instantiated::Unit => self.issue(
+                code::WRONG_KIND,
+                site,
+                format!("{name} instantiates a design entity, not a component"),
+            ),
+            super::data::Instantiated::Component(Some(path)) => {
+                let at = Frame::new(k.arena, region, Pos::END);
+                if let Some(other) = resolve_path(self.db, self.project, at, &path)
+                    && other != *comp
+                    && matches!(decl_kind(self.db, &other), Some(DeclKind::Component))
+                {
+                    self.issue(
+                        code::WRONG_KIND,
+                        site,
+                        format!(
+                            "{name} is an instance of {}, not of {}",
+                            what(self.db, &other),
+                            what(self.db, comp)
+                        ),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn instance_label(&mut self, f: Frame, label: &Name, site: Site) -> Option<Def> {
         let defs = self.labels_of(f, label, &[LabelClass::Statement]);
         match defs.as_slice() {
-            [one] => self.record(site, label, Res::Def(one.clone())),
+            [one] => {
+                self.record(site, label, Res::Def(one.clone()));
+                Some(one.clone())
+            }
             _ => {
                 self.record(site.clone(), label, Res::Unresolved);
                 self.issue(
@@ -1293,6 +1350,7 @@ impl<'a> Walker<'a> {
                     site,
                     format!("no component instantiation labelled {label}"),
                 );
+                None
             }
         }
     }

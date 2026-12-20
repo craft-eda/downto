@@ -27,6 +27,7 @@
 //! in [`report`].
 mod conform;
 pub use conform::spec_tokens_query;
+pub use data::instantiated_query;
 mod data;
 mod imports;
 mod report;

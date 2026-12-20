@@ -167,3 +167,73 @@ pub(crate) fn all_bodies(db: &dyn Db, unit: UnitSource) -> Vec<BodyId> {
     }
     out
 }
+
+/// What a concurrent statement of a unit instantiates (LRM 11.7.1).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Instantiated {
+    /// A component, by its name as written when it is a simple or
+    /// selected name.
+    Component(Option<Vec<Name>>),
+    /// An entity or a configuration.
+    Unit,
+    /// Not a component instantiation statement.
+    Other,
+}
+
+/// What the concurrent statement labelled `label` immediately within
+/// `region` of a unit instantiates. A query of its own, so that a
+/// configuration specification depends on the instantiated unit alone, not
+/// on the whole statement part.
+#[salsa::tracked(returns(clone))]
+pub fn instantiated_query(
+    db: &dyn Db,
+    file: crate::db::SourceFile,
+    unit_ast: crate::index::FileAstId,
+    region: RegionId,
+    label: Name,
+) -> Instantiated {
+    let unit = UnitSource {
+        file,
+        ast: unit_ast,
+    };
+    let body = hir::body(db, BodyId::Concurrent(unit));
+    let exprs = Exprs::Body(body.clone());
+    // The statements immediately within each region of the statement part.
+    let mut lists: Vec<(RegionId, &[hir::StmtId])> = vec![(ItemTree::ROOT, &body.top)];
+    let mut i = 0;
+    while i < lists.len() {
+        for &s in lists[i].1 {
+            match body.stmts.get(s.0 as usize).map(|s| &s.kind) {
+                Some(hir::StmtKind::Block {
+                    region, body: b, ..
+                })
+                | Some(hir::StmtKind::ForGenerate {
+                    region, body: b, ..
+                }) => lists.push((*region, b)),
+                Some(hir::StmtKind::IfGenerate { alternatives }) => {
+                    lists.extend(alternatives.iter().map(|(_, r, b)| (*r, b.as_slice())));
+                }
+                Some(hir::StmtKind::CaseGenerate { alternatives, .. }) => {
+                    lists.extend(alternatives.iter().map(|(_, r, b)| (*r, b.as_slice())));
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    let stmt = lists
+        .iter()
+        .filter(|(r, _)| *r == region)
+        .flat_map(|(_, list)| list.iter())
+        .filter_map(|s| body.stmts.get(s.0 as usize))
+        .find(|s| s.label.as_ref() == Some(&label));
+    match stmt.map(|s| &s.kind) {
+        Some(hir::StmtKind::Instance {
+            unit: hir::InstantiatedUnit::Component { name, .. },
+            ..
+        }) => Instantiated::Component(name_path(&exprs, *name)),
+        Some(hir::StmtKind::InstanceOrCall(e)) => Instantiated::Component(name_path(&exprs, *e)),
+        Some(hir::StmtKind::Instance { .. }) => Instantiated::Unit,
+        _ => Instantiated::Other,
+    }
+}
