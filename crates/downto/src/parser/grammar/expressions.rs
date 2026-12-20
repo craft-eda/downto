@@ -402,10 +402,36 @@ pub(super) fn range(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         simple_expression(p);
         return Some(m.complete(p, SyntaxKind::RangeExpr));
     }
-    if lhs.kind() != SyntaxKind::AttributeName {
+    if lhs.kind() != SyntaxKind::AttributeName && !attribute_application(p, lhs) {
         p.error(code::SYNTAX, "expected 'to' or 'downto'");
     }
     Some(lhs)
+}
+
+/// The expression just parsed is an attribute name applied to one
+/// parenthesized parameter, such as `a'range(1)`. Whether the attribute
+/// denotes a range is left to semantic analysis.
+fn attribute_application(p: &Parser<'_>, lhs: CompletedMarker) -> bool {
+    if lhs.kind() != SyntaxKind::Application || p.previous() != Some(Kind::RightParen) {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut n = 0;
+    while let Some(kind) = p.nth_back(n) {
+        match kind {
+            Kind::RightParen => depth += 1,
+            Kind::LeftParen => {
+                depth -= 1;
+                if depth == 0 {
+                    return p.nth_back(n + 2) == Some(Kind::Tick)
+                        && matches!(p.nth_back(n + 1), Some(Kind::Identifier | Kind::Range));
+                }
+            }
+            _ => {}
+        }
+        n += 1;
+    }
+    false
 }
 
 /// `new subtype_indication` or `new qualified_expression`.

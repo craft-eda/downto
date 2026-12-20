@@ -167,7 +167,11 @@ impl<'t> Parser<'t> {
         }
     }
     pub(crate) fn previous(&self) -> Option<Kind> {
-        let i = self.pos.checked_sub(1)?;
+        self.nth_back(0)
+    }
+    /// Kind of the significant token `n + 1` positions behind the cursor.
+    pub(crate) fn nth_back(&self, n: usize) -> Option<Kind> {
+        let i = self.pos.checked_sub(n + 1)?;
         Some(self.tokens[self.significant[i]].kind)
     }
     /// The current token already carries a lexical diagnostic.
