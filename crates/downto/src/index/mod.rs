@@ -12,7 +12,7 @@ mod units;
 
 pub use ast_id::{AstIdMap, AstPtr, FileAstId, is_item};
 pub use context::{Context, Dep, context_of};
-pub use summary::{Dependency, IndexReport, UnitInfo, report};
+pub use summary::{Dependency, IndexReport, Listing, UnitInfo, report};
 pub use units::{
     ContextItem, Entry, Expect, FileUnits, Seg, Target, UnitLookup, UnitMap, UnitRef, UnitStub,
     ast_id_map, file_units, library_units, lookup_unit, secondaries,

@@ -2,17 +2,20 @@
 use super::{AstIdMap, FileAstId, Issue, Loc, Site, UnitId, UnitKind, UnitSource, code};
 use crate::Kind;
 use crate::base::Name;
-use crate::db::{Db, Project, SourceFile, parse};
+use crate::db::{Db, Origin, Project, Shared, SourceFile, parse, shared};
 use crate::syntax::ast::{self, AstNode, LibraryUnit};
 use crate::syntax::{SyntaxKind, SyntaxNode};
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[salsa::tracked(returns(clone))]
 pub fn ast_id_map(db: &dyn Db, file: SourceFile) -> Arc<AstIdMap> {
     db.note_execution("ast_id_map");
-    Arc::new(AstIdMap::from_tree(&parse(db, file).tree))
+    static SHARED: Shared<Arc<AstIdMap>> = OnceLock::new();
+    shared(&SHARED, db, file, || {
+        Arc::new(AstIdMap::from_tree(&parse(db, file).tree))
+    })
 }
 
 /// One segment of a selected name.
@@ -282,13 +285,16 @@ fn stub(map: &AstIdMap, ordinal: u32, unit: &LibraryUnit) -> Option<UnitStub> {
 #[salsa::tracked(returns(clone))]
 pub fn file_units(db: &dyn Db, file: SourceFile) -> Arc<FileUnits> {
     db.note_execution("file_units");
-    let parse = parse(db, file);
-    let map = ast_id_map(db, file);
-    Arc::new(FileUnits {
-        units: indexed_units(&parse.tree)
-            .iter()
-            .filter_map(|(ordinal, unit)| stub(&map, *ordinal, unit))
-            .collect(),
+    static SHARED: Shared<Arc<FileUnits>> = OnceLock::new();
+    shared(&SHARED, db, file, || {
+        let parse = parse(db, file);
+        let map = ast_id_map(db, file);
+        Arc::new(FileUnits {
+            units: indexed_units(&parse.tree)
+                .iter()
+                .filter_map(|(ordinal, unit)| stub(&map, *ordinal, unit))
+                .collect(),
+        })
     })
 }
 
@@ -299,6 +305,8 @@ pub struct Entry {
     pub source: UnitSource,
     pub path: Arc<str>,
     pub ordinal: u32,
+    /// From a bundled standard library file.
+    pub bundled: bool,
 }
 
 /// Units of one library. Duplicates are retained, each list sorted by path
@@ -312,11 +320,14 @@ pub struct UnitMap {
     pub issues: Vec<Issue>,
 }
 
+/// Each copy of a duplicated unit is reported with the others as related
+/// sites; a bundled copy is only related when the host supplies another.
 fn duplicates(issues: &mut Vec<Issue>, id: &UnitId, entries: &[Entry]) {
     if entries.len() < 2 {
         return;
     }
-    for entry in entries {
+    let host = entries.iter().any(|e| !e.bundled);
+    for entry in entries.iter().filter(|e| !host || !e.bundled) {
         issues.push(Issue {
             code: code::DUPLICATE_UNIT,
             site: Site {
@@ -328,12 +339,17 @@ fn duplicates(issues: &mut Vec<Issue>, id: &UnitId, entries: &[Entry]) {
                 .iter()
                 .filter(|e| e.source != entry.source)
                 .map(|e| {
+                    let note = if e.bundled {
+                        "also declared here (bundled)"
+                    } else {
+                        "also declared here"
+                    };
                     (
                         Site {
                             unit: e.source,
                             loc: Loc::UnitName,
                         },
-                        "also declared here".to_owned(),
+                        note.to_owned(),
                     )
                 })
                 .collect(),
@@ -351,8 +367,10 @@ pub fn library_units(db: &dyn Db, project: Project, library: Name) -> Arc<UnitMa
             continue;
         }
         let path = file.path(db);
+        let bundled = matches!(file.origin(db), Origin::Bundled(_));
         for stub in &file_units(db, file).units {
             let entry = Entry {
+                bundled,
                 kind: stub.kind,
                 source: UnitSource {
                     file,

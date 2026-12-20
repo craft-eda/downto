@@ -1,7 +1,7 @@
 //! Native tests of the index stage: unit lookup across libraries, failed
 //! lookups repaired by new files, early cutoff for body-only edits, stable AST
 //! ids and independent sessions.
-use downto::api::{Dependency, Lookup, Session, UnitKind};
+use downto::api::{Dependency, FIRST_BUNDLED_FILE, Lookup, Session, StdLibraries, UnitKind};
 use downto::index::AstIdMap;
 use downto::syntax::ast::{AstNode, SourceFile};
 use downto::{Source, SourceId, dump, parse};
@@ -191,17 +191,17 @@ fn external_libraries_turn_misses_into_dependencies() {
         SourceId(1),
         "e.vhd",
         "work",
-        "library ieee; use ieee.std_logic_1164.all; entity e is end;",
+        "library vendor; use vendor.cells.all; entity e is end;",
     );
     assert_eq!(codes(&s), ["DT0202"]);
-    s.set_external_libraries(&["IEEE"]);
+    s.set_external_libraries(&["VENDOR"]);
     let report = s.units();
     assert!(report.diagnostics.is_empty());
     assert_eq!(
         report.units[0].deps,
         [Dependency::External {
-            library: downto::base::Name::new("ieee"),
-            name: downto::base::Name::new("std_logic_1164"),
+            library: downto::base::Name::new("vendor"),
+            name: downto::base::Name::new("cells"),
         }]
     );
     assert_eq!(report.external.len(), 1);
@@ -323,4 +323,204 @@ fn ast_ids_distinguish_identical_items() {
             .collect()
     };
     assert_eq!(assignments(&tree, &map), assignments(&tree2, &map2));
+}
+
+const IEEE_USER: &str = "\
+library ieee;
+use ieee.numeric_std.all;
+entity e is
+end entity;
+architecture rtl of e is
+begin
+end architecture;
+";
+
+fn found(lookup: Lookup) -> String {
+    match lookup {
+        Lookup::Found(id) => id.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+#[test]
+fn std_and_ieee_are_bundled_by_default() {
+    let mut s = Session::default();
+    assert_eq!(found(s.lookup("std", "standard")), "std.standard");
+    assert_eq!(found(s.lookup("IEEE", "Numeric_Std")), "ieee.numeric_std");
+    s.set_file(SourceId(1), "e.vhd", "work", IEEE_USER);
+    let report = s.units();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    // Only host units are listed in full; bundled units they reach are named.
+    assert!(report.units.iter().all(|u| !u.bundled));
+    let reached: Vec<String> = report.bundled.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        reached,
+        [
+            "ieee.numeric_std",
+            "ieee.std_logic_1164",
+            "std.standard",
+            "std.textio"
+        ]
+    );
+    // The implicit `use std.standard.all` is an edge of its own.
+    for unit in &report.units {
+        assert_eq!(
+            unit.implicit.as_ref().map(ToString::to_string).as_deref(),
+            Some("std.standard"),
+            "{}",
+            unit.id
+        );
+        assert!(unit.deps.iter().all(|d| d.to_string() != "std.standard"));
+    }
+}
+
+#[test]
+fn bundled_files_have_reserved_ids_and_virtual_paths() {
+    let s = Session::default();
+    let report = s.all_units();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert!(report.bundled.is_empty());
+    let bundled: Vec<_> = report.units.iter().filter(|u| u.bundled).collect();
+    // 25 files: three STD packages, two STD bodies, 22 IEEE design units
+    // and their bodies.
+    assert_eq!(bundled.len(), report.units.len());
+    assert!(bundled.len() >= 25, "{}", bundled.len());
+    for unit in &bundled {
+        assert!(unit.file.0 >= FIRST_BUNDLED_FILE.0, "{}", unit.id);
+        let prefix = format!("<{}>/", unit.id.library);
+        assert!(unit.path.starts_with(&prefix), "{}", unit.path);
+        assert_eq!(s.path(unit.file).as_deref(), Some(&*unit.path));
+    }
+    let standard = bundled.iter().find(|u| u.id.to_string() == "std.standard");
+    assert_eq!(standard.map(|u| &*u.path), Some("<std>/standard.vhd"));
+    assert!(standard.is_some_and(|u| u.implicit.is_none()));
+    let body = bundled
+        .iter()
+        .find(|u| u.id.to_string() == "ieee.numeric_std body");
+    assert_eq!(body.map(|u| &*u.path), Some("<ieee>/numeric_std-body.vhdl"));
+}
+
+#[test]
+#[should_panic(expected = "reserved for bundled files")]
+fn host_ids_in_the_bundled_range_are_rejected() {
+    let mut s = Session::default();
+    s.set_file(FIRST_BUNDLED_FILE, "e.vhd", "work", "entity e is end;");
+}
+
+#[test]
+fn std_none_removes_the_bundled_files() {
+    let mut s = Session::default();
+    s.set_file(SourceId(1), "e.vhd", "work", IEEE_USER);
+    s.set_std(StdLibraries::None);
+    assert_eq!(found(s.lookup("ieee", "numeric_std")), "Missing");
+    let report = s.units();
+    assert!(report.bundled.is_empty());
+    let messages: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .map(|(_, d)| d.message.as_str())
+        .collect();
+    // One diagnostic for the missing STANDARD, not one per unit.
+    assert_eq!(
+        messages,
+        [
+            "no design unit ieee.numeric_std",
+            "no package std.standard, which every design unit uses implicitly",
+        ]
+    );
+    s.set_std(StdLibraries::Bundled);
+    assert!(s.units().diagnostics.is_empty());
+    assert_eq!(found(s.lookup("ieee", "numeric_std")), "ieee.numeric_std");
+}
+
+#[test]
+fn bundled_files_are_not_reparsed_on_user_edits() {
+    let mut s = Session::default();
+    s.set_file(SourceId(1), "e.vhd", "work", IEEE_USER);
+    s.units();
+    let first = s.take_executions();
+    assert!(first.get("parse").is_some_and(|&n| n > 1), "{first:?}");
+    let edited = IEEE_USER.replace("begin\n", "  signal s : bit;\nbegin\n");
+    s.set_file(SourceId(1), "e.vhd", "work", edited);
+    s.units();
+    let runs = s.take_executions();
+    assert_eq!(runs.get("parse"), Some(&1), "{runs:?}");
+    assert_eq!(runs.get("file_units"), Some(&1), "{runs:?}");
+    assert_eq!(runs.get("library_units"), None, "{runs:?}");
+    // A new host file is parsed alone, too.
+    s.set_file(SourceId(2), "p.vhd", "work", PKG);
+    s.units();
+    let runs = s.take_executions();
+    assert_eq!(runs.get("parse"), Some(&1), "{runs:?}");
+}
+
+#[test]
+fn bundled_sessions_agree_whatever_the_order_of_settings() {
+    let mut x = Session::default();
+    x.set_file(SourceId(1), "e.vhd", "work", IEEE_USER);
+    x.set_file(SourceId(2), "p.vhd", "work", PKG);
+    let mut y = Session::default();
+    y.set_std(StdLibraries::None);
+    y.set_file(SourceId(7), "p.vhd", "work", PKG);
+    y.set_file(SourceId(3), "e.vhd", "work", IEEE_USER);
+    y.set_std(StdLibraries::Bundled);
+    assert_eq!(dump::units(&x.units()), dump::units(&y.units()));
+    assert_eq!(dump::units(&x.all_units()), dump::units(&y.all_units()));
+}
+
+#[test]
+fn host_duplicates_of_bundled_units_are_reported_at_the_host_copy() {
+    let mut s = Session::default();
+    s.set_file(
+        SourceId(1),
+        "mine.vhd",
+        "ieee",
+        "package numeric_std is end;",
+    );
+    let report = s.units();
+    let [(path, d)] = &report.diagnostics[..] else {
+        panic!("{:?}", report.diagnostics);
+    };
+    assert_eq!((&**path, d.code), ("mine.vhd", "DT0201"));
+    let [(span, note)] = &d.related[..] else {
+        panic!("{:?}", d.related);
+    };
+    assert_eq!(note, "also declared here (bundled)");
+    assert_eq!(
+        s.path(span.source).as_deref(),
+        Some("<ieee>/numeric_std.vhdl")
+    );
+    assert!(matches!(
+        s.lookup("ieee", "numeric_std"),
+        Lookup::Ambiguous(2)
+    ));
+}
+
+#[test]
+fn bundled_paths_are_unknown_while_standard_libraries_are_off() {
+    let mut s = Session::default();
+    assert_eq!(
+        s.path(FIRST_BUNDLED_FILE).as_deref(),
+        Some("<std>/standard.vhd")
+    );
+    s.set_std(StdLibraries::None);
+    assert_eq!(s.path(FIRST_BUNDLED_FILE), None);
+}
+
+#[test]
+fn bundled_libraries_are_never_external() {
+    let mut s = Session::default();
+    s.set_file(
+        SourceId(1),
+        "e.vhd",
+        "work",
+        "use std.textoi.all; entity e is end;",
+    );
+    s.set_external_libraries(&["std", "ieee"]);
+    let report = s.units();
+    assert!(report.external.is_empty(), "{:?}", report.external);
+    assert_eq!(codes(&s), ["DT0202"]);
+    // Without the bundled libraries the declaration applies again.
+    s.set_std(StdLibraries::None);
+    assert!(codes(&s).is_empty());
 }

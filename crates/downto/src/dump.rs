@@ -39,15 +39,18 @@ fn deps(out: &mut String, unit: &UnitInfo, indent: &str) {
     }
 }
 
-/// The `units` dump: each primary unit with its kind, location and direct
-/// dependencies, its secondary units indented below it, then the referenced
-/// units of external libraries and an analysis order.
+/// The `units` dump: the bundled units the listed units reach, each primary
+/// unit with its kind, location and direct dependencies, its secondary units
+/// indented below it, then the referenced units of external libraries and
+/// an analysis order of the listed units.
 ///
 /// `binds` lists architectures named by entity aspects and direct
 /// instantiations, `unresolved` those that do not exist; neither orders
-/// analysis.
+/// analysis. The implicit dependency on STD.STANDARD is not printed.
 ///
 /// ```text
+/// bundled ieee.std_logic_1164
+/// bundled std.standard
 /// work.fifo entity fifo.vhd:12..340
 ///   deps ieee.std_logic_1164 work.fifo_pkg
 ///   arch rtl fifo.vhd:341..900
@@ -55,6 +58,9 @@ fn deps(out: &mut String, unit: &UnitInfo, indent: &str) {
 /// ```
 pub fn units(report: &IndexReport) -> String {
     let mut out = String::new();
+    for id in &report.bundled {
+        let _ = writeln!(out, "bundled {id}");
+    }
     let mut group = None;
     for unit in &report.units {
         let id = &unit.id;

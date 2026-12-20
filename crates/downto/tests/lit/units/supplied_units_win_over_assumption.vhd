@@ -1,14 +1,14 @@
 -- Units the host supplies are found even in an assumed library.
--- RUN: downto units --assume-lib ieee ieee=fake.vhd e.vhd | FileCheck %s
--- CHECK: ieee.std_logic_1164 package
+-- RUN: downto units --assume-lib vendor vendor=fake.vhd e.vhd | FileCheck %s
+-- CHECK: vendor.ram package
 -- CHECK: work.e entity
--- CHECK-NEXT: deps ieee.std_logic_1164
+-- CHECK-NEXT: deps vendor.ram
 -- CHECK-NOT: external
 -- FILE: fake.vhd
-package std_logic_1164 is
+package ram is
 end;
 -- FILE: e.vhd
-library ieee;
-use ieee.std_logic_1164.all;
+library vendor;
+use vendor.ram.all;
 entity e is
 end;
