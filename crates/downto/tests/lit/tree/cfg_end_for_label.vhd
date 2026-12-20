@@ -14,5 +14,5 @@ end;
 -- CHECK-NEXT: Identifier@46..49 rtl
 -- CHECK-NEXT: Semicolon@49..50 ;
 -- CHECK-NOT: error[
--- CHECK: input.vhd:46..49: error[DT0102]: closing label without a statement label
+-- CHECK: input.vhd:46..49: error[DT0101]: 'end for' takes no name
 -- CHECK-NOT: error[
