@@ -18,7 +18,8 @@ pub enum Dep {
 /// The resolved context of one design unit.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Context {
-    /// Visible library names, WORK and STD included.
+    /// Visible library names, WORK included, and STD except in a context
+    /// declaration.
     pub libraries: BTreeSet<Name>,
     /// Direct dependencies in the order of their first reference.
     pub deps: Vec<Dep>,
@@ -433,7 +434,13 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         root: unit,
         work: library.clone(),
         external: project.options(db).external_libraries,
-        libraries: BTreeSet::from([Name::new("std")]),
+        // STD is implicitly visible in every design unit except a context
+        // declaration (LRM 13.2).
+        libraries: if stub.kind == UnitKind::Context {
+            BTreeSet::new()
+        } else {
+            BTreeSet::from([Name::new("std")])
+        },
         used: Vec::new(),
         used_all: Vec::new(),
         deps: Vec::new(),
