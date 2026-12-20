@@ -898,8 +898,14 @@ pub(crate) fn locate(db: &dyn Db, nodes: &Nodes, site: &Site) -> Option<Span> {
             let unit = b.unit();
             let (_, map) = hir::body_with_source_map(db, *b);
             let node = node_at(db, nodes, unit, map.stmt_node(*stmt)?)?;
-            let name = node.children().find(|n| n.kind() == K::SimpleName)?;
-            let t = significant(&name).into_iter().next()?;
+            // The loop label, or the keyword of a statement without one.
+            let t = match node.children().find(|n| n.kind() == K::SimpleName) {
+                Some(name) => significant(&name).into_iter().next()?,
+                None => significant(&node).into_iter().find(|t| {
+                    let text = t.text();
+                    text.eq_ignore_ascii_case("exit") || text.eq_ignore_ascii_case("next")
+                })?,
+            };
             Some(span(db, unit, t.text_range()))
         }
         Site::Decl(k) => decl_span_in(db, nodes, k),

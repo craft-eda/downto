@@ -1212,15 +1212,34 @@ impl<'a> Walker<'a> {
                 self.loops.pop();
             }
             StmtKind::Next { label, condition } | StmtKind::Exit { label, condition } => {
+                if label.is_none() && self.loops.is_empty() {
+                    let word = if matches!(stmt.kind, StmtKind::Exit { .. }) {
+                        "an exit"
+                    } else {
+                        "a next"
+                    };
+                    self.issue(
+                        code::WRONG_KIND,
+                        Site::Label(body_id, id),
+                        format!("{word} statement must be inside a loop"),
+                    );
+                }
                 if let Some(label) = label {
                     let v = resolve_name(self.db, self.project, f, label);
                     let site = Site::Label(body_id, id);
                     self.simple(site.clone(), label, &v, Want::Label);
                     // The label must denote an enclosing loop (LRM 10.11).
+                    // A loop of another body, such as the process around a
+                    // subprogram, never encloses the statement.
                     let outside = match v.candidates().as_slice() {
-                        [def @ Def::Decl(k)] if k.arena == self.arena => {
-                            matches!(decl_kind(self.db, def), Some(DeclKind::Label(LabelClass::Loop)))
-                                && decl_of(self.db, k).is_some_and(|(it, d)| {
+                        [def @ Def::Decl(k)]
+                            if matches!(
+                                decl_kind(self.db, def),
+                                Some(DeclKind::Label(LabelClass::Loop))
+                            ) =>
+                        {
+                            k.arena != self.arena
+                                || decl_of(self.db, k).is_some_and(|(it, d)| {
                                     matches!(it.tree().decl(d).src, Src::Stmt(s) if !self.loops.contains(&s))
                                 })
                         }
