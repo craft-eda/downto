@@ -6,7 +6,7 @@ mod common;
 
 use common::corpus::{Design, corpus_dir, designs};
 use downto::api::{Dependency, HirReport, IndexReport, Lookup, Session, StdLibraries, UnitKind};
-use downto::{Source, SourceId, dump, lex, parse};
+use downto::{Source, SourceId, SyntaxKind, dump, lex, parse};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -385,4 +385,67 @@ fn corpus_hir_dump_ignores_file_order() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Construct coverage of the corpus: how often each syntax node kind,
+/// reserved word, compound delimiter and attribute designator occurs, plus
+/// the design, file and line totals. Prints one `group name count` line per
+/// construct; run with `--ignored --nocapture` to measure which constructs
+/// the corpus exercises thinly.
+#[test]
+#[ignore = "prints a measurement; asserts nothing beyond a parse"]
+fn construct_coverage() {
+    use downto::Kind;
+    use std::collections::BTreeMap;
+    let designs = designs();
+    let mut counts: BTreeMap<(&str, String), usize> = BTreeMap::new();
+    let mut bump =
+        |group: &'static str, name: String| *counts.entry((group, name)).or_default() += 1;
+    let (mut files, mut lines) = (0, 0);
+    for file in designs.iter().flat_map(|d| &d.files) {
+        files += 1;
+        lines += file.text.lines().count();
+        let tree = parse(Source {
+            id: SourceId(0),
+            text: &file.text,
+        })
+        .tree;
+        for node in tree.descendants() {
+            bump("node", format!("{:?}", node.kind()));
+        }
+        let tokens: Vec<_> = tree.significant_tokens().collect();
+        for (i, token) in tokens.iter().enumerate() {
+            let kind = token.kind();
+            if let Some(word) = kind.keyword_text() {
+                bump("keyword", word.to_string());
+            } else if matches!(
+                kind,
+                Kind::Condition
+                    | Kind::MatchEqual
+                    | Kind::MatchNotEqual
+                    | Kind::MatchLess
+                    | Kind::MatchLessEqual
+                    | Kind::MatchGreater
+                    | Kind::MatchGreaterEqual
+                    | Kind::Box
+                    | Kind::Question
+                    | Kind::DoubleLess
+                    | Kind::BitStringLiteral
+                    | Kind::BasedLiteral
+                    | Kind::ExtendedIdentifier
+            ) {
+                bump("token", format!("{kind:?}"));
+            }
+            let after_tick = i > 0 && tokens[i - 1].kind() == Kind::Tick;
+            if after_tick && token.parent().kind() == SyntaxKind::AttributeName {
+                bump("attribute", token.text().to_ascii_lowercase());
+            }
+        }
+    }
+    println!("total designs {}", designs.len());
+    println!("total files {files}");
+    println!("total lines {lines}");
+    for ((group, name), count) in counts {
+        println!("{group} {name} {count}");
+    }
 }
