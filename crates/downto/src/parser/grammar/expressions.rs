@@ -9,7 +9,7 @@
 //! parsed in the same shape and reported once with DT0106.
 use super::code;
 use super::names::{name, type_mark};
-use super::types::constraint;
+use super::types::{constraint, subtype_indication};
 use crate::Kind;
 use crate::parser::core::{CompletedMarker, Parser};
 use crate::syntax::SyntaxKind;
@@ -491,14 +491,18 @@ pub(super) fn association_list(p: &mut Parser<'_>, interface: bool) {
 
 fn association_element(p: &mut Parser<'_>, interface: bool) {
     let e = p.start();
-    if !actual(p, interface)
+    if at_element_resolution(p) {
+        subtype_indication(p);
+    } else if !actual(p, interface)
         && let Some(formal) = discrete_range(p)
     {
         if p.at(Kind::Arrow) {
             let f = formal.precede(p);
             f.complete(p, SyntaxKind::Formal);
             p.bump();
-            if !actual(p, interface)
+            if at_element_resolution(p) {
+                subtype_indication(p);
+            } else if !actual(p, interface)
                 && let Some(value) = discrete_range(p)
             {
                 resolved_subtype(p, value);
@@ -508,6 +512,35 @@ fn association_element(p: &mut Parser<'_>, interface: bool) {
         }
     }
     e.complete(p, SyntaxKind::AssociationElement);
+}
+
+/// `(resolved) std_ulogic_vector` as a generic type actual: a parenthesized
+/// resolution indication directly followed by a type mark. No expression
+/// puts a name right after a closing parenthesis.
+fn at_element_resolution(p: &Parser<'_>) -> bool {
+    if !p.at(Kind::LeftParen) {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut n = 0;
+    while let Some(k) = p.nth(n) {
+        match k {
+            Kind::LeftParen => depth += 1,
+            Kind::RightParen => {
+                depth -= 1;
+                if depth == 0 {
+                    return matches!(
+                        p.nth(n + 1),
+                        Some(Kind::Identifier | Kind::ExtendedIdentifier)
+                    );
+                }
+            }
+            Kind::Semicolon => return false,
+            _ => {}
+        }
+        n += 1;
+    }
+    false
 }
 
 /// `resolved std_ulogic` as a generic type actual: a name directly followed
