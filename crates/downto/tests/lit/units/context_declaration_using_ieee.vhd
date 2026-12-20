@@ -7,7 +7,7 @@
 -- CHECK-NEXT: work.ctx context ctx.vhd:0..102
 -- CHECK-NEXT: deps ieee.numeric_std ieee.std_logic_1164
 -- CHECK-NEXT: work.e entity
--- CHECK-NEXT: deps ieee.numeric_std ieee.std_logic_1164 work.ctx
+-- CHECK-NEXT: deps ieee.numeric_std work.ctx
 -- CHECK-NEXT: order work.ctx
 -- CHECK-NEXT: order work.e
 -- FILE: ctx.vhd

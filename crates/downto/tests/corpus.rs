@@ -77,25 +77,6 @@ fn manifest_is_complete_and_consistent() {
                 file.path
             );
         }
-        if !report.external.is_empty() {
-            failures.push(format!("{}: external {:?}", design.name, report.external));
-        }
-        for unit in &report.units {
-            let standard = unit.implicit.as_ref().map(ToString::to_string);
-            if standard.as_deref() != Some("std.standard") {
-                failures.push(format!("{}: {} implies {standard:?}", design.name, unit.id));
-            }
-            for dep in unit.deps.iter().chain(&unit.implicit) {
-                let Dependency::Unit(id) = dep else {
-                    failures.push(format!("{}: {} needs {dep}", design.name, unit.id));
-                    continue;
-                };
-                let standard = matches!(id.library.as_str(), "std" | "ieee");
-                if standard && !report.bundled.contains(id) {
-                    failures.push(format!("{}: {id} is not bundled", design.name));
-                }
-            }
-        }
         for top in &design.tops {
             assert!(
                 design
@@ -222,7 +203,8 @@ fn corpus_units_index_cleanly() {
         }
         for unit in &report.units {
             let standard = unit.implicit.as_ref().map(ToString::to_string);
-            if standard.as_deref() != Some("std.standard") {
+            let wanted = (unit.id.kind != UnitKind::Context).then_some("std.standard");
+            if standard.as_deref() != wanted {
                 failures.push(format!("{}: {} implies {standard:?}", design.name, unit.id));
             }
             for dep in unit.deps.iter().chain(&unit.implicit) {
