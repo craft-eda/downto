@@ -1,4 +1,4 @@
-# SHA-256 of the IEEE VHDL packages fetched by tools/fetch-ieee.sh and
+# SHA-256 of the IEEE VHDL packages fetched by `cargo xtask fetch-ieee` and
 # vendored unmodified in crates/downto-stdlib/vendor/ieee.
 # repository: https://opensource.ieee.org/vasg/Packages
 # commit: 16a012320947d378611cc7457f64ed76cb52bac4 (tag 1076-2019)

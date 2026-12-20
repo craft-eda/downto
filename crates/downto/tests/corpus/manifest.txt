@@ -9,7 +9,7 @@
 #                                   line gives the reason for the restriction
 #
 # Every design is self-contained apart from the std and ieee libraries.
-# tools/corpus.sh analyses and elaborates each entry with NVC and GHDL.
+# `cargo xtask corpus` analyses and elaborates each entry with NVC and GHDL.
 
 design lfsr
 file work lfsr/lfsr_pkg.vhd
