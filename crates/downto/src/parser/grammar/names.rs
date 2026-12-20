@@ -25,6 +25,7 @@ pub(super) fn type_mark(p: &mut Parser<'_>) -> Option<CompletedMarker> {
 }
 
 fn name_with(p: &mut Parser<'_>, full: bool) -> Option<CompletedMarker> {
+    let start = p.current_range().start;
     let mut lhs = match p.current() {
         Some(Kind::Identifier | Kind::ExtendedIdentifier) => {
             let m = p.start();
@@ -61,6 +62,18 @@ fn name_with(p: &mut Parser<'_>, full: bool) -> Option<CompletedMarker> {
             Some(Kind::Tick) if p.nth_at(1, Kind::LeftParen) => {
                 if !full {
                     break;
+                }
+                // Whether the prefix denotes a type is left to semantics.
+                if !matches!(
+                    lhs.kind(),
+                    SyntaxKind::SimpleName | SyntaxKind::SelectedName | SyntaxKind::AttributeName
+                ) {
+                    let end = p.previous_end();
+                    p.report(
+                        code::SYNTAX,
+                        "the prefix of a qualified expression must be a type mark",
+                        start..end,
+                    );
                 }
                 let m = lhs.precede(p);
                 p.bump();

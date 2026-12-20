@@ -219,6 +219,18 @@ fn declaration(p: &mut Parser<'_>, region: Region) -> Option<Item> {
             object(p, SyntaxKind::SignalDeclaration);
             Item::Signal
         }
+        Shared if !p.nth_at(1, Variable) => {
+            let range = p.nth_range(1);
+            p.report(code::SYNTAX, "only variables can be shared", range);
+            let (kind, item) = match p.nth(1) {
+                Some(Constant) => (SyntaxKind::ConstantDeclaration, Item::Constant),
+                Some(Signal) => (SyntaxKind::SignalDeclaration, Item::Signal),
+                Some(File) => (SyntaxKind::FileDeclaration, Item::File),
+                _ => (SyntaxKind::VariableDeclaration, Item::SharedVariable),
+            };
+            object(p, kind);
+            item
+        }
         Shared | Variable => {
             let shared = p.at(Shared);
             object(p, SyntaxKind::VariableDeclaration);
@@ -602,6 +614,14 @@ fn subprogram(p: &mut Parser<'_>) -> Item {
     // `function f is new g ...;`
     let purity = usize::from(p.at_any(&[Kind::Pure, Kind::Impure]));
     if p.nth_at(purity + 2, Kind::Is) && p.nth_at(purity + 3, Kind::New) {
+        if purity == 1 {
+            let range = p.current_range();
+            p.report(
+                code::SYNTAX,
+                "a subprogram instantiation has no purity",
+                range,
+            );
+        }
         p.eat(Kind::Pure);
         p.eat(Kind::Impure);
         p.bump();

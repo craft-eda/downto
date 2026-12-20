@@ -323,6 +323,7 @@ pub(super) fn aggregate_or_paren(p: &mut Parser<'_>) -> Option<CompletedMarker> 
     let mut paren = false;
     loop {
         let e = p.start();
+        let start = p.current_range().start;
         let choices = if p.at(Kind::Others) {
             let c = p.start();
             p.bump();
@@ -330,6 +331,16 @@ pub(super) fn aggregate_or_paren(p: &mut Parser<'_>) -> Option<CompletedMarker> 
         } else {
             match discrete_range(p) {
                 Some(first) if p.at_any(&[Kind::Bar, Kind::Arrow]) => Some(first.precede(p)),
+                Some(first)
+                    if matches!(
+                        first.kind(),
+                        SyntaxKind::RangeExpr | SyntaxKind::SubtypeIndication
+                    ) =>
+                {
+                    let end = p.previous_end();
+                    p.report(code::SYNTAX, "a range is not an expression", start..end);
+                    None
+                }
                 _ => None,
             }
         };
