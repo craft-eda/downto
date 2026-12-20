@@ -2156,10 +2156,11 @@ impl<'a> Walker<'a> {
                 .copied()
                 .unwrap_or(o.scope.region);
             if let Some(list) = t.region(lookup).names.get(n) {
-                let direct: Vec<Def> = list
+                let mut direct: Vec<Def> = list
                     .iter()
                     .filter_map(|i| item_def(self.db, o.scope.arena, i))
                     .collect();
+                super::visible::dedup(&mut direct);
                 if !direct.is_empty() {
                     return Arc::new(Visible {
                         direct,

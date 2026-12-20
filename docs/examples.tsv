@@ -199,3 +199,4 @@ DT-03	signatures_record_their_marks
 DT-04	bind_stage_reject_cases_are_diagnosed_at_their_defect
 DT-06	use_clauses_of_distinct_packages_scale_linearly
 DT-04	api::tests::inserting_a_homograph_keeps_the_identities_of_the_others
+DT-06	alias_chains_scale_linearly

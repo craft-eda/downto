@@ -669,6 +669,7 @@ fn build(
         for items in rt.names.values_mut() {
             items.sort_by_key(|i| i.pos);
         }
+        rt.aliases.sort_by_key(|(pos, _)| *pos);
     }
     t
 }

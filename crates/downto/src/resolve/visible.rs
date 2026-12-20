@@ -43,6 +43,17 @@ pub struct Visible {
 impl Visible {
     /// Every candidate, direct first, each once.
     pub fn candidates(&self) -> Vec<Def> {
+        // Each list is free of repeats already.
+        match (
+            self.direct.is_empty(),
+            self.via_use.is_empty(),
+            self.implicit_from.is_empty(),
+        ) {
+            (_, true, true) => return self.direct.clone(),
+            (true, _, true) => return self.via_use.clone(),
+            (true, true, _) => return self.implicit_from.clone(),
+            _ => {}
+        }
         let mut out: Vec<Def> = self
             .direct
             .iter()
@@ -355,17 +366,80 @@ fn frame_alias_members(
         .get(frame.scope.region.0 as usize)
         .copied()
         .unwrap_or(frame.scope.region);
-    let mut out = Vec::new();
-    for &(pos, d) in &t.region(lookup).aliases {
-        if pos >= frame.pos {
-            continue;
-        }
+    let aliases = &t.region(lookup).aliases;
+    let before = aliases.partition_point(|(pos, _)| *pos < frame.pos);
+    let chunk = before / ALIAS_CHUNK;
+    let scope = ScopeId {
+        arena: frame.scope.arena,
+        region: lookup,
+    };
+    let mut out: Vec<(Pos, Def)> = if chunk == 0 {
+        Vec::new()
+    } else {
+        alias_index_query(db, project, scope, chunk as u32)
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for &(pos, d) in &aliases[chunk * ALIAS_CHUNK..before] {
+        db.note_execution("alias scan");
         let Some(key) = t.key(d) else { continue };
         if let Some(defs) = alias_members(db, project, key).get(name) {
             out.extend(defs.iter().map(|def| (pos, def.clone())));
         }
     }
     out
+}
+
+/// Aliases per chunk of the alias index of a region.
+const ALIAS_CHUNK: usize = 64;
+
+/// What the first `chunks * ALIAS_CHUNK` aliases without a signature of a
+/// region implicitly alias, by name, built on the index of the chunks
+/// before: a name looked up after many aliases visits at most one chunk of
+/// them, so a region of aliases resolves in time linear in their number.
+#[salsa::tracked(returns(clone), cycle_result = alias_index_cycle)]
+pub fn alias_index_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    chunks: u32,
+) -> Arc<BTreeMap<Name, Vec<(Pos, Def)>>> {
+    db.note_execution("alias_index");
+    let mut out = if chunks > 1 {
+        alias_index_query(db, project, scope, chunks - 1)
+    } else {
+        Arc::default()
+    };
+    let t = table(db, scope.arena);
+    let aliases = &t.region(scope.region).aliases;
+    let start = (chunks as usize - 1) * ALIAS_CHUNK;
+    let end = (chunks as usize * ALIAS_CHUNK).min(aliases.len());
+    for &(pos, d) in aliases.get(start..end).unwrap_or_default() {
+        db.note_execution("alias scan");
+        let Some(key) = t.key(d) else { continue };
+        let members = alias_members(db, project, key);
+        if members.is_empty() {
+            continue;
+        }
+        let map = Arc::make_mut(&mut out);
+        for (name, defs) in members.iter() {
+            map.entry(name.clone())
+                .or_default()
+                .extend(defs.iter().map(|def| (pos, def.clone())));
+        }
+    }
+    out
+}
+
+fn alias_index_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _scope: ScopeId,
+    _chunks: u32,
+) -> Arc<BTreeMap<Name, Vec<(Pos, Def)>>> {
+    Arc::default()
 }
 
 /// Whether a declaration of `name` in the frame's region has begun but not
@@ -763,7 +837,7 @@ fn scan_imports<'i>(
 }
 
 /// Keep the first of equal definitions, in order.
-fn dedup(defs: &mut Vec<Def>) {
+pub(crate) fn dedup(defs: &mut Vec<Def>) {
     if defs.len() < 2 {
         return;
     }

@@ -506,6 +506,38 @@ fn use_clauses_of_distinct_packages_scale_linearly() {
     assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
 }
 
+/// A chain of aliases, each naming the one before: every lookup visits at
+/// most a bounded number of earlier aliases, so the aliases visited grow
+/// linearly with the chain.
+#[test]
+fn alias_chains_scale_linearly() {
+    let steps = |n: usize| {
+        let mut src = String::from("package pa is\n  constant a0 : integer := 0;\n");
+        for i in 1..n {
+            src.push_str(&format!("  alias a{i} is a{};\n", i - 1));
+        }
+        src.push_str(&format!(
+            "  constant last : integer := a{};\nend package;\n",
+            n - 1
+        ));
+        let s = session(&[("pa.vhd", "work", &src)]);
+        s.take_executions();
+        let start = Instant::now();
+        let report = s.resolve(false);
+        let elapsed = start.elapsed();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let runs = s.take_executions();
+        (runs.get("alias scan").copied().unwrap_or(0), elapsed)
+    };
+    let (small, _) = steps(500);
+    let (large, elapsed) = steps(2_000);
+    assert!(
+        large <= small * 5,
+        "{small} aliases visited for 500 aliases, {large} for 2000"
+    );
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
 /// One overload set used many times: the candidates are collected once per
 /// region and name, and described once.
 #[test]
