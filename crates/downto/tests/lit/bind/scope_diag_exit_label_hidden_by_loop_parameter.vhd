@@ -2,7 +2,7 @@
 -- name, so `exit l` inside the inner loop names the parameter, not the loop.
 -- NVC and GHDL both reject it.
 -- RUN: not downto bind e.vhd 2>&1 | FileCheck %s
--- CHECK: error[DT0218]: l denotes loop-parameter l, not a loop label
+-- CHECK: e.vhd:140..141: error[DT0218]: l denotes loop-parameter l, not a loop label
 -- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
