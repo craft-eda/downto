@@ -23,7 +23,9 @@ commands:
   report                              print the requirement-to-example index;
                                       fails on an unknown requirement or test
   corpus [DESIGN ...]                 analyse and elaborate the corpus with
-                                      NVC and GHDL
+                                      NVC and GHDL and run its testbenches
+  corpus --self-test                  check the run classifier against fake
+                                      tools
   reject [--disputed] [CASE ...]      check that both tools reject every
                                       reject-corpus case as recorded
   reject --self-test                  check the reject classifier against

@@ -4,36 +4,48 @@
 #   file LIBRARY PATH               source analysed into LIBRARY, in order
 #   top LIBRARY UNIT [G=VALUE ...]  entity or configuration to elaborate,
 #                                   with optional top-level generic overrides
+#   run LIBRARY UNIT [G=VALUE ...]  as top, for a self-checking testbench
+#                                   that is then simulated to its end
+#   pass TEXT                       text that ends a line of the output of
+#                                   every run of the design; `pass -` when the
+#                                   testbench prints no pass line and its runs
+#                                   are checked by exit status only
+#   norun TOOL REASON               TOOL elaborates the design but does not
+#                                   simulate it, for REASON
 #   tools TOOL ...                  reference tools that validate the design
 #                                   (default: nvc ghdl); a comment above the
 #                                   line gives the reason for the restriction
 #
 # Every design is self-contained apart from the std and ieee libraries.
-# `cargo xtask corpus` analyses and elaborates each entry with NVC and GHDL.
+# `cargo xtask corpus` analyses and elaborates each entry with NVC and GHDL
+# and simulates each run. A design with a run line has one pass line.
 
 design lfsr
 file work lfsr/lfsr_pkg.vhd
 file work lfsr/lfsr.vhd
 file work lfsr/lfsr_tb.vhd
-top work lfsr_tb
-top work lfsr_tb WIDTH=16
+run work lfsr_tb
+run work lfsr_tb WIDTH=16
 top work lfsr WIDTH=8
+pass -
 
 design fir_fixed
 file dsp_lib fir_fixed/fir_pkg.vhd
 file dsp_lib fir_fixed/fir.vhd
 file work fir_fixed/fir_tb.vhd
-top work fir_tb
-top work fir_tb TAPS=31
+run work fir_tb
+run work fir_tb TAPS=31
 top dsp_lib fir TAPS=7
+pass -
 
 design cordic
 file dsp_lib cordic/cordic_pkg.vhd
 file dsp_lib cordic/cordic.vhd
 file work cordic/cordic_tb.vhd
-top work cordic_tb
-top work cordic_tb WIDTH=24 ITERATIONS=20
+run work cordic_tb
+run work cordic_tb WIDTH=24 ITERATIONS=20
 top dsp_lib cordic WIDTH=12 ITERATIONS=10
+pass -
 
 design crc_gen
 file crc_lib crc_gen/crc_pkg.vhd
@@ -41,90 +53,100 @@ file crc_lib crc_gen/crc_gen.vhd
 file crc_lib crc_gen/crc_bank.vhd
 file work crc_gen/crc_tb.vhd
 top crc_lib crc_bank
-top work crc_tb
-top work crc_tb WORD_BYTES=2
-top work crc_tb WORD_BYTES=1
+run work crc_tb
+run work crc_tb WORD_BYTES=2
+run work crc_tb WORD_BYTES=1
+pass -
 
 design hamming_ecc
 file ecc_lib hamming_ecc/secded_pkg.vhd
 file ecc_lib hamming_ecc/secded.vhd
 file work hamming_ecc/secded_tb.vhd
-top work secded_tb
-top work secded_tb DATA_WIDTH=8
-top work secded_tb DATA_WIDTH=64
+run work secded_tb
+run work secded_tb DATA_WIDTH=8
+run work secded_tb DATA_WIDTH=64
 top ecc_lib secded_decoder DATA_WIDTH=57
+pass -
 
 design tree_adder
 file work tree_adder/adder_pkg.vhd
 file work tree_adder/tree_adder.vhd
 file work tree_adder/tree_adder_tb.vhd
-top work tree_adder_tb
-top work tree_adder_tb COUNT=1
-top work tree_adder_tb COUNT=16 WIDTH=3
+run work tree_adder_tb
+run work tree_adder_tb COUNT=1
+run work tree_adder_tb COUNT=16 WIDTH=3
 top work popcount_sum
+pass -
 
 design pipelined_mult
 file work pipelined_mult/booth_pkg.vhd
 file work pipelined_mult/booth_mult.vhd
 file work pipelined_mult/booth_mult_tb.vhd
-top work booth_mult_tb
-top work booth_mult_tb WIDTH=16 LATENCY=1
-top work booth_mult_tb WIDTH=12 LATENCY=6
+run work booth_mult_tb
+run work booth_mult_tb WIDTH=16 LATENCY=1
+run work booth_mult_tb WIDTH=12 LATENCY=6
 top work booth_mult
+pass -
 
 design sine_rom
 file work sine_rom/sine_pkg.vhd
 file work sine_rom/sine_rom.vhd
 file work sine_rom/sine_rom_tb.vhd
-top work sine_rom_tb
-top work sine_rom_tb ADDR_BITS=12 DATA_BITS=16
+run work sine_rom_tb
+run work sine_rom_tb ADDR_BITS=12 DATA_BITS=16
 top work dds
 top work sine_rom ADDR_BITS=3
+pass -
 
 design units_and_reals
 file work units_and_reals/units_pkg.vhd
 file work units_and_reals/baud_gen.vhd
 file work units_and_reals/units_tb.vhd
-top work units_tb
-top work units_tb BAUD=115200
+run work units_tb
+run work units_tb BAUD=115200
 top work baud_gen BAUD=19200 OVERSAMPLE=8
+pass -
 
 design divider
 file work divider/div_pkg.vhd
 file work divider/divider.vhd
 file work divider/divider_tb.vhd
-top work divider_tb
-top work divider_tb WIDTH=4
-top work divider_tb WIDTH=12
+run work divider_tb
+run work divider_tb WIDTH=4
+run work divider_tb WIDTH=12
 top work divider WIDTH=64
+pass -
 
 design prio_encoder
 file work prio_encoder/prio_pkg.vhd
 file work prio_encoder/prio_enc.vhd
 file work prio_encoder/prio_tb.vhd
-top work prio_tb
-top work prio_tb WIDTH=4
-top work prio_tb WIDTH=33
+run work prio_tb
+run work prio_tb WIDTH=4
+run work prio_tb WIDTH=33
 top work prio_enc WIDTH=1
 top work prio_enc_flat WIDTH=64
+pass -
 
 design gray_counter
 file work gray_counter/gray_generic_pkg.vhd
 file work gray_counter/gray_counter.vhd
 file work gray_counter/gray_tb.vhd
-top work gray_tb
-top work gray_tb WIDTH=2
-top work gray_tb WIDTH=10
+run work gray_tb
+run work gray_tb WIDTH=2
+run work gray_tb WIDTH=10
 top work gray_bridge
+pass -
 
 design uart
 file work uart/uart_pkg.vhd
 file work uart/uart_tx.vhd
 file work uart/uart_rx.vhd
 file work uart/uart_tb.vhd
-top work uart_tb
-top work uart_tb BAUD=2000000 PARITY=NONE
+run work uart_tb
+run work uart_tb BAUD=2000000 PARITY=NONE
 top work uart_tx PARITY=ODD DATA_BITS=7
+pass -
 
 design fifo_sync
 file work fifo_sync/fifo_pkg.vhd
@@ -133,6 +155,7 @@ file work fifo_sync/fifo_sync_tb.vhd
 top work fifo_sync_tb
 top work fifo_sync_tb DEPTH=5
 top work fifo_sync DEPTH=64 MODE=FWFT
+# The testbench never ends: a clock runs freely, so it is elaborated only.
 
 design fifo_async
 file work fifo_async/gray_pkg.vhd
@@ -142,6 +165,7 @@ file work fifo_async/fifo_async_tb.vhd
 top work fifo_async_tb
 top work fifo_async_tb DEPTH=4
 top work fifo_async WIDTH=64 DEPTH=512
+# The testbench checks nothing, so it is elaborated only.
 
 design axi_lite_regs
 file bus_lib axi_lite_regs/axi_lite_pkg.vhd
@@ -149,6 +173,7 @@ file work axi_lite_regs/axi_lite_regs.vhd
 file work axi_lite_regs/axi_lite_regs_tb.vhd
 top work axi_lite_regs_tb
 top work axi_lite_regs NUM_IRQS=32
+# The testbench never ends: a clock runs freely, so it is elaborated only.
 
 design axis_width_conv
 file work axis_width_conv/axis_pkg.vhd
@@ -165,6 +190,7 @@ file work arbiter/arbiter_tb.vhd
 top work arbiter_tb
 top work arbiter_tb N=4
 top work arbiter N=16 ROUND_ROBIN=false
+# The testbench never ends: a clock runs freely, so it is elaborated only.
 
 design spi_master
 file work spi_master/spi_master.vhd
@@ -176,6 +202,7 @@ top work spi_tb_counter
 top work spi_tb_fsm
 top work spi_tb_counter MODE=3
 top work spi_pair_mixed
+# The testbench checks nothing, so it is elaborated only.
 
 design dp_ram
 file work dp_ram/dp_ram.vhd
@@ -183,14 +210,16 @@ file work dp_ram/ram_words_pkg.vhd
 file work dp_ram/dp_ram_tb.vhd
 top work dp_ram_tb
 top work dp_ram_tb DEPTH=256
+# The testbench never ends: a clock runs freely, so it is elaborated only.
 
 design scoreboard_tb
 file work scoreboard_tb/scoreboard_pkg.vhd
 file work scoreboard_tb/mac_pipe.vhd
 file work scoreboard_tb/mac_pipe_tb.vhd
-top work mac_pipe_tb
-top work mac_pipe_tb STAGES=1 SAMPLES=10
+run work mac_pipe_tb
+run work mac_pipe_tb STAGES=1 SAMPLES=10
 top work mac_pipe IN_WIDTH=12 OUT_WIDTH=20 STAGES=5
+pass -
 
 design packet_parser
 file net_lib packet_parser/net_pkg.vhd
@@ -198,6 +227,7 @@ file work packet_parser/packet_parser.vhd
 file work packet_parser/packet_parser_tb.vhd
 top work packet_parser_tb
 top work packet_parser MAX_HEADER=128
+# The testbench never ends: a clock runs freely, so it is elaborated only.
 
 design cache_dm
 file work cache_dm/cache_pkg.vhd
@@ -206,6 +236,7 @@ file work cache_dm/cache_dm_tb.vhd
 top work cache_dm_tb
 top work cache_dm_tb LINE_WORDS=8 CAPACITY_BYTES=2048
 top work cache_dm
+# The testbench never ends: a clock runs freely, so it is elaborated only.
 
 design risc_cpu
 file cpu_lib risc_cpu/isa_pkg.vhd
@@ -213,18 +244,20 @@ file cpu_lib risc_cpu/units.vhd
 file cpu_lib risc_cpu/core.vhd
 file work risc_cpu/cpu_top.vhd
 file work risc_cpu/cpu_tb.vhd
-top work cpu_tb
-top work cpu_tb KIND=FIBONACCI N=20
-top work cpu_tb KIND=MEMCOPY N=9 ADDR_BITS=7
+run work cpu_tb
+run work cpu_tb KIND=FIBONACCI N=20
+run work cpu_tb KIND=MEMCOPY N=9 ADDR_BITS=7
 top cpu_lib core ADDR_BITS=10
+pass -
 
 design stack_machine
 file work stack_machine/stack_pkg.vhd
 file work stack_machine/stack_cpu.vhd
 file work stack_machine/stack_tb.vhd
-top work stack_tb
-top work stack_tb USE_PRODUCT=true N=7
+run work stack_tb
+run work stack_tb USE_PRODUCT=true N=7
 top work stack_cpu DATA_WIDTH=8
+pass -
 
 design config_zoo
 file work config_zoo/parts.vhd
@@ -234,167 +267,191 @@ top work checksum_tb_cfg
 top work checksum_small STAGES=6
 top work checksum_fast WIDTH=12
 top work checksum
+# The testbench never ends: a clock runs freely, so it is elaborated only.
 
 design generate_zoo
 file work generate_zoo/gen_pkg.vhd
 file work generate_zoo/rotator.vhd
 file work generate_zoo/rotator_tb.vhd
-top work rotator_tb
-top work rotator_tb WIDTH=8 LANES=7
+run work rotator_tb
+run work rotator_tb WIDTH=8 LANES=7
 top work lane_array LANES=1 BASE_WIDTH=3
 top work rotator WIDTH=1 PIPELINE=4
+pass -
 
 design guarded_blocks
 file work guarded_blocks/shared_bus.vhd
 file work guarded_blocks/shared_bus_tb.vhd
-top work shared_bus_tb
-top work shared_bus_tb MASTERS=6
+run work shared_bus_tb
+run work shared_bus_tb MASTERS=6
 top work shared_bus MASTERS=1
+pass -
+norun nvc NVC 1.23.1 crashes (SIGBUS in ieee_or_vector_neon, called from call_resolution) initialising the user-resolved composite bus with two drivers
 
 design resolved_bus
 file work resolved_bus/wires_pkg.vhd
 file work resolved_bus/bus_fabric.vhd
-top work bus_fabric_tb
-top work bus_fabric_tb NODES=7 WIDTH=12
-top work bus_fabric_tb NODES=1
+run work bus_fabric_tb
+run work bus_fabric_tb NODES=7 WIDTH=12
+run work bus_fabric_tb NODES=1
+pass -
+norun nvc NVC 1.23.1 crashes (SIGSEGV in jit_interp, called from call_resolution) updating the user-resolved bus
 
 design external_names_tb
 file work external_names_tb/watchdog.vhd
 file work external_names_tb/watchdog_tb.vhd
-top work watchdog_tb
-top work watchdog_tb TIMEOUT=40 DIVIDE=2
+run work watchdog_tb
+run work watchdog_tb TIMEOUT=40 DIVIDE=2
 top work watchdog TIMEOUT=5
+pass -
 
 design context_lib
 file ctx_lib context_lib/ctx_packages.vhd
 file ctx_lib context_lib/contexts.vhd
 file work context_lib/panel.vhd
 file work context_lib/panel_tb.vhd
-top work panel_tb
-top work panel_tb BUTTONS=11
+run work panel_tb
+run work panel_tb BUTTONS=11
 top work button_panel BUTTONS=1
+pass -
 
 design traffic_fsm
 file work traffic_fsm/traffic_pkg.vhd
 file work traffic_fsm/traffic.vhd
-top work traffic_tb
-top work traffic_tb TICK_MS=100
+run work traffic_tb
+run work traffic_tb TICK_MS=100
 top work traffic_controller
+pass -
 
 design bitonic_sorter
 file work bitonic_sorter/sort_pkgs.vhd
 file work bitonic_sorter/bitonic.vhd
 file work bitonic_sorter/sorter_tb.vhd
-top work sorter_tb
-top work sorter_tb LOG2_N=4 TRIALS=3
-top work sorter_tb LOG2_N=0
+run work sorter_tb
+run work sorter_tb LOG2_N=4 TRIALS=3
+run work sorter_tb LOG2_N=0
+pass -
 
 design pwm_timer
 file work pwm_timer/pwm.vhd
-top work pwm_tb
-top work pwm_tb DUTY_PERCENT=75 CLK_MHZ=50
+run work pwm_tb
+run work pwm_tb DUTY_PERCENT=75 CLK_MHZ=50
 top work pwm_core
+pass -
 
 design generic_pkgs
 file dsp generic_pkgs/dsp_pkgs.vhd
 file dsp generic_pkgs/window_pkg.vhd
 file work generic_pkgs/moving_average.vhd
 file work generic_pkgs/moving_average_tb.vhd
-top work moving_average_tb
-top work moving_average_tb TAPS=5
-top work moving_average_tb SAMPLE_BITS=16 TAPS=16
+run work moving_average_tb
+run work moving_average_tb TAPS=5
+run work moving_average_tb SAMPLE_BITS=16 TAPS=16
 top work moving_average TAPS=3
+pass -
 
 design protected_mem_model
 file vip protected_mem_model/mem_model_pkg.vhd
 file work protected_mem_model/byte_ram.vhd
 file work protected_mem_model/byte_ram_tb.vhd
-top work byte_ram_tb
-top work byte_ram_tb ADDR_BITS=12 DATA_BITS=64
+run work byte_ram_tb
+run work byte_ram_tb ADDR_BITS=12 DATA_BITS=64
 top work byte_ram DATA_BITS=16
+pass -
 
 design textio_report
 file work textio_report/stats_pkg.vhd
 file work textio_report/stat_unit.vhd
 file work textio_report/stat_unit_tb.vhd
-top work stat_unit_tb
-top work stat_unit_tb WIDTH=16 BINS=16 SAMPLES=100
+run work stat_unit_tb
+run work stat_unit_tb WIDTH=16 BINS=16 SAMPLES=100
 top work stat_unit WIDTH=8 BINS=1
+pass -
 
 design type_zoo
 file zoo type_zoo/zoo_types_pkg.vhd
 file work type_zoo/regfile.vhd
 file work type_zoo/regfile_tb.vhd
-top work regfile_tb
-top work regfile_tb REGS=4 WIDTH=32
+run work regfile_tb
+run work regfile_tb REGS=4 WIDTH=32
 top work regfile REGS=32 READ_PORTS=4
+pass -
 
 design aggregates_slices
 file work aggregates_slices/header_pkg.vhd
 file work aggregates_slices/frame_builder.vhd
 file work aggregates_slices/frame_builder_tb.vhd
-top work frame_builder_tb
-top work frame_builder_tb TAG_BITS=13
+run work frame_builder_tb
+run work frame_builder_tb TAG_BITS=13
 top work frame_builder TAG_BITS=8 PORT_ID=3
+pass -
+norun ghdl GHDL 6.1.0 fails a bound check on the positional aggregate of vectors assigned to a descending vector in pack (header_pkg.vhd:46); NVC 1.23.1 runs it
 
 design matching_decoder
 file isa matching_decoder/isa_pkg.vhd
 file work matching_decoder/decoder.vhd
 file work matching_decoder/decoder_tb.vhd
-top work decoder_tb
-top work decoder_tb XLEN=64
+run work decoder_tb
+run work decoder_tb XLEN=64
 top work decoder XLEN=40
+pass -
 
 design seq_assign_2008
 file work seq_assign_2008/irq_pkg.vhd
 file work seq_assign_2008/vic_ctrl.vhd
 file work seq_assign_2008/vic_ctrl_tb.vhd
-top work vic_ctrl_tb
-top work vic_ctrl_tb N_SOURCES=7
+run work vic_ctrl_tb
+run work vic_ctrl_tb N_SOURCES=7
 top work vic_ctrl
+pass -
 
 design attribute_zoo
 file work attribute_zoo/cdc_attrs_pkg.vhd
 file work attribute_zoo/cdc_sync.vhd
 file work attribute_zoo/cdc_checker.vhd
 file work attribute_zoo/cdc_bridge_tb.vhd
-top work cdc_bridge_tb
-top work cdc_bridge_tb WIDTH=8 STAGES=2
+run work cdc_bridge_tb
+run work cdc_bridge_tb WIDTH=8 STAGES=2
 top work cdc_sync WIDTH=16 STAGES=4
+pass -
 
 design lexical_zoo
 file work lexical_zoo/periph_regs_pkg.vhd
 file work lexical_zoo/periph.vhd
 file work lexical_zoo/periph_tb.vhd
-top work periph_tb
-top work periph_tb GPIO_BITS=32
+run work periph_tb
+run work periph_tb GPIO_BITS=32
 top work periph GPIO_BITS=1 PRESCALE_HI=7
+pass -
 
 design overloaded_ops
 file math overloaded_ops/cplx_pkg.vhd
 file work overloaded_ops/cmac.vhd
 file work overloaded_ops/cmac_tb.vhd
-top work cmac_tb
-top work cmac_tb WIDTH=16 CONJUGATE=true
+run work cmac_tb
+run work cmac_tb WIDTH=16 CONJUGATE=true
 top work cmac WIDTH=8 GUARD=0
+pass -
 
 design bcd_display
 file work bcd_display/display_pkg.vhd
 file work bcd_display/display_ctrl.vhd
 file work bcd_display/display_ctrl_tb.vhd
-top work display_ctrl_tb
-top work display_ctrl_tb WIDTH=17
+run work display_ctrl_tb
+run work display_ctrl_tb WIDTH=17
 top work display_ctrl WIDTH=6 REFRESH_HZ=50000
+pass -
 
 design fft_twiddle
 file work fft_twiddle/fft_pkg.vhd
 file work fft_twiddle/twiddle_rom.vhd
 file work fft_twiddle/butterfly.vhd
 file work fft_twiddle/fft_tb.vhd
-top work fft_tb
-top work fft_tb POINTS=64 STYLE=three_mult LATENCY=0
-top work fft_tb POINTS=8 LATENCY=3
+run work fft_tb
+run work fft_tb POINTS=64 STYLE=three_mult LATENCY=0
+run work fft_tb POINTS=8 LATENCY=3
 top work butterfly STYLE=three_mult LATENCY=2
+pass -
 
 design float_mac
 file fp_lib float_mac/fp_ctx.vhd
@@ -402,26 +459,29 @@ file fp_lib float_mac/fp_util.vhd
 file work float_mac/int_to_float.vhd
 file work float_mac/float_mac.vhd
 file work float_mac/float_mac_tb.vhd
-top work float_mac_tb
-top work float_mac_tb LATENCY=4 TERMS=20
+run work float_mac_tb
+run work float_mac_tb LATENCY=4 TERMS=20
 top work float_mac LATENCY=1
 top work int_to_float WIDTH=32
+pass -
 
 design bit_alu
 file work bit_alu/alu_pkg.vhd
 file work bit_alu/bit_alu.vhd
 file work bit_alu/bit_alu_tb.vhd
-top work bit_alu_tb
-top work bit_alu_tb WIDTH=16 SEED=99
+run work bit_alu_tb
+run work bit_alu_tb WIDTH=16 SEED=99
 top work bit_alu WIDTH=8
+pass -
 
 design adc_logger
 file work adc_logger/adc_pkg.vhd
 file work adc_logger/adc_logger.vhd
 file work adc_logger/adc_logger_tb.vhd
-top work adc_logger_tb
-top work adc_logger_tb CHANNELS=12 BITS=16
+run work adc_logger_tb
+run work adc_logger_tb CHANNELS=12 BITS=16
 top work adc_logger CHANNELS=3 BITS=10
+pass -
 
 design filter_bank
 # NVC 1.23.1 rejects three legal constructs here: a block configuration
@@ -435,10 +495,11 @@ file work filter_bank/iir_section.vhd
 file work filter_bank/filter_bank.vhd
 file work filter_bank/bank_cfg.vhd
 file work filter_bank/filter_bank_tb.vhd
-top work filter_bank_tb
-top work filter_bank_tb BANDS=6 WIDTH=20
+run work filter_bank_tb
+run work filter_bank_tb BANDS=6 WIDTH=20
 top work bank_fast_cfg
 top work bank_small_cfg BANDS=2
+pass -
 
 design job_sched
 # GHDL 6.1.0 crashes (sem_call_purity_check, IIR_KIND_FUNCTION_INSTANTIATION_DECLARATION)
@@ -448,17 +509,19 @@ file work job_sched/prio_queue_pkg.vhd
 file work job_sched/job_pkg.vhd
 file work job_sched/job_sched.vhd
 file work job_sched/job_sched_tb.vhd
-top work job_sched_tb
-top work job_sched_tb WORKERS=4 JOBS=16
+run work job_sched_tb
+run work job_sched_tb WORKERS=4 JOBS=16
 top work job_sched WORKERS=3
+pass -
 
 design sat_audio
 file sat_lib sat_audio/sat_arith_pkg.vhd
 file sat_lib sat_audio/delay_line_pkg.vhd
 file work sat_audio/fir_stage.vhd
 file work sat_audio/audio_chain_tb.vhd
-top work audio_chain_tb
-top work audio_chain_tb SAMPLES=9
+run work audio_chain_tb
+run work audio_chain_tb SAMPLES=9
+pass -
 
 design local_pkg_stats
 # NVC 1.23.1 rejects package declarations in a process declarative part,
@@ -467,17 +530,19 @@ design local_pkg_stats
 tools ghdl
 file work local_pkg_stats/latency_histogram.vhd
 file work local_pkg_stats/latency_histogram_tb.vhd
-top work latency_histogram_tb
-top work latency_histogram_tb BUCKETS=4 PROBE_SKEW=7ns
+run work latency_histogram_tb
+run work latency_histogram_tb BUCKETS=4 PROBE_SKEW=7ns
 top work latency_histogram BUCKETS=8 MAX_LATENCY=500
+pass -
 
 design crc_link
 file work crc_link/crc_profile_pkg.vhd
 file work crc_link/crc_units.vhd
 file work crc_link/frame_link_tb.vhd
-top work frame_link_tb
-top work frame_link_tb MESSAGE=HELLO
+run work frame_link_tb
+run work frame_link_tb MESSAGE=HELLO
 top work scrambler
+pass -
 
 design framer_default
 # GHDL 6.1.0 cannot parse the interface package aspect `generic map (default)`
@@ -487,8 +552,9 @@ tools nvc
 file work framer_default/frame_format_pkg.vhd
 file work framer_default/framer.vhd
 file work framer_default/framer_tb.vhd
-top work framer_tb
-top work framer_tb BYTES=7
+run work framer_tb
+run work framer_tb BYTES=7
+pass -
 
 design power_meter
 file work power_meter/power_units_pkg.vhd
@@ -497,40 +563,45 @@ file work power_meter/power_meter_tb.vhd
 top work power_meter_tb
 top work power_meter_tb AMBIENT=97.25 LIMIT_MW=250
 top work rail_monitor
+# The testbench never ends: a clock runs freely, so it is elaborated only.
 
 design bus_matrix_guarded
 file work bus_matrix_guarded/bus_types.vhd
 file work bus_matrix_guarded/bus_target.vhd
 file work bus_matrix_guarded/bus_matrix.vhd
 file work bus_matrix_guarded/bus_matrix_tb.vhd
-top work bus_matrix_tb
+run work bus_matrix_tb
 top work matrix_fast_cfg
 top work matrix_slow_cfg
 top work bus_matrix PIPELINE=1
 top work bus_matrix PIPELINE=0
+pass -
 
 design probe_harness
 file work probe_harness/throttle.vhd
 file work probe_harness/probe_tb.vhd
-top work probe_tb
-top work probe_tb DWELL=9
+run work probe_tb
+run work probe_tb DWELL=9
 top work throttle DWELL=2
+pass -
 
 design credit_probe
 # NVC 1.23.1 rejects method calls through an alias of an external variable
 # name of protected type ("protected type CREDIT_LEDGER has no method named ...")
 tools ghdl
 file work credit_probe/credit_flow.vhd
-top work credit_probe_tb
-top work credit_probe_tb CREDITS=1
+run work credit_probe_tb
+run work credit_probe_tb CREDITS=1
+pass -
 
 design irq_ctrl
 file work irq_ctrl/irq_pkg.vhd
 file work irq_ctrl/irq_ctrl.vhd
 file work irq_ctrl/irq_ctrl_tb.vhd
-top work irq_ctrl_tb
-top work irq_ctrl_tb SOURCES=32
+run work irq_ctrl_tb
+run work irq_ctrl_tb SOURCES=32
 top work irq_ctrl SOURCES=3
+pass -
 
 design power_seq
 # GHDL 6.1.0 cannot parse force modes (force in/out, release in/out) or
@@ -539,9 +610,11 @@ tools nvc
 file work power_seq/pwr_pkg.vhd
 file work power_seq/power_seq.vhd
 file work power_seq/power_seq_tb.vhd
-top work power_seq_tb
-top work power_seq_tb RAILS=2
+run work power_seq_tb
+run work power_seq_tb RAILS=2
 top work power_seq RAILS=3
+pass -
+norun nvc NVC 1.23.1 reads a wrong count through an external variable alias of a protected shared variable passed as an inout parameter (power_seq_tb.vhd:46)
 
 design perf_counters
 # NVC 1.23.1 rejects method calls through an external variable name
@@ -556,27 +629,30 @@ file work perf_counters/perf_pkg.vhd
 file work perf_counters/ingress.vhd
 file work perf_counters/ingress_cfg.vhd
 file work perf_counters/perf_tb.vhd
-top work perf_tb
-top work perf_tb PORTS=1
-top work perf_tb LIMITER=UNLIMITED
+run work perf_tb
+run work perf_tb PORTS=1
+run work perf_tb LIMITER=UNLIMITED
 top work ingress_deploy
 top work ingress PORTS=8 LIMITER=BUCKET
+pass -
 
 design sensor_frontend
 file work sensor_frontend/sensor_pkg.vhd
 file work sensor_frontend/sensor_frontend.vhd
 file work sensor_frontend/sensor_tb.vhd
-top work sensor_tb
+run work sensor_tb
 top work sensor_frontend CHANNELS=2
 top work sensor_frontend HYSTERESIS=0
+pass -
 
 design backplane_arb
 file work backplane_arb/backplane_pkg.vhd
 file work backplane_arb/backplane.vhd
 file work backplane_arb/backplane_tb.vhd
-top work backplane_tb
-top work backplane_tb MASTERS=1
+run work backplane_tb
+run work backplane_tb MASTERS=1
 top work backplane MASTERS=6
+pass -
 
 design xbar_cfgs
 file xbar_ctx xbar_cfgs/xbar_types.vhd
@@ -586,12 +662,13 @@ file work xbar_cfgs/out_queue.vhd
 file work xbar_cfgs/xbar.vhd
 file work xbar_cfgs/xbar_cfg.vhd
 file work xbar_cfgs/xbar_tb.vhd
-top work xbar_tb
-top work xbar_tb ARB_NAME=fixed_priority
+run work xbar_tb
+run work xbar_tb ARB_NAME=fixed_priority
 top work xbar_prod
 top work xbar_lab
 top work xbar DEPTH=0 OUTPUTS=2
 top work xbar DEPTH=1 ARB_NAME=fixed_priority
+pass -
 
 design soc_config
 file soc_lib soc_config/periph_pkg.vhd
@@ -599,77 +676,87 @@ file soc_lib soc_config/peripherals.vhd
 file work soc_config/periph_bus.vhd
 file work soc_config/soc_top.vhd
 file work soc_config/soc_tb.vhd
-top work soc_tb
+run work soc_tb
 top work soc_cfg
 top work soc_top MAIN_TIMER_W=16
 top work bus_full
 top work bus_lite HAS_DEBUG=false
+pass -
+norun nvc NVC 1.23.1 ignores block configurations of if-generate alternatives, so the main bus timers stay unbound and the timer check fails
 
 design line_coder
 # NVC 1.23.1 rejects block configurations of case-generate alternatives ("CODER is not a block that can be configured").
 tools ghdl
 file work line_coder/coders.vhd
 file work line_coder/line_tx.vhd
-top work line_tx_tb
-top work line_tx_tb CODE=AMI
+run work line_tx_tb
+run work line_tx_tb CODE=AMI
 top work line_tx_cfg CODE=NRZI LANES=4
+pass -
 
 design timing_groups
 file work timing_groups/timing_pkg.vhd
 file work timing_groups/sync_pipe.vhd
 file work timing_groups/timing_tb.vhd
-top work timing_tb
-top work timing_tb STAGES=5 PVT=FAST
+run work timing_tb
+run work timing_tb STAGES=5 PVT=FAST
 top work sync_pipe WIDTH=16 STAGES=2
+pass -
 
 design cdc_constraints
 # NVC 1.23.1 aborts on any attribute specification whose entity class is group ("missing class_of for T_GROUP").
 tools ghdl
 file work cdc_constraints/constraint_pkg.vhd
 file work cdc_constraints/handshake_cdc.vhd
-top work handshake_cdc_tb
-top work handshake_cdc_tb MTBF_DECADES=9
+run work handshake_cdc_tb
+run work handshake_cdc_tb MTBF_DECADES=9
 top work handshake_cdc WIDTH=32
+pass -
 
 design barrel_ctx
 file base_lib barrel_ctx/base.vhd
 file alu_lib barrel_ctx/shifter.vhd
 file work barrel_ctx/shifter_tb.vhd
-top work shifter_tb
-top work shifter_tb WIDTH=16
+run work shifter_tb
+run work shifter_tb WIDTH=16
 top alu_lib barrel_shifter WIDTH=64
+pass -
 
 design irq_wired
 file work irq_wired/wired_pkg.vhd
 file work irq_wired/wired_irq_ctrl.vhd
 file work irq_wired/irq_tb.vhd
-top work irq_tb
-top work irq_tb SOURCES=9
+run work irq_tb
+run work irq_tb SOURCES=9
 top work wired_irq_ctrl SOURCES=2
+pass -
 
 design trace_recorder
 file trace_lib trace_recorder/trace_buffer_pkg.vhd
 file work trace_recorder/bus_tracer.vhd
 file work trace_recorder/trace_tb.vhd
-top work trace_tb
-top work trace_tb DEPTH=16
+run work trace_tb
+run work trace_tb DEPTH=16
 top work bus_tracer DEPTH=2
+pass -
 
 design dma_chain
 file work dma_chain/dma_pkg.vhd
 file work dma_chain/dma_chain.vhd
 file work dma_chain/dma_chain_tb.vhd
-top work dma_chain_tb
-top work dma_chain_tb SEGMENTS=7 WIDTH=24
+run work dma_chain_tb
+run work dma_chain_tb SEGMENTS=7 WIDTH=24
 top work dma_chain SLOTS=4 DATA_WORDS=32 WIDTH=8
+pass -
 
 design beamformer
 file work beamformer/beam_pkg.vhd
 file work beamformer/beamformer.vhd
 file work beamformer/beamformer_tb.vhd
-top work beamformer_tb
-top work beamformer_tb TARGET=0
-top work beamformer_tb CHANNELS=16 BEAMS=9 TARGET=8
+run work beamformer_tb
+run work beamformer_tb TARGET=0
+run work beamformer_tb CHANNELS=16 BEAMS=9 TARGET=8
+pass -
 
 design mac_cluster
 # NVC 1.23.1 crashes elaborating packages declared in an architecture,
@@ -681,9 +768,10 @@ file work mac_cluster/mac_unit.vhd
 file work mac_cluster/mac_cluster.vhd
 file work mac_cluster/mac_cluster_cfg.vhd
 file work mac_cluster/mac_cluster_tb.vhd
-top work mac_cluster_tb
-top work mac_cluster_tb LANES=2 WIDTH=16 TAPS=16
+run work mac_cluster_tb
+run work mac_cluster_tb LANES=2 WIDTH=16 TAPS=16
 top work mac_unit WIDTH=8 ACC_BITS=20
+pass -
 
 design cic_decimator
 file cic_lib cic_decimator/cic_pkg.vhd
@@ -691,11 +779,12 @@ file cic_lib cic_decimator/cic_decimator.vhd
 file cic_lib cic_decimator/cic_bank.vhd
 file work cic_decimator/cic_ref_pkg.vhd
 file work cic_decimator/cic_tb.vhd
-top work cic_tb
-top work cic_tb STAGES=4 RATIO=5
-top work cic_tb STAGES=1 RATIO=2
+run work cic_tb
+run work cic_tb STAGES=4 RATIO=5
+run work cic_tb STAGES=1 RATIO=2
 top cic_lib cic_decimator IN_WIDTH=16 STAGES=5 RATIO=32
 top cic_lib cic_bank_cfg
+pass cic_decimator: PASS
 
 design cordic_atan
 file cordic_lib cordic_atan/cordic_atan_pkg.vhd
@@ -703,37 +792,41 @@ file cordic_lib cordic_atan/cordic_atan.vhd
 file work cordic_atan/tolerance_g.vhd
 file work cordic_atan/cordic_checks.vhd
 file work cordic_atan/cordic_atan_tb.vhd
-top work cordic_atan_tb
-top work cordic_atan_tb WIDTH=20 ITERATIONS=18 POINTS=40
+run work cordic_atan_tb
+run work cordic_atan_tb WIDTH=20 ITERATIONS=18 POINTS=40
 top cordic_lib cordic_atan WIDTH=24 ITERATIONS=22
+pass cordic_atan: PASS
 
 design fir_polyphase
 file dsp_lib fir_polyphase/fir_design_g.vhd
 file dsp_lib fir_polyphase/fir_arith_pkg.vhd
 file dsp_lib fir_polyphase/fir_polyphase.vhd
 file work fir_polyphase/fir_polyphase_tb.vhd
-top work fir_polyphase_tb
-top work fir_polyphase_tb DECIM=3 LONG=false BLOCKS=60
-top work fir_polyphase_tb DECIM=1 BLOCKS=16
+run work fir_polyphase_tb
+run work fir_polyphase_tb DECIM=3 LONG=false BLOCKS=60
+run work fir_polyphase_tb DECIM=1 BLOCKS=16
 top dsp_lib fir_polyphase DECIM=5 IN_WIDTH=16 OUT_WIDTH=18 SHIFT=4
+pass fir_polyphase: PASS
 
 design iir_biquad
 file audio_lib iir_biquad/biquad_pkg.vhd
 file audio_lib iir_biquad/biquad_section.vhd
 file audio_lib iir_biquad/biquad_cascade.vhd
 file work iir_biquad/biquad_tb.vhd
-top work biquad_tb
-top work biquad_tb SAMPLE_RATE=96000 CORNER=8000 SAMPLES=256
+run work biquad_tb
+run work biquad_tb SAMPLE_RATE=96000 CORNER=8000 SAMPLES=256
 top audio_lib biquad_cascade
+pass iir_biquad: PASS
 
 design nco_dds
 file synth_lib nco_dds/nco_pkg.vhd
 file synth_lib nco_dds/nco_core.vhd
 file synth_lib nco_dds/nco_mixer.vhd
 file work nco_dds/nco_tb.vhd
-top work nco_tb
-top work nco_tb ADDR_BITS=10 AMP_BITS=16 CYCLES=300
+run work nco_tb
+run work nco_tb ADDR_BITS=10 AMP_BITS=16 CYCLES=300
 top synth_lib nco_mixer DATA_BITS=16 AMP_BITS=18 ADDR_BITS=11
+pass nco_dds: PASS
 
 design fixed_filter
 file cond_lib fixed_filter/fixed_types_pkg.vhd
@@ -741,167 +834,185 @@ file cond_lib fixed_filter/fixed_wrap_pkg.vhd
 file cond_lib fixed_filter/dc_blocker.vhd
 file cond_lib fixed_filter/wrap_integrator.vhd
 file work fixed_filter/fixed_filter_tb.vhd
-top work fixed_filter_tb
-top work fixed_filter_tb POLE_PERMILLE=950 GAIN_EIGHTHS=62 SAMPLES=300
+run work fixed_filter_tb
+run work fixed_filter_tb POLE_PERMILLE=950 GAIN_EIGHTHS=62 SAMPLES=300
 top cond_lib dc_blocker
 top cond_lib wrap_integrator LEAK_SHIFT=4
+pass fixed_filter: PASS
 
 design float_norm
 file fp_lib float_norm/fp_fields_pkg.vhd
 file fp_lib float_norm/int_to_float.vhd
 file work float_norm/float_scaler.vhd
 file work float_norm/float_norm_tb.vhd
-top work float_norm_tb
-top work float_norm_tb IN_BITS=20 RANDOM=100
+run work float_norm_tb
+run work float_norm_tb IN_BITS=20 RANDOM=100
 top fp_lib int_to_float IN_BITS=24
 top work float_scaler
+pass float_norm: PASS
 
 design booth_multiplier
 file arith_lib booth_multiplier/booth_pkg.vhd
 file arith_lib booth_multiplier/booth_seq.vhd
 file arith_lib booth_multiplier/booth_array.vhd
 file work booth_multiplier/booth_tb.vhd
-top work booth_tb
-top work booth_tb WIDTH=5
-top work booth_tb WIDTH=16 EXHAUSTIVE=false RANDOM=300
+run work booth_tb
+run work booth_tb WIDTH=5
+run work booth_tb WIDTH=16 EXHAUSTIVE=false RANDOM=300
 top arith_lib booth_seq WIDTH=31
 top arith_lib booth_array WIDTH=24
+pass booth_multiplier: PASS
 
 design sqrt_restoring
 file math_lib sqrt_restoring/sqrt_pkg.vhd
 file math_lib sqrt_restoring/sqrt_seq.vhd
 file math_lib sqrt_restoring/sqrt_pipe.vhd
 file work sqrt_restoring/sqrt_tb.vhd
-top work sqrt_tb
-top work sqrt_tb ROOT_BITS=16 COUNT=90
-top work sqrt_tb ROOT_BITS=3 COUNT=40
+run work sqrt_tb
+run work sqrt_tb ROOT_BITS=16 COUNT=90
+run work sqrt_tb ROOT_BITS=3 COUNT=40
 top math_lib sqrt_pipe ROOT_BITS=32
 top math_lib sqrt_seq ROOT_BITS=8
+pass sqrt_restoring: PASS
 
 design goertzel
 file tone_lib goertzel/dtmf_pkg.vhd
 file tone_lib goertzel/goertzel_bin.vhd
 file tone_lib goertzel/dtmf_detector.vhd
 file work goertzel/dtmf_tb.vhd
-top work dtmf_tb
-top work dtmf_tb BLOCK_LEN=256 DIAL=9876 AMPLITUDE=400
+run work dtmf_tb
+run work dtmf_tb BLOCK_LEN=256 DIAL=9876 AMPLITUDE=400
 top tone_lib dtmf_detector BLOCK_LEN=113 DATA_BITS=16
+pass goertzel: PASS
 
 design queue_generic
 file verif_lib queue_generic/queue_gpkg.vhd
 file verif_lib queue_generic/queue_instances.vhd
 file work queue_generic/stream_fifo.vhd
 file work queue_generic/queue_tb.vhd
-top work queue_tb
-top work queue_tb PACKETS=40 DEPTH_LOG2=2 STALL_MOD=2
+run work queue_tb
+run work queue_tb PACKETS=40 DEPTH_LOG2=2 STALL_MOD=2
 top work stream_fifo WIDTH=32 USER_BITS=4 DEPTH_LOG2=6
+pass queue_generic: PASS
 
 design sb_protected
 file rob_lib sb_protected/rob_pkg.vhd
 file rob_lib sb_protected/reorder_buf.vhd
 file rob_lib sb_protected/scoreboard_pkg.vhd
 file work sb_protected/rob_tb.vhd
-top work rob_tb
-top work rob_tb TAG_BITS=2 REQUESTS=300 SEED=11
+run work rob_tb
+run work rob_tb TAG_BITS=2 REQUESTS=300 SEED=11
 top rob_lib reorder_buf TAG_BITS=5 WIDTH=64
+pass sb_protected: PASS
 
 design rand_stimulus
 file stim_lib rand_stimulus/rand_pkg.vhd
 file work rand_stimulus/sat_alu.vhd
 file work rand_stimulus/rand_tb.vhd
-top work rand_tb
-top work rand_tb WIDTH=8 VECTORS=1000 SEED1=9 SEED2=1234
+run work rand_tb
+run work rand_tb WIDTH=8 VECTORS=1000 SEED1=9 SEED2=1234
 top work sat_alu WIDTH=24
+pass rand_stimulus: PASS
 
 design textio_vectors
 file tio_lib textio_vectors/vector_io_pkg.vhd
 file work textio_vectors/bit_stats.vhd
 file work textio_vectors/textio_tb.vhd
-top work textio_tb
-top work textio_tb WIDTH=32 VECTORS=200
+run work textio_tb
+run work textio_tb WIDTH=32 VECTORS=200
 top work bit_stats WIDTH=64
+pass textio_vectors: PASS
 
 design list_sorter
 file model_lib list_sorter/list_pkg.vhd
 file work list_sorter/sorter_pkg.vhd
 file work list_sorter/insertion_sorter.vhd
 file work list_sorter/sorter_tb.vhd
-top work sorter_tb
-top work sorter_tb CELLS=16 KEY_BITS=4 BATCHES=30
+run work sorter_tb
+run work sorter_tb CELLS=16 KEY_BITS=4 BATCHES=30
 top work insertion_sorter CELLS=32 KEY_BITS=20 ID_BITS=12
+pass list_sorter: PASS
 
 design resolved_records
 file work resolved_records/res_pkg.vhd
 file work resolved_records/bus_agent.vhd
 file work resolved_records/shared_bus.vhd
 file work resolved_records/resolved_tb.vhd
-top work resolved_tb
-top work resolved_tb AGENTS=7 LANES=3 ROUNDS=9 ROGUE_ID=2 ROGUE_SLOT=5
+run work resolved_tb
+run work resolved_tb AGENTS=7 LANES=3 ROUNDS=9 ROGUE_ID=2 ROGUE_SLOT=5
 top work shared_bus AGENTS=12 LANES=8
+pass resolved_records: PASS
 
 design phys_units
 file work phys_units/units_pkg.vhd
 file work phys_units/tick_gen.vhd
 file work phys_units/units_tb.vhd
-top work units_tb
-top work units_tb CLK_KHZ=125000 TICK_KHZ=3125 WORDS=100
+run work units_tb
+run work units_tb CLK_KHZ=125000 TICK_KHZ=3125 WORDS=100
 top work tick_gen
 top work energy_meter WIDTH=32
+pass phys_units: PASS
 
 design assoc_zoo
 file work assoc_zoo/assoc_pkg.vhd
 file work assoc_zoo/assoc_units.vhd
 file work assoc_zoo/assoc_tb.vhd
-top work assoc_tb
-top work assoc_tb BYTES=200 LIMIT=1023
+run work assoc_tb
+run work assoc_tb BYTES=200 LIMIT=1023
 top work byte_accum LIMIT=4095 STEP=3
+pass assoc_zoo: PASS
 
 design wait_forms
 file work wait_forms/handshake_pkg.vhd
 file work wait_forms/handshake_slave.vhd
 file work wait_forms/handshake_monitor.vhd
 file work wait_forms/wait_tb.vhd
-top work wait_tb
-top work wait_tb WORDS=64 SLOW_EVERY=3 SETUP_PS=1500
+run work wait_tb
+run work wait_tb WORDS=64 SLOW_EVERY=3 SETUP_PS=1500
 top work handshake_monitor
+pass wait_forms: PASS
 
 design sig_attr_monitor
 file work sig_attr_monitor/monitor_pkg.vhd
 file work sig_attr_monitor/button_unit.vhd
 file work sig_attr_monitor/monitor_tb.vhd
-top work monitor_tb
-top work monitor_tb STABLE_CYCLES=6 HOLD_CYCLES=20 PRESSES=13
+run work monitor_tb
+run work monitor_tb STABLE_CYCLES=6 HOLD_CYCLES=20 PRESSES=13
 top work button_unit STABLE_CYCLES=1000 HOLD_CYCLES=50000
+pass sig_attr_monitor: PASS
 
 design i2c_master
 file i2c_lib i2c_master/i2c_pkg.vhd
 file i2c_lib i2c_master/i2c_master.vhd
 file i2c_lib i2c_master/i2c_target_model.vhd
 file work i2c_master/i2c_master_tb.vhd
-top work i2c_master_tb
-top work i2c_master_tb QUARTER=7 STRETCH=0ns
+run work i2c_master_tb
+run work i2c_master_tb QUARTER=7 STRETCH=0ns
 top i2c_lib i2c_master QUARTER=25
+pass i2c_master: PASS
 
 design spi_slave
 file spi_lib spi_slave/spi_pkg.vhd
 file spi_lib spi_slave/spi_sync.vhd
 file spi_lib spi_slave/spi_slave.vhd
 file work spi_slave/spi_slave_tb.vhd
-top work spi_slave_tb
-top work spi_slave_tb MODE=1
-top work spi_slave_tb MODE=2 HALF=50ns
-top work spi_slave_tb MODE=3
+run work spi_slave_tb
+run work spi_slave_tb MODE=1
+run work spi_slave_tb MODE=2 HALF=50ns
+run work spi_slave_tb MODE=3
 top spi_lib spi_slave MODE=3
+pass spi_slave: PASS
 
 design axis_packet_fifo
 file axis_lib axis_packet_fifo/axis_pkg.vhd
 file axis_lib axis_packet_fifo/axis_packet_fifo.vhd
 file work axis_packet_fifo/axis_scoreboard_pkg.vhd
 file work axis_packet_fifo/axis_packet_fifo_tb.vhd
-top work axis_packet_fifo_tb
-top work axis_packet_fifo_tb DATA_W=64 DEPTH=16 SEED=5
-top work axis_packet_fifo_tb DATA_W=8 DEPTH=64 NUM_PACKETS=40
+run work axis_packet_fifo_tb
+run work axis_packet_fifo_tb DATA_W=64 DEPTH=16 SEED=5
+run work axis_packet_fifo_tb DATA_W=8 DEPTH=64 NUM_PACKETS=40
 top axis_lib axis_packet_fifo DATA_W=16 DEPTH=256
+pass axis_packet_fifo: PASS
 
 design axil_interconnect
 file axil_lib axil_interconnect/axil_pkg.vhd
@@ -909,126 +1020,140 @@ file axil_lib axil_interconnect/axil_interconnect.vhd
 file axil_lib axil_interconnect/axil_reg_slave.vhd
 file work axil_interconnect/axil_system.vhd
 file work axil_interconnect/axil_system_tb.vhd
-top work axil_system_tb
-top work axil_system_tb WAIT_STATES=3 BREADY_LAG=2
+run work axil_system_tb
+run work axil_system_tb WAIT_STATES=3 BREADY_LAG=2
 top work axil_system_cfg
 top work axil_system WAIT_STATES=0
+pass axil_interconnect: PASS
 
 design hdlc_framer
 file work hdlc_framer/hdlc_pkg.vhd
 file work hdlc_framer/hdlc_tx.vhd
 file work hdlc_framer/hdlc_rx.vhd
 file work hdlc_framer/hdlc_framer_tb.vhd
-top work hdlc_framer_tb
-top work hdlc_framer_tb DIV=3 CORRUPT=2
+run work hdlc_framer_tb
+run work hdlc_framer_tb DIV=3 CORRUPT=2
 top work hdlc_rx
+pass hdlc_framer: PASS
 
 design manchester_codec
 file work manchester_codec/line_pkg.vhd
 file work manchester_codec/manchester_enc.vhd
 file work manchester_codec/manchester_dec.vhd
 file work manchester_codec/manchester_tb.vhd
-top work manchester_tb
-top work manchester_tb OVERSAMPLE=16 CHANNEL=113ns
+run work manchester_tb
+run work manchester_tb OVERSAMPLE=16 CHANNEL=113ns
 top work manchester_dec OVERSAMPLE=12
+pass manchester_codec: PASS
 
 design ps2_receiver
 file ps2_lib ps2_receiver/ps2_pkg.vhd
 file ps2_lib ps2_receiver/ps2_rx.vhd
 file ps2_lib ps2_receiver/ps2_decoder.vhd
 file work ps2_receiver/ps2_tb.vhd
-top work ps2_tb
-top work ps2_tb HALF_BIT=3us TEXT_IN=Zz9(
+run work ps2_tb
+run work ps2_tb HALF_BIT=3us TEXT_IN=Zz9(
 top ps2_lib ps2_rx FILTER=8 TIMEOUT=5000
+pass ps2_receiver: PASS
 
 design uart_autobaud
 file uart_lib uart_autobaud/uart_pkg.vhd
 file uart_lib uart_autobaud/uart_core.vhd
 file work uart_autobaud/uart_echo.vhd
 file work uart_autobaud/uart_autobaud_tb.vhd
-top work uart_autobaud_tb
-top work uart_autobaud_tb BIT_TIME=1700ns PARITY=PARITY_ODD
-top work uart_autobaud_tb BIT_TIME=2us PARITY=PARITY_EVEN
+run work uart_autobaud_tb
+run work uart_autobaud_tb BIT_TIME=1700ns PARITY=PARITY_ODD
+run work uart_autobaud_tb BIT_TIME=2us PARITY=PARITY_EVEN
 top work uart_echo PARITY=PARITY_EVEN
+pass uart_autobaud: PASS
 
 design mdio_master
 file work mdio_master/mdio_pkg.vhd
 file work mdio_master/mdio_master.vhd
 file work mdio_master/mdio_phy_model.vhd
 file work mdio_master/mdio_master_tb.vhd
-top work mdio_master_tb
-top work mdio_master_tb MDC_HALF=7 PHY_A=0 PHY_B=31
+run work mdio_master_tb
+run work mdio_master_tb MDC_HALF=7 PHY_A=0 PHY_B=31
 top work mdio_master MDC_HALF=25
+pass mdio_master: PASS
 
 design jtag_tap
 file jtag_lib jtag_tap/jtag_pkg.vhd
 file jtag_lib jtag_tap/jtag_tap.vhd
 file work jtag_tap/jtag_tb.vhd
-top work jtag_tb
-top work jtag_tb TCK_HALF=13ns USER_WIDTH=24
+run work jtag_tb
+run work jtag_tb TCK_HALF=13ns USER_WIDTH=24
 top jtag_lib jtag_tap USER_WIDTH=40
+pass jtag_tap: PASS
 
 design accum_cpu
 file cpu_lib accum_cpu/accum_isa_pkg.vhd
 file cpu_lib accum_cpu/accum_cpu.vhd
 file work accum_cpu/accum_prog_pkg.vhd
 file work accum_cpu/accum_cpu_tb.vhd
-top work accum_cpu_tb
-top work accum_cpu_tb SUM_N=20 FIB_N=12
+run work accum_cpu_tb
+run work accum_cpu_tb SUM_N=20 FIB_N=12
 top cpu_lib accum_cpu DATA_DEPTH=32
+pass accum_cpu: PASS
 
 design rv_decoder
 file rv_lib rv_decoder/rv_types_pkg.vhd
 file rv_lib rv_decoder/rv_decoder.vhd
 file work rv_decoder/rv_asm_pkg.vhd
 file work rv_decoder/rv_decoder_tb.vhd
-top work rv_decoder_tb
-top work rv_decoder_tb TRIALS=20 REGISTERED=true
+run work rv_decoder_tb
+run work rv_decoder_tb TRIALS=20 REGISTERED=true
 top rv_lib rv_decoder REGISTERED=true
+pass rv_decoder: PASS
 
 design cache_2way
 file work cache_2way/cache_pkg.vhd
 file work cache_2way/line_memory.vhd
 file work cache_2way/cache_2way.vhd
 file work cache_2way/cache_2way_tb.vhd
-top work cache_2way_tb
-top work cache_2way_tb SETS=8 LINE_WORDS=2 LATENCY=5 ACCESSES=900
+run work cache_2way_tb
+run work cache_2way_tb SETS=8 LINE_WORDS=2 LATENCY=5 ACCESSES=900
 top work cache_2way ADDR_BITS=16 SETS=16 LINE_WORDS=8
+pass cache_2way: PASS
 
 design tlb_cam
 file mmu_lib tlb_cam/tlb_pkg.vhd
 file mmu_lib tlb_cam/tlb_cam.vhd
 file work tlb_cam/tlb_cam_tb.vhd
-top work tlb_cam_tb
-top work tlb_cam_tb ENTRIES=4 PAGES=20 ACCESSES=600
+run work tlb_cam_tb
+run work tlb_cam_tb ENTRIES=4 PAGES=20 ACCESSES=600
 top mmu_lib tlb_cam ENTRIES=16
+pass tlb_cam: PASS
 
 design regfile_bypass
 file core_lib regfile_bypass/regfile_pkg.vhd
 file core_lib regfile_bypass/regfile.vhd
 file core_lib regfile_bypass/forward_unit.vhd
 file work regfile_bypass/regfile_tb.vhd
-top work regfile_tb
-top work regfile_tb READ_PORTS=3 WRITE_PORTS=2 BYPASS=false CYCLES=500
+run work regfile_tb
+run work regfile_tb READ_PORTS=3 WRITE_PORTS=2 BYPASS=false CYCLES=500
 top core_lib regfile READ_PORTS=4 WRITE_PORTS=2
 top core_lib forward_unit DEPTH=5
+pass regfile_bypass: PASS
 
 design microcode_seq
 file ucode_lib microcode_seq/ucode_pkg.vhd
 file ucode_lib microcode_seq/ucode_rom_pkg.vhd
 file ucode_lib microcode_seq/ucode_seq.vhd
 file work microcode_seq/ucode_seq_tb.vhd
-top work ucode_seq_tb
-top work ucode_seq_tb ROUNDS=40 OPERAND_W=12
+run work ucode_seq_tb
+run work ucode_seq_tb ROUNDS=40 OPERAND_W=12
 top ucode_lib ucode_seq STACK_DEPTH=4
+pass microcode_seq: PASS
 
 design sparse_mem_model
 file work sparse_mem_model/sparse_mem_pkg.vhd
 file work sparse_mem_model/mem_slave.vhd
 file work sparse_mem_model/sparse_mem_tb.vhd
-top work sparse_mem_tb
-top work sparse_mem_tb WRITES=300 PAGE_BITS=12 LATENCY=3
+run work sparse_mem_tb
+run work sparse_mem_tb WRITES=300 PAGE_BITS=12 LATENCY=3
 top work mem_slave LATENCY=4 PAGE_BITS=10
+pass sparse_mem_model: PASS
 
 design wishbone_ram
 file wb_lib wishbone_ram/wb_pkg.vhd
@@ -1036,19 +1161,21 @@ file wb_lib wishbone_ram/wb_bfm_pkg.vhd
 file wb_lib wishbone_ram/wb_ram.vhd
 file wb_lib wishbone_ram/wb_arbiter.vhd
 file work wishbone_ram/wb_ram_tb.vhd
-top work wb_ram_tb
-top work wb_ram_tb DEPTH=512 WAIT_STATES=3 WORDS=100
+run work wb_ram_tb
+run work wb_ram_tb DEPTH=512 WAIT_STATES=3 WORDS=100
 top wb_lib wb_ram DEPTH=1024 WAIT_STATES=2
 top wb_lib wb_arbiter MASTERS=4
+pass wishbone_ram: PASS
 
 design sdram_timing_model
 file sdram_lib sdram_timing_model/sdram_pkg.vhd
 file sdram_lib sdram_timing_model/sdram_ctrl.vhd
 file sdram_lib sdram_timing_model/sdram_model.vhd
 file work sdram_timing_model/sdram_tb.vhd
-top work sdram_tb
-top work sdram_tb CLK_MHZ=133 REQUESTS=500
+run work sdram_tb
+run work sdram_tb CLK_MHZ=133 REQUESTS=500
 top sdram_lib sdram_ctrl ROW_BITS=12 COL_BITS=9
+pass sdram_timing_model: PASS
 
 design branch_predictor
 file bp_lib branch_predictor/bp_pkg.vhd
@@ -1056,9 +1183,10 @@ file bp_lib branch_predictor/gshare.vhd
 file bp_lib branch_predictor/ras.vhd
 file bp_lib branch_predictor/bp_top.vhd
 file work branch_predictor/bp_tb.vhd
-top work bp_tb
-top work bp_tb OUTER=60 INDEX_BITS=10 HIST_BITS=9 RAS_DEPTH=8
+run work bp_tb
+run work bp_tb OUTER=60 INDEX_BITS=10 HIST_BITS=9 RAS_DEPTH=8
 top bp_lib bp_top INDEX_BITS=12 HIST_BITS=12 BTB_BITS=6 RAS_DEPTH=16
+pass branch_predictor: PASS
 
 design video_timing
 file video_lib video_timing/video_pkg.vhd
@@ -1066,20 +1194,22 @@ file video_lib video_timing/sync_gen.vhd
 file video_lib video_timing/pattern_gen.vhd
 file video_lib video_timing/video_top.vhd
 file work video_timing/video_tb.vhd
-top work video_tb
-top work video_tb MODE=1 PATTERN_SEL=1
-top work video_tb PATTERN_SEL=2 FRAMES=1
-top work video_tb MODE=1 PATTERN_SEL=3
+run work video_tb
+run work video_tb MODE=1 PATTERN_SEL=1
+run work video_tb PATTERN_SEL=2 FRAMES=1
+run work video_tb MODE=1 PATTERN_SEL=3
 top video_lib video_top MODE=2 PATTERN_SEL=3
+pass video_timing: PASS
 
 design packet_classifier
 file pkt_lib packet_classifier/classify_pkg.vhd
 file pkt_lib packet_classifier/header_parser.vhd
 file pkt_lib packet_classifier/classifier.vhd
 file work packet_classifier/classifier_tb.vhd
-top work classifier_tb
-top work classifier_tb VLAN_FILTER=5 RANDOM_FRAMES=80 SEED=3
+run work classifier_tb
+run work classifier_tb VLAN_FILTER=5 RANDOM_FRAMES=80 SEED=3
 top pkt_lib classifier VLAN_FILTER=9
+pass packet_classifier: PASS
 
 design config_binding
 file arith_lib config_binding/mac_pkg.vhd
@@ -1087,76 +1217,106 @@ file arith_lib config_binding/arith_units.vhd
 file arith_lib config_binding/mac_engine.vhd
 file arith_lib config_binding/mac_configs.vhd
 file work config_binding/binding_tb.vhd
-top work binding_tb_cfg
-top work binding_tb_cfg WIDTH=12 TERMS=7 VECTORS=20
-top work binding_tb_cfg TERMS=1
+run work binding_tb_cfg
+run work binding_tb_cfg WIDTH=12 TERMS=7 VECTORS=20
+run work binding_tb_cfg TERMS=1
 top arith_lib mac_fast WIDTH=16 TERMS=3
 top arith_lib mac_ripple
+pass config_binding: PASS
 
 design generate_nest
 file gen_lib generate_nest/lane_pkg.vhd
 file gen_lib generate_nest/lane_array.vhd
 file work generate_nest/lane_array_tb.vhd
-top work lane_array_tb
-top work lane_array_tb STAGES=0 LANES=7 WIDTH=5
-top work lane_array_tb STAGES=3 LANES=12 WIDTH=13
-top work lane_array_tb STAGES=2 WIDTH=1
+run work lane_array_tb
+run work lane_array_tb STAGES=0 LANES=7 WIDTH=5
+run work lane_array_tb STAGES=3 LANES=12 WIDTH=13
+run work lane_array_tb STAGES=2 WIDTH=1
 top gen_lib lane_array STAGES=2 WIDTH=16
+pass generate_nest: PASS
 
 design guarded_regs
 file regs_lib guarded_regs/bus_pkg.vhd
 file regs_lib guarded_regs/reg_bank.vhd
 file work guarded_regs/reg_bank_tb.vhd
-top work reg_bank_tb
-top work reg_bank_tb COUNT=16 ROUNDS=2
-top work reg_bank_tb COUNT=5
+run work reg_bank_tb
+run work reg_bank_tb COUNT=16 ROUNDS=2
+run work reg_bank_tb COUNT=5
 top regs_lib reg_bank COUNT=32
+pass guarded_regs: PASS
 
 design wrr_scheduler
 file sched_lib wrr_scheduler/sched_pkg.vhd
 file sched_lib wrr_scheduler/wrr_core.vhd
 file work wrr_scheduler/wrr_tb.vhd
-top work wrr_tb
-top work wrr_tb QUEUES=7 ROUNDS=3 RANDOM=1000
-top work wrr_tb QUEUES=1
+run work wrr_tb
+run work wrr_tb QUEUES=7 ROUNDS=3 RANDOM=1000
+run work wrr_tb QUEUES=1
 top sched_lib wrr_scheduler
+pass wrr_scheduler: PASS
 
 design scrambler_bank
 file scr_lib scrambler_bank/scr_pkg.vhd
 file scr_lib scrambler_bank/scrambler_lane.vhd
 file scr_lib scrambler_bank/scrambler_bank.vhd
 file work scrambler_bank/scrambler_tb.vhd
-top work scrambler_tb
-top work scrambler_tb LANES=6 WIDTH=8 ERRORS=5
-top work scrambler_tb LANES=2 WIDTH=64 ERRORS=0
+run work scrambler_tb
+run work scrambler_tb LANES=6 WIDTH=8 ERRORS=5
+run work scrambler_tb LANES=2 WIDTH=64 ERRORS=0
 top scr_lib scrambler_bank LANES=8 RX_MODE=true
+pass scrambler_bank: PASS
 
 design token_bucket
 file shaper_lib token_bucket/shaper_pkg.vhd
 file shaper_lib token_bucket/token_bucket.vhd
 file shaper_lib token_bucket/shaper.vhd
 file work token_bucket/shaper_tb.vhd
-top work shaper_tb
-top work shaper_tb RATE_MBPS=400 BURST_KIB=1 PACKETS=60 INTERARRIVAL=20 DEPTH=8
-top work shaper_tb RATE_MBPS=1000 PACKETS=30 INTERARRIVAL=400
+run work shaper_tb
+run work shaper_tb RATE_MBPS=400 BURST_KIB=1 PACKETS=60 INTERARRIVAL=20 DEPTH=8
+run work shaper_tb RATE_MBPS=1000 PACKETS=30 INTERARRIVAL=400
 top shaper_lib shaper DEPTH=64
+pass token_bucket: PASS
 
 design deep_aggregates
 file agg_lib deep_aggregates/agg_types_pkg.vhd
 file agg_lib deep_aggregates/tile_engine.vhd
 file work deep_aggregates/tile_tb.vhd
-top work tile_tb
-top work tile_tb MATRIX_SEL=3 ALT=1 TILES=20
-top work tile_tb MATRIX_SEL=0 ALT=1
-top work tile_tb MATRIX_SEL=1
+run work tile_tb
+run work tile_tb MATRIX_SEL=3 ALT=1 TILES=20
+run work tile_tb MATRIX_SEL=0 ALT=1
+run work tile_tb MATRIX_SEL=1
 top agg_lib tile_engine MATRIX_SEL=1
+pass deep_aggregates: PASS
 
 design lcd_seq_2008
 file lcd_lib lcd_seq_2008/lcd_pkg.vhd
 file lcd_lib lcd_seq_2008/lcd_ctrl.vhd
 file work lcd_seq_2008/lcd_model.vhd
 file work lcd_seq_2008/lcd_tb.vhd
-top work lcd_tb
-top work lcd_tb VARIANT=1 CLK_NS=7
-top work lcd_tb VARIANT=2 CLK_NS=20
+run work lcd_tb
+run work lcd_tb VARIANT=1 CLK_NS=7
+run work lcd_tb VARIANT=2 CLK_NS=20
 top lcd_lib lcd_ctrl
+pass lcd_seq_2008: PASS
+
+design onewire_master
+file work onewire_master/ow_pkg.vhd
+file work onewire_master/ow_master.vhd
+file work onewire_master/ow_device_model.vhd
+file work onewire_master/ow_master_tb.vhd
+run work ow_master_tb
+run work ow_master_tb DEVICE_PRESENT=false
+run work ow_master_tb SCALE=4
+top work ow_master CLOCKS_PER_US=25 SCALE=2
+pass onewire_master: PASS
+
+design seq_forms_2008
+file seq_lib seq_forms_2008/flash_pkg.vhd
+file seq_lib seq_forms_2008/flash_ctrl.vhd
+file work seq_forms_2008/flash_model.vhd
+file work seq_forms_2008/flash_tb.vhd
+run work flash_tb
+run work flash_tb PP_LEN=256 PP_ADDR=512 READ_SKIP=0
+run work flash_tb PP_LEN=5 PP_ADDR=4100
+top seq_lib flash_ctrl MAX_LEN=64
+pass seq_forms_2008: PASS

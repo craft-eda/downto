@@ -246,7 +246,7 @@ fn source_maps_are_total_over_the_corpus() {
             files += 1;
         }
     }
-    assert_eq!(files, 434);
+    assert_eq!(files, 442);
     failures.truncate(60);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
