@@ -69,8 +69,19 @@ pub(super) fn port_map_aspect(p: &mut Parser<'_>) {
     m.complete(p, SyntaxKind::PortMapAspect);
 }
 
+/// Tokens that cannot occur inside an interface list, so a missing `)` is
+/// reported there instead of swallowing what follows the list.
 fn at_list_exit(p: &Parser<'_>) -> bool {
-    p.at_end() || p.at_any(&[Kind::End, Kind::Begin, Kind::Is]) || at_hard_boundary(p)
+    p.at_end()
+        || p.at_any(&[
+            Kind::End,
+            Kind::Begin,
+            Kind::Is,
+            Kind::Return,
+            Kind::Port,
+            Kind::Generic,
+        ])
+        || at_hard_boundary(p)
 }
 
 /// `( interface_element { ; interface_element } )`

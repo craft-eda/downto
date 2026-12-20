@@ -142,6 +142,16 @@ const CLOSING_WORDS: &[Kind] = &[
     Kind::For,
 ];
 
+/// `end` followed by a reserved word that closes an enclosing construct, not
+/// the current one. The current construct is then unclosed and leaves the
+/// `end` to its owner. Words in `own` may close the current construct, or a
+/// nested construct of the same kind, and never count as foreign.
+fn at_foreign_end(p: &Parser<'_>, own: &[Kind]) -> bool {
+    p.at(Kind::End)
+        && p.nth(1)
+            .is_some_and(|k| CLOSING_WORDS.contains(&k) && !own.contains(&k))
+}
+
 /// `end [keywords] [designator] ;` where `keywords` repeat the construct's
 /// reserved words (all optional unless `required`). A different closing
 /// designator is reported and the construct is kept.

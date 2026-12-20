@@ -3,7 +3,7 @@
 use super::declarations::{Region, declarative_part};
 use super::expressions::{discrete_range, range};
 use super::names::type_mark;
-use super::{code, defining_name, identifier_list, is_identifier};
+use super::{at_foreign_end, code, defining_name, identifier_list, is_identifier};
 use crate::Kind;
 use crate::parser::core::Parser;
 use crate::syntax::SyntaxKind;
@@ -178,7 +178,14 @@ fn record(p: &mut Parser<'_>, name: Option<&str>) {
     if p.at(Kind::End) {
         p.error(code::SYNTAX, "expected an element declaration");
     }
-    while !p.at_end() && !p.at(Kind::End) && !super::at_hard_boundary(p) {
+    // Element declarations start with an identifier, or a misused reserved
+    // word followed by `:` or `,`. Anything else means the record is not
+    // closed.
+    while (is_identifier(p.current())
+        || (!p.at(Kind::End) && p.nth_at(1, Kind::Colon))
+        || (!p.at(Kind::End) && p.nth_at(1, Kind::Comma)))
+        && !super::at_hard_boundary(p)
+    {
         p.synchronized();
         let e = p.start();
         let before = p.current_range().start;
@@ -213,12 +220,22 @@ fn protected(p: &mut Parser<'_>, name: Option<&str>) {
     };
     declarative_part(p, region);
     p.leave();
-    p.expect(Kind::End, "expected 'end protected'");
-    p.expect(Kind::Protected, "expected 'end protected'");
-    if body {
-        p.expect(Kind::Body, "expected 'end protected body'");
+    if !p.at(Kind::End) || at_foreign_end(p, &[Kind::Protected]) {
+        // Leave whatever follows to the enclosing construct.
+        p.error(code::SYNTAX, "expected 'end protected'");
+        p.missing_token(Kind::End);
+        p.missing_token(Kind::Protected);
+        if body {
+            p.missing_token(Kind::Body);
+        }
+    } else {
+        p.bump();
+        p.expect(Kind::Protected, "expected 'end protected'");
+        if body {
+            p.expect(Kind::Body, "expected 'end protected body'");
+        }
+        closing_name(p, name);
     }
-    closing_name(p, name);
     let kind = if body {
         SyntaxKind::ProtectedTypeBody
     } else {
@@ -229,7 +246,19 @@ fn protected(p: &mut Parser<'_>, name: Option<&str>) {
 
 /// `end keyword [name]` where the enclosing declaration supplies the semicolon.
 fn end_clause_without_semicolon(p: &mut Parser<'_>, keyword: Kind, name: Option<&str>) {
-    p.expect(Kind::End, "expected 'end'");
+    if !p.at(Kind::End) || at_foreign_end(p, &[keyword]) {
+        // Leave whatever follows to the enclosing construct.
+        let message = if keyword == Kind::Record {
+            "expected 'end record'"
+        } else {
+            "expected 'end units'"
+        };
+        p.error(code::SYNTAX, message);
+        p.missing_token(Kind::End);
+        p.missing_token(keyword);
+        return;
+    }
+    p.bump();
     p.expect(keyword, "expected the closing reserved word");
     closing_name(p, name);
 }

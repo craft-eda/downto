@@ -7,7 +7,8 @@ use super::opaque::opaque_statements;
 use super::types::{subtype_indication, type_declaration};
 use super::units::{package, use_clause};
 use super::{
-    at_hard_boundary, code, defining_name, designator, end_clause, identifier_list, is_identifier,
+    at_foreign_end, at_hard_boundary, code, defining_name, designator, end_clause,
+    identifier_list, is_identifier,
 };
 use crate::Kind;
 use crate::parser::core::Parser;
@@ -145,6 +146,10 @@ pub(super) fn declarative_part(p: &mut Parser<'_>, region: Region) {
         if p.at_end() || p.at_any(&[Kind::Begin, Kind::End]) || at_hard_boundary(p) {
             break;
         }
+        if region == Region::ProtectedDeclaration && !at_protected_item(p) && !protected_closed(p)
+        {
+            break;
+        }
         let keyword = p.current_range();
         if let Some(item) = declaration(p, region) {
             // PSL declarations are already reported as unsupported.
@@ -174,6 +179,32 @@ pub(super) fn declarative_part(p: &mut Parser<'_>, region: Region) {
         e.complete(p, SyntaxKind::Error);
     }
     m.complete(p, SyntaxKind::DeclarativePart);
+}
+
+/// Subprogram declarations and instantiations, attribute specifications and
+/// use clauses may appear in a protected type declaration.
+fn at_protected_item(p: &Parser<'_>) -> bool {
+    p.at_any(&[
+        Kind::Function,
+        Kind::Procedure,
+        Kind::Pure,
+        Kind::Impure,
+        Kind::Attribute,
+        Kind::Use,
+    ])
+}
+
+/// A protected type declaration holds no nested `end`, so the first `end`
+/// ahead tells whether it is closed by `end protected`.
+fn protected_closed(p: &Parser<'_>) -> bool {
+    let mut n = 0;
+    while let Some(k) = p.nth(n) {
+        if k == Kind::End {
+            return p.nth_at(n + 1, Kind::Protected);
+        }
+        n += 1;
+    }
+    false
 }
 
 fn starts_declaration(p: &Parser<'_>) -> bool {
@@ -665,7 +696,14 @@ fn subprogram(p: &mut Parser<'_>) -> Item {
     } else {
         true
     };
-    if closed {
+    // `end package`, `end architecture` and the like close an enclosing
+    // construct: this body is unclosed and leaves them alone.
+    let own = [Kind::Function, Kind::Procedure];
+    if closed && at_foreign_end(p, &own) {
+        p.error(code::SYNTAX, "expected 'end' to close the subprogram");
+        p.missing_token(Kind::End);
+        p.missing_token(Kind::Semicolon);
+    } else if closed {
         let keyword = if function {
             Kind::Function
         } else {
