@@ -14,7 +14,7 @@ use std::ops::Range;
 /// File-local id of an item-like node. Its value is a hash: it is never
 /// printed and never used to order output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FileAstId(u32);
+pub struct FileAstId(u64);
 
 /// Kind and byte range of a node, resolved by descent from the root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -134,16 +134,16 @@ fn key_name(node: &SyntaxNode) -> String {
     String::new()
 }
 
-/// 32-bit FNV-1a, fixed so ids are reproducible across runs and platforms.
-fn fnv(parts: &[&[u8]]) -> u32 {
-    let mut hash: u32 = 0x811c_9dc5;
+/// 64-bit FNV-1a, fixed so ids are reproducible across runs and platforms.
+fn fnv(parts: &[&[u8]]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for part in parts {
         for &byte in *part {
-            hash ^= u32::from(byte);
-            hash = hash.wrapping_mul(0x0100_0193);
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
         hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0100_0193);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
 }
@@ -158,7 +158,7 @@ pub struct AstIdMap {
 impl AstIdMap {
     pub fn from_tree(root: &SyntaxNode) -> Self {
         let mut map = Self::default();
-        let mut ordinals: HashMap<(u32, SyntaxKind, String), u32> = HashMap::new();
+        let mut ordinals: HashMap<(u64, SyntaxKind, String), u32> = HashMap::new();
         for node in root.descendants() {
             if !is_item(node.kind()) {
                 continue;
