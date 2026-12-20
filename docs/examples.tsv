@@ -92,4 +92,6 @@ DT-03	dump_of_extreme_nesting_stays_linear
 DT-03	nested_statements_within_the_limit_parse_cleanly
 DT-03	nested_statements_beyond_the_limit_report_once
 DT-03	statement_queries_find_roles
+DT-03	statement_accessors_answer_only_for_their_kinds
+DT-03	stray_ends_stay_linear
 DT-06	corpus_parses_cleanly_and_reprints
