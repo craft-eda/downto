@@ -120,8 +120,11 @@ fn library_and_path(arg: &OsStr) -> (String, PathBuf) {
     ("work".to_owned(), PathBuf::from(arg))
 }
 
-/// `downto units [--assume-lib NAME]... [--] [LIB=]PATH...`
+/// `downto units [--std=bundled|none] [--list-bundled] [--assume-lib NAME]...
+/// [--] [LIB=]PATH...`
 fn units(args: &[OsString]) -> Result<ExitCode, String> {
+    let mut std = api::StdLibraries::Bundled;
+    let mut list_bundled = false;
     let mut external: Vec<String> = Vec::new();
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     let mut options = true;
@@ -130,6 +133,18 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
         let text = arg.to_str();
         if options && text == Some("--") {
             options = false;
+        } else if options && text == Some("--list-bundled") {
+            list_bundled = true;
+        } else if let Some(value) = text.filter(|_| options).and_then(|t| {
+            t.strip_prefix("--std=").or_else(|| {
+                (t == "--std").then(|| args.next().and_then(|a| a.to_str()).unwrap_or(""))
+            })
+        }) {
+            std = match value {
+                "bundled" => api::StdLibraries::Bundled,
+                "none" => api::StdLibraries::None,
+                other => return Err(format!("--std takes bundled or none, not {other}")),
+            };
         } else if options && text == Some("--assume-lib") {
             let lib = args.next().ok_or("--assume-lib needs a library name")?;
             let lib = lib.to_str().ok_or("--assume-lib needs a UTF-8 name")?;
@@ -150,6 +165,7 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
     }
     let external: Vec<&str> = external.iter().map(String::as_str).collect();
     let mut session = api::Session::default();
+    session.set_std(std);
     session.set_external_libraries(&external);
     // A file named again for the same library, under any spelling of its
     // path, is read once, at its first position.
@@ -166,7 +182,11 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
         session.set_file(SourceId(paths.len() as u32), &shown, &library, text);
         paths.push(shown);
     }
-    let report = session.units();
+    let report = if list_bundled {
+        session.all_units()
+    } else {
+        session.units()
+    };
     let write = || -> io::Result<()> {
         let mut stdout = BufWriter::new(io::stdout().lock());
         stdout.write_all(dump::units(&report).as_bytes())?;
@@ -179,9 +199,7 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
                 d.span.range, d.severity, d.code, d.message
             )?;
             for (span, note) in &d.related {
-                let path = paths
-                    .get(span.source.0 as usize)
-                    .map_or("?", String::as_str);
+                let path = session.path(span.source).unwrap_or_else(|| "?".into());
                 writeln!(stderr, "{path}:{:?}: note: {note}", span.range)?;
             }
         }
@@ -195,7 +213,7 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
     })
 }
 
-const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>\n       downto units [--assume-lib LIB]... [--] [LIB=]PATH...\n       downto lsp";
+const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>\n       downto units [--std=bundled|none] [--list-bundled] [--assume-lib LIB]... [--] [LIB=]PATH...\n       downto lsp";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();

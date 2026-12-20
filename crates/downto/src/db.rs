@@ -4,7 +4,8 @@ use crate::base::{FileId, Name};
 use crate::parser::parse_tree;
 use crate::syntax::SyntaxNode;
 use crate::{Diagnostic, Source};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Where a source file came from. Only trusted origins may later receive
 /// intrinsic acceleration; the index treats them alike.
@@ -16,13 +17,24 @@ pub enum Origin {
     HostTrusted,
 }
 
+/// Which standard libraries the project contains besides the host's files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum StdLibraries {
+    /// The bundled STD and IEEE sources, as trusted files in libraries `std`
+    /// and `ieee`.
+    #[default]
+    Bundled,
+    /// None: the host supplies STD and IEEE itself, if at all.
+    None,
+}
+
 /// Project-wide options.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Options {
-    /// Libraries that the host promises to provide later, such as STD and
-    /// IEEE before a standard library is bundled. Units missing from them are
-    /// reported as external dependencies instead of diagnostics.
+    /// Libraries that the host promises to provide later. Units missing from
+    /// them are reported as external dependencies instead of diagnostics.
     pub external_libraries: Vec<Name>,
+    pub std: StdLibraries,
 }
 
 /// One source file and the logical library it is analysed into.
@@ -61,12 +73,43 @@ pub struct Parse {
 #[salsa::tracked(returns(clone), no_eq)]
 pub fn parse(db: &dyn Db, file: SourceFile) -> Arc<Parse> {
     db.note_execution("parse");
-    let text = file.text(db);
-    let (tree, _, diagnostics) = parse_tree(Source {
-        id: file.id(db),
-        text: &text,
-    });
-    Arc::new(Parse { tree, diagnostics })
+    static SHARED: Shared<Arc<Parse>> = OnceLock::new();
+    shared(&SHARED, db, file, || {
+        let text = file.text(db);
+        let (tree, _, diagnostics) = parse_tree(Source {
+            id: file.id(db),
+            text: &text,
+        });
+        Arc::new(Parse { tree, diagnostics })
+    })
+}
+
+/// Results for bundled files shared by every database of the process.
+pub type Shared<T> = OnceLock<Mutex<HashMap<(FileId, u64), T>>>;
+
+/// `compute()` for a user file. A bundled file never changes, so its result
+/// is computed once per process, keyed by its id and content hash, and
+/// shared by every database. Only per-file results that do not depend on
+/// other files may be shared.
+pub fn shared<T: Clone>(
+    store: &'static Shared<T>,
+    db: &dyn Db,
+    file: SourceFile,
+    compute: impl FnOnce() -> T,
+) -> T {
+    let Origin::Bundled(hash) = file.origin(db) else {
+        return compute();
+    };
+    let key = (file.id(db), hash);
+    let cache = store.get_or_init(Mutex::default);
+    if let Some(value) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        return value;
+    }
+    let value = compute();
+    if let Ok(mut cache) = cache.lock() {
+        cache.entry(key).or_insert_with(|| value.clone());
+    }
+    value
 }
 
 #[salsa::db]

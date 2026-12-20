@@ -471,7 +471,12 @@ fn bundled_sessions_agree_whatever_the_order_of_settings() {
 #[test]
 fn host_duplicates_of_bundled_units_are_reported_at_the_host_copy() {
     let mut s = Session::default();
-    s.set_file(SourceId(1), "mine.vhd", "ieee", "package numeric_std is end;");
+    s.set_file(
+        SourceId(1),
+        "mine.vhd",
+        "ieee",
+        "package numeric_std is end;",
+    );
     let report = s.units();
     let [(path, d)] = &report.diagnostics[..] else {
         panic!("{:?}", report.diagnostics);
@@ -485,5 +490,8 @@ fn host_duplicates_of_bundled_units_are_reported_at_the_host_copy() {
         s.path(span.source).as_deref(),
         Some("<ieee>/numeric_std.vhdl")
     );
-    assert!(matches!(s.lookup("ieee", "numeric_std"), Lookup::Ambiguous(2)));
+    assert!(matches!(
+        s.lookup("ieee", "numeric_std"),
+        Lookup::Ambiguous(2)
+    ));
 }

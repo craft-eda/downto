@@ -31,6 +31,13 @@ pub struct Context {
     /// analysis order (LRM 13.5), so they are neither dependencies nor
     /// diagnosed here.
     pub binds: Vec<(UnitId, bool)>,
+    /// STD.STANDARD, which every design unit other than a context
+    /// declaration and STANDARD itself uses implicitly (LRM 13.4), when it
+    /// resolves or its library is external.
+    pub implicit: Option<Dep>,
+    /// The unit needs STD.STANDARD and the project has none. The report
+    /// diagnoses this once per project.
+    pub standard_missing: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -634,6 +641,33 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
             }
         }
     }
+    let std = Name::new("std");
+    let standard = Name::new("standard");
+    let is_standard = library == std
+        && matches!(stub.kind, UnitKind::Package | UnitKind::PackageBody)
+        && stub.name == standard;
+    let (mut implicit, mut standard_missing) = (None, false);
+    if stub.kind != UnitKind::Context && !is_standard {
+        match r.lookup(&std, Expect::Package, &standard, None) {
+            UnitLookup::Found(id, source) => {
+                implicit = Some(Dep::Unit(
+                    id,
+                    source,
+                    Site {
+                        unit,
+                        loc: Loc::UnitName,
+                    },
+                ));
+            }
+            UnitLookup::Missing if r.external.contains(&std) => {
+                implicit = Some(Dep::External(std, standard));
+            }
+            UnitLookup::Missing => standard_missing = true,
+            // A duplicate or a unit of another kind is diagnosed where it
+            // is declared.
+            UnitLookup::Ambiguous(_) | UnitLookup::WrongKind(_) => {}
+        }
+    }
     let mut libraries = r.libraries;
     libraries.insert(Name::new("work"));
     Arc::new(Context {
@@ -641,6 +675,8 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         deps: r.deps,
         target,
         binds,
+        implicit,
+        standard_missing,
         issues: r.issues,
     })
 }

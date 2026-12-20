@@ -6,13 +6,48 @@
 //! unchanged; it will become a shim over these queries.
 use crate::base::{FileId, Name};
 use crate::db::{Db, Options, Origin, Project, SourceFile, parse};
-use crate::index;
-use salsa::Setter;
+use crate::index::{self, Listing};
+use salsa::{Durability, Setter};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub use crate::base::{Diagnostic, Severity};
+pub use crate::db::StdLibraries;
 pub use crate::index::{Dependency, IndexReport, UnitId, UnitInfo, UnitKind};
+
+/// The first file id reserved for bundled files. Host ids must be below it.
+pub const FIRST_BUNDLED_FILE: FileId = crate::SourceId(0xFFFF_FF00);
+
+/// One bundled standard library file: library, virtual path, text and
+/// content hash.
+struct BundledFile {
+    library: &'static str,
+    path: Arc<str>,
+    text: Arc<str>,
+    hash: u64,
+}
+
+/// The bundled STD and IEEE files in analysis order, shared by every
+/// session of the process. Paths are virtual: `<std>/standard.vhd`,
+/// `<ieee>/numeric_std-body.vhdl`.
+fn bundled_files() -> &'static [BundledFile] {
+    static FILES: OnceLock<Vec<BundledFile>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        downto_stdlib::std_2008()
+            .iter()
+            .chain(downto_stdlib::ieee_2008())
+            .map(|source| {
+                let name = source.path.rsplit('/').next().unwrap_or(source.path);
+                BundledFile {
+                    library: source.library,
+                    path: format!("<{}>/{name}", source.library).into(),
+                    text: source.text.into(),
+                    hash: downto_stdlib::content_hash(source.text),
+                }
+            })
+            .collect()
+    })
+}
 
 /// Executions of query bodies by query name.
 pub type Executions = BTreeMap<&'static str, usize>;
@@ -58,19 +93,40 @@ impl Default for Database {
 
 /// A set of source files with their logical libraries, analysed on demand
 /// and incrementally.
+///
+/// By default the project also holds the bundled STD and IEEE sources as
+/// trusted files with ids from [`FIRST_BUNDLED_FILE`]; see
+/// [`Session::set_std`].
 pub struct Session {
     db: Database,
     files: BTreeMap<FileId, SourceFile>,
+    bundled: Vec<SourceFile>,
     project: Project,
 }
 
 impl Default for Session {
     fn default() -> Self {
         let db = Database::default();
-        let project = Project::new(&db, Arc::from([]), Options::default());
+        let bundled: Vec<SourceFile> = bundled_files()
+            .iter()
+            .enumerate()
+            .map(|(i, file)| {
+                SourceFile::builder(
+                    crate::SourceId(FIRST_BUNDLED_FILE.0 + i as u32),
+                    file.path.clone(),
+                    file.text.clone(),
+                    Name::new(file.library),
+                    Origin::Bundled(file.hash),
+                )
+                .durability(Durability::HIGH)
+                .new(&db)
+            })
+            .collect();
+        let project = Project::new(&db, bundled.iter().copied().collect(), Options::default());
         Self {
             db,
             files: BTreeMap::new(),
+            bundled,
             project,
         }
     }
@@ -80,7 +136,16 @@ impl Session {
     /// Add or replace a file. `path` names it in diagnostics and dumps;
     /// `library` is its logical library, compared ignoring case. Setting an
     /// unchanged field is a no-op.
+    ///
+    /// # Panics
+    ///
+    /// If `id` is not below [`FIRST_BUNDLED_FILE`].
     pub fn set_file(&mut self, id: FileId, path: &str, library: &str, text: impl Into<Arc<str>>) {
+        assert!(
+            id < FIRST_BUNDLED_FILE,
+            "file id {} is reserved for bundled files",
+            id.0
+        );
         let text = text.into();
         let library = Name::new(library);
         if let Some(&file) = self.files.get(&id) {
@@ -107,30 +172,64 @@ impl Session {
         }
     }
 
-    /// Declare libraries the host will provide later, such as STD and IEEE
-    /// before a standard library is bundled. Units missing from them become
-    /// external dependencies instead of diagnostics.
+    /// Declare libraries the host will provide later. Units missing from
+    /// them become external dependencies instead of diagnostics.
     pub fn set_external_libraries(&mut self, libraries: &[&str]) {
         let mut names: Vec<Name> = libraries.iter().map(|l| Name::new(l)).collect();
         names.sort();
         names.dedup();
         let options = Options {
             external_libraries: names,
+            ..self.project.options(&self.db)
         };
         if self.project.options(&self.db) != options {
             self.project.set_options(&mut self.db).to(options);
         }
     }
 
+    /// Choose the standard libraries: the bundled STD and IEEE (the default)
+    /// or none, leaving STD and IEEE to the host.
+    pub fn set_std(&mut self, std: StdLibraries) {
+        let options = Options {
+            std,
+            ..self.project.options(&self.db)
+        };
+        if self.project.options(&self.db) != options {
+            self.project.set_options(&mut self.db).to(options);
+            self.sync_files();
+        }
+    }
+
     fn sync_files(&mut self) {
-        let files: Arc<[SourceFile]> = self.files.values().copied().collect();
+        let bundled: &[SourceFile] = match self.project.options(&self.db).std {
+            StdLibraries::Bundled => &self.bundled,
+            StdLibraries::None => &[],
+        };
+        let files: Arc<[SourceFile]> = self.files.values().chain(bundled).copied().collect();
         self.project.set_files(&mut self.db).to(files);
     }
 
-    /// Index every unit: dependencies, analysis order and diagnostics. The
+    /// The path of a host or bundled file.
+    pub fn path(&self, id: FileId) -> Option<Arc<str>> {
+        let file = match self.files.get(&id) {
+            Some(file) => *file,
+            None => *self
+                .bundled
+                .get(id.0.checked_sub(FIRST_BUNDLED_FILE.0)? as usize)?,
+        };
+        Some(file.path(&self.db))
+    }
+
+    /// Index the host's units: dependencies, analysis order and diagnostics.
+    /// Bundled units they reach are named in [`IndexReport::bundled`]. The
     /// result is shared and immutable.
     pub fn units(&self) -> Arc<IndexReport> {
-        index::report(&self.db, self.project)
+        index::report(&self.db, self.project, Listing::Host)
+    }
+
+    /// Like [`Session::units`], but listing every bundled unit in full too.
+    pub fn all_units(&self) -> Arc<IndexReport> {
+        index::report(&self.db, self.project, Listing::All)
     }
 
     /// Query bodies executed since the previous call, by query name. Lets
