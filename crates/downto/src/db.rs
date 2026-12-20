@@ -2,7 +2,7 @@
 //! public API; hosts use [`crate::api`].
 use crate::base::{FileId, Name};
 use crate::parser::parse_tree;
-use crate::syntax::SyntaxNode;
+use crate::syntax::{SyntaxKind, SyntaxNode};
 use crate::{Diagnostic, Source};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -37,6 +37,18 @@ pub struct Options {
     pub std: StdLibraries,
 }
 
+/// One design unit of a bundled file, as its manifest lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ManifestUnit {
+    /// The node kind of the unit: an entity, architecture, package, package
+    /// body, package instantiation, configuration or context declaration.
+    pub kind: SyntaxKind,
+    /// The unit's name; for a package body, its package.
+    pub name: Name,
+    /// The entity of an architecture, without a library.
+    pub entity: Option<Name>,
+}
+
 /// One source file and the logical library it is analysed into.
 #[salsa::input(debug)]
 pub struct SourceFile {
@@ -50,6 +62,10 @@ pub struct SourceFile {
     pub library: Name,
     #[returns(copy)]
     pub origin: Origin,
+    /// The design units of a bundled file, listed with it so that the index
+    /// need not parse the file to learn them; `None` for other files.
+    #[returns(clone)]
+    pub manifest: Option<Arc<[ManifestUnit]>>,
 }
 
 /// The complete set of sources. Files are sorted by [`FileId`].

@@ -504,6 +504,7 @@ impl UseClause<'_> {
             site,
             name: name.clone(),
             res,
+            at: None,
         });
     }
 

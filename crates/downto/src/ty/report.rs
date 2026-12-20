@@ -93,7 +93,7 @@ fn sort(list: &mut Vec<(Arc<str>, Diagnostic)>) {
 /// set of that name at the end of its declarative region after hiding by
 /// profile.
 pub fn report(db: &dyn Db, project: Project, bundled: bool, probe: &[Name]) -> TypesReport {
-    let bind = resolve::report(db, project, bundled);
+    let bind = super::narrow::bind_report(db, project, bundled);
     let mut out = TypesReport {
         diagnostics: bind.diagnostics.clone(),
         bundled: bind.bundled.clone(),

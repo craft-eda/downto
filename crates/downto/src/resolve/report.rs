@@ -89,6 +89,28 @@ fn sort(list: &mut Vec<(Arc<str>, Diagnostic)>) {
 /// Resolve every unit of the host's files, and with `bundled` also the
 /// units of bundled standard library files.
 pub fn report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
+    report_with(db, project, bundled, &|a| resolved(db, project, a))
+}
+
+/// The resolution of one arena, as name resolution gives it.
+pub fn resolved(db: &dyn Db, project: Project, arena: Arena) -> Arc<Resolved> {
+    match arena {
+        Arena::Unit(u) => resolve_unit_query(db, project, u.file, u.ast),
+        Arena::Body(b) => {
+            let (f, a, k) = split(b);
+            resolve_body_query(db, project, f, a, k)
+        }
+    }
+}
+
+/// [`report`] with the resolution of each arena taken from `results`, such
+/// as resolution narrowed by profile.
+pub fn report_with(
+    db: &dyn Db,
+    project: Project,
+    bundled: bool,
+    results: &dyn Fn(Arena) -> Arc<Resolved>,
+) -> BindReport {
     let mut out = BindReport::default();
     let index = index::report(db, project, index::Listing::Host);
     out.diagnostics.extend(index.diagnostics.iter().cloned());
@@ -118,7 +140,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
                 path.clone(),
                 s.ordinal,
             );
-            let one = unit_report(db, project, unit);
+            let one = unit_report_with(db, unit, results);
             if is_bundled {
                 for d in one.lowering.into_iter().chain(one.resolution) {
                     out.bundled.push((path.clone(), d));
@@ -324,17 +346,24 @@ pub struct UnitReport {
 
 /// Resolve one design unit and its bodies.
 pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitReport {
+    unit_report_with(db, unit, &|a| resolved(db, project, a))
+}
+
+/// [`unit_report`] with the resolution of each arena taken from `results`.
+pub fn unit_report_with(
+    db: &dyn Db,
+    unit: UnitSource,
+    results: &dyn Fn(Arena) -> Arc<Resolved>,
+) -> UnitReport {
     let file = unit.file;
     let mut out = UnitReport::default();
     let nodes = Nodes::default();
     let mut described = Described::default();
-    let mut results: Vec<Arc<Resolved>> =
-        vec![resolve_unit_query(db, project, unit.file, unit.ast)];
+    let mut arenas: Vec<Arc<Resolved>> = vec![results(Arena::Unit(unit))];
     let (_, map) = hir::decl_exprs_with_source_map(db, unit);
     let mut problems = map.problems.clone();
     for b in all_bodies(db, unit) {
-        let (f, a, k) = split(b);
-        results.push(resolve_body_query(db, project, f, a, k));
+        arenas.push(results(Arena::Body(b)));
         let (_, m) = hir::body_with_source_map(db, b);
         problems.extend(m.problems.iter().cloned());
     }
@@ -346,7 +375,7 @@ pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitRepor
         out.lowering
             .push(Diagnostic::error(p.code, span, p.message));
     }
-    for r in &results {
+    for r in &arenas {
         for u in &r.uses {
             let range = locate(db, &nodes, &u.site).map(|s| s.range).unwrap_or(0..0);
             out.uses

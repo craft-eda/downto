@@ -17,6 +17,8 @@ pub use units::{
     ContextItem, Entry, Expect, FileUnits, Seg, Target, UnitLookup, UnitMap, UnitRef, UnitStub,
     ast_id_map, file_units, library_units, lookup_unit, secondaries,
 };
+#[cfg(test)]
+pub(crate) use units::{Declared, from_manifest};
 
 use crate::base::Name;
 use crate::db::SourceFile;

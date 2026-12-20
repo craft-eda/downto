@@ -1,11 +1,17 @@
 //! VHDL-2008 standard library source text for downto.
 //!
-//! This crate supplies text only. It does not lex, parse or analyse.
+//! This crate supplies source text and static data only. It does not lex,
+//! parse or analyse.
 //! [`std_2008`] returns the project-authored STD packages and [`ieee_2008`]
 //! the IEEE packages vendored unmodified under the Apache License 2.0 in
 //! `vendor/ieee`. Both are embedded at build time. [`load_ieee_2008`] reads
 //! the same IEEE files from a directory supplied by the host instead.
 //! [`content_hash`] gives later stages a stable source identity.
+//!
+//! Each embedded file also carries a manifest, [`StdSource::units`]: the
+//! design units it declares, so an analyser can index a library without
+//! parsing every file. The analyser's tests check every manifest against its
+//! parse.
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -22,6 +28,54 @@ pub struct StdSource {
     pub path: &'static str,
     /// UTF-8 text. Each scalar denotes the ISO 8859-1 character with that code.
     pub text: &'static str,
+    /// The design units of the file, in source order.
+    pub units: &'static [DesignUnit],
+}
+
+/// The kind of a design unit listed in a manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnitKind {
+    Entity,
+    Architecture,
+    Package,
+    PackageBody,
+    PackageInstance,
+    Configuration,
+    Context,
+}
+
+/// One design unit of an embedded file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DesignUnit {
+    pub kind: UnitKind,
+    /// The unit's name in lower case; for a package body, its package.
+    pub name: &'static str,
+    /// The entity of an architecture in lower case, without a library.
+    pub entity: Option<&'static str>,
+}
+
+const fn package(name: &'static str) -> DesignUnit {
+    DesignUnit {
+        kind: UnitKind::Package,
+        name,
+        entity: None,
+    }
+}
+
+const fn body(name: &'static str) -> DesignUnit {
+    DesignUnit {
+        kind: UnitKind::PackageBody,
+        name,
+        entity: None,
+    }
+}
+
+const fn instance(name: &'static str) -> DesignUnit {
+    DesignUnit {
+        kind: UnitKind::PackageInstance,
+        name,
+        entity: None,
+    }
 }
 
 /// One standard library design file read from the host's directory.
@@ -38,20 +92,21 @@ pub struct OwnedSource {
 }
 
 macro_rules! std_source {
-    ($name:literal) => {
+    ($name:literal, $units:expr) => {
         StdSource {
             library: "std",
             name: $name,
             path: concat!("std/2008/", $name, ".vhd"),
             text: include_str!(concat!("../std/2008/", $name, ".vhd")),
+            units: $units,
         }
     };
 }
 
 static STD_2008: [StdSource; 3] = [
-    std_source!("standard"),
-    std_source!("textio"),
-    std_source!("env"),
+    std_source!("standard", &[package("standard")]),
+    std_source!("textio", &[package("textio"), body("textio")]),
+    std_source!("env", &[package("env"), body("env")]),
 ];
 
 /// STD.STANDARD, STD.TEXTIO and STD.ENV for VHDL-2008, in analysis order.
@@ -60,7 +115,7 @@ pub fn std_2008() -> &'static [StdSource] {
 }
 
 macro_rules! ieee_files {
-    ($($name:literal),* $(,)?) => {
+    ($($name:literal => [$($unit:expr),*]),* $(,)?) => {
         /// File stems of the IEEE packages in a valid analysis order.
         ///
         /// Each body directly follows its declaration. The files are named
@@ -69,32 +124,34 @@ macro_rules! ieee_files {
 
         static IEEE_2008_BYTES: [&[u8]; 22] =
             [$(include_bytes!(concat!("../vendor/ieee/", $name, ".vhdl"))),*];
+
+        static IEEE_2008_UNITS: [&[DesignUnit]; 22] = [$(&[$($unit),*]),*];
     };
 }
 
 ieee_files![
-    "std_logic_1164",
-    "std_logic_1164-body",
-    "std_logic_textio",
-    "numeric_std",
-    "numeric_std-body",
-    "numeric_std_unsigned",
-    "numeric_std_unsigned-body",
-    "numeric_bit",
-    "numeric_bit-body",
-    "numeric_bit_unsigned",
-    "numeric_bit_unsigned-body",
-    "math_real",
-    "math_real-body",
-    "math_complex",
-    "math_complex-body",
-    "fixed_float_types",
-    "fixed_generic_pkg",
-    "fixed_generic_pkg-body",
-    "fixed_pkg",
-    "float_generic_pkg",
-    "float_generic_pkg-body",
-    "float_pkg",
+    "std_logic_1164" => [package("std_logic_1164")],
+    "std_logic_1164-body" => [body("std_logic_1164")],
+    "std_logic_textio" => [package("std_logic_textio")],
+    "numeric_std" => [package("numeric_std")],
+    "numeric_std-body" => [body("numeric_std")],
+    "numeric_std_unsigned" => [package("numeric_std_unsigned")],
+    "numeric_std_unsigned-body" => [body("numeric_std_unsigned")],
+    "numeric_bit" => [package("numeric_bit")],
+    "numeric_bit-body" => [body("numeric_bit")],
+    "numeric_bit_unsigned" => [package("numeric_bit_unsigned")],
+    "numeric_bit_unsigned-body" => [body("numeric_bit_unsigned")],
+    "math_real" => [package("math_real")],
+    "math_real-body" => [body("math_real")],
+    "math_complex" => [package("math_complex")],
+    "math_complex-body" => [body("math_complex")],
+    "fixed_float_types" => [package("fixed_float_types")],
+    "fixed_generic_pkg" => [package("fixed_generic_pkg")],
+    "fixed_generic_pkg-body" => [body("fixed_generic_pkg")],
+    "fixed_pkg" => [instance("fixed_pkg")],
+    "float_generic_pkg" => [package("float_generic_pkg")],
+    "float_generic_pkg-body" => [body("float_generic_pkg")],
+    "float_pkg" => [instance("float_pkg")],
 ];
 
 /// Decodes ISO 8859-1, the VHDL character set: each byte becomes the scalar
@@ -116,11 +173,13 @@ pub fn ieee_2008() -> &'static [StdSource] {
         IEEE_2008_FILES
             .iter()
             .zip(IEEE_2008_BYTES)
-            .map(|(&name, bytes)| StdSource {
+            .zip(IEEE_2008_UNITS)
+            .map(|((&name, bytes), units)| StdSource {
                 library: "ieee",
                 name,
                 path: String::leak(format!("vendor/ieee/{name}.vhdl")),
                 text: String::leak(decode_latin1(bytes)),
+                units,
             })
             .collect()
     })

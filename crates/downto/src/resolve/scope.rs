@@ -166,6 +166,96 @@ pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
     frames
 }
 
+/// The path of named regions from the root of `arena` to `region`, as
+/// declaration keys hold it.
+pub fn region_path(
+    db: &dyn Db,
+    arena: Arena,
+    region: RegionId,
+) -> std::sync::Arc<[super::RegionSeg]> {
+    table(db, arena)
+        .region_paths
+        .get(region.0 as usize)
+        .cloned()
+        .unwrap_or_else(|| std::sync::Arc::from(Vec::new()))
+}
+
+/// Where the local declarations of a body continue: the arena and region
+/// that enclose them, as scope chains link them. None for a unit and for
+/// the concurrent statement part, whose declarations are the unit's.
+pub fn body_parent(db: &dyn Db, arena: Arena) -> Option<(Arena, RegionId)> {
+    let Arena::Body(b) = arena else {
+        return None;
+    };
+    let scope = hir::body_scope(db, b);
+    let u = b.unit();
+    let parent = scope.parent.map_or(Arena::Unit(u), Arena::Body);
+    let tree = items(db, parent);
+    let region = match (b, scope.decl) {
+        (BodyId::Concurrent(_), _) => return None,
+        (BodyId::Process(_, ast), Some(_)) => {
+            tree.tree().region_of_ast(ast).unwrap_or(scope.region)
+        }
+        (BodyId::Subprogram(..), Some(d)) => tree.tree().decl(d).region.unwrap_or(scope.region),
+        _ => scope.region,
+    };
+    Some((parent, region))
+}
+
+/// How deeply the root of an arena is nested: zero for a unit, and for a
+/// body one more than the depth of the region its declarations continue.
+pub fn arena_depth(db: &dyn Db, arena: Arena) -> u32 {
+    let mut depth = 0;
+    let mut arena = arena;
+    for _ in 0..256 {
+        let Some((parent, region)) = body_parent(db, arena) else {
+            break;
+        };
+        depth += region_path(db, parent, region).len() as u32 + 1;
+        arena = parent;
+    }
+    depth
+}
+
+/// How deeply the region declaring `key` is nested: the depth of its
+/// arena and its region path. A declaration of a deeper region hides a
+/// homograph of an enclosing one (LRM 12.3); an architecture or package
+/// body shares the depth of its primary unit.
+pub fn decl_depth(db: &dyn Db, key: &super::DeclKey) -> u32 {
+    arena_depth(db, key.arena) + key.region.len() as u32
+}
+
+/// The arenas and region paths around a place, innermost first, through
+/// the bodies that enclose it to the unit.
+pub fn enclosing(db: &dyn Db, scope: ScopeId) -> Vec<(Arena, std::sync::Arc<[super::RegionSeg]>)> {
+    let mut out = vec![(scope.arena, region_path(db, scope.arena, scope.region))];
+    let mut arena = scope.arena;
+    while let Some((parent, region)) = body_parent(db, arena) {
+        if out.len() > 256 {
+            break;
+        }
+        out.push((parent, region_path(db, parent, region)));
+        arena = parent;
+    }
+    if let Arena::Body(BodyId::Concurrent(u)) = arena {
+        out.push((Arena::Unit(u), std::sync::Arc::from(Vec::new())));
+    }
+    out
+}
+
+/// Whether `unit` is a secondary unit of `primary`: an architecture of the
+/// entity or the body of the package.
+pub fn extends(db: &dyn Db, unit: UnitSource, primary: UnitSource) -> bool {
+    let (Some(a), Some(b)) = (super::unit_id(db, unit), super::unit_id(db, primary)) else {
+        return false;
+    };
+    (a.secondary.is_some() || a.kind == UnitKind::PackageBody)
+        && a.library == b.library
+        && a.primary == b.primary
+        && b.secondary.is_none()
+        && b.kind != UnitKind::PackageBody
+}
+
 /// The primary unit whose declarative region a secondary unit extends.
 pub(crate) fn extended_unit(
     db: &dyn Db,

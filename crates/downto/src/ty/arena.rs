@@ -1265,10 +1265,43 @@ impl<'a> Typer<'a> {
         let (Some(k), Some(here)) = (&s.mark, self.current) else {
             return false;
         };
-        if k.arena != self.arena || k.instance.is_some() || !self.incompletes.contains_key(k) {
+        if k.instance.is_some() {
             return false;
         }
-        self.table.find(k).is_none_or(|full| here < full)
+        if k.arena == self.arena {
+            return self.incompletes.contains_key(k)
+                && self.table.find(k).is_none_or(|full| here < full);
+        }
+        // Inside a subprogram body declared, directly or through other
+        // subprogram bodies, in the declarative part of the type: the place
+        // is that body's declaration there.
+        let mut arena = self.arena;
+        let mut at = None;
+        while let Arena::Body(b @ hir::BodyId::Subprogram(u, _)) = arena {
+            let scope = hir::body_scope(self.db, b);
+            arena = scope.parent.map_or(Arena::Unit(u), Arena::Body);
+            at = scope.decl;
+            if arena == k.arena {
+                break;
+            }
+        }
+        let (true, Some(here)) = (arena == k.arena, at) else {
+            return false;
+        };
+        let t = table(self.db, arena);
+        if t.find(k).is_some_and(|full| here > full) {
+            return false;
+        }
+        let declared = |tree: &ItemTree| {
+            tree.decls.iter().enumerate().any(|(i, d)| {
+                matches!(d.kind, DeclKind::Type(crate::hir::TypeKind::Incomplete))
+                    && t.key(DeclId(i as u32)) == Some(k)
+            })
+        };
+        match arena {
+            Arena::Unit(u) => declared(&hir::item_tree(self.db, u)),
+            Arena::Body(b) => declared(&hir::body(self.db, b).locals),
+        }
     }
 
     /// Report a subtype its place does not admit (LRM 5.3.2.1, 5.3.3.1,

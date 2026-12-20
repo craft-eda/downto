@@ -17,6 +17,8 @@
 //!   IEEE.STD_LOGIC_1164 the language gives meaning to, by declaration.
 //! - [`hide_by_profile`] and [`overloads_at`] decide which candidates of an
 //!   overload set stay visible once profiles are known (LRM 12.3, 12.4).
+//! - [`narrowed`] applies that to every candidate set name resolution gives,
+//!   and [`bind_report`] reports resolution so narrowed.
 //!
 //! A type is identified by its declaration and the package instance it is
 //! seen through ([`Ty`]). Constraints keep their shape; their expressions
@@ -26,6 +28,7 @@ mod hiding;
 mod implicit;
 mod lang;
 mod model;
+mod narrow;
 mod report;
 
 pub use arena::{
@@ -38,6 +41,7 @@ pub use model::{
     AliasTy, Candidate, Class, ConstraintShape, DeclTy, ImplicitOp, Index, OpParam, Overload,
     Param, Profile, ResolutionInd, Signature, Subtype, Ty, TypeDef, TypeKind, Untyped, Visibility,
 };
+pub use narrow::{bind_report, narrowed, narrowed_query, unit_bind_report};
 pub use report::{TypeMetrics, TypesReport, TypesUnit, report};
 
 use crate::db::{Db, Project};
