@@ -93,3 +93,6 @@ DT-03	nested_statements_within_the_limit_parse_cleanly
 DT-03	nested_statements_beyond_the_limit_report_once
 DT-03	statement_queries_find_roles
 DT-06	corpus_parses_cleanly_and_reprints
+DT-05	std_sources_parse_cleanly_and_reprint
+DT-05	every_std_subprogram_is_marked_foreign
+DT-05	std_content_hashes_are_distinct
