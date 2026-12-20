@@ -339,3 +339,37 @@ fn statement_labels_are_coarse_and_keyed_by_name() {
     assert_eq!(decl(t, "l3").kind, DeclKind::Label(LabelClass::Process));
     assert!(matches!(decl(t, "l3").src, Src::Ast(_)));
 }
+
+/// Each name of an identifier list knows its position, so name resolution
+/// can resolve copy k with names 1..k-1 visible and name k being declared
+/// (LRM 6.4.2.1). Lists of one name are lists of one.
+#[test]
+fn identifier_lists_expose_each_names_position() {
+    let r = report(&[(
+        "p.vhd",
+        "package p is\n  constant z : integer := 0;\n  signal a, b, c : bit := '0';\n  type r is record f, g : bit; end record;\nend;\n",
+    )]);
+    let t = &unit(&r, "Package", "work.p").tree;
+    let id = |name: &str| {
+        downto::hir::DeclId(
+            t.decls
+                .iter()
+                .position(|d| d.name == Some(Name::new(name)))
+                .unwrap() as u32,
+        )
+    };
+    for (k, name) in ["a", "b", "c"].iter().enumerate() {
+        let list = t.list(id(name));
+        assert_eq!(list.first, id("a"), "{name}");
+        assert_eq!(list.position, k as u32, "{name}");
+        assert_eq!(list.len, 3, "{name}");
+        // Copy k is resolved at its own ordinal, after names 1..k-1.
+        assert_eq!(t.decl(id(name)).ordinal, t.decl(id("a")).ordinal + k as u32);
+    }
+    let z = t.list(id("z"));
+    assert_eq!((z.first, z.position, z.len), (id("z"), 0, 1));
+    let g = t.list(id("g"));
+    assert_eq!((g.first, g.position, g.len), (id("f"), 1, 2));
+    let r = t.list(id("r"));
+    assert_eq!((r.position, r.len), (0, 1));
+}
