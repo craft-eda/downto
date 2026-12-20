@@ -113,3 +113,7 @@ DT-03	ast_ids_survive_unrelated_edits
 DT-03	ast_ids_distinguish_identical_items
 DT-03	modules_import_only_lower_layers
 DT-03	layering_check_rejects_upward_and_unknown_imports
+DT-03	ast_ids_are_64_bit_hashes
+DT-03	layering_check_resolves_super_and_crate_aliases
+DT-02	latin1_sources_are_decoded
+DT-02	paths_need_not_be_utf8
