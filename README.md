@@ -143,7 +143,7 @@ Each stage is a separate test. It discovers fixtures recursively in sorted order
 ## Design
 
 - [Founding specification](docs/spec.md)
-- [Delivery plan and first issue](docs/plan.md)
+- [Delivery plan](docs/plan.md)
 - [Agent operating agreement](AGENTS.md)
 
 The owner approves scope. Agents write implementation, tests and documentation. The proposed controls below require separate configuration before autonomous merges.
