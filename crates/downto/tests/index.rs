@@ -495,3 +495,32 @@ fn host_duplicates_of_bundled_units_are_reported_at_the_host_copy() {
         Lookup::Ambiguous(2)
     ));
 }
+
+#[test]
+fn bundled_paths_are_unknown_while_standard_libraries_are_off() {
+    let mut s = Session::default();
+    assert_eq!(
+        s.path(FIRST_BUNDLED_FILE).as_deref(),
+        Some("<std>/standard.vhd")
+    );
+    s.set_std(StdLibraries::None);
+    assert_eq!(s.path(FIRST_BUNDLED_FILE), None);
+}
+
+#[test]
+fn bundled_libraries_are_never_external() {
+    let mut s = Session::default();
+    s.set_file(
+        SourceId(1),
+        "e.vhd",
+        "work",
+        "use std.textoi.all; entity e is end;",
+    );
+    s.set_external_libraries(&["std", "ieee"]);
+    let report = s.units();
+    assert!(report.external.is_empty(), "{:?}", report.external);
+    assert_eq!(codes(&s), ["DT0202"]);
+    // Without the bundled libraries the declaration applies again.
+    s.set_std(StdLibraries::None);
+    assert!(codes(&s).is_empty());
+}

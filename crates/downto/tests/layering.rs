@@ -277,6 +277,28 @@ fn layering_check_rejects_upward_and_unknown_imports() {
 }
 
 #[test]
+fn layering_check_confines_the_standard_library_crate_to_api() {
+    let roots = BTreeMap::new();
+    let spellings = [
+        "fn _a() { let _ = downto_stdlib::std_2008; }",
+        "use downto_stdlib as s;",
+        "fn _b() { let _ = ::downto_stdlib::std_2008; }",
+        "use downto_stdlib::{ieee_2008, std_2008};",
+    ];
+    for text in spellings {
+        assert_eq!(
+            violations(&["index", "context"], text, &roots).len(),
+            1,
+            "{text}"
+        );
+        assert_eq!(violations(&["db"], text, &roots).len(), 1, "{text}");
+        assert!(violations(&["api"], text, &roots).is_empty(), "{text}");
+    }
+    // Names that merely contain the crate name do not count.
+    assert!(violations(&["db"], "let my_downto_stdlib_x = 1;", &roots).is_empty());
+}
+
+#[test]
 fn layering_check_resolves_super_and_crate_aliases() {
     let roots = BTreeMap::from([("api".to_owned(), "api".to_owned())]);
     // `super::` from a top-level module names the crate root.
