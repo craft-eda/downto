@@ -33,7 +33,7 @@ Consequences:
 - Ordinary package edits do not ripple to users.
 - Instances get the identity the type stage needs, as described in 0010.
 - Candidate sets can be larger than the visible set the LRM defines until types narrow them. In particular, `overloaded(n)` may count homographs and predefined operations next to a non-overloadable declaration.
-- Two subtypes of one type used as marks are not yet duplicates.
+- Name resolution does not report two profiles as duplicates when their marks are different subtypes of one type. The type stage compares base types.
 - Inserting a homograph before existing ones re-resolves the users of the renumbered declarations.
 
 This record refines 0010 and supersedes no decision.

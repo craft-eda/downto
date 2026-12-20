@@ -7,7 +7,7 @@
 -- CHECK-NEXT: 122..123 e -> work.e@entity
 -- CHECK-NEXT: 142..149 integer -> std.standard.integer@type
 -- CHECK-NEXT: 153..154 k -> unresolved
--- CHECK: e.vhd:93..98: error[DT0200]: library inner is not visible here
+-- CHECK: e.vhd:93..98: error[DT0200]: inner is not visible in a context clause
 -- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is

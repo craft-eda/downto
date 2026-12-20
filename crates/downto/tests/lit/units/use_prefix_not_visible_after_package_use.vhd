@@ -2,7 +2,7 @@
 -- a library unit itself, without a suffix or `all`, makes no member
 -- visible.
 -- RUN: not downto units outer.vhd user.vhd 2>&1 | FileCheck %s
--- CHECK: user.vhd:20..26: error[DT0200]: library nosuch is not visible here
+-- CHECK: user.vhd:20..26: error[DT0200]: nosuch is not visible in a context clause
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: outer.vhd
 package outer is
