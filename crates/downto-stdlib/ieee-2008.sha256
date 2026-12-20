@@ -1,4 +1,5 @@
-# SHA-256 of the IEEE VHDL packages fetched by tools/fetch-ieee.sh.
+# SHA-256 of the IEEE VHDL packages fetched by tools/fetch-ieee.sh and
+# vendored unmodified in crates/downto-stdlib/vendor/ieee.
 # repository: https://opensource.ieee.org/vasg/Packages
 # commit: 16a012320947d378611cc7457f64ed76cb52bac4 (tag 1076-2019)
 # These are the upstream 1076-2019 packages, used with the VHDL-2008 profile
@@ -29,3 +30,4 @@ f6bdde6dcd120358d8ce51b2760bdffaebd2e5a0ab5267fe9f7433eec89451d9  ieee/float_gen
 093b095a30ca301968d3a3680c995fee5e59cd34b3b93bdd04bfb1e7b00002d4  ieee/float_generic_pkg-body.vhdl
 46e9f26610bd457184960dadb39c7d0e9fd5e15a7662414e5c3e2a79e377e05a  ieee/float_pkg.vhdl
 8d956265f883fafeed00f852e2b711b5f912a26fb63d643967489d198fd12e48  LICENSE
+289a4161d56ccff6812c656d737b9fff1dd38bb1db841b342f5db175dcb27dd2  AUTHORS.md

@@ -95,4 +95,6 @@ DT-03	statement_queries_find_roles
 DT-06	corpus_parses_cleanly_and_reprints
 DT-05	std_sources_parse_cleanly_and_reprint
 DT-05	every_std_subprogram_is_marked_foreign
-DT-05	std_content_hashes_are_distinct
+DT-05	std_and_ieee_content_hashes_are_distinct
+DT-05	vendored_ieee_sources_parse_cleanly_and_reprint
+DT-05	vendored_files_match_the_manifest

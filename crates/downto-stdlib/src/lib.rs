@@ -1,21 +1,24 @@
 //! VHDL-2008 standard library source text for downto.
 //!
 //! This crate supplies text only. It does not lex, parse or analyse.
-//! [`std_2008`] returns the project-authored STD packages, embedded at build
-//! time. [`load_ieee_2008`] reads the IEEE packages from a directory supplied
-//! by the host, such as one filled by `tools/fetch-ieee.sh`. No IEEE text is
-//! embedded. [`content_hash`] gives later stages a stable source identity.
+//! [`std_2008`] returns the project-authored STD packages and [`ieee_2008`]
+//! the IEEE packages vendored unmodified under the Apache License 2.0 in
+//! `vendor/ieee`. Both are embedded at build time. [`load_ieee_2008`] reads
+//! the same IEEE files from a directory supplied by the host instead.
+//! [`content_hash`] gives later stages a stable source identity.
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// One embedded standard library design file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StdSource {
-    /// Logical library, always `std`.
+    /// Logical library, `std` or `ieee`.
     pub library: &'static str,
-    /// File stem, such as `textio`.
+    /// File stem, such as `textio` or `numeric_std-body`.
     pub name: &'static str,
-    /// Path relative to the crate root, such as `std/2008/textio.vhd`.
+    /// Path relative to the crate root, such as `std/2008/textio.vhd` or
+    /// `vendor/ieee/numeric_std-body.vhdl`.
     pub path: &'static str,
     /// UTF-8 text. Each scalar denotes the ISO 8859-1 character with that code.
     pub text: &'static str,
@@ -56,11 +59,20 @@ pub fn std_2008() -> &'static [StdSource] {
     &STD_2008
 }
 
-/// File stems of the IEEE 1076-2008 packages in a valid analysis order.
-///
-/// Each body directly follows its declaration. The files are named
-/// `<stem>.vhdl`, as published upstream.
-pub const IEEE_2008_FILES: [&str; 22] = [
+macro_rules! ieee_files {
+    ($($name:literal),* $(,)?) => {
+        /// File stems of the IEEE packages in a valid analysis order.
+        ///
+        /// Each body directly follows its declaration. The files are named
+        /// `<stem>.vhdl`, as published upstream.
+        pub const IEEE_2008_FILES: [&str; 22] = [$($name),*];
+
+        static IEEE_2008_BYTES: [&[u8]; 22] =
+            [$(include_bytes!(concat!("../vendor/ieee/", $name, ".vhdl"))),*];
+    };
+}
+
+ieee_files![
     "std_logic_1164",
     "std_logic_1164-body",
     "std_logic_textio",
@@ -85,14 +97,43 @@ pub const IEEE_2008_FILES: [&str; 22] = [
     "float_pkg",
 ];
 
+/// Decodes ISO 8859-1, the VHDL character set: each byte becomes the scalar
+/// with the same code. Decoding never fails and is reversed by taking each
+/// scalar as a byte.
+fn decode_latin1(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+/// The vendored IEEE packages in the order of [`IEEE_2008_FILES`], with
+/// library `ieee`.
+///
+/// The files are ISO 8859-1 and embedded as bytes. They are decoded with the
+/// same rule as [`load_ieee_2008`] on first use and kept for the life of the
+/// process.
+pub fn ieee_2008() -> &'static [StdSource] {
+    static SOURCES: OnceLock<Vec<StdSource>> = OnceLock::new();
+    SOURCES.get_or_init(|| {
+        IEEE_2008_FILES
+            .iter()
+            .zip(IEEE_2008_BYTES)
+            .map(|(&name, bytes)| StdSource {
+                library: "ieee",
+                name,
+                path: String::leak(format!("vendor/ieee/{name}.vhdl")),
+                text: String::leak(decode_latin1(bytes)),
+            })
+            .collect()
+    })
+}
+
 /// Reads the IEEE packages present in `dir`, in the order of
 /// [`IEEE_2008_FILES`].
 ///
 /// Missing files are skipped, so the caller can tell from the result which
 /// packages are available. Any other I/O error is returned. The bytes are
-/// decoded as ISO 8859-1, the VHDL character set, which never fails. This
-/// function does not verify content. `tools/fetch-ieee.sh` checks each file
-/// against `ieee-2008.sha256`.
+/// decoded as ISO 8859-1, like [`ieee_2008`]. This function does not verify
+/// content. `tools/fetch-ieee.sh` checks each file against
+/// `ieee-2008.sha256`.
 pub fn load_ieee_2008(dir: &Path) -> io::Result<Vec<OwnedSource>> {
     let mut sources = Vec::new();
     for name in IEEE_2008_FILES {
@@ -106,7 +147,7 @@ pub fn load_ieee_2008(dir: &Path) -> io::Result<Vec<OwnedSource>> {
             library: "ieee",
             name,
             path,
-            text: bytes.iter().map(|&b| char::from(b)).collect(),
+            text: decode_latin1(&bytes),
         });
     }
     Ok(sources)
@@ -145,6 +186,24 @@ mod tests {
             content_hash(std_2008()[1].text),
             content_hash(std_2008()[2].text)
         );
+    }
+
+    #[test]
+    fn vendored_ieee_matches_the_loader() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ieee");
+        let loaded = load_ieee_2008(&dir).unwrap();
+        let embedded = ieee_2008();
+        assert_eq!(embedded.len(), IEEE_2008_FILES.len());
+        assert_eq!(loaded.len(), embedded.len());
+        for (e, l) in embedded.iter().zip(&loaded) {
+            assert_eq!(
+                (e.library, e.name, e.text),
+                (l.library, l.name, l.text.as_str())
+            );
+            assert_eq!(dir.join(format!("{}.vhdl", e.name)), l.path);
+            assert!(e.path.ends_with(&format!("/{}.vhdl", e.name)));
+        }
+        assert!(std::ptr::eq(ieee_2008(), embedded));
     }
 
     #[test]

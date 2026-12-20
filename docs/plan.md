@@ -13,7 +13,7 @@ Start DT0 independently of Craft Lit. Pin the first working runner revision when
 | DT6 | Real IEEE subset and consumer pilot | Compare pinned VHDL fixtures with GHDL and NVC and exercise an independent SiliconCraft adapter |
 | DT7 | Broader conformance and performance | Track standards coverage, generative packages, configurations, impure ROM loads and pinned design benchmarks |
 
-Standard library selection: analysis will use the `downto-stdlib` STD sources by default. A host-selected IEEE source directory will make `library ieee` available. A later `--std` CLI option will choose between them. Analysis will not access the network.
+Standard library selection: by default, analysis will use the `downto-stdlib` STD sources and the vendored IEEE packages. A host-selected IEEE source directory will be able to replace the vendored packages. A later `--std` CLI option will choose between them. Analysis will not access the network.
 
 ## Progress
 
