@@ -11,10 +11,10 @@ use super::expressions::expression;
 use super::interfaces::{generic_clause, generic_map_aspect, port_clause, port_map_aspect};
 use super::names::type_mark;
 use super::statements::{
-    assertion, at_stray_end, choices, closing_label, delay_mechanism, end_of_statement,
-    end_statement, enter_statement, label, parameter_specification, process_body,
-    selected_assignment, sensitivity_list, skip_statement, stray_end, target,
-    waveform_or_conditional,
+    assertion, at_stray_end, choices, closes_unit, closing_label, delay_mechanism,
+    end_of_statement, end_statement, enter_statement, header_keyword, label, misplaced_statement,
+    parameter_specification, process_body, selected_assignment, sensitivity_list, skip_statement,
+    stray_end, target, waveform_or_conditional,
 };
 use super::{at_hard_boundary, code, is_identifier};
 use crate::Kind;
@@ -41,7 +41,7 @@ pub(super) fn concurrent_statements(p: &mut Parser<'_>, part: Part, stops: &[Kin
             if !at_stray_end(p) {
                 break;
             }
-            stray_end(p);
+            stray_end(p, "'end' closes no open statement");
             continue;
         }
         if !enter_statement(p) {
@@ -106,6 +106,21 @@ fn concurrent_statement(p: &mut Parser<'_>, part: Part) {
         p.bump();
     }
     let start = p.current_range();
+    let sequential = match p.current() {
+        Some(Kind::While | Kind::Loop) => true,
+        Some(Kind::If | Kind::For | Kind::Case) => {
+            matches!(header_keyword(p), Some(Kind::Then | Kind::Is | Kind::Loop))
+        }
+        _ => false,
+    };
+    if sequential {
+        let kind = misplaced_statement(
+            p,
+            "a sequential statement is not allowed in a concurrent statement part",
+        );
+        m.complete(p, kind);
+        return;
+    }
     if label.is_none()
         && p.at_any(&[
             Kind::Block,
@@ -216,17 +231,28 @@ fn block_statement(p: &mut Parser<'_>, label: Option<&str>) -> SyntaxKind {
     p.eat(Kind::Is);
     if p.at_any(&[Kind::Generic, Kind::Port]) {
         let h = p.start();
-        if p.at(Kind::Generic) && !p.nth_at(1, Kind::Map) {
+        let generics = p.at(Kind::Generic) && !p.nth_at(1, Kind::Map);
+        if generics {
             generic_clause(p);
         }
         if p.at(Kind::Generic) {
+            if !generics {
+                p.error_token(
+                    code::SYNTAX,
+                    "a generic map requires a generic clause before it",
+                );
+            }
             generic_map_aspect(p, false);
             p.expect(Kind::Semicolon, "expected ';'");
         }
-        if p.at(Kind::Port) && !p.nth_at(1, Kind::Map) {
+        let ports = p.at(Kind::Port) && !p.nth_at(1, Kind::Map);
+        if ports {
             port_clause(p);
         }
         if p.at(Kind::Port) {
+            if !ports {
+                p.error_token(code::SYNTAX, "a port map requires a port clause before it");
+            }
             port_map_aspect(p);
             p.expect(Kind::Semicolon, "expected ';'");
         }
@@ -415,15 +441,41 @@ fn generate_body(p: &mut Parser<'_>, alternative: Option<Option<&str>>, stops: &
         p.expect(Kind::Begin, "expected 'begin'");
     }
     concurrent_statements(p, Part::Architecture, stops);
-    if p.at(Kind::End)
-        && (p.nth_at(1, Kind::Semicolon)
-            || (is_identifier(p.nth(1)) && p.nth_at(2, Kind::Semicolon)))
-    {
+    // `end [name] ;` before another unit or the end of input closes the
+    // enclosing unit, not this body.
+    if body_end_len(p, 0).is_some() && !closes_unit(p) {
         p.bump();
         closing_label(p, alternative.flatten());
         p.expect(Kind::Semicolon, "expected ';'");
+        // Further `end [name] ;` directly before `end generate` close nothing.
+        while let Some(len) = body_end_len(p, 0)
+            && p.nth_at(len, Kind::End)
+            && p.nth_at(len + 1, Kind::Generate)
+        {
+            p.error_token(code::SYNTAX, "'end' closes no open statement");
+            let e = p.start();
+            for _ in 1..len {
+                p.bump_quiet();
+            }
+            p.bump();
+            e.complete(p, SyntaxKind::Error);
+        }
     }
     m.complete(p, SyntaxKind::GenerateStatementBody);
+}
+
+/// The number of tokens in an `end [name] ;` at `n`, if there is one.
+fn body_end_len(p: &Parser<'_>, n: usize) -> Option<usize> {
+    if !p.nth_at(n, Kind::End) {
+        return None;
+    }
+    if p.nth_at(n + 1, Kind::Semicolon) {
+        Some(2)
+    } else if is_identifier(p.nth(n + 1)) && p.nth_at(n + 2, Kind::Semicolon) {
+        Some(3)
+    } else {
+        None
+    }
 }
 
 /// Tokens of a PSL directive or declaration through its `;`, balancing
@@ -465,8 +517,8 @@ const PSL_OPERATORS: &[&str] = &[
 /// Whether the `assert` at the cursor begins a PSL assertion rather than a
 /// VHDL concurrent assertion. Looks up to the statement's `;` for tokens that
 /// no VHDL expression contains: braces, `until`, `next`, `strong`, suffix
-/// implication and repetition operators, a clock `@`, a `|` outside
-/// parentheses, or two operands without an operator between them such as
+/// implication (`|->`, `|=>`) and repetition operators, a clock `@`, a `|`
+/// outside parentheses, or two operands without an operator between them such as
 /// `always p` or `a before b`.
 fn at_psl_assertion(p: &Parser<'_>) -> bool {
     use Kind::*;
@@ -487,7 +539,13 @@ fn at_psl_assertion(p: &Parser<'_>) -> bool {
         match k {
             Semicolon | End | Begin | Is => return false,
             LeftBrace | RightBrace | Until | Next | Strong | Property | Sequence => return true,
-            Bar if parens == 0 || matches!(next, Some(Arrow | Minus)) => return true,
+            // `|->` and `|=>`; a `|` alone separates choices inside parentheses.
+            Bar if parens == 0
+                || next == Some(Arrow)
+                || (next == Some(Minus) && p.nth_at(n + 2, Greater)) =>
+            {
+                return true;
+            }
             Minus if next == Some(Greater) => return true,
             LeftBracket if matches!(next, Some(Star | Plus | Equal | Minus)) => return true,
             At if external == 0 => return true,

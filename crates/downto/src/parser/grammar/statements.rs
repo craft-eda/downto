@@ -58,30 +58,41 @@ pub(super) fn at_stray_end(p: &Parser<'_>) -> bool {
     let Some(&own) = p.open.last() else {
         return true;
     };
+    let here = p.position();
+    if let Some((open, decided, answer)) = &*p.stray_scan.borrow()
+        && *open == p.open
+        && here + 2 <= *decided
+    {
+        return *answer;
+    }
     let mut n = 2;
-    while let Some(k) = p.nth(n) {
+    let answer = loop {
+        let Some(k) = p.nth(n) else {
+            break false;
+        };
         if k == Kind::Library {
-            return false;
+            break false;
         }
         if k == Kind::End {
             let next = p.nth(n + 1);
             if closed_construct(next) == Some(own) {
-                return true;
+                break true;
             }
             if next.is_some_and(|k| UNIT_CLOSERS.contains(&k))
                 || closed_construct(next).is_some_and(|k| p.open.contains(&k))
             {
-                return false;
+                break false;
             }
         }
         n += 1;
-    }
-    false
+    };
+    *p.stray_scan.borrow_mut() = Some((p.open.clone(), here + n, answer));
+    answer
 }
 
 /// Report and skip a stray `end keyword [label] ;` inside a statement list.
-pub(super) fn stray_end(p: &mut Parser<'_>) {
-    p.error_token(code::SYNTAX, "'end' closes no open statement");
+pub(super) fn stray_end(p: &mut Parser<'_>, message: &'static str) {
+    p.error_token(code::SYNTAX, message);
     let e = p.start();
     p.bump_quiet();
     p.bump_quiet();
@@ -110,7 +121,7 @@ fn end_message(keyword: Kind) -> &'static str {
 
 /// `end [name] ;` directly followed by the end of input or another design
 /// unit closes the enclosing design unit, not a statement.
-fn closes_unit(p: &Parser<'_>) -> bool {
+pub(super) fn closes_unit(p: &Parser<'_>) -> bool {
     let after = match (p.nth(1), p.nth(2)) {
         (Some(Kind::Semicolon), _) => 2,
         (k, Some(Kind::Semicolon)) if is_identifier(k) => 3,
@@ -167,9 +178,26 @@ pub(super) fn end_statement(p: &mut Parser<'_>, keywords: &[Kind], label: Option
         p.bump();
         e.complete(p, SyntaxKind::Error);
     }
-    if p.at(keywords[0]) {
+    if keywords == [Kind::Case, Kind::Question] && p.at(Kind::Case) && !p.nth_at(1, Kind::Question)
+    {
+        p.bump();
+        p.error(
+            code::SYNTAX,
+            "a matching case statement ends with 'end case?'",
+        );
+        p.missing_token(Kind::Question);
+    } else if p.at(keywords[0]) {
         for &k in keywords {
             p.expect(k, "expected the closing reserved word");
+        }
+        if keywords == [Kind::Case] && p.at(Kind::Question) {
+            p.error_token(
+                code::SYNTAX,
+                "only a matching case statement ends with 'end case?'",
+            );
+            let e = p.start();
+            p.bump();
+            e.complete(p, SyntaxKind::Error);
         }
     } else if closed_construct(p.current()).is_some()
         || p.current().is_some_and(|k| UNIT_CLOSERS.contains(&k))
@@ -186,7 +214,15 @@ pub(super) fn end_statement(p: &mut Parser<'_>, keywords: &[Kind], label: Option
             p.expect(k, "expected the closing reserved word");
         }
     }
-    closing_label(p, label);
+    if keywords == [Kind::For] && is_identifier(p.current()) {
+        // Block and component configurations have no closing name.
+        p.error_token(code::SYNTAX, "'end for' takes no name");
+        let c = p.start();
+        p.bump();
+        c.complete(p, SyntaxKind::ClosingName);
+    } else {
+        closing_label(p, label);
+    }
     end_of_statement(p, "expected ';'");
 }
 
@@ -340,6 +376,34 @@ fn skip_through(p: &mut Parser<'_>, terms: &[Kind]) {
     }
 }
 
+/// The reserved word that ends the header of the compound statement at the
+/// cursor: `then`, `is`, `loop` or `generate`, or None at a `;` first.
+pub(super) fn header_keyword(p: &Parser<'_>) -> Option<Kind> {
+    let mut parens = 0usize;
+    let mut n = 0;
+    while let Some(k) = p.nth(n) {
+        match k {
+            Kind::LeftParen => parens += 1,
+            Kind::RightParen => parens = parens.saturating_sub(1),
+            Kind::Then | Kind::Is | Kind::Loop | Kind::Generate if parens == 0 => {
+                return Some(k);
+            }
+            Kind::Semicolon | Kind::Begin | Kind::End => return None,
+            _ => {}
+        }
+        n += 1;
+    }
+    None
+}
+
+/// Report a statement that belongs to the other kind of statement part once
+/// and skip it with everything nested in it.
+pub(super) fn misplaced_statement(p: &mut Parser<'_>, message: &'static str) -> SyntaxKind {
+    p.error_token(code::SYNTAX, message);
+    skip_nested(p);
+    SyntaxKind::Error
+}
+
 /// A statement keyword or a name that begins a sequential statement.
 fn starts_sequential(p: &Parser<'_>) -> bool {
     use Kind::*;
@@ -375,7 +439,7 @@ pub(super) fn sequence_of_statements(p: &mut Parser<'_>, stops: &[Kind]) {
             if !at_stray_end(p) {
                 break;
             }
-            stray_end(p);
+            stray_end(p, "'end' closes no open statement");
             continue;
         }
         if !enter_statement(p) {
@@ -393,7 +457,16 @@ fn sequential_statement(p: &mut Parser<'_>) {
     }
     let m = p.start();
     let label = label(p);
+    let concurrent = match p.current() {
+        Some(Kind::Process | Kind::Block | Kind::Postponed) => true,
+        Some(Kind::If | Kind::For | Kind::Case) => header_keyword(p) == Some(Kind::Generate),
+        _ => false,
+    };
     let kind = match p.current() {
+        _ if concurrent => misplaced_statement(
+            p,
+            "a concurrent statement is not allowed in a sequence of statements",
+        ),
         Some(Kind::Wait) => wait_statement(p),
         Some(Kind::Assert) => {
             assertion(p);

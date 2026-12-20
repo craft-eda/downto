@@ -588,12 +588,16 @@ pub fn is_statement(kind: SyntaxKind) -> bool {
     )
 }
 
-/// The label of any statement node.
+/// The label of a statement node; None for any other node.
 pub fn statement_label(node: &SyntaxNode) -> Option<Label> {
+    if !is_statement(node.kind()) {
+        return None;
+    }
     child(node)
 }
 
-/// The target of an assignment statement: a name or an aggregate.
+/// The target of a signal or variable assignment, force or release: a name
+/// or an aggregate. None for any other node.
 pub fn assignment_target(node: &SyntaxNode) -> Option<SyntaxNode> {
     use SyntaxKind::*;
     match node.kind() {
@@ -603,7 +607,15 @@ pub fn assignment_target(node: &SyntaxNode) -> Option<SyntaxNode> {
         | ConcurrentSelectedSignalAssignment => {
             node_after(node, Kind::Select).filter(|n| n.kind() != Missing)
         }
-        k if is_statement(k) => first_operand(node),
+        SimpleSignalAssignment
+        | ConditionalSignalAssignment
+        | SimpleForceAssignment
+        | ConditionalForceAssignment
+        | SimpleReleaseAssignment
+        | SimpleVariableAssignment
+        | ConditionalVariableAssignment
+        | ConcurrentSimpleSignalAssignment
+        | ConcurrentConditionalSignalAssignment => first_operand(node),
         _ => None,
     }
 }
