@@ -141,6 +141,9 @@ enum Want {
     Function,
     /// The callee of a procedure call statement.
     Procedure,
+    /// The name of a labelled concurrent statement without map aspects: a
+    /// component or a procedure (LRM 11.4, 11.7.1).
+    ComponentOrProcedure,
     /// A whole operand of an expression: a value, not a type, package,
     /// label or procedure.
     Expression,
@@ -1519,7 +1522,11 @@ impl<'a> Walker<'a> {
                 self.name_at(*e, f, callee, Want::Procedure);
             }
             StmtKind::InstanceOrCall(e) => {
-                self.name(*e, f, Want::Value);
+                let callee = match self.exprs.expr(*e) {
+                    Expr::Apply { prefix, .. } => *prefix,
+                    _ => *e,
+                };
+                self.name_at(*e, f, callee, Want::ComponentOrProcedure);
             }
             StmtKind::If { branches } => {
                 for (c, b) in branches {
@@ -2124,18 +2131,22 @@ impl<'a> Walker<'a> {
             Want::Label => matches!(kind, Some(DeclKind::Label(crate::hir::LabelClass::Loop))),
             Want::Procedure => {
                 matches!(def, Def::Implicit(_))
-                    || matches!(
-                        kind,
-                        None | Some(
-                            DeclKind::Subprogram {
-                                function: false,
-                                ..
-                            } | DeclKind::InterfaceSubprogram {
-                                function: false,
-                                ..
-                            } | DeclKind::Alias { .. }
+                    || matches!(def, Def::Decl(_))
+                        && matches!(
+                            kind,
+                            None | Some(
+                                DeclKind::Subprogram {
+                                    function: false,
+                                    ..
+                                } | DeclKind::InterfaceSubprogram {
+                                    function: false,
+                                    ..
+                                } | DeclKind::Alias { .. }
+                            )
                         )
-                    )
+            }
+            Want::ComponentOrProcedure => {
+                matches!(kind, Some(DeclKind::Component)) || self.fits(def, Want::Procedure)
             }
             Want::Expression | Want::Callee => {
                 let not_value = match def {
@@ -2183,6 +2194,7 @@ impl<'a> Walker<'a> {
                 Want::Unit => "a design unit",
                 Want::Function => "a resolution function",
                 Want::Procedure => "a procedure",
+                Want::ComponentOrProcedure => "a component or a procedure",
                 Want::Expression => "a value",
                 Want::Callee => "a function, an object or a type",
                 _ => "a loop label",
