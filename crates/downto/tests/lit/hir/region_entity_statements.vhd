@@ -3,7 +3,7 @@
 -- CHECK: work.e entity e.vhd
 -- CHECK-NEXT: 0 ports
 -- CHECK-NEXT: 0 signal clk in : (subtype bit)
--- CHECK-NEXT: 1 label chk assert
+-- CHECK-NEXT: 1 label chk statement
 -- CHECK-NEXT: 2 label mon process
 -- CHECK-NEXT: 3 constant k : (subtype integer) := 2
 -- CHECK-NEXT: process mon

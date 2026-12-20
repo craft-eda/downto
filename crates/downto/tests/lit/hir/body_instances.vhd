@@ -3,12 +3,12 @@
 -- CHECK: work.e entity e.vhd
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: work.e(a) architecture e.vhd
--- CHECK-NEXT: 0 label u1 instance
--- CHECK-NEXT: 1 label u2 instance
--- CHECK-NEXT: 2 label u3 instance
--- CHECK-NEXT: 3 label u4 instance
--- CHECK-NEXT: 4 label u5 instance
--- CHECK-NEXT: 5 label u6 instance-or-call
+-- CHECK-NEXT: 0 label u1 statement
+-- CHECK-NEXT: 1 label u2 statement
+-- CHECK-NEXT: 2 label u3 statement
+-- CHECK-NEXT: 3 label u4 statement
+-- CHECK-NEXT: 4 label u5 statement
+-- CHECK-NEXT: 5 label u6 statement
 -- CHECK-NEXT: 6 signal s : (subtype bit)
 -- CHECK-NEXT: 7 signal t : (subtype bit)
 -- CHECK-NEXT: 8 signal v : (subtype bit_vector (index (downto 3 0)))

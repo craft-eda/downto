@@ -6,14 +6,13 @@
 use crate::hir::{
     Actual, Assoc, Binding, Body, Choice, Constraint, Decl, DeclData, DeclExprs, DeclKind, Delay,
     Direction, ElementAssoc, Entities, EntityAspect, EntryKind, Expr, ExprId, ExternalClass, Index,
-    Instances, InstantiatedUnit, ItemTree, ListKind, Literal, Mode, ObjectClass, Owner,
+    Instances, InstantiatedUnit, ItemTree, LabelClass, ListKind, Literal, Mode, ObjectClass, Owner,
     PackageActuals, PathKind, Purity, RegionData, RegionId, Resolution, Scheme, Seg, Sensitivity,
     SignalKind, Signals, Signature, StmtId, StmtKind, SubprogramDefault, SubprogramForm, TypeDef,
     TypeKind, Values, Waveform, Waveforms,
 };
 use crate::hir::{BodyKind, HirBody, HirReport, HirUnit};
 use crate::index::FileAstId;
-use crate::syntax::SyntaxKind;
 use std::fmt::Write as _;
 
 /// Print `report`. `filter` keeps units of one library and primary name;
@@ -28,6 +27,19 @@ use std::fmt::Write as _;
 ///   4 implicit word
 /// ```
 pub fn hir(report: &HirReport, filter: Option<(&str, &str)>, bodies: bool) -> String {
+    hir_with_digest(report, filter, bodies, false)
+}
+
+/// [`hir`], with `digest` adding a line `digest <hex>` after each unit
+/// header: a hash of the unit's item tree, declaration expressions and
+/// bodies. Units with equal lowered forms have equal digests wherever their
+/// text sits in its file.
+pub fn hir_with_digest(
+    report: &HirReport,
+    filter: Option<(&str, &str)>,
+    bodies: bool,
+    digest: bool,
+) -> String {
     let mut out = String::new();
     for unit in &report.units {
         if let Some((library, name)) = filter
@@ -36,18 +48,21 @@ pub fn hir(report: &HirReport, filter: Option<(&str, &str)>, bodies: bool) -> St
         {
             continue;
         }
-        print_unit(&mut out, unit, bodies);
+        print_unit(&mut out, unit, bodies, digest);
     }
     out
 }
 
-fn print_unit(out: &mut String, unit: &HirUnit, bodies: bool) {
+fn print_unit(out: &mut String, unit: &HirUnit, bodies: bool, with_digest: bool) {
     let id = &unit.id;
     let _ = write!(out, "{}.{}", id.library, id.primary);
     if let Some(arch) = &id.secondary {
         let _ = write!(out, "({arch})");
     }
     let _ = writeln!(out, " {} {}", id.kind.word(), unit.path);
+    if with_digest {
+        let _ = writeln!(out, "  digest {:016x}", digest(unit));
+    }
     let p = Printer {
         tree: &unit.tree,
         exprs: &unit.exprs.exprs,
@@ -158,42 +173,36 @@ fn opt_name(name: &Option<crate::base::Name>) -> String {
         .map_or_else(|| "<missing>".to_owned(), |n| n.to_string())
 }
 
-/// The word for a statement kind in label declarations.
-fn statement_word(kind: SyntaxKind) -> &'static str {
-    use SyntaxKind::*;
-    match kind {
-        ProcessStatement => "process",
-        BlockStatement => "block",
-        ComponentInstantiation => "instance",
-        AmbiguousInstantiationOrCall => "instance-or-call",
-        ConcurrentProcedureCall | ProcedureCallStatement => "call",
-        ConcurrentAssertion | AssertionStatement => "assert",
-        ConcurrentSimpleSignalAssignment
-        | ConcurrentConditionalSignalAssignment
-        | ConcurrentSelectedSignalAssignment
-        | SimpleSignalAssignment
-        | ConditionalSignalAssignment
-        | SelectedSignalAssignment => "signal-assign",
-        ForGenerate => "for-generate",
-        IfGenerate => "if-generate",
-        CaseGenerate => "case-generate",
-        PslDirective => "psl",
-        WaitStatement => "wait",
-        ReportStatement => "report",
-        SimpleForceAssignment | ConditionalForceAssignment | SelectedForceAssignment => "force",
-        SimpleReleaseAssignment => "release",
-        SimpleVariableAssignment | ConditionalVariableAssignment | SelectedVariableAssignment => {
-            "variable-assign"
-        }
-        IfStatement => "if",
-        CaseStatement => "case",
-        LoopStatement => "loop",
-        NextStatement => "next",
-        ExitStatement => "exit",
-        ReturnStatement => "return",
-        NullStatement => "null",
-        _ => "statement",
+/// The word for a label class in label declarations.
+fn label_word(class: LabelClass) -> &'static str {
+    match class {
+        LabelClass::Process => "process",
+        LabelClass::Block => "block",
+        LabelClass::Generate => "generate",
+        LabelClass::Loop => "loop",
+        LabelClass::Statement => "statement",
     }
+}
+
+/// 64-bit FNV-1a of the offset-free parts of a unit: its item tree,
+/// declaration expressions and bodies, without source maps.
+fn digest(unit: &HirUnit) -> u64 {
+    fn bodies(b: &HirBody, text: &mut String) {
+        let _ = write!(text, "{:?}{:?}{:?}", b.kind, b.name, b.body);
+        for n in &b.nested {
+            bodies(n, text);
+        }
+    }
+    let mut text = format!("{:?}{:?}", unit.tree, unit.exprs);
+    for b in &unit.bodies {
+        bodies(b, &mut text);
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 impl Printer<'_> {
@@ -619,8 +628,11 @@ impl Printer<'_> {
                     self.binding(out, binding);
                 }
             }
-            DeclKind::Label(kind) => {
-                let _ = write!(out, "label {name} {}", statement_word(*kind));
+            DeclKind::Label(class) => {
+                let _ = write!(out, "label {name} {}", label_word(*class));
+            }
+            DeclKind::Guard => {
+                let _ = write!(out, "signal {name} : boolean implicit");
             }
             DeclKind::EnumLiteral => {
                 let _ = write!(out, "literal {name}");

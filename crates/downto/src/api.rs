@@ -55,9 +55,11 @@ impl Default for Database {
                 .ingredient::<hir::lower_unit_query>()
                 .ingredient::<hir::item_tree_query>()
                 .ingredient::<hir::decl_exprs_query>()
+                .ingredient::<hir::processes_query>()
                 .ingredient::<hir::bodies_query>()
                 .ingredient::<hir::lower_body_query>()
                 .ingredient::<hir::body_query>()
+                .ingredient::<hir::body_scope_query>()
                 .build(),
             executions: Arc::default(),
         }
@@ -309,6 +311,8 @@ impl Session {
             .map(|n| self.hir_body(n, &body.locals, problems))
             .collect();
         HirBody {
+            id,
+            scope: hir::body_scope(db, id),
             kind,
             name: decl.and_then(|d| d.name.clone()),
             ast,

@@ -3,12 +3,13 @@
 -- CHECK: work.e entity e.vhd
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: work.e(a) architecture e.vhd
--- CHECK-NEXT: 0 label c signal-assign
+-- CHECK-NEXT: 0 label c statement
 -- CHECK-NEXT: 1 label b block
 -- CHECK-NEXT: 2 signal s : (subtype bit)
 -- CHECK-NEXT: 3 signal t : (subtype bit)
 -- CHECK-NEXT: 4 signal v : (subtype bit_vector (index (downto 3 0)))
 -- CHECK-NEXT: block b
+-- CHECK-NEXT: 0 signal guard : boolean implicit
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: signal-assign s <= [(after t (phys 1 ns))]
 -- CHECK-NEXT: c: signal-assign s

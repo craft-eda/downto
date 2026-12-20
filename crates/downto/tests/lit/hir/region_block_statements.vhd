@@ -11,7 +11,8 @@
 -- CHECK-NEXT: 0 constant g in : (subtype integer)
 -- CHECK-NEXT: 1 ports
 -- CHECK-NEXT: 0 signal p in : (subtype bit)
--- CHECK-NEXT: 2 signal inner : (subtype bit)
+-- CHECK-NEXT: 2 signal guard : boolean implicit
+-- CHECK-NEXT: 3 signal inner : (subtype bit)
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: b: block guard (= x '1') generic map ((=> g 3)) port map ((=> p x))
 -- CHECK-NEXT: signal-assign inner guarded <= [p]

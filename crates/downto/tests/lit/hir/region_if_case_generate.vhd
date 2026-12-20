@@ -4,8 +4,8 @@
 -- CHECK-NEXT: 0 generics
 -- CHECK-NEXT: 0 constant n in : (subtype integer) := 1
 -- CHECK-NEXT: work.e(a) architecture e.vhd
--- CHECK-NEXT: 0 label g1 if-generate
--- CHECK-NEXT: 1 label g2 case-generate
+-- CHECK-NEXT: 0 label g1 generate
+-- CHECK-NEXT: 1 label g2 generate
 -- CHECK-NEXT: alternative c1
 -- CHECK-NEXT: 0 signal s : (subtype bit)
 -- CHECK-NEXT: alternative c2

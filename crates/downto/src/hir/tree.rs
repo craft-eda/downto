@@ -7,7 +7,7 @@
 use super::StmtId;
 use crate::base::Name;
 use crate::index::{FileAstId, UnitKind};
-use crate::syntax::SyntaxKind;
+use std::collections::BTreeMap;
 
 /// Index of a region in its [`ItemTree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -19,10 +19,32 @@ pub struct DeclId(pub u32);
 
 /// Regions and declarations in source order. Region 0 is the root: the
 /// design unit, or the local declarative part of a body.
+///
+/// Lookups by AST id and child lists use an index that lowering builds once
+/// with [`ItemTree::build_index`]; a tree built by hand falls back to scans.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ItemTree {
     pub regions: Vec<Region>,
     pub decls: Vec<Decl>,
+    /// The unit this unit extends or instantiates, as written: the entity of
+    /// an architecture or configuration, the package of a package body, the
+    /// uninstantiated package of a package instantiation. None for other
+    /// units and for a body's local declarations.
+    pub target: Option<Target>,
+    index: TreeIndex,
+}
+
+/// Lookup tables derived from the regions and declarations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+struct TreeIndex {
+    built: bool,
+    region_of_ast: BTreeMap<FileAstId, RegionId>,
+    decls_of_ast: BTreeMap<FileAstId, Vec<DeclId>>,
+    children: Vec<Vec<RegionId>>,
+    /// The region whose entries contain each declaration.
+    decl_region: Vec<RegionId>,
+    /// For an interface list region, the ordinal of its entry in the parent.
+    interface_ordinal: Vec<Option<u32>>,
 }
 
 impl ItemTree {
@@ -34,40 +56,188 @@ impl ItemTree {
     pub fn decl(&self, id: DeclId) -> &Decl {
         &self.decls[id.0 as usize]
     }
-    /// The region whose owner is the syntax node `ast`: a process, block,
-    /// generate alternative or configuration item, or the region of a
-    /// declaration such as a subprogram or package.
+
+    /// The AST id that owns `region`, if any.
+    fn owner_ast(&self, region: &Region) -> Option<FileAstId> {
+        match &region.owner {
+            Owner::Process { ast: a }
+            | Owner::Block { ast: a }
+            | Owner::ForGenerate { ast: a }
+            | Owner::Alternative { ast: a, .. }
+            | Owner::BlockConfiguration { ast: a, .. }
+            | Owner::ComponentConfiguration { ast: a, .. } => Some(*a),
+            Owner::Decl(d) => match self.decl(*d).src {
+                Src::Ast(a) => Some(a),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Build the lookup index; lowering calls this once the tree is complete.
+    pub fn build_index(&mut self) {
+        let mut index = TreeIndex {
+            built: true,
+            children: vec![Vec::new(); self.regions.len()],
+            interface_ordinal: vec![None; self.regions.len()],
+            decl_region: vec![Self::ROOT; self.decls.len()],
+            ..TreeIndex::default()
+        };
+        for (i, region) in self.regions.iter().enumerate() {
+            let id = RegionId(i as u32);
+            if let Some(ast) = self.owner_ast(region) {
+                index.region_of_ast.entry(ast).or_insert(id);
+            }
+            if let Some(parent) = region.parent {
+                index.children[parent.0 as usize].push(id);
+            }
+            for entry in &region.entries {
+                match entry.kind {
+                    EntryKind::Interface(r) => {
+                        index.interface_ordinal[r.0 as usize] = Some(entry.ordinal);
+                    }
+                    EntryKind::Decl(d) => index.decl_region[d.0 as usize] = id,
+                    _ => {}
+                }
+            }
+        }
+        for (i, decl) in self.decls.iter().enumerate() {
+            if let Src::Ast(ast) = decl.src {
+                index
+                    .decls_of_ast
+                    .entry(ast)
+                    .or_default()
+                    .push(DeclId(i as u32));
+            }
+        }
+        self.index = index;
+    }
+
+    /// The region whose owner is the syntax node `ast`: a labelled process,
+    /// a block, generate alternative or configuration item, or the region of
+    /// a declaration such as a subprogram or package.
     pub fn region_of_ast(&self, ast: FileAstId) -> Option<RegionId> {
+        if self.index.built {
+            return self.index.region_of_ast.get(&ast).copied();
+        }
         self.regions
             .iter()
-            .position(|r| match &r.owner {
-                Owner::Process { ast: a }
-                | Owner::Block { ast: a }
-                | Owner::ForGenerate { ast: a }
-                | Owner::Alternative { ast: a, .. }
-                | Owner::BlockConfiguration { ast: a, .. }
-                | Owner::ComponentConfiguration { ast: a, .. } => *a == ast,
-                Owner::Decl(d) => self.decl(*d).src == Src::Ast(ast),
-                _ => false,
-            })
+            .position(|r| self.owner_ast(r) == Some(ast))
             .map(|i| RegionId(i as u32))
     }
+
     /// Declarations whose syntax node is `ast`, in order.
     pub fn decls_of_ast(&self, ast: FileAstId) -> impl Iterator<Item = DeclId> + '_ {
-        self.decls
-            .iter()
-            .enumerate()
-            .filter(move |(_, d)| d.src == Src::Ast(ast))
-            .map(|(i, _)| DeclId(i as u32))
+        let indexed = self
+            .index
+            .built
+            .then(|| self.index.decls_of_ast.get(&ast))
+            .flatten();
+        let scanned = (!self.index.built).then(|| {
+            self.decls
+                .iter()
+                .enumerate()
+                .filter(move |(_, d)| d.src == Src::Ast(ast))
+                .map(|(i, _)| DeclId(i as u32))
+        });
+        indexed
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(scanned.into_iter().flatten())
     }
+
     /// Child regions of `parent` in creation order.
     pub fn children(&self, parent: RegionId) -> impl Iterator<Item = RegionId> + '_ {
+        let indexed = self
+            .index
+            .built
+            .then(|| self.index.children.get(parent.0 as usize))
+            .flatten();
+        let scanned = (!self.index.built).then(|| {
+            self.regions
+                .iter()
+                .enumerate()
+                .filter(move |(_, r)| r.parent == Some(parent))
+                .map(|(i, _)| RegionId(i as u32))
+        });
+        indexed
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(scanned.into_iter().flatten())
+    }
+
+    /// The region whose entries contain `decl`.
+    pub fn region_of_decl(&self, decl: DeclId) -> RegionId {
+        if self.index.built {
+            return self.index.decl_region[decl.0 as usize];
+        }
         self.regions
             .iter()
-            .enumerate()
-            .filter(move |(_, r)| r.parent == Some(parent))
-            .map(|(i, _)| RegionId(i as u32))
+            .position(|r| r.entries.iter().any(|e| e.kind == EntryKind::Decl(decl)))
+            .map_or(Self::ROOT, |i| RegionId(i as u32))
     }
+
+    /// For a generic, port or parameter list, the ordinal of its
+    /// [`EntryKind::Interface`] entry in the enclosing region: name lookup
+    /// enters the list at that point of the enclosing region, so earlier
+    /// entries of the list are visible to later ones and to everything after
+    /// the entry. None for other regions.
+    pub fn interface_ordinal(&self, region: RegionId) -> Option<u32> {
+        if self.index.built {
+            return self
+                .index
+                .interface_ordinal
+                .get(region.0 as usize)
+                .copied()
+                .flatten();
+        }
+        let parent = self.region(region).parent?;
+        self.region(parent)
+            .entries
+            .iter()
+            .find_map(|e| match e.kind {
+                EntryKind::Interface(r) if r == region => Some(e.ordinal),
+                _ => None,
+            })
+    }
+
+    /// The ordinal at which the shared expressions of `decl` are resolved.
+    /// The names of an identifier list (`signal a, b : t := e;`) are
+    /// separate declarations with consecutive ordinals that share one
+    /// subtype indication and initial value; those are resolved once, at the
+    /// ordinal of the first name, so no name of the list is visible in them.
+    /// For any other declaration this is its own ordinal.
+    pub fn list_ordinal(&self, decl: DeclId) -> u32 {
+        let d = self.decl(decl);
+        match d.kind {
+            DeclKind::Constant { .. }
+            | DeclKind::Signal(_)
+            | DeclKind::Variable { .. }
+            | DeclKind::File
+            | DeclKind::InterfaceObject { .. }
+            | DeclKind::Field => d.ordinal - d.sub,
+            _ => d.ordinal,
+        }
+    }
+}
+
+/// The name of a unit, package, subprogram or object that a declaration
+/// instantiates, aliases or extends, as a syntactic path, so name
+/// resolution can build scopes from the item tree alone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Target {
+    /// The simple or selected name as written; None where the name is not
+    /// a simple or selected name (an indexed or sliced alias target, an
+    /// attribute or an external name) or is malformed.
+    pub path: Option<Vec<Seg>>,
+    /// A generic map follows: an explicit one for instantiations, or any
+    /// map for an interface package (whose kind [`DeclKind::InterfacePackage`]
+    /// records).
+    pub generic_map: bool,
+    /// A signature follows the name.
+    pub signature: bool,
 }
 
 /// One declarative region (LRM 12.1).
@@ -187,6 +357,13 @@ pub enum Src {
     Ast(FileAstId),
     /// A sequential statement of a body: its label or its loop parameter.
     Stmt(StmtId),
+    /// The label of a concurrent statement that owns no region (an
+    /// assignment, assertion, call, instance or PSL directive). The
+    /// statement is the one with this label in the concurrent body; keying
+    /// by name keeps the item tree equal when the statement's form changes.
+    Label,
+    /// Implicitly declared: the `GUARD` signal of a guarded block.
+    Implicit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -205,6 +382,9 @@ pub struct Decl {
     pub sub: u32,
     /// The region this declaration opens, if any.
     pub region: Option<RegionId>,
+    /// What a package or subprogram instantiation, interface package or
+    /// alias names. None for other declarations.
+    pub target: Option<Target>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -269,7 +449,11 @@ pub enum DeclKind {
     },
     /// A statement label, implicitly declared at the start of the
     /// declarative part of the innermost enclosing region.
-    Label(SyntaxKind),
+    Label(LabelClass),
+    /// The signal `GUARD` of type BOOLEAN that a block with a guard
+    /// condition implicitly declares (LRM 11.2), first in the block's
+    /// declarative part.
+    Guard,
     EnumLiteral,
     PhysicalUnit {
         primary: bool,
@@ -277,6 +461,22 @@ pub enum DeclKind {
     Field,
     GenerateParameter,
     LoopParameter,
+}
+
+/// What a label labels, coarsely enough that changing a statement's form
+/// keeps it: whether it owns a region of the item tree, and loops for
+/// `next` and `exit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LabelClass {
+    Process,
+    Block,
+    /// A for, if or case generate.
+    Generate,
+    /// A sequential loop statement.
+    Loop,
+    /// Any other statement: assignments, assertions, calls, instances,
+    /// sequential compound statements and PSL directives.
+    Statement,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

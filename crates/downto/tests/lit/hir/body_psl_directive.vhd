@@ -3,7 +3,7 @@
 -- CHECK: work.e entity e.vhd
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: work.e(a) architecture e.vhd
--- CHECK-NEXT: 0 label c1 psl
+-- CHECK-NEXT: 0 label c1 statement
 -- CHECK-NEXT: 1 signal s : (subtype bit)
 -- CHECK-NEXT: 2 signal t : (subtype bit)
 -- CHECK-NEXT: 3 signal v : (subtype bit_vector (index (downto 3 0)))

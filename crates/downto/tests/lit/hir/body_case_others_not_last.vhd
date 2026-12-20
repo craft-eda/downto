@@ -6,7 +6,6 @@
 -- CHECK-NEXT: 0 signal s : (subtype bit)
 -- CHECK-NEXT: 1 signal t : (subtype bit)
 -- CHECK-NEXT: 2 signal v : (subtype bit_vector (index (downto 3 0)))
--- CHECK-NEXT: process
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: process
 -- CHECK-NEXT: body process

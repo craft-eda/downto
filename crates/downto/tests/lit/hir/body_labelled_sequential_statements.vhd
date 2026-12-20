@@ -6,14 +6,13 @@
 -- CHECK-NEXT: 0 signal s : (subtype bit)
 -- CHECK-NEXT: 1 signal t : (subtype bit)
 -- CHECK-NEXT: 2 signal v : (subtype bit_vector (index (downto 3 0)))
--- CHECK-NEXT: process
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: process
 -- CHECK-NEXT: body process
 -- CHECK-NEXT: 0 label outer loop
 -- CHECK-NEXT: 1 label inner loop
--- CHECK-NEXT: 2 label chk if
--- CHECK-NEXT: 3 label w wait
+-- CHECK-NEXT: 2 label chk statement
+-- CHECK-NEXT: 3 label w statement
 -- CHECK-NEXT: 4 variable x : (subtype integer)
 -- CHECK-NEXT: outer: for parameter i in (to 0 3) loop
 -- CHECK-NEXT: inner: while true loop

@@ -2,8 +2,8 @@
 -- RUN: downto hir e.vhd | FileCheck %s
 -- CHECK: work.e entity e.vhd
 -- CHECK-NEXT: work.e(a) architecture e.vhd
--- CHECK-NEXT: 0 label g for-generate
--- CHECK-NEXT: 1 label h for-generate
+-- CHECK-NEXT: 0 label g generate
+-- CHECK-NEXT: 1 label h generate
 -- CHECK-NEXT: for-generate g
 -- CHECK-NEXT: 0 parameter i in (to 0 3)
 -- CHECK-NEXT: 1 signal t : (subtype bit)

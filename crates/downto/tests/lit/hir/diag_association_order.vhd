@@ -3,7 +3,7 @@
 -- CHECK: work.e entity e.vhd
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: work.e(a) architecture e.vhd
--- CHECK-NEXT: 0 label u instance
+-- CHECK-NEXT: 0 label u statement
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: u: instance entity work.leaf generic map ((=> w 1) 2) port map ((=> a open) b)
 -- CHECK-NEXT: e.vhd:90..91: error[DT0111]: positional association after a named association

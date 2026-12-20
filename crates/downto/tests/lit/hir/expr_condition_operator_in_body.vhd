@@ -4,7 +4,6 @@
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: work.e(a) architecture e.vhd
 -- CHECK-NEXT: 0 signal s : (subtype bit)
--- CHECK-NEXT: process
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: process
 -- CHECK-NEXT: body process

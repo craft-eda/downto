@@ -19,9 +19,9 @@ use super::stmt::{
     Waveform, Waveforms,
 };
 use super::tree::{
-    Decl, DeclId, DeclKind, Entities, EntityClass, Entry, EntryKind, Instances, ItemTree, ListKind,
-    Mode, ObjectClass, Owner, PackageActuals, Purity, Region, RegionId, Seg, SignalKind, Src,
-    SubprogramDefault, SubprogramForm, TypeKind, UseClause,
+    Decl, DeclId, DeclKind, Entities, EntityClass, Entry, EntryKind, Instances, ItemTree,
+    LabelClass, ListKind, Mode, ObjectClass, Owner, PackageActuals, Purity, Region, RegionId, Seg,
+    SignalKind, Src, SubprogramDefault, SubprogramForm, Target, TypeKind, UseClause,
 };
 use crate::Kind;
 use crate::base::Name;
@@ -138,6 +138,8 @@ pub(super) struct Lower<'a> {
     pending_labels: Vec<(DeclId, NodeKey)>,
     /// The innermost region of the statements being lowered.
     scope: RegionId,
+    /// Every process statement of the unit, in source order.
+    pub processes: Vec<FileAstId>,
 }
 
 impl<'a> Lower<'a> {
@@ -154,6 +156,7 @@ impl<'a> Lower<'a> {
             next_ordinal: Vec::new(),
             pending_labels: Vec::new(),
             scope: ItemTree::ROOT,
+            processes: Vec::new(),
         }
     }
 
@@ -211,6 +214,7 @@ impl<'a> Lower<'a> {
             ordinal,
             sub,
             region: None,
+            target: None,
         });
         self.data.push(data);
         self.tree.regions[region.0 as usize].entries.push(Entry {
@@ -248,6 +252,21 @@ impl<'a> Lower<'a> {
             self.context_item(root, &item);
         }
         let node = unit.syntax().clone();
+        self.tree.target = match kind {
+            UnitKind::Architecture | UnitKind::Configuration | UnitKind::PackageInstance => {
+                Some(Target {
+                    path: unit.target().as_ref().and_then(target_path),
+                    generic_map: child(&node, K::GenericMapAspect).is_some(),
+                    signature: false,
+                })
+            }
+            UnitKind::PackageBody => Some(Target {
+                path: defining_name(&node).map(|n| vec![Seg::Name(n)]),
+                generic_map: false,
+                signature: false,
+            }),
+            _ => None,
+        };
         match kind {
             UnitKind::Entity => {
                 self.interfaces(root, &node);
@@ -314,6 +333,15 @@ impl<'a> Lower<'a> {
     }
 
     fn use_clause(&mut self, region: RegionId, node: &SyntaxNode, context: bool) {
+        for name in node.children() {
+            let tokens: Vec<_> = name
+                .significant_tokens()
+                .filter(|t| t.kind() == Kind::StringLiteral)
+                .collect();
+            for t in tokens {
+                self.check_operator(&t);
+            }
+        }
         let names = node
             .children()
             .filter(|n| n.kind() != K::Missing)
@@ -411,8 +439,8 @@ impl<'a> Lower<'a> {
                 } else {
                     SubprogramDefault::None
                 };
-                let name = self.spec_designator(&spec);
                 let function = has_token(&spec, Kind::Function);
+                let name = self.subprogram_designator(&spec, function);
                 let result = after(&spec, Kind::Return).map(|n| self.expr(&n));
                 let d = self.decl(
                     region,
@@ -429,6 +457,7 @@ impl<'a> Lower<'a> {
             }
             K::InterfacePackageDeclaration => {
                 let name = defining_name(node);
+                let target = self.target(node, Kind::New);
                 let uninstantiated = self.expr_opt(after(node, Kind::New).as_ref());
                 let map = child(node, K::GenericMapAspect).map(|m| self.map_aspect(&m));
                 let actuals = match map.as_deref() {
@@ -450,7 +479,7 @@ impl<'a> Lower<'a> {
                     ) => PackageActuals::Default,
                     _ => PackageActuals::Map,
                 };
-                self.decl(
+                let d = self.decl(
                     region,
                     name,
                     DeclKind::InterfacePackage { actuals },
@@ -461,6 +490,7 @@ impl<'a> Lower<'a> {
                         generic_map: map,
                     },
                 );
+                self.tree.decls[d.0 as usize].target = Some(target);
             }
             _ => {}
         }
@@ -557,6 +587,7 @@ impl<'a> Lower<'a> {
             }
             K::AliasDeclaration => {
                 let name = self.checked_designator(node);
+                let path = self.target(node, Kind::Is);
                 let subtype = child(node, K::SubtypeIndication).map(|s| self.subtype(&s));
                 let target = self.expr_opt(after(node, Kind::Is).as_ref());
                 let signature = child(node, K::Signature).map(|s| self.signature(&s));
@@ -569,7 +600,8 @@ impl<'a> Lower<'a> {
                     target,
                     signature,
                 };
-                self.decl(region, name, kind, src, 0, data);
+                let d = self.decl(region, name, kind, src, 0, data);
+                self.tree.decls[d.0 as usize].target = Some(path);
             }
             K::AttributeDeclaration => {
                 let mark = self.expr_opt(after(node, Kind::Colon).as_ref());
@@ -670,12 +702,13 @@ impl<'a> Lower<'a> {
                 self.subprogram(region, &spec, form, src);
             }
             K::SubprogramInstantiation => {
-                let name = self.checked_designator(node);
                 let function = has_token(node, Kind::Function);
+                let name = self.subprogram_designator(node, function);
+                let target = self.target(node, Kind::New);
                 let uninstantiated = after(node, Kind::New).map(|n| self.expr(&n));
                 let signature = child(node, K::Signature).map(|s| self.signature(&s));
                 let generic_map = child(node, K::GenericMapAspect).map(|m| self.map_aspect(&m));
-                self.decl(
+                let d = self.decl(
                     region,
                     name,
                     DeclKind::Subprogram {
@@ -693,6 +726,7 @@ impl<'a> Lower<'a> {
                         generic_map,
                     },
                 );
+                self.tree.decls[d.0 as usize].target = Some(target);
             }
             K::PackageDeclaration => {
                 let generic = child(node, K::GenericClause).is_some();
@@ -728,9 +762,10 @@ impl<'a> Lower<'a> {
                 self.declarative_part(r, node);
             }
             K::PackageInstantiation => {
+                let target = self.target(node, Kind::New);
                 let uninstantiated = self.expr_opt(after(node, Kind::New).as_ref());
                 let generic_map = child(node, K::GenericMapAspect).map(|m| self.map_aspect(&m));
-                self.decl(
+                let d = self.decl(
                     region,
                     defining_name(node),
                     DeclKind::PackageInstance,
@@ -741,6 +776,7 @@ impl<'a> Lower<'a> {
                         generic_map,
                     },
                 );
+                self.tree.decls[d.0 as usize].target = Some(target);
             }
             _ => {}
         }
@@ -748,7 +784,9 @@ impl<'a> Lower<'a> {
 
     fn type_declaration(&mut self, region: RegionId, node: &SyntaxNode, src: Src) {
         let name = defining_name(node);
-        let definition = node.children().find(|n| n.kind() != K::DefiningName);
+        let definition = node
+            .children()
+            .find(|n| !matches!(n.kind(), K::DefiningName | K::Missing | K::Error));
         let incomplete = !has_token(node, Kind::Is);
         let (kind, data) = match definition.as_ref().map(|d| d.kind()) {
             _ if incomplete => (TypeKind::Incomplete, TypeDef::Incomplete),
@@ -931,6 +969,10 @@ impl<'a> Lower<'a> {
                 l.children()
                     .filter(|n| n.kind() == K::EntityDesignator)
                     .map(|d| {
+                        if let Some(t) = first_token(&d).filter(|t| t.kind() == Kind::StringLiteral)
+                        {
+                            self.check_operator(&t);
+                        }
                         let signature = child(&d, K::Signature).map(|s| self.signature(&s));
                         let has = signature.is_some();
                         signatures.push(signature);
@@ -976,8 +1018,31 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn spec_designator(&mut self, spec: &SyntaxNode) -> Option<Name> {
-        self.checked_designator(spec)
+    /// The designator of a subprogram specification or instantiation. Only
+    /// a function may be named by an operator symbol (LRM 4.2.1).
+    fn subprogram_designator(&mut self, node: &SyntaxNode, function: bool) -> Option<Name> {
+        if !function {
+            let token = defining(node)?;
+            if token.kind() == Kind::StringLiteral {
+                self.problem(
+                    code::NOT_AN_OPERATOR,
+                    token.text_range(),
+                    "a procedure cannot be named by an operator symbol".to_owned(),
+                );
+            }
+            return designator(&token);
+        }
+        self.checked_designator(node)
+    }
+
+    /// The name path after the token `keyword` (`new` or `is`), whether a
+    /// generic map follows, and whether a signature follows.
+    fn target(&self, node: &SyntaxNode, keyword: Kind) -> Target {
+        Target {
+            path: after(node, keyword).as_ref().and_then(target_path),
+            generic_map: child(node, K::GenericMapAspect).is_some(),
+            signature: child(node, K::Signature).is_some(),
+        }
     }
 
     /// Generic and parameter lists of a subprogram specification.
@@ -997,8 +1062,8 @@ impl<'a> Lower<'a> {
     }
 
     fn subprogram(&mut self, region: RegionId, spec: &SyntaxNode, form: SubprogramForm, src: Src) {
-        let name = self.spec_designator(spec);
         let function = has_token(spec, Kind::Function);
+        let name = self.subprogram_designator(spec, function);
         let purity = if has_token(spec, Kind::Pure) {
             Some(Purity::Pure)
         } else if has_token(spec, Kind::Impure) {
@@ -1117,16 +1182,25 @@ impl<'a> Lower<'a> {
     /// of the declarative part.
     fn labels(&mut self, region: RegionId, statements: &SyntaxNode) {
         for s in statements.children().filter(|s| is_statement(s.kind())) {
-            if let (Some(name), Some(src)) = (label_of(&s), self.src(&s)) {
-                self.decl(
-                    region,
-                    Some(name),
-                    DeclKind::Label(s.kind()),
-                    src,
-                    0,
-                    DeclData::None,
-                );
-            }
+            let Some(name) = label_of(&s) else { continue };
+            let class = label_class(s.kind());
+            // A statement that owns no region is keyed by its label alone, so
+            // that changing its form leaves the item tree unchanged.
+            let src = match class {
+                LabelClass::Statement => Src::Label,
+                _ => match self.src(&s) {
+                    Some(src) => src,
+                    None => continue,
+                },
+            };
+            self.decl(
+                region,
+                Some(name),
+                DeclKind::Label(class),
+                src,
+                0,
+                DeclData::None,
+            );
         }
     }
 
@@ -1136,12 +1210,27 @@ impl<'a> Lower<'a> {
             let Some(ast) = self.ast_id(&s) else { continue };
             match s.kind() {
                 K::ProcessStatement => {
-                    self.region(Some(region), Owner::Process { ast });
+                    self.processes.push(ast);
+                    // Only a labelled process has a region in the item tree:
+                    // adding or removing an unlabelled one is a body edit.
+                    if label_of(&s).is_some() {
+                        self.region(Some(region), Owner::Process { ast });
+                    }
                 }
                 K::BlockStatement => {
                     let r = self.region(Some(region), Owner::Block { ast });
                     if let Some(header) = child(&s, K::BlockHeader) {
                         self.interfaces(r, &header);
+                    }
+                    if has_token(&s, Kind::LeftParen) {
+                        self.decl(
+                            r,
+                            Some(Name::new("guard")),
+                            DeclKind::Guard,
+                            Src::Implicit,
+                            0,
+                            DeclData::None,
+                        );
                     }
                     self.block_body(r, &s);
                 }
@@ -1265,7 +1354,7 @@ impl<'a> Lower<'a> {
             let d = self.decl(
                 root,
                 Some(name),
-                DeclKind::Label(s.kind()),
+                DeclKind::Label(label_class(s.kind())),
                 Src::Stmt(StmtId(u32::MAX)),
                 0,
                 DeclData::None,
@@ -2187,7 +2276,10 @@ impl<'a> Lower<'a> {
                     .collect(),
             );
         }
-        match node.children().find(|n| is_name(n.kind())) {
+        match node
+            .children()
+            .find(|n| is_name(n.kind()) || n.kind() == K::OperatorSymbol)
+        {
             Some(n) => Resolution::Function(self.expr(&n)),
             None => Resolution::Missing,
         }
@@ -2329,13 +2421,30 @@ fn tick_designator(node: &SyntaxNode) -> Option<Name> {
     None
 }
 
+/// The class of the label of a statement of kind `kind`.
+fn label_class(kind: K) -> LabelClass {
+    match kind {
+        K::ProcessStatement => LabelClass::Process,
+        K::BlockStatement => LabelClass::Block,
+        K::ForGenerate | K::IfGenerate | K::CaseGenerate => LabelClass::Generate,
+        K::LoopStatement => LabelClass::Loop,
+        _ => LabelClass::Statement,
+    }
+}
+
+/// The path of a simple or selected name that names a declaration, without
+/// `all`; None for anything else.
+fn target_path(node: &SyntaxNode) -> Option<Vec<Seg>> {
+    use_path(node).filter(|segs| !segs.contains(&Seg::All))
+}
+
 /// The path of a use clause name, or None if it is not well formed.
 fn use_path(node: &SyntaxNode) -> Option<Vec<Seg>> {
     let mut segs = Vec::new();
     let mut current = node.clone();
     loop {
         match current.kind() {
-            K::SimpleName => {
+            K::SimpleName | K::OperatorSymbol => {
                 segs.push(Seg::Name(designator(&first_token(&current)?)?));
                 break;
             }

@@ -3,9 +3,9 @@
 -- CHECK: work.e entity e.vhd
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: work.e(a) architecture e.vhd
--- CHECK-NEXT: 0 label g for-generate
--- CHECK-NEXT: 1 label h if-generate
--- CHECK-NEXT: 2 label k case-generate
+-- CHECK-NEXT: 0 label g generate
+-- CHECK-NEXT: 1 label h generate
+-- CHECK-NEXT: 2 label k generate
 -- CHECK-NEXT: 3 signal s : (subtype bit)
 -- CHECK-NEXT: 4 signal t : (subtype bit)
 -- CHECK-NEXT: 5 signal v : (subtype bit_vector (index (downto 3 0)))

@@ -7,9 +7,14 @@
 //!   declaration in it, without expressions or byte offsets. This covers the
 //!   context clause, interface lists, declarative parts, nested packages,
 //!   protected types, records, components, subprogram specifications, the
-//!   labels of concurrent statements, and the regions of processes, blocks,
-//!   generate alternatives and configuration items. It excludes everything
-//!   inside a process or subprogram body other than its specification.
+//!   labels of concurrent statements, the implicit `GUARD` of guarded blocks,
+//!   and the regions of labelled processes, blocks, generate alternatives and
+//!   configuration items. It excludes everything inside a process or
+//!   subprogram body other than its specification. A label of a statement
+//!   that owns no region is keyed by name ([`Src::Label`]) and records only
+//!   its [`LabelClass`]; an unlabelled process has no region. So changing a
+//!   statement's form, or adding or removing an unlabelled process, leaves
+//!   the item tree unchanged; [`processes`] lists the process statements.
 //! - [`decl_exprs`]: the expressions of those declarations, such as subtype
 //!   indications, initial values, defaults and generic maps of instances.
 //! - [`body`] per [`BodyId`]: the statements, local declarations and
@@ -42,9 +47,9 @@ pub use stmt::{
     Values, Waveform, Waveforms,
 };
 pub use tree::{
-    Decl, DeclId, DeclKind, Entities, EntityClass, Entry, EntryKind, Instances, ItemTree, ListKind,
-    Mode, ObjectClass, Owner, PackageActuals, Purity, Region, RegionId, Seg, SignalKind, Src,
-    SubprogramDefault, SubprogramForm, TypeKind, UseClause,
+    Decl, DeclId, DeclKind, Entities, EntityClass, Entry, EntryKind, Instances, ItemTree,
+    LabelClass, ListKind, Mode, ObjectClass, Owner, PackageActuals, Purity, Region, RegionId, Seg,
+    SignalKind, Src, SubprogramDefault, SubprogramForm, Target, TypeKind, UseClause,
 };
 
 use crate::base::{Diagnostic, FileId, Name};
@@ -63,6 +68,8 @@ pub struct UnitLowering {
     pub tree: Arc<ItemTree>,
     pub exprs: Arc<DeclExprs>,
     pub map: Arc<SourceMap>,
+    /// Every process statement of the unit, in source order.
+    pub processes: Arc<[FileAstId]>,
 }
 
 /// The syntax node of an item, found through the file's AST id map.
@@ -91,7 +98,9 @@ pub fn lower_unit_query(db: &dyn Db, file: SourceFile, ast: FileAstId) -> Arc<Un
     if let (Some(node), Some(kind)) = (node, unit_kind(db, unit)) {
         lower.unit(&node, kind);
     }
+    lower.tree.build_index();
     Arc::new(UnitLowering {
+        processes: lower.processes.into(),
         tree: Arc::new(lower.tree),
         exprs: Arc::new(DeclExprs {
             exprs: lower.exprs,
@@ -134,10 +143,22 @@ pub fn decl_exprs_with_source_map(
     (lowering.exprs.clone(), lowering.map.clone())
 }
 
-/// The bodies of a unit that its item tree names: the concurrent statement
-/// part of an entity or architecture, then each process, then each
-/// subprogram body, in tree order. Bodies nested in these are listed by
-/// [`nested_bodies`]. Reads only the item tree.
+/// The process statements of a unit, labelled or not, in source order.
+/// Unchanged by edits that neither add nor remove a process.
+pub fn processes(db: &dyn Db, unit: UnitSource) -> Arc<[FileAstId]> {
+    processes_query(db, unit.file, unit.ast)
+}
+
+#[salsa::tracked(returns(clone))]
+pub fn processes_query(db: &dyn Db, file: SourceFile, ast: FileAstId) -> Arc<[FileAstId]> {
+    db.note_execution("processes");
+    lower_unit_query(db, file, ast).processes.clone()
+}
+
+/// The bodies of a unit: the concurrent statement part of an entity or
+/// architecture, then each process, then each subprogram body, in tree
+/// order. Bodies nested in these are listed by [`nested_bodies`]. Reads only
+/// the item tree and [`processes`].
 pub fn bodies(db: &dyn Db, unit: UnitSource) -> Arc<[BodyId]> {
     bodies_query(db, unit.file, unit.ast)
 }
@@ -156,10 +177,8 @@ pub fn bodies_query(db: &dyn Db, file: SourceFile, ast: FileAstId) -> Arc<[BodyI
     ) {
         out.push(BodyId::Concurrent(unit));
     }
-    for region in &tree.regions {
-        if let Owner::Process { ast } = region.owner {
-            out.push(BodyId::Process(unit, ast));
-        }
+    for &ast in processes(db, unit).iter() {
+        out.push(BodyId::Process(unit, ast));
     }
     out.extend(subprogram_bodies(&tree, unit));
     out.into()
@@ -249,7 +268,8 @@ pub fn lower_body_query(
     Arc::new((Arc::new(out), Arc::new(source)))
 }
 
-fn finish(lower: Lower<'_>, out: &mut Body) -> SourceMap {
+fn finish(mut lower: Lower<'_>, out: &mut Body) -> SourceMap {
+    lower.tree.build_index();
     out.locals = lower.tree;
     out.decl_data = lower.data;
     out.exprs = lower.exprs;
@@ -276,6 +296,94 @@ pub fn body_with_source_map(db: &dyn Db, id: BodyId) -> (Arc<Body>, Arc<SourceMa
     (lowered.0.clone(), lowered.1.clone())
 }
 
+/// Where a body sits, for connecting scopes during name resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BodyScope {
+    /// The body that encloses this one: the process or subprogram body in
+    /// whose local declarations a nested subprogram body is declared. None
+    /// for a body declared in the design unit, including in a protected
+    /// type body or a nested package of the unit.
+    pub parent: Option<BodyId>,
+    /// The region that contains the body's declaration, in the parent
+    /// body's [`Body::locals`] or else in the unit's [`item_tree`]. For an
+    /// unlabelled process, which declares nothing, the region of the
+    /// innermost block or generate around it, or the root.
+    pub region: RegionId,
+    /// The declaration of the body in that tree: the subprogram body's
+    /// specification ([`SubprogramForm::Body`]) or the label of a labelled
+    /// process. The local declarations of the body continue the region the
+    /// declaration opens ([`Decl::region`]; for a process, the
+    /// [`Owner::Process`] region found by AST id). None for a concurrent
+    /// body and an unlabelled process.
+    pub decl: Option<DeclId>,
+}
+
+/// The enclosing body, region and declaration of a body.
+pub fn body_scope(db: &dyn Db, id: BodyId) -> BodyScope {
+    let (file, unit, key) = split(id);
+    body_scope_query(db, file, unit, key)
+}
+
+#[salsa::tracked(returns(clone))]
+pub fn body_scope_query(
+    db: &dyn Db,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: BodyKey,
+) -> BodyScope {
+    db.note_execution("body_scope");
+    let id = join(file, unit_ast, key);
+    let unit = id.unit();
+    let mut scope = BodyScope {
+        parent: None,
+        region: ItemTree::ROOT,
+        decl: None,
+    };
+    let (BodyId::Process(_, ast) | BodyId::Subprogram(_, ast)) = id else {
+        return scope;
+    };
+    let Some(node) = item_node(db, unit, ast) else {
+        return scope;
+    };
+    let map = ast_id_map(db, unit.file);
+    let unit_tree = item_tree(db, unit);
+    // The innermost enclosing body, and the AST ids of the syntax around
+    // this body up to it.
+    let mut around = Vec::new();
+    for a in std::iter::successors(node.parent(), |n| n.parent()) {
+        let Some(id) = map.id(&a) else { continue };
+        if id == unit.ast {
+            break;
+        }
+        match a.kind() {
+            crate::syntax::SyntaxKind::ProcessStatement => {
+                scope.parent = Some(BodyId::Process(unit, id));
+                break;
+            }
+            crate::syntax::SyntaxKind::SubprogramBody => {
+                scope.parent = Some(BodyId::Subprogram(unit, id));
+                break;
+            }
+            _ => around.push(id),
+        }
+    }
+    let parent_body = scope.parent.map(|p| body(db, p));
+    let tree: &ItemTree = parent_body.as_deref().map_or(&unit_tree, |b| &b.locals);
+    scope.decl = tree.decls_of_ast(ast).find(|&d| match tree.decl(d).kind {
+        DeclKind::Subprogram { .. } => matches!(id, BodyId::Subprogram(..)),
+        DeclKind::Label(LabelClass::Process) => matches!(id, BodyId::Process(..)),
+        _ => false,
+    });
+    scope.region = match scope.decl {
+        Some(d) => tree.region_of_decl(d),
+        None => around
+            .iter()
+            .find_map(|&a| tree.region_of_ast(a))
+            .unwrap_or(ItemTree::ROOT),
+    };
+    scope
+}
+
 /// The kind of a lowered body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyKind {
@@ -289,6 +397,8 @@ pub enum BodyKind {
 /// One lowered body with its source map and the bodies nested in it.
 #[derive(Debug, Clone)]
 pub struct HirBody {
+    pub id: BodyId,
+    pub scope: BodyScope,
     pub kind: BodyKind,
     /// The process label or subprogram designator.
     pub name: Option<Name>,

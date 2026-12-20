@@ -217,10 +217,11 @@ fn add_files(
     Ok(paths)
 }
 
-/// `downto hir [--unit LIB.NAME] [--bodies] [--] [LIB=]PATH...`
+/// `downto hir [--unit LIB.NAME] [--bodies] [--digest] [--] [LIB=]PATH...`
 fn hir(args: &[OsString]) -> Result<ExitCode, String> {
     let mut filter = None;
     let mut bodies = false;
+    let mut digest = false;
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     let mut options = true;
     let mut args = args.iter();
@@ -242,6 +243,8 @@ fn hir(args: &[OsString]) -> Result<ExitCode, String> {
             options = false;
         } else if text == Some("--bodies") {
             bodies = true;
+        } else if text == Some("--digest") {
+            digest = true;
         } else if options && arg.as_encoded_bytes().starts_with(b"-") {
             return Err(format!("unknown option {}", arg.to_string_lossy()));
         } else {
@@ -257,7 +260,7 @@ fn hir(args: &[OsString]) -> Result<ExitCode, String> {
     let filter = filter.as_ref().map(|(l, n)| (l.as_str(), n.as_str()));
     let write = || -> io::Result<()> {
         let mut stdout = BufWriter::new(io::stdout().lock());
-        stdout.write_all(dump::hir(&report, filter, bodies).as_bytes())?;
+        stdout.write_all(dump::hir_with_digest(&report, filter, bodies, digest).as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
         for (path, d) in &report.diagnostics {
@@ -277,7 +280,7 @@ fn hir(args: &[OsString]) -> Result<ExitCode, String> {
     })
 }
 
-const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>\n       downto units [--assume-lib LIB]... [--] [LIB=]PATH...\n       downto hir [--unit LIB.NAME] [--bodies] [--] [LIB=]PATH...\n       downto lsp";
+const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>\n       downto units [--assume-lib LIB]... [--] [LIB=]PATH...\n       downto hir [--unit LIB.NAME] [--bodies] [--digest] [--] [LIB=]PATH...\n       downto lsp";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
