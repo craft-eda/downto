@@ -2,7 +2,7 @@
 use super::Session;
 use crate::SourceId as FileId;
 use crate::hir::{DeclId, DeclKind, item_tree};
-use crate::index::{UnitSource, file_units};
+use crate::index::{Declared, UnitSource, file_units, from_manifest};
 use crate::resolve::{DeclKey, table_query};
 use std::collections::BTreeMap;
 
@@ -99,5 +99,35 @@ end package body;
     assert_eq!(new.len(), old.len() + 2);
     for (what, key) in &old {
         assert_eq!(new.get(what), Some(key), "{what}");
+    }
+}
+
+/// The manifest of every bundled file lists exactly the design units its
+/// parse indexes, with the same kinds, names, entities, positions and AST
+/// ids, so indexing a bundled library without parsing it gives the same
+/// unit map. A manifest that lists units out of order, or that omits one,
+/// is told apart.
+#[test]
+fn bundled_manifests_match_the_parsed_units() {
+    let s = Session::default();
+    let db = &s.db;
+    assert_eq!(s.bundled.len(), 25);
+    for &file in &s.bundled {
+        let path = file.path(db);
+        let manifest = file.manifest(db).unwrap();
+        let parsed: Vec<Declared> = file_units(db, file)
+            .units
+            .iter()
+            .map(Declared::of_stub)
+            .collect();
+        assert_eq!(from_manifest(&manifest), Some(parsed), "{path}");
+        let mut reversed = manifest.to_vec();
+        reversed.reverse();
+        let shorter = &manifest[..manifest.len() - 1];
+        for wrong in [&reversed[..], shorter] {
+            if wrong != &manifest[..] {
+                assert_ne!(from_manifest(wrong), from_manifest(&manifest), "{path}");
+            }
+        }
     }
 }
