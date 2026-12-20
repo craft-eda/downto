@@ -295,7 +295,14 @@ fn alias(p: &mut Parser<'_>) {
         subtype_indication(p);
     }
     p.expect(Kind::Is, "expected 'is'");
-    name(p);
+    // An enumeration literal may be aliased by its character literal.
+    if p.at(Kind::CharacterLiteral) {
+        let n = p.start();
+        p.bump();
+        n.complete(p, SyntaxKind::SimpleName);
+    } else {
+        name(p);
+    }
     if p.at(Kind::LeftBracket) {
         signature(p);
     }
