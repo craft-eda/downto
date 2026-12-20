@@ -398,6 +398,32 @@ fn build(
     let mut counts: BTreeMap<(RegionId, Name), u32> = BTreeMap::new();
     let mut same: BTreeMap<(RegionId, Name, Arc<str>), u32> = BTreeMap::new();
     let mut home: Vec<RegionId> = vec![ItemTree::ROOT; n_decls];
+    // An incomplete type declaration and the full declaration that
+    // completes it declare one type (LRM 5.8): the full declaration is its
+    // identity, and names of the incomplete one denote it.
+    let mut completed_by: Vec<Option<DeclId>> = vec![None; n_decls];
+    for i in 0..n_regions {
+        let mut list: Vec<DeclId> = Vec::new();
+        collect_decls(tree, RegionId(i as u32), &mut list);
+        let mut open: BTreeMap<Name, DeclId> = BTreeMap::new();
+        for d in list {
+            let decl = tree.decl(d);
+            let Some(name) = decl.name.clone() else {
+                continue;
+            };
+            match decl.kind {
+                DeclKind::Type(TypeKind::Incomplete) => {
+                    open.entry(name).or_insert(d);
+                }
+                DeclKind::Type(_) => {
+                    if let Some(incomplete) = open.remove(&name) {
+                        completed_by[incomplete.0 as usize] = Some(d);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     for (i, &lookup) in t.lookup.iter().enumerate() {
         let r = RegionId(i as u32);
         let mut list: Vec<DeclId> = Vec::new();
@@ -407,6 +433,9 @@ fn build(
             let Some(name) = tree.decl(d).name.clone() else {
                 continue;
             };
+            if completed_by[d.0 as usize].is_some() {
+                continue;
+            }
             let c = counts.entry((lookup, name.clone())).or_default();
             ordinals[d.0 as usize] = *c;
             *c += 1;
@@ -429,6 +458,9 @@ fn build(
         let Some(name) = decl.name.clone() else {
             continue;
         };
+        if completed_by[i].is_some() {
+            continue;
+        }
         let home = home[i];
         let region = paths[home.0 as usize]
             .clone()
@@ -480,6 +512,44 @@ fn build(
                     body: form == crate::hir::SubprogramForm::Body,
                 },
             );
+        }
+    }
+    // A subprogram body completing a specification of its region is not
+    // another homograph of it.
+    type Spec = (Arc<[RegionSeg]>, Name, bool, Vec<Option<Name>>);
+    let specs: std::collections::BTreeSet<Spec> = t
+        .shapes
+        .iter()
+        .filter(|(_, s)| !s.body)
+        .filter_map(|(d, s)| {
+            let k = t.keys[d.0 as usize].as_ref()?;
+            Some((
+                k.region.clone(),
+                k.name.clone(),
+                s.function,
+                s.params.clone(),
+            ))
+        })
+        .collect();
+    for (d, s) in &t.shapes {
+        let Some(k) = t.keys[d.0 as usize].as_ref() else {
+            continue;
+        };
+        if s.body
+            && specs.contains(&(
+                k.region.clone(),
+                k.name.clone(),
+                s.function,
+                s.params.clone(),
+            ))
+            && let Some(c) = t.homographs.get_mut(&(k.region.clone(), k.name.clone()))
+        {
+            *c = c.saturating_sub(1);
+        }
+    }
+    for (i, full) in completed_by.iter().enumerate() {
+        if let Some(full) = full {
+            t.keys[i] = t.keys[full.0 as usize].clone();
         }
     }
     // Names.

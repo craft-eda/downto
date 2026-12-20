@@ -183,7 +183,11 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
                 continue;
             }
             if let Some(def) = item_def(db, arena, item) {
-                out.names.entry(name.clone()).or_default().push(def);
+                // An incomplete type and its full declaration are one.
+                let defs = out.names.entry(name.clone()).or_default();
+                if !defs.contains(&def) {
+                    defs.push(def);
+                }
             }
         }
     }

@@ -384,6 +384,49 @@ fn declaring(db: &dyn Db, frame: &Frame, name: &Name) -> bool {
     })
 }
 
+/// The deferred constant of its package that a full constant declaration
+/// of a library package body completes: a deferred constant and its full
+/// declaration declare one constant (LRM 4.8), whose identity is the
+/// deferred declaration that users of the package see.
+fn deferred_of(db: &dyn Db, frames: &[Frame], frame: &Frame, name: &Name) -> Option<Def> {
+    let Arena::Unit(u) = frame.scope.arena else {
+        return None;
+    };
+    if frame.scope.region != ItemTree::ROOT || unit_kind(db, u) != Some(UnitKind::PackageBody) {
+        return None;
+    }
+    let full = frame_items(db, frame, name)
+        .into_iter()
+        .any(|i| match i.def {
+            ItemDef::Decl(d) => matches!(
+                items(db, frame.scope.arena).tree().decl(d).kind,
+                DeclKind::Constant { deferred: false }
+            ),
+            _ => false,
+        });
+    if !full {
+        return None;
+    }
+    let package = frames.iter().find(|f| {
+        f.scope.region == ItemTree::ROOT
+            && matches!(f.scope.arena, Arena::Unit(p) if p != u && unit_kind(db, p) == Some(UnitKind::Package))
+    })?;
+    let it = items(db, package.scope.arena);
+    frame_items(db, package, name)
+        .into_iter()
+        .find_map(|i| match i.def {
+            ItemDef::Decl(d)
+                if matches!(
+                    it.tree().decl(d).kind,
+                    DeclKind::Constant { deferred: true }
+                ) =>
+            {
+                item_def(db, package.scope.arena, &i)
+            }
+            _ => None,
+        })
+}
+
 /// The core lookup over a chain of frames. `own` supplies the imports of
 /// one region while its use clauses are being resolved.
 pub(crate) fn lookup(
@@ -467,12 +510,12 @@ pub(crate) fn lookup(
                 // The latest declaration: a full type completes an
                 // incomplete one; a declaration hides the unit's own name.
                 plain.sort_by_key(|(p, _)| *p);
-                v.direct.push(
-                    plain
-                        .pop()
-                        .map(|(_, d)| d)
-                        .unwrap_or(Def::Library(name.clone())),
-                );
+                let def = plain
+                    .pop()
+                    .map(|(_, d)| d)
+                    .unwrap_or(Def::Library(name.clone()));
+                v.direct
+                    .push(deferred_of(db, frames, frame, name).unwrap_or(def));
             }
             stopped = true;
             break;

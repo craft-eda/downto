@@ -603,8 +603,8 @@ fn reject_session(files: &[common::corpus::File]) -> Session {
 
 /// The reject-corpus gate of the bind stage: every bind case is rejected by
 /// `downto bind` with a diagnostic on its defect line or on a site the
-/// manifest records for it, and its positive twin resolves with no
-/// diagnostic.
+/// manifest records for it, and the positive twin of every case of every
+/// stage resolves with no diagnostic.
 #[test]
 fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
     let (mut at_line, mut elsewhere, mut accepted) = (Vec::new(), Vec::new(), Vec::new());
@@ -633,6 +633,10 @@ fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
         } else {
             elsewhere.push(format!("{} (line {line}): {all:?}", case.name));
         }
+    }
+    // Twins are legal programs, whatever stage their case is rejected at:
+    // every one of them resolves without a diagnostic.
+    for case in common::reject::cases() {
         if let Some(twin) = case.twin() {
             let report = reject_session(&twin.files).resolve(false);
             if report.diagnostics.is_empty() {
