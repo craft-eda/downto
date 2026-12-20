@@ -522,7 +522,9 @@ fn statement_accessors_answer_only_for_their_kinds() {
 }
 
 /// Each stray `end` looks ahead for the open statement's own `end`; a run of
-/// them must not rescan the rest of the file every time.
+/// each of them is reported once. Token reads for the same shape are bounded
+/// by the input length in
+/// `parser::grammar::statements::tests::stray_end_lookahead_is_linear`.
 #[test]
 fn stray_ends_stay_linear() {
     let mut text =
@@ -530,14 +532,7 @@ fn stray_ends_stay_linear() {
     let strays = 100_000;
     text.push_str(&"end loop;\n".repeat(strays));
     text.push_str("end if; wait; end process; end;\n");
-    let start = std::time::Instant::now();
-    let r = parsed(&text);
-    let elapsed = start.elapsed();
-    assert_eq!(r.diagnostics.len(), strays);
-    assert!(
-        elapsed < std::time::Duration::from_secs(10),
-        "{elapsed:?} for {strays} stray ends"
-    );
+    assert_eq!(parsed(&text).diagnostics.len(), strays);
 }
 
 /// Stray `end`s separated by nested constructs, alternating construct kinds,

@@ -136,6 +136,14 @@ impl<'t> Parser<'t> {
 
     // ---- Lookahead ----
 
+    /// Raw index of the significant token at absolute index `i`. Every token
+    /// read goes through here, so test builds count each one as a lookahead
+    /// step and any super-linear lookahead exceeds the step budget.
+    fn raw(&self, i: usize) -> Option<usize> {
+        #[cfg(test)]
+        steps::count();
+        self.significant.get(i).copied()
+    }
     /// Index of the cursor among the significant tokens.
     pub(crate) fn position(&self) -> usize {
         self.pos
@@ -146,12 +154,10 @@ impl<'t> Parser<'t> {
     }
     /// Kind of the significant token at absolute index `i`.
     pub(crate) fn kind_at(&self, i: usize) -> Option<Kind> {
-        self.significant.get(i).map(|&t| self.tokens[t].kind)
+        self.raw(i).map(|t| self.tokens[t].kind)
     }
     pub(crate) fn nth(&self, n: usize) -> Option<Kind> {
-        self.significant
-            .get(self.pos + n)
-            .map(|&i| self.tokens[i].kind)
+        self.kind_at(self.pos + n)
     }
     pub(crate) fn current(&self) -> Option<Kind> {
         self.nth(0)
@@ -170,15 +176,13 @@ impl<'t> Parser<'t> {
     }
     /// Spelling of the nth significant token ahead.
     pub(crate) fn nth_text(&self, n: usize) -> &'t str {
-        self.significant
-            .get(self.pos + n)
-            .map_or("", |&i| &self.text[self.tokens[i].span.range.clone()])
+        self.raw(self.pos + n)
+            .map_or("", |i| &self.text[self.tokens[i].span.range.clone()])
     }
     /// Byte range of the nth significant token ahead, or the end of input.
     pub(crate) fn nth_range(&self, n: usize) -> Range<usize> {
-        self.significant
-            .get(self.pos + n)
-            .map_or(self.text.len()..self.text.len(), |&i| {
+        self.raw(self.pos + n)
+            .map_or(self.text.len()..self.text.len(), |i| {
                 self.tokens[i].span.range.clone()
             })
     }
@@ -187,8 +191,8 @@ impl<'t> Parser<'t> {
     }
     /// End of the previous significant token.
     pub(crate) fn previous_end(&self) -> usize {
-        match self.pos.checked_sub(1) {
-            Some(i) => self.tokens[self.significant[i]].span.range.end,
+        match self.pos.checked_sub(1).and_then(|i| self.raw(i)) {
+            Some(i) => self.tokens[i].span.range.end,
             None => 0,
         }
     }
@@ -197,21 +201,19 @@ impl<'t> Parser<'t> {
     }
     /// Kind of the significant token `n + 1` positions behind the cursor.
     pub(crate) fn nth_back(&self, n: usize) -> Option<Kind> {
-        let i = self.pos.checked_sub(n + 1)?;
-        Some(self.tokens[self.significant[i]].kind)
+        self.kind_at(self.pos.checked_sub(n + 1)?)
     }
     /// The current token already carries a lexical diagnostic.
     pub(crate) fn at_reported(&self) -> bool {
-        self.significant
-            .get(self.pos)
-            .is_some_and(|&i| self.malformed[i] || self.tokens[i].kind == Kind::Invalid)
+        self.raw(self.pos)
+            .is_some_and(|i| self.malformed[i] || self.tokens[i].kind == Kind::Invalid)
     }
     /// The previous significant token carries a lexical diagnostic.
     fn previous_reported(&self) -> bool {
-        self.pos.checked_sub(1).is_some_and(|i| {
-            let raw = self.significant[i];
-            self.malformed[raw] || self.tokens[raw].kind == Kind::Invalid
-        })
+        self.pos
+            .checked_sub(1)
+            .and_then(|i| self.raw(i))
+            .is_some_and(|raw| self.malformed[raw] || self.tokens[raw].kind == Kind::Invalid)
     }
 
     // ---- Events ----
@@ -467,5 +469,38 @@ impl<'t> Parser<'t> {
             }
         }
         (builder.finish(), diagnostics)
+    }
+}
+
+/// Lookahead step counting for test builds: every token read is one step, and
+/// a parse fails at the first step over its budget, so a super-linear
+/// lookahead fails quickly instead of running to completion.
+#[cfg(test)]
+pub(crate) mod steps {
+    use std::cell::Cell;
+
+    thread_local! {
+        static STEPS: Cell<usize> = const { Cell::new(0) };
+        static BUDGET: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    pub(crate) fn count() {
+        let steps = STEPS.with(|s| {
+            let steps = s.get().saturating_add(1);
+            s.set(steps);
+            steps
+        });
+        let budget = BUDGET.with(Cell::get);
+        assert!(steps <= budget, "more than {budget} lookahead steps");
+    }
+
+    /// Run `f` with a fresh count and `budget`, returning its result and the
+    /// steps it took.
+    pub(crate) fn measure<R>(budget: usize, f: impl FnOnce() -> R) -> (R, usize) {
+        STEPS.with(|s| s.set(0));
+        BUDGET.with(|b| b.set(budget));
+        let result = f();
+        BUDGET.with(|b| b.set(usize::MAX));
+        (result, STEPS.with(Cell::get))
     }
 }

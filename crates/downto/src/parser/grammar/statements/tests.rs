@@ -1,28 +1,15 @@
-//! Stray-end lookahead: an operation count that must stay linear, and a
+//! Stray-end lookahead: a token-read count that must stay linear, and a
 //! differential check of the table against the direct forward scan it
 //! replaces, over mutated fixtures and corpus designs.
 use super::{UNIT_CLOSERS, closed_construct};
-use crate::parser::core::Parser;
+use crate::parser::core::{Parser, steps};
 use crate::{Kind, Source, SourceId, parse};
 use std::cell::Cell;
 use std::path::Path;
 
 thread_local! {
-    static STEPS: Cell<usize> = const { Cell::new(0) };
-    static BUDGET: Cell<usize> = const { Cell::new(usize::MAX) };
     static CHECK: Cell<bool> = const { Cell::new(false) };
     static CHECKED: Cell<usize> = const { Cell::new(0) };
-}
-
-pub(super) fn count_step() {
-    let steps = STEPS.with(|s| {
-        s.set(s.get() + 1);
-        s.get()
-    });
-    // Fail at the first step over budget, so a quadratic lookahead fails
-    // quickly instead of running to completion.
-    let budget = BUDGET.with(Cell::get);
-    assert!(steps <= budget, "more than {budget} lookahead steps");
 }
 
 /// The forward scan that the table replaces, kept as the reference.
@@ -55,16 +42,15 @@ pub(super) fn check_against_scan(p: &Parser<'_>, own: Kind, answer: bool) {
     }
 }
 
-/// Parse `text` and count its diagnostics, failing as soon as the lookahead
-/// takes more than `budget` steps.
+/// Parse `text` and count its diagnostics, failing as soon as the parser
+/// reads more than `budget` tokens.
 fn steps_for(text: &str, budget: usize) -> usize {
-    STEPS.with(|s| s.set(0));
-    BUDGET.with(|b| b.set(budget));
-    let r = parse(Source {
-        id: SourceId(1),
-        text,
+    let (r, _) = steps::measure(budget, || {
+        parse(Source {
+            id: SourceId(1),
+            text,
+        })
     });
-    BUDGET.with(|b| b.set(usize::MAX));
     r.diagnostics.len()
 }
 
@@ -75,6 +61,9 @@ fn in_process(body: &str, n: usize) -> String {
         body.repeat(n)
     )
 }
+
+/// Token reads allowed per input byte.
+const STEPS_PER_BYTE: usize = 4;
 
 #[test]
 fn stray_end_lookahead_is_linear() {
@@ -94,6 +83,23 @@ fn stray_end_lookahead_is_linear() {
             "entity e is end;\narchitecture a of e is begin\n{}end;\n",
             "g: for i in 0 to 1 generate end loop; end case; end generate;\n".repeat(n / 2)
         ),
+        // Extra ends before generate alternatives, and long runs of them.
+            format!(
+                "entity e is end;\narchitecture a of e is begin\n{}end;\n",
+                "g: if c generate end; end; elsif d generate end; end x; else generate end; end generate;\n".repeat(n / 2)
+            ),
+            format!(
+                "entity e is end;\narchitecture a of e is begin\n{}end;\n",
+                "g: case x generate when 0 => end; end; when others => end; end; end generate;\n".repeat(n / 2)
+            ),
+            format!(
+                "entity e is end;\narchitecture a of e is begin\ng: if c generate\n{}elsif d generate end generate; end;\n",
+                "end;\n".repeat(n)
+            ),
+            format!(
+                "entity e is end;\narchitecture a of e is begin\ng: if c generate\n{}x <= y; end generate; end;\n",
+                "end;\n".repeat(n)
+            ),
         // Configurations holding stray statement ends.
         format!(
             "configuration c of e is for rtl\n{}end for; end;\n",
@@ -101,9 +107,9 @@ fn stray_end_lookahead_is_linear() {
         ),
     ];
     for text in &shapes {
-        // One table row per token plus one step per open construct per
-        // query: well under one step per byte.
-        assert!(steps_for(text, text.len()) > 0);
+        // Every token read counts, so any lookahead that rescans the input
+        // exceeds this budget. These shapes take under 2.3 reads per byte.
+        assert!(steps_for(text, STEPS_PER_BYTE * text.len()) > 0);
     }
 }
 

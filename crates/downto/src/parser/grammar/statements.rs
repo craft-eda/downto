@@ -88,8 +88,6 @@ fn ends_ahead(p: &Parser<'_>) -> Vec<[u32; END_SLOTS]> {
             }
             _ => {}
         }
-        #[cfg(test)]
-        tests::count_step();
         rows[i] = row;
     }
     rows
@@ -117,7 +115,7 @@ pub(super) fn at_stray_end(p: &Parser<'_>) -> bool {
     let mut first_other = row[BOUNDARY_SLOT];
     for &k in &p.open {
         #[cfg(test)]
-        tests::count_step();
+        crate::parser::core::steps::count();
         if k != own {
             first_other = first_other.min(row[end_slot(k)]);
         }
