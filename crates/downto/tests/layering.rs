@@ -199,7 +199,9 @@ fn violations(module_path: &[&str], text: &str, roots: &BTreeMap<String, String>
             !word(before) && !word(after)
         });
         if named && layer(home).is_some_and(|l| l > own) {
-            out.push(format!("{module} names the crate {name}, which only {home} may use"));
+            out.push(format!(
+                "{module} names the crate {name}, which only {home} may use"
+            ));
         }
     }
     for first in crate_paths(module_path, text) {

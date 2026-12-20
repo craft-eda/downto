@@ -163,6 +163,15 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
     if files.is_empty() {
         return Err("no source files".to_owned());
     }
+    if std == api::StdLibraries::Bundled
+        && let Some(lib) = external
+            .iter()
+            .find(|l| matches!(l.to_ascii_lowercase().as_str(), "std" | "ieee"))
+    {
+        return Err(format!(
+            "--assume-lib {lib} names a bundled library; add --std=none to supply it yourself"
+        ));
+    }
     let external: Vec<&str> = external.iter().map(String::as_str).collect();
     let mut session = api::Session::default();
     session.set_std(std);

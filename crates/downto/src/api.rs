@@ -173,7 +173,9 @@ impl Session {
     }
 
     /// Declare libraries the host will provide later. Units missing from
-    /// them become external dependencies instead of diagnostics.
+    /// them become external dependencies instead of diagnostics. STD and
+    /// IEEE are never external while the bundled standard libraries are in
+    /// the project.
     pub fn set_external_libraries(&mut self, libraries: &[&str]) {
         let mut names: Vec<Name> = libraries.iter().map(|l| Name::new(l)).collect();
         names.sort();
@@ -209,13 +211,15 @@ impl Session {
         self.project.set_files(&mut self.db).to(files);
     }
 
-    /// The path of a host or bundled file.
+    /// The path of a host file, or of a bundled file while the bundled
+    /// standard libraries are in the project.
     pub fn path(&self, id: FileId) -> Option<Arc<str>> {
         let file = match self.files.get(&id) {
             Some(file) => *file,
-            None => *self
+            None if self.project.options(&self.db).std == StdLibraries::Bundled => *self
                 .bundled
                 .get(id.0.checked_sub(FIRST_BUNDLED_FILE.0)? as usize)?,
+            None => return None,
         };
         Some(file.path(&self.db))
     }
