@@ -160,3 +160,35 @@ fn related_type_sites_across_buffers() {
     assert_eq!(notes[1]["location"]["uri"], b);
     assert_eq!(notes[1]["location"]["range"]["start"]["character"], 18);
 }
+
+#[test]
+fn definition_follows_name_resolution() {
+    // The literal is visible only through the implicit aliases of a type
+    // alias (LRM 6.6.3), and the constant through a package instance:
+    // navigation uses name resolution.
+    let a = "file:///types.vhd";
+    let b = "file:///user.vhd";
+    let types = "package p is type state is (idle, busy); end;\n\
+                 package q is alias st is work.p.state; end;\n\
+                 package g is generic (n : integer); constant k : integer := n; end;";
+    let user = "package i is new work.g generic map (n => 1);\n\
+                use work.q.all; use work.i.all;\n\
+                entity e is end;\n\
+                architecture a of e is signal s : st := idle; constant c : integer := k; begin end;";
+    let msgs = finish(vec![
+        json!({"id":0,"method":"initialize","params":{}}),
+        open(a, types),
+        open(b, user),
+        definition(b, 3, 41),
+        definition(b, 3, 70),
+        definition(b, 3, 34),
+    ]);
+    let jumps: Vec<&Value> = msgs.iter().filter(|m| m["id"] == "jump").collect();
+    assert_eq!(
+        jumps[0]["result"],
+        json!({"uri":a,"range":{"start":{"line":0,"character":28},"end":{"line":0,"character":32}}})
+    );
+    assert_eq!(jumps[1]["result"]["uri"], a);
+    assert_eq!(jumps[1]["result"]["range"]["start"]["line"], 2);
+    assert_eq!(jumps[2]["result"]["range"]["start"]["line"], 1);
+}

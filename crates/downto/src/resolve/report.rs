@@ -93,6 +93,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
     let index = index::report(db, project, index::Listing::Host);
     out.diagnostics.extend(index.diagnostics.iter().cloned());
     let mut keyed = Vec::new();
+    let mut graph = Vec::new();
     for &file in project.files(db).iter() {
         let path = file.path(db);
         let is_bundled = matches!(file.origin(db), Origin::Bundled(_));
@@ -131,6 +132,9 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
                     out.diagnostics.push((path.clone(), d));
                 }
             }
+            if !is_bundled && is_primary(s.kind) {
+                graph.push((key.clone(), unit, path.clone(), dependencies(db, unit, &one.uses)));
+            }
             let uses = one.uses;
             keyed.push((
                 key,
@@ -146,9 +150,161 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
     }
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
     out.units = keyed.into_iter().map(|(_, u)| u).collect();
+    graph.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, d) in dependency_cycles(db, &graph, &out.diagnostics) {
+        out.resolution.push((path.clone(), d.clone()));
+        out.diagnostics.push((path, d));
+    }
     sort(&mut out.diagnostics);
     sort(&mut out.resolution);
     sort(&mut out.bundled);
+    out
+}
+
+fn is_primary(kind: UnitKind) -> bool {
+    !matches!(kind, UnitKind::Architecture | UnitKind::PackageBody)
+}
+
+/// The primary units other than `unit` that its name uses denote or
+/// select from, each with the first use.
+fn dependencies(db: &dyn Db, unit: UnitSource, uses: &[ResolvedUse]) -> Vec<(UnitSource, Span)> {
+    let mut out: Vec<(UnitSource, Span)> = Vec::new();
+    let mut add = |u: UnitSource, range: &Range<usize>| {
+        if u != unit
+            && unit_kind(db, u).is_some_and(is_primary)
+            && !out.iter().any(|(x, _)| *x == u)
+        {
+            out.push((u, span(db, unit, range.clone())));
+        }
+    };
+    let mut def_units = |def: &Def, range: &Range<usize>| match def {
+        Def::Unit(u) => add(*u, range),
+        Def::Decl(k) | Def::Implicit(k) | Def::Alternative(k, _) => {
+            add(k.arena.unit(), range);
+            let mut instance = k.instance.clone();
+            while let Some(i) = instance {
+                instance = match &i.container {
+                    super::Container::Unit(u) => {
+                        add(*u, range);
+                        None
+                    }
+                    super::Container::Decl(c) => {
+                        add(c.arena.unit(), range);
+                        c.instance.clone()
+                    }
+                };
+            }
+        }
+        Def::Library(_) => {}
+    };
+    for u in uses {
+        match &u.res {
+            Res::Def(d) | Res::Formal(Some(d)) => def_units(d, &u.range),
+            Res::Overloaded(ds) => {
+                for d in ds.iter() {
+                    def_units(d, &u.range);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+type Node = (
+    (Name, Name, i32, Option<Name>, Arc<str>, u32),
+    UnitSource,
+    Arc<str>,
+    Vec<(UnitSource, Span)>,
+);
+
+/// Circular dependencies among primary units through names that the index
+/// does not see (LRM 13.5): one diagnostic per cycle, at the first unit's
+/// use of the next, unless the index reported the cycle.
+fn dependency_cycles(
+    db: &dyn Db,
+    graph: &[Node],
+    reported: &[(Arc<str>, Diagnostic)],
+) -> Vec<(Arc<str>, Diagnostic)> {
+    let at: std::collections::HashMap<UnitSource, usize> =
+        graph.iter().enumerate().map(|(i, n)| (n.1, i)).collect();
+    let edges: Vec<Vec<(usize, Span)>> = graph
+        .iter()
+        .map(|n| {
+            let mut e: Vec<(usize, Span)> = n
+                .3
+                .iter()
+                .filter_map(|(u, s)| Some((*at.get(u)?, s.clone())))
+                .collect();
+            e.sort_by_key(|(j, _)| *j);
+            e
+        })
+        .collect();
+    let mut out = Vec::new();
+    let mut done = vec![false; graph.len()];
+    for start in 0..graph.len() {
+        if done[start] {
+            continue;
+        }
+        // The shortest path from `start` back to itself, by breadth.
+        let mut prev: Vec<Option<usize>> = vec![None; graph.len()];
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut seen = vec![false; graph.len()];
+        let mut back = None;
+        while let Some(i) = queue.pop_front() {
+            for (j, _) in &edges[i] {
+                if *j == start {
+                    back = Some(i);
+                    break;
+                }
+                if !seen[*j] && !done[*j] {
+                    seen[*j] = true;
+                    prev[*j] = Some(i);
+                    queue.push_back(*j);
+                }
+            }
+            if back.is_some() {
+                break;
+            }
+        }
+        let Some(mut last) = back else { continue };
+        let mut cycle = vec![last];
+        while let Some(p) = prev[last] {
+            cycle.push(p);
+            last = p;
+        }
+        if *cycle.last().unwrap_or(&start) != start {
+            cycle.push(start);
+        }
+        cycle.reverse();
+        for &i in &cycle {
+            done[i] = true;
+        }
+        let ids: Vec<String> = cycle
+            .iter()
+            .chain(std::iter::once(&start))
+            .map(|&i| unit_id(db, graph[i].1).map_or_else(|| "?".to_owned(), |id| id.to_string()))
+            .collect();
+        let known = reported.iter().any(|(_, d)| {
+            d.code == index::code::DEPENDENCY_CYCLE
+                && ids.iter().all(|id| d.message.contains(id.as_str()))
+        });
+        if known {
+            continue;
+        }
+        let next = cycle.get(1).copied().unwrap_or(start);
+        let Some((_, span)) = edges[start].iter().find(|(j, _)| *j == next) else {
+            continue;
+        };
+        out.push((
+            graph[start].2.clone(),
+            Diagnostic::error(
+                index::code::DEPENDENCY_CYCLE,
+                span.clone(),
+                format!("circular dependency: {}", ids.join(" -> ")),
+            ),
+        ));
+    }
     out
 }
 

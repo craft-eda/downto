@@ -185,6 +185,21 @@ impl<'a> Walker<'a> {
     }
 
     fn record(&mut self, site: Site, name: &Name, res: Res) {
+        // A design unit naming itself through its library: it would have to
+        // be analysed before itself (LRM 13.5). Its simple name, which
+        // denotes the enclosing unit, is fine.
+        if let (Res::Def(Def::Unit(u)), Site::Expr(_, e)) = (&res, &site)
+            && *u == self.arena.unit()
+            && matches!(self.exprs.expr(*e), Expr::Selected { .. })
+        {
+            let unit = super::data::unit_id(self.db, *u)
+                .map_or_else(|| name.to_string(), |id| id.to_string());
+            self.issue(
+                crate::index::code::DEPENDENCY_CYCLE,
+                site.clone(),
+                format!("design unit {unit} depends on itself"),
+            );
+        }
         self.out.uses.push(NameUse {
             site,
             name: name.clone(),
