@@ -847,7 +847,7 @@ fix 27         exit match_scan;
 reject nvc analyse
 reject ghdl analyse
 expect nvc no visible declaration for CLEAR_SCAN
-expect ghdl exit.* must be inside a loop
+expect ghdl exit_sibling_loop\.vhd:27:[0-9]+:error: exit.* must be inside a loop
 
 case loop-label-misuse-next-process-label
 stage bind
@@ -873,7 +873,7 @@ fix 24         null;
 reject nvc analyse
 reject ghdl analyse
 expect nvc cannot use exit statement outside loop
-expect ghdl exit.* must be inside a loop
+expect ghdl exit_outside_loop\.vhd:24:[0-9]+:error: exit.* must be inside a loop
 
 case loop-label-misuse-exit-from-procedure
 stage bind
@@ -886,7 +886,7 @@ fix 22         return;
 reject nvc analyse
 reject ghdl analyse
 expect nvc no visible declaration for BYTE_LOOP
-expect ghdl exit.* must be inside a loop
+expect ghdl exit_from_procedure\.vhd:22:[0-9]+:error: exit.* must be inside a loop
 
 case loop-label-misuse-next-if-label
 stage bind
@@ -1092,12 +1092,12 @@ reject ghdl analyse
 expect nvc parameter name MSG in subprogram PUT body does not match name MESSAGE in declaration
 expect ghdl body of procedure "put" does not conform with specification at line 3:15
 
-case illegal-declarative-item-shared-non-protected
-stage bind
-class illegal-declarative-item
-file work illegal-declarative-item/shared_non_protected.vhd
+case shared-variable-not-protected-natural-in-architecture
+stage types
+class shared-variable-not-protected
+file work shared-variable-not-protected/natural_in_architecture.vhd
 top work bus_monitor_tb
-defect illegal-declarative-item/shared_non_protected.vhd 20
+defect shared-variable-not-protected/natural_in_architecture.vhd 20
 seeded   shared variable errors : natural := 0;
 fix 20   shared variable errors : counter_t;
 reject nvc analyse
@@ -1105,11 +1105,11 @@ reject ghdl analyse
 expect nvc shared variable ERRORS must have protected type
 expect ghdl type of a shared variable must be a protected type
 
-case illegal-declarative-item-shared-record-in-package
-stage bind
-class illegal-declarative-item
-file work illegal-declarative-item/shared_record_in_package.vhd
-defect illegal-declarative-item/shared_record_in_package.vhd 10
+case shared-variable-not-protected-record-in-package
+stage types
+class shared-variable-not-protected
+file work shared-variable-not-protected/record_in_package.vhd
+defect shared-variable-not-protected/record_in_package.vhd 10
 seeded   shared variable stats : stats_t;
 fix 10   constant NO_STATS : stats_t := (0, 0, 0);
 reject nvc analyse
@@ -1117,12 +1117,12 @@ reject ghdl analyse
 expect nvc shared variable STATS must have protected type
 expect ghdl type of a shared variable must be a protected type
 
-case illegal-declarative-item-shared-access-in-block
-stage bind
-class illegal-declarative-item
-file work illegal-declarative-item/shared_access_in_block.vhd
+case shared-variable-not-protected-access-in-block
+stage types
+class shared-variable-not-protected
+file work shared-variable-not-protected/access_in_block.vhd
 top work trace_buffer
-defect illegal-declarative-item/shared_access_in_block.vhd 18
+defect shared-variable-not-protected/access_in_block.vhd 18
 seeded     shared variable store : sample_ptr;
 fix 18     signal store : natural := 0;
 reject nvc analyse
@@ -1130,12 +1130,12 @@ reject ghdl analyse
 expect nvc shared variable STORE must have protected type
 expect ghdl type of a shared variable must be a protected type
 
-case illegal-declarative-item-shared-array-in-generate
-stage bind
-class illegal-declarative-item
-file work illegal-declarative-item/shared_array_in_generate.vhd
+case shared-variable-not-protected-array-in-generate
+stage types
+class shared-variable-not-protected
+file work shared-variable-not-protected/array_in_generate.vhd
 top work port_counters
-defect illegal-declarative-item/shared_array_in_generate.vhd 17
+defect shared-variable-not-protected/array_in_generate.vhd 17
 seeded     shared variable tallies : count_array;
 fix 17     signal tallies : count_array;
 reject nvc analyse
@@ -1143,12 +1143,12 @@ reject ghdl analyse
 expect nvc shared variable TALLIES must have protected type
 expect ghdl type of a shared variable must be a protected type
 
-case illegal-declarative-item-shared-in-entity
-stage bind
-class illegal-declarative-item
-file work illegal-declarative-item/shared_in_entity.vhd
+case shared-variable-not-protected-natural-in-entity
+stage types
+class shared-variable-not-protected
+file work shared-variable-not-protected/natural_in_entity.vhd
 top work watchdog
-defect illegal-declarative-item/shared_in_entity.vhd 11
+defect shared-variable-not-protected/natural_in_entity.vhd 11
 seeded   shared variable kicks : natural;
 fix 11   constant KICKS : natural := 0;
 reject nvc analyse
@@ -1156,11 +1156,11 @@ reject ghdl analyse
 expect nvc shared variable KICKS must have protected type
 expect ghdl type of a shared variable must be a protected type
 
-case illegal-declarative-item-shared-vector-in-package-body
-stage bind
-class illegal-declarative-item
-file work illegal-declarative-item/shared_vector_in_package_body.vhd
-defect illegal-declarative-item/shared_vector_in_package_body.vhd 10
+case shared-variable-not-protected-vector-in-package-body
+stage types
+class shared-variable-not-protected
+file work shared-variable-not-protected/vector_in_package_body.vhd
+defect shared-variable-not-protected/vector_in_package_body.vhd 10
 seeded   shared variable last_state : std_ulogic_vector(15 downto 0);
 fix 10   constant LAST_STATE : std_ulogic_vector(15 downto 0) := x"0000";
 reject nvc analyse
@@ -1168,12 +1168,12 @@ reject ghdl analyse
 expect nvc shared variable LAST_STATE must have protected type
 expect ghdl type of a shared variable must be a protected type
 
-case generate-misuse-parameter-variable-assignment
-stage bind
-class generate-misuse
-file work generate-misuse/parameter_variable_assignment.vhd
+case target-class-violation-generate-parameter-variable
+stage types
+class target-class-violation
+file work target-class-violation/generate_parameter_variable.vhd
 top work bit_reverse
-defect generate-misuse/parameter_variable_assignment.vhd 22
+defect target-class-violation/generate_parameter_variable.vhd 22
 seeded         i := src - i;
 fix 22         src := src - i;
 reject nvc analyse
@@ -1181,12 +1181,12 @@ reject ghdl analyse
 expect nvc target of variable assignment must be a variable name or aggregate
 expect ghdl constant "i" is not a variable to be assigned
 
-case generate-misuse-parameter-signal-assignment
-stage bind
-class generate-misuse
-file work generate-misuse/parameter_signal_assignment.vhd
+case target-class-violation-generate-parameter-signal
+stage types
+class target-class-violation
+file work target-class-violation/generate_parameter_signal.vhd
 top work lane_ids
-defect generate-misuse/parameter_signal_assignment.vhd 20
+defect target-class-violation/generate_parameter_signal.vhd 20
 seeded         lane <= ids;
 fix 20         assert lane = lane severity note;
 reject nvc analyse
@@ -1194,12 +1194,12 @@ reject ghdl analyse
 expect nvc target of signal assignment must be a signal name or aggregate
 expect ghdl target \(constant "lane"\) is not a signal
 
-case generate-misuse-parameter-as-variable-actual
-stage bind
-class generate-misuse
-file work generate-misuse/parameter_as_variable_actual.vhd
+case parameter-class-mismatch-generate-parameter-variable-actual
+stage types
+class parameter-class-mismatch
+file work parameter-class-mismatch/generate_parameter_variable_actual.vhd
 top work tap_select
-defect generate-misuse/parameter_as_variable_actual.vhd 26
+defect parameter-class-mismatch/generate_parameter_variable_actual.vhd 26
 seeded         wrap(t, TAPS);
 fix 26         wrap(src, TAPS);
 reject nvc analyse
@@ -1207,12 +1207,12 @@ reject ghdl analyse
 expect nvc actual for formal IDX with class VARIABLE must be a name denoting a variable
 expect ghdl variable parameter must be a variable
 
-case generate-misuse-parameter-in-sensitivity
-stage bind
-class generate-misuse
-file work generate-misuse/parameter_in_sensitivity.vhd
+case sensitivity-misuse-generate-parameter
+stage types
+class sensitivity-misuse
+file work sensitivity-misuse/generate_parameter.vhd
 top work edge_detect
-defect generate-misuse/parameter_in_sensitivity.vhd 17
+defect sensitivity-misuse/generate_parameter.vhd 17
 seeded     detect : process (clk, ch) is
 fix 17     detect : process (clk) is
 reject nvc analyse
@@ -1220,12 +1220,12 @@ reject ghdl analyse
 expect nvc name CH in sensitivity list is not a signal
 expect ghdl "ch" is neither a signal nor a port
 
-case generate-misuse-parameter-as-port-actual
-stage bind
-class generate-misuse
-file work generate-misuse/parameter_as_port_actual.vhd
+case port-map-mismatch-generate-parameter-out-actual
+stage types
+class port-map-mismatch
+file work port-map-mismatch/generate_parameter_out_actual.vhd
 top work tag_array
-defect generate-misuse/parameter_as_port_actual.vhd 27
+defect port-map-mismatch/generate_parameter_out_actual.vhd 27
 seeded       port map (clk => clk, tag => n);
 fix 27       port map (clk => clk, tag => tags(n));
 reject nvc analyse
@@ -1233,25 +1233,12 @@ reject ghdl analyse
 expect nvc actual associated with port TAG of mode OUT must be a static signal name or OPEN
 expect ghdl only 'in' ports may be associated with expression
 
-case generate-misuse-nonstatic-for-range
-stage bind
-class generate-misuse
-file work generate-misuse/nonstatic_for_range.vhd
-top work enable_mask
-defect generate-misuse/nonstatic_for_range.vhd 16
-seeded   bits : for b in 0 to active - 1 generate
-fix 16   bits : for b in 0 to WIDTH - 1 generate
-reject nvc analyse
-reject ghdl analyse
-expect nvc range of generate statement must be static
-expect ghdl range must be a static discrete range
-
-case generate-misuse-nonstatic-if-condition
-stage bind
-class generate-misuse
-file work generate-misuse/nonstatic_if_condition.vhd
+case non-static-required-generate-if-condition
+stage eval
+class non-static-required
+file work non-static-required/generate_if_condition.vhd
 top work bypass_reg
-defect generate-misuse/nonstatic_if_condition.vhd 16
+defect non-static-required/generate_if_condition.vhd 16
 seeded   stage : if bypass = '0' generate
 fix 16   stage : if PIPELINED generate
 reject nvc analyse
@@ -4248,11 +4235,11 @@ reject ghdl analyse
 expect nvc class of object SPI_SLAVE is entity not architecture
 expect ghdl entity "spi_slave" is not of class 'architecture'
 
-case attribute-specification-misuse-used-before-spec
-stage types
-class attribute-specification-misuse
-file work attribute-specification-misuse/used_before_spec.vhd
-defect attribute-specification-misuse/used_before_spec.vhd 15
+case use-before-declaration-attribute-specification
+stage bind
+class use-before-declaration
+file work use-before-declaration/attribute_specification.vhd
+defect use-before-declaration/attribute_specification.vhd 15
 seeded   constant PERIOD : natural := count'scrub_period;
 fix 15   constant PERIOD : natural := 1024;
 reject nvc analyse
@@ -4308,7 +4295,7 @@ fix 26       when "11" => cs_ext <= '1'; when others => null;
 reject nvc analyse
 reject ghdl analyse
 expect nvc choices cover only 4 of 81 possible values
-expect ghdl missing choice\(s\)
+expect ghdl slv_decoder\.vhd:23:[0-9]+:error: missing choice\(s\)
 
 case missing-choice-int-range
 stage eval
@@ -4360,7 +4347,7 @@ fix 19       when "110" => segs <= "1111101"; when "111" => segs <= "0000111";
 reject nvc analyse
 reject ghdl analyse
 expect nvc choices cover only 7 of 8 possible values
-expect ghdl missing choice\(s\)
+expect ghdl bit_vector\.vhd:13:[0-9]+:error: missing choice\(s\)
 
 case duplicate-choice-fsm-twice
 stage eval
@@ -4614,7 +4601,7 @@ fix 8   constant OFFSET_LSB : natural  := 0;
 reject nvc analyse
 reject ghdl elaborate
 expect nvc value -1 outside of NATURAL range 0 to 2147483647 for constant OFFSET_LSB
-expect ghdl static expression violates bounds
+expect ghdl natural_negative\.vhd:8:[0-9]+:warning: static expression violates bounds
 
 case static-range-violation-signal-init
 stage eval
@@ -4627,7 +4614,7 @@ fix 13   signal phase : natural range 0 to 15 := 0;
 reject nvc analyse
 reject ghdl elaborate
 expect nvc value 16 outside of NATURAL range 0 to 15 for signal PHASE
-expect ghdl static expression violates bounds
+expect ghdl signal_init\.vhd:13:[0-9]+:warning: static expression violates bounds
 
 case static-range-violation-enum-val
 stage eval
@@ -4653,7 +4640,7 @@ fix 7   constant SEED_ENTRY : natural := CRC4_TABLE(15);
 reject nvc analyse
 reject ghdl elaborate
 expect nvc array CRC4_TABLE index 16 outside of INTEGER range 0 to 15
-expect ghdl static expression violates bounds
+expect ghdl table_index\.vhd:7:[0-9]+:warning: static expression violates bounds
 
 case static-range-violation-subtype-literal
 stage eval
@@ -4666,7 +4653,7 @@ fix 6   constant IDLE_LEVEL : binary := '1';
 reject nvc analyse
 reject ghdl elaborate
 expect nvc value 'Z' outside of BINARY range '0' to '1' for constant IDLE_LEVEL
-expect ghdl static expression violates bounds
+expect ghdl subtype_literal\.vhd:6:[0-9]+:warning: static expression violates bounds
 
 case static-range-violation-real-subtype
 stage eval
@@ -4770,7 +4757,7 @@ fix 6   constant PRESCALE    : natural  := 1_000;
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): division by zero
-expect ghdl division by 0
+expect ghdl divide_zero\.vhd:7:[0-9]+:warning: division by 0
 
 case static-evaluation-error-power-overflow
 stage eval
@@ -4796,7 +4783,7 @@ fix 2   constant ENTRIES : natural := 8;
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): division by zero
-expect ghdl division by 0
+expect ghdl mod_zero\.vhd:3:[0-9]+:warning: division by 0
 
 case static-evaluation-error-succ-last
 stage eval
@@ -4835,7 +4822,7 @@ fix 15   constant LIMIT      : integer := TIMEOUT / CLK_PERIOD;
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 2347483647 outside of INTEGER range -2147483648 to 2147483647 for constant LIMIT
-expect ghdl integer overflow
+expect ghdl time_overflow\.vhd:15:[0-9]+:error: integer overflow
 
 case elab-assertion-failure-pow2-depth
 stage elab
@@ -4926,7 +4913,7 @@ fix 23   generic (POINTS : positive := 8);
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): index 8 outside of INTEGER range 0 to 7
-expect ghdl index \(8\) out of bounds \(0 to 7\)
+expect ghdl table_overrun\.vhd:12:[0-9]+:error: index \(8\) out of bounds \(0 to 7\)
 
 case elab-evaluation-error-generic-divide
 stage elab
@@ -4952,7 +4939,7 @@ fix 5   generic (STAGES : positive := 20);
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): result of 1073741824 \* 2 cannot be represented as INTEGER
-expect ghdl integer overflow
+expect ghdl loop_overflow\.vhd:14:[0-9]+:error: integer overflow
 
 case elab-evaluation-error-null-dereference
 stage elab
@@ -4978,7 +4965,7 @@ fix 23     WIDTH : positive := 4
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): index 14 outside of POSITIVE range 1 to 13
-expect ghdl index \(14\) out of bounds \(1 to 13\)
+expect ghdl slice_overrun\.vhd:11:[0-9]+:error: index \(14\) out of bounds \(1 to 13\)
 
 case elab-evaluation-error-real-to-integer
 stage elab
@@ -4991,7 +4978,7 @@ fix 9     ACC_BITS : positive := 30
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 2814749767 outside of NATURAL range -2147483648 to 2147483647
-expect ghdl value out of range
+expect ghdl real_to_integer\.vhd:17:[0-9]+:error: value out of range
 
 case static-length-mismatch-binding-port-width
 stage eval
@@ -5095,7 +5082,7 @@ fix 63     generic map (DEPTH => FRAMES * 256, WIDTH => 8)
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 1536 outside of POSITIVE range 2 to 1024 for generic DEPTH
-expect ghdl value out of range
+expect ghdl fifo_depth\.vhd:63:[0-9]+:error: value out of range
 
 case elab-range-violation-pwm-period
 stage elab
@@ -5108,7 +5095,7 @@ fix 37     generic map (PERIOD => CLK_MHZ * 40)
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 5000 outside of POSITIVE range 4 to 4096 for generic PERIOD
-expect ghdl value out of range
+expect ghdl pwm_period\.vhd:37:[0-9]+:error: value out of range
 
 case elab-range-violation-mux-default
 stage elab
@@ -5121,7 +5108,7 @@ fix 40     generic map (LANES => WIDTH, DEFAULT_SEL => WIDTH - 1)
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 8 outside of NATURAL range 0 to 7 for signal SEL
-expect ghdl value out of range
+expect ghdl mux_default\.vhd:18:[0-9]+:error: value out of range
 
 case elab-range-violation-fir-taps
 stage elab
@@ -5134,7 +5121,7 @@ fix 24     constant COEF : integer := COEFS(i);
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): index 4 outside of INTEGER range 0 to 3
-expect ghdl index \(4\) out of bounds \(0 to 3\)
+expect ghdl fir_taps\.vhd:24:[0-9]+:error: index \(4\) out of bounds \(0 to 3\)
 
 case elab-range-violation-mode-val
 stage elab
@@ -5147,7 +5134,7 @@ fix 6     START_MODE : natural := 3;
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 4 outside of SPEED_T range GEN1 to GEN4 for attribute 'VAL
-expect ghdl value out of range
+expect ghdl mode_val\.vhd:19:[0-9]+:error: value out of range
 
 case elab-range-violation-settle-time
 stage elab
@@ -5160,7 +5147,7 @@ fix 19   constant SETTLE : settle_t := CYCLES * CLK_PERIOD / 2;
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 120 NS outside of SETTLE_T range 0 HR to 100 NS for constant SETTLE
-expect ghdl value out of range
+expect ghdl settle_time\.vhd:19:[0-9]+:error: value out of range
 
 case elab-length-mismatch-port-width
 stage elab
@@ -5238,7 +5225,7 @@ fix 33   constant IDLE : local_desc_t := (addr => (others => '0'), count => (oth
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): aggregate length 13 does not match subtype STD_ULOGIC_VECTOR length 12
-expect ghdl index out of bounds
+expect ghdl record_field\.vhd:33:[0-9]+:error: index out of bounds
 
 case missing-generic-actual-direct-inst
 stage types
@@ -5524,7 +5511,7 @@ fix 24       generic map (N => N - LO, W => W)
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 0 outside of POSITIVE range 1 to 2147483647 for generic N
-expect ghdl value out of range
+expect ghdl tree_split\.vhd:24:[0-9]+:error: value out of range
 
 case elab-range-violation-chain-overrun
 stage elab
@@ -5537,7 +5524,7 @@ fix 25       generic map (STAGES => STAGES - 1)
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 65 outside of POSITIVE range 1 to 64 for generic STAGES
-expect ghdl value out of range
+expect ghdl chain_overrun\.vhd:25:[0-9]+:error: value out of range
 
 case elab-range-violation-ping-depth
 stage elab
@@ -5550,7 +5537,7 @@ fix 26   deeper : if DEPTH > 0 generate
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value -1 outside of NATURAL range 0 to 2147483647 for generic DEPTH
-expect ghdl value out of range
+expect ghdl ping_depth\.vhd:20:[0-9]+:error: value out of range
 
 case elab-length-mismatch-prefix-level
 stage elab
@@ -5576,7 +5563,7 @@ fix 24       generic map (WIDTH => WIDTH - LO_W)
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 0 outside of POSITIVE range 1 to 2147483647 for generic WIDTH
-expect ghdl value out of range
+expect ghdl mux_split\.vhd:24:[0-9]+:error: value out of range
 
 case elab-range-violation-shrink-step
 stage elab
@@ -5589,7 +5576,7 @@ fix 11     return n / 2;
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): value 0 outside of POSITIVE range 1 to 2147483647 for generic N
-expect ghdl value out of range
+expect ghdl shrink_step\.vhd:35:[0-9]+:error: value out of range
 
 case external-name-mismatch-missing-object
 stage elab
@@ -5641,7 +5628,7 @@ fix 40     alias probe is << signal .beat_tb.dut.lane(3).acc : natural >>;
 reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): external name ACC not found
-expect ghdl literal out of range
+expect ghdl generate_index\.vhd:40:[0-9]+:error: literal out of range
 
 case external-name-mismatch-length
 stage elab
@@ -5798,3 +5785,120 @@ reject nvc analyse
 reject ghdl analyse
 expect nvc missing actual for generic BAUD without a default expression
 expect ghdl no actual for generic "BAUD"
+
+case generate-misuse-alternative-label-outside
+stage bind
+class generate-misuse
+file work generate-misuse/alternative_label_as_signal.vhd
+top work clk_gate
+defect generate-misuse/alternative_label_as_signal.vhd 27
+seeded   latched_copy : assert on_path = '1' or GATED severity note;
+fix 27   latched_copy : assert GATED or latched = '0' severity note;
+reject nvc analyse
+reject ghdl analyse
+expect nvc no visible declaration for ON_PATH
+expect ghdl no declaration for "on_path"
+
+case generate-misuse-duplicate-generate-label
+stage bind
+class generate-misuse
+file work generate-misuse/duplicate_generate_label.vhd
+top work dual_sync
+defect generate-misuse/duplicate_generate_label.vhd 26
+seeded   lanes : for n in 0 to BITS - 1 generate
+fix 26   lanes_b : for n in 0 to BITS - 1 generate
+reject nvc analyse
+reject ghdl analyse
+expect nvc LANES already declared in this region
+expect ghdl identifier "lanes" already used for a declaration
+
+case generate-misuse-local-signal-outside
+stage bind
+class generate-misuse
+file work generate-misuse/local_signal_outside.vhd
+top work debounce
+defect generate-misuse/local_signal_outside.vhd 27
+seeded   raw <= shift(0);
+fix 27   raw <= button;
+reject nvc analyse
+reject ghdl analyse
+expect nvc no visible declaration for SHIFT
+expect ghdl no declaration for "shift"
+
+case generate-misuse-parameter-after-generate
+stage bind
+class generate-misuse
+file work generate-misuse/parameter_after_generate.vhd
+top work parity_tree
+defect generate-misuse/parameter_after_generate.vhd 21
+seeded   top    <= data(i);
+fix 21   top    <= data(WIDTH - 1);
+reject nvc analyse
+reject ghdl analyse
+expect nvc no visible declaration for I
+expect ghdl no declaration for "i"
+
+case generate-misuse-parameter-in-own-range
+stage bind
+class generate-misuse
+file work generate-misuse/parameter_in_own_range.vhd
+top work lane_swap
+defect generate-misuse/parameter_in_own_range.vhd 16
+seeded   swap : for k in 0 to k + LANES - 1 generate
+fix 16   swap : for k in 0 to LANES - 1 generate
+reject nvc analyse
+reject ghdl analyse
+expect nvc no visible declaration for K
+expect ghdl constant "k" is not visible here
+
+case generate-misuse-parameter-redeclared
+stage bind
+class generate-misuse
+file work generate-misuse/parameter_redeclared.vhd
+top work tap_delay
+defect generate-misuse/parameter_redeclared.vhd 18
+seeded     signal t : std_ulogic := '0';
+fix 18     signal t_q : std_ulogic := '0';
+reject nvc analyse
+reject ghdl analyse
+expect nvc T already declared in this region
+expect ghdl identifier "t" already used for a declaration
+
+case generate-misuse-sibling-case-constant
+stage bind
+class generate-misuse
+file work generate-misuse/sibling_case_constant.vhd
+top work baud_div
+defect generate-misuse/sibling_case_constant.vhd 24
+seeded       tick <= '1' when count = LIMIT / 4 else '0';
+fix 24       tick <= '1' when count = 5208 / 4 else '0';
+reject nvc analyse
+reject ghdl analyse
+expect nvc no visible declaration for LIMIT
+expect ghdl no declaration for "limit"
+
+case generate-misuse-sibling-else-signal
+stage bind
+class generate-misuse
+file work generate-misuse/sibling_else_signal.vhd
+top work sync_stage
+defect generate-misuse/sibling_else_signal.vhd 26
+seeded     dout <= held;
+fix 26     dout <= din;
+reject nvc analyse
+reject ghdl analyse
+expect nvc no visible declaration for HELD
+expect ghdl no declaration for "held"
+
+case generate-misuse-sibling-elsif-signal
+stage bind
+class generate-misuse
+file work generate-misuse/sibling_elsif_signal.vhd
+top work edge_filter
+defect generate-misuse/sibling_elsif_signal.vhd 28
+seeded     pulse <= level and last;
+fix 28     pulse <= level;
+reject nvc analyse
+reject ghdl analyse
+expect nvc no visible declaration for LAST
+expect ghdl no declaration for "last"

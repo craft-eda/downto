@@ -19,9 +19,8 @@ wrong-kind-name               bind   the name resolves, but to a declaration of 
 loop-label-misuse             bind   exit or next names a label that is not an enclosing loop
 missing-completion            bind   a deferred constant, subprogram, incomplete or protected type is never completed
 nonconforming-declaration     bind   a completion exists but does not conform to its declaration
-illegal-declarative-item      bind   a declaration that its kind of declarative region does not allow
 configuration-mismatch        bind   a configuration or binding indication names a unit, label, component or block that is missing or of the wrong kind
-generate-misuse               bind   a generate statement with duplicate or misplaced alternative labels or an illegal parameter use
+generate-misuse               bind   a name defect specific to generate statements: parameter, alternative label or alternative-local declaration
 context-misuse                bind   a context declaration or reference that names work, a non-context unit or an illegal clause
 
 type-mismatch                 types  an expression resolves on its own, but its type differs from the type its context requires
@@ -48,6 +47,7 @@ return-misuse                 types  a return statement that does not fit its su
 sensitivity-misuse            types  a sensitivity list naming something other than a readable signal
 object-class-misuse           types  an object class that its type does not allow
 protected-type-misuse         types  an illegal use of a protected type or of its methods
+shared-variable-not-protected types  a shared variable whose subtype is not a protected type
 physical-type-misuse          types  a missing or foreign unit, or a physical value combined with a non-physical type
 access-file-misuse            types  an illegal allocator, deallocation, null or file operation
 force-misuse                  types  a force or release with an illegal target or mode

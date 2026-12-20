@@ -300,7 +300,7 @@ seeded     prescale  => 300,
 fix 11     prescale  => 250,
 accept nvc
 reject ghdl elaborate
-expect ghdl static expression violates bounds
+expect ghdl record_element\.vhd:11:[0-9]+:warning: static expression violates bounds
 note nvc: analyses and elaborates i2c_clkgen without a diagnostic although the aggregate gives element prescale (range 0 to 255) the value 300
 note ghdl: analysis warning "static expression violates bounds" at prescale => 300, then the elaboration error "out of bound expression"
 
@@ -316,7 +316,7 @@ accept nvc
 reject ghdl elaborate
 note nvc: accepts analysis, elaboration and initialisation without a diagnostic
 note ghdl: rejects at elaboration: value out of range (line 32)
-expect ghdl value out of range
+expect ghdl timing_record\.vhd:32:[0-9]+:error: value out of range
 
 case missing-generic-actual-top-width
 stage types
@@ -344,7 +344,7 @@ accept nvc
 reject ghdl elaborate
 note nvc: accepts analysis, elaboration and initialisation without a diagnostic
 note ghdl: rejects at elaboration: literal out of range (line 45)
-expect ghdl literal out of range
+expect ghdl index_range\.vhd:45:[0-9]+:error: literal out of range
 
 case configuration-mismatch-spec-rebind
 stage bind
