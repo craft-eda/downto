@@ -68,5 +68,5 @@ pub mod index;
 mod infer;
 mod ir;
 pub mod resolve;
-mod ty;
+pub mod ty;
 mod validate;
