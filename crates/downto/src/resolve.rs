@@ -33,10 +33,7 @@ mod table;
 mod visible;
 mod walk;
 
-pub use data::{
-    alternatives_query, body_parents_query, decl_targets_query, instance_target,
-    instance_target_query, unit_id,
-};
+pub use data::{alternatives_query, instance_target, unit_id};
 pub use imports::{
     Container, Exports, Import, ImportKind, RegionImports, exports_query, region_imports_query,
 };

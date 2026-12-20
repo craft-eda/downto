@@ -7,13 +7,13 @@
 //! a protected type body or nested package body also sees its declaration;
 //! a block configuration sees the block it configures, then the
 //! configuration.
-use super::data::{body_parents, exprs, items, stub, unit_kind};
+use super::data::{exprs, items, stub, unit_kind};
 use super::table::{ItemDef, table};
 use super::{Arena, Pos, ScopeId};
 use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::hir::{
-    BodyId, DeclKind, EntityAspect, EntryKind, ItemTree, Owner, RegionData, RegionId, TypeKind,
+    self, BodyId, DeclKind, EntityAspect, ItemTree, Owner, RegionData, RegionId, TypeKind,
 };
 use crate::index::{Expect, UnitKind, UnitLookup, UnitSource, context_of, lookup_unit};
 
@@ -34,12 +34,8 @@ impl Frame {
 }
 
 /// The interface-list entry ordinal of `list` in its parent region.
-fn interface_ordinal(tree: &ItemTree, parent: RegionId, list: RegionId) -> u32 {
-    tree.region(parent)
-        .entries
-        .iter()
-        .find(|e| e.kind == EntryKind::Interface(list))
-        .map_or(0, |e| e.ordinal)
+fn interface_ordinal(tree: &ItemTree, list: RegionId) -> u32 {
+    tree.interface_ordinal(list).unwrap_or(0)
 }
 
 /// The sub-position of an interface element for a place at `pos` of the
@@ -71,7 +67,7 @@ pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
         };
         match (&region.owner, region.parent) {
             (Owner::Interface(_), Some(p)) => {
-                let k = interface_ordinal(tree, p, f.scope.region);
+                let k = interface_ordinal(tree, f.scope.region);
                 cur = Some(Frame::new(arena, p, Pos::at(k, interface_sub(f.pos))));
                 continue;
             }
@@ -148,26 +144,22 @@ pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
             }
             (Owner::Body, None) => {
                 if let Arena::Body(b) = arena {
-                    match b {
-                        BodyId::Process(u, ast) => {
-                            let t = items(db, Arena::Unit(u));
-                            if let Some(r) = t.tree().region_of_ast(ast) {
-                                cur = Some(Frame::new(Arena::Unit(u), r, Pos::END));
+                    let scope = hir::body_scope(db, b);
+                    let u = b.unit();
+                    let pa = scope.parent.map_or(Arena::Unit(u), Arena::Body);
+                    let t = items(db, pa);
+                    match (b, scope.decl) {
+                        (BodyId::Process(_, ast), Some(_)) => {
+                            let r = t.tree().region_of_ast(ast).unwrap_or(scope.region);
+                            cur = Some(Frame::new(pa, r, Pos::END));
+                        }
+                        (BodyId::Subprogram(..), Some(d)) => {
+                            if let Some(r) = t.tree().decl(d).region {
+                                in_body = true;
+                                cur = Some(Frame::new(pa, r, Pos::END));
                             }
                         }
-                        BodyId::Subprogram(u, ast) => {
-                            let parent = body_parents(db, u).0.get(&ast).copied();
-                            if let Some(pa) = parent {
-                                let t = items(db, pa);
-                                if let Some(r) = t.tree().region_of_ast(ast) {
-                                    in_body = true;
-                                    cur = Some(Frame::new(pa, r, Pos::END));
-                                }
-                            }
-                        }
-                        BodyId::Concurrent(u) => {
-                            cur = Some(Frame::new(Arena::Unit(u), ItemTree::ROOT, Pos::END));
-                        }
+                        _ => cur = Some(Frame::new(pa, scope.region, Pos::END)),
                     }
                 }
             }

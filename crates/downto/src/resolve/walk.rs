@@ -318,10 +318,11 @@ impl<'a> Walker<'a> {
                 let p = extended_unit(self.db, self.project, u, kind)?;
                 Some((Arena::Unit(p), ItemTree::ROOT))
             }
-            Arena::Body(BodyId::Subprogram(u, ast)) => {
-                let parent = super::data::body_parents(self.db, u).0.get(&ast).copied()?;
+            Arena::Body(b @ BodyId::Subprogram(u, _)) => {
+                let scope = crate::hir::body_scope(self.db, b);
+                let parent = scope.parent.map_or(Arena::Unit(u), Arena::Body);
                 let it = items(self.db, parent);
-                Some((parent, it.tree().region_of_ast(ast)?))
+                Some((parent, it.tree().decl(scope.decl?).region?))
             }
             _ => None,
         }
@@ -1347,8 +1348,10 @@ impl<'a> Walker<'a> {
                 let v = self.visible(f, &n);
                 self.simple(self.expr_site(e), &n, &v, want)
             }
-            Expr::Literal(Literal::Char(c)) => {
-                let n = Name::character(&format!("'{c}'"));
+            Expr::Literal(lit @ Literal::Char(_)) => {
+                let Some(n) = lit.designator() else {
+                    return Den::Silent;
+                };
                 let v = resolve_name(self.db, self.project, f, &n);
                 self.simple(self.expr_site(e), &n, &v, Want::Value)
             }
@@ -1509,10 +1512,7 @@ impl<'a> Walker<'a> {
                 )
             ),
             Want::Component => matches!(kind, Some(DeclKind::Component)),
-            Want::Label => matches!(
-                kind,
-                Some(DeclKind::Label(crate::syntax::SyntaxKind::LoopStatement))
-            ),
+            Want::Label => matches!(kind, Some(DeclKind::Label(crate::hir::LabelClass::Loop))),
             _ => true,
         };
         if !ok {

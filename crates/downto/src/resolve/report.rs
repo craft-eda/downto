@@ -86,7 +86,7 @@ fn sort(list: &mut Vec<(Arc<str>, Diagnostic)>) {
 /// units of bundled standard library files.
 pub fn report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
     let mut out = BindReport::default();
-    let index = index::report(db, project);
+    let index = index::report(db, project, index::Listing::Host);
     out.diagnostics.extend(index.diagnostics.iter().cloned());
     let mut keyed = Vec::new();
     for &file in project.files(db).iter() {
@@ -322,6 +322,7 @@ fn decl_word(kind: &DeclKind) -> &'static str {
         DeclKind::Disconnection => "disconnection",
         DeclKind::ConfigurationSpec { .. } => "configuration-specification",
         DeclKind::Label(_) => "label",
+        DeclKind::Guard => "guard",
         DeclKind::EnumLiteral => "literal",
         DeclKind::PhysicalUnit { .. } => "unit",
         DeclKind::Field => "field",
@@ -364,26 +365,25 @@ pub fn describe(db: &dyn Db, def: &Def, name: &Name) -> String {
 fn arena_text(db: &dyn Db, arena: Arena) -> String {
     match arena {
         Arena::Unit(u) | Arena::Body(BodyId::Concurrent(u)) => unit_text(db, u),
-        Arena::Body(BodyId::Process(u, ast)) => {
+        Arena::Body(b @ BodyId::Process(u, ast)) => {
             let it = items(db, Arena::Unit(u));
             let mut s = unit_text(db, u);
             if let Some(r) = it.tree().region_of_ast(ast) {
                 region_text(db, Arena::Unit(u), r, &mut s);
+            } else {
+                // An unlabelled process: its position among the processes.
+                let scope = hir::body_scope(db, b);
+                region_text(db, Arena::Unit(u), scope.region, &mut s);
+                let k = hir::processes(db, u).iter().position(|a| *a == ast);
+                s.push_str(&format!(".process#{}", k.map_or(0, |k| k + 1)));
             }
             s
         }
-        Arena::Body(BodyId::Subprogram(u, ast)) => {
-            let parent = super::data::body_parents(db, u).0.get(&ast).copied();
-            let Some(pa) = parent else {
-                return unit_text(db, u);
-            };
-            let it = items(db, pa);
+        Arena::Body(b @ BodyId::Subprogram(u, _)) => {
+            let scope = hir::body_scope(db, b);
+            let pa = scope.parent.map_or(Arena::Unit(u), Arena::Body);
             let t = table(db, pa);
-            let found = it
-                .tree()
-                .decls_of_ast(ast)
-                .find(|&d| matches!(it.tree().decl(d).kind, DeclKind::Subprogram { .. }));
-            match found.and_then(|d| t.key(d).cloned()) {
+            match scope.decl.and_then(|d| t.key(d).cloned()) {
                 Some(k) => key_text(db, &k),
                 None => arena_text(db, pa),
             }
@@ -710,7 +710,7 @@ fn region_node(db: &dyn Db, scope: ScopeId) -> Option<SyntaxNode> {
         (Owner::Unit(_), _) => unit.ast,
         (Owner::Decl(d), _) => match it.tree().decl(*d).src {
             Src::Ast(a) => a,
-            Src::Stmt(_) => return None,
+            Src::Stmt(_) | Src::Label | Src::Implicit => return None,
         },
         (
             Owner::Process { ast }
@@ -782,6 +782,17 @@ pub fn decl_span(db: &dyn Db, key: &DeclKey) -> Option<Span> {
             let (_, map) = hir::body_with_source_map(db, b);
             node_at(db, unit, map.stmt_node(s)?)?
         }
+        Src::Label => {
+            let region = it.tree().region_of_decl(d);
+            let scope = ScopeId {
+                arena: key.arena,
+                region,
+            };
+            let root = region_node(db, scope)?;
+            let t = labelled_statement(&root, decl.name.as_ref()?)?;
+            return Some(span(db, unit, t.text_range()));
+        }
+        Src::Implicit => return None,
     };
     let names = defining_names(&node);
     let pick = match decl.kind {
@@ -799,6 +810,39 @@ pub fn decl_span(db: &dyn Db, key: &DeclKey) -> Option<Span> {
             .find(|t| is_designator(t.kind())),
     }?;
     Some(span(db, unit, token.text_range()))
+}
+
+/// The label token of the statement labelled `name` directly within the
+/// statement part of `root`, not inside nested blocks, generates, processes
+/// or subprograms.
+fn labelled_statement(root: &SyntaxNode, name: &Name) -> Option<SyntaxToken> {
+    let mut stack: Vec<SyntaxNode> = root.children().collect();
+    stack.reverse();
+    while let Some(n) = stack.pop() {
+        if let Some(label) = n.children().find(|c| c.kind() == K::Label)
+            && let Some(t) = significant(&label)
+                .into_iter()
+                .find(|t| is_designator(t.kind()))
+            && Name::new(t.text()) == *name
+        {
+            return Some(t);
+        }
+        if matches!(
+            n.kind(),
+            K::ProcessStatement
+                | K::BlockStatement
+                | K::ForGenerate
+                | K::IfGenerate
+                | K::CaseGenerate
+                | K::SubprogramBody
+        ) {
+            continue;
+        }
+        let mut children: Vec<SyntaxNode> = n.children().collect();
+        children.reverse();
+        stack.extend(children);
+    }
+    None
 }
 
 /// Defining names below a declaration node in preorder, without entering

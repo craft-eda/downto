@@ -475,7 +475,6 @@ fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
                 return Vec::new();
             };
             let decl = items.tree().decl(d).clone();
-            let t = table(db, k.arena);
             frames
                 .iter()
                 .filter(|f| {
@@ -498,9 +497,17 @@ fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
                             | Owner::ForGenerate { ast: a },
                             _,
                         ) => *a == ast && f.scope.arena == k.arena,
-                        (DeclKind::Label(_), Src::Ast(_), Owner::Alternative { .. }, _) => {
+                        (
+                            DeclKind::Label(_),
+                            Src::Ast(ast),
+                            Owner::Alternative { ast: alt, .. },
+                            _,
+                        ) => {
                             f.scope.arena == k.arena
-                                && region.parent == t.at.get(d.0 as usize).map(|(r, _)| *r)
+                                && super::data::alternatives(db, k.arena.unit())
+                                    .0
+                                    .get(&ast)
+                                    .is_some_and(|alts| alts.contains(alt))
                         }
                         (DeclKind::Label(_), Src::Stmt(s), Owner::Loop { stmt }, _) => {
                             *stmt == s && f.scope.arena == k.arena
