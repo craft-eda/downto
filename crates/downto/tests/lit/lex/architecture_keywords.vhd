@@ -1,0 +1,18 @@
+architecture rtl of e is begin end architecture;
+-- RUN: downto lex %s | FileCheck %s
+-- CHECK: 0..12 Architecture
+-- CHECK-NEXT: 12..13 Whitespace
+-- CHECK-NEXT: 13..16 Identifier
+-- CHECK-NEXT: 16..17 Whitespace
+-- CHECK-NEXT: 17..19 Of
+-- CHECK-NEXT: 19..20 Whitespace
+-- CHECK-NEXT: 20..21 Identifier
+-- CHECK-NEXT: 21..22 Whitespace
+-- CHECK-NEXT: 22..24 Is
+-- CHECK-NEXT: 24..25 Whitespace
+-- CHECK-NEXT: 25..30 Begin
+-- CHECK-NEXT: 30..31 Whitespace
+-- CHECK-NEXT: 31..34 End
+-- CHECK-NEXT: 34..35 Whitespace
+-- CHECK-NEXT: 35..47 Architecture
+-- CHECK-NEXT: 47..48 Semicolon

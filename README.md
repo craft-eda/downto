@@ -103,6 +103,17 @@ Run `cargo run --quiet -- check crates/downto/tests/fixtures/expressions.vhd`. T
 
 For a uniquely resolved expression, each entry in `Expression::decisions` corresponds to the same index in `Initializer::nodes`. The root is last. A missing decision base denotes a universal integer. Use `Bindings::definition_at` on nested names to navigate to the selected declarations.
 
+## Run the lit suites
+
+Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse` and `check`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.
+
+```sh
+cargo test --test lit          # all stages
+cargo test --test lit parse    # one stage
+```
+
+Each stage is a separate test. It discovers fixtures recursively in sorted order, reports every failing fixture and fails when its directory holds none. A new stage adds a directory and its name to the `stages!` list in `crates/downto/tests/lit.rs`.
+
 ## Design
 
 - [Founding specification](docs/spec.md)

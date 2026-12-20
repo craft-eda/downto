@@ -1,0 +1,18 @@
+library work, ieee; use ieee.std_logic_1164.all;
+-- RUN: downto lex %s | FileCheck %s
+-- CHECK: 0..7 Library
+-- CHECK-NEXT: 7..8 Whitespace
+-- CHECK-NEXT: 8..12 Identifier
+-- CHECK-NEXT: 12..13 Comma
+-- CHECK-NEXT: 13..14 Whitespace
+-- CHECK-NEXT: 14..18 Identifier
+-- CHECK-NEXT: 18..19 Semicolon
+-- CHECK-NEXT: 19..20 Whitespace
+-- CHECK-NEXT: 20..23 Use
+-- CHECK-NEXT: 23..24 Whitespace
+-- CHECK-NEXT: 24..28 Identifier
+-- CHECK-NEXT: 28..29 Dot
+-- CHECK-NEXT: 29..43 Identifier
+-- CHECK-NEXT: 43..44 Dot
+-- CHECK-NEXT: 44..47 All
+-- CHECK-NEXT: 47..48 Semicolon
