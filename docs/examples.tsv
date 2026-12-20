@@ -88,3 +88,4 @@ DT-03	nesting_limit_reports_instead_of_overflowing
 DT-03	long_operator_chains_stay_iterative
 DT-06	incremental_session_tree_matches_fresh_parse
 DT-03	tree_queries_find_roles
+DT-03	dump_of_extreme_nesting_stays_linear
