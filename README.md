@@ -51,15 +51,20 @@ The command exits with status 1 if any diagnostic was emitted. The library's `pa
 ## List units across libraries
 
 ```sh
-cargo run --quiet -- units --assume-lib ieee --assume-lib std \
+cargo run --quiet -- units \
   ctx_lib=crates/downto/tests/corpus/context_lib/ctx_packages.vhd \
   ctx_lib=crates/downto/tests/corpus/context_lib/contexts.vhd \
   crates/downto/tests/corpus/context_lib/panel.vhd
 ```
 
-`downto units [--assume-lib LIB]... [--] [LIB=]PATH...` indexes the design units of several files at once. Each path may carry a logical library, `work` by default. After `--` every argument is a path. A file named again for the same library, under any spelling of its path, is read once. Library and unit names are printed folded to lower case. Output is sorted by library and unit name, so it does not depend on the order of the arguments:
+`downto units [--std=bundled|none] [--list-bundled] [--assume-lib LIB]... [--] [LIB=]PATH...` indexes the design units of several files at once, against the bundled STD and IEEE libraries. Each path may carry a logical library, `work` by default. After `--` every argument is a path. A file named again for the same library, under any spelling of its path, is read once. Library and unit names are printed folded to lower case. Output is sorted by library and unit name, so it does not depend on the order of the arguments:
 
 ```text
+bundled ieee.numeric_std
+bundled ieee.std_logic_1164
+bundled std.standard
+bundled std.textio
+...
 work.debouncer entity crates/downto/tests/corpus/context_lib/panel.vhd:45..268
   deps ctx_lib.board_ctx
   arch rtl crates/downto/tests/corpus/context_lib/panel.vhd:270..984
@@ -68,7 +73,7 @@ work.debouncer entity crates/downto/tests/corpus/context_lib/panel.vhd:45..268
 
 Each primary unit line gives the library, name, kind and byte range; configurations and package instantiations also name their entity or uninstantiated package (`configuration of work.top`). `deps` lists the units the unit depends on: units named by its context clause, including context declarations, its entity or package, and entities and configurations named by configurations, entity aspects and direct instantiations. Architectures named in entity aspects and direct instantiations are bound at elaboration and impose no analysis order: `binds` lists those that exist and `unresolved` those that do not. Architectures and package bodies follow their primary unit; a secondary unit whose primary unit is absent appears under `LIB.NAME missing`. Then come `external` lines and one `order` line per unit, an analysis order in which every unit follows its dependencies.
 
-Missing units, duplicates, wrong unit kinds, invisible libraries, context reference cycles and dependency cycles are reported on stderr with codes DT0200 to DT0212, as listed in the [unit index boundary](docs/spec.md#dt20-unit-index-boundary); the exit status is then 1. Downto does not bundle STD and IEEE yet. `--assume-lib NAME` declares a library external: units missing from it are listed as `external` dependencies instead of diagnosed, so a misspelt unit of an assumed library is only visible in the dump until STD and IEEE are bundled.
+Missing units, duplicates, wrong unit kinds, invisible libraries, context reference cycles and dependency cycles are reported on stderr with codes DT0200 to DT0212, as listed in the [unit index boundary](docs/spec.md#dt20-unit-index-boundary); the exit status is then 1. STD and the IEEE packages are bundled: each `bundled` line at the top names one the design reaches, so `use ieee.std_logic_1146.all` is a missing unit (DT0202). `--list-bundled` prints the bundled units in full under virtual paths such as `<ieee>/numeric_std.vhdl`, and `--std=none` leaves them out, for hosts that supply STD and IEEE themselves. A file of yours in library `ieee` or `std` joins the bundled units, and one that repeats a bundled unit's name is a duplicate (DT0201). Every unit except a context declaration implicitly depends on STD.STANDARD; the dump leaves that edge out. `--assume-lib NAME` declares another library external: units missing from it are listed as `external` dependencies instead of diagnosed.
 
 In Rust, `downto::api::Session` holds files and libraries and recomputes only what an edit affects. `Session::units` returns an immutable `IndexReport` that stays valid after edits; `downto::dump::units` prints it. Adding a missing package repairs earlier misses without reanalysing unrelated files, and an edit inside a unit body leaves the unit maps and lookups untouched.
 
