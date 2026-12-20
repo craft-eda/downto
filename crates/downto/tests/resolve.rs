@@ -575,6 +575,45 @@ fn an_overload_set_is_collected_once_per_region() {
     assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
 }
 
+/// One overload set of a direct declaration and many imported ones, used
+/// many times: every use needs narrowing by profile, and the set is
+/// narrowed once per region, not once per use.
+#[test]
+fn a_mixed_overload_set_is_narrowed_once_per_region() {
+    let (set, uses) = (200, 2_000);
+    let mut src = String::from("package p is\n");
+    for i in 0..set {
+        src.push_str(&format!(
+            "  type t{i} is range 0 to 1;\n  function f (x : t{i}) return integer;\n"
+        ));
+    }
+    src.push_str(
+        "end package;\nuse work.p.all;\nentity e is end;\narchitecture a of e is\n\
+         \x20 function f (x : boolean) return integer is begin return 0; end function;\n",
+    );
+    for i in 0..uses {
+        src.push_str(&format!("  constant c{i} : integer := f(0);\n"));
+    }
+    src.push_str("begin end;\n");
+    let s = session(&[("e.vhd", "work", &src)]);
+    s.take_executions();
+    let start = Instant::now();
+    let report = s.resolve(false);
+    let elapsed = start.elapsed();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let overloaded = report
+        .units
+        .iter()
+        .flat_map(|u| &u.uses)
+        .filter(|u| u.name.as_str() == "f")
+        .inspect(|u| assert_eq!(u.candidates.len(), set + 1))
+        .count();
+    assert_eq!(overloaded, uses);
+    let runs = s.take_executions();
+    assert_eq!(runs.get("narrow set"), Some(&1), "{runs:?}");
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
 /// Declaring something new in a package that its users do not name
 /// changes no result they read: their resolution is not repeated. A
 /// declaration of a name they do use re-resolves them.

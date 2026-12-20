@@ -41,6 +41,7 @@ mod visible;
 mod walk;
 
 pub use data::{instance_target, unit_id};
+pub(crate) use imports::imports_before;
 pub use imports::{
     Container, Exports, Import, ImportKind, RegionImports, exported_query, exports_query,
     region_imports_query,

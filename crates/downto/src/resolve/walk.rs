@@ -429,39 +429,32 @@ impl<'a> Walker<'a> {
                 pairs.push((self.arena, r, r, true));
             }
         }
-        let package = match self.arena {
-            Arena::Unit(u) if unit_kind(self.db, u) == Some(UnitKind::PackageBody) => {
-                extended_unit(self.db, self.project, u, UnitKind::PackageBody).map(Arena::Unit)
-            }
-            _ => None,
-        };
-        if let Some(p) = package {
-            pairs.push((p, ItemTree::ROOT, ItemTree::ROOT, false));
+        if let Arena::Unit(u) = self.arena
+            && unit_kind(self.db, u) == Some(UnitKind::PackageBody)
+            && let Some(p) = extended_unit(self.db, self.project, u, UnitKind::PackageBody)
+        {
+            pairs.push((Arena::Unit(p), ItemTree::ROOT, ItemTree::ROOT, false));
         }
         // Nested package bodies and protected type bodies complete the
         // declaration of their name in the same region, or for a body in a
-        // package body, in the package.
+        // package body, in the package, at any depth of nesting.
         for (i, decl) in tree.decls.iter().enumerate() {
             let spec = match decl.kind {
-                DeclKind::PackageBody => |k: &DeclKind| matches!(k, DeclKind::Package { .. }),
-                DeclKind::Type(TypeKind::ProtectedBody) => {
-                    |k: &DeclKind| matches!(k, DeclKind::Type(TypeKind::Protected))
-                }
+                DeclKind::PackageBody => is_package,
+                DeclKind::Type(TypeKind::ProtectedBody) => is_protected,
                 _ => continue,
             };
             let (Some(name), Some(body_region)) = (&decl.name, decl.region) else {
                 continue;
             };
             let parent = self.frame_of(DeclId(i as u32)).scope.region;
-            let mut found = find_named(&tree, parent, name, spec).map(|s| (self.arena, s));
-            if found.is_none()
-                && parent == ItemTree::ROOT
-                && let Some(p) = package
-            {
-                let pt = items(self.db, p);
-                found = find_named(pt.tree(), ItemTree::ROOT, name, spec).map(|s| (p, s));
+            let protected = matches!(decl.kind, DeclKind::Type(TypeKind::ProtectedBody));
+            if protected && self.declared_in_primary(parent, name) {
+                // One in an architecture whose entity declares the type is
+                // the entity's missing body, reported there.
+                continue;
             }
-            if let Some((arena, s)) = found {
+            if let Some((arena, s)) = self.completed_decl(&tree, DeclId(i as u32), spec) {
                 let st = items(self.db, arena);
                 if let Some(r) = st.tree().decl(s).region {
                     pairs.push((arena, r, body_region, false));
@@ -469,13 +462,9 @@ impl<'a> Walker<'a> {
                 self.out
                     .specs
                     .push((self.key(DeclId(i as u32)), self.key_in(arena, s)));
-            } else if matches!(decl.kind, DeclKind::Type(TypeKind::ProtectedBody))
-                && !self.declared_in_primary(parent, name)
-            {
+            } else if protected {
                 // A protected type body completes a protected type
-                // declaration of its region (LRM 5.6.3). One in an
-                // architecture whose entity declares the type is the
-                // entity's missing body, reported there.
+                // declaration of its region (LRM 5.6.3).
                 let site = Site::Decl(self.key(DeclId(i as u32)));
                 self.issue(
                     code::UNDECLARED,
@@ -630,10 +619,62 @@ impl<'a> Walker<'a> {
             .unwrap_or_else(|| self.key(d))
     }
 
+    /// The declaration that declaration `d` of this arena, a package body
+    /// or protected type body, completes: the declaration of its name and
+    /// kind `spec` in its own region, or in the region that region
+    /// completes.
+    fn completed_decl(
+        &self,
+        tree: &ItemTree,
+        d: DeclId,
+        spec: fn(&DeclKind) -> bool,
+    ) -> Option<(Arena, DeclId)> {
+        let name = tree.decl(d).name.as_ref()?;
+        let parent = self.frame_of(d).scope.region;
+        if let Some(s) = find_named(tree, parent, name, spec) {
+            return Some((self.arena, s));
+        }
+        let (arena, r) = self.completed_region(tree, parent)?;
+        let it = items(self.db, arena);
+        find_named(it.tree(), r, name, spec).map(|s| (arena, s))
+    }
+
+    /// The region that region `r` of this arena completes or extends: for
+    /// the root of a package body, the package; for the root of an
+    /// architecture, its entity; for a nested package body, the region of
+    /// the package it completes, following enclosing package bodies
+    /// outward (LRM 4.8, 12.1).
+    fn completed_region(&self, tree: &ItemTree, r: RegionId) -> Option<(Arena, RegionId)> {
+        if r == ItemTree::ROOT {
+            return match self.arena {
+                Arena::Unit(u)
+                    if matches!(
+                        unit_kind(self.db, u),
+                        Some(UnitKind::PackageBody | UnitKind::Architecture)
+                    ) =>
+                {
+                    self.partner_region()
+                }
+                _ => None,
+            };
+        }
+        let Owner::Decl(d) = tree.region(r).owner else {
+            return None;
+        };
+        if !matches!(tree.decl(d).kind, DeclKind::PackageBody) {
+            return None;
+        }
+        let (arena, s) = self.completed_decl(tree, d, is_package)?;
+        let region = items(self.db, arena).tree().decl(s).region?;
+        Some((arena, region))
+    }
+
     /// Whether the entity an architecture extends declares a protected
     /// type `name`, for a body in the architecture's root region.
     fn declared_in_primary(&self, region: RegionId, name: &Name) -> bool {
-        if region != ItemTree::ROOT {
+        let architecture = matches!(self.arena, Arena::Unit(u)
+            if unit_kind(self.db, u) == Some(UnitKind::Architecture));
+        if region != ItemTree::ROOT || !architecture {
             return false;
         }
         let Some((arena, r)) = self.partner_region() else {
@@ -2923,6 +2964,14 @@ fn completes(earlier: &DeclKind, later: &DeclKind) -> bool {
             DeclKind::Constant { deferred: false }
         )
     ) || matches!(earlier, DeclKind::Type(TypeKind::Incomplete))
+}
+
+fn is_package(k: &DeclKind) -> bool {
+    matches!(k, DeclKind::Package { .. })
+}
+
+fn is_protected(k: &DeclKind) -> bool {
+    matches!(k, DeclKind::Type(TypeKind::Protected))
 }
 
 /// The declaration named `name` of a kind `spec` accepts in `region`.

@@ -659,15 +659,23 @@ pub(crate) fn lookup(
         let mut plain: Vec<(Pos, Def)> = Vec::new();
         let mut overloads: Vec<Def> = Vec::new();
         let mut implicit: Vec<Def> = Vec::new();
+        let mut unit: Option<(Pos, Def)> = None;
         for item in &items {
             let Some(def) = item_def(db, frame.scope.arena, item) else {
                 continue;
             };
             match (&item.def, item.overloadable) {
                 (ItemDef::Implicit(_), _) => implicit.push(def),
+                (ItemDef::Unit, _) => unit = Some((item.pos, def)),
                 (_, true) => overloads.push(def),
                 (_, false) => plain.push((item.pos, def)),
             }
+        }
+        // The unit's own name is not a declaration of its declarative
+        // region, so any declaration of the region, overloadable or not,
+        // hides it as a declaration of an inner region would (LRM 12.3).
+        if overloads.is_empty() {
+            plain.extend(unit);
         }
         for (pos, def) in frame_alias_members(db, project, frame, name) {
             match &def {

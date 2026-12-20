@@ -29,7 +29,7 @@ use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, Expr};
 use crate::index::{FileAstId, UnitSource};
 use crate::resolve::{
-    self, Arena, BindReport, DeclKey, Def, NameUse, Res, Resolved, Site, UnitReport, candidates_at,
+    self, Arena, BindReport, DeclKey, Def, Res, Resolved, Site, UnitReport, candidates_at,
     decl_depth, resolve_name_query,
 };
 use std::collections::{HashMap, HashSet};
@@ -84,8 +84,12 @@ pub fn narrowed_query(
     };
     let mut out = (*raw).clone();
     // One overload set looked up at many places of one region is narrowed
-    // once per distinct set of visible candidates.
-    let mut memo: HashMap<(Name, Vec<Candidate>), Option<Res>> = HashMap::new();
+    // once. What narrowing gives depends on the candidates, the region of
+    // the place and the use clauses of that region before it: the
+    // enclosing regions are the same for every place of the region.
+    type Place = Option<(resolve::ScopeId, u32)>;
+    type Sets = Vec<(Arc<[Def]>, Option<Res>)>;
+    let mut memo: HashMap<(Place, Name), Sets> = HashMap::new();
     for u in &mut out.uses {
         let Res::Overloaded(defs) = &u.res else {
             continue;
@@ -94,13 +98,25 @@ pub fn narrowed_query(
             Site::Expr(a, e) if *a == arena => selected(*e),
             _ => true,
         };
-        let Some(candidates) = candidates(db, project, u, defs, is_selected) else {
-            continue;
+        let at = match (is_selected, u.at) {
+            (false, Some(at)) => Some(at),
+            _ => None,
         };
-        let res = memo
-            .entry((u.name.clone(), candidates))
-            .or_insert_with_key(|(name, candidates)| narrow(db, project, name, defs, candidates))
-            .clone();
+        let place = at.map(|f| (f.scope, resolve::imports_before(db, f.scope, f.pos)));
+        let sets = memo.entry((place, u.name.clone())).or_default();
+        let known = sets
+            .iter()
+            .find(|(seen, _)| Arc::ptr_eq(seen, defs) || seen[..] == defs[..]);
+        let res = match known {
+            Some((_, res)) => res.clone(),
+            None => {
+                db.note_execution("narrow set");
+                let res = candidates(db, project, &u.name, at, defs)
+                    .and_then(|c| narrow(db, project, &u.name, defs, &c));
+                sets.push((defs.clone(), res.clone()));
+                res
+            }
+        };
         if let Some(res) = res {
             u.res = res;
         }
@@ -108,15 +124,16 @@ pub fn narrowed_query(
     Arc::new(out)
 }
 
-/// The candidates of an overloaded use with their visibility, or None when
-/// none of them can hide another: explicit declarations all made visible by
-/// use clauses (LRM 12.4 c), or all selected from one construct.
+/// The candidates `defs` of an overloaded use of `name` with their
+/// visibility at `at`, the place of a simple name, or None when none of
+/// them can hide another: explicit declarations all made visible by use
+/// clauses (LRM 12.4 c), or all selected from one construct.
 fn candidates(
     db: &dyn Db,
     project: Project,
-    u: &NameUse,
+    name: &Name,
+    at: Option<resolve::Frame>,
     defs: &[Def],
-    selected: bool,
 ) -> Option<Vec<Candidate>> {
     let own = |d: &Def| Candidate {
         def: d.clone(),
@@ -125,9 +142,9 @@ fn candidates(
             _ => Visibility::Direct(0),
         },
     };
-    match (selected, u.at) {
-        (false, Some(at)) => {
-            let v = resolve_name_query(db, project, at.scope, at.pos, u.name.clone());
+    match at {
+        Some(at) => {
+            let v = resolve_name_query(db, project, at.scope, at.pos, name.clone());
             let one_region = |defs: &[Def]| {
                 match defs.first() {
                 Some(Def::Decl(first)) => defs.iter().all(|d| {
@@ -141,11 +158,10 @@ fn candidates(
             {
                 return None;
             }
-            let seen: HashMap<Def, Visibility> =
-                candidates_at(db, project, at.scope, at.pos, &u.name)
-                    .into_iter()
-                    .map(|c| (c.def, c.visibility))
-                    .collect();
+            let seen: HashMap<Def, Visibility> = candidates_at(db, project, at.scope, at.pos, name)
+                .into_iter()
+                .map(|c| (c.def, c.visibility))
+                .collect();
             Some(
                 defs.iter()
                     .map(|d| match seen.get(d) {
@@ -158,7 +174,7 @@ fn candidates(
                     .collect(),
             )
         }
-        _ => {
+        None => {
             if !defs.iter().any(|d| matches!(d, Def::Implicit(_))) {
                 return None;
             }
