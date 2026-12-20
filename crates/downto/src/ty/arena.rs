@@ -422,13 +422,41 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// The class of a type, or None when it is not known: an untyped
+    /// declaration, or a generic type seen through a package instance,
+    /// which stands for an actual this stage does not substitute. Checks
+    /// that depend on the class skip such types and never report them.
     fn class_of(&mut self, ty: &Ty) -> Option<Class> {
         match ty {
             Ty::UniversalInteger => Some(Class::UniversalInteger),
             Ty::UniversalReal => Some(Class::UniversalReal),
             Ty::Error => None,
+            Ty::Decl(_) if self.opaque(ty) => None,
             Ty::Decl(_) => self.def_of(ty).map(|t| t.class()),
         }
+    }
+
+    /// Whether a type is a generic type seen through a package instance or
+    /// an interface package. Its class is that of the actual, which is not
+    /// substituted here, so nothing that depends on the class is checked.
+    fn opaque(&mut self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Decl(k) => {
+                k.instance.is_some()
+                    && self
+                        .def_of(ty)
+                        .is_some_and(|d| d.class() == Class::Interface)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a signature mentions a type whose class is not known.
+    fn signature_opaque(&mut self, sig: &Signature) -> bool {
+        let types: Vec<Ty> = sig.params.iter().chain(sig.result.iter()).cloned().collect();
+        types
+            .iter()
+            .any(|t| *t == Ty::Error || self.opaque(t) || self.class_of(t).is_none())
     }
 
     fn lang_ty(&self, lang: Lang) -> Ty {
@@ -1384,6 +1412,7 @@ impl<'a> Typer<'a> {
         let ty = self.ty_name(&s.base);
         // An interface type has no class to constrain (LRM 6.5.3).
         let def = match def {
+            _ if self.opaque(&s.base) => None,
             Some(d) if d.class() == Class::Interface => {
                 self.issue(
                     code::CONSTRAINT,
@@ -1563,7 +1592,9 @@ impl<'a> Typer<'a> {
             }
             _ => self.discrete(r).map(|s| s.base).filter(|t| !fits(t)),
         };
-        if let Some(t) = found {
+        if let Some(t) = found
+            && !self.opaque(&t)
+        {
             let (a, b) = (self.ty_name(&t), self.ty_name(ty));
             self.issue(
                 code::CONSTRAINT,
@@ -1642,7 +1673,7 @@ impl<'a> Typer<'a> {
                         return Some(ResolutionInd::Function(k.clone()));
                     }
                 }
-                if any && *target != Ty::Error {
+                if any && *target != Ty::Error && !self.opaque(target) {
                     let name = match &defs[0] {
                         Def::Decl(k) => k.name.to_string(),
                         _ => String::new(),
@@ -1658,6 +1689,7 @@ impl<'a> Typer<'a> {
                 }
                 None
             }
+            Resolution::Element(_) | Resolution::Record(_) if self.opaque(target) => None,
             Resolution::Element(inner) => match self.def_of(target).map(|d| d.kind) {
                 Some(TypeKind::Array { element, .. }) => self
                     .resolution(inner, &element.base, at)
@@ -2063,7 +2095,12 @@ impl<'a> Typer<'a> {
                 };
                 match (written, of) {
                     (Some((s, e)), Some(o)) => {
-                        if s.base != o.base && s.base != Ty::Error && o.base != Ty::Error {
+                        if s.base != o.base
+                            && s.base != Ty::Error
+                            && o.base != Ty::Error
+                            && !self.opaque(&s.base)
+                            && !self.opaque(&o.base)
+                        {
                             let (a, b) = (self.ty_name(&s.base), self.ty_name(&o.base));
                             self.issue(
                                 code::ALIAS,
@@ -2210,11 +2247,13 @@ impl<'a> Typer<'a> {
             })
         });
         let mut found: Vec<(Overload, Profile)> = Vec::new();
+        let mut unknown = self.signature_opaque(&wanted);
         for def in &defs {
             match def {
                 Def::Decl(k) => match self.of_key(k) {
                     DeclTy::Subprogram(p)
                     | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => {
+                        unknown |= self.signature_opaque(&p.signature());
                         if p.signature() == wanted {
                             found.push((Overload::Decl(k.clone()), p));
                         }
@@ -2252,6 +2291,9 @@ impl<'a> Typer<'a> {
         }
         match found.into_iter().next() {
             Some((target, profile)) => DeclTy::Alias(AliasTy::Subprogram { target, profile }),
+            // A profile of an unknown or generic type may match once the
+            // actual is known; nothing is reported.
+            None if unknown => DeclTy::Untyped(Untyped::Generic),
             None => {
                 let n = name.map_or_else(String::new, |n| n.to_string());
                 self.issue(
