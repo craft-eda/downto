@@ -24,8 +24,8 @@
 //! one at least, and the diagnostics are exactly its `ERROR` rows. A case
 //! they disagree on, in accepting it or in the value they print, has no
 //! diagnostic and no `ROW` row.
-use downto::api::Session;
 use downto::SourceId;
+use downto::api::Session;
 use std::path::Path;
 
 #[derive(Debug, Default)]
@@ -97,7 +97,8 @@ pub fn cases() -> Vec<Case> {
                     "DEFERRED" => c.rows.push(Row::Deferred(value.trim().to_owned())),
                     "ERROR" => {
                         let (code, x) = value.trim().split_once(' ').unwrap_or((value, ""));
-                        c.rows.push(Row::Error(code.to_owned(), x.trim().to_owned()));
+                        c.rows
+                            .push(Row::Error(code.to_owned(), x.trim().to_owned()));
                     }
                     _ => {}
                 }
@@ -115,7 +116,10 @@ pub fn cases() -> Vec<Case> {
 /// The dump lines of a case: (start, end, source text, fact).
 pub type Line = (usize, usize, String, String);
 
-pub fn analyse(text: &str) -> (Vec<Line>, Vec<(usize, usize, String, String)>) {
+/// The diagnostics of a case: (start, end, code, message).
+pub type Diag = (usize, usize, String, String);
+
+pub fn analyse(text: &str) -> (Vec<Line>, Vec<Diag>) {
     let mut s = Session::default();
     s.set_file(SourceId(0), "t.vhd", "work", text);
     let report = s.exprs(false, &[]);
@@ -205,8 +209,16 @@ fn check(case: &Case) -> Vec<String> {
             problems.push(format!("unexpected {} at {}..{}: {}", d.2, d.0, d.1, d.3));
         }
     }
-    let errors = case.rows.iter().filter(|r| matches!(r, Row::Error(..))).count();
-    let decided = case.rows.iter().filter(|r| matches!(r, Row::Is(..))).count();
+    let errors = case
+        .rows
+        .iter()
+        .filter(|r| matches!(r, Row::Error(..)))
+        .count();
+    let decided = case
+        .rows
+        .iter()
+        .filter(|r| matches!(r, Row::Is(..)))
+        .count();
     let disputed = case.disputed || case.tools.starts_with("nvc=");
     if disputed && (errors > 0 || decided > 0) {
         problems.push("the tools disagree: only UNDECIDED and DEFERRED rows".into());

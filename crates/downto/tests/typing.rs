@@ -857,8 +857,9 @@ fn long_declaration_chains_type_on_a_small_stack() {
 }
 
 /// A long operator chain and calls nested to the parser's limit type on a
-/// small stack: an operator chain deeper than typing follows is deferred,
-/// never diagnosed.
+/// small stack: an operator chain deeper than typing follows is deferred
+/// whole, every operator and literal of it, and never diagnosed; the
+/// nested calls are typed.
 #[test]
 fn long_expressions_type_on_a_small_stack() {
     std::thread::Builder::new()
@@ -877,8 +878,10 @@ fn long_expressions_type_on_a_small_stack() {
             assert!(report.types.diagnostics.is_empty(), "{:?}", report.types.diagnostics);
             let m = &report.metrics;
             assert_eq!(m.errors, 0, "{m:?}");
-            assert!(m.typed > 160 && m.deferred.contains_key("depth"), "{m:?}");
-            assert!(m.resolved >= 60, "{m:?}");
+            // The 60 calls and their innermost literal.
+            assert_eq!(m.typed, 61, "{m:?}");
+            assert_eq!(m.deferred.get("depth"), Some(&(2 * n - 1)), "{m:?}");
+            assert_eq!(m.resolved, 60, "{m:?}");
         })
         .unwrap()
         .join()

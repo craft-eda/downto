@@ -7,7 +7,7 @@ use crate::hir::{
     RegionId, Scheme, StmtId, StmtKind, TypeDef as HirTypeDef, Values, Waveform, Waveforms,
 };
 use crate::resolve::{Arena, Pos, ScopeId};
-use crate::ty::{self, AliasTy, DeclTy, Lang, Ty};
+use crate::ty::{self, AliasTy, DeclTy, Lang};
 
 impl Engine<'_> {
     fn at(&mut self, arena: Arena, region: RegionId, pos: Pos) {
@@ -245,6 +245,8 @@ impl Engine<'_> {
         }
     }
 
+    /// The type a target requires of its values. A deferred target
+    /// defers them: its type is not known.
     fn target(&mut self, e: ExprId) -> Want {
         match self.expr(e) {
             Expr::Aggregate(_) => {
@@ -253,8 +255,17 @@ impl Engine<'_> {
             }
             _ => match self.check(e, &Want::Unknown) {
                 Some(t) if !self.unknown(&t) => Want::Ty(t),
-                _ => Want::Unknown,
+                _ => self.deferred(e),
             },
+        }
+    }
+
+    /// What an expression without a type requires of those that take
+    /// their type from it.
+    fn deferred(&self, e: ExprId) -> Want {
+        match self.out.facts.get(e.0 as usize) {
+            Some(Fact::Deferred(d)) => Want::Deferred(*d),
+            _ => Want::Unknown,
         }
     }
 
@@ -465,18 +476,28 @@ impl Engine<'_> {
     }
 
     /// A case selector: a complete context of its own (LRM 10.9).
-    fn selector(&mut self, e: ExprId) -> Option<Ty> {
-        self.check(e, &Want::Any).filter(|t| !self.unknown(t))
+    fn selector(&mut self, e: ExprId) -> Want {
+        match self.check(e, &Want::Any) {
+            Some(t) if !self.unknown(&t) => Want::Ty(t),
+            _ => self.deferred(e),
+        }
     }
 
-    fn choices(&mut self, choices: &[Choice], selector: &Option<Ty>) {
+    fn choices(&mut self, choices: &[Choice], selector: &Want) {
         for c in choices {
             let Choice::Expr(x) = c else { continue };
-            if self.is_range(*x) {
-                self.range(*x, selector.clone());
-            } else {
-                let w = selector.clone().map_or(Want::Unknown, Want::Ty);
-                self.check(*x, &w);
+            match selector {
+                Want::Deferred(d) => self.defer_tree(*x, *d),
+                Want::Ty(t) if self.is_range(*x) => {
+                    self.range(*x, Some(t.clone()));
+                }
+                _ if self.is_range(*x) => {
+                    self.range(*x, None);
+                }
+                w => {
+                    let w = w.clone();
+                    self.check(*x, &w);
+                }
             }
         }
     }

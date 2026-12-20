@@ -252,6 +252,24 @@ impl Engine<'_> {
         out
     }
 
+    /// Why the value of an attribute name has a type this stage does not
+    /// know, if it has: an attribute it defers, or a range of an unknown
+    /// type.
+    pub(super) fn attr_unknown(&mut self, a: ExprId, args: &[Assoc]) -> Option<Deferral> {
+        match self.info(a, args).yields {
+            Yields::Value(t) | Yields::Range(Some(t)) if self.unknown(&t) => {
+                Some(Deferral::Generic)
+            }
+            Yields::Value(_) | Yields::Range(Some(_)) => None,
+            Yields::Range(None) | Yields::Defer => Some(Deferral::Attribute),
+        }
+    }
+
+    /// Whether the prefix of an attribute name is a value typed with it.
+    pub(super) fn attr_value_prefix(&mut self, a: ExprId, args: &[Assoc]) -> bool {
+        self.info(a, args).prefix_value.is_some()
+    }
+
     /// The types an attribute name can have.
     pub(super) fn attr_set(&mut self, a: ExprId, args: &[Assoc]) -> Set {
         for arg in args {

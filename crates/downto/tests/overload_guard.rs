@@ -90,13 +90,7 @@ fn chosen_overloads_match_the_baseline() {
         let mut lines: Vec<String> = facts
             .iter()
             .filter(|f| chosen(&f.fact))
-            .map(|f| {
-                format!(
-                    "{:010x} {:08x}",
-                    key(f),
-                    fnv(&f.fact) & 0xffff_ffff
-                )
-            })
+            .map(|f| format!("{:010x} {:08x}", key(f), fnv(&f.fact) & 0xffff_ffff))
             .collect();
         lines.sort();
         lines.dedup();
@@ -162,6 +156,9 @@ fn chosen_overloads_match_the_baseline() {
         "chosen overloads changed:\n{}",
         changed.join("\n")
     );
-    assert!(unused.is_empty(), "listed changes that did not happen: {unused:?}");
+    assert!(
+        unused.is_empty(),
+        "listed changes that did not happen: {unused:?}"
+    );
     assert_eq!(seen, baseline.len(), "expressions of the baseline are gone");
 }

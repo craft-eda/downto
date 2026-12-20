@@ -90,6 +90,17 @@ pub fn infer_arena_query(
 ) -> Arc<Inferred> {
     db.note_execution("infer_arena");
     let arena = join(file, unit_ast, key);
+    Arc::new(run(db, project, arena, |_| {}).out)
+}
+
+/// Type every expression of an arena with an engine `prepare` sets up.
+fn run<'a>(
+    db: &'a dyn Db,
+    project: Project,
+    arena: Arena,
+    prepare: impl FnOnce(&mut Engine<'a>),
+) -> Engine<'a> {
+    let (file, unit_ast, key) = split(arena);
     // The resolution narrowed by profile: candidates hidden at the place
     // are gone already.
     let resolved = crate::ty::narrowed(db, project, arena);
@@ -108,16 +119,18 @@ pub fn infer_arena_query(
             let tree = hir::item_tree(db, u);
             let src = Src::Unit(hir::decl_exprs(db, u));
             let mut e = Engine::new(db, project, arena, src, res, table);
+            prepare(&mut e);
             e.declarations(&tree, &types.decls);
-            Arc::new(e.out)
+            e
         }
         Arena::Body(b) => {
             let body = hir::body(db, b);
             let src = Src::Body(body.clone());
             let mut e = Engine::new(db, project, arena, src, res, table);
+            prepare(&mut e);
             e.declarations(&body.locals, &types.decls);
             e.body(b, &body);
-            Arc::new(e.out)
+            e
         }
     }
 }

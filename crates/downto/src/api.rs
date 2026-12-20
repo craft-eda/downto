@@ -477,6 +477,14 @@ pub use crate::resolve::{BindReport, BindUnit, Category, ResolvedUse};
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+impl Session {
+    /// The database and project, for tests of internal queries.
+    pub(crate) fn internals(&self) -> (&dyn Db, Project) {
+        (&self.db, self.project)
+    }
+}
+
 impl Session {
     /// Resolve every name use of the host's design units. With `bundled`,
     /// the units of the bundled standard libraries are resolved too; their

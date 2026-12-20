@@ -14,15 +14,21 @@
 //!   the type its context requires, commits it and checks the children
 //!   against the parameter types of the chosen interpretation.
 //!
-//! A universal operand converts implicitly to a type of its class when the
-//! context requires one (LRM 9.3.6). When several interpretations fit, the
-//! one with the fewest implicitly converted operands is chosen, then the
-//! one whose result needs no conversion; any other tie is ambiguous.
+//! A convertible universal operand (a numeric literal, a named number, an
+//! attribute or the quotient of two physical values) converts implicitly
+//! to a numeric type of its class, and only where LRM 9.3.6 allows: an
+//! interpretation of the innermost complete context is legal only if every
+//! conversion it applies is one that no legal interpretation of the context
+//! avoids. [`Engine::sum`] computes, for an expression and a type, the
+//! conversions every interpretation shares and how many interpretations
+//! apply no other; [`Engine::select`] takes the one interpretation that
+//! does, or reports the ambiguity.
 //!
-//! Expressions the engine does not type yet, or whose type depends on one
-//! it does not type, match any type and are never the reason for a
-//! diagnostic. So are names that did not resolve: name resolution reported
-//! them.
+//! A complete context with an operand whose type the engine does not know
+//! (a protected method, a generic type of an instance, an untyped or
+//! unresolved name, an attribute or association it leaves to a later slice)
+//! is deferred whole: [`Engine::opaque`] decides it, once, where the context
+//! starts. Nothing in it is typed or diagnosed.
 use super::code;
 use super::model::*;
 use crate::base::Name;
@@ -37,6 +43,9 @@ use crate::ty::{
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+
+#[cfg(test)]
+mod tests;
 
 /// How deeply nested an expression the engine follows before deferring.
 const MAX_DEPTH: u32 = 120;
@@ -93,9 +102,6 @@ pub(super) struct Set {
     pub access: bool,
     /// Unknown: matches every type and is never diagnosed.
     pub any: bool,
-    /// Types of `tys` that every interpretation reaches only by an
-    /// implicit conversion somewhere in its operands.
-    pub converted: Vec<Ty>,
 }
 
 impl Set {
@@ -139,6 +145,9 @@ pub(super) enum Want {
     Any,
     /// The context's type is not known here: ambiguity defers.
     Unknown,
+    /// The context is deferred: a part of it that tells this expression's
+    /// type was.
+    Deferred(Deferral),
 }
 
 /// One parameter of a callee.
@@ -229,6 +238,31 @@ pub(super) struct Interps {
     pub list: Vec<Interp>,
     pub tainted: bool,
     pub deferral: Option<Deferral>,
+    /// Why an interpretation has a type this stage does not know: a
+    /// parameter or result of an unknown type, or a candidate that could
+    /// not be typed. The complete context is deferred.
+    pub unknown: Option<Deferral>,
+}
+
+/// An implicit conversion: of a convertible universal operand to a type.
+type Conv = (ExprId, Ty);
+
+/// The interpretations of an expression as a value of one type.
+#[derive(Debug, Clone)]
+pub(super) struct Sum {
+    /// The implicit conversions that every interpretation applies.
+    conv: Rc<[Conv]>,
+    /// How many interpretations apply no other conversion, up to 2.
+    count: u8,
+}
+
+/// One interpretation of a node that fits the context, with the
+/// conversions every interpretation through it applies, and how many of
+/// those apply no other, up to 2.
+struct Ranked {
+    index: usize,
+    conv: Vec<Conv>,
+    count: u8,
 }
 
 /// Why no unique interpretation was chosen.
@@ -261,6 +295,16 @@ pub(super) struct Engine<'a> {
     depth: u32,
     /// Types of parameters of this arena that typing found.
     pub local: HashMap<DeclKey, Ty>,
+    /// How deeply complete contexts nest: 0 outside any.
+    ctx: u32,
+    opaques: HashMap<ExprId, Option<Deferral>>,
+    sums: HashMap<(ExprId, Ty), Option<Sum>>,
+    /// Expressions taken as unknown, for the test of contagion.
+    #[cfg(test)]
+    pub poison: Vec<ExprId>,
+    /// The roots of each complete context typed, for the same test.
+    #[cfg(test)]
+    pub contexts: Vec<Vec<ExprId>>,
 }
 
 impl<'a> Engine<'a> {
@@ -301,6 +345,13 @@ impl<'a> Engine<'a> {
             work: 0,
             depth: 0,
             local: HashMap::new(),
+            ctx: 0,
+            opaques: HashMap::new(),
+            sums: HashMap::new(),
+            #[cfg(test)]
+            poison: Vec::new(),
+            #[cfg(test)]
+            contexts: Vec::new(),
         }
     }
 
@@ -451,23 +502,6 @@ impl<'a> Engine<'a> {
                 Overload::Decl(_) => false,
             },
             _ => false,
-        }
-    }
-
-    /// Whether `t` is in the set without an implicit conversion.
-    fn exact(&mut self, s: &Set, t: &Ty) -> bool {
-        if s.any {
-            return true;
-        }
-        if s.tys.contains(t) {
-            return !s.converted.contains(t);
-        }
-        match t {
-            Ty::UniversalInteger => s.uint,
-            Ty::UniversalReal => s.ureal,
-            // A string literal, aggregate, null or allocator converts
-            // nothing; a universal literal to another type does.
-            _ => !(s.uint && self.integer_like(t)) && !(s.ureal && self.real_like(t)),
         }
     }
 
@@ -769,16 +803,14 @@ impl<'a> Engine<'a> {
     }
 
     /// The candidates of an overloaded name use: what name resolution
-    /// found, without those hiding by profile removes. For a simple name
-    /// the hiding of the place applies; otherwise, as for an expanded
-    /// name, an explicit declaration hides a predefined homograph.
+    /// found, narrowed by hiding by profile at the place, with the
+    /// body-only subprograms it took for bodies of other specifications,
+    /// and with an explicit declaration hiding a predefined homograph.
     fn overloaded(&mut self, defs: &[Def], name: &Name) -> Meaning {
         let (mut list, other) = self.expand(defs, name);
         if other {
             return Meaning::Unknown(None);
         }
-        // The resolution read is narrowed by profile: what is hidden at the
-        // place is gone.
         self.restore_bodies(&mut list, name);
         let (list, partial) = self.callees(&list);
         let list = explicit_over_implicit(list);
@@ -1033,31 +1065,22 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn results(&mut self, i: &Interps, args: &[Assoc]) -> Set {
+    fn results(&mut self, i: &Interps) -> Set {
         let mut s = Set::default();
-        let mut pure: Vec<Ty> = Vec::new();
         for x in &i.list {
             if let Some(t) = x.result() {
                 if universal_ty(&t) && !self.convertible(x) {
-                    // A universal expression keeps its universal type.
+                    // The result of a universal operator keeps its
+                    // universal type: it does not convert.
                     if !s.tys.contains(&t) {
                         s.tys.push(t.clone());
                     }
                 } else {
                     self.add(&mut s, &t);
                 }
-                if self.cost(x, args, &i.list) == 0 && !pure.contains(&t) {
-                    pure.push(t);
-                }
             }
         }
-        s.converted = s
-            .tys
-            .iter()
-            .filter(|t| !pure.contains(t))
-            .cloned()
-            .collect();
-        if i.tainted || i.deferral.is_some() {
+        if i.tainted || i.deferral.is_some() || i.unknown.is_some() {
             s.any = true;
         }
         s
@@ -1073,14 +1096,18 @@ impl<'a> Engine<'a> {
                 let list = list.clone();
                 let mut i = Interps {
                     tainted: *partial,
+                    unknown: partial.then_some(Deferral::Untyped),
                     ..Interps::default()
                 };
                 for c in list {
                     if c.result.is_some() && c.params.iter().all(|p| p.default) {
+                        if c.result.as_ref().is_some_and(|r| self.unknown(r)) {
+                            i.unknown = Some(Deferral::Generic);
+                        }
                         i.list.push(Interp::Call(c, Vec::new()));
                     }
                 }
-                let s = self.results(&i, &[]);
+                let s = self.results(&i);
                 self.interps.insert(e, Rc::new(i));
                 s
             }
@@ -1194,6 +1221,7 @@ impl<'a> Engine<'a> {
     fn index_interps(&mut self, t: &Ty, args: &[Assoc], out: &mut Interps, deref: bool) {
         let Some(def) = self.def(t) else {
             out.tainted = true;
+            out.unknown = Some(Deferral::Untyped);
             return;
         };
         match def.kind {
@@ -1208,6 +1236,9 @@ impl<'a> Engine<'a> {
                     .map(|i| i.subtype.as_ref().map(|s| s.base.clone()))
                     .collect();
                 if list.len() == 1 && indices.len() == 1 && self.is_range(list[0]) {
+                    if indices[0].as_ref().is_none_or(|i| self.unknown(i)) {
+                        out.unknown = Some(Deferral::Untyped);
+                    }
                     out.list.push(Interp::Slice {
                         array: t.clone(),
                         index: indices[0].clone(),
@@ -1228,6 +1259,14 @@ impl<'a> Engine<'a> {
                     {
                         return;
                     }
+                }
+                let mut types: Vec<Option<Ty>> = indices.clone();
+                types.push(Some(element.base.clone()));
+                if types
+                    .iter()
+                    .any(|i| i.as_ref().is_none_or(|i| self.unknown(i)))
+                {
+                    out.unknown = Some(Deferral::Untyped);
                 }
                 out.list.push(Interp::Index {
                     array: t.clone(),
@@ -1322,6 +1361,14 @@ impl<'a> Engine<'a> {
                 Ok(Some(map)) => {
                     let mut tainted = false;
                     if self.arguments_fit(c, args, &map, &mut tainted) {
+                        let types: Vec<Ty> = map
+                            .iter()
+                            .map(|&p| c.params[p].ty.clone())
+                            .chain(c.result.clone())
+                            .collect();
+                        if types.iter().any(|t| self.unknown(t)) {
+                            out.unknown = Some(Deferral::Generic);
+                        }
                         out.list.push(Interp::Call(c.clone(), map));
                     }
                     out.tainted |= tainted;
@@ -1359,6 +1406,9 @@ impl<'a> Engine<'a> {
                 match &*m {
                     Meaning::Callees { list, partial } => {
                         out.tainted = *partial;
+                        if *partial {
+                            out.unknown = Some(Deferral::Untyped);
+                        }
                         self.calls(list, args, true, &mut out);
                         // A call without arguments whose array result is
                         // indexed.
@@ -1389,6 +1439,9 @@ impl<'a> Engine<'a> {
                         self.index_interps(&t, args, &mut out, false);
                     }
                     Meaning::Type(t) => {
+                        if self.unknown(&t.clone()) {
+                            out.unknown = Some(Deferral::Generic);
+                        }
                         if let [
                             Assoc {
                                 formal: None,
@@ -1413,7 +1466,10 @@ impl<'a> Engine<'a> {
                     Meaning::Unknown(d) => {
                         out.deferral = Some(d.unwrap_or(Deferral::Untyped));
                     }
-                    Meaning::Unit(_) | Meaning::Other => out.tainted = true,
+                    Meaning::Unit(_) | Meaning::Other => {
+                        out.tainted = true;
+                        out.unknown = Some(Deferral::Context);
+                    }
                 }
             }
             _ => {
@@ -1426,7 +1482,10 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let s = self.results(&out, args);
+        if args.is_empty() {
+            out.unknown = Some(Deferral::Context);
+        }
+        let s = self.results(&out);
         self.interps.insert(e, Rc::new(out));
         s
     }
@@ -1457,86 +1516,500 @@ impl<'a> Engine<'a> {
             tainted: partial,
             ..Interps::default()
         };
+        if partial {
+            out.unknown = Some(Deferral::Untyped);
+        }
         self.calls(&callees, &args, true, &mut out);
-        let s = self.results(&out, &args);
+        let s = self.results(&out);
         self.interps.insert(e, Rc::new(out));
         s
     }
 
-    // Top down.
+    // Complete contexts.
 
-    /// The number of operands an interpretation converts implicitly, and
-    /// whether its result needs converting to the required type.
-    /// Whether an interpretation converts an operand implicitly: one that
-    /// does is chosen only when no interpretation needs no conversion (LRM
-    /// 9.3.6).
-    /// An implicit conversion is applied only if there is no legal
-    /// interpretation without it, and only to a target type the context
-    /// determines uniquely (LRM 9.3.6). Conversions anywhere in the
-    /// operands count: `exact` holds only for an operand with an
-    /// interpretation that converts nothing. A conversion that every
-    /// interpretation in `list` makes to the same parameter type, such as
-    /// that of the right operand of `**` to INTEGER, does not count.
-    fn cost(&mut self, i: &Interp, args: &[Assoc], list: &[Interp]) -> u32 {
-        let Interp::Call(c, map) = i else { return 0 };
-        for (n, (a, &p)) in args.iter().zip(map).enumerate() {
-            let (Actual::Expr(x) | Actual::Inertial(x)) = a.actual else {
-                continue;
-            };
-            let t = &c.params[p].ty;
-            // A parameter of unknown type never makes an interpretation
-            // preferable: it ties, and the context is deferred.
-            if self.unknown(t) {
-                return 1;
-            }
-            let s = self.cands(x);
-            if self.exact(&s, t) {
-                continue;
-            }
-            let forced = list.iter().all(|o| match o {
-                Interp::Call(d, m) => m.get(n).is_some_and(|&q| d.params[q].ty == *t),
-                _ => false,
-            });
-            if !forced {
-                return 1;
-            }
+    /// Type the innermost complete context whose expressions are `roots`
+    /// with `f`, unless an operand anywhere in it has a type this stage
+    /// does not know: then every expression of it is deferred, and none is
+    /// typed or diagnosed (LRM 12.5). Inside a context, `f` just runs.
+    fn complete<R>(&mut self, roots: &[ExprId], f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        if self.ctx > 0 {
+            return Some(f(self));
         }
-        0
+        let mut why = None;
+        for &r in roots {
+            self.cands(r);
+            why = why.or(self.opaque(r));
+        }
+        #[cfg(test)]
+        self.contexts.push(roots.to_vec());
+        if let Some(d) = why {
+            for &r in roots {
+                self.defer_tree(r, d);
+            }
+            return None;
+        }
+        self.ctx += 1;
+        let out = f(self);
+        self.ctx -= 1;
+        Some(out)
     }
 
-    /// Choose the interpretation that fits `want`.
-    fn choose(&mut self, list: &[Interp], args: &[Assoc], want: &Want) -> Result<usize, Fail> {
-        let fit: Vec<usize> = (0..list.len())
-            .filter(|&i| match list[i].result() {
-                Some(r) if universal_ty(&r) && !self.convertible(&list[i]) => match want {
-                    Want::Ty(t) => r == *t || self.unknown(t),
-                    _ => true,
-                },
-                Some(r) => self.fits(&r, want),
-                None => true,
-            })
-            .collect();
-        match fit.len() {
-            0 if list.is_empty() => Err(Fail::None),
-            0 => Err(Fail::Mismatch),
-            1 => Ok(fit[0]),
-            _ => {
-                let costs: Vec<u32> = fit
-                    .iter()
-                    .map(|&i| self.cost(&list[i], args, list))
-                    .collect();
-                let best = costs.iter().min().copied().unwrap_or_default();
-                let winners: Vec<usize> = fit
-                    .iter()
-                    .zip(&costs)
-                    .filter(|(_, c)| **c == best)
-                    .map(|(i, _)| *i)
-                    .collect();
-                match winners.as_slice() {
-                    [one] => Ok(*one),
-                    _ => Err(Fail::Ambiguous(winners)),
+    /// Why `e` or an operand inside it has a type this stage does not
+    /// know, if one has.
+    pub(super) fn opaque(&mut self, e: ExprId) -> Option<Deferral> {
+        if let Some(d) = self.opaques.get(&e) {
+            return *d;
+        }
+        let d = if self.depth > MAX_DEPTH {
+            Some(Deferral::Depth)
+        } else {
+            self.depth += 1;
+            let mut d = self.own_unknown(e);
+            if d.is_none() {
+                for x in self.operands(e) {
+                    d = self.opaque(x);
+                    if d.is_some() {
+                        break;
+                    }
                 }
             }
+            self.depth -= 1;
+            d
+        };
+        self.opaques.insert(e, d);
+        d
+    }
+
+    /// The reason to defer for a type this stage does not know.
+    fn why(&mut self, t: &Ty) -> Deferral {
+        match self.def(t) {
+            Some(_) => Deferral::Generic,
+            None => Deferral::Untyped,
+        }
+    }
+
+    /// Why `e` itself, without its operands, has a type this stage does
+    /// not know, if it has.
+    fn own_unknown(&mut self, e: ExprId) -> Option<Deferral> {
+        #[cfg(test)]
+        if self.poison.contains(&e) {
+            return Some(Deferral::Context);
+        }
+        if let Some(i) = self.interps.get(&e)
+            && let Some(d) = i.deferral.or(i.unknown)
+        {
+            return Some(d);
+        }
+        match self.expr(e) {
+            Expr::Missing | Expr::Literal(Literal::Error) => Some(Deferral::Context),
+            Expr::Literal(Literal::Char(_)) | Expr::Name(_) => self.meaning_unknown(e),
+            Expr::Selected { all: false, .. } => match &*self.meaning(e) {
+                Meaning::Field => {
+                    let s = self.cands(e);
+                    s.any.then_some(Deferral::Protected)
+                }
+                _ => self.meaning_unknown(e),
+            },
+            Expr::Physical { unit, .. } => match &*self.meaning(unit) {
+                Meaning::Unit(t) => {
+                    let t = t.clone();
+                    self.unknown(&t).then(|| self.why(&t))
+                }
+                _ => Some(Deferral::Context),
+            },
+            Expr::Attribute { .. } => self.attr_unknown(e, &[]),
+            Expr::Apply { prefix, args } => {
+                if let Expr::Attribute { .. } = self.expr(prefix) {
+                    return self.attr_unknown(prefix, &args);
+                }
+                // A discrete range of a slice.
+                for a in &args {
+                    if let Actual::Expr(x) = a.actual
+                        && self.is_range(x)
+                        && let Some(d) = self.range_unknown(x)
+                    {
+                        return Some(d);
+                    }
+                }
+                None
+            }
+            Expr::External { subtype, .. } => {
+                self.mark(subtype).is_none().then_some(Deferral::External)
+            }
+            Expr::Qualified { mark, .. } => self.mark(mark).is_none().then_some(Deferral::Context),
+            _ => None,
+        }
+    }
+
+    fn meaning_unknown(&mut self, e: ExprId) -> Option<Deferral> {
+        match &*self.meaning(e) {
+            Meaning::Object(t) | Meaning::Unit(t) => {
+                let t = t.clone();
+                self.unknown(&t).then(|| self.why(&t))
+            }
+            Meaning::Callees { .. } | Meaning::Field => None,
+            Meaning::Unknown(d) => Some(d.unwrap_or(Deferral::Context)),
+            // A type, package or label in a value position: name
+            // resolution reported it.
+            Meaning::Type(_) | Meaning::Other => Some(Deferral::Context),
+        }
+    }
+
+    /// Why a discrete range has a type this stage does not know.
+    fn range_unknown(&mut self, x: ExprId) -> Option<Deferral> {
+        match self.expr(x) {
+            Expr::Range { left, right, .. } => self.opaque(left).or_else(|| self.opaque(right)),
+            Expr::Attribute { .. } => self.attr_unknown(x, &[]),
+            Expr::Apply { prefix, args } => self.attr_unknown(prefix, &args),
+            _ => None,
+        }
+    }
+
+    /// The operands of `e` that are typed in its context: the actuals,
+    /// operands, indices and value prefixes whose interpretation the
+    /// interpretation of `e` depends on.
+    fn operands(&mut self, e: ExprId) -> Vec<ExprId> {
+        let mut out = Vec::new();
+        match self.expr(e) {
+            Expr::Selected {
+                prefix, all: true, ..
+            } => out.push(prefix),
+            Expr::Selected {
+                prefix, all: false, ..
+            } => {
+                if matches!(&*self.meaning(e), Meaning::Field) {
+                    out.push(prefix);
+                }
+            }
+            Expr::Attribute { prefix, .. } => {
+                if self.attr_value_prefix(e, &[]) {
+                    out.push(prefix);
+                }
+            }
+            Expr::Apply { prefix, args } => {
+                match self.expr(prefix) {
+                    Expr::Attribute { prefix: p, .. } => {
+                        if self.attr_value_prefix(prefix, &args) {
+                            out.push(p);
+                        }
+                    }
+                    Expr::Name(_) => {}
+                    Expr::Selected { all: false, .. } => {
+                        if matches!(&*self.meaning(prefix), Meaning::Field) {
+                            out.push(prefix);
+                        }
+                    }
+                    _ => out.push(prefix),
+                }
+                for a in &args {
+                    if let Actual::Expr(x) | Actual::Inertial(x) = a.actual
+                        && !self.is_range(x)
+                    {
+                        out.push(x);
+                    }
+                }
+            }
+            Expr::Qualified { operand, .. } => out.push(operand),
+            Expr::Allocator(x) => {
+                if matches!(self.expr(x), Expr::Qualified { .. }) {
+                    out.push(x);
+                }
+            }
+            Expr::Paren(x) | Expr::Unary { operand: x, .. } => out.push(x),
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::Range {
+                left: lhs,
+                right: rhs,
+                ..
+            } => {
+                out.push(lhs);
+                out.push(rhs);
+            }
+            _ => {}
+        }
+        out
+    }
+
+    // Choosing an interpretation (LRM 9.3.6, 12.5).
+    //
+    // An implicit conversion of a convertible universal operand is applied
+    // only if the innermost complete context determines a unique target
+    // type for it and no legal interpretation of the context avoids it. An
+    // interpretation is legal, then, only if every conversion it applies is
+    // applied by every interpretation of the context: its conversions are
+    // the least set. Operands are disjoint subtrees, so the conversions all
+    // interpretations through one interpretation of a node apply are those
+    // its operands' interpretations all apply, and an interpretation of the
+    // node applies no other exactly when its operands' do.
+
+    /// The interpretations of `e` as a value of type `t`: the conversions
+    /// all of them apply, and how many apply no other; None when there is
+    /// no interpretation.
+    pub(super) fn sum(&mut self, e: ExprId, t: &Ty) -> Option<Sum> {
+        let key = (e, t.clone());
+        if let Some(s) = self.sums.get(&key) {
+            return s.clone();
+        }
+        self.work += 1;
+        let s = if self.depth > MAX_DEPTH || self.work > BUDGET {
+            // Not reached for a context that was not deferred: its depth
+            // is bounded, and the budget defers the rest of the arena.
+            Some(Sum {
+                conv: Rc::from([]),
+                count: 1,
+            })
+        } else {
+            self.depth += 1;
+            let s = self.sum_of(e, t);
+            self.depth -= 1;
+            s
+        };
+        self.sums.insert(key, s.clone());
+        s
+    }
+
+    fn sum_of(&mut self, e: ExprId, t: &Ty) -> Option<Sum> {
+        match self.expr(e) {
+            Expr::Paren(x) => return self.sum(x, t),
+            Expr::Selected {
+                prefix, all: true, ..
+            } => {
+                // The access types designating `t`.
+                let p = self.cands(prefix);
+                let mut access = Vec::new();
+                for a in p.tys.clone() {
+                    if let Some(TypeDef {
+                        kind: TypeKind::Access { designated },
+                        ..
+                    }) = self.def(&a)
+                        && designated.base == *t
+                    {
+                        access.push(a);
+                    }
+                }
+                return self.alternatives(prefix, &access);
+            }
+            Expr::Selected {
+                prefix,
+                all: false,
+                suffix: Some(name),
+            } if matches!(&*self.meaning(e), Meaning::Field) => {
+                // The record types with an element `name` of type `t`.
+                let p = self.cands(prefix);
+                let records: Vec<Ty> = self
+                    .elements(&p, &name)
+                    .into_iter()
+                    .filter(|(_, _, x)| x == t)
+                    .map(|(r, _, _)| r)
+                    .collect();
+                return self.alternatives(prefix, &records);
+            }
+            _ => {}
+        }
+        if let Some(i) = self.interps.get(&e).cloned() {
+            let args = self.node_args(e);
+            let ranked = self.rank(e, &i.list, &args, &Want::Ty(t.clone()));
+            return total(&ranked);
+        }
+        // A value with no interpretation to choose.
+        let s = self.cands(e);
+        self.leaf_sum(e, &s, t)
+    }
+
+    /// The interpretations of `x` as a value of one of `types`.
+    fn alternatives(&mut self, x: ExprId, types: &[Ty]) -> Option<Sum> {
+        let mut ranked = Vec::new();
+        for (index, t) in types.iter().enumerate() {
+            if let Some(s) = self.sum(x, t) {
+                ranked.push(Ranked {
+                    index,
+                    conv: s.conv.to_vec(),
+                    count: s.count,
+                });
+            }
+        }
+        total(&ranked)
+    }
+
+    /// A value of the set as a value of type `t`: a convertible universal
+    /// value converts to a numeric type of its class.
+    fn leaf_sum(&mut self, e: ExprId, s: &Set, t: &Ty) -> Option<Sum> {
+        let one = |conv: Vec<Conv>| {
+            Some(Sum {
+                conv: conv.into(),
+                count: 1,
+            })
+        };
+        if s.any || self.unknown(t) || s.tys.contains(t) {
+            return one(Vec::new());
+        }
+        match t {
+            Ty::UniversalInteger => return if s.uint { one(Vec::new()) } else { None },
+            Ty::UniversalReal => return if s.ureal { one(Vec::new()) } else { None },
+            _ => {}
+        }
+        if (s.uint && self.integer_like(t)) || (s.ureal && self.real_like(t)) {
+            return one(vec![(e, t.clone())]);
+        }
+        if self.accepts(s, t) {
+            return one(Vec::new());
+        }
+        None
+    }
+
+    /// The associations of a call, or the operands of an operator.
+    fn node_args(&mut self, e: ExprId) -> Vec<Assoc> {
+        let positional = |x: ExprId| Assoc {
+            formal: None,
+            actual: Actual::Expr(x),
+        };
+        match self.expr(e) {
+            Expr::Apply { args, .. } => args,
+            Expr::Unary { operand, .. } => vec![positional(operand)],
+            Expr::Binary { lhs, rhs, .. } => vec![positional(lhs), positional(rhs)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the result `r` of interpretation `i` fits `want`. The result
+    /// of a universal operator converts to nothing (LRM 9.3.6).
+    fn result_fits(&mut self, i: &Interp, r: &Ty, want: &Want) -> bool {
+        if universal_ty(r) && !self.convertible(i) {
+            match want {
+                Want::Ty(t) => r == t || self.unknown(t),
+                _ => true,
+            }
+        } else {
+            self.fits(r, want)
+        }
+    }
+
+    /// The operands of `e` that interpretation `i` types, with their types.
+    fn parts(&mut self, e: ExprId, i: &Interp, args: &[Assoc]) -> Vec<(ExprId, Ty)> {
+        let mut out = Vec::new();
+        let indices = |out: &mut Vec<(ExprId, Ty)>, indices: &[Option<Ty>]| {
+            for (a, t) in args.iter().zip(indices) {
+                if let (Actual::Expr(x), Some(t)) = (&a.actual, t) {
+                    out.push((*x, t.clone()));
+                }
+            }
+        };
+        match i {
+            Interp::Call(c, map) => {
+                for (a, &p) in args.iter().zip(map) {
+                    if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
+                        out.push((x, c.params[p].ty.clone()));
+                    }
+                }
+            }
+            Interp::Index {
+                array,
+                indices: list,
+                deref,
+                ..
+            } => {
+                self.prefix_part(e, array, *deref, &mut out);
+                indices(&mut out, list);
+            }
+            Interp::ResultIndex { indices: list, .. } => indices(&mut out, list),
+            Interp::Slice { array, deref, .. } => self.prefix_part(e, array, *deref, &mut out),
+            Interp::Conversion(_) => {}
+        }
+        out
+    }
+
+    /// The prefix of an indexed name or slice `e` when it is a value with
+    /// interpretations of its own, with the type it has.
+    fn prefix_part(&mut self, e: ExprId, array: &Ty, deref: bool, out: &mut Vec<(ExprId, Ty)>) {
+        let Expr::Apply { prefix, .. } = self.expr(e) else {
+            return;
+        };
+        let named = match self.expr(prefix) {
+            Expr::Name(_) => true,
+            Expr::Selected { all: false, .. } => !matches!(&*self.meaning(prefix), Meaning::Field),
+            _ => false,
+        };
+        if !named && let Some(t) = self.prefix_ty(prefix, array, deref) {
+            out.push((prefix, t));
+        }
+    }
+
+    /// The interpretations of `list` that fit `want`, with the conversions
+    /// all interpretations through each apply, and how many apply no
+    /// other.
+    fn rank(&mut self, e: ExprId, list: &[Interp], args: &[Assoc], want: &Want) -> Vec<Ranked> {
+        let mut out = Vec::new();
+        'next: for (index, i) in list.iter().enumerate() {
+            let mut conv: Vec<Conv> = Vec::new();
+            if let Some(r) = i.result() {
+                if !self.result_fits(i, &r, want) {
+                    continue;
+                }
+                // A convertible universal result converts to the type the
+                // context requires.
+                if let Want::Ty(t) = want
+                    && r != *t
+                    && universal_ty(&r)
+                    && !self.unknown(t)
+                {
+                    conv.push((e, t.clone()));
+                }
+            }
+            let mut count: u8 = 1;
+            for (x, t) in self.parts(e, i, args) {
+                match self.sum(x, &t) {
+                    Some(s) => {
+                        conv.extend(s.conv.iter().cloned());
+                        count = count.saturating_mul(s.count).min(2);
+                    }
+                    None => continue 'next,
+                }
+            }
+            out.push(Ranked { index, conv, count });
+        }
+        out
+    }
+
+    /// Choose the interpretation of `e` that fits `want`: the one legal
+    /// interpretation, whose conversions are those every interpretation
+    /// applies.
+    fn select(
+        &mut self,
+        e: ExprId,
+        list: &[Interp],
+        args: &[Assoc],
+        want: &Want,
+    ) -> Result<usize, Fail> {
+        let ranked = self.rank(e, list, args, want);
+        if ranked.is_empty() {
+            let fit: Vec<usize> = (0..list.len())
+                .filter(|&i| match list[i].result() {
+                    Some(r) => self.result_fits(&list[i], &r, want),
+                    None => true,
+                })
+                .collect();
+            return match fit.as_slice() {
+                _ if list.is_empty() => Err(Fail::None),
+                [] => Err(Fail::Mismatch),
+                // Its operands report why they do not fit.
+                [one] => Ok(*one),
+                _ => Err(Fail::None),
+            };
+        }
+        let least = total(&ranked).map_or(0, |s| s.conv.len());
+        let legal: Vec<&Ranked> = ranked.iter().filter(|r| r.conv.len() == least).collect();
+        let counted: Vec<usize> = legal
+            .iter()
+            .filter(|r| r.count > 0)
+            .map(|r| r.index)
+            .collect();
+        match (legal.as_slice(), counted.as_slice()) {
+            // One legal interpretation here; an operand reports any
+            // ambiguity of its own.
+            (_, [one]) | ([Ranked { index: one, .. }], []) => Ok(*one),
+            ([], _) => Err(Fail::Ambiguous(ranked.iter().map(|r| r.index).collect())),
+            (_, []) => Err(Fail::Ambiguous(legal.iter().map(|r| r.index).collect())),
+            (_, many) => Err(Fail::Ambiguous(many.to_vec())),
         }
     }
 
@@ -1606,7 +2079,8 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Report why no interpretation was chosen.
+    /// Report why no interpretation was chosen. Returns whether `e` and
+    /// everything in it was deferred instead.
     fn failed(
         &mut self,
         e: ExprId,
@@ -1615,7 +2089,7 @@ impl<'a> Engine<'a> {
         args: &[Assoc],
         what: &str,
         want: &Want,
-    ) {
+    ) -> bool {
         match fail {
             Fail::None => {
                 let actuals = self.actual_words(args);
@@ -1635,9 +2109,20 @@ impl<'a> Engine<'a> {
                 self.mismatch(e, &s, want);
             }
             Fail::Ambiguous(which) => {
+                // A call with arguments against the indexed result of a call
+                // without: NVC 1.23.1 takes the call, GHDL 6.1.0 reports the
+                // ambiguity; left undecided (decision 0016).
+                let call = which.iter().any(|&i| matches!(list[i], Interp::Call(..)));
+                let indexed = which
+                    .iter()
+                    .any(|&i| matches!(list[i], Interp::ResultIndex { .. }));
+                if call && indexed {
+                    self.defer_tree(e, Deferral::Context);
+                    return true;
+                }
                 if *want == Want::Unknown {
                     self.set_fact(e, Fact::Deferred(Deferral::Context));
-                    return;
+                    return false;
                 }
                 let mut names: Vec<String> = Vec::new();
                 for &i in which.iter().take(4) {
@@ -1668,11 +2153,19 @@ impl<'a> Engine<'a> {
                 );
             }
         }
+        false
     }
 
     /// Type `e` in a context requiring `want`. Returns its type in that
     /// context, or None when it is unknown or wrong.
     pub(super) fn check(&mut self, e: ExprId, want: &Want) -> Option<Ty> {
+        if self.ctx == 0 {
+            if let Want::Deferred(d) = want {
+                self.defer_tree(e, *d);
+                return None;
+            }
+            return self.complete(&[e], |s| s.check(e, want)).flatten();
+        }
         if self.depth > MAX_DEPTH {
             self.defer_tree(e, Deferral::Depth);
             return None;
@@ -1890,7 +2383,7 @@ impl<'a> Engine<'a> {
                     self.set_fact(e, Fact::Deferred(d));
                     return None;
                 }
-                match self.choose(&i.list, &[], want) {
+                match self.select(e, &i.list, &[], want) {
                     Ok(k) => {
                         let Interp::Call(c, _) = &i.list[k] else {
                             return None;
@@ -1926,7 +2419,7 @@ impl<'a> Engine<'a> {
                             } => format!("function {n}"),
                             _ => "literal".into(),
                         };
-                        self.failed(e, Fail::None, &i.list, &[], &what, want);
+                        let _ = self.failed(e, Fail::None, &i.list, &[], &what, want);
                         None
                     }
                     Err(f) => {
@@ -1937,7 +2430,7 @@ impl<'a> Engine<'a> {
                             } => format!("name {n}"),
                             _ => "literal".into(),
                         };
-                        self.failed(e, f, &i.list, &[], &what, want);
+                        let _ = self.failed(e, f, &i.list, &[], &what, want);
                         None
                     }
                 }
@@ -2129,15 +2622,18 @@ impl<'a> Engine<'a> {
             self.defer_tree(e, d);
             return None;
         }
-        match self.choose(&i.list, args, want) {
+        match self.select(e, &i.list, args, want) {
             Ok(k) => self.commit(e, &i.list[k], args, want),
             Err(f) => {
-                if i.tainted {
+                let whole = if i.tainted {
                     self.set_fact(e, Fact::Deferred(Deferral::Context));
+                    false
                 } else {
-                    self.failed(e, f, &i.list, args, what, want);
+                    self.failed(e, f, &i.list, args, what, want)
+                };
+                if !whole {
+                    self.unknown_args(args);
                 }
-                self.unknown_args(args);
                 None
             }
         }
@@ -2232,25 +2728,7 @@ impl<'a> Engine<'a> {
         let Expr::Apply { prefix, .. } = self.expr(e) else {
             return;
         };
-        let t = if deref {
-            // The prefix is of the access type designating the array.
-            let p = self.cands(prefix);
-            let mut found = None;
-            for t in p.tys.clone() {
-                if let Some(TypeDef {
-                    kind: TypeKind::Access { designated },
-                    ..
-                }) = self.def(&t)
-                    && designated.base == *array
-                {
-                    found = Some(t);
-                }
-            }
-            found
-        } else {
-            Some(array.clone())
-        };
-        match t {
+        match self.prefix_ty(prefix, array, deref) {
             Some(t) => {
                 self.check(prefix, &Want::Ty(t));
             }
@@ -2258,6 +2736,27 @@ impl<'a> Engine<'a> {
                 self.check(prefix, &Want::Unknown);
             }
         }
+    }
+
+    /// The type of the prefix of an indexed name or slice of `array`: the
+    /// array type, or the access type designating it.
+    fn prefix_ty(&mut self, prefix: ExprId, array: &Ty, deref: bool) -> Option<Ty> {
+        if !deref {
+            return Some(array.clone());
+        }
+        let p = self.cands(prefix);
+        let mut found = None;
+        for t in p.tys.clone() {
+            if let Some(TypeDef {
+                kind: TypeKind::Access { designated },
+                ..
+            }) = self.def(&t)
+                && designated.base == *array
+            {
+                found = Some(t);
+            }
+        }
+        found
     }
 
     fn indices(&mut self, args: &[Assoc], indices: &[Option<Ty>]) {
@@ -2389,6 +2888,10 @@ impl<'a> Engine<'a> {
 
     /// A procedure call statement (LRM 10.7).
     pub(super) fn procedure_call(&mut self, e: ExprId) {
+        if self.ctx == 0 {
+            self.complete(&[e], |s| s.procedure_call(e));
+            return;
+        }
         let (prefix, args) = match self.expr(e) {
             Expr::Apply { prefix, args } => (prefix, args),
             Expr::Name(_) | Expr::Selected { .. } => (e, Vec::new()),
@@ -2418,19 +2921,19 @@ impl<'a> Engine<'a> {
             } => n.to_string(),
             _ => String::new(),
         };
-        if let Some(d) = out.deferral {
-            self.unknown_args(&args);
+        if let Some(d) = out.deferral.or(out.unknown) {
             self.defer_tree(e, d);
             return;
         }
-        match self.choose(&out.list, &args, &Want::Any) {
+        match self.select(e, &out.list, &args, &Want::Any) {
             Ok(k) => {
                 let i = out.list[k].clone();
                 self.commit(e, &i, &args, &Want::Any);
             }
             Err(f) => {
-                if out.tainted {
+                let whole = if out.tainted {
                     self.set_fact(e, Fact::Deferred(Deferral::Context));
+                    false
                 } else {
                     self.failed(
                         e,
@@ -2439,9 +2942,11 @@ impl<'a> Engine<'a> {
                         &args,
                         &format!("procedure {name}"),
                         &Want::Any,
-                    );
+                    )
+                };
+                if !whole {
+                    self.unknown_args(&args);
                 }
-                self.unknown_args(&args);
             }
         }
     }
@@ -2449,6 +2954,10 @@ impl<'a> Engine<'a> {
     /// A condition: BOOLEAN, or converted by the condition operator `??`
     /// when it cannot be BOOLEAN (LRM 9.2.9).
     pub(super) fn condition(&mut self, e: ExprId) {
+        if self.ctx == 0 {
+            self.complete(&[e], |s| s.condition(e));
+            return;
+        }
         let boolean = self.lang_ty(Lang::Boolean);
         let s = self.cands(e);
         if s.is_empty() || s.any || self.accepts(&s, &boolean) {
@@ -2489,6 +2998,10 @@ impl<'a> Engine<'a> {
     /// type, from `want` or, for a range on its own, from its bounds (LRM
     /// 5.3.2.2: universal bounds of a discrete range are INTEGER).
     pub(super) fn range(&mut self, e: ExprId, want: Option<Ty>) -> Option<Ty> {
+        // A subtype indication's ranges are contexts of their own.
+        if self.ctx == 0 && !matches!(self.expr(e), Expr::Subtype(_)) {
+            return self.complete(&[e], |s| s.range(e, want)).flatten();
+        }
         match self.expr(e) {
             Expr::Range { left, right, .. } => {
                 let t = match want {
@@ -2555,6 +3068,10 @@ impl<'a> Engine<'a> {
     /// The bounds of a range type definition: of any integer or floating
     /// type, universal when both are.
     pub(super) fn type_range(&mut self, e: ExprId) {
+        if self.ctx == 0 {
+            self.complete(&[e], |s| s.type_range(e));
+            return;
+        }
         if let Expr::Range { left, right, .. } = self.expr(e) {
             let (l, r) = (self.cands(left), self.cands(right));
             let (ui, ur) = (Ty::UniversalInteger, Ty::UniversalReal);
@@ -2725,6 +3242,26 @@ fn explicit_over_implicit(list: Vec<Rc<Callee>>) -> Vec<Rc<Callee>> {
             Overload::Implicit(..) => !explicit.contains(&sig(c)),
         })
         .collect()
+}
+
+/// The interpretations of a node: the conversions all of `ranked` apply,
+/// and how many apply no other.
+fn total(ranked: &[Ranked]) -> Option<Sum> {
+    let first = ranked.first()?;
+    let conv: Vec<Conv> = first
+        .conv
+        .iter()
+        .filter(|c| ranked.iter().all(|r| r.conv.contains(c)))
+        .cloned()
+        .collect();
+    let count = ranked
+        .iter()
+        .filter(|r| r.conv.len() == conv.len())
+        .fold(0u8, |a, r| a.saturating_add(r.count).min(2));
+    Some(Sum {
+        conv: conv.into(),
+        count,
+    })
 }
 
 fn universal_ty(t: &Ty) -> bool {

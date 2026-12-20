@@ -52,7 +52,7 @@ fn sort(list: &mut Vec<(Arc<str>, Diagnostic)>) {
 }
 
 /// The unit's arena, then every body, nested bodies after their parent.
-fn arenas(db: &dyn Db, unit: UnitSource) -> Vec<Arena> {
+pub(super) fn arenas(db: &dyn Db, unit: UnitSource) -> Vec<Arena> {
     let mut out = vec![Arena::Unit(unit)];
     fn walk(db: &dyn Db, unit: UnitSource, b: BodyId, out: &mut Vec<Arena>, depth: u32) {
         out.push(Arena::Body(b));
