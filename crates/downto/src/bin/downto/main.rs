@@ -1,12 +1,22 @@
 //! Minimal host for the in-memory front end.
 mod lsp;
 use downto::{Session, Source, SourceId, api, binding::Base, dump, lex, parse};
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-fn run(path: &Path, command: &std::ffi::OsStr) -> io::Result<ExitCode> {
-    let text = std::fs::read_to_string(path)?;
+/// Source text: UTF-8 when the bytes are valid UTF-8, otherwise ISO 8859-1
+/// with each byte one character. Offsets count bytes of the decoded UTF-8
+/// text, so a Latin-1 letter above 0x7F spans two.
+fn read_source(path: &Path) -> io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|e| e.into_bytes().iter().map(|&b| char::from(b)).collect()))
+}
+
+fn run(path: &Path, command: &str) -> io::Result<ExitCode> {
+    let text = read_source(path)?;
     let source = Source {
         id: SourceId(0),
         text: &text,
@@ -100,32 +110,37 @@ fn run(path: &Path, command: &std::ffi::OsStr) -> io::Result<ExitCode> {
 }
 
 /// `[LIB=]PATH`: a library prefix is a basic identifier before `=`.
-fn library_and_path(arg: &str) -> (&str, &str) {
-    if let Some((lib, path)) = arg.split_once('=')
+fn library_and_path(arg: &OsStr) -> (String, PathBuf) {
+    if let Some((lib, path)) = arg.to_str().and_then(|a| a.split_once('='))
         && lib.starts_with(|c: char| c.is_ascii_alphabetic())
         && lib.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     {
-        return (lib, path);
+        return (lib.to_ascii_lowercase(), PathBuf::from(path));
     }
-    ("work", arg)
+    ("work".to_owned(), PathBuf::from(arg))
 }
 
-/// `downto units [--assume-lib NAME]... [LIB=]PATH...`
-fn units(args: &[String]) -> Result<ExitCode, String> {
-    let mut external = Vec::new();
-    let mut files = Vec::new();
+/// `downto units [--assume-lib NAME]... [--] [LIB=]PATH...`
+fn units(args: &[OsString]) -> Result<ExitCode, String> {
+    let mut external: Vec<String> = Vec::new();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut options = true;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg == "--assume-lib" {
-            external.push(
-                args.next()
-                    .ok_or("--assume-lib needs a library name")?
-                    .as_str(),
-            );
-        } else if let Some(lib) = arg.strip_prefix("--assume-lib=") {
-            external.push(lib);
-        } else if arg.starts_with('-') {
-            return Err(format!("unknown option {arg}"));
+        let text = arg.to_str();
+        if options && text == Some("--") {
+            options = false;
+        } else if options && text == Some("--assume-lib") {
+            let lib = args.next().ok_or("--assume-lib needs a library name")?;
+            let lib = lib.to_str().ok_or("--assume-lib needs a UTF-8 name")?;
+            external.push(lib.to_owned());
+        } else if let Some(lib) = text
+            .filter(|_| options)
+            .and_then(|t| t.strip_prefix("--assume-lib="))
+        {
+            external.push(lib.to_owned());
+        } else if options && arg.as_encoded_bytes().starts_with(b"-") {
+            return Err(format!("unknown option {}", arg.to_string_lossy()));
         } else {
             files.push(library_and_path(arg));
         }
@@ -133,13 +148,23 @@ fn units(args: &[String]) -> Result<ExitCode, String> {
     if files.is_empty() {
         return Err("no source files".to_owned());
     }
+    let external: Vec<&str> = external.iter().map(String::as_str).collect();
     let mut session = api::Session::default();
     session.set_external_libraries(&external);
+    // A file named again for the same library, under any spelling of its
+    // path, is read once, at its first position.
+    let mut seen = std::collections::BTreeSet::new();
     let mut paths = Vec::new();
-    for (index, (library, path)) in files.into_iter().enumerate() {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        session.set_file(SourceId(index as u32), path, library, text);
-        paths.push(path);
+    for (library, path) in files {
+        let shown = path.to_string_lossy().into_owned();
+        let fail = |e: io::Error| format!("{shown}: {e}");
+        let canonical = std::fs::canonicalize(&path).map_err(fail)?;
+        if !seen.insert((library.clone(), canonical)) {
+            continue;
+        }
+        let text = read_source(&path).map_err(fail)?;
+        session.set_file(SourceId(paths.len() as u32), &shown, &library, text);
+        paths.push(shown);
     }
     let report = session.units();
     let write = || -> io::Result<()> {
@@ -154,7 +179,9 @@ fn units(args: &[String]) -> Result<ExitCode, String> {
                 d.span.range, d.severity, d.code, d.message
             )?;
             for (span, note) in &d.related {
-                let path = paths.get(span.source.0 as usize).unwrap_or(&"?");
+                let path = paths
+                    .get(span.source.0 as usize)
+                    .map_or("?", String::as_str);
                 writeln!(stderr, "{path}:{:?}: note: {note}", span.range)?;
             }
         }
@@ -168,41 +195,27 @@ fn units(args: &[String]) -> Result<ExitCode, String> {
     })
 }
 
-const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>\n       downto units [--assume-lib LIB]... [LIB=]PATH...\n       downto lsp";
+const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>\n       downto units [--assume-lib LIB]... [--] [LIB=]PATH...\n       downto lsp";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = match std::env::args_os()
-        .skip(1)
-        .map(|a| a.into_string())
-        .collect()
-    {
-        Ok(args) => args,
-        Err(_) => {
-            let _ = writeln!(io::stderr(), "downto: arguments must be UTF-8");
-            return ExitCode::from(2);
-        }
-    };
-    match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        ["lsp"] => {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let command = args.first().and_then(|a| a.to_str());
+    match (command, args.len()) {
+        (Some("lsp"), 1) => {
             return lsp::run().unwrap_or_else(|e| {
                 eprintln!("downto: {e}");
                 ExitCode::from(2)
             });
         }
-        ["units", rest @ ..] => match units(&args[1..1 + rest.len()]) {
+        (Some("units"), _) => match units(&args[1..]) {
             Ok(status) => return status,
             Err(error) => {
                 let _ = writeln!(io::stderr(), "downto: {error}");
             }
         },
-        [command @ ("lex" | "parse" | "tree" | "check"), file] => {
-            let path = Path::new(file);
-            match run(path, std::ffi::OsStr::new(command)) {
+        (Some(command @ ("lex" | "parse" | "tree" | "check")), 2) => {
+            let path = Path::new(&args[1]);
+            match run(path, command) {
                 Ok(status) => return status,
                 Err(error) => {
                     let _ = writeln!(io::stderr(), "downto: {}: {error}", path.display());

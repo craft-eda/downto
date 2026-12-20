@@ -12,7 +12,7 @@ Run from the repository root with stable Rust.
 cargo run --quiet -- lex crates/downto/tests/fixtures/entity.vhd
 ```
 
-`downto lex <file.vhd>` reads one UTF-8 file. Each stdout line contains a half-open byte range and token kind, including whitespace and comments. Other tokens also show their spelling, with control characters escaped. For example, `0..6 Entity EnTiTy` covers the first six bytes. Exit codes are 0 for a clean scan, 1 for lexical diagnostics and 2 for usage or I/O errors.
+`downto lex <file.vhd>` reads one file, as UTF-8 when it is valid UTF-8 and otherwise as ISO 8859-1 (every byte one character); ranges count bytes of the UTF-8 text, so a Latin-1 letter above 0x7F spans two. All commands read sources this way. Each stdout line contains a half-open byte range and token kind, including whitespace and comments. Other tokens also show their spelling, with control characters escaped. For example, `0..6 Entity EnTiTy` covers the first six bytes. Exit codes are 0 for a clean scan, 1 for lexical diagnostics and 2 for usage or I/O errors.
 
 The lexer covers the VHDL-2008 lexical grammar: all 115 reserved words, basic and extended identifiers, decimal and based literals, character, string and bit string literals, every delimiter including `?=`, `??`, `<<` and `>>`, comments and tool directives. An apostrophe after a name, `)`, `]`, `all` or the `subtype` attribute is a tick. Elsewhere `'c'` is a character literal, so `t'('1')`, `x'subtype'('0')` and `x'range` all lex as written. Each malformed token keeps its intended kind and receives a diagnostic with a stable code (DT0001 to DT0019) on stderr. Lexing then continues. The [lexical boundary](docs/spec.md#dt03-lexical-boundary) lists the rules. Craft Lit fixtures for every token category live in [crates/downto/tests/lit/lex](crates/downto/tests/lit/lex).
 
@@ -57,7 +57,7 @@ cargo run --quiet -- units --assume-lib ieee --assume-lib std \
   crates/downto/tests/corpus/context_lib/panel.vhd
 ```
 
-`downto units [--assume-lib LIB]... [LIB=]PATH...` indexes the design units of several files at once. Each path may carry a logical library, `work` by default. Library and unit names are printed folded to lower case. Output is sorted by library and unit name, so it does not depend on the order of the arguments:
+`downto units [--assume-lib LIB]... [--] [LIB=]PATH...` indexes the design units of several files at once. Each path may carry a logical library, `work` by default. After `--` every argument is a path. A file named again for the same library, under any spelling of its path, is read once. Library and unit names are printed folded to lower case. Output is sorted by library and unit name, so it does not depend on the order of the arguments:
 
 ```text
 work.debouncer entity crates/downto/tests/corpus/context_lib/panel.vhd:45..268
@@ -68,7 +68,7 @@ work.debouncer entity crates/downto/tests/corpus/context_lib/panel.vhd:45..268
 
 Each primary unit line gives the library, name, kind and byte range; configurations and package instantiations also name their entity or uninstantiated package (`configuration of work.top`). `deps` lists the units the unit depends on: units named by its context clause, including context declarations, its entity or package, and entities and configurations named by configurations, entity aspects and direct instantiations. Architectures named in entity aspects and direct instantiations are bound at elaboration and impose no analysis order: `binds` lists those that exist and `unresolved` those that do not. Architectures and package bodies follow their primary unit; a secondary unit whose primary unit is absent appears under `LIB.NAME missing`. Then come `external` lines and one `order` line per unit, an analysis order in which every unit follows its dependencies.
 
-Missing units, duplicates, wrong unit kinds, invisible libraries, context reference cycles and dependency cycles are reported on stderr with codes DT0200 to DT0212, as listed in the [unit index boundary](docs/spec.md#dt20-unit-index-boundary); the exit status is then 1. Downto does not bundle STD and IEEE yet. `--assume-lib NAME` declares a library external: units missing from it are listed as `external` dependencies instead of diagnosed.
+Missing units, duplicates, wrong unit kinds, invisible libraries, context reference cycles and dependency cycles are reported on stderr with codes DT0200 to DT0212, as listed in the [unit index boundary](docs/spec.md#dt20-unit-index-boundary); the exit status is then 1. Downto does not bundle STD and IEEE yet. `--assume-lib NAME` declares a library external: units missing from it are listed as `external` dependencies instead of diagnosed, so a misspelt unit of an assumed library is only visible in the dump until STD and IEEE are bundled.
 
 In Rust, `downto::api::Session` holds files and libraries and recomputes only what an edit affects. `Session::units` returns an immutable `IndexReport` that stays valid after edits; `downto::dump::units` prints it. Adding a missing package repairs earlier misses without reanalysing unrelated files, and an edit inside a unit body leaves the unit maps and lookups untouched.
 

@@ -166,3 +166,24 @@ fn latin1_sources_are_decoded() {
             .contains("7..13 Identifier \u{c4}rger")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn paths_need_not_be_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("raw-path");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(std::ffi::OsStr::from_bytes(b"\xE9.vhd"));
+    if std::fs::write(&path, "entity e is end;\n").is_err() {
+        // The file system requires UTF-8 names; nothing to check.
+        return;
+    }
+    for command in ["units", "parse"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_downto"))
+            .arg(command)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{command}: {out:?}");
+    }
+}
