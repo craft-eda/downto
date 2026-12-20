@@ -221,11 +221,11 @@ The `downto-stdlib` crate supplies VHDL-2008 standard library source text. It do
 To verify the vendored copy against upstream, or to fetch a copy elsewhere:
 
 ```sh
-tools/fetch-ieee.sh --check-vendored   # fetch the pinned commit and compare with vendor/ieee
-tools/fetch-ieee.sh                    # fetch and verify into target/ieee-2008
+cargo xtask fetch-ieee --check-vendored   # fetch the pinned commit and compare with vendor/ieee
+cargo xtask fetch-ieee                    # fetch and verify into target/ieee-2008
 ```
 
-The script checks every file's SHA-256 and prints the upstream licence. On any mismatch it fails without changing the destination. To move to another upstream revision, update the commit and hashes in the manifest, fetch, copy the files into `vendor/ieee`, and update its PROVENANCE.md and NOTICE.
+`fetch-ieee` downloads with `curl`, checks every file's SHA-256 and prints the upstream licence. On any mismatch it fails without changing the destination. To move to another upstream revision, update the commit and hashes in the manifest, fetch, copy the files into `vendor/ieee`, and update its PROVENANCE.md and NOTICE.
 
 ## Run the lit suites
 
@@ -240,28 +240,38 @@ Each stage is a separate test. It discovers fixtures recursively in sorted order
 
 ## VHDL corpus
 
-[crates/downto/tests/corpus](crates/downto/tests/corpus) holds original VHDL-2008 designs that every pipeline stage is tested against. [manifest.txt](crates/downto/tests/corpus/manifest.txt) lists each design's sources in analysis order with their logical libraries and the units to elaborate, optionally with generic overrides. A design that only one reference tool accepts names that tool, with the reason in a comment. `cargo test --test corpus` checks the manifest and runs each stage's per-design assertions. Other integration tests load the manifest through `tests/common/corpus.rs`.
+[crates/downto/tests/corpus](crates/downto/tests/corpus) holds original VHDL-2008 designs that every pipeline stage is tested against. [manifest.txt](crates/downto/tests/corpus/manifest.txt) lists each design's sources in analysis order with their logical libraries and the units to elaborate, optionally with generic overrides. A design that only one reference tool accepts names that tool, with the reason in a comment. `cargo test --test corpus` checks the manifest and runs each stage's per-design assertions. Other integration tests and `cargo xtask corpus` load the manifest through the internal `downto-testdata` crate.
 
 Every design must analyse and elaborate with the pinned reference tools. CI does not install them. Run the check locally with Nix.
 
 ```sh
-nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c tools/corpus.sh
+nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c cargo xtask corpus
 ```
 
-The script prints one PASS, FAIL or SKIP line per tool and step. It exits non-zero on any failure, a malformed manifest, an unknown design name or a tool version other than the pinned one. Set `ALLOW_UNPINNED=1` to run other versions. Pass design names to check a subset. Set `TOOLS=nvc` to use one tool.
+The command prints one PASS, FAIL or SKIP line per tool and step. It exits non-zero on any failure, a malformed manifest, an unknown design name or a tool version other than the pinned one. Set `ALLOW_UNPINNED=1` to run other versions. Pass design names to check a subset. Set `TOOLS=nvc` to use one tool.
 
 ## Reject corpus
 
-[crates/downto/tests/reject](crates/downto/tests/reject) holds small designs with one seeded semantic defect each. [classes.txt](crates/downto/tests/reject/classes.txt) lists the defect classes and the stage that must diagnose each one. [manifest.txt](crates/downto/tests/reject/manifest.txt) records each case's files, the defect line, how each reference tool rejects it and an optional fixed twin. `cargo test --test reject` checks the manifests and that every case parses and reprints cleanly. Stage tests load the cases through `tests/common/reject.rs`.
+[crates/downto/tests/reject](crates/downto/tests/reject) holds small designs with one seeded semantic defect each. [classes.txt](crates/downto/tests/reject/classes.txt) lists the defect classes and the stage that must diagnose each one. [manifest.txt](crates/downto/tests/reject/manifest.txt) records each case's files, the defect line, how each reference tool rejects it and an optional fixed twin. `cargo test --test reject` checks the manifests and that every case parses and reprints cleanly. Stage tests and `cargo xtask reject` load the cases through the internal `downto-testdata` crate.
 
 ```sh
-nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c tools/reject.sh
+nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c cargo xtask reject
 ```
 
-The script fails if either tool accepts a case, crashes, rejects it at another phase or with a message that does not match the recorded one, or rejects a twin.
-- `tools/reject.sh --disputed` checks that each tool still does what `disputed.txt` records for the cases on which the tools disagree.
-- `tools/reject.sh --self-test` runs the script against fake tools.
-- `tools/reject_record.py` records seeded lines and expected messages from tool logs, for review.
+The command fails if either tool accepts a case, crashes, rejects it at another phase or with a message that does not match the recorded one, or rejects a twin.
+- `cargo xtask reject --disputed` checks that each tool still does what `disputed.txt` records for the cases on which the tools disagree.
+- `cargo xtask reject --self-test` runs the check against fake tools; `cargo test` runs it too.
+- `LOGS=DIR cargo xtask reject` keeps the tool logs, and `cargo xtask reject-record MANIFEST DIR` records seeded lines and expected messages from them, for review.
+
+## Repository tooling
+
+All repository tooling is Rust, in the `xtask` crate; the repository holds no Python or shell scripts, and a test enforces that. `cargo xtask --help` lists the commands:
+
+- `cargo xtask report` checks [docs/examples.tsv](docs/examples.tsv) against the specification and the test list and prints the requirement-to-example table; CI appends it to the job summary.
+- `cargo xtask corpus`, `cargo xtask reject` and `cargo xtask fetch-ieee` are described above.
+- `cargo xtask bind-crosscheck [FIXTURE ...]` analyses the `bind` lit fixtures with NVC and GHDL and lists the fixtures where a tool's verdict differs from the fixture's.
+
+Commands that run NVC or GHDL expect them on `PATH` at the pinned versions, NVC 1.23.1 and GHDL 6.1.0, as provided by `nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c cargo xtask <command>`.
 
 ## Design
 

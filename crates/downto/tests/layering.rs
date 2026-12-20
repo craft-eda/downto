@@ -343,3 +343,31 @@ fn layering_check_resolves_super_and_crate_aliases() {
         1
     );
 }
+
+/// Repository tooling is Rust, run as `cargo xtask`: no tracked file is a
+/// Python or shell script.
+#[test]
+fn repository_tracks_no_python_or_shell_scripts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(&root)
+        .output()
+        .expect("git runs");
+    assert!(output.status.success(), "git ls-files failed");
+    let scripts: Vec<String> = output
+        .stdout
+        .split(|b| *b == 0)
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .filter(|p| {
+            Path::new(p)
+                .extension()
+                .is_some_and(|e| e == "py" || e == "sh")
+        })
+        .collect();
+    assert!(
+        scripts.is_empty(),
+        "use a `cargo xtask` command instead of: {}",
+        scripts.join(", ")
+    );
+}

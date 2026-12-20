@@ -14,3 +14,4 @@ serde_json = "1"
 
 [dev-dependencies]
 craft-lit = { git = "https://github.com/craft-eda/craft-lit", rev = "ffd9f87bc8fbfc96516c16db7fa96b009cc89139" }
+downto-testdata = { path = "../downto-testdata" }
