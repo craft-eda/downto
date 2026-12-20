@@ -36,4 +36,4 @@ Consequences:
 - Name resolution does not report two profiles as duplicates when their marks are different subtypes of one type. The type stage compares base types.
 - Inserting a homograph before existing ones re-resolves the users of the renumbered declarations.
 
-This record refines 0010 and supersedes no decision.
+This record refines 0010 and supersedes no decision. [0013](0013-homograph-identity-and-subtype-aliases.md) supersedes the ordinal in the key and the exclusion of aliases of subtypes.

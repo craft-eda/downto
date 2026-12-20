@@ -25,6 +25,7 @@
 //! typing. Overloadable declarations accumulate as candidate sets: profiles
 //! decide between them in the types stage. Positions become byte ranges only
 //! in [`report`].
+pub use data::instantiated_query;
 mod data;
 mod imports;
 mod report;
@@ -44,7 +45,8 @@ pub use report::{
 };
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
 pub use visible::{
-    Imported, Visible, alias_members_query, decl_kind_query, imported_query, resolve_name_query,
+    Imported, Visible, alias_index_query, alias_members_query, decl_kind_query, imported_query,
+    providers_index_query, providers_query, resolve_name_query, subtype_mark_query,
 };
 pub use walk::{resolve_body_query, resolve_unit_query};
 
@@ -83,6 +85,11 @@ pub mod code {
     pub const WRONG_KIND: &str = "DT0218";
     /// A named association names no formal of the instantiated unit.
     pub const NO_SUCH_FORMAL: &str = "DT0219";
+    /// A subprogram declaration, deferred constant or protected type
+    /// declaration has no completion where the language requires one.
+    pub const MISSING_COMPLETION: &str = "DT0220";
+    /// A completion does not conform to its declaration.
+    pub const NONCONFORMING: &str = "DT0221";
 }
 
 /// The holder of declarations: the item tree of a design unit, or the local
@@ -112,9 +119,10 @@ pub struct ScopeId {
 
 /// A stable declaration identity: its arena, the path of named regions
 /// from the arena's root to the region that declares it, its designator and
-/// its index among the declarations of that designator in the region.
-/// Adding or removing declarations of other designators, or adding one of
-/// the same designator after it, leaves it unchanged.
+/// which of the declarations of that designator in the region it is.
+/// Adding or removing declarations of other designators, adding one of
+/// the same designator after it, or adding a homograph with another
+/// profile anywhere leaves it unchanged.
 ///
 /// A declaration of an uninstantiated package seen through a package
 /// instance or an interface package also carries that instance: the same
@@ -124,8 +132,21 @@ pub struct DeclKey {
     pub arena: Arena,
     pub region: Arc<[RegionSeg]>,
     pub name: Name,
-    pub nth: u32,
+    pub which: Homograph,
     pub instance: Option<Arc<Instance>>,
+}
+
+/// Which of the declarations of one designator in one region a declaration
+/// is: its profile as written, and its index among the declarations of the
+/// designator with that profile. Homographs of different profiles keep
+/// their identities when another is inserted before them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Homograph {
+    /// The kind and the parameter and result type marks, by their final
+    /// segment, of a subprogram; the signature of an alias; the type of an
+    /// enumeration literal. Empty for other declarations.
+    pub profile: Arc<str>,
+    pub nth: u32,
 }
 
 /// The package instance or interface package a declaration is seen
@@ -244,6 +265,8 @@ pub enum Site {
     RegionItem(ScopeId, u32),
     /// The name of a block configuration's block specification.
     BlockSpec(ScopeId),
+    /// The alternative label of an if or case generate alternative.
+    Alternative(ScopeId),
     /// Segment `seg` of the entity name after `of` in an architecture or
     /// configuration.
     Target(UnitSource, u32),

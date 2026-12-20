@@ -140,7 +140,7 @@ pub fn lang_items_query(db: &dyn Db, project: Project) -> Arc<LangItems> {
 /// The item of IEEE.STD_LOGIC_1164 a type declaration is, if any: a root
 /// declaration of that package named as the item.
 pub fn ieee_item(db: &dyn Db, key: &DeclKey) -> Option<Lang> {
-    if key.instance.is_some() || !key.region.is_empty() || key.nth != 0 {
+    if key.instance.is_some() || !key.region.is_empty() || key.which != Default::default() {
         return None;
     }
     let lang = STD_LOGIC_1164

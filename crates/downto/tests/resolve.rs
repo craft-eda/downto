@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 mod common;
 use common::corpus::{Design, designs};
 use common::mutate::{Rng, mutations};
+use common::reject::{Stage, cases_at, line_of};
 
 fn session(files: &[(&str, &str, &str)]) -> Session {
     let mut s = Session::default();
@@ -459,6 +460,84 @@ fn use_clauses_of_one_region_scale_linearly() {
     assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
 }
 
+/// Use clauses of many distinct packages in one region: each clause's
+/// prefix resolves without scanning the packages of the clauses before it,
+/// so the work grows linearly with the number of packages.
+#[test]
+fn use_clauses_of_distinct_packages_scale_linearly() {
+    let steps = |n: usize| {
+        let mut files = Vec::new();
+        let mut user = String::new();
+        for i in 0..n {
+            files.push((
+                format!("p{i}.vhd"),
+                format!("package p{i} is constant k{i} : integer := {i}; end package;\n"),
+            ));
+            user.push_str(&format!("use work.p{i}.all;\n"));
+        }
+        user.push_str("entity e is end;\narchitecture a of e is\n");
+        // A use of every tenth package: the names grow with the packages.
+        for i in (0..n).step_by(10) {
+            user.push_str(&format!("  constant c{i} : integer := k{i};\n"));
+        }
+        user.push_str("begin end;\n");
+        files.push(("e.vhd".to_owned(), user));
+        let list: Vec<(&str, &str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), "work", t.as_str()))
+            .collect();
+        let s = session(&list);
+        s.take_executions();
+        let start = Instant::now();
+        let report = s.resolve(false);
+        let elapsed = start.elapsed();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let runs = s.take_executions();
+        let total: usize = runs.values().sum();
+        (total, runs, elapsed)
+    };
+    let (small, small_runs, _) = steps(500);
+    let (large, large_runs, elapsed) = steps(2_000);
+    // Four times the packages: about four times the query executions.
+    assert!(
+        large <= small * 5,
+        "{small} executions for 500 packages, {large} for 2000\n{small_runs:?}\n{large_runs:?}"
+    );
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
+/// A chain of aliases, each naming the one before: every lookup visits at
+/// most a bounded number of earlier aliases, so the aliases visited grow
+/// linearly with the chain.
+#[test]
+fn alias_chains_scale_linearly() {
+    let steps = |n: usize| {
+        let mut src = String::from("package pa is\n  constant a0 : integer := 0;\n");
+        for i in 1..n {
+            src.push_str(&format!("  alias a{i} is a{};\n", i - 1));
+        }
+        src.push_str(&format!(
+            "  constant last : integer := a{};\nend package;\n",
+            n - 1
+        ));
+        let s = session(&[("pa.vhd", "work", &src)]);
+        s.take_executions();
+        let start = Instant::now();
+        let report = s.resolve(false);
+        let elapsed = start.elapsed();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let runs = s.take_executions();
+        (runs.get("alias scan").copied().unwrap_or(0), elapsed)
+    };
+    let (small, _) = steps(500);
+    let (large, elapsed) = steps(2_000);
+    assert!(
+        large <= small * 5,
+        "{small} aliases visited for 500 aliases, {large} for 2000"
+    );
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
 /// One overload set used many times: the candidates are collected once per
 /// region and name, and described once.
 #[test]
@@ -544,4 +623,146 @@ fn unrelated_declarations_do_not_reresolve_users() {
     s.resolve(false);
     let runs = s.take_executions();
     assert!(runs.get("resolve_body") >= Some(&1), "{runs:?}");
+}
+
+/// Disputed cases that name resolution rules on, following the rejecting
+/// tool where the LRM text supports it (see docs/spec.md): each is rejected
+/// at its defect line. The twin of every disputed case resolves cleanly.
+#[test]
+fn disputed_bind_rulings_reject_at_the_defect() {
+    const RULINGS: &[&str] = &[
+        "use-clause-conflict-literal-vs-constant",
+        "missing-completion-incomplete-type",
+        "generate-misuse-if-alternative-labels",
+        "generate-misuse-else-alternative-label",
+        "generate-misuse-case-alternative-labels",
+        "attribute-specification-misuse-missing-label",
+        "attribute-misuse-range-of-scalar-subtype",
+    ];
+    let disputed = common::reject::disputed();
+    let mut problems = Vec::new();
+    for name in RULINGS {
+        let case = disputed
+            .iter()
+            .find(|c| c.name == *name)
+            .unwrap_or_else(|| panic!("no disputed case {name}"));
+        let report = reject_session(&case.files).resolve(false);
+        let hit = report.diagnostics.iter().any(|(path, d)| {
+            case.files.iter().any(|f| {
+                f.path == path.as_ref()
+                    && case.defect_path == f.path
+                    && line_of(&f.text, d.span.range.start) == case.defect_line
+            })
+        });
+        if !hit {
+            problems.push(format!("{name}: {:?}", report.diagnostics));
+        }
+    }
+    for case in &disputed {
+        if let Some(twin) = case.twin() {
+            let report = reject_session(&twin.files).resolve(false);
+            if !report.diagnostics.is_empty() {
+                problems.push(format!("twin {}: {:?}", case.name, report.diagnostics));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+fn reject_session(files: &[common::corpus::File]) -> Session {
+    let list: Vec<(&str, &str, &str)> = files
+        .iter()
+        .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+        .collect();
+    session(&list)
+}
+
+/// The reject-corpus gate of the bind stage: every bind case is rejected by
+/// `downto bind` with a diagnostic on its defect line or on a site the
+/// manifest records for it, and the positive twin of every case of every
+/// stage resolves with no diagnostic.
+#[test]
+fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
+    let (mut at_line, mut elsewhere, mut accepted) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut clean, mut noisy) = (0, Vec::new());
+    let mut cascades = Vec::new();
+    for case in cases_at(Stage::Bind) {
+        let report = reject_session(&case.files).resolve(false);
+        let line = case.defect_line;
+        let lines: Vec<(&str, usize)> = std::iter::once((case.defect_path.as_str(), line))
+            .chain(case.sites.iter().map(|(p, l)| (p.as_str(), *l)))
+            .collect();
+        let hit = report.diagnostics.iter().any(|(path, d)| {
+            case.files.iter().any(|f| {
+                f.path == path.as_ref()
+                    && lines.contains(&(f.path.as_str(), line_of(&f.text, d.span.range.start)))
+            })
+        });
+        let all: Vec<String> = report
+            .diagnostics
+            .iter()
+            .map(|(path, d)| format!("{path}:{:?}: {}: {}", d.span.range, d.code, d.message))
+            .collect();
+        // Each root cause is reported once. These cases have two genuine
+        // errors: a use clause selecting a missing name and a use of the
+        // name it should have selected; two names used before their
+        // declarations.
+        const TWO_ERRORS: &[&str] = &[
+            "missing-selected-item-use-item",
+            "use-before-declaration-signal-type",
+        ];
+        if all.len() > 1 && !TWO_ERRORS.contains(&case.name.as_str()) {
+            cascades.push(format!("{}: {all:?}", case.name));
+        }
+        if hit {
+            at_line.push(case.name.clone());
+        } else if all.is_empty() {
+            accepted.push(case.name.clone());
+        } else {
+            elsewhere.push(format!("{} (line {line}): {all:?}", case.name));
+        }
+    }
+    // Twins are legal programs, whatever stage their case is rejected at:
+    // every one of them resolves without a diagnostic.
+    for case in common::reject::cases() {
+        if let Some(twin) = case.twin() {
+            let report = reject_session(&twin.files).resolve(false);
+            if report.diagnostics.is_empty() {
+                clean += 1;
+            } else {
+                let all: Vec<String> = report
+                    .diagnostics
+                    .iter()
+                    .map(|(path, d)| {
+                        format!("{path}:{:?}: {}: {}", d.span.range, d.code, d.message)
+                    })
+                    .collect();
+                noisy.push(format!("{}: {all:?}", case.name));
+            }
+        }
+    }
+    println!(
+        "bind gate: {} rejected at the defect line or a recorded site, {} rejected elsewhere, {} accepted; twins: {clean} clean, {} with diagnostics",
+        at_line.len(),
+        elsewhere.len(),
+        accepted.len(),
+        noisy.len()
+    );
+    for e in &elsewhere {
+        println!("elsewhere {e}");
+    }
+    for a in &accepted {
+        println!("accepted {a}");
+    }
+    for n in &noisy {
+        println!("twin {n}");
+    }
+    println!("cases with more than one diagnostic: {}", cascades.len());
+    for c in &cascades {
+        println!("cascade {c}");
+    }
+    assert!(
+        elsewhere.is_empty() && accepted.is_empty() && noisy.is_empty() && cascades.is_empty(),
+        "bind gate failures"
+    );
 }

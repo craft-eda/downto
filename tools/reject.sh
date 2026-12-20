@@ -136,12 +136,13 @@ while IFS= read -r line || [ -n "$line" ]; do
       [ -n "${arg:-}" ] && [ -z "$rest" ] || bad "expected case NAME"
       for name in ${names[@]+"${names[@]}"}; do [ "$name" != "$arg" ] || bad "duplicate case"; done
       current=$((current + 1)); names[current]=$arg; bodies[current]= ;;
-    stage|class|file|top|defect|seeded|fix|reject|accept|crash|expect|note)
+    stage|class|file|top|defect|site|seeded|fix|reject|accept|crash|expect|note)
       [ "$current" -ge 0 ] || bad "line outside a case"
       case $kind in
         stage) case ${arg:-} in bind|types|eval|elab) ;; *) bad "unknown stage" ;; esac ;;
         file) [ -n "$rest" ] && [ -f "$dir/$rest" ] || bad "missing file" ;;
         defect) [ -f "$dir/${arg:-}" ] && [ "${rest:-0}" -gt 0 ] 2>/dev/null || bad "bad defect" ;;
+        site) [ -f "$dir/${arg:-}" ] && [ "${rest:-0}" -gt 0 ] 2>/dev/null || bad "bad site" ;;
         fix) [ "${arg:-0}" -gt 0 ] 2>/dev/null || bad "bad fix line" ;;
         reject) case "${arg:-} ${rest:-}" in
             nvc\ analyse|nvc\ elaborate|nvc\ initialise|ghdl\ analyse|ghdl\ elaborate) ;;

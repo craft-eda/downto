@@ -79,6 +79,9 @@ pub struct Case {
     pub defect_path: String,
     /// 1-based line of the defect.
     pub defect_line: usize,
+    /// Lines, by manifest path, where a stage reports a defect whose cause
+    /// is on the defect line but shows at a use or a completion.
+    pub sites: Vec<(String, usize)>,
     /// Recorded text of the defect line, which pins it against edits.
     pub seeded: Option<String>,
     /// Replacement for the defect line that yields the positive twin.
@@ -204,6 +207,7 @@ fn load(manifest: &str) -> Vec<Case> {
                 top: None,
                 defect_path: String::new(),
                 defect_line: 0,
+                sites: Vec::new(),
                 seeded: None,
                 fix: None,
                 verdicts: Vec::new(),
@@ -247,6 +251,10 @@ fn load(manifest: &str) -> Vec<Case> {
                 case.defect_path = path.to_string();
                 case.defect_line = number.parse().unwrap_or_else(|_| panic!("{}", context()));
             }
+            ["site", path, number] => case.sites.push((
+                path.to_string(),
+                number.parse().unwrap_or_else(|_| panic!("{}", context())),
+            )),
             ["fix", number, ..] => {
                 let at: usize = number.parse().unwrap_or_else(|_| panic!("{}", context()));
                 assert_eq!(
