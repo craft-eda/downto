@@ -94,7 +94,7 @@ fn name_with(p: &mut Parser<'_>, full: bool) -> Option<CompletedMarker> {
                 attribute_designator(p);
                 lhs = m.complete(p, SyntaxKind::AttributeName);
             }
-            Some(Kind::LeftParen) if full => {
+            Some(Kind::LeftParen) if full || at_type_attribute_chain(p) => {
                 let m = lhs.precede(p);
                 association_list(p, false);
                 lhs = m.complete(p, SyntaxKind::Application);
@@ -103,6 +103,34 @@ fn name_with(p: &mut Parser<'_>, full: bool) -> Option<CompletedMarker> {
         }
     }
     Some(lhs)
+}
+
+/// In a type mark, `(` belongs to the name only when the name continues to
+/// an attribute that denotes a type, as in `rec(0).field'subtype`. Otherwise
+/// it starts a constraint.
+fn at_type_attribute_chain(p: &Parser<'_>) -> bool {
+    let mut n = 0;
+    let mut depth = 0usize;
+    while let Some(k) = p.nth(n) {
+        match k {
+            Kind::LeftParen => depth += 1,
+            Kind::RightParen if depth == 0 => return false,
+            Kind::RightParen => depth -= 1,
+            Kind::Semicolon => return false,
+            _ if depth > 0 => {}
+            Kind::Dot if is_identifier(p.nth(n + 1)) => n += 1,
+            Kind::Tick => {
+                return p.nth_at(n + 1, Kind::Subtype)
+                    || (p.nth_at(n + 1, Kind::Identifier)
+                        && ["element", "base"]
+                            .iter()
+                            .any(|a| p.nth_text(n + 1).eq_ignore_ascii_case(a)));
+            }
+            _ => return false,
+        }
+        n += 1;
+    }
+    false
 }
 
 fn attribute_designator(p: &mut Parser<'_>) {
