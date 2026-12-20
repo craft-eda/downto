@@ -3,24 +3,24 @@
 -- CHECK: work.p package p.vhd
 -- CHECK-NEXT: 0 procedure p1
 -- CHECK-NEXT: 0 parameters
--- CHECK-NEXT: 0 constant a in : (subtype integer)
--- CHECK-NEXT: 1 variable b out : (subtype integer)
--- CHECK-NEXT: 2 variable c inout : (subtype integer)
+-- CHECK-NEXT: 0 constant a in : (subtype integer) [mark integer]
+-- CHECK-NEXT: 1 variable b out : (subtype integer) [mark integer]
+-- CHECK-NEXT: 2 variable c inout : (subtype integer) [mark integer]
 -- CHECK-NEXT: 1 procedure p2
 -- CHECK-NEXT: 0 parameters
--- CHECK-NEXT: 0 signal s in : (subtype bit)
--- CHECK-NEXT: 1 variable v in : (subtype integer)
--- CHECK-NEXT: 2 file f : (subtype text)
+-- CHECK-NEXT: 0 signal s in : (subtype bit) [mark bit]
+-- CHECK-NEXT: 1 variable v in : (subtype integer) [mark integer]
+-- CHECK-NEXT: 2 file f : (subtype text) [mark text]
 -- CHECK-NEXT: 2 procedure p3
 -- CHECK-NEXT: 0 parameters
--- CHECK-NEXT: 0 constant k in : (subtype integer) := 3
--- CHECK-NEXT: 3 pure function f1 return integer
+-- CHECK-NEXT: 0 constant k in : (subtype integer) := 3 [mark integer]
+-- CHECK-NEXT: 3 pure function f1 return integer [mark integer]
 -- CHECK-NEXT: 0 parameters
--- CHECK-NEXT: 0 constant x in : (subtype integer)
--- CHECK-NEXT: 4 impure function f2 return integer
--- CHECK-NEXT: 5 function f3 return integer
+-- CHECK-NEXT: 0 constant x in : (subtype integer) [mark integer]
+-- CHECK-NEXT: 4 impure function f2 return integer [mark integer]
+-- CHECK-NEXT: 5 function f3 return integer [mark integer]
 -- CHECK-NEXT: 0 parameters
--- CHECK-NEXT: 0 constant x in : (subtype integer)
+-- CHECK-NEXT: 0 constant x in : (subtype integer) [mark integer]
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: p.vhd
 package p is

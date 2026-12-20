@@ -13,7 +13,7 @@
 -- CHECK-NEXT: block b1
 -- CHECK-NEXT: for-generate g1
 -- CHECK-NEXT: 0 parameter i in (to 0 1)
--- CHECK-NEXT: alternative
+-- CHECK-NEXT: alternative [1 of if-generate g2]
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: e.vhd
 entity e is

@@ -176,3 +176,8 @@ DT-04	incremental_resolution_matches_fresh_sessions
 DT-06	resolution_is_independent_of_file_order
 DT-06	mutated_inputs_resolve_without_panicking
 DT-06	long_chains_resolve_on_a_small_stack
+DT-03	alternatives_know_their_generate_statement
+DT-03	headers_record_generic_maps
+DT-03	subprogram_profiles_are_type_mark_paths
+DT-03	facts_change_only_with_the_declarations_they_describe
+DT-03	signatures_record_their_marks
