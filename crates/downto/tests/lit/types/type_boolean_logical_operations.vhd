@@ -1,0 +1,21 @@
+-- BOOLEAN has the logical operators and NOT (LRM 9.2.2), and is the result
+-- type of every relational operator (9.2.3). Its predefined operations are
+-- implicit declarations of STD.STANDARD (16.3), so here they show through
+-- the probe of the use site.
+-- RUN: downto types --overloads xor t.vhd | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: overloads "xor"
+-- CHECK-NEXT: visible implicit "xor" of std.standard.bit [std.standard.bit, std.standard.bit return std.standard.bit]
+-- CHECK-NEXT: visible implicit "xor" of std.standard.bit_vector [std.standard.bit, std.standard.bit_vector return std.standard.bit_vector]
+-- CHECK-NEXT: visible implicit "xor" of std.standard.bit_vector [std.standard.bit_vector return std.standard.bit]
+-- CHECK-NEXT: visible implicit "xor" of std.standard.bit_vector [std.standard.bit_vector, std.standard.bit return std.standard.bit_vector]
+-- CHECK-NEXT: visible implicit "xor" of std.standard.bit_vector [std.standard.bit_vector, std.standard.bit_vector return std.standard.bit_vector]
+-- CHECK-NEXT: visible implicit "xor" of std.standard.boolean [std.standard.boolean, std.standard.boolean return std.standard.boolean]
+-- CHECK-NEXT: visible implicit "xor" of std.standard.boolean_vector [std.standard.boolean, std.standard.boolean_vector return std.standard.boolean_vector]
+-- CHECK-NEXT: visible implicit "xor" of std.standard.boolean_vector [std.standard.boolean_vector return std.standard.boolean]
+-- CHECK-NEXT: visible implicit "xor" of std.standard.boolean_vector [std.standard.boolean_vector, std.standard.boolean return std.standard.boolean_vector]
+-- CHECK-NEXT: visible implicit "xor" of std.standard.boolean_vector [std.standard.boolean_vector, std.standard.boolean_vector return std.standard.boolean_vector]
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+end;

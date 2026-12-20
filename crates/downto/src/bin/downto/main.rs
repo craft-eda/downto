@@ -383,10 +383,117 @@ fn bind(args: &[OsString]) -> Result<ExitCode, String> {
     })
 }
 
+/// A designator given on the command line. Operator symbols may be written
+/// with or without their quotes, so `--overloads and` and `--overloads '"and"'`
+/// both probe the operator `"and"`.
+fn designator(text: &str) -> String {
+    const OPERATORS: &[&str] = &[
+        "and", "or", "nand", "nor", "xor", "xnor", "not", "abs", "mod", "rem", "sll", "srl", "sla",
+        "sra", "rol", "ror",
+    ];
+    let word = text.to_ascii_lowercase();
+    let symbol = !text.is_empty()
+        && !text.starts_with(['"', '\\', '\''])
+        && !text.starts_with(|c: char| c.is_alphanumeric());
+    if symbol || OPERATORS.contains(&word.as_str()) {
+        format!("\"{word}\"")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// `downto types [--std=bundled|none] [--unit LIB.NAME] [--overloads NAME]...
+/// [--] [LIB=]PATH...`
+fn types(args: &[OsString]) -> Result<ExitCode, String> {
+    let mut std = api::StdLibraries::Bundled;
+    let mut filter = None;
+    let mut probe: Vec<String> = Vec::new();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut options = true;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().filter(|_| options);
+        let unit = if text == Some("--unit") {
+            let unit = args.next().ok_or("--unit needs LIB.NAME")?;
+            Some(unit.to_str().ok_or("--unit needs a UTF-8 name")?)
+        } else {
+            text.and_then(|t| t.strip_prefix("--unit="))
+        };
+        let overloads = if text == Some("--overloads") {
+            let name = args.next().ok_or("--overloads needs a designator")?;
+            Some(
+                name.to_str()
+                    .ok_or("--overloads needs a UTF-8 designator")?,
+            )
+        } else {
+            text.and_then(|t| t.strip_prefix("--overloads="))
+        };
+        if let Some(unit) = unit {
+            let (library, name) = unit
+                .split_once('.')
+                .filter(|(l, n)| !l.is_empty() && !n.is_empty())
+                .ok_or_else(|| format!("--unit needs LIB.NAME, not {unit}"))?;
+            filter = Some((library.to_owned(), name.to_owned()));
+        } else if let Some(name) = overloads {
+            probe.push(designator(name));
+        } else if text == Some("--") {
+            options = false;
+        } else if let Some(value) = text.and_then(|t| {
+            t.strip_prefix("--std=").or_else(|| {
+                (t == "--std").then(|| args.next().and_then(|a| a.to_str()).unwrap_or(""))
+            })
+        }) {
+            std = match value {
+                "bundled" => api::StdLibraries::Bundled,
+                "none" => api::StdLibraries::None,
+                other => return Err(format!("--std takes bundled or none, not {other}")),
+            };
+        } else if options && arg.as_encoded_bytes().starts_with(b"-") {
+            return Err(format!("unknown option {}", arg.to_string_lossy()));
+        } else {
+            files.push(library_and_path(arg));
+        }
+    }
+    if files.is_empty() {
+        return Err("no source files".to_owned());
+    }
+    let mut session = api::Session::default();
+    session.set_std(std);
+    add_files(&mut session, files)?;
+    let probe: Vec<&str> = probe.iter().map(String::as_str).collect();
+    let report = session.types(false, &probe);
+    let filter = filter.as_ref().map(|(l, n)| (l.as_str(), n.as_str()));
+    let write = || -> io::Result<()> {
+        let mut stdout = BufWriter::new(io::stdout().lock());
+        stdout.write_all(dump::types(&report, filter).as_bytes())?;
+        stdout.flush()?;
+        let mut stderr = io::stderr().lock();
+        for (path, d) in &report.diagnostics {
+            writeln!(
+                stderr,
+                "{path}:{:?}: {}[{}]: {}",
+                d.span.range, d.severity, d.code, d.message
+            )?;
+            for (span, note) in &d.related {
+                let path = session.path(span.source).unwrap_or_else(|| "?".into());
+                writeln!(stderr, "{path}:{:?}: note: {note}", span.range)?;
+            }
+        }
+        Ok(())
+    };
+    write().map_err(|e| e.to_string())?;
+    Ok(if report.diagnostics.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto units [--std=bundled|none] [--list-bundled] [--assume-lib LIB]... [--] [LIB=]PATH...
        downto hir [--unit LIB.NAME] [--bodies] [--digest] [--] [LIB=]PATH...
        downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...
+       downto types [--std=bundled|none] [--unit LIB.NAME] [--overloads NAME]... [--] [LIB=]PATH...
        downto lsp";
 
 fn main() -> ExitCode {
@@ -406,6 +513,12 @@ fn main() -> ExitCode {
             }
         },
         (Some("bind"), _) => match bind(&args[1..]) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
+        (Some("types"), _) => match types(&args[1..]) {
             Ok(status) => return status,
             Err(error) => {
                 let _ = writeln!(io::stderr(), "downto: {error}");

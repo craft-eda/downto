@@ -1,0 +1,81 @@
+-- The implicit MINIMUM of each user type joins the overload set.
+-- RUN: downto types --overloads minimum t.vhd | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: type work.p.a : integer range 0 to 3
+-- CHECK-NEXT: implicit "=" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK-NEXT: implicit minimum [work.p.a, work.p.a return work.p.a]
+-- CHECK-NEXT: implicit maximum [work.p.a, work.p.a return work.p.a]
+-- CHECK-NEXT: implicit to_string [work.p.a return std.standard.string]
+-- CHECK-NEXT: implicit "+" [work.p.a, work.p.a return work.p.a]
+-- CHECK-NEXT: implicit "-" [work.p.a, work.p.a return work.p.a]
+-- CHECK-NEXT: implicit "+" [work.p.a return work.p.a]
+-- CHECK-NEXT: implicit "-" [work.p.a return work.p.a]
+-- CHECK-NEXT: implicit "abs" [work.p.a return work.p.a]
+-- CHECK-NEXT: implicit "*" [work.p.a, work.p.a return work.p.a]
+-- CHECK-NEXT: implicit "/" [work.p.a, work.p.a return work.p.a]
+-- CHECK-NEXT: implicit "mod" [work.p.a, work.p.a return work.p.a]
+-- CHECK-NEXT: implicit "rem" [work.p.a, work.p.a return work.p.a]
+-- CHECK-NEXT: implicit "**" [work.p.a, std.standard.integer return work.p.a]
+-- CHECK-NEXT: type work.p.b : enumeration (x, y)
+-- CHECK-NEXT: implicit "=" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK-NEXT: implicit minimum [work.p.b, work.p.b return work.p.b]
+-- CHECK-NEXT: implicit maximum [work.p.b, work.p.b return work.p.b]
+-- CHECK-NEXT: implicit to_string [work.p.b return std.standard.string]
+-- CHECK-NEXT: literal work.p.x : work.p.b
+-- CHECK-NEXT: literal work.p.y : work.p.b
+-- CHECK-NEXT: type work.p.c : array (std.standard.natural (base std.standard.integer) range <>) of work.p.a
+-- CHECK-NEXT: implicit "=" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK-NEXT: implicit "&" [work.p.c, work.p.c return work.p.c]
+-- CHECK-NEXT: implicit "&" [work.p.c, work.p.a return work.p.c]
+-- CHECK-NEXT: implicit "&" [work.p.a, work.p.c return work.p.c]
+-- CHECK-NEXT: implicit "&" [work.p.a, work.p.a return work.p.c]
+-- CHECK-NEXT: implicit minimum [work.p.c, work.p.c return work.p.c]
+-- CHECK-NEXT: implicit maximum [work.p.c, work.p.c return work.p.c]
+-- CHECK-NEXT: implicit minimum [work.p.c return work.p.a]
+-- CHECK-NEXT: implicit maximum [work.p.c return work.p.a]
+-- CHECK-NEXT: overloads minimum
+-- CHECK-NEXT: visible implicit minimum of std.standard.bit [std.standard.bit, std.standard.bit return std.standard.bit]
+-- CHECK-NEXT: visible implicit minimum of std.standard.bit_vector [std.standard.bit_vector return std.standard.bit]
+-- CHECK-NEXT: visible implicit minimum of std.standard.bit_vector [std.standard.bit_vector, std.standard.bit_vector return std.standard.bit_vector]
+-- CHECK-NEXT: visible implicit minimum of std.standard.boolean [std.standard.boolean, std.standard.boolean return std.standard.boolean]
+-- CHECK-NEXT: visible implicit minimum of std.standard.boolean_vector [std.standard.boolean_vector return std.standard.boolean]
+-- CHECK-NEXT: visible implicit minimum of std.standard.boolean_vector [std.standard.boolean_vector, std.standard.boolean_vector return std.standard.boolean_vector]
+-- CHECK-NEXT: visible implicit minimum of std.standard.character [std.standard.character, std.standard.character return std.standard.character]
+-- CHECK-NEXT: visible implicit minimum of std.standard.file_open_kind [std.standard.file_open_kind, std.standard.file_open_kind return std.standard.file_open_kind]
+-- CHECK-NEXT: visible implicit minimum of std.standard.file_open_status [std.standard.file_open_status, std.standard.file_open_status return std.standard.file_open_status]
+-- CHECK-NEXT: visible implicit minimum of std.standard.integer [std.standard.integer, std.standard.integer return std.standard.integer]
+-- CHECK-NEXT: visible implicit minimum of std.standard.integer_vector [std.standard.integer_vector return std.standard.integer]
+-- CHECK-NEXT: visible implicit minimum of std.standard.integer_vector [std.standard.integer_vector, std.standard.integer_vector return std.standard.integer_vector]
+-- CHECK-NEXT: visible implicit minimum of std.standard.real [std.standard.real, std.standard.real return std.standard.real]
+-- CHECK-NEXT: visible implicit minimum of std.standard.real_vector [std.standard.real_vector return std.standard.real]
+-- CHECK-NEXT: visible implicit minimum of std.standard.severity_level [std.standard.severity_level, std.standard.severity_level return std.standard.severity_level]
+-- CHECK-NEXT: visible implicit minimum of std.standard.string [std.standard.string return std.standard.character]
+-- CHECK-NEXT: visible implicit minimum of std.standard.string [std.standard.string, std.standard.string return std.standard.string]
+-- CHECK-NEXT: visible implicit minimum of std.standard.time [std.standard.time, std.standard.time return std.standard.time]
+-- CHECK-NEXT: visible implicit minimum of std.standard.time_vector [std.standard.time_vector return std.standard.time]
+-- CHECK-NEXT: visible implicit minimum of work.p.a [work.p.a, work.p.a return work.p.a]
+-- CHECK-NEXT: visible implicit minimum of work.p.b [work.p.b, work.p.b return work.p.b]
+-- CHECK-NEXT: visible implicit minimum of work.p.c [work.p.c return work.p.a]
+-- CHECK-NEXT: visible implicit minimum of work.p.c [work.p.c, work.p.c return work.p.c]
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+  type a is range 0 to 3;
+  type b is (x, y);
+  type c is array (natural range <>) of a;
+end;

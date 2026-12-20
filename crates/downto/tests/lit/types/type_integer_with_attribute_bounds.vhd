@@ -1,0 +1,49 @@
+-- Bounds may be attributes of another type (LRM 16.2.2).
+-- RUN: downto types t.vhd | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: type work.p.small : integer range 0 to 15
+-- CHECK-NEXT: implicit "=" [work.p.small, work.p.small return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.small, work.p.small return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.small, work.p.small return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.small, work.p.small return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.small, work.p.small return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.small, work.p.small return std.standard.boolean]
+-- CHECK-NEXT: implicit minimum [work.p.small, work.p.small return work.p.small]
+-- CHECK-NEXT: implicit maximum [work.p.small, work.p.small return work.p.small]
+-- CHECK-NEXT: implicit to_string [work.p.small return std.standard.string]
+-- CHECK-NEXT: implicit "+" [work.p.small, work.p.small return work.p.small]
+-- CHECK-NEXT: implicit "-" [work.p.small, work.p.small return work.p.small]
+-- CHECK-NEXT: implicit "+" [work.p.small return work.p.small]
+-- CHECK-NEXT: implicit "-" [work.p.small return work.p.small]
+-- CHECK-NEXT: implicit "abs" [work.p.small return work.p.small]
+-- CHECK-NEXT: implicit "*" [work.p.small, work.p.small return work.p.small]
+-- CHECK-NEXT: implicit "/" [work.p.small, work.p.small return work.p.small]
+-- CHECK-NEXT: implicit "mod" [work.p.small, work.p.small return work.p.small]
+-- CHECK-NEXT: implicit "rem" [work.p.small, work.p.small return work.p.small]
+-- CHECK-NEXT: implicit "**" [work.p.small, std.standard.integer return work.p.small]
+-- CHECK-NEXT: type work.p.same : integer range small'low to small'high
+-- CHECK-NEXT: implicit "=" [work.p.same, work.p.same return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.same, work.p.same return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.same, work.p.same return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.same, work.p.same return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.same, work.p.same return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.same, work.p.same return std.standard.boolean]
+-- CHECK-NEXT: implicit minimum [work.p.same, work.p.same return work.p.same]
+-- CHECK-NEXT: implicit maximum [work.p.same, work.p.same return work.p.same]
+-- CHECK-NEXT: implicit to_string [work.p.same return std.standard.string]
+-- CHECK-NEXT: implicit "+" [work.p.same, work.p.same return work.p.same]
+-- CHECK-NEXT: implicit "-" [work.p.same, work.p.same return work.p.same]
+-- CHECK-NEXT: implicit "+" [work.p.same return work.p.same]
+-- CHECK-NEXT: implicit "-" [work.p.same return work.p.same]
+-- CHECK-NEXT: implicit "abs" [work.p.same return work.p.same]
+-- CHECK-NEXT: implicit "*" [work.p.same, work.p.same return work.p.same]
+-- CHECK-NEXT: implicit "/" [work.p.same, work.p.same return work.p.same]
+-- CHECK-NEXT: implicit "mod" [work.p.same, work.p.same return work.p.same]
+-- CHECK-NEXT: implicit "rem" [work.p.same, work.p.same return work.p.same]
+-- CHECK-NEXT: implicit "**" [work.p.same, std.standard.integer return work.p.same]
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+  type small is range 0 to 15;
+  type same is range small'low to small'high;
+end;
