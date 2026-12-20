@@ -94,7 +94,7 @@ package STANDARD is
   subtype DELAY_LENGTH is TIME range 0 fs to TIME'HIGH;
 
   -- The current simulation time (14.7.5.1).
-  pure function NOW return DELAY_LENGTH;
+  impure function NOW return DELAY_LENGTH;
 
   subtype NATURAL is INTEGER range 0 to INTEGER'HIGH;
 

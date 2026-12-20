@@ -4,9 +4,11 @@
 #
 # Usage: tools/fetch-ieee.sh [DEST]    (default: target/ieee-2008)
 #
-# Files are downloaded into a staging directory and copied to DEST only after
-# all of them match. Any download failure or hash mismatch exits nonzero and
-# leaves DEST untouched. The upstream LICENSE is verified, printed and placed
+# Files are downloaded into a staging directory next to DEST. Only after all
+# of them match does the staging directory replace DEST by rename, so DEST
+# never holds stale or partially verified files. Any download failure or hash
+# mismatch exits nonzero and leaves DEST untouched. An existing DEST is
+# replaced only if an earlier run of this script wrote it. The upstream LICENSE is verified, printed and placed
 # next to the files. Requires curl and sha256sum or shasum.
 set -euo pipefail
 
@@ -27,8 +29,21 @@ else
   sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 fi
 
-staging=$(mktemp -d)
-trap 'rm -rf "$staging"' EXIT
+marker="Fetched by tools/fetch-ieee.sh. Not part of the downto repository."
+if [ -e "$dest" ] && ! grep -qxF "$marker" "$dest/SOURCE" 2>/dev/null; then
+  echo "fetch-ieee: $dest exists and was not written by this script" >&2
+  exit 1
+fi
+parent=$(dirname "$dest")
+mkdir -p "$parent"
+staging=$(mktemp -d "$parent/.fetch-ieee.XXXXXX")
+chmod 755 "$staging"
+previous=""
+cleanup() {
+  rm -rf "$staging"
+  if [ -n "$previous" ]; then rm -rf "$previous"; fi
+}
+trap cleanup EXIT
 
 echo "fetch-ieee: $repository at $commit"
 failed=0
@@ -70,14 +85,15 @@ echo "fetch-ieee: upstream licence:"
 sed -n '1,3p' "$license" | sed 's/^ */  /'
 
 printf '%s\n' \
-  "Fetched by tools/fetch-ieee.sh. Not part of the downto repository." \
+  "$marker" \
   "repository: $repository" \
   "commit: $commit" \
   "licence: see LICENSE (Apache License 2.0, as published upstream)" \
   > "$staging/SOURCE"
 
-mkdir -p "$dest"
-for name in "${files[@]}" SOURCE; do
-  cp "$staging/$name" "$dest/$name"
-done
+if [ -e "$dest" ]; then
+  previous="$staging.previous"
+  mv "$dest" "$previous"
+fi
+mv "$staging" "$dest"
 echo "fetch-ieee: wrote ${#files[@]} verified files and SOURCE to $dest"

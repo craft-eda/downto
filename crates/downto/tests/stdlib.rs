@@ -54,25 +54,116 @@ fn std_sources_parse_cleanly_and_reprint() {
     assert_eq!(units[2], [package("env"), body("env")]);
 }
 
+/// Splits a package declaration into lower-case statements at top-level
+/// semicolons, without comments and with whitespace collapsed. A comment is
+/// cut only if it starts before the first double quote of its line. The
+/// comments this leaves in place hold no semicolon, quote or bracket.
+fn statements(text: &str) -> Vec<String> {
+    let header = text.split("\npackage body").next().unwrap();
+    let mut code = String::new();
+    for line in header.lines() {
+        let quoted = line.find('"').unwrap_or(line.len());
+        let cut = line[..quoted].find("--").unwrap_or(line.len());
+        code.push_str(&line[..cut]);
+        code.push(' ');
+    }
+    let (mut out, mut current, mut depth, mut in_string) = (Vec::new(), String::new(), 0, false);
+    let chars: Vec<char> = code.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        // A character literal such as '(' or '"' is copied unchanged.
+        if c == '\'' && !in_string && chars.get(i + 1) == Some(&'\'') {
+            current.extend(&chars[i - 1..i + 2]);
+            i += 2;
+            continue;
+        }
+        match c {
+            '"' => in_string = !in_string,
+            '(' | '[' if !in_string => depth += 1,
+            ')' | ']' if !in_string => depth -= 1,
+            ';' if !in_string && depth == 0 => {
+                let statement = current.split_whitespace().collect::<Vec<_>>().join(" ");
+                // The first declaration follows `package <name> is`.
+                out.push(match statement.strip_prefix("package ") {
+                    Some(rest) => rest.split_once(" is ").map_or("", |(_, d)| d).to_string(),
+                    None => statement,
+                });
+                current.clear();
+                continue;
+            }
+            _ => {}
+        }
+        current.push(if in_string { c } else { c.to_ascii_lowercase() });
+    }
+    out
+}
+
+/// `(kind, designator, signature)` of a subprogram declaration, with the
+/// signature written as in an attribute specification.
+fn declared_profile(statement: &str) -> Option<(String, String, String)> {
+    let rest = statement
+        .strip_prefix("pure ")
+        .or_else(|| statement.strip_prefix("impure "))
+        .unwrap_or(statement);
+    let (kind, rest) = rest.split_once(' ')?;
+    if kind != "procedure" && kind != "function" {
+        return None;
+    }
+    let name_end = rest.find([' ', '(']).unwrap_or(rest.len());
+    let (name, mut rest) = rest.split_at(name_end);
+    rest = rest.trim_start();
+    let mut types = Vec::new();
+    if let Some(inner) = rest.strip_prefix('(') {
+        let close = inner.find(')').unwrap();
+        for param in inner[..close].split(';') {
+            let (names, subtype) = param.split_once(':').unwrap();
+            let mark = subtype
+                .split_whitespace()
+                .find(|w| !["in", "out", "inout", "buffer", "linkage"].contains(w))
+                .unwrap();
+            for _ in names.split(',') {
+                types.push(mark.to_string());
+            }
+        }
+        rest = inner[close + 1..].trim_start();
+    }
+    let mut signature = types.join(", ");
+    if let Some(mark) = rest.strip_prefix("return ") {
+        let sep = if signature.is_empty() { "" } else { " " };
+        signature = format!("{signature}{sep}return {}", mark.trim());
+    }
+    Some((kind.to_string(), name.to_string(), format!("[{signature}]")))
+}
+
 #[test]
 fn every_std_subprogram_is_marked_foreign() {
+    use std::collections::BTreeSet;
     for s in std_2008() {
-        let lower = s.text.to_ascii_lowercase();
-        let header = lower.split("\npackage body").next().unwrap();
-        let declarations = header
-            .lines()
-            .filter(|l| {
-                let l = l.trim_start();
-                !l.starts_with("--")
-                    && (l.starts_with("procedure ")
-                        || l.starts_with("function ")
-                        || l.starts_with("pure function ")
-                        || l.starts_with("impure function "))
-            })
-            .count();
-        let marks = header.matches("\"downto:intrinsic std.").count();
-        assert_eq!(declarations, marks, "{}", s.path);
-        assert!(marks > 0, "{}", s.path);
+        let mut declared = BTreeSet::new();
+        let mut marked = Vec::new();
+        for statement in statements(s.text) {
+            if let Some(profile) = declared_profile(&statement) {
+                assert!(
+                    declared.insert(profile),
+                    "{}: duplicate {statement}",
+                    s.path
+                );
+            } else if let Some(spec) = statement.strip_prefix("attribute foreign of ") {
+                let (target, value) = spec.split_once(" is ").unwrap();
+                let (name, rest) = target.split_once(' ').unwrap();
+                let (signature, kind) = rest.split_once(" : ").unwrap();
+                let profile = (kind.to_string(), name.to_string(), signature.to_string());
+                let expected = format!("\"downto:intrinsic std.{}.{name} {signature}\"", s.name);
+                assert_eq!(value, expected, "{}: {statement}", s.path);
+                marked.push(profile);
+            }
+        }
+        let unique: BTreeSet<_> = marked.iter().cloned().collect();
+        assert_eq!(unique.len(), marked.len(), "{}: duplicate mark", s.path);
+        assert!(!declared.is_empty(), "{}", s.path);
+        assert_eq!(declared, unique, "{}", s.path);
     }
 }
 

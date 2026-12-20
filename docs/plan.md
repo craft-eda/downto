@@ -13,6 +13,8 @@ Start DT0 independently of Craft Lit. Pin the first working runner revision when
 | DT6 | Real IEEE subset and consumer pilot | Compare pinned VHDL fixtures with GHDL and NVC and exercise an independent SiliconCraft adapter |
 | DT7 | Broader conformance and performance | Track standards coverage, generative packages, configurations, impure ROM loads and pinned design benchmarks |
 
+Standard library selection: analysis will use the `downto-stdlib` STD sources by default. A host-selected IEEE source directory will make `library ieee` available. A later `--std` CLI option will choose between them. Analysis will not access the network.
+
 ## Progress
 
 DT0 landed in #3, #4 and #6. DT1.1 (#10) indexes simple empty entities and recovers after a malformed unit. DT1.2 (#11) adds [per-file Salsa queries](decisions/0002-salsa.md). DT2.1 (#13) adds explicit context clauses and cross-file navigation for empty design units. DT2.2 adds simple integer constants, selected and wildcard imports and initializer navigation across edits. DT2.3 (#16) exposes diagnostics and definition navigation over stdio for open documents.
