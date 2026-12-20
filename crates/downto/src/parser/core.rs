@@ -238,11 +238,17 @@ impl<'t> Parser<'t> {
 
     // ---- Diagnostics ----
 
-    /// Report at the start of the current token, unless it is already reported
+    /// Report something missing, zero-width at the end of the previous
+    /// significant token, unless a lexical error at or just before this point
     /// or an earlier error in this construct already explains it.
     pub(crate) fn error(&mut self, code: &'static str, message: &'static str) {
-        let at = self.current_range().start;
-        self.report(code, message, at..at);
+        let at = if self.pos == 0 {
+            self.current_range().start
+        } else {
+            self.previous_end()
+        };
+        let reported = self.at_reported() || self.previous_reported();
+        self.push(code, message, at..at, reported);
     }
     /// Report covering the current token.
     pub(crate) fn error_token(&mut self, code: &'static str, message: &'static str) {
@@ -258,6 +264,15 @@ impl<'t> Parser<'t> {
         // A lexical error at or just before this position already explains it.
         let reported = range.start == self.current_range().start
             && (self.at_reported() || self.previous_reported());
+        self.push(code, message, range, reported);
+    }
+    fn push(
+        &mut self,
+        code: &'static str,
+        message: &'static str,
+        range: Range<usize>,
+        reported: bool,
+    ) {
         if !self.quiet && !reported {
             self.diagnostics.push(Diagnostic {
                 code,
@@ -395,7 +410,9 @@ impl<'t> Parser<'t> {
                         }
                     }
                     for &kind in parents.iter().rev() {
-                        if open > 0 {
+                        // Missing constructs stay before the trivia, right
+                        // after the previous significant token.
+                        if open > 0 && kind != SyntaxKind::Missing {
                             flush(&mut builder, &mut raw);
                         }
                         builder.start_node(kind);
@@ -419,7 +436,6 @@ impl<'t> Parser<'t> {
                     raw += 1;
                 }
                 Event::Missing(kind) => {
-                    flush(&mut builder, &mut raw);
                     builder.token(kind, "");
                 }
             }

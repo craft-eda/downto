@@ -9,8 +9,8 @@ end;
 -- CHECK: Colon@26..27 :
 -- CHECK-NEXT: SubtypeIndication@28..29
 -- CHECK: Assign@30..32 :=
--- CHECK-NEXT: Missing@33..33
+-- CHECK-NEXT: Missing@32..32
 -- CHECK-NEXT: Semicolon@33..34 ;
 -- CHECK: ConstantDeclaration@37..57
--- CHECK: input.vhd:33..33: error[DT0101]: expected an expression
+-- CHECK: input.vhd:32..32: error[DT0101]: expected an expression
 -- CHECK-NOT: error[

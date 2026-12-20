@@ -18,5 +18,5 @@ end;
 -- CHECK-NEXT: Out@38..41 out
 -- CHECK-NEXT: SubtypeIndication@42..45
 -- CHECK: RightParen@45..46 )
--- CHECK: input.vhd:31..31: error[DT0101]: expected ';' or ')'
+-- CHECK: input.vhd:30..30: error[DT0101]: expected ';' or ')'
 -- CHECK-NOT: error[
