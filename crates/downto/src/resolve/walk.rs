@@ -386,6 +386,25 @@ impl<'a> Walker<'a> {
     /// checked: its body may be analysed into the library later.
     fn completions(&mut self) {
         let tree = self.items.tree().clone();
+        // An incomplete type is completed by a full type declaration later
+        // in the same declarative part (LRM 5.4.2); a completed one shares
+        // its key with the full declaration.
+        for (i, decl) in tree.decls.iter().enumerate() {
+            let d = DeclId(i as u32);
+            if !matches!(decl.kind, DeclKind::Type(TypeKind::Incomplete))
+                || self.duplicated.contains(&d)
+            {
+                continue;
+            }
+            if let (Some(name), Some(key)) = (&decl.name, self.table.key(d).cloned())
+                && self.table.find(&key) == Some(d)
+            {
+                self.missing(
+                    key,
+                    format!("incomplete type {name} has no full declaration"),
+                );
+            }
+        }
         // (arena and region of the declarations, region of their
         // completions here, whether the completion region is the same).
         let mut pairs: Vec<(Arena, RegionId, RegionId, bool)> = Vec::new();

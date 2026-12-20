@@ -625,6 +625,50 @@ fn unrelated_declarations_do_not_reresolve_users() {
     assert!(runs.get("resolve_body") >= Some(&1), "{runs:?}");
 }
 
+/// Disputed cases that name resolution rules on, following the rejecting
+/// tool where the LRM text supports it (see docs/spec.md): each is rejected
+/// at its defect line. The twin of every disputed case resolves cleanly.
+#[test]
+fn disputed_bind_rulings_reject_at_the_defect() {
+    const RULINGS: &[&str] = &[
+        "use-clause-conflict-literal-vs-constant",
+        "missing-completion-incomplete-type",
+        "generate-misuse-if-alternative-labels",
+        "generate-misuse-else-alternative-label",
+        "generate-misuse-case-alternative-labels",
+        "attribute-specification-misuse-missing-label",
+        "attribute-misuse-range-of-scalar-subtype",
+    ];
+    let disputed = common::reject::disputed();
+    let mut problems = Vec::new();
+    for name in RULINGS {
+        let case = disputed
+            .iter()
+            .find(|c| c.name == *name)
+            .unwrap_or_else(|| panic!("no disputed case {name}"));
+        let report = reject_session(&case.files).resolve(false);
+        let hit = report.diagnostics.iter().any(|(path, d)| {
+            case.files.iter().any(|f| {
+                f.path == path.as_ref()
+                    && case.defect_path == f.path
+                    && line_of(&f.text, d.span.range.start) == case.defect_line
+            })
+        });
+        if !hit {
+            problems.push(format!("{name}: {:?}", report.diagnostics));
+        }
+    }
+    for case in &disputed {
+        if let Some(twin) = case.twin() {
+            let report = reject_session(&twin.files).resolve(false);
+            if !report.diagnostics.is_empty() {
+                problems.push(format!("twin {}: {:?}", case.name, report.diagnostics));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
 fn reject_session(files: &[common::corpus::File]) -> Session {
     let list: Vec<(&str, &str, &str)> = files
         .iter()
