@@ -343,3 +343,29 @@ fn layering_check_resolves_super_and_crate_aliases() {
         1
     );
 }
+
+#[test]
+fn layering_check_places_types_between_resolution_and_inference() {
+    let roots = BTreeMap::new();
+    // Typing reads name resolution and the HIR ...
+    let down = "use crate::resolve::{DeclKey, Def};\nuse crate::hir::ItemTree;";
+    assert!(violations(&["ty", "arena"], down, &roots).is_empty());
+    // ... and neither resolution nor the HIR may read types back.
+    assert_eq!(
+        violations(&["resolve", "walk"], "use crate::ty::Ty;", &roots).len(),
+        1
+    );
+    assert_eq!(
+        violations(&["hir"], "fn f() { crate::ty::lang_items(x) }", &roots).len(),
+        1
+    );
+    // Typing may not reach the later stages either.
+    assert_eq!(
+        violations(&["ty"], "use crate::infer::Infer;", &roots).len(),
+        1
+    );
+    assert_eq!(
+        violations(&["ty", "report"], "use crate::dump::types;", &roots).len(),
+        1
+    );
+}
