@@ -181,6 +181,8 @@ DT-06	use_clauses_of_one_region_scale_linearly
 DT-06	an_overload_set_is_collected_once_per_region
 DT-06	body_edits_end_without_places_to_edit
 DT-04	definition_follows_name_resolution
+DT-06	taxonomy_and_manifests_are_consistent
+DT-06	every_case_parses_cleanly_and_reprints
 DT-03	alternatives_know_their_generate_statement
 DT-03	headers_record_generic_maps
 DT-03	subprogram_profiles_are_type_mark_paths

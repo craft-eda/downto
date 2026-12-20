@@ -26,6 +26,14 @@ Each stage owns a directory of Craft Lit fixtures in `crates/downto/tests/lit/<s
 
 The corpus in `crates/downto/tests/corpus/` holds original, realistic VHDL-2008 designs. A reference tool script analyses and elaborates every design with pinned NVC. The corpus test runs every design through every completed stage. Negative, boundary and recovery cases live in the stage fixtures, never in the corpus.
 
+The reject corpus in `crates/downto/tests/reject/` holds small, realistic designs with exactly one seeded semantic defect.
+- **What it contains:** at least 300 cases spread over at least 40 defect classes listed in `classes.txt`. Each class has a one-line distinguishing criterion. Its stage is the first one that must diagnose the defect by its nature: names belong to bind; associations and typing to types; evaluation independent of instance generics to eval; anything that needs instance generics or the hierarchy to elab.
+- **What the manifest records:** the defect's file, line and pinned text, each tool's rejection phase and message, and a positive twin: the same file with the defect line fixed.
+- **Reference-tool gate:** `tools/reject.sh` requires both NVC and GHDL to reject every case at the recorded phase with the recorded message, without crashing, and to accept every twin. NVC's phases include design initialisation. Cases on which the tools disagree are kept in `disputed.txt` with both outputs summarised. They are not gated, and a change in either tool's verdict on them is reported.
+- **Downto gates:**
+  - Every case and twin parses cleanly and reprints exactly.
+  - Each semantic stage adds one gate: downto rejects every case of that stage on the recorded line, and accepts its twin without a diagnostic.
+
 Edit sequences compare incremental results with a fresh run at every stage that has a printer. Fuzzing targets the lexer and parser for losslessness and termination.
 
 ## Slicing
