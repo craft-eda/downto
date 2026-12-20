@@ -2,7 +2,7 @@
 //! with metrics, the interface firewall with execution counters,
 //! incremental against fresh sessions, determinism under file permutation,
 //! robustness on mutated inputs and linear scaling.
-use downto::api::{Session, TypeMetrics, TypesReport};
+use downto::api::{ExprMetrics, Session, TypeMetrics, TypesReport};
 use downto::{SourceId, dump};
 use std::collections::BTreeMap;
 
@@ -94,11 +94,62 @@ fn bundled_libraries_type_cleanly() {
     assert!(m.types > 50 && m.typed > 2_000, "{m:?}");
 }
 
+fn expr_line(m: &ExprMetrics) -> String {
+    format!(
+        "expressions typed {} deferred {} {:?} resolved overloads {} errors {}",
+        m.typed,
+        m.deferred_total(),
+        m.deferred,
+        m.resolved,
+        m.errors
+    )
+}
+
+/// Every expression of every corpus design is typed or deferred for a
+/// recorded reason, with no diagnostic. Prints the expression metrics per
+/// design and in total.
+#[test]
+fn corpus_expressions_type_cleanly() {
+    let mut total = ExprMetrics::default();
+    let mut failures = Vec::new();
+    let mut table = String::new();
+    for design in &designs() {
+        let report = session(&design_files(design)).exprs(false, &[]);
+        total.add(&report.metrics);
+        table.push_str(&format!("{} {}\n", design.name, expr_line(&report.metrics)));
+        if !report.types.diagnostics.is_empty() {
+            failures.push(format!("{}: {:?}", design.name, report.types.diagnostics));
+        }
+    }
+    println!("{table}TOTAL {}", expr_line(&total));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(total.errors, 0, "{total:?}");
+    assert!(total.typed > 20_000 && total.resolved > 5_000, "{total:?}");
+}
+
+/// Every expression in the bodies and declarations of the bundled STD and
+/// IEEE libraries is typed or deferred, with no diagnostic. Prints the
+/// expression metrics.
+#[test]
+fn bundled_expressions_type_cleanly() {
+    let report = Session::default().exprs(true, &[]);
+    let m = &report.bundled_metrics;
+    println!("bundled {}", expr_line(m));
+    assert!(
+        report.types.bundled.is_empty(),
+        "{:?}",
+        report.types.bundled
+    );
+    assert_eq!(m.errors, 0, "{m:?}");
+    assert!(m.typed > 30_000 && m.resolved > 5_000, "{m:?}");
+}
+
 /// The types-stage cases of the reject corpus. Reports how many are
 /// rejected with a diagnostic of any stage on the recorded defect line, how
 /// many with a diagnostic elsewhere only and how many not at all, per class,
-/// and how many of them a typing diagnostic rejects at the line. The count
-/// is no gate; no positive twin has a diagnostic of any stage.
+/// and how many of them a typing diagnostic rejects at the line. The
+/// counts are no gate (`types_stage_reject_cases_are_diagnosed_at_their_defect`
+/// is); no positive twin has a diagnostic of any stage.
 #[test]
 fn reject_corpus_types_cases_report() {
     let mut classes: BTreeMap<String, [usize; 3]> = BTreeMap::new();
@@ -166,6 +217,215 @@ fn reject_corpus_types_cases_report() {
     );
     println!("rejected at the recorded line by a typing diagnostic: {by_typing}");
     assert!(dirty_twins.is_empty(), "{}", dirty_twins.join("\n"));
+}
+
+/// Types-stage reject cases the type stage rejects on the recorded defect
+/// line. The gate holds each of them there; a case leaves the list only by
+/// a reviewed change of this file.
+const TYPES_CAUGHT: &[&str] = &[
+    "access-file-misuse-allocator-type",
+    "access-file-misuse-deallocate-value",
+    "access-file-misuse-file-of-access",
+    "access-file-misuse-null-scalar",
+    "access-file-misuse-write-wrong-file",
+    "alias-misuse-attribute-name",
+    "alias-misuse-element-type",
+    "alias-misuse-literal-wrong-type",
+    "alias-misuse-signature-mismatch",
+    "alias-misuse-signature-on-object",
+    "alias-misuse-type-with-subtype",
+    "ambiguous-overload-aggregate-argument",
+    "ambiguous-overload-bit-string-argument",
+    "ambiguous-overload-mask-literals",
+    "ambiguous-overload-result-type-only",
+    "ambiguous-overload-shared-literal",
+    "ambiguous-overload-two-integer-types",
+    "attribute-specification-misuse-design-unit-class",
+    "attribute-specification-misuse-value-type",
+    "attribute-specification-misuse-wrong-class",
+    "bad-aggregate-others-not-last",
+    "bad-constraint-element-already-constrained",
+    "bad-constraint-enum-index-constraint",
+    "bad-constraint-index-on-scalar",
+    "bad-constraint-range-on-array-type",
+    "bad-constraint-real-range-on-integer",
+    "bad-constraint-reconstrain-byte",
+    "bad-indexing-enum-index-into-integer-array",
+    "bad-indexing-index-on-integer",
+    "bad-indexing-index-on-scalar-port",
+    "bad-indexing-one-index-on-matrix",
+    "bad-indexing-slice-of-record",
+    "bad-indexing-three-indices",
+    "bad-subprogram-association-formal-twice",
+    "bad-subprogram-association-missing-actual",
+    "bad-subprogram-association-too-many-actuals",
+    "bad-subprogram-association-unknown-formal",
+    "generic-map-mismatch-component-formal",
+    "generic-map-mismatch-unknown-formal",
+    "generic-package-misuse-unknown-formal",
+    "generic-package-misuse-use-uninstantiated",
+    "guard-misuse-disconnect-delay-type",
+    "illegal-conversion-bit-of-logic-vector",
+    "illegal-conversion-enum-to-enum",
+    "illegal-conversion-integer-of-vector",
+    "illegal-conversion-qualified-mismatch",
+    "illegal-conversion-record-to-record",
+    "illegal-conversion-unsigned-of-integer",
+    "literal-not-in-type-bit-pattern-with-z",
+    "literal-not-in-type-char-for-named-enum",
+    "literal-not-in-type-command-string",
+    "literal-not-in-type-lowercase-weak-high",
+    "literal-not-in-type-release-level",
+    "matching-op-misuse-condition-boolean",
+    "matching-op-misuse-condition-integer",
+    "matching-op-misuse-integer-match-eq",
+    "matching-op-misuse-mixed-bit-std",
+    "matching-op-misuse-ordering-vector",
+    "matching-op-misuse-while-condition-real",
+    "no-matching-operator-bit-and-logic",
+    "no-matching-operator-logic-and-boolean",
+    "no-matching-operator-mixed-signedness",
+    "no-matching-operator-real-coefficient",
+    "no-matching-operator-record-ordering",
+    "no-matching-operator-report-integer",
+    "no-matching-operator-slv-increment",
+    "no-matching-overload-edge-of-vector",
+    "no-matching-overload-parity-unsigned",
+    "no-matching-overload-real-to-unsigned",
+    "no-matching-overload-resize-slv",
+    "no-matching-overload-to-integer-slv",
+    "no-matching-overload-user-overloads",
+    "object-class-misuse-access-constant",
+    "object-class-misuse-access-generic",
+    "object-class-misuse-access-record-signal",
+    "object-class-misuse-file-port",
+    "object-class-misuse-file-signal",
+    "object-class-misuse-protected-constant",
+    "object-class-misuse-protected-signal",
+    "physical-type-misuse-after-integer",
+    "physical-type-misuse-foreign-unit",
+    "physical-type-misuse-integer-for-time",
+    "physical-type-misuse-integer-ratio-as-time",
+    "physical-type-misuse-time-into-integer-signal",
+    "physical-type-misuse-time-plus-integer",
+    "physical-type-misuse-time-times-time",
+    "physical-type-misuse-wait-for-integer",
+    "port-map-mismatch-component-port",
+    "port-map-mismatch-unknown-formal",
+    "protected-type-misuse-array-element",
+    "protected-type-misuse-compare",
+    "protected-type-misuse-in-parameter",
+    "resolution-function-misuse-binary-profile",
+    "resolution-function-misuse-element-type",
+    "resolution-function-misuse-procedure-resolver",
+    "resolution-function-misuse-scalar-for-composite",
+    "resolution-function-misuse-two-dimensional",
+    "resolution-function-misuse-wrong-return-type",
+    "shared-variable-not-protected-access-in-block",
+    "shared-variable-not-protected-array-in-generate",
+    "shared-variable-not-protected-natural-in-architecture",
+    "shared-variable-not-protected-natural-in-entity",
+    "shared-variable-not-protected-record-in-package",
+    "shared-variable-not-protected-vector-in-package-body",
+    "type-mismatch-bit-from-std",
+    "type-mismatch-foreign-enum",
+    "type-mismatch-integer-condition",
+    "type-mismatch-packet-header",
+    "type-mismatch-popcount-return",
+    "type-mismatch-real-generic-default",
+    "type-mismatch-uart-divisor",
+    "unconstrained-object-function-accumulator",
+    "unconstrained-object-generate-local-signal",
+    "unconstrained-object-line-buffer-variable",
+    "unconstrained-object-memory-of-open-words",
+    "unconstrained-object-record-payload",
+    "unconstrained-object-shift-register-signal",
+    "unknown-record-element-array-of-records",
+    "unknown-record-element-function-result-field",
+    "unknown-record-element-linked-list-field",
+    "unknown-record-element-nested-record",
+    "unknown-record-element-port-record-field",
+    "unknown-record-element-typo-in-process",
+];
+
+/// Cases with more than one genuine error, each reported by both reference
+/// tools: an alias of the wrong type and a call on it; a resolution
+/// function of the wrong element type and literals of the type it was
+/// meant for; string choices of a matching case on an integer selector.
+/// Two more carry a diagnostic of an earlier stage beside their own.
+const TYPES_MANY_ERRORS: &[&str] = &[
+    "alias-misuse-element-type",
+    "resolution-function-misuse-element-type",
+    "matching-op-misuse-case-integer",
+    "protected-type-misuse-in-parameter",
+    "resolution-function-misuse-constrained-parameter",
+];
+
+/// The type stage gate on the reject corpus: every listed case is rejected
+/// on its recorded defect line, no types-stage case has more diagnostics
+/// than root causes, and no twin of any stage has a diagnostic.
+#[test]
+fn types_stage_reject_cases_are_diagnosed_at_their_defect() {
+    let (mut missed, mut cascades, mut noisy) = (Vec::new(), Vec::new(), Vec::new());
+    let mut caught = 0;
+    for case in cases_at(Stage::Types) {
+        let files: Vec<(&str, &str, &str)> = case
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+            .collect();
+        let report = session(&files).types(false, &[]);
+        let range = case.defect_range();
+        let at_line = report.diagnostics.iter().any(|(p, d)| {
+            p.as_ref() == case.defect_path
+                && d.span.range.start <= range.end
+                && d.span.range.end >= range.start
+        });
+        let all: Vec<String> = report
+            .diagnostics
+            .iter()
+            .map(|(path, d)| format!("{path}:{:?}: {}: {}", d.span.range, d.code, d.message))
+            .collect();
+        if at_line {
+            caught += 1;
+        }
+        if TYPES_CAUGHT.contains(&case.name.as_str()) && !at_line {
+            missed.push(format!(
+                "{} (line {}): {all:?}",
+                case.name, case.defect_line
+            ));
+        }
+        if all.len() > 1 && !TYPES_MANY_ERRORS.contains(&case.name.as_str()) {
+            cascades.push(format!("{}: {all:?}", case.name));
+        }
+    }
+    for case in common::reject::cases() {
+        if let Some(twin) = case.twin() {
+            let files: Vec<(&str, &str, &str)> = twin
+                .files
+                .iter()
+                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+                .collect();
+            let report = session(&files).types(false, &[]);
+            if !report.diagnostics.is_empty() {
+                noisy.push(format!("{}: {:?}", case.name, report.diagnostics));
+            }
+        }
+    }
+    println!(
+        "types gate: {caught} rejected at the defect line, {} listed; {} listed cases missed, {} cascades, {} noisy twins",
+        TYPES_CAUGHT.len(),
+        missed.len(),
+        cascades.len(),
+        noisy.len()
+    );
+    assert!(
+        missed.is_empty() && cascades.is_empty() && noisy.is_empty(),
+        "missed:\n{}\ncascades:\n{}\ntwins:\n{}",
+        missed.join("\n"),
+        cascades.join("\n"),
+        noisy.join("\n")
+    );
 }
 
 const PKG: &str = "package p is
@@ -247,6 +507,45 @@ fn edits_inside_a_unit_do_not_retype_its_users() {
     let runs = s.take_executions();
     assert!(typings(&runs) <= 1, "{runs:?}");
     assert_eq!(runs.get("decl_type"), None, "{runs:?}");
+}
+
+/// Expressions are typed per arena: an edit inside a subprogram body
+/// retypes that body's expressions alone, an edit inside a process those of
+/// the process alone, and the expression dump is what a fresh session
+/// prints.
+#[test]
+fn edits_inside_a_body_retype_only_its_expressions() {
+    let mut s = interface_session();
+    let first = s.exprs(false, &[]);
+    assert!(
+        first.types.diagnostics.is_empty(),
+        "{:?}",
+        first.types.diagnostics
+    );
+    assert!(first.metrics.typed > 10, "{:?}", first.metrics);
+    s.take_executions();
+
+    let body = PKG_BODY.replace("return v;", "v := (others => '1');\n    return v;");
+    s.set_file(SourceId(1), "pb.vhd", "work", body.clone());
+    let edited = s.exprs(false, &[]);
+    let runs = s.take_executions();
+    assert_eq!(runs.get("infer_arena"), Some(&1), "{runs:?}");
+
+    let user = USER.replace("v := c + 1;", "v := 1 + c;");
+    s.set_file(SourceId(2), "e.vhd", "work", user.clone());
+    let again = s.exprs(false, &[]);
+    let runs = s.take_executions();
+    assert_eq!(runs.get("infer_arena"), Some(&1), "{runs:?}");
+    assert_eq!(runs.get("decl_type"), None, "{runs:?}");
+
+    let fresh = session(&[
+        ("p.vhd", "work", PKG),
+        ("pb.vhd", "work", &body),
+        ("e.vhd", "work", &user),
+    ])
+    .exprs(false, &[]);
+    assert_eq!(dump::exprs(&again, None), dump::exprs(&fresh, None));
+    assert_ne!(dump::exprs(&edited, None), dump::exprs(&first, None));
 }
 
 /// Changing a type that users name retypes them, and the change shows.
@@ -547,6 +846,35 @@ fn long_declaration_chains_type_on_a_small_stack() {
             let runs = s.take_executions();
             // The package, and STANDARD for the class of INTEGER.
             assert_eq!(runs.get("arena_types"), Some(&2), "{runs:?}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A long operator chain and calls nested to the parser's limit type on a
+/// small stack: an operator chain deeper than typing follows is deferred,
+/// never diagnosed.
+#[test]
+fn long_expressions_type_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let n = 3_000;
+            let sum = vec!["1"; n].join(" + ");
+            let mut nested = String::from("0");
+            for _ in 0..60 {
+                nested = format!("f({nested})");
+            }
+            let src = format!(
+                "package p is\n  function f (x : integer) return integer;\n  constant a : integer := {sum};\n  constant b : integer := {nested};\nend package;\n"
+            );
+            let report = session(&[("p.vhd", "work", &src)]).exprs(false, &[]);
+            assert!(report.types.diagnostics.is_empty(), "{:?}", report.types.diagnostics);
+            let m = &report.metrics;
+            assert_eq!(m.errors, 0, "{m:?}");
+            assert!(m.typed > 160 && m.deferred.contains_key("depth"), "{m:?}");
+            assert!(m.resolved >= 60, "{m:?}");
         })
         .unwrap()
         .join()

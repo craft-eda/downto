@@ -1,0 +1,178 @@
+//! The values of expression typing: what each expression of an arena was
+//! typed as, which overload or interpretation was chosen, and why an
+//! expression was left to a later stage.
+//!
+//! Every value here is free of byte offsets. Expressions are referred to
+//! by their [`ExprId`] in the arena that holds them.
+use crate::base::Name;
+use crate::hir::{DeclId, ExprId};
+use crate::ty::{Overload, Ty};
+
+/// Why an expression was not typed here. Each reason names a later slice
+/// of the type stage; none of them is ever the reason for a diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Deferral {
+    /// An aggregate and everything inside it (LRM 9.3.3).
+    Aggregate,
+    /// A predefined attribute this slice does not type, or an attribute
+    /// whose prefix it cannot type.
+    Attribute,
+    /// The actuals of a generic map or port map.
+    Association,
+    /// A call of a protected type's method.
+    Protected,
+    /// An external name's object.
+    External,
+    /// A type or operation that depends on a generic of an instance, which
+    /// this slice does not substitute.
+    Generic,
+    /// A formal written as a conversion, an indexed name or a slice.
+    Formal,
+    /// The operand of a conversion or a target whose type the operand
+    /// alone does not tell.
+    Context,
+    /// An expression nested more deeply than the engine follows.
+    Depth,
+    /// The arena exceeded its budget of candidate checks.
+    Budget,
+    /// A name of a declaration the type stage left untyped, such as an
+    /// object whose subtype is an attribute.
+    Untyped,
+}
+
+impl Deferral {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Aggregate => "aggregate",
+            Self::Attribute => "attribute",
+            Self::Association => "association",
+            Self::Protected => "protected",
+            Self::External => "external",
+            Self::Generic => "generic",
+            Self::Formal => "formal",
+            Self::Context => "context",
+            Self::Depth => "depth",
+            Self::Budget => "budget",
+            Self::Untyped => "untyped-declaration",
+        }
+    }
+}
+
+/// How an expression was interpreted.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Via {
+    /// A literal, an object or a value with no choice to record.
+    Value,
+    /// A call of this subprogram or predefined operation, an operator, or
+    /// this enumeration literal.
+    Overload(Overload),
+    /// An indexed name.
+    Index,
+    /// A slice name.
+    Slice,
+    /// A type conversion.
+    Conversion,
+    /// A qualified expression.
+    Qualified,
+    /// The record element of this name.
+    Element(Name),
+    /// The object an access value designates.
+    Dereference,
+    /// A predefined or user-defined attribute.
+    Attribute(Name),
+    /// A discrete range or range attribute of this type.
+    Range,
+}
+
+/// What typing decided for one expression.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum Fact {
+    /// Not an expression typing visits: a type mark, a formal, a name in a
+    /// use clause.
+    #[default]
+    None,
+    /// Typed. `ty` is the type the expression has in its context: for a
+    /// universal operand implicitly converted (LRM 9.3.6), the target type,
+    /// with `universal` the universal type it had.
+    Typed(Box<Typed>),
+    Deferred(Deferral),
+    /// Not typed because of an error reported here or by an earlier stage.
+    Error,
+}
+
+/// The type of a typed expression and how it was interpreted.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Typed {
+    pub ty: Ty,
+    pub universal: Option<Ty>,
+    pub via: Via,
+}
+
+impl Fact {
+    pub fn typed(ty: Ty, universal: Option<Ty>, via: Via) -> Self {
+        Fact::Typed(Box::new(Typed { ty, universal, via }))
+    }
+}
+
+/// An offset-free diagnostic of expression typing.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Issue {
+    pub code: &'static str,
+    pub expr: ExprId,
+    pub message: String,
+}
+
+/// The typing of every expression of an arena.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Inferred {
+    /// One per expression of the arena.
+    pub facts: Vec<Fact>,
+    /// Conditions that are not BOOLEAN and are converted by the condition
+    /// operator `??` (LRM 9.2.9), with the operator chosen.
+    pub conditions: Vec<(ExprId, Overload)>,
+    /// The types of loop and generate parameters of the arena whose
+    /// discrete range only expression typing tells.
+    pub parameters: Vec<(DeclId, Ty)>,
+    pub issues: Vec<Issue>,
+}
+
+/// Counts of expression typing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExprMetrics {
+    pub typed: usize,
+    /// Expressions left to later slices, by reason.
+    pub deferred: std::collections::BTreeMap<&'static str, usize>,
+    /// Expressions not typed because of a diagnosed error.
+    pub errors: usize,
+    /// Calls, operators and literals whose overload was chosen.
+    pub resolved: usize,
+}
+
+impl ExprMetrics {
+    pub fn add(&mut self, other: &Self) {
+        self.typed += other.typed;
+        self.errors += other.errors;
+        self.resolved += other.resolved;
+        for (k, v) in &other.deferred {
+            *self.deferred.entry(k).or_default() += v;
+        }
+    }
+
+    pub fn deferred_total(&self) -> usize {
+        self.deferred.values().sum()
+    }
+
+    pub fn count(&mut self, fact: &Fact) {
+        match fact {
+            Fact::None => {}
+            Fact::Typed(t) => {
+                self.typed += 1;
+                if matches!(t.via, Via::Overload(_)) {
+                    self.resolved += 1;
+                }
+            }
+            Fact::Deferred(d) => *self.deferred.entry(d.word()).or_default() += 1,
+            Fact::Error => self.errors += 1,
+        }
+    }
+}

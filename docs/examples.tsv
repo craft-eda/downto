@@ -217,3 +217,9 @@ DT-06	hiding_by_profile_is_linear_in_the_candidates
 DT-06	long_declaration_chains_type_on_a_small_stack
 DT-06	reject_corpus_types_cases_report
 DT-03	layering_check_places_types_between_resolution_and_inference
+DT-04	exprs
+DT-04	edits_inside_a_body_retype_only_its_expressions
+DT-06	corpus_expressions_type_cleanly
+DT-05	bundled_expressions_type_cleanly
+DT-04	types_stage_reject_cases_are_diagnosed_at_their_defect
+DT-06	long_expressions_type_on_a_small_stack
