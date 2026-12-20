@@ -95,14 +95,16 @@ fn bundled_libraries_type_cleanly() {
 }
 
 /// The types-stage cases of the reject corpus. Reports how many are
-/// rejected with a diagnostic on the recorded defect line, how many with a
-/// diagnostic elsewhere only and how many not at all, per class. The count
+/// rejected with a diagnostic of any stage on the recorded defect line, how
+/// many with a diagnostic elsewhere only and how many not at all, per class,
+/// and how many of them a typing diagnostic rejects at the line. The count
 /// is no gate; no positive twin has a typing diagnostic.
 #[test]
 fn reject_corpus_types_cases_report() {
     let mut classes: BTreeMap<String, [usize; 3]> = BTreeMap::new();
     let mut dirty_twins = Vec::new();
     let mut earlier = Vec::new();
+    let mut by_typing = 0;
     let mut total = [0usize; 3];
     for case in cases_at(Stage::Types) {
         let files: Vec<(&str, &str, &str)> = case
@@ -112,11 +114,20 @@ fn reject_corpus_types_cases_report() {
             .collect();
         let report = session(&files).types(false, &[]);
         let range = case.defect_range();
-        let at_line = report.diagnostics.iter().any(|(path, d)| {
-            path.as_ref() == case.defect_path
-                && d.span.range.start <= range.end
-                && d.span.range.end >= range.start
-        });
+        let on_line = |path: &str, start: usize, end: usize| {
+            path == case.defect_path && start <= range.end && end >= range.start
+        };
+        let at_line = report
+            .diagnostics
+            .iter()
+            .any(|(p, d)| on_line(p, d.span.range.start, d.span.range.end));
+        if report
+            .typing
+            .iter()
+            .any(|(p, d)| on_line(p, d.span.range.start, d.span.range.end))
+        {
+            by_typing += 1;
+        }
         let slot = if at_line {
             0
         } else if report.diagnostics.is_empty() {
@@ -156,6 +167,7 @@ fn reject_corpus_types_cases_report() {
         total[1],
         total[2]
     );
+    println!("rejected at the recorded line by a typing diagnostic: {by_typing}");
     for twin in &earlier {
         println!("twin with a diagnostic of an earlier stage: {twin}");
     }
