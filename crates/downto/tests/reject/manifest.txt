@@ -9,6 +9,9 @@
 #   file LIBRARY PATH             source analysed into LIBRARY, in order
 #   top LIBRARY UNIT [G=V ...]    unit to elaborate (absent: analysis only)
 #   defect PATH LINE              file and 1-based line of the seeded defect
+#   site PATH LINE                a line where downto reports the defect when
+#                                 its cause is on the defect line but shows
+#                                 at a use or completion (repeatable)
 #   seeded TEXT                   exact text of that line, after one space
 #   fix LINE TEXT                 positive twin: the defect file with LINE
 #                                 replaced by TEXT is accepted by both tools
@@ -325,6 +328,7 @@ file periph undeclared-library/entity_instance_gpio.vhd
 file work undeclared-library/entity_instance_top.vhd
 top work board_io
 defect undeclared-library/entity_instance_top.vhd 1
+site undeclared-library/entity_instance_top.vhd 18
 seeded library ieee;
 fix 1 library ieee, periph;
 reject nvc analyse
@@ -946,6 +950,7 @@ class missing-completion
 file work missing-completion/protected_without_body.vhd
 top work txn_counter_tb
 defect missing-completion/protected_without_body.vhd 10
+site missing-completion/protected_without_body.vhd 6
 seeded   -- counter_t body
 fix 10   type counter_t is protected body variable n : natural := 0; procedure increment is begin n := n + 1; end procedure; impure function value return natural is begin return n; end function; end protected body counter_t;
 reject nvc analyse
@@ -1009,6 +1014,7 @@ stage bind
 class nonconforming-declaration
 file work nonconforming-declaration/parameter_name.vhd
 defect nonconforming-declaration/parameter_name.vhd 6
+site nonconforming-declaration/parameter_name.vhd 11
 seeded   function add_byte(total : natural; b : byte_t) return natural;
 fix 6   function add_byte(sum : natural; b : byte_t) return natural;
 reject nvc analyse
@@ -1060,6 +1066,7 @@ class nonconforming-declaration
 file work nonconforming-declaration/parameter_class.vhd
 top work deserialiser
 defect nonconforming-declaration/parameter_class.vhd 5
+site nonconforming-declaration/parameter_class.vhd 10
 seeded   procedure shift_in(signal reg : inout std_ulogic_vector; bit_in : std_ulogic);
 fix 5   procedure shift_in(variable reg : inout std_ulogic_vector; bit_in : std_ulogic);
 reject nvc analyse
@@ -1085,6 +1092,7 @@ stage bind
 class nonconforming-declaration
 file work nonconforming-declaration/protected_method_name.vhd
 defect nonconforming-declaration/protected_method_name.vhd 3
+site nonconforming-declaration/protected_method_name.vhd 16
 seeded     procedure put(message : integer);
 fix 3     procedure put(msg : integer);
 reject nvc analyse
@@ -5467,6 +5475,7 @@ class configuration-mismatch
 file work configuration-mismatch/wrong_entity.vhd
 top work datapath_cfg
 defect configuration-mismatch/wrong_entity.vhd 40
+site configuration-mismatch/wrong_entity.vhd 41
 seeded configuration datapath_cfg of alu_slice is
 fix 40 configuration datapath_cfg of datapath is
 reject nvc analyse

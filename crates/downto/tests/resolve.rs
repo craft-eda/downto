@@ -556,8 +556,9 @@ fn reject_session(files: &[common::corpus::File]) -> Session {
 }
 
 /// The reject-corpus gate of the bind stage: every bind case is rejected by
-/// `downto bind` with a diagnostic on its defect line, and its positive
-/// twin resolves with no diagnostic.
+/// `downto bind` with a diagnostic on its defect line or on a site the
+/// manifest records for it, and its positive twin resolves with no
+/// diagnostic.
 #[test]
 fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
     let (mut at_line, mut elsewhere, mut accepted) = (Vec::new(), Vec::new(), Vec::new());
@@ -565,9 +566,14 @@ fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
     for case in cases_at(Stage::Bind) {
         let report = reject_session(&case.files).resolve(false);
         let line = case.defect_line;
+        let lines: Vec<(&str, usize)> = std::iter::once((case.defect_path.as_str(), line))
+            .chain(case.sites.iter().map(|(p, l)| (p.as_str(), *l)))
+            .collect();
         let hit = report.diagnostics.iter().any(|(path, d)| {
-            path.as_ref() == case.defect_path
-                && line_of(&case.defect_file().text, d.span.range.start) == line
+            case.files.iter().any(|f| {
+                f.path == path.as_ref()
+                    && lines.contains(&(f.path.as_str(), line_of(&f.text, d.span.range.start)))
+            })
         });
         let all: Vec<String> = report
             .diagnostics
@@ -598,7 +604,7 @@ fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
         }
     }
     println!(
-        "bind gate: {} rejected at the defect line, {} rejected elsewhere, {} accepted; twins: {clean} clean, {} with diagnostics",
+        "bind gate: {} rejected at the defect line or a recorded site, {} rejected elsewhere, {} accepted; twins: {clean} clean, {} with diagnostics",
         at_line.len(),
         elsewhere.len(),
         accepted.len(),

@@ -72,9 +72,7 @@ fn normalise(node: &SyntaxNode) -> Vec<String> {
             continue;
         }
         out.push(match kind {
-            Kind::ExtendedIdentifier | Kind::StringLiteral | Kind::CharacterLiteral => {
-                text.clone()
-            }
+            Kind::ExtendedIdentifier | Kind::StringLiteral | Kind::CharacterLiteral => text.clone(),
             Kind::DecimalLiteral | Kind::BasedLiteral => number(text),
             _ => text.to_ascii_lowercase(),
         });

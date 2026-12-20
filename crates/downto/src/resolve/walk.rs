@@ -1,6 +1,6 @@
 //! Resolution of every name use of a unit's declarations and of each body.
-use super::data::{Exprs, Items, exprs, items, name_path, stub, unit_kind};
 use super::conform::spec_tokens;
+use super::data::{Exprs, Items, exprs, items, name_path, stub, unit_kind};
 use super::imports::{conflict_message, region_imports};
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
@@ -174,6 +174,9 @@ struct Walker<'a> {
     loops: Vec<StmtId>,
     /// Declarations reported as duplicates, which need no completion.
     duplicated: std::collections::HashSet<DeclId>,
+    /// Names resolved inside a construct whose own name failed: their
+    /// diagnostics would repeat that failure.
+    quiet: bool,
     out: Resolved,
 }
 
@@ -190,6 +193,7 @@ impl<'a> Walker<'a> {
             overlay: None,
             loops: Vec::new(),
             duplicated: Default::default(),
+            quiet: false,
             out: Resolved::default(),
         }
     }
@@ -222,6 +226,9 @@ impl<'a> Walker<'a> {
     }
 
     fn issue(&mut self, code: &'static str, site: Site, message: String) {
+        if self.quiet {
+            return;
+        }
         self.out.issues.push(Issue {
             code,
             site,
@@ -1004,18 +1011,21 @@ impl<'a> Walker<'a> {
                     Owner::ComponentConfiguration { instances, .. },
                     RegionData::ComponentConfiguration { component, binding },
                 ) => {
+                    let block = region.parent.and_then(|p| {
+                        configured(
+                            self.db,
+                            self.project,
+                            ScopeId {
+                                arena: self.arena,
+                                region: p,
+                            },
+                        )
+                    });
+                    // Inside a block configuration of a missing block,
+                    // which is reported already, nothing more is.
+                    self.quiet = block.is_none();
                     let comp = self.name(component, f, Want::Component);
                     if let Instances::List(labels) = instances {
-                        let block = region.parent.and_then(|p| {
-                            configured(
-                                self.db,
-                                self.project,
-                                ScopeId {
-                                    arena: self.arena,
-                                    region: p,
-                                },
-                            )
-                        });
                         for (k, label) in labels.iter().enumerate() {
                             let Some(label) = label else { continue };
                             let site = Site::RegionItem(
@@ -1034,6 +1044,7 @@ impl<'a> Walker<'a> {
                     if let Some(b) = binding {
                         self.binding(&b, f, &comp);
                     }
+                    self.quiet = false;
                 }
                 _ => {}
             }
@@ -1759,7 +1770,13 @@ impl<'a> Walker<'a> {
         }
         let mut den: Option<Den> = None;
         for &x in chain.iter().rev() {
-            let w = if x == target { want } else { Want::Value };
+            // The prefixes of a unit name are library and unit names the
+            // index has checked.
+            let w = if x == target || want == Want::Unit {
+                want
+            } else {
+                Want::Value
+            };
             den = Some(self.name_one(x, f, w, den));
         }
         den.unwrap_or(Den::Silent)
@@ -1800,7 +1817,7 @@ impl<'a> Walker<'a> {
                     self.signature(sig, f);
                 }
                 if let Some(d) = designator {
-                    self.attribute(e, &d, f, matches!(p, Den::Silent));
+                    self.attribute(e, &d, f, &p);
                 }
                 Den::Value
             }
@@ -1970,12 +1987,13 @@ impl<'a> Walker<'a> {
                     || matches!(
                         kind,
                         None | Some(
-                            DeclKind::Subprogram { function: false, .. }
-                                | DeclKind::InterfaceSubprogram {
-                                    function: false,
-                                    ..
-                                }
-                                | DeclKind::Alias { .. }
+                            DeclKind::Subprogram {
+                                function: false,
+                                ..
+                            } | DeclKind::InterfaceSubprogram {
+                                function: false,
+                                ..
+                            } | DeclKind::Alias { .. }
                         )
                     )
             }
@@ -1994,7 +2012,10 @@ impl<'a> Walker<'a> {
                                 | DeclKind::Label(_)
                                 | DeclKind::GroupTemplate
                                 | DeclKind::Group
-                                | DeclKind::Subprogram { function: false, .. }
+                                | DeclKind::Subprogram {
+                                    function: false,
+                                    ..
+                                }
                                 | DeclKind::InterfaceSubprogram {
                                     function: false,
                                     ..
@@ -2093,7 +2114,8 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn attribute(&mut self, e: ExprId, d: &Name, f: Frame, quiet: bool) {
+    fn attribute(&mut self, e: ExprId, d: &Name, f: Frame, prefix: &Den) {
+        let quiet = matches!(prefix, Den::Silent);
         let site = self.expr_site(e);
         let v = resolve_name(self.db, self.project, f, d);
         let user: Vec<Def> = v
@@ -2102,7 +2124,27 @@ impl<'a> Walker<'a> {
             .filter(|c| matches!(decl_kind(self.db, c), Some(DeclKind::Attribute)))
             .collect();
         if let Some(a) = user.first() {
-            self.record(site, d, Res::Def(a.clone()));
+            self.record(site.clone(), d, Res::Def(a.clone()));
+            if let Den::Defs(defs) = prefix
+                && let [Def::Decl(k)] = defs.as_slice()
+            {
+                match self.decorated(k, d, f) {
+                    Decorated::Yes => {}
+                    Decorated::Later => self.issue(
+                        code::BEFORE_DECLARATION,
+                        site,
+                        format!(
+                            "{} is decorated with attribute {d} only after this use",
+                            k.name
+                        ),
+                    ),
+                    Decorated::No => self.issue(
+                        code::UNDECLARED,
+                        site,
+                        format!("no attribute specification gives {} attribute {d}", k.name),
+                    ),
+                }
+            }
         } else if PREDEFINED_ATTRIBUTES.contains(&d.as_str()) {
             self.record(site, d, Res::PredefinedAttribute);
         } else {
@@ -2114,6 +2156,70 @@ impl<'a> Walker<'a> {
                     format!("no attribute {d} is visible"),
                 );
             }
+        }
+    }
+
+    /// Whether an attribute specification for attribute `a` of the named
+    /// entity `k` precedes a use at `f`. It appears in the declarative part
+    /// that declares the entity (LRM 7.2). Entities whose declarative part
+    /// is in another arena, such as subprogram parameters, and aliases,
+    /// whose attributes are those of the aliased name, count as decorated.
+    fn decorated(&self, k: &super::DeclKey, a: &Name, f: Frame) -> Decorated {
+        if k.instance.is_some() {
+            return Decorated::Yes;
+        }
+        let Some((it, d)) = decl_of(self.db, k) else {
+            return Decorated::Yes;
+        };
+        let tree = it.tree();
+        if matches!(tree.decl(d).kind, DeclKind::Alias { .. }) {
+            return Decorated::Yes;
+        }
+        let t = table(self.db, k.arena);
+        let Some(&(mut region, _)) = t.at.get(d.0 as usize) else {
+            return Decorated::Yes;
+        };
+        match &tree.region(region).owner {
+            Owner::Interface(ListKind::Generic | ListKind::Port) => {
+                match tree.region(region).parent {
+                    Some(p) if p == ItemTree::ROOT => region = p,
+                    _ => return Decorated::Yes,
+                }
+            }
+            Owner::Interface(_) => return Decorated::Yes,
+            Owner::Decl(o) if !matches!(tree.decl(*o).kind, DeclKind::Package { .. }) => {
+                return Decorated::Yes;
+            }
+            _ => {}
+        }
+        let mut later = false;
+        for e in &tree.region(region).entries {
+            let EntryKind::Decl(s) = e.kind else { continue };
+            let sd = tree.decl(s);
+            let DeclKind::AttributeSpec { entities, .. } = &sd.kind else {
+                continue;
+            };
+            if sd.name.as_ref() != Some(a) {
+                continue;
+            }
+            let names = match entities {
+                Entities::Others | Entities::All => true,
+                Entities::List(list) => list.iter().any(|(n, _)| n.as_ref() == Some(&k.name)),
+            };
+            if !names {
+                continue;
+            }
+            let here = f.scope.arena == k.arena && f.scope.region == region;
+            let before = t.at.get(s.0 as usize).is_some_and(|&(_, pos)| pos < f.pos);
+            if !here || before {
+                return Decorated::Yes;
+            }
+            later = true;
+        }
+        if later {
+            Decorated::Later
+        } else {
+            Decorated::No
         }
     }
 
@@ -2406,12 +2512,17 @@ fn find_named(
     name: &Name,
     spec: fn(&DeclKind) -> bool,
 ) -> Option<DeclId> {
-    tree.region(region).entries.iter().find_map(|e| match e.kind {
-        EntryKind::Decl(d) if tree.decl(d).name.as_ref() == Some(name) && spec(&tree.decl(d).kind) => {
-            Some(d)
-        }
-        _ => None,
-    })
+    tree.region(region)
+        .entries
+        .iter()
+        .find_map(|e| match e.kind {
+            EntryKind::Decl(d)
+                if tree.decl(d).name.as_ref() == Some(name) && spec(&tree.decl(d).kind) =>
+            {
+                Some(d)
+            }
+            _ => None,
+        })
 }
 
 /// The type marks of a subprogram's parameters and result as written, by
@@ -2430,4 +2541,10 @@ fn shape(tree: &ItemTree, d: DeclId) -> (Vec<Option<Name>>, Option<Name>) {
         .map(|p| last(&tree.decl(p).mark))
         .collect();
     (params, last(&tree.decl(d).mark))
+}
+
+enum Decorated {
+    Yes,
+    Later,
+    No,
 }
