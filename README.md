@@ -140,6 +140,18 @@ cargo test --test lit parse    # one stage
 
 Each stage is a separate test. It discovers fixtures recursively in sorted order, reports every failing fixture and fails when its directory holds none. A new stage adds a directory and its name to the `stages!` list in `crates/downto/tests/lit.rs`.
 
+## VHDL corpus
+
+[crates/downto/tests/corpus](crates/downto/tests/corpus) holds original VHDL-2008 designs that every pipeline stage is tested against. [manifest.txt](crates/downto/tests/corpus/manifest.txt) lists each design's sources in analysis order with their logical libraries and the units to elaborate, optionally with generic overrides. A design that only one reference tool accepts names that tool, with the reason in a comment. `cargo test --test corpus` checks the manifest and runs each stage's per-design assertions. Other integration tests load the manifest through `tests/common/corpus.rs`.
+
+Every design must analyse and elaborate with the pinned reference tools. CI does not install them. Run the check locally with Nix.
+
+```sh
+nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c tools/corpus.sh
+```
+
+The script prints one PASS, FAIL or SKIP line per tool and step. It exits non-zero on any failure, a malformed manifest, an unknown design name or a tool version other than the pinned one. Set `ALLOW_UNPINNED=1` to run other versions. Pass design names to check a subset. Set `TOOLS=nvc` to use one tool.
+
 ## Design
 
 - [Founding specification](docs/spec.md)
