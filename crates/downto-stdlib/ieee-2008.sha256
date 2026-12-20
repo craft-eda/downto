@@ -1,6 +1,9 @@
 # SHA-256 of the IEEE VHDL packages fetched by tools/fetch-ieee.sh.
 # repository: https://opensource.ieee.org/vasg/Packages
 # commit: 16a012320947d378611cc7457f64ed76cb52bac4 (tag 1076-2019)
+# These are the upstream 1076-2019 packages, used with the VHDL-2008 profile
+# because upstream publishes no 2008 edition. They analyse cleanly under
+# NVC 1.23.1 with --std=2008.
 2a34c7d7b2c8ba21b1e91153741399cf2cd23c8b04028dcf53765efeea76de55  ieee/std_logic_1164.vhdl
 6534fe4842c1133199db93725e36a9e973ea8e2ab03890433c013af813d5ce2c  ieee/std_logic_1164-body.vhdl
 526a2e1e0a05f35ae97fb046ec90ebe8250324390aab2f3adccde73e605e3937  ieee/std_logic_textio.vhdl

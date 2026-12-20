@@ -140,7 +140,7 @@ tools/fetch-ieee.sh
 DOWNTO_IEEE_DIR=$PWD/target/ieee-2008 cargo test --test stdlib -- --ignored
 ```
 
-The script downloads the files from https://opensource.ieee.org/vasg/Packages at the commit pinned in [ieee-2008.sha256](crates/downto-stdlib/ieee-2008.sha256). It checks each file's SHA-256 and fails on any mismatch without changing the destination. The script prints the upstream licence (Apache-2.0) and writes it next to the files. The upstream repository tags only the 1076-2019 edition, which NVC analyses in VHDL-2008 mode. `downto_stdlib::load_ieee_2008(dir)` reads the files present in a directory in analysis order. A normal `cargo test` lists the IEEE check as ignored, not passed.
+The script downloads the files from https://opensource.ieee.org/vasg/Packages at the commit pinned in [ieee-2008.sha256](crates/downto-stdlib/ieee-2008.sha256). It checks each file's SHA-256 and fails on any mismatch without changing the destination. The script prints the upstream licence (Apache-2.0) and writes it next to the files. The fetched packages are the upstream 1076-2019 tag (commit 16a012320947d378611cc7457f64ed76cb52bac4). Downto uses them with the 2008 profile because upstream publishes no 2008 edition. They analyse cleanly under NVC with `--std=2008`. `downto_stdlib::load_ieee_2008(dir)` reads the files present in a directory in analysis order. A normal `cargo test` lists the IEEE check as ignored, not passed.
 
 Planned `--std` behaviour: analysis will use the STD sources by default. Selecting an IEEE source directory will make `library ieee` available. There will be no network access at analysis time. The CLI does not yet accept `--std`.
 

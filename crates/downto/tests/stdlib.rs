@@ -66,6 +66,7 @@ fn every_std_subprogram_is_marked_foreign() {
                 !l.starts_with("--")
                     && (l.starts_with("procedure ")
                         || l.starts_with("function ")
+                        || l.starts_with("pure function ")
                         || l.starts_with("impure function "))
             })
             .count();

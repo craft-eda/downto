@@ -17,7 +17,7 @@ Implementation-defined choices for the 2008 profile:
 - INTEGER is `-2147483648 to 2147483647`.
 - REAL is IEEE 754 binary64, bounded by `±1.7976931348623157e308`.
 - TIME counts femtoseconds in 64 bits. The lower bound is written `-9223372036854775807 - 1`. The literal 9223372036854775808 does not fit a 64-bit universal integer in some tools.
-- NOW is declared `impure`. This matches the 1076-2019 listing and NVC. GHDL accepts calls from pure functions.
+- NOW is declared `pure`, following the 2008 text of clause 16.3. NOW was impure in 1076-1993, pure in 2002 and 2008, and impure again in 2019. NVC 1.23.1 applies the 2019 rule in every edition. It rejects `package body p is pure function f return delay_length is begin return now; end function; end package body;` with `pure function F cannot call impure function NOW`. GHDL 6.1.0 accepts it. A future 2019 profile gets its own file.
 
 Implicitly declared operations are not written out. Each file lists them in its header. The universal types and their operators are built into the analyser.
 
@@ -44,4 +44,4 @@ The LRM defines the value of FOREIGN as implementation-defined. GHDL 6.1.0 rejec
 
 No IEEE source is included in this crate. `tools/fetch-ieee.sh` downloads them from https://opensource.ieee.org/vasg/Packages at the commit pinned in `ieee-2008.sha256`. It checks every file against the SHA-256 recorded there. Upstream publishes them under the Apache License 2.0. The script places that licence next to the files. Whether to vendor them is an owner decision.
 
-That repository publishes one edition, tagged `1076-2019`. The pinned commit is that tag. Its changelog records only licence header changes after the initial upload, and it has no 1076-2008 tag. NVC 1.23.1 analyses all 22 files in VHDL-2008 mode. GHDL 6.1.0 ships a modified copy as its own VHDL-2008 IEEE library.
+The fetched packages are the upstream 1076-2019 tag, commit 16a012320947d378611cc7457f64ed76cb52bac4. Downto uses them with the 2008 profile because upstream publishes no 2008 edition. They analyse cleanly under NVC 1.23.1 with `--std=2008`. The manifest keeps the name `ieee-2008.sha256` because it serves the 2008 profile. GHDL 6.1.0 ships a modified copy of the same files as its own VHDL-2008 IEEE library.
