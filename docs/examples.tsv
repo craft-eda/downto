@@ -159,3 +159,4 @@ DT-03	layering_check_confines_the_standard_library_crate_to_api
 DT-05	bundled_paths_are_unknown_while_standard_libraries_are_off
 DT-05	bundled_libraries_are_never_external
 DT-06	bundled_libraries_lower_cleanly
+DT-03	identifier_lists_expose_each_names_position

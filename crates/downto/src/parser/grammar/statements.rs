@@ -6,7 +6,7 @@ use super::expressions::{aggregate_or_paren, discrete_range, expression};
 use super::names::name;
 use super::{at_hard_boundary, code, defining_name, is_identifier, same_designator};
 use crate::Kind;
-use crate::parser::core::{CompletedMarker, NESTING_LIMIT, Parser};
+use crate::parser::core::{CompletedMarker, END_SLOTS, NESTING_LIMIT, Parser};
 use crate::syntax::SyntaxKind;
 
 /// `identifier :` at the cursor. Returns the label's spelling.
@@ -48,9 +48,60 @@ fn closed_construct(keyword: Option<Kind>) -> Option<Kind> {
     }
 }
 
+/// Row slot of a construct that `end` can close.
+fn end_slot(kind: Kind) -> usize {
+    match kind {
+        Kind::Process => 0,
+        Kind::Block => 1,
+        Kind::Generate => 2,
+        Kind::If => 3,
+        Kind::Case => 4,
+        Kind::Loop => 5,
+        Kind::For => 6,
+        _ => unreachable!("not a closable construct: {kind:?}"),
+    }
+}
+
+/// Slot of the next design unit boundary: `library`, or `end` followed by a
+/// reserved word that only a design unit or subprogram can own.
+const BOUNDARY_SLOT: usize = END_SLOTS - 1;
+
+/// Position meaning "none ahead".
+const NONE_AHEAD: u32 = u32::MAX;
+
+/// For every significant token, where the next `end` of each closable
+/// construct and the next unit boundary sit, from one backward pass.
+fn ends_ahead(p: &Parser<'_>) -> Vec<[u32; END_SLOTS]> {
+    let len = p.significant_len();
+    let mut rows = vec![[NONE_AHEAD; END_SLOTS]; len + 1];
+    for i in (0..len).rev() {
+        let mut row = rows[i + 1];
+        match p.kind_at(i) {
+            Some(Kind::Library) => row[BOUNDARY_SLOT] = i as u32,
+            Some(Kind::End) => {
+                let next = p.kind_at(i + 1);
+                if let Some(k) = closed_construct(next) {
+                    row[end_slot(k)] = i as u32;
+                } else if next.is_some_and(|k| UNIT_CLOSERS.contains(&k)) {
+                    row[BOUNDARY_SLOT] = i as u32;
+                }
+            }
+            _ => {}
+        }
+        #[cfg(test)]
+        tests::count_step();
+        rows[i] = row;
+    }
+    rows
+}
+
 /// `end keyword` closing a construct that is not open anywhere, while the
 /// innermost open construct still finds its own `end` later. Otherwise the
 /// `end` is taken as the innermost construct's, with a mismatched keyword.
+///
+/// "Later" means before an `end` of another open construct and before a unit
+/// boundary. The answer comes from a table of the next `end` of each kind,
+/// so every query costs one step per open construct.
 pub(super) fn at_stray_end(p: &Parser<'_>) -> bool {
     if !p.at(Kind::End) || closed_construct(p.nth(1)).is_none_or(|k| p.open.contains(&k)) {
         return false;
@@ -58,35 +109,22 @@ pub(super) fn at_stray_end(p: &Parser<'_>) -> bool {
     let Some(&own) = p.open.last() else {
         return true;
     };
-    let here = p.position();
-    if let Some((open, decided, answer)) = &*p.stray_scan.borrow()
-        && *open == p.open
-        && here + 2 <= *decided
-    {
-        return *answer;
-    }
-    let mut n = 2;
-    let answer = loop {
-        let Some(k) = p.nth(n) else {
-            break false;
-        };
-        if k == Kind::Library {
-            break false;
-        }
-        if k == Kind::End {
-            let next = p.nth(n + 1);
-            if closed_construct(next) == Some(own) {
-                break true;
-            }
-            if next.is_some_and(|k| UNIT_CLOSERS.contains(&k))
-                || closed_construct(next).is_some_and(|k| p.open.contains(&k))
-            {
-                break false;
-            }
-        }
-        n += 1;
+    let rows = p.ends_ahead.get_or_init(|| ends_ahead(p));
+    let Some(row) = rows.get(p.position() + 2) else {
+        return false;
     };
-    *p.stray_scan.borrow_mut() = Some((p.open.clone(), here + n, answer));
+    let mine = row[end_slot(own)];
+    let mut first_other = row[BOUNDARY_SLOT];
+    for &k in &p.open {
+        #[cfg(test)]
+        tests::count_step();
+        if k != own {
+            first_other = first_other.min(row[end_slot(k)]);
+        }
+    }
+    let answer = mine != NONE_AHEAD && mine < first_other;
+    #[cfg(test)]
+    tests::check_against_scan(p, own, answer);
     answer
 }
 
@@ -923,3 +961,6 @@ pub(super) fn process_body(p: &mut Parser<'_>) {
     p.expect(Kind::Begin, "expected 'begin'");
     sequence_of_statements(p, &[]);
 }
+
+#[cfg(test)]
+mod tests;
