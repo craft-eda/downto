@@ -10,5 +10,5 @@ package r is
   constant m : integer := k;
 end;
 -- RUN: not downto check %s 2>&1 | FileCheck %s
--- CHECK: Unresolved : integer
--- CHECK: error[DT0207]: ambiguous reference
+-- CHECK: 167..168 Unresolved : integer
+-- CHECK: input.vhd:167..168: error[DT0207]: ambiguous reference
