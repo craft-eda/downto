@@ -27,7 +27,7 @@ pub use report::{ExprsReport, ExprsUnit, report};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, ExprId};
 use crate::index::{FileAstId, UnitSource};
-use crate::resolve::{Arena, Res, Site, resolve_body_query, resolve_unit_query, table_query};
+use crate::resolve::{Arena, Res, Site, table_query};
 use engine::{Engine, Src};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -90,10 +90,9 @@ pub fn infer_arena_query(
 ) -> Arc<Inferred> {
     db.note_execution("infer_arena");
     let arena = join(file, unit_ast, key);
-    let resolved = match key {
-        None => resolve_unit_query(db, project, file, unit_ast),
-        Some(k) => resolve_body_query(db, project, file, unit_ast, k),
-    };
+    // The resolution narrowed by profile: candidates hidden at the place
+    // are gone already.
+    let resolved = crate::ty::narrowed(db, project, arena);
     let mut res: HashMap<ExprId, Res> = HashMap::new();
     for u in &resolved.uses {
         if let Site::Expr(a, e) = &u.site

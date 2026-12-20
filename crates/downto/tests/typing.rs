@@ -313,6 +313,7 @@ const TYPES_CAUGHT: &[&str] = &[
     "port-map-mismatch-component-port",
     "port-map-mismatch-unknown-formal",
     "protected-type-misuse-array-element",
+    "protected-type-misuse-body-name",
     "protected-type-misuse-compare",
     "protected-type-misuse-in-parameter",
     "resolution-function-misuse-binary-profile",
@@ -351,9 +352,12 @@ const TYPES_CAUGHT: &[&str] = &[
 /// Cases with more than one genuine error, each reported by both reference
 /// tools: an alias of the wrong type and a call on it; a resolution
 /// function of the wrong element type and literals of the type it was
-/// meant for; string choices of a matching case on an integer selector.
-/// Two more carry a diagnostic of an earlier stage beside their own.
+/// meant for; string choices of a matching case on an integer selector; a
+/// protected type body of a misspelt name, which name resolution reports
+/// at the body and at the type left without one. Two more carry a
+/// diagnostic of an earlier stage beside their own.
 const TYPES_MANY_ERRORS: &[&str] = &[
+    "protected-type-misuse-body-name",
     "alias-misuse-element-type",
     "resolution-function-misuse-element-type",
     "matching-op-misuse-case-integer",

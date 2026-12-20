@@ -32,8 +32,7 @@ use crate::hir::{
 };
 use crate::resolve::{Arena, DeclKey, Def, Defer, Pos, Res, ScopeId, Table};
 use crate::ty::{
-    self, AliasTy, Candidate, Class, DeclTy, Lang, LangItems, Overload, Overloads, Ty, TypeDef,
-    TypeKind, Visibility,
+    self, AliasTy, Class, DeclTy, Lang, LangItems, Overload, Overloads, Ty, TypeDef, TypeKind,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -773,33 +772,14 @@ impl<'a> Engine<'a> {
     /// found, without those hiding by profile removes. For a simple name
     /// the hiding of the place applies; otherwise, as for an expanded
     /// name, an explicit declaration hides a predefined homograph.
-    fn overloaded(&mut self, e: ExprId, defs: &[Def], name: &Name) -> Meaning {
+    fn overloaded(&mut self, defs: &[Def], name: &Name) -> Meaning {
         let (mut list, other) = self.expand(defs, name);
         if other {
             return Meaning::Unknown(None);
         }
+        // The resolution read is narrowed by profile: what is hidden at the
+        // place is gone.
         self.restore_bodies(&mut list, name);
-        let simple = matches!(
-            self.expr(e),
-            Expr::Name(_) | Expr::Literal(Literal::Char(_))
-        );
-        let list = if simple {
-            let set = self.overloads_here(name);
-            let hidden: Vec<&Overload> = set.hidden.iter().map(|(x, _)| &x.overload).collect();
-            list.into_iter()
-                .filter(|o| !hidden.contains(&o))
-                .collect::<Vec<_>>()
-        } else {
-            let candidates: Vec<Candidate> = defs
-                .iter()
-                .map(|d| Candidate {
-                    def: d.clone(),
-                    visibility: Visibility::Direct(0),
-                })
-                .collect();
-            let set = ty::hide_by_profile(self.db, self.project, name, &candidates);
-            set.visible.iter().map(|x| x.overload.clone()).collect()
-        };
         let (list, partial) = self.callees(&list);
         let list = explicit_over_implicit(list);
         Meaning::Callees { list, partial }
@@ -880,8 +860,8 @@ impl<'a> Engine<'a> {
             _ => None,
         };
         let m = match (self.res.get(&e).cloned(), name) {
-            (Some(Res::Def(d)), Some(name)) => self.def_meaning(e, &d, &name),
-            (Some(Res::Overloaded(defs)), Some(name)) => self.overloaded(e, &defs, &name),
+            (Some(Res::Def(d)), Some(name)) => self.def_meaning(&d, &name),
+            (Some(Res::Overloaded(defs)), Some(name)) => self.overloaded(&defs, &name),
             (Some(Res::Deferred(Defer::Field)), _) => Meaning::Field,
             (Some(Res::Deferred(Defer::External)), _) => Meaning::Unknown(Some(Deferral::External)),
             _ => Meaning::Unknown(None),
@@ -891,7 +871,7 @@ impl<'a> Engine<'a> {
         m
     }
 
-    fn def_meaning(&mut self, e: ExprId, d: &Def, name: &Name) -> Meaning {
+    fn def_meaning(&mut self, d: &Def, name: &Name) -> Meaning {
         match d {
             Def::Decl(k) => match ty::decl_type(self.db, self.project, k) {
                 DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s)) => Meaning::Object(s.base),
@@ -903,7 +883,7 @@ impl<'a> Engine<'a> {
                 DeclTy::Literal(_)
                 | DeclTy::Subprogram(_)
                 | DeclTy::Alias(AliasTy::Subprogram { .. }) => {
-                    self.overloaded(e, std::slice::from_ref(d), name)
+                    self.overloaded(std::slice::from_ref(d), name)
                 }
                 DeclTy::Untyped(_) => match self.parameter(k) {
                     Some(t) => Meaning::Object(t),
@@ -911,7 +891,7 @@ impl<'a> Engine<'a> {
                 },
                 _ => Meaning::Other,
             },
-            Def::Implicit(_) => self.overloaded(e, std::slice::from_ref(d), name),
+            Def::Implicit(_) => self.overloaded(std::slice::from_ref(d), name),
             _ => Meaning::Other,
         }
     }
