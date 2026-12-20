@@ -179,6 +179,8 @@ struct Walker<'a> {
     /// Names resolved inside a construct whose own name failed: their
     /// diagnostics would repeat that failure.
     quiet: bool,
+    /// The place the name being resolved is looked up from.
+    here: Option<Frame>,
     out: Resolved,
 }
 
@@ -196,6 +198,7 @@ impl<'a> Walker<'a> {
             loops: Vec::new(),
             duplicated: Default::default(),
             quiet: false,
+            here: None,
             out: Resolved::default(),
         }
     }
@@ -224,6 +227,7 @@ impl<'a> Walker<'a> {
             site,
             name: name.clone(),
             res,
+            at: self.here,
         });
     }
 
@@ -425,43 +429,48 @@ impl<'a> Walker<'a> {
                 pairs.push((self.arena, r, r, true));
             }
         }
-        let package = match self.arena {
-            Arena::Unit(u) if unit_kind(self.db, u) == Some(UnitKind::PackageBody) => {
-                extended_unit(self.db, self.project, u, UnitKind::PackageBody).map(Arena::Unit)
-            }
-            _ => None,
-        };
-        if let Some(p) = package {
-            pairs.push((p, ItemTree::ROOT, ItemTree::ROOT, false));
+        if let Arena::Unit(u) = self.arena
+            && unit_kind(self.db, u) == Some(UnitKind::PackageBody)
+            && let Some(p) = extended_unit(self.db, self.project, u, UnitKind::PackageBody)
+        {
+            pairs.push((Arena::Unit(p), ItemTree::ROOT, ItemTree::ROOT, false));
         }
         // Nested package bodies and protected type bodies complete the
         // declaration of their name in the same region, or for a body in a
-        // package body, in the package.
+        // package body, in the package, at any depth of nesting.
         for (i, decl) in tree.decls.iter().enumerate() {
             let spec = match decl.kind {
-                DeclKind::PackageBody => |k: &DeclKind| matches!(k, DeclKind::Package { .. }),
-                DeclKind::Type(TypeKind::ProtectedBody) => {
-                    |k: &DeclKind| matches!(k, DeclKind::Type(TypeKind::Protected))
-                }
+                DeclKind::PackageBody => is_package,
+                DeclKind::Type(TypeKind::ProtectedBody) => is_protected,
                 _ => continue,
             };
             let (Some(name), Some(body_region)) = (&decl.name, decl.region) else {
                 continue;
             };
             let parent = self.frame_of(DeclId(i as u32)).scope.region;
-            let mut found = find_named(&tree, parent, name, spec).map(|s| (self.arena, s));
-            if found.is_none()
-                && parent == ItemTree::ROOT
-                && let Some(p) = package
-            {
-                let pt = items(self.db, p);
-                found = find_named(pt.tree(), ItemTree::ROOT, name, spec).map(|s| (p, s));
+            let protected = matches!(decl.kind, DeclKind::Type(TypeKind::ProtectedBody));
+            if protected && self.declared_in_primary(parent, name) {
+                // One in an architecture whose entity declares the type is
+                // the entity's missing body, reported there.
+                continue;
             }
-            if let Some((arena, s)) = found {
+            if let Some((arena, s)) = self.completed_decl(&tree, DeclId(i as u32), spec) {
                 let st = items(self.db, arena);
                 if let Some(r) = st.tree().decl(s).region {
                     pairs.push((arena, r, body_region, false));
                 }
+                self.out
+                    .specs
+                    .push((self.key(DeclId(i as u32)), self.key_in(arena, s)));
+            } else if protected {
+                // A protected type body completes a protected type
+                // declaration of its region (LRM 5.6.3).
+                let site = Site::Decl(self.key(DeclId(i as u32)));
+                self.issue(
+                    code::UNDECLARED,
+                    site,
+                    format!("no protected type {name} is declared for this protected type body"),
+                );
             }
         }
         for (arena, spec_region, body_region, same) in pairs {
@@ -563,6 +572,7 @@ impl<'a> Walker<'a> {
                         }
                         Some(b) => {
                             used.insert(b);
+                            self.out.specs.push((self.key(b), spec_key.clone()));
                             self.conforms(b, &spec_key, || {
                                 format!("the body of {name} does not conform to its declaration")
                             });
@@ -596,6 +606,85 @@ impl<'a> Walker<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// The key of declaration `d` of `arena`.
+    fn key_in(&self, arena: Arena, d: DeclId) -> super::DeclKey {
+        if arena == self.arena {
+            return self.key(d);
+        }
+        table(self.db, arena)
+            .key(d)
+            .cloned()
+            .unwrap_or_else(|| self.key(d))
+    }
+
+    /// The declaration that declaration `d` of this arena, a package body
+    /// or protected type body, completes: the declaration of its name and
+    /// kind `spec` in its own region, or in the region that region
+    /// completes.
+    fn completed_decl(
+        &self,
+        tree: &ItemTree,
+        d: DeclId,
+        spec: fn(&DeclKind) -> bool,
+    ) -> Option<(Arena, DeclId)> {
+        let name = tree.decl(d).name.as_ref()?;
+        let parent = self.frame_of(d).scope.region;
+        if let Some(s) = find_named(tree, parent, name, spec) {
+            return Some((self.arena, s));
+        }
+        let (arena, r) = self.completed_region(tree, parent)?;
+        let it = items(self.db, arena);
+        find_named(it.tree(), r, name, spec).map(|s| (arena, s))
+    }
+
+    /// The region that region `r` of this arena completes or extends: for
+    /// the root of a package body, the package; for the root of an
+    /// architecture, its entity; for a nested package body, the region of
+    /// the package it completes, following enclosing package bodies
+    /// outward (LRM 4.8, 12.1).
+    fn completed_region(&self, tree: &ItemTree, r: RegionId) -> Option<(Arena, RegionId)> {
+        if r == ItemTree::ROOT {
+            return match self.arena {
+                Arena::Unit(u)
+                    if matches!(
+                        unit_kind(self.db, u),
+                        Some(UnitKind::PackageBody | UnitKind::Architecture)
+                    ) =>
+                {
+                    self.partner_region()
+                }
+                _ => None,
+            };
+        }
+        let Owner::Decl(d) = tree.region(r).owner else {
+            return None;
+        };
+        if !matches!(tree.decl(d).kind, DeclKind::PackageBody) {
+            return None;
+        }
+        let (arena, s) = self.completed_decl(tree, d, is_package)?;
+        let region = items(self.db, arena).tree().decl(s).region?;
+        Some((arena, region))
+    }
+
+    /// Whether the entity an architecture extends declares a protected
+    /// type `name`, for a body in the architecture's root region.
+    fn declared_in_primary(&self, region: RegionId, name: &Name) -> bool {
+        let architecture = matches!(self.arena, Arena::Unit(u)
+            if unit_kind(self.db, u) == Some(UnitKind::Architecture));
+        if region != ItemTree::ROOT || !architecture {
+            return false;
+        }
+        let Some((arena, r)) = self.partner_region() else {
+            return false;
+        };
+        let it = items(self.db, arena);
+        find_named(it.tree(), r, name, |k| {
+            matches!(k, DeclKind::Type(TypeKind::Protected))
+        })
+        .is_some()
     }
 
     fn missing(&mut self, key: super::DeclKey, message: String) {
@@ -663,13 +752,13 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// The parameter and result type profile of a subprogram declaration,
-    /// with each type mark resolved where it is written, and whether it is
+    /// The parameter and result base type profile of a subprogram
+    /// declaration, with each type mark resolved where it is written and
+    /// followed through subtypes and aliases to its type, and whether it is
     /// a function and a body. Two specifications or two bodies of one
     /// region with equal profiles are homographs (LRM 4.5.1, 12.3). None
     /// when a mark does not resolve to one declaration, as for an attribute
-    /// name: marks that denote different declarations of one base type are
-    /// left to typing.
+    /// name.
     fn profile(&self, d: DeclId) -> Option<Profile> {
         let tree = self.items.tree();
         let decl = tree.decl(d);
@@ -691,7 +780,8 @@ impl<'a> Walker<'a> {
                 }
                 _ => name_path(&self.exprs, e),
             }?;
-            resolve_path(self.db, self.project, f, &path)
+            let def = resolve_path(self.db, self.project, f, &path)?;
+            Some(super::visible::base_of(self.db, self.project, def))
         };
         let mut params = Vec::new();
         for e in &tree.region(decl.region?).entries {
@@ -2116,6 +2206,13 @@ impl<'a> Walker<'a> {
 
     /// Resolve one link of a name, given what its prefix denotes.
     fn name_one(&mut self, e: ExprId, f: Frame, want: Want, prefix_den: Option<Den>) -> Den {
+        let outer = self.here.replace(f);
+        let den = self.name_one_here(e, f, want, prefix_den);
+        self.here = outer;
+        den
+    }
+
+    fn name_one_here(&mut self, e: ExprId, f: Frame, want: Want, prefix_den: Option<Den>) -> Den {
         let mut prefix_den = prefix_den;
         match self.exprs.expr(e).clone() {
             Expr::Name(n) => {
@@ -2867,6 +2964,14 @@ fn completes(earlier: &DeclKind, later: &DeclKind) -> bool {
             DeclKind::Constant { deferred: false }
         )
     ) || matches!(earlier, DeclKind::Type(TypeKind::Incomplete))
+}
+
+fn is_package(k: &DeclKind) -> bool {
+    matches!(k, DeclKind::Package { .. })
+}
+
+fn is_protected(k: &DeclKind) -> bool {
+    matches!(k, DeclKind::Type(TypeKind::Protected))
 }
 
 /// The declaration named `name` of a kind `spec` accepts in `region`.

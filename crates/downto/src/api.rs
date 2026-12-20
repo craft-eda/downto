@@ -138,6 +138,7 @@ impl Default for Database {
                 .ingredient::<ty::decl_type_query>()
                 .ingredient::<ty::implicit_ops_query>()
                 .ingredient::<ty::hide_by_profile_query>()
+                .ingredient::<ty::narrowed_query>()
                 .build(),
             executions: Arc::default(),
         }
@@ -480,7 +481,7 @@ impl Session {
     /// the units of the bundled standard libraries are resolved too; their
     /// diagnostics go to [`BindReport::bundled`].
     pub fn resolve(&self, bundled: bool) -> BindReport {
-        resolve::report(&self.db, self.project, bundled)
+        ty::bind_report(&self.db, self.project, bundled)
     }
 
     /// The innermost name use of `file` whose designator covers `byte`.
@@ -493,7 +494,7 @@ impl Session {
                 file: source,
                 ast: stub.ast,
             };
-            let report = resolve::unit_report(db, self.project, unit);
+            let report = ty::unit_bind_report(db, self.project, unit);
             for u in report.uses {
                 if u.range.start <= byte
                     && byte < u.range.end
