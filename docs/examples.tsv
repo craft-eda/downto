@@ -196,3 +196,17 @@ DT-03	headers_record_generic_maps
 DT-03	subprogram_profiles_are_type_mark_paths
 DT-03	facts_change_only_with_the_declarations_they_describe
 DT-03	signatures_record_their_marks
+DT-04	types
+DT-04	language_items_are_found_by_declaration
+DT-04	edits_inside_a_unit_do_not_retype_its_users
+DT-04	interface_edits_retype_users
+DT-04	body_edits_retype_only_the_edited_file
+DT-04	incremental_typing_matches_fresh_sessions
+DT-04	typing_is_independent_of_file_order
+DT-06	corpus_types_cleanly
+DT-05	bundled_libraries_type_cleanly
+DT-06	mutated_inputs_type_without_panicking
+DT-06	package_chains_type_in_linear_work
+DT-06	long_declaration_chains_type_on_a_small_stack
+DT-06	reject_corpus_types_cases_report
+DT-03	layering_check_places_types_between_resolution_and_inference
