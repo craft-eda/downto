@@ -73,7 +73,9 @@ fn missing_semicolon_at_eof() {
     let text = "entity a is end -- trailing\n";
     let r = checked(text);
     assert_eq!(r.missing[0].kind, Kind::Semicolon);
-    assert_eq!(r.missing[0].span.range, text.len()..text.len());
+    // The marker sits right after `end`, before the trailing comment.
+    let end = text.find(" --").unwrap();
+    assert_eq!(r.missing[0].span.range, end..end);
     assert!(r.entities.is_empty());
 }
 
