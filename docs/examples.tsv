@@ -89,3 +89,7 @@ DT-03	long_operator_chains_stay_iterative
 DT-06	incremental_session_tree_matches_fresh_parse
 DT-03	tree_queries_find_roles
 DT-03	dump_of_extreme_nesting_stays_linear
+DT-03	nested_statements_within_the_limit_parse_cleanly
+DT-03	nested_statements_beyond_the_limit_report_once
+DT-03	statement_queries_find_roles
+DT-06	corpus_parses_cleanly_and_reprints

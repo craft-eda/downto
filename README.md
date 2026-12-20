@@ -36,7 +36,7 @@ BinaryExpr@37..51
     BinaryExpr@45..51
 ```
 
-The grammar covers VHDL-2008 design units, context clauses, all declarations and the complete name and expression grammar. `f(x)` stays one Application node until types decide between a call, an index, a slice or a conversion. Statement parts and configuration bodies are explicit OpaqueStatements and OpaqueConfiguration nodes, and PSL verification units are kept as tokens. Absent tokens print as `missing` and unparsable tokens sit in Error nodes. Diagnostics go to stderr with stable codes (DT0100 to DT0108), and the exit status is 1 when any is emitted. The [syntax boundary](docs/spec.md#dt04-syntax-boundary) lists the rules. In Rust, `parse(Source).tree` is the root `SyntaxNode`, and `downto::syntax::ast` offers typed accessors.
+The grammar covers VHDL-2008 design units, context clauses, all declarations, the complete name and expression grammar, all sequential and concurrent statements, generates and configuration declarations. `f(x)` stays one Application node until types decide between a call, an index, a slice or a conversion. `label : name ;` is an AmbiguousInstantiationOrCall node, since it may be a component instantiation or a procedure call. PSL directives, declarations and verification units are kept as tokens. Absent tokens print as `missing` and unparsable tokens sit in Error nodes. Diagnostics go to stderr with stable codes (DT0100 to DT0109), and the exit status is 1 when any is emitted. The [syntax boundary](docs/spec.md#dt04-syntax-boundary) lists the rules. In Rust, `parse(Source).tree` is the root `SyntaxNode`, and `downto::syntax::ast` offers typed accessors.
 
 ## Index design units
 
