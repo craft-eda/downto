@@ -2,6 +2,7 @@
 -- RUN: downto units leaf.vhd cfgs.vhd | FileCheck %s
 -- CHECK: work.leaf_cfg configuration of work.leaf
 -- CHECK-NEXT: deps work.leaf work.leaf(a)
+-- CHECK-NOT: binds
 -- CHECK: work.top_cfg configuration of work.top
 -- CHECK-NEXT: deps work.leaf_cfg work.top work.top(rtl)
 -- FILE: leaf.vhd

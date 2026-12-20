@@ -3,8 +3,7 @@
 -- CHECK: work.u entity
 -- CHECK-NEXT: deps c.a
 -- CHECK: error[DT0210]: context reference cycle: c.a -> c.b -> c.a
--- CHECK: error[DT0210]: context reference cycle: c.b -> c.a -> c.b
--- CHECK-NOT: u.vhd:
+-- CHECK-NOT: error
 -- FILE: ctx.vhd
 context a is
   library c;

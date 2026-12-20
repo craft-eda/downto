@@ -136,3 +136,33 @@ fn nested_expression_dump() {
     assert!(lines[1].contains(" Conversion : Word@"));
     assert!(lines[2].ends_with(" Arithmetic : integer"));
 }
+
+/// Sources that are not valid UTF-8 are read as ISO 8859-1, the VHDL
+/// character set, in every action; byte ranges refer to the decoded text.
+#[test]
+fn latin1_sources_are_decoded() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("latin1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("e.vhd");
+    // `entity Ärger is end; architecture a of ärger is begin end;` in ISO 8859-1.
+    let mut bytes = b"entity \xC4rger is end;\n".to_vec();
+    bytes.extend_from_slice(b"architecture a of \xE4rger is begin end;\n");
+    std::fs::write(&path, &bytes).unwrap();
+    let path = path.to_str().unwrap();
+    let out = cli(&["units", path]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{stdout}");
+    // `Ä` is two bytes once decoded, so the entity ends at 21, not 20.
+    assert!(
+        stdout.starts_with(&format!("work.\u{e4}rger entity {path}:0..21\n")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("  arch a "), "{stdout}");
+    let lexed = cli(&["lex", path]);
+    assert!(lexed.status.success());
+    assert!(
+        String::from_utf8(lexed.stdout)
+            .unwrap()
+            .contains("7..13 Identifier \u{c4}rger")
+    );
+}

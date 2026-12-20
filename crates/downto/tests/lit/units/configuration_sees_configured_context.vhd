@@ -1,7 +1,8 @@
 -- Binding indications see the library clauses of the configured entity.
 -- RUN: downto units lib=leaf.vhd top.vhd cfg.vhd | FileCheck %s
 -- CHECK: work.cfg configuration of work.top
--- CHECK-NEXT: deps lib.leaf lib.leaf(a) work.top work.top(rtl)
+-- CHECK-NEXT: deps lib.leaf work.top work.top(rtl)
+-- CHECK-NEXT: binds lib.leaf(a)
 -- FILE: leaf.vhd
 entity leaf is
 end;

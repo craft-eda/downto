@@ -264,6 +264,11 @@ fn unit_id(text: &str, name: &str) -> downto::index::FileAstId {
 }
 
 #[test]
+fn ast_ids_are_64_bit_hashes() {
+    assert_eq!(std::mem::size_of::<downto::index::FileAstId>(), 8);
+}
+
+#[test]
 fn ast_ids_survive_unrelated_edits() {
     let base = "entity a is end;\nentity b is end;\npackage p is constant c : integer := 1; end;\n";
     let b = unit_id(base, "b");

@@ -1,6 +1,9 @@
--- An entity aspect naming an absent architecture is diagnosed at the architecture name.
--- RUN: not downto units leaf.vhd cfg.vhd 2>&1 | FileCheck %s
--- CHECK: cfg.vhd:82..84: error[DT0202]: no architecture work.leaf(zz)
+-- An architecture named in an entity aspect is bound at elaboration: an absent one is listed, not diagnosed.
+-- RUN: downto units leaf.vhd cfg.vhd 2>&1 | FileCheck %s
+-- CHECK: work.cfg configuration of work.top
+-- CHECK-NEXT: deps work.leaf work.top work.top(rtl)
+-- CHECK-NEXT: unresolved work.leaf(zz)
+-- CHECK-NOT: error
 -- FILE: leaf.vhd
 entity leaf is
 end;

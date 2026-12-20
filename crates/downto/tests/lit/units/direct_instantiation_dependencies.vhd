@@ -1,8 +1,9 @@
--- Direct entity instantiations are unit dependencies of the architecture.
+-- Direct entity instantiations make the entity a dependency; the named architecture is only listed.
 -- RUN: downto units leaf.vhd top.vhd | FileCheck %s
 -- CHECK: work.top entity
 -- CHECK-NEXT: arch rtl
--- CHECK-NEXT: deps work.leaf work.leaf(a) work.top
+-- CHECK-NEXT: deps work.leaf work.top
+-- CHECK-NEXT: binds work.leaf(a)
 -- FILE: leaf.vhd
 entity leaf is
 end;

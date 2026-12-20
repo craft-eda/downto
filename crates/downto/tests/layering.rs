@@ -209,13 +209,40 @@ fn layering_check_rejects_upward_and_unknown_imports() {
         ("api".to_owned(), "api".to_owned()),
     ]);
     let fine = "use crate::{Span, parser::x};\nuse crate::base::Name;";
-    assert!(violations("index", fine, &roots).is_empty());
+    assert!(violations(&["index"], fine, &roots).is_empty());
     let upward = "use crate::{\n    Span,\n    api::Session,\n};";
-    assert_eq!(violations("index", upward, &roots).len(), 1);
+    assert_eq!(violations(&["index"], upward, &roots).len(), 1);
     let inline = "fn f() { crate::dump::units(x) }";
-    assert_eq!(violations("db", inline, &roots).len(), 1);
+    assert_eq!(violations(&["db"], inline, &roots).len(), 1);
     // Comments do not count; unknown modules do.
-    assert!(violations("db", "// crate::api::Session", &roots).is_empty());
-    assert_eq!(violations("newmod", "", &roots).len(), 1);
-    assert_eq!(violations("db", "use crate::Mystery;", &roots).len(), 1);
+    assert!(violations(&["db"], "// crate::api::Session", &roots).is_empty());
+    assert_eq!(violations(&["newmod"], "", &roots).len(), 1);
+    assert_eq!(violations(&["db"], "use crate::Mystery;", &roots).len(), 1);
+}
+
+#[test]
+fn layering_check_resolves_super_and_crate_aliases() {
+    let roots = BTreeMap::from([("api".to_owned(), "api".to_owned())]);
+    // `super::` from a top-level module names the crate root.
+    let up = "fn s() { let _ = super::api::Session::default; }";
+    assert_eq!(violations(&["db"], up, &roots).len(), 1);
+    // Two levels up from index::context also reach the root.
+    let up2 = "use super::super::api::Session;";
+    assert_eq!(violations(&["index", "context"], up2, &roots).len(), 1);
+    // One level up from index::context stays inside index.
+    assert!(violations(&["index", "context"], "use super::units::Seg;", &roots).is_empty());
+    // Aliasing the crate root hides the target and is rejected.
+    assert_eq!(
+        violations(&["db"], "use crate as k;\nfn f() { k::api::x() }", &roots).len(),
+        1
+    );
+    // Whitespace around `::` does not hide a path.
+    assert_eq!(
+        violations(&["db"], "use crate :: api :: Session;", &roots).len(),
+        1
+    );
+    assert_eq!(
+        violations(&["db"], "use super :: api :: Session;", &roots).len(),
+        1
+    );
 }

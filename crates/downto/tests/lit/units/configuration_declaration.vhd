@@ -1,7 +1,8 @@
--- A configuration depends on its entity, the architecture it configures and the units it binds.
+-- A configuration depends on its entity, the architecture it configures and the entities it binds; bound architectures impose no order.
 -- RUN: downto units leaf.vhd top.vhd cfg.vhd | FileCheck %s
 -- CHECK: work.cfg configuration of work.top cfg.vhd:0..{{[0-9]+}}
--- CHECK-NEXT: deps work.leaf work.leaf(b) work.top work.top(rtl)
+-- CHECK-NEXT: deps work.leaf work.top work.top(rtl)
+-- CHECK-NEXT: binds work.leaf(b)
 -- CHECK: order work.leaf
 -- CHECK-NEXT: order work.leaf(a)
 -- CHECK-NEXT: order work.leaf(b)
