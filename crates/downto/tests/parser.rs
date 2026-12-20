@@ -103,7 +103,12 @@ fn opaque_delimiters_hide_headers() {
         let r = checked(&text);
         assert_eq!(r.entities.len(), 1, "{text}");
         assert_eq!(r.entities[0].name, "good");
-        assert_eq!(r.tokens[0].kind, Kind::Unsupported);
+        let quoted = if prefix.starts_with('"') {
+            Kind::StringLiteral
+        } else {
+            Kind::ExtendedIdentifier
+        };
+        assert_eq!(r.tokens[0].kind, quoted);
         assert_eq!(r.tokens[0].span.range, 0..prefix.len());
         assert_eq!(r.diagnostics.len(), 1);
     }
@@ -187,4 +192,43 @@ fn selected_architecture_target() {
     assert!(r.diagnostics.is_empty());
     assert_eq!(r.units[0].entity_library.as_ref().unwrap().text, "Work");
     assert_eq!(r.units[0].entity.as_ref().unwrap().text, "Chip");
+}
+
+#[test]
+fn reserved_words_are_not_unit_names() {
+    for word in [
+        "signal",
+        "Units",
+        "LABEL",
+        "context",
+        "vunit",
+        "parameter",
+        "sequence",
+    ] {
+        let text = format!("entity {word} is end; package {word} is end; entity ok is end;");
+        let r = checked(&text);
+        assert_eq!(r.units.len(), 1, "{text}");
+        assert_eq!(r.units[0].name, "ok");
+        assert!(r.diagnostics.iter().all(|d| d.code == "DT0101"), "{text}");
+        assert!(!r.diagnostics.is_empty());
+    }
+    // Words reserved only after VHDL-2008 remain names.
+    let r = checked("entity view is end; package private is end;");
+    assert!(r.diagnostics.is_empty());
+    assert_eq!(r.units.len(), 2);
+}
+
+#[test]
+fn malformed_literals_do_not_cascade() {
+    for (text, code) in [
+        (r#"package p is constant c : t := 16#FG#; end;"#, "DT0010"),
+        (r#"package p is constant c : t := "open"#, "DT0005"),
+        (r#"package p is constant c : t := 1_; end;"#, "DT0004"),
+        (r#"package p is constant c : t := 1E-2; end;"#, "DT0016"),
+    ] {
+        let r = checked(text);
+        let codes: Vec<_> = r.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes[0], code, "{text}");
+        assert!(r.units.is_empty(), "{text}");
+    }
 }

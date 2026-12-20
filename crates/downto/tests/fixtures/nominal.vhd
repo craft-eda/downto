@@ -1,4 +1,4 @@
-package units is
+package widths is
   type Bytes is range 0 to 7;
   type Bits is range 0 to 7;
   constant n : Bytes := 2;

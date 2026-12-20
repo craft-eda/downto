@@ -55,7 +55,18 @@ fn run(path: &Path, command: &std::ffi::OsStr) -> io::Result<ExitCode> {
     } else {
         let result = lex(source);
         for token in result.tokens {
-            writeln!(stdout, "{:?} {:?}", token.span.range, token.kind)?;
+            write!(stdout, "{:?} {:?}", token.span.range, token.kind)?;
+            if !token.kind.is_trivia() {
+                write!(stdout, " ")?;
+                for c in text[token.span.range].chars() {
+                    if c.is_control() {
+                        write!(stdout, "{}", c.escape_default())?;
+                    } else {
+                        write!(stdout, "{c}")?;
+                    }
+                }
+            }
+            writeln!(stdout)?;
         }
         result.diagnostics
     };

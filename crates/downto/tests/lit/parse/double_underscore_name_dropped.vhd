@@ -4,4 +4,4 @@ entity good is end;
 -- CHECK-NOT: bad__name
 -- CHECK: 25..44 Entity good
 -- CHECK: input.vhd:7..16: error[DT0003]: invalid underscore in basic identifier
--- CHECK: input.vhd:7..7: error[DT0101]: expected a basic identifier
+-- CHECK-NOT: DT0101

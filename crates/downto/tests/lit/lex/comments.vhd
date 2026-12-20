@@ -1,0 +1,32 @@
+-- RUN: downto lex %s | FileCheck %s
+-- Line comments, delimited comments and comment markers inside them.
+entity /* inline, "not a string" */ e is -- trailing ☃ text
+/* spans
+   -- two lines */ end;
+x := a - -b; y := a/ *b; z := a /*/ */ ;
+-- CHECK: [[E:[0-9]+]]..{{[0-9]+}} Entity entity
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: Comment
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: Identifier e
+-- CHECK: Is is
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: Comment
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: Comment
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: End end
+-- CHECK: Identifier a
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: Minus -
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: Minus -
+-- CHECK-NEXT: Identifier b
+-- CHECK: Slash /
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: Star *
+-- CHECK: Identifier a
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: Comment
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: Semicolon ;

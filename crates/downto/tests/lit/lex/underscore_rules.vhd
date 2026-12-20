@@ -1,12 +1,9 @@
 a_b __c d_
 -- RUN: not downto lex %s 2>&1 | FileCheck %s
--- CHECK: 0..3 Identifier
+-- CHECK: 0..3 Identifier a_b
 -- CHECK-NEXT: 3..4 Whitespace
--- CHECK-NEXT: 4..5 Unsupported
--- CHECK-NEXT: 5..6 Unsupported
--- CHECK-NEXT: 6..7 Identifier
+-- CHECK-NEXT: 4..7 Identifier __c
 -- CHECK-NEXT: 7..8 Whitespace
--- CHECK-NEXT: 8..10 Unsupported
--- CHECK: input.vhd:4..5: error[DT0001]
--- CHECK: input.vhd:5..6: error[DT0001]
--- CHECK: input.vhd:8..10: error[DT0003]: invalid underscore in basic identifier
+-- CHECK-NEXT: 8..10 Identifier d_
+-- CHECK: input.vhd:4..7: error[DT0003]: invalid underscore in basic identifier
+-- CHECK-NEXT: input.vhd:8..10: error[DT0003]: invalid underscore in basic identifier
