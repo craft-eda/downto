@@ -487,7 +487,10 @@ fn hiding_by_profile_is_linear_in_the_candidates() {
         let s = session(&[("p.vhd", "work", &src)]);
         s.take_executions();
         let out = text(&s.types(false, &["\"=\""]));
-        let visible = out.lines().filter(|l| l.trim_start().starts_with("visible")).count();
+        let visible = out
+            .lines()
+            .filter(|l| l.trim_start().starts_with("visible"))
+            .count();
         assert!(visible > n, "{n}: {visible}");
         let runs = s.take_executions();
         let lookups = runs.get("homograph_lookup").copied().unwrap_or(0);

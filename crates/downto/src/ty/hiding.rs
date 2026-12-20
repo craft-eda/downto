@@ -226,9 +226,11 @@ impl Group {
                 _ if !e.explicit => self.explicit_at.get(&b).copied(),
                 _ => None,
             },
-            Visibility::Imported => self
-                .direct
-                .or(if e.explicit { None } else { self.explicit_imported }),
+            Visibility::Imported => self.direct.or(if e.explicit {
+                None
+            } else {
+                self.explicit_imported
+            }),
         }
     }
 }

@@ -234,7 +234,9 @@ fn map_keys(t: &mut DeclTy, f: &dyn Fn(&mut DeclKey)) {
                         map_subtype(s, f);
                     }
                 }
-                TypeKind::Access { designated: s } | TypeKind::File { of: s, .. } => map_subtype(s, f),
+                TypeKind::Access { designated: s } | TypeKind::File { of: s, .. } => {
+                    map_subtype(s, f)
+                }
                 TypeKind::Incomplete {
                     completion: Some(k),
                 } => f(k),
@@ -453,7 +455,12 @@ impl<'a> Typer<'a> {
 
     /// Whether a signature mentions a type whose class is not known.
     fn signature_opaque(&mut self, sig: &Signature) -> bool {
-        let types: Vec<Ty> = sig.params.iter().chain(sig.result.iter()).cloned().collect();
+        let types: Vec<Ty> = sig
+            .params
+            .iter()
+            .chain(sig.result.iter())
+            .cloned()
+            .collect();
         types
             .iter()
             .any(|t| *t == Ty::Error || self.opaque(t) || self.class_of(t).is_none())

@@ -296,7 +296,10 @@ pub(crate) fn ops(defs: &mut dyn Defs, lang: &LangItems, ty: &Ty) -> Vec<Implici
             // For an element type mark that denotes an unconstrained or
             // partially constrained array type, READ has a LENGTH parameter
             // instead (LRM 5.5.2).
-            let mut read = vec![f(), param("value", ObjectClass::Variable, Mode::Out, &of.base)];
+            let mut read = vec![
+                f(),
+                param("value", ObjectClass::Variable, Mode::Out, &of.base),
+            ];
             if *unbounded {
                 read.push(param("length", ObjectClass::Variable, Mode::Out, &integer));
             }
@@ -378,6 +381,9 @@ mod tests {
             binary(&integer, "\"*\""),
             vec![(ui.clone(), ui.clone(), ui.clone())]
         );
-        assert_eq!(binary(&integer, "\"/\""), vec![(ui.clone(), ui.clone(), ui)]);
+        assert_eq!(
+            binary(&integer, "\"/\""),
+            vec![(ui.clone(), ui.clone(), ui)]
+        );
     }
 }
