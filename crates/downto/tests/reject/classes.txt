@@ -1,41 +1,62 @@
-# Defect classes of the reject corpus: CLASS STAGE DESCRIPTION.
-# STAGE is the first downto stage that must diagnose the defect.
+# Defect classes of the reject corpus: CLASS STAGE CRITERION.
+#
+# STAGE is the first downto stage that must diagnose the defect by its nature:
+# names and declarative regions are bind; associations, typing and object
+# rules are types; evaluation that does not depend on an instance's generic
+# values is eval; anything that needs the generic values of an instance or the
+# design hierarchy is elab. A case belongs to the class whose criterion
+# describes its cause, even where a tool reports a consequence.
 
-undeclared-name               bind   a simple name with no visible declaration
-missing-selected-item         bind   a selected or expanded name whose prefix declares no such item
-missing-library-unit          bind   a reference to a design unit that its library does not contain
-undeclared-library            bind   a library logical name used without a library clause
-use-clause-conflict           bind   a name made visible by two use clauses as non-overloadable homographs
-duplicate-declaration         bind   two homographs declared in the same declarative region
-use-before-declaration        bind   a name referenced before its declaration in the same region
-out-of-scope                  bind   a name referenced outside the region that declares it
-wrong-kind-name               bind   a name that denotes a declaration of the wrong kind for its context
-loop-label-misuse             bind   exit or next naming a loop that does not enclose it
-missing-completion            bind   a deferred constant, subprogram, incomplete or protected type never completed
+undeclared-name               bind   a simple name for which no declaration exists anywhere the design could see it
+missing-selected-item         bind   the prefix of a selected or expanded name exists but declares no item of that name
+missing-library-unit          bind   a use clause or entity instantiation names a design unit its library does not contain
+undeclared-library            bind   a logical library name is used without a library clause making it visible
+use-clause-conflict           bind   two use clauses make non-overloadable homographs visible and the name is then used
+duplicate-declaration         bind   two homographs are declared in the same declarative region
+use-before-declaration        bind   the declaration exists in the same region but after the reference
+out-of-scope                  bind   the declaration exists but in a region the reference is not inside
+wrong-kind-name               bind   the name resolves, but to a declaration of the wrong kind for its context
+loop-label-misuse             bind   exit or next names a label that is not an enclosing loop
+missing-completion            bind   a deferred constant, subprogram, incomplete or protected type is never completed
+nonconforming-declaration     bind   a completion exists but does not conform to its declaration
+illegal-declarative-item      bind   a declaration that its kind of declarative region does not allow
+configuration-mismatch        bind   a configuration or binding indication names a unit, label, component or block that is missing or of the wrong kind
+generate-misuse               bind   a generate statement with duplicate or misplaced alternative labels or an illegal parameter use
+context-misuse                bind   a context declaration or reference that names work, a non-context unit or an illegal clause
 
-type-mismatch                 types  an expression whose type differs from the expected type
-no-matching-operator          types  an operator with no visible overload for its operand types
-no-matching-overload          types  a subprogram call that no visible overload accepts
-ambiguous-overload            types  a call or literal that more than one visible overload accepts
-bad-subprogram-association    types  an unknown formal, a missing actual or too many actuals in a call
+type-mismatch                 types  an expression resolves on its own, but its type differs from the type its context requires
+literal-not-in-type           types  a character, string or bit-string literal contains an element its expected type does not define
+no-matching-operator          types  an operator has no visible overload for its operand types
+no-matching-overload          types  a subprogram call that no visible overload accepts, though the name is visible
+ambiguous-overload            types  a call, operator or literal that more than one visible overload accepts
+bad-subprogram-association    types  an unknown formal, a missing actual or too many actuals in a subprogram call
+parameter-class-mismatch      types  an actual whose object class does not fit its formal (signal, variable, constant, file)
 bad-aggregate                 types  an aggregate that breaks the association or element rules
 unknown-record-element        types  a selected name on a record value with no such element
 bad-indexing                  types  wrong number of indices, or indexing or slicing a non-array
-illegal-conversion            types  a type conversion or qualified expression between unrelated types
+illegal-conversion            types  a type conversion or qualified expression between types that do not allow it
 attribute-misuse              types  a predefined attribute applied to an illegal prefix
+attribute-specification-misuse types a user attribute specification with the wrong entity class, value type or placement
+unconstrained-object          types  an object or port of an unconstrained type whose constraint is never supplied
+bad-constraint                types  a constraint applied to a subtype or type that does not accept it, or of the wrong type
 target-class-violation        types  an assignment to a constant, generic or loop parameter, or with the wrong assignment symbol
 port-mode-violation           types  reading or updating a port against its mode
+driver-scope-violation        types  a procedure outside a process drives a signal that is not one of its parameters
 purity-violation              types  a pure function with side effects or calling an impure function
 wait-misuse                   types  a wait statement where none is allowed
 return-misuse                 types  a return statement that does not fit its subprogram
 sensitivity-misuse            types  a sensitivity list naming something other than a readable signal
 object-class-misuse           types  an object class that its type does not allow
 protected-type-misuse         types  an illegal use of a protected type or of its methods
-physical-type-misuse          types  a missing or foreign unit, or a physical value mixed with another type
+physical-type-misuse          types  a missing or foreign unit, or a physical value combined with a non-physical type
 access-file-misuse            types  an illegal allocator, deallocation, null or file operation
 force-misuse                  types  a force or release with an illegal target or mode
+resolution-function-misuse    types  a resolution function whose profile or element type does not fit the resolved subtype
+guard-misuse                  types  guarded assignments, disconnection or signal kinds without the guard or resolution they need
 generic-map-mismatch          types  a generic map with an unknown formal or an actual that does not fit it
 port-map-mismatch             types  a port map with an unknown, repeated or ill-typed association
+missing-generic-actual        types  a generic without default left unassociated in an instance whose interface is known at analysis
+missing-port-actual           types  a port that needs an actual left unassociated in an instance whose interface is known at analysis
 matching-op-misuse            types  a matching operator, condition operator or matching case on an unsupported type
 alias-misuse                  types  an alias whose subtype, signature or aliased name is illegal
 generic-package-misuse        types  an illegal instantiation or use of a generic package
@@ -44,18 +65,16 @@ missing-choice                eval   case choices that do not cover the expressi
 duplicate-choice              eval   case choices that overlap
 non-static-choice             eval   a case choice that is not locally static
 non-static-required           eval   an expression that must be static but is not
-static-range-violation        eval   a locally static value outside its subtype
-static-length-mismatch        eval   a locally static array length mismatch
-static-evaluation-error       eval   a locally static expression whose evaluation fails
-elab-assertion-failure        eval   an assertion of severity failure reached while elaborating
-elab-evaluation-error         eval   an elaboration-time function or expression whose evaluation fails
+static-range-violation        eval   a static value outside its subtype, independent of any instance's generics
+static-length-mismatch        eval   a static array length mismatch, independent of any instance's generics
+static-evaluation-error       eval   evaluating a value independent of any instance's generics fails (division, index, overflow)
+static-assertion-failure      eval   an assertion of severity failure fires while evaluating a value independent of any instance's generics
 
-elab-range-violation          elab   a generic-dependent value outside its subtype during elaboration
-elab-length-mismatch          elab   a generic-dependent array length mismatch during elaboration
-missing-generic-actual        elab   a generic without default left unassociated
-missing-port-actual           elab   a port that needs an actual but has none
-unresolved-multiple-drivers   elab   an unresolved signal with more than one source
-misbound-component            elab   a component instance bound to an incompatible or missing entity or architecture
-configuration-mismatch        elab   a configuration that names a missing or wrong unit, label or index
+elab-range-violation          elab   a value that depends on an instance's generics falls outside its subtype
+elab-length-mismatch          elab   array lengths that depend on an instance's generics do not match
+elab-evaluation-error         elab   evaluating a value that depends on an instance's generics fails (division, index, overflow)
+elab-assertion-failure        elab   an assertion of severity failure fires for a value that depends on an instance's generics
+misbound-component            elab   a component instance whose default or explicit binding meets an incompatible entity interface
 recursive-instantiation       elab   an instantiation hierarchy that never terminates
 external-name-mismatch        elab   an external name whose object is missing or of another class or subtype
+unresolved-multiple-drivers   elab   an unresolved signal with more than one source

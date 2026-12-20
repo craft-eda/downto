@@ -25,9 +25,12 @@ class type-mismatch
 file work type-mismatch/uart_divisor.vhd
 top work uart_divisor
 defect type-mismatch/uart_divisor.vhd 28
+seeded         count <= DIVISOR - 1;
 fix 28         count <= to_unsigned(DIVISOR - 1, count'length);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "-" \[POSITIVE, universal_integer return UNSIGNED\]
+expect ghdl no function declarations for operator "-"
 
 case elab-range-violation-fifo-depth
 stage elab
@@ -35,9 +38,12 @@ class elab-range-violation
 file work elab-range-violation/fifo_depth.vhd
 top work rx_buffer
 defect elab-range-violation/fifo_depth.vhd 63
+seeded     generic map (DEPTH => FRAMES * 512, WIDTH => 8)
 fix 63     generic map (DEPTH => FRAMES * 256, WIDTH => 8)
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 1536 outside of POSITIVE range 2 to 1024 for generic DEPTH
+expect ghdl value out of range
 
 case undeclared-name-counter-next
 stage bind
@@ -45,18 +51,24 @@ class undeclared-name
 file work undeclared-name/counter_next.vhd
 top work event_counter
 defect undeclared-name/counter_next.vhd 28
+seeded         count_reg <= count_nxt;
 fix 28         count_reg <= count_next;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for COUNT_NXT
+expect ghdl no declaration for "count_nxt"
 
 case undeclared-name-pkg-body-constant
 stage bind
 class undeclared-name
 file work undeclared-name/pkg_body_constant.vhd
 defect undeclared-name/pkg_body_constant.vhd 26
+seeded     variable result : std_ulogic_vector(WORD_BITS - 1 downto 0);
 fix 26     variable result : std_ulogic_vector(WORD_WIDTH - 1 downto 0);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for WORD_BITS
+expect ghdl no declaration for "word_bits"
 
 case undeclared-name-generate-index
 stage bind
@@ -64,9 +76,12 @@ class undeclared-name
 file work undeclared-name/generate_index.vhd
 top work lane_sync
 defect undeclared-name/generate_index.vhd 27
+seeded     sync_out(lane_idx) <= stable;
 fix 27     sync_out(lane) <= stable;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for LANE_IDX
+expect ghdl no declaration for "lane_idx"
 
 case undeclared-name-port-map-actual
 stage bind
@@ -75,18 +90,24 @@ file work undeclared-name/port_map_actual_cell.vhd
 file work undeclared-name/port_map_actual_top.vhd
 top work led_driver
 defect undeclared-name/port_map_actual_top.vhd 23
+seeded     port map (clk => clk, pulse => data_valid, stretched => led_tx);
 fix 23     port map (clk => clk, pulse => tx_valid, stretched => led_tx);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for DATA_VALID
+expect ghdl no declaration for "data_valid"
 
 case undeclared-name-protected-member
 stage bind
 class undeclared-name
 file work undeclared-name/protected_member.vhd
 defect undeclared-name/protected_member.vhd 27
+seeded       id := slots(head_ptr);
 fix 27       id := slots(head);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for HEAD_PTR
+expect ghdl no declaration for "head_ptr"
 
 case undeclared-name-signal-type
 stage bind
@@ -94,9 +115,12 @@ class undeclared-name
 file work undeclared-name/signal_type.vhd
 top work regfile
 defect undeclared-name/signal_type.vhd 18
+seeded   type reg_array is array (0 to NREGS - 1) of word_t;
 fix 18   type reg_array is array (0 to NREGS - 1) of word_type;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for WORD_T
+expect ghdl no declaration for "word_t"
 
 case undeclared-name-generic-map-expr
 stage bind
@@ -105,9 +129,12 @@ file work undeclared-name/generic_map_expr_cell.vhd
 file work undeclared-name/generic_map_expr_top.vhd
 top work skew_align
 defect undeclared-name/generic_map_expr_top.vhd 20
+seeded     generic map (TAPS => SKEW_CYCLES)
 fix 20     generic map (TAPS => SKEW_TAPS)
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for SKEW_CYCLES
+expect ghdl no declaration for "skew_cycles"
 
 case missing-selected-item-package-constant
 stage bind
@@ -116,9 +143,12 @@ file work missing-selected-item/package_constant_pkg.vhd
 file work missing-selected-item/package_constant_slave.vhd
 top work scratch_regs
 defect missing-selected-item/package_constant_slave.vhd 16
+seeded   type mem_t is array (0 to WORDS - 1) of std_ulogic_vector(work.bus_pkg.ADDR_WIDTH - 1 downto 0);
 fix 16   type mem_t is array (0 to WORDS - 1) of std_ulogic_vector(work.bus_pkg.ADDR_BITS - 1 downto 0);
 reject nvc analyse
 reject ghdl analyse
+expect nvc name ADDR_WIDTH not found in package WORK\.BUS_PKG
+expect ghdl no declaration for "addr_width" in package "bus_pkg"
 
 case missing-selected-item-use-item
 stage bind
@@ -127,9 +157,12 @@ file work missing-selected-item/use_item_pkg.vhd
 file work missing-selected-item/use_item_fifo.vhd
 top work ptr_fifo
 defect missing-selected-item/use_item_fifo.vhd 3
+seeded use work.math_util.clog2;
 fix 3 use work.math_util.log2_ceil;
 reject nvc analyse
 reject ghdl analyse
+expect nvc name CLOG2 not found in package WORK\.MATH_UTIL
+expect ghdl no declaration for "clog2" in package "math_util"
 
 case missing-selected-item-ieee-function
 stage bind
@@ -137,9 +170,12 @@ class missing-selected-item
 file work missing-selected-item/ieee_function.vhd
 top work pwm_gen
 defect missing-selected-item/ieee_function.vhd 29
+seeded       if ieee.numeric_std.to_unsgined(phase, BITS) < ieee.numeric_std.unsigned(duty) then
 fix 29       if ieee.numeric_std.to_unsigned(phase, BITS) < ieee.numeric_std.unsigned(duty) then
 reject nvc analyse
 reject ghdl analyse
+expect nvc name TO_UNSGINED not found in package IEEE\.NUMERIC_STD
+expect ghdl no declaration for "to_unsgined" in package "NUMERIC_STD"
 
 case missing-selected-item-generic-instance
 stage bind
@@ -147,9 +183,12 @@ class missing-selected-item
 file work missing-selected-item/generic_instance.vhd
 top work cmd_buffer
 defect missing-selected-item/generic_instance.vhd 24
+seeded   signal last  : cmd_slots.slot_t := (others => '0');
 fix 24   signal last  : std_ulogic_vector(15 downto 0) := (others => '0');
 reject nvc analyse
 reject ghdl analyse
+expect nvc name SLOT_T not found in package CMD_SLOTS
+expect ghdl no declaration for "slot_t" in instantiation package "cmd_slots"
 
 case missing-selected-item-std-vector-type
 stage bind
@@ -157,9 +196,12 @@ class missing-selected-item
 file work missing-selected-item/std_vector_type.vhd
 top work histogram
 defect missing-selected-item/std_vector_type.vhd 14
+seeded   signal counts : std.standard.natural_vector(0 to BINS - 1) := (others => 0);
 fix 14   signal counts : std.standard.integer_vector(0 to BINS - 1) := (others => 0);
 reject nvc analyse
 reject ghdl analyse
+expect nvc name NATURAL_VECTOR not found in package STD\.STANDARD
+expect ghdl no declaration for "natural_vector" in package "standard"
 
 case missing-selected-item-textio-procedure
 stage bind
@@ -167,9 +209,12 @@ class missing-selected-item
 file work missing-selected-item/textio_procedure.vhd
 top work bus_logger
 defect missing-selected-item/textio_procedure.vhd 26
+seeded       std.textio.writehex(l, to_bitvector(data));
 fix 26       std.textio.hwrite(l, to_bitvector(data));
 reject nvc analyse
 reject ghdl analyse
+expect nvc name WRITEHEX not found in package STD\.TEXTIO
+expect ghdl no declaration for "writehex" in package "Textio"
 
 case missing-selected-item-record-package-path
 stage bind
@@ -178,9 +223,12 @@ file work missing-selected-item/record_package_path_pkg.vhd
 file work missing-selected-item/record_package_path_ctrl.vhd
 top work dma_ctrl
 defect missing-selected-item/record_package_path_ctrl.vhd 22
+seeded         ctrl <= work.dma_regs.CTRL_DEFAULT;
 fix 22         ctrl <= work.dma_regs.CTRL_RESET;
 reject nvc analyse
 reject ghdl analyse
+expect nvc name CTRL_DEFAULT not found in package WORK\.DMA_REGS
+expect ghdl no declaration for "ctrl_default" in package "dma_regs"
 
 case missing-library-unit-use-package
 stage bind
@@ -188,9 +236,12 @@ class missing-library-unit
 file work missing-library-unit/use_package.vhd
 top work crc8_check
 defect missing-library-unit/use_package.vhd 3
+seeded use work.crc_tables.all;
 fix 3 use ieee.numeric_std.all;
 reject nvc analyse
 reject ghdl analyse
+expect nvc design unit CRC_TABLES not found in library WORK
+expect ghdl unit "crc_tables" not found in library "work"
 
 case missing-library-unit-entity-instance
 stage bind
@@ -199,9 +250,12 @@ file work missing-library-unit/entity_instance_cell.vhd
 file work missing-library-unit/entity_instance_top.vhd
 top work credit_gate
 defect missing-library-unit/entity_instance_top.vhd 18
+seeded   outstanding : entity work.sync_fifo
 fix 18   outstanding : entity work.fifo_sync
 reject nvc analyse
 reject ghdl analyse
+expect nvc design unit SYNC_FIFO not found in library WORK
+expect ghdl unit "sync_fifo" not found in library "work"
 
 case missing-library-unit-architecture-name
 stage bind
@@ -210,9 +264,12 @@ file work missing-library-unit/architecture_name_cell.vhd
 file work missing-library-unit/architecture_name_top.vhd
 top work button_events
 defect missing-library-unit/architecture_name_top.vhd 14
+seeded     det : entity work.edge_detect(registered)
 fix 14     det : entity work.edge_detect(rtl)
 reject nvc analyse
 reject ghdl elaborate
+expect nvc design unit EDGE_DETECT-REGISTERED not found in library WORK
+expect ghdl cannot find architecture "registered" of entity "edge_detect"
 
 case missing-library-unit-configuration-instance
 stage bind
@@ -221,9 +278,12 @@ file work missing-library-unit/configuration_instance_cell.vhd
 file work missing-library-unit/configuration_instance_top.vhd
 top work frame_check
 defect missing-library-unit/configuration_instance_top.vhd 17
+seeded   body_parity : configuration work.parity_config
 fix 17   body_parity : configuration work.parity_cfg
 reject nvc analyse
 reject ghdl analyse
+expect nvc design unit PARITY_CONFIG not found in library WORK
+expect ghdl unit "parity_config" not found in library "work"
 
 case missing-library-unit-context-reference
 stage bind
@@ -232,9 +292,12 @@ file work missing-library-unit/context_reference_ctx.vhd
 file work missing-library-unit/context_reference_top.vhd
 top work seven_seg
 defect missing-library-unit/context_reference_top.vhd 1
+seeded context work.board_ctx;
 fix 1 context work.board_basics;
 reject nvc analyse
 reject ghdl analyse
+expect nvc design unit BOARD_CTX not found in library WORK
+expect ghdl unit "board_ctx" not found in library "work"
 
 case missing-library-unit-generic-package
 stage bind
@@ -242,9 +305,12 @@ class missing-library-unit
 file work missing-library-unit/generic_package.vhd
 top work tx_scheduler
 defect missing-library-unit/generic_package.vhd 20
+seeded package tx_ring is new work.ring_type generic map (DEPTH => 16);
 fix 20 package tx_ring is new work.ring_types generic map (DEPTH => 16);
 reject nvc analyse
 reject ghdl analyse
+expect nvc design unit RING_TYPE not found in library WORK
+expect ghdl unit "ring_type" not found in library "work"
 
 case missing-library-unit-ieee-package
 stage bind
@@ -252,9 +318,12 @@ class missing-library-unit
 file work missing-library-unit/ieee_package.vhd
 top work offset_sub
 defect missing-library-unit/ieee_package.vhd 3
+seeded use ieee.numeric_std_signed.all;
 fix 3 use ieee.numeric_std_unsigned.all;
 reject nvc analyse
 reject ghdl analyse
+expect nvc design unit NUMERIC_STD_SIGNED not found in library IEEE
+expect ghdl unit "numeric_std_signed" not found in library "ieee"
 
 case undeclared-library-use-clause
 stage bind
@@ -263,9 +332,12 @@ file util undeclared-library/use_clause_pkg.vhd
 file work undeclared-library/use_clause_top.vhd
 top work addr_decoder
 defect undeclared-library/use_clause_top.vhd 3
+seeded use util.math_pkg.all;
 fix 3 library util; use util.math_pkg.all;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for UTIL\.MATH_PKG
+expect ghdl no declaration for "util"
 
 case undeclared-library-entity-instance
 stage bind
@@ -274,8 +346,11 @@ file periph undeclared-library/entity_instance_gpio.vhd
 file work undeclared-library/entity_instance_top.vhd
 top work board_io
 defect undeclared-library/entity_instance_top.vhd 18
+seeded   led_bank : entity periph.gpio_port
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for PERIPH\.GPIO_PORT
+expect ghdl no declaration for "periph"
 
 case undeclared-library-second-unit
 stage bind
@@ -283,9 +358,12 @@ class undeclared-library
 file work undeclared-library/second_unit.vhd
 top work req_ack
 defect undeclared-library/second_unit.vhd 8
+seeded use ieee.std_logic_1164.all;
 fix 8 library ieee; use ieee.std_logic_1164.all;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for IEEE\.STD_LOGIC_1164
+expect ghdl no declaration for "ieee"
 
 case undeclared-library-expanded-constant
 stage bind
@@ -294,9 +372,12 @@ file dsp undeclared-library/expanded_constant_pkg.vhd
 file work undeclared-library/expanded_constant_top.vhd
 top work decimator
 defect undeclared-library/expanded_constant_top.vhd 16
+seeded   constant FACTOR : positive := dsp.filter_spec.DECIMATION;
 fix 16   constant FACTOR : positive := 4;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for DSP
+expect ghdl no declaration for "dsp"
 
 case undeclared-library-context-body
 stage bind
@@ -305,9 +386,12 @@ file util undeclared-library/context_body_pkg.vhd
 file work undeclared-library/context_body_ctx.vhd
 top work onehot_encoder
 defect undeclared-library/context_body_ctx.vhd 4
+seeded   use util.math_pkg.all;
 fix 4   library util; use util.math_pkg.all;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for UTIL\.MATH_PKG
+expect ghdl no declaration for "util"
 
 case undeclared-library-configuration-binding
 stage bind
@@ -316,8 +400,11 @@ file cores undeclared-library/configuration_binding_alu.vhd
 file work undeclared-library/configuration_binding_top.vhd
 top work datapath_cfg
 defect undeclared-library/configuration_binding_top.vhd 20
+seeded       use entity cores.alu8(rtl);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for CORES\.ALU8-RTL
+expect ghdl no declaration for "cores"
 
 case use-clause-conflict-constant
 stage bind
@@ -326,9 +413,12 @@ file work use-clause-conflict/constant_pkgs.vhd
 file work use-clause-conflict/constant_top.vhd
 top work serial_bridge
 defect use-clause-conflict/constant_top.vhd 26
+seeded           spi_word <= uart_byte & staging(WIDTH - 1 downto 0);
 fix 26           spi_word <= uart_byte & staging(work.uart_cfg.WIDTH - 1 downto 0);
 reject nvc analyse
 reject ghdl analyse
+expect nvc multiple conflicting visible declarations of WIDTH
+expect ghdl no declaration for "width" \(due to conflicts\)
 
 case use-clause-conflict-type
 stage bind
@@ -337,9 +427,12 @@ file work use-clause-conflict/type_pkgs.vhd
 file work use-clause-conflict/type_top.vhd
 top work dma_engine
 defect use-clause-conflict/type_top.vhd 13
+seeded   signal state : state_t := IDLE;
 fix 13   signal state : work.dma_fsm.state_t := IDLE;
 reject nvc analyse
 reject ghdl analyse
+expect nvc multiple conflicting visible declarations of STATE_T
+expect ghdl no declaration for "state_t" \(due to conflicts\)
 
 case use-clause-conflict-component
 stage bind
@@ -348,9 +441,12 @@ file work use-clause-conflict/component_pkgs.vhd
 file work use-clause-conflict/component_top.vhd
 top work reset_sync
 defect use-clause-conflict/component_top.vhd 19
+seeded     cell : component sync_cell
 fix 19     cell : component work.std_cells.sync_cell
 reject nvc analyse
 reject ghdl analyse
+expect nvc multiple conflicting visible declarations of SYNC_CELL
+expect ghdl no declaration for "sync_cell" \(due to conflicts\)
 
 case use-clause-conflict-subtype
 stage bind
@@ -359,9 +455,12 @@ file work use-clause-conflict/subtype_pkgs.vhd
 file work use-clause-conflict/subtype_top.vhd
 top work axi_to_apb
 defect use-clause-conflict/subtype_top.vhd 20
+seeded   signal held : word_t := (others => '0');
 fix 20   signal held : work.apb_types.word_t := (others => '0');
 reject nvc analyse
 reject ghdl analyse
+expect nvc multiple conflicting visible declarations of WORD_T
+expect ghdl no declaration for "word_t" \(due to conflicts\)
 
 case use-clause-conflict-math-pi
 stage bind
@@ -370,9 +469,12 @@ file work use-clause-conflict/math_pi_pkg.vhd
 file work use-clause-conflict/math_pi_top.vhd
 top work nco_table
 defect use-clause-conflict/math_pi_top.vhd 21
+seeded       t(i) := integer(real(AMPLITUDE) * sin(2.0 * MATH_PI * real(i) / real(ENTRIES)));
 fix 21       t(i) := integer(real(AMPLITUDE) * sin(2.0 * ieee.math_real.MATH_PI * real(i) / real(ENTRIES)));
 reject nvc analyse
 reject ghdl analyse
+expect nvc multiple conflicting visible declarations of MATH_PI
+expect ghdl no declaration for "math_pi" \(due to conflicts\)
 
 case use-clause-conflict-package-signal
 stage bind
@@ -381,9 +483,12 @@ file work use-clause-conflict/package_signal_pkgs.vhd
 file work use-clause-conflict/package_signal_top.vhd
 top work blinker
 defect use-clause-conflict/package_signal_top.vhd 19
+seeded       if sys_reset = '1' then
 fix 19       if work.board_signals.sys_reset = '1' then
 reject nvc analyse
 reject ghdl analyse
+expect nvc multiple conflicting visible declarations of SYS_RESET
+expect ghdl no declaration for "sys_reset" \(due to conflicts\)
 
 case duplicate-declaration-signal
 stage bind
@@ -391,9 +496,12 @@ class duplicate-declaration
 file work duplicate-declaration/signal.vhd
 top work stream_reg
 defect duplicate-declaration/signal.vhd 20
+seeded   signal valid : std_ulogic := '0';
 fix 20   signal busy  : std_ulogic := '0';
 reject nvc analyse
 reject ghdl analyse
+expect nvc VALID already declared in this region
+expect ghdl identifier "valid" already used for a declaration
 
 case duplicate-declaration-port-and-signal
 stage bind
@@ -401,9 +509,12 @@ class duplicate-declaration
 file work duplicate-declaration/port_and_signal.vhd
 top work watchdog
 defect duplicate-declaration/port_and_signal.vhd 16
+seeded   signal expired   : std_ulogic := '0';
 fix 16   signal tripped   : std_ulogic := '0';
 reject nvc analyse
 reject ghdl analyse
+expect nvc EXPIRED already declared in this region
+expect ghdl identifier "expired" already used for a declaration
 
 case duplicate-declaration-package-constant
 stage bind
@@ -411,9 +522,12 @@ class duplicate-declaration
 file work duplicate-declaration/package_constant.vhd
 top work tick_gen
 defect duplicate-declaration/package_constant.vhd 8
+seeded   constant DIVISOR      : positive := CLK_HZ / REFRESH_HZ;
 fix 8   constant REFRESH_DIV  : positive := CLK_HZ / REFRESH_HZ;
 reject nvc analyse
 reject ghdl analyse
+expect nvc DIVISOR already declared in this region
+expect ghdl identifier "divisor" already used for a declaration
 
 case duplicate-declaration-process-label
 stage bind
@@ -421,18 +535,24 @@ class duplicate-declaration
 file work duplicate-declaration/process_label.vhd
 top work dual_sampler
 defect duplicate-declaration/process_label.vhd 21
+seeded   sample : process (clk_b) is
 fix 21   sample_b : process (clk_b) is
 reject nvc analyse
 reject ghdl analyse
+expect nvc SAMPLE already declared in this region
+expect ghdl identifier "sample" already used for a declaration
 
 case duplicate-declaration-procedure-profile
 stage bind
 class duplicate-declaration
 file work duplicate-declaration/procedure_profile.vhd
 defect duplicate-declaration/procedure_profile.vhd 7
+seeded   procedure drive(signal bus_out : out std_ulogic_vector; word : std_ulogic_vector);
 fix 7   -- a word is driven through the vector overload
 reject nvc analyse
 reject ghdl analyse
+expect nvc DRIVE \[STD_ULOGIC_VECTOR, STD_ULOGIC_VECTOR\] already declared in this region
+expect ghdl redeclaration of procedure "drive" defined at line 5:13
 
 case duplicate-declaration-generic-and-port
 stage bind
@@ -440,18 +560,24 @@ class duplicate-declaration
 file work duplicate-declaration/generic_and_port.vhd
 top work clock_divider
 defect duplicate-declaration/generic_and_port.vhd 13
+seeded     phase   : out natural range 0 to RATIO - 1
 fix 13     position : out natural range 0 to RATIO - 1
 reject nvc analyse
 reject ghdl analyse
+expect nvc PHASE already declared in this region
+expect ghdl identifier "phase" already used for a declaration
 
 case duplicate-declaration-record-element
 stage bind
 class duplicate-declaration
 file work duplicate-declaration/record_element.vhd
 defect duplicate-declaration/record_element.vhd 11
+seeded     src_mac   : mac_t;
 fix 11     -- the source address is carried in src_mac
 reject nvc analyse
 reject ghdl analyse
+expect nvc duplicate field name SRC_MAC
+expect ghdl identifier "src_mac" already used for a declaration
 
 case use-before-declaration-constant-order
 stage bind
@@ -459,9 +585,12 @@ class use-before-declaration
 file work use-before-declaration/constant_order.vhd
 top work line_buffer
 defect use-before-declaration/constant_order.vhd 16
+seeded   constant DEPTH     : positive := 2 ** ADDR_BITS;
 fix 16   constant DEPTH     : positive := 2 ** 10;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for ADDR_BITS
+expect ghdl no declaration for "addr_bits"
 
 case use-before-declaration-signal-type
 stage bind
@@ -469,17 +598,23 @@ class use-before-declaration
 file work use-before-declaration/signal_type.vhd
 top work spi_slave_fsm
 defect use-before-declaration/signal_type.vhd 15
+seeded   signal phase : phase_t := SHIFTING;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for PHASE_T
+expect ghdl no declaration for "phase_t"
 
 case use-before-declaration-function-in-package
 stage bind
 class use-before-declaration
 file work use-before-declaration/function_in_package.vhd
 defect use-before-declaration/function_in_package.vhd 3
+seeded   constant MAX_GRAY : natural := to_gray(2 ** WIDTH - 1);
 fix 3   constant MAX_GRAY : natural := 2 ** (WIDTH - 1);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for TO_GRAY
+expect ghdl no declaration for "to_gray"
 
 case use-before-declaration-generic-default
 stage bind
@@ -487,9 +622,12 @@ class use-before-declaration
 file work use-before-declaration/generic_default.vhd
 top work burst_counter
 defect use-before-declaration/generic_default.vhd 6
+seeded     COUNT_BITS : positive := BURST_BITS + 4;
 fix 6     COUNT_BITS : positive := 8;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for BURST_BITS
+expect ghdl no declaration for "burst_bits"
 
 case use-before-declaration-process-variable
 stage bind
@@ -497,17 +635,23 @@ class use-before-declaration
 file work use-before-declaration/process_variable.vhd
 top work moving_sum
 defect use-before-declaration/process_variable.vhd 20
+seeded     variable oldest  : natural range 0 to WINDOW - 1 := start_at;
 fix 20     variable oldest  : natural range 0 to WINDOW - 1 := 0;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for START_AT
+expect ghdl no declaration for "start_at"
 
 case use-before-declaration-record-element-type
 stage bind
 class use-before-declaration
 file work use-before-declaration/record_element_type.vhd
 defect use-before-declaration/record_element_type.vhd 6
+seeded     fmt    : fmt_t;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for FMT_T
+expect ghdl no declaration for "fmt_t"
 
 case use-before-declaration-alias-target
 stage bind
@@ -515,9 +659,12 @@ class use-before-declaration
 file work use-before-declaration/alias_target.vhd
 top work instr_fields
 defect use-before-declaration/alias_target.vhd 16
+seeded   alias op_field  : std_ulogic_vector(6 downto 0) is instr(6 downto 0);
 fix 16   alias op_field  : std_ulogic_vector(6 downto 0) is word(6 downto 0);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for INSTR
+expect ghdl no declaration for "instr"
 
 case out-of-scope-loop-parameter
 stage bind
@@ -525,9 +672,12 @@ class out-of-scope
 file work out-of-scope/loop_parameter.vhd
 top work first_set
 defect out-of-scope/loop_parameter.vhd 26
+seeded       index <= i;
 fix 26       index <= 0;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for I
+expect ghdl no declaration for "i"
 
 case out-of-scope-other-process-variable
 stage bind
@@ -535,9 +685,12 @@ class out-of-scope
 file work out-of-scope/other_process_variable.vhd
 top work rate_meter
 defect out-of-scope/other_process_variable.vhd 32
+seeded       if window_end = '1' and ticks = 0 then
 fix 32       if window_end = '1' then
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for TICKS
+expect ghdl no declaration for "ticks"
 
 case out-of-scope-function-local
 stage bind
@@ -545,9 +698,12 @@ class out-of-scope
 file work out-of-scope/function_local.vhd
 top work bcd_digit
 defect out-of-scope/function_local.vhd 26
+seeded       ones <= binary - t * BASE;
 fix 26       ones <= binary - t * 10;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for BASE
+expect ghdl no declaration for "base"
 
 case out-of-scope-generate-signal
 stage bind
@@ -555,9 +711,12 @@ class out-of-scope
 file work out-of-scope/generate_signal.vhd
 top work parity_lanes
 defect out-of-scope/generate_signal.vhd 28
+seeded   any <= lane_parity;
 fix 28   any <= or parity;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for LANE_PARITY
+expect ghdl no declaration for "lane_parity"
 
 case out-of-scope-block-signal
 stage bind
@@ -565,9 +724,12 @@ class out-of-scope
 file work out-of-scope/block_signal.vhd
 top work irq_merge
 defect out-of-scope/block_signal.vhd 30
+seeded   periph_irq <= timer or uart or gpio_any;
 fix 30   periph_irq <= timer or uart or (or gpio);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for GPIO_ANY
+expect ghdl no declaration for "gpio_any"
 
 case out-of-scope-package-body-private
 stage bind
@@ -576,9 +738,12 @@ file work out-of-scope/package_body_private_pkg.vhd
 file work out-of-scope/package_body_private_top.vhd
 top work crc16_unit
 defect out-of-scope/package_body_private_top.vhd 28
+seeded   poly_out <= POLY;
 fix 28   poly_out <= x"1021";
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for POLY
+expect ghdl no declaration for "poly"
 
 case out-of-scope-subprogram-parameter
 stage bind
@@ -586,9 +751,12 @@ class out-of-scope
 file work out-of-scope/subprogram_parameter.vhd
 top work sat_adder
 defect out-of-scope/subprogram_parameter.vhd 27
+seeded     sat <= '1' when raw > limit else '0';
 fix 27     sat <= '1' when raw > 2 ** WIDTH - 1 else '0';
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for LIMIT
+expect ghdl no declaration for "limit"
 
 case wrong-kind-name-type-as-value
 stage bind
@@ -596,9 +764,12 @@ class wrong-kind-name
 file work wrong-kind-name/type_as_value.vhd
 top work mode_reg
 defect wrong-kind-name/type_as_value.vhd 23
+seeded         current <= mode_t;
 fix 23         current <= MODE_OFF;
 reject nvc analyse
 reject ghdl analyse
+expect nvc invalid use of subtype MODE_T
+expect ghdl subtype "mode_t" not allowed in an expression
 
 case wrong-kind-name-signal-as-type
 stage bind
@@ -606,9 +777,12 @@ class wrong-kind-name
 file work wrong-kind-name/signal_as_type.vhd
 top work sample_hold
 defect wrong-kind-name/signal_as_type.vhd 16
+seeded   signal previous    : latch_value;
 fix 16   signal previous    : std_ulogic_vector(WIDTH - 1 downto 0) := (others => '0');
 reject nvc analyse
 reject ghdl analyse
+expect nvc type mark LATCH_VALUE does not denote a type or a subtype
+expect ghdl a type mark must denote a type or a subtype
 
 case wrong-kind-name-function-as-procedure
 stage bind
@@ -616,9 +790,12 @@ class wrong-kind-name
 file work wrong-kind-name/function_as_procedure.vhd
 top work frame_parity
 defect wrong-kind-name/function_as_procedure.vhd 23
+seeded       parity(data);
 fix 23       assert parity(data) = '0' or parity(data) = '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc function PARITY \[STD_ULOGIC_VECTOR return STD_ULOGIC\] cannot be called as a procedure
+expect ghdl name does not designate a procedure
 
 case wrong-kind-name-procedure-in-expression
 stage bind
@@ -626,9 +803,12 @@ class wrong-kind-name
 file work wrong-kind-name/procedure_in_expression.vhd
 top work spi_tx_driver
 defect wrong-kind-name/procedure_in_expression.vhd 27
+seeded         mosi <= shift_out(shreg, mosi);
 fix 27         shift_out(shreg, mosi);
 reject nvc analyse
 reject ghdl analyse
+expect nvc procedure SHIFT_OUT not allowed in an expression
+expect ghdl cannot call procedure "shift_out" in an expression
 
 case wrong-kind-name-package-as-object
 stage bind
@@ -637,9 +817,12 @@ file work wrong-kind-name/package_as_object_pkg.vhd
 file work wrong-kind-name/package_as_object_top.vhd
 top work config_reg
 defect wrong-kind-name/package_as_object_top.vhd 21
+seeded         value <= work.defaults;
 fix 21         value <= work.defaults.RESET_VALUE;
 reject nvc analyse
 reject ghdl analyse
+expect nvc invalid use of package WORK\.DEFAULTS
+expect ghdl package "defaults" not allowed in an expression
 
 case wrong-kind-name-package-as-entity
 stage bind
@@ -648,9 +831,12 @@ file work wrong-kind-name/package_as_entity_pkg.vhd
 file work wrong-kind-name/package_as_entity_top.vhd
 top work uart_clocking
 defect wrong-kind-name/package_as_entity_top.vhd 17
+seeded   tx_baud : entity work.uart_defs
 fix 17   tx_baud : entity work.uart_baud
 reject nvc analyse
 reject ghdl analyse
+expect nvc design unit WORK\.UART_DEFS is not an entity
+expect ghdl entity name expected, found package "uart_defs"
 
 case wrong-kind-name-process-label-in-wait
 stage bind
@@ -658,9 +844,12 @@ class wrong-kind-name
 file work wrong-kind-name/process_label_in_wait.vhd
 top work handshake_mon
 defect wrong-kind-name/process_label_in_wait.vhd 25
+seeded     wait on track;
 fix 25     wait on pending;
 reject nvc analyse
 reject ghdl analyse
+expect nvc invalid use of label TRACK
+expect ghdl a sensitivity element must be a signal name
 
 case loop-label-misuse-exit-sibling-loop
 stage bind
@@ -668,9 +857,12 @@ class loop-label-misuse
 file work loop-label-misuse/exit_sibling_loop.vhd
 top work match_finder
 defect loop-label-misuse/exit_sibling_loop.vhd 27
+seeded         exit clear_scan;
 fix 27         exit match_scan;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for CLEAR_SCAN
+expect ghdl exit.* must be inside a loop
 
 case loop-label-misuse-next-process-label
 stage bind
@@ -678,9 +870,12 @@ class loop-label-misuse
 file work loop-label-misuse/next_process_label.vhd
 top work ones_counter
 defect loop-label-misuse/next_process_label.vhd 24
+seeded           next tally;
 fix 24           next bits;
 reject nvc analyse
 reject ghdl analyse
+expect nvc TALLY is not a loop statement
+expect ghdl loop statement name expected, found process labeled "tally"
 
 case loop-label-misuse-exit-outside-loop
 stage bind
@@ -688,9 +883,12 @@ class loop-label-misuse
 file work loop-label-misuse/exit_outside_loop.vhd
 top work cmd_decoder
 defect loop-label-misuse/exit_outside_loop.vhd 24
+seeded         exit;
 fix 24         null;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot use exit statement outside loop
+expect ghdl exit.* must be inside a loop
 
 case loop-label-misuse-exit-from-procedure
 stage bind
@@ -698,9 +896,12 @@ class loop-label-misuse
 file work loop-label-misuse/exit_from_procedure.vhd
 top work packet_scan
 defect loop-label-misuse/exit_from_procedure.vhd 22
+seeded         exit byte_loop;
 fix 22         return;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for BYTE_LOOP
+expect ghdl exit.* must be inside a loop
 
 case loop-label-misuse-next-if-label
 stage bind
@@ -708,9 +909,12 @@ class loop-label-misuse
 file work loop-label-misuse/next_if_label.vhd
 top work error_logger
 defect loop-label-misuse/next_if_label.vhd 23
+seeded             next gate;
 fix 23             next chan_loop;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for GATE
+expect ghdl loop statement name expected, found if statement labeled "gate"
 
 case loop-label-misuse-exit-block-label
 stage bind
@@ -718,9 +922,12 @@ class loop-label-misuse
 file work loop-label-misuse/exit_block_label.vhd
 top work retry_ctrl
 defect loop-label-misuse/exit_block_label.vhd 23
+seeded             exit retry;
 fix 23             exit;
 reject nvc analyse
 reject ghdl analyse
+expect nvc RETRY is not a loop statement
+expect ghdl loop statement name expected, found block statement labeled "retry"
 
 case missing-completion-deferred-constant
 stage bind
@@ -728,9 +935,12 @@ class missing-completion
 file work missing-completion/deferred_constant.vhd
 top work id_register
 defect missing-completion/deferred_constant.vhd 6
+seeded   constant DEVICE_ID : std_ulogic_vector(15 downto 0);
 fix 6   constant DEVICE_ID : std_ulogic_vector(15 downto 0) := x"C0DE";
 reject nvc analyse
 reject ghdl analyse
+expect nvc deferred constant DEVICE_ID was not given a value in the package body
+expect ghdl invalid use of a deferred constant
 
 case missing-completion-package-function-body
 stage bind
@@ -738,9 +948,12 @@ class missing-completion
 file work missing-completion/package_function_body.vhd
 top work ecc_check
 defect missing-completion/package_function_body.vhd 7
+seeded   function parity_bits(data : std_ulogic_vector(7 downto 0)) return std_ulogic_vector;
 fix 7   -- parity bits are produced by the encoder package
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing body for function PARITY_BITS \[STD_ULOGIC_VECTOR return STD_ULOGIC_VECTOR\]
+expect ghdl missing body for function "parity_bits" declared at line 7:12
 
 case missing-completion-protected-without-body
 stage bind
@@ -748,8 +961,11 @@ class missing-completion
 file work missing-completion/protected_without_body.vhd
 top work txn_counter_tb
 defect missing-completion/protected_without_body.vhd 6
+seeded   type counter_t is protected
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot declare instance of protected type COUNTER_T before its body has been elaborated
+expect ghdl missing protected type body for type "counter_t"
 
 case missing-completion-local-procedure
 stage bind
@@ -757,9 +973,12 @@ class missing-completion
 file work missing-completion/local_procedure.vhd
 top work reg_writer
 defect missing-completion/local_procedure.vhd 15
+seeded   procedure clear_bus(signal a, d : out std_ulogic_vector; signal w : out std_ulogic);
 fix 15   procedure clear_bus(signal a, d : out std_ulogic_vector; signal w : out std_ulogic) is begin a <= (a'range => '0'); d <= (d'range => '0'); w <= '0'; end procedure;
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing body for procedure CLEAR_BUS \[STD_ULOGIC_VECTOR, STD_ULOGIC_VECTOR, STD_ULOGIC\]
+expect ghdl missing body for procedure "clear_bus" declared at line 15:13
 
 case missing-completion-process-function
 stage bind
@@ -767,27 +986,36 @@ class missing-completion
 file work missing-completion/process_function.vhd
 top work thermometer
 defect missing-completion/process_function.vhd 16
+seeded     function to_bar(n : natural) return std_ulogic_vector;
 fix 16     function to_bar(n : natural) return std_ulogic_vector is variable v : std_ulogic_vector(LEVELS - 1 downto 0) := (others => '0'); begin for i in 0 to LEVELS - 1 loop if i < n then v(i) := '1'; end if; end loop; return v; end function;
 reject nvc analyse
 reject ghdl analyse
+expect nvc subprogram TO_BAR \[NATURAL return STD_ULOGIC_VECTOR\] called before its body has been elaborated
+expect ghdl missing body for function "to_bar" declared at line 16:14
 
 case missing-completion-protected-method
 stage bind
 class missing-completion
 file work missing-completion/protected_method.vhd
 defect missing-completion/protected_method.vhd 5
+seeded     impure function peak return integer;
 fix 5     -- the peak is tracked but not reported
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing body for function PEAK \[return INTEGER\]
+expect ghdl missing body for function "peak" declared at line 5:21
 
 case type-mismatch-packet-header
 stage types
 class type-mismatch
 file work type-mismatch/packet_header.vhd
 defect type-mismatch/packet_header.vhd 20
+seeded     h.data   := 5;
 fix 20     h.data   := x"05";
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of value universal_integer does not match type of target STD_ULOGIC_VECTOR
+expect ghdl can't match integer literal with type array type "STD_ULOGIC_VECTOR"
 
 case type-mismatch-integer-condition
 stage types
@@ -795,9 +1023,12 @@ class type-mismatch
 file work type-mismatch/integer_condition.vhd
 top work pulse_stretch
 defect type-mismatch/integer_condition.vhd 21
+seeded       elsif remaining then
 fix 21       elsif remaining > 0 then
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of condition must be BOOLEAN but have NATURAL
+expect ghdl cannot convert expression to boolean \(no "\?\?" found\)
 
 case type-mismatch-popcount-return
 stage types
@@ -805,9 +1036,12 @@ class type-mismatch
 file work type-mismatch/popcount_return.vhd
 top work weight
 defect type-mismatch/popcount_return.vhd 18
+seeded     return acc;
 fix 18     return to_integer(acc);
 reject nvc analyse
 reject ghdl analyse
+expect nvc expected return type NATURAL but have UNSIGNED
+expect ghdl can't match "acc" with type integer
 
 case type-mismatch-bit-from-std
 stage types
@@ -815,9 +1049,12 @@ class type-mismatch
 file work type-mismatch/bit_from_std.vhd
 top work led_driver
 defect type-mismatch/bit_from_std.vhd 24
+seeded     leds(i) <= latched(i);
 fix 24     leds(i) <= to_bit(latched(i));
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of value STD_ULOGIC does not match type of target BIT
+expect ghdl can't match indexed name with type bit
 
 case type-mismatch-foreign-enum
 stage types
@@ -825,9 +1062,12 @@ class type-mismatch
 file work type-mismatch/foreign_enum.vhd
 top work tx_fsm
 defect type-mismatch/foreign_enum.vhd 24
+seeded         state <= RX_IDLE;
 fix 24         state <= TX_IDLE;
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of value RX_STATE_T does not match type of target TX_STATE_T
+expect ghdl can't match "RX_IDLE" with type tx_state_t
 
 case type-mismatch-real-generic-default
 stage types
@@ -835,9 +1075,12 @@ class type-mismatch
 file work type-mismatch/real_generic_default.vhd
 top work moving_sum
 defect type-mismatch/real_generic_default.vhd 7
+seeded     TAPS  : positive := 8.0;
 fix 7     TAPS  : positive := 8;
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of default value universal_real does not match type of declaration POSITIVE
+expect ghdl can't match floating point literal with type integer
 
 case no-matching-operator-slv-increment
 stage types
@@ -845,9 +1088,12 @@ class no-matching-operator
 file work no-matching-operator/slv_increment.vhd
 top work frame_counter
 defect no-matching-operator/slv_increment.vhd 24
+seeded         frames <= frames + 1;
 fix 24         frames <= std_ulogic_vector(unsigned(frames) + 1);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no applicable subprogram declaration for "\+"
+expect ghdl no function declarations for operator "\+"
 
 case no-matching-operator-real-coefficient
 stage types
@@ -855,9 +1101,12 @@ class no-matching-operator
 file work no-matching-operator/real_coefficient.vhd
 top work fir_check
 defect no-matching-operator/real_coefficient.vhd 14
+seeded       acc := acc + coeffs(coeffs'low + i) * samples(samples'low + i);
 fix 14       acc := acc + integer(coeffs(coeffs'low + i) * real(samples(samples'low + i)));
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "\*" \[REAL, INTEGER return INTEGER\]
+expect ghdl no function declarations for operator "\*"
 
 case no-matching-operator-mixed-signedness
 stage types
@@ -865,9 +1114,12 @@ class no-matching-operator
 file work no-matching-operator/mixed_signedness.vhd
 top work offset_adder
 defect no-matching-operator/mixed_signedness.vhd 19
+seeded       result <= level + offset;
 fix 19       result <= signed(resize(level, 9)) + resize(offset, 9);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "\+" \[UNSIGNED, SIGNED return SIGNED\]
+expect ghdl no function declarations for operator "\+"
 
 case no-matching-operator-bit-and-logic
 stage types
@@ -875,9 +1127,12 @@ class no-matching-operator
 file work no-matching-operator/bit_and_logic.vhd
 top work irq_mask
 defect no-matching-operator/bit_and_logic.vhd 17
+seeded   active <= pending and mask;
 fix 17   active <= pending and to_stdulogicvector(mask);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "and" \[STD_ULOGIC_VECTOR, BIT_VECTOR return STD_ULOGIC_VECTOR\]
+expect ghdl no function declarations for operator "and"
 
 case no-matching-operator-record-ordering
 stage types
@@ -885,9 +1140,12 @@ class no-matching-operator
 file work no-matching-operator/record_ordering.vhd
 top work sched_check
 defect no-matching-operator/record_ordering.vhd 16
+seeded       if jobs(best) < jobs(i) then
 fix 16       if jobs(best).prio < jobs(i).prio then
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "<" \[JOB_T, JOB_T return BOOLEAN \| BIT\]
+expect ghdl no function declarations for operator "<"
 
 case no-matching-operator-logic-and-boolean
 stage types
@@ -895,9 +1153,12 @@ class no-matching-operator
 file work no-matching-operator/logic_and_boolean.vhd
 top work watchdog
 defect no-matching-operator/logic_and_boolean.vhd 23
+seeded       elsif enable and remaining = 0 then
 fix 23       elsif enable = '1' and remaining = 0 then
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "and" \[STD_ULOGIC, BOOLEAN return BOOLEAN \| BIT \| STD_ULOGIC\]
+expect ghdl no function declarations for operator "and"
 
 case no-matching-operator-report-integer
 stage types
@@ -905,9 +1166,12 @@ class no-matching-operator
 file work no-matching-operator/report_integer.vhd
 top work burst_monitor
 defect no-matching-operator/report_integer.vhd 22
+seeded           report "burst of " & beats & " beats exceeds the limit"
 fix 22           report "burst of " & integer'image(beats) & " beats exceeds the limit"
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of string literal cannot be determined from the surrounding context
+expect ghdl no function declarations for operator "&"
 
 case no-matching-overload-parity-unsigned
 stage types
@@ -915,9 +1179,12 @@ class no-matching-overload
 file work no-matching-overload/parity_unsigned.vhd
 top work parity_gen
 defect no-matching-overload/parity_unsigned.vhd 27
+seeded   par <= parity(data);
 fix 27   par <= parity(std_ulogic_vector(data));
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of actual UNSIGNED does not match formal V type STD_ULOGIC_VECTOR
+expect ghdl cannot match function "parity" with actuals
 
 case no-matching-overload-real-to-unsigned
 stage types
@@ -925,9 +1192,12 @@ class no-matching-overload
 file work no-matching-overload/real_to_unsigned.vhd
 top work pwm_ratio
 defect no-matching-overload/real_to_unsigned.vhd 19
+seeded   constant THRESHOLD : unsigned(WIDTH - 1 downto 0) := to_unsigned(DUTY * FULL, WIDTH);
 fix 19   constant THRESHOLD : unsigned(WIDTH - 1 downto 0) := to_unsigned(integer(DUTY * FULL), WIDTH);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "\*" \[REAL, REAL return NATURAL\]
+expect ghdl no overloaded function found matching "to_unsigned"
 
 case no-matching-overload-user-overloads
 stage types
@@ -935,9 +1205,12 @@ class no-matching-overload
 file work no-matching-overload/user_overloads.vhd
 top work flag_encoder
 defect no-matching-overload/user_overloads.vhd 35
+seeded   code <= encode(flag);
 fix 35   code <= encode(to_bit(flag));
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching subprogram ENCODE \[STD_ULOGIC return BIT_VECTOR\]
+expect ghdl no overloaded function found matching "encode"
 
 case no-matching-overload-resize-slv
 stage types
@@ -945,9 +1218,12 @@ class no-matching-overload
 file work no-matching-overload/resize_slv.vhd
 top work sign_extend
 defect no-matching-overload/resize_slv.vhd 24
+seeded       dout <= resize(din, OUT_BITS);
 fix 24       dout <= std_ulogic_vector(resize(signed(din), OUT_BITS));
 reject nvc analyse
 reject ghdl analyse
+expect nvc no applicable subprogram declaration for RESIZE
+expect ghdl no overloaded function found matching "resize"
 
 case no-matching-overload-edge-of-vector
 stage types
@@ -955,9 +1231,12 @@ class no-matching-overload
 file work no-matching-overload/edge_of_vector.vhd
 top work dual_capture
 defect no-matching-overload/edge_of_vector.vhd 17
+seeded     if rising_edge(clocks) then
 fix 17     if rising_edge(clocks(0)) then
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching subprogram RISING_EDGE \[STD_ULOGIC_VECTOR return BOOLEAN \| BIT \| STD_ULOGIC\]
+expect ghdl no overloaded function found matching "rising_edge"
 
 case no-matching-overload-to-integer-slv
 stage types
@@ -965,9 +1244,12 @@ class no-matching-overload
 file work no-matching-overload/to_integer_slv.vhd
 top work lookup_rom
 defect no-matching-overload/to_integer_slv.vhd 31
+seeded       data <= ROM(to_integer(addr));
 fix 31       data <= ROM(to_integer(unsigned(addr)));
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching subprogram TO_INTEGER \[STD_ULOGIC_VECTOR return INTEGER\]
+expect ghdl no overloaded function found matching "to_integer"
 
 case ambiguous-overload-result-type-only
 stage types
@@ -975,9 +1257,12 @@ class ambiguous-overload
 file work ambiguous-overload/result_type_only.vhd
 top work codec_check
 defect ambiguous-overload/result_type_only.vhd 32
+seeded   assert false report "decoded " & to_string(decode(200)) severity note;
 fix 32   assert false report "decoded " & to_string(unsigned'(decode(200))) severity note;
 reject nvc analyse
 reject ghdl analyse
+expect nvc ambiguous call to function DECODE
+expect ghdl can't resolve overload for function call, slice or indexed name
 
 case ambiguous-overload-bit-string-argument
 stage types
@@ -985,9 +1270,12 @@ class ambiguous-overload
 file work ambiguous-overload/bit_string_argument.vhd
 top work ones_check
 defect ambiguous-overload/bit_string_argument.vhd 31
+seeded   constant WEIGHT : natural := count_ones("10110010");
 fix 31   constant WEIGHT : natural := count_ones(bit_vector'("10110010"));
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of string literal cannot be determined from the surrounding context
+expect ghdl can't resolve overload for function call, slice or indexed name
 
 case ambiguous-overload-shared-literal
 stage types
@@ -995,9 +1283,12 @@ class ambiguous-overload
 file work ambiguous-overload/shared_literal.vhd
 top work panel
 defect ambiguous-overload/shared_literal.vhd 29
+seeded   stop <= severity_of(RED);
 fix 29   stop <= severity_of(lamp_t'(RED));
 reject nvc analyse
 reject ghdl analyse
+expect nvc ambiguous use of enumeration literal RED
+expect ghdl can't resolve overload for function call, slice or indexed name
 
 case ambiguous-overload-two-integer-types
 stage types
@@ -1005,9 +1296,12 @@ class ambiguous-overload
 file work ambiguous-overload/two_integer_types.vhd
 top work dma_sizing
 defect ambiguous-overload/two_integer_types.vhd 28
+seeded   constant BITS : natural := to_bits(16);
 fix 28   constant BITS : natural := to_bits(byte_count'(16));
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching subprogram TO_BITS \[universal_integer return NATURAL\]
+expect ghdl can't resolve overload for function call, slice or indexed name
 
 case ambiguous-overload-aggregate-argument
 stage types
@@ -1015,9 +1309,12 @@ class ambiguous-overload
 file work ambiguous-overload/aggregate_argument.vhd
 top work spi_stim
 defect ambiguous-overload/aggregate_argument.vhd 27
+seeded     send(('1', '0', '1', '1'), mosi, sclk);
 fix 27     send(bit_vector'('1', '0', '1', '1'), mosi, sclk);
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of aggregate cannot be determined from the surrounding context
+expect ghdl can't resolve overload for procedure call
 
 case ambiguous-overload-mask-literals
 stage types
@@ -1025,9 +1322,12 @@ class ambiguous-overload
 file work ambiguous-overload/mask_literals.vhd
 top work mask_unit
 defect ambiguous-overload/mask_literals.vhd 16
+seeded   assert (x"0F" and x"F0") = x"00" report "mask overlap" severity failure;
 fix 16   assert (std_ulogic_vector'(x"0F") and x"F0") = x"00" report "mask overlap" severity failure;
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of string literal cannot be determined from the surrounding context
+expect ghdl operator "=" is overloaded
 
 case bad-subprogram-association-missing-actual
 stage types
@@ -1035,9 +1335,12 @@ class bad-subprogram-association
 file work bad-subprogram-association/missing_actual.vhd
 top work crc16
 defect bad-subprogram-association/missing_actual.vhd 38
+seeded       crc <= crc_step(crc, data);
 fix 38       crc <= crc_step(crc, data, x"1021");
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing actual for formal parameter POLY without default value
+expect ghdl cannot match function "crc_step" with actuals
 
 case bad-subprogram-association-too-many-actuals
 stage types
@@ -1045,9 +1348,12 @@ class bad-subprogram-association
 file work bad-subprogram-association/too_many_actuals.vhd
 top work saturating_add
 defect bad-subprogram-association/too_many_actuals.vhd 25
+seeded   sum <= clip(resize(a, WIDTH + 1) + b, WIDTH);
 fix 25   sum <= clip(resize(a, WIDTH + 1) + b);
 reject nvc analyse
 reject ghdl analyse
+expect nvc too many positional parameters for subprogram CLIP \[UNSIGNED return UNSIGNED\]
+expect ghdl cannot match function "clip" with actuals
 
 case bad-subprogram-association-unknown-formal
 stage types
@@ -1055,9 +1361,12 @@ class bad-subprogram-association
 file work bad-subprogram-association/unknown_formal.vhd
 top work attenuator
 defect bad-subprogram-association/unknown_formal.vhd 31
+seeded   dout <= scale(din, shift => 3, round => true);
 fix 31   dout <= scale(din, shift => 3, saturate => true);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no possible overload of SCALE has formal ROUND
+expect ghdl cannot match function "scale" with actuals
 
 case bad-subprogram-association-formal-twice
 stage types
@@ -1065,9 +1374,12 @@ class bad-subprogram-association
 file work bad-subprogram-association/formal_twice.vhd
 top work sprite_pos
 defect bad-subprogram-association/formal_twice.vhd 24
+seeded   constant MOVED  : point := translate(ORIGIN, dx => 4, dx => 2);
 fix 24   constant MOVED  : point := translate(ORIGIN, dx => 4, dy => 2);
 reject nvc analyse
 reject ghdl analyse
+expect nvc formal parameter DX already has an associated actual
+expect ghdl cannot match function "translate" with actuals
 
 case bad-subprogram-association-expression-for-signal
 stage types
@@ -1075,9 +1387,12 @@ class bad-subprogram-association
 file work bad-subprogram-association/expression_for_signal.vhd
 top work handshake_tb
 defect bad-subprogram-association/expression_for_signal.vhd 23
+seeded     wait_high(ack and not busy, 100 ns);
 fix 23     wait_high(ack, 100 ns);
 reject nvc analyse
 reject ghdl analyse
+expect nvc actual for formal S with class SIGNAL must be a name denoting a signal
+expect ghdl signal parameter requires a signal name
 
 case bad-subprogram-association-constant-for-out
 stage types
@@ -1085,9 +1400,12 @@ class bad-subprogram-association
 file work bad-subprogram-association/constant_for_out.vhd
 top work stats_check
 defect bad-subprogram-association/constant_for_out.vhd 29
+seeded     min_max((7, -3, 12, 5), lowest, 0);
 fix 29     min_max((7, -3, 12, 5), lowest, highest);
 reject nvc analyse
 reject ghdl analyse
+expect nvc actual for formal HI with class VARIABLE must be a name denoting a variable
+expect ghdl variable parameter must be a variable
 
 case bad-aggregate-positional-then-named
 stage types
@@ -1095,9 +1413,12 @@ class bad-aggregate
 file work bad-aggregate/positional_then_named.vhd
 top work sync_word
 defect bad-aggregate/positional_then_named.vhd 13
+seeded   constant PREAMBLE : std_ulogic_vector(7 downto 0) := ('1', '0', '1', 3 => '0', others => '1');
 fix 13   constant PREAMBLE : std_ulogic_vector(7 downto 0) := ('1', '0', '1', '0', others => '1');
 reject nvc analyse
 reject ghdl analyse
+expect nvc named and positional associations cannot be mixed in array aggregates
+expect ghdl element associations must be all positional or all named
 
 case bad-aggregate-others-not-last
 stage types
@@ -1105,9 +1426,12 @@ class bad-aggregate
 file work bad-aggregate/others_not_last.vhd
 top work regs
 defect bad-aggregate/others_not_last.vhd 6
+seeded   constant RESET_REGS : reg_file_t := (others => x"0000", 0 => x"C0DE");
 fix 6   constant RESET_REGS : reg_file_t := (0 => x"C0DE", others => x"0000");
 reject nvc analyse
 reject ghdl analyse
+expect nvc named association must not follow others association in aggregate
+expect ghdl choice others should be the last alternative
 
 case bad-aggregate-unknown-element-choice
 stage types
@@ -1115,9 +1439,12 @@ class bad-aggregate
 file work bad-aggregate/unknown_element_choice.vhd
 top work reg_init
 defect bad-aggregate/unknown_element_choice.vhd 21
+seeded   constant IDLE_REQ : write_req_t := (addr => x"000", datum => x"0000_0000", strb => "0000");
 fix 21   constant IDLE_REQ : write_req_t := (addr => x"000", data => x"0000_0000", strb => "0000");
 reject nvc analyse
 reject ghdl analyse
+expect nvc record type WRITE_REQ_T has no field named DATUM
+expect ghdl record has no such element "datum"
 
 case bad-aggregate-missing-element
 stage types
@@ -1125,9 +1452,12 @@ class bad-aggregate
 file work bad-aggregate/missing_element.vhd
 top work timers
 defect bad-aggregate/missing_element.vhd 13
+seeded   constant DEFAULT_TIMER : timer_t := (period => x"03E8", compare => x"01F4");
 fix 13   constant DEFAULT_TIMER : timer_t := (period => x"03E8", compare => x"01F4", enable => '0');
 reject nvc analyse
 reject ghdl analyse
+expect nvc field ENABLE does not have a value
+expect ghdl no value for element "enable"
 
 case bad-aggregate-others-unconstrained
 stage types
@@ -1135,9 +1465,12 @@ class bad-aggregate
 file work bad-aggregate/others_unconstrained.vhd
 top work idle_detect
 defect bad-aggregate/others_unconstrained.vhd 5
+seeded   constant ALL_ZERO : std_ulogic_vector := (others => '0');
 fix 5   constant ALL_ZERO : std_ulogic_vector(31 downto 0) := (others => '0');
 reject nvc analyse
 reject ghdl analyse
+expect nvc index range of array aggregate with others choice cannot be determined from the context
+expect ghdl 'others' choice not allowed for an aggregate in this context
 
 case bad-aggregate-dynamic-choice-with-others
 stage types
@@ -1145,9 +1478,12 @@ class bad-aggregate
 file work bad-aggregate/dynamic_choice_with_others.vhd
 top work one_hot_decoder
 defect bad-aggregate/dynamic_choice_with_others.vhd 19
+seeded       onehot := (sel => '1', others => '0');
 fix 19       onehot := (others => '0'); onehot(sel) := '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc a choice that is not locally static is allowed only if the array aggregate contains a single element
+expect ghdl not static choice exclude others choice
 
 case unknown-record-element-typo-in-process
 stage types
@@ -1155,9 +1491,12 @@ class unknown-record-element
 file work unknown-record-element/typo_in_process.vhd
 top work frame_filter
 defect unknown-record-element/typo_in_process.vhd 26
+seeded       if frame.crc_ok and frame.lenght <= MAX_LEN then
 fix 26       if frame.crc_ok and frame.length <= MAX_LEN then
 reject nvc analyse
 reject ghdl analyse
+expect nvc record type FRAME_T has no field named LENGHT
+expect ghdl no element "lenght" in record type "frame_t"
 
 case unknown-record-element-port-record-field
 stage types
@@ -1165,9 +1504,12 @@ class unknown-record-element
 file work unknown-record-element/port_record_field.vhd
 top work wb_slave
 defect unknown-record-element/port_record_field.vhd 27
+seeded       ack <= m.cyc and m.strobe;
 fix 27       ack <= m.cyc and m.stb;
 reject nvc analyse
 reject ghdl analyse
+expect nvc record type WB_MASTER_T has no field named STROBE
+expect ghdl no element "strobe" in record type "wb_master_t"
 
 case unknown-record-element-function-result-field
 stage types
@@ -1175,9 +1517,12 @@ class unknown-record-element
 file work unknown-record-element/function_result_field.vhd
 top work baud_split
 defect unknown-record-element/function_result_field.vhd 19
+seeded     r.valid     := true;
 fix 19     null;
 reject nvc analyse
 reject ghdl analyse
+expect nvc record type QUOT_REM_T has no field named VALID
+expect ghdl no element "valid" in record type "quot_rem_t"
 
 case unknown-record-element-nested-record
 stage types
@@ -1185,9 +1530,12 @@ class unknown-record-element
 file work unknown-record-element/nested_record.vhd
 top work ddr_ctrl
 defect unknown-record-element/nested_record.vhd 26
+seeded   constant SETUP_CYCLES : natural := cycles(PART.timing.setup, CLOCK_NS);
 fix 26   constant SETUP_CYCLES : natural := cycles(PART.timing.setup_ns, CLOCK_NS);
 reject nvc analyse
 reject ghdl analyse
+expect nvc record type CYCLES_T has no field named SETUP
+expect ghdl no element "setup" in record type "cycles_t"
 
 case unknown-record-element-array-of-records
 stage types
@@ -1195,9 +1543,12 @@ class unknown-record-element
 file work unknown-record-element/array_of_records.vhd
 top work csr_bank
 defect unknown-record-element/array_of_records.vhd 26
+seeded       csrs(sel).value   <= wdata;
 fix 26       csrs(sel).val     <= wdata;
 reject nvc analyse
 reject ghdl analyse
+expect nvc record type CSR_T has no field named VALUE
+expect ghdl no element "value" in record type "csr_t"
 
 case unknown-record-element-linked-list-field
 stage types
@@ -1205,9 +1556,12 @@ class unknown-record-element
 file work unknown-record-element/linked_list_field.vhd
 top work event_queue
 defect unknown-record-element/linked_list_field.vhd 23
+seeded       node  := node.nxt;
 fix 23       node  := node.next_node;
 reject nvc analyse
 reject ghdl analyse
+expect nvc record type EVENT_T has no field named NXT
+expect ghdl no element "nxt" in record type "event_t"
 
 case bad-indexing-one-index-on-matrix
 stage types
@@ -1215,9 +1569,12 @@ class bad-indexing
 file work bad-indexing/one_index_on_matrix.vhd
 top work frame_buffer
 defect bad-indexing/one_index_on_matrix.vhd 26
+seeded     line <= pixels(row);
 fix 26     for c in 0 to COLS - 1 loop line(c) <= pixels(row, c); end loop;
 reject nvc analyse
 reject ghdl analyse
+expect nvc prefix of indexed name has 2 dimensions but 1 indices given
+expect ghdl number of indexes mismatches array dimension
 
 case bad-indexing-index-on-integer
 stage types
@@ -1225,9 +1582,12 @@ class bad-indexing
 file work bad-indexing/index_on_integer.vhd
 top work divider_tick
 defect bad-indexing/index_on_integer.vhd 25
+seeded   phase <= '1' when count(0) = 1 else '0';
 fix 25   phase <= '1' when count mod 2 = 1 else '0';
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot index non-array type NATURAL
+expect ghdl type of prefix is not an array
 
 case bad-indexing-slice-of-record
 stage types
@@ -1235,9 +1595,12 @@ class bad-indexing
 file work bad-indexing/slice_of_record.vhd
 top work ip_version
 defect bad-indexing/slice_of_record.vhd 29
+seeded       v4 <= '1' when hdr(3 downto 0) = "0100" else '0';
 fix 29       v4 <= '1' when hdr.version = "0100" else '0';
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of string literal cannot be determined from the surrounding context
+expect ghdl type of prefix is not an array
 
 case bad-indexing-three-indices
 stage types
@@ -1245,9 +1608,12 @@ class bad-indexing
 file work bad-indexing/three_indices.vhd
 top work colour_map
 defect bad-indexing/three_indices.vhd 9
+seeded     return (c(r, g) + c(g, b, r)) / 2;
 fix 9     return (c(r, g) + c(g, b)) / 2;
 reject nvc analyse
 reject ghdl analyse
+expect nvc prefix of indexed name has 2 dimensions but 3 indices given
+expect ghdl number of indexes mismatches array dimension
 
 case bad-indexing-enum-index-into-integer-array
 stage types
@@ -1255,9 +1621,12 @@ class bad-indexing
 file work bad-indexing/enum_index_into_integer_array.vhd
 top work phase_timer
 defect bad-indexing/enum_index_into_integer_array.vhd 21
+seeded       if elapsed >= DURATIONS(phase) then
 fix 21       if elapsed >= DURATIONS(phase_t'pos(phase)) then
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of index PHASE_T does not match type of array dimension INTEGER
+expect ghdl can't match "phase" with type integer
 
 case bad-indexing-index-on-scalar-port
 stage types
@@ -1265,9 +1634,12 @@ class bad-indexing
 file work bad-indexing/index_on_scalar_port.vhd
 top work reset_sync
 defect bad-indexing/index_on_scalar_port.vhd 18
+seeded     if arst_n(0) = '0' then
 fix 18     if arst_n = '0' then
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot index non-array type STD_ULOGIC
+expect ghdl type of prefix is not an array
 
 case illegal-conversion-integer-of-vector
 stage types
@@ -1275,9 +1647,12 @@ class illegal-conversion
 file work illegal-conversion/integer_of_vector.vhd
 top work gpio_dir
 defect illegal-conversion/integer_of_vector.vhd 18
+seeded       pin <= integer(code);
 fix 18       pin <= to_integer(unsigned(code));
 reject nvc analyse
 reject ghdl analyse
+expect nvc conversion only allowed between closely related types
+expect ghdl conversion allowed only between closely related types
 
 case illegal-conversion-unsigned-of-integer
 stage types
@@ -1285,9 +1660,12 @@ class illegal-conversion
 file work illegal-conversion/unsigned_of_integer.vhd
 top work tone_gen
 defect illegal-conversion/unsigned_of_integer.vhd 14
+seeded   constant INCREMENT : unsigned(WIDTH - 1 downto 0) := unsigned(STEP);
 fix 14   constant INCREMENT : unsigned(WIDTH - 1 downto 0) := to_unsigned(STEP, WIDTH);
 reject nvc analyse
 reject ghdl analyse
+expect nvc conversion only allowed between closely related types
+expect ghdl conversion allowed only between closely related types
 
 case illegal-conversion-qualified-bad-literal
 stage types
@@ -1295,9 +1673,12 @@ class illegal-conversion
 file work illegal-conversion/qualified_bad_literal.vhd
 top work tri_buffer
 defect illegal-conversion/qualified_bad_literal.vhd 15
+seeded   constant RELEASED : std_ulogic := std_ulogic'('2');
 fix 15   constant RELEASED : std_ulogic := std_ulogic'('Z');
 reject nvc analyse
 reject ghdl analyse
+expect nvc operand of qualified expression must have type STD_ULOGIC
+expect ghdl can't match character literal '2' with type STD_ULOGIC
 
 case illegal-conversion-record-to-record
 stage types
@@ -1305,9 +1686,12 @@ class illegal-conversion
 file work illegal-conversion/record_to_record.vhd
 top work cfg_bridge
 defect illegal-conversion/record_to_record.vhd 20
+seeded   constant SPI_CFG  : spi_cfg_t  := spi_cfg_t(UART_CFG);
 fix 20   constant SPI_CFG  : spi_cfg_t  := (baud => UART_CFG.baud, parity => UART_CFG.parity);
 reject nvc analyse
 reject ghdl analyse
+expect nvc conversion only allowed between closely related types
+expect ghdl conversion allowed only between closely related types
 
 case illegal-conversion-enum-to-enum
 stage types
@@ -1315,9 +1699,12 @@ class illegal-conversion
 file work illegal-conversion/enum_to_enum.vhd
 top work fan_ctrl
 defect illegal-conversion/enum_to_enum.vhd 19
+seeded       level <= level_t(mode);
 fix 19       level <= level_t'val(mode_t'pos(mode));
 reject nvc analyse
 reject ghdl analyse
+expect nvc conversion only allowed between closely related types
+expect ghdl conversion allowed only between closely related types
 
 case illegal-conversion-bit-of-logic-vector
 stage types
@@ -1325,9 +1712,12 @@ class illegal-conversion
 file work illegal-conversion/bit_of_logic_vector.vhd
 top work crc_feed
 defect illegal-conversion/bit_of_logic_vector.vhd 17
+seeded       shreg <= bit_vector(data);
 fix 17       shreg <= to_bitvector(data);
 reject nvc analyse
 reject ghdl analyse
+expect nvc conversion only allowed between closely related types
+expect ghdl conversion allowed only between closely related types
 
 case attribute-misuse-event-on-variable
 stage types
@@ -1335,9 +1725,12 @@ class attribute-misuse
 file work attribute-misuse/event_on_variable.vhd
 top work edge_counter
 defect attribute-misuse/event_on_variable.vhd 19
+seeded       if last'event then
 fix 19       if last /= din then
 reject nvc analyse
 reject ghdl analyse
+expect nvc prefix of attribute EVENT must denote a signal
+expect ghdl prefix of "event" attribute must denote a signal
 
 case attribute-misuse-length-of-scalar
 stage types
@@ -1345,9 +1738,12 @@ class attribute-misuse
 file work attribute-misuse/length_of_scalar.vhd
 top work shift_reg
 defect attribute-misuse/length_of_scalar.vhd 13
+seeded   assert index'length = DEPTH report "tap index too narrow" severity failure;
 fix 13   assert taps'length = DEPTH report "tap index too narrow" severity failure;
 reject nvc analyse
 reject ghdl analyse
+expect nvc prefix of attribute 'LENGTH must be an array but have type NATURAL
+expect ghdl object prefix must be an array
 
 case attribute-misuse-range-of-unconstrained-type
 stage types
@@ -1355,9 +1751,12 @@ class attribute-misuse
 file work attribute-misuse/range_of_unconstrained_type.vhd
 top work lane_monitor
 defect attribute-misuse/range_of_unconstrained_type.vhd 12
+seeded     for i in lane_array'range loop
 fix 12     for i in l'range loop
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot use attribute 'RANGE with unconstrained array type LANE_ARRAY
+expect ghdl prefix type is not constrained
 
 case attribute-misuse-image-of-array
 stage types
@@ -1365,9 +1764,12 @@ class attribute-misuse
 file work attribute-misuse/image_of_array.vhd
 top work bus_logger
 defect attribute-misuse/image_of_array.vhd 17
+seeded       report "beat " & std_ulogic_vector'image(data) severity note;
 fix 17       report "beat " & to_hstring(data) severity note;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot use attribute 'IMAGE with non-scalar type STD_ULOGIC_VECTOR
+expect ghdl prefix of "image" attribute must be a scalar type
 
 case attribute-misuse-high-of-record
 stage types
@@ -1375,9 +1777,12 @@ class attribute-misuse
 file work attribute-misuse/high_of_record.vhd
 top work sensor_trim
 defect attribute-misuse/high_of_record.vhd 6
+seeded   constant MAX_OFFSET : integer := calib_t'high;
 fix 6   constant MAX_OFFSET : integer := 1023;
 reject nvc analyse
 reject ghdl analyse
+expect nvc prefix does not have attribute HIGH
+expect ghdl prefix of "high" attribute must denote a constrained array subtype
 
 case attribute-misuse-succ-of-real
 stage types
@@ -1385,9 +1790,12 @@ class attribute-misuse
 file work attribute-misuse/succ_of_real.vhd
 top work agc_step
 defect attribute-misuse/succ_of_real.vhd 10
+seeded       return gain_t'succ(g);
 fix 10       return minimum(g + 0.5, gain_t'high);
 reject nvc analyse
 reject ghdl analyse
+expect nvc prefix of attribute 'SUCC must be a discrete or physical type
+expect ghdl prefix of "succ" attribute must be discrete or physical type
 
 case target-class-violation-constant-threshold
 stage types
@@ -1395,9 +1803,12 @@ class target-class-violation
 file work target-class-violation/constant_threshold.vhd
 top work pwm_gen
 defect target-class-violation/constant_threshold.vhd 24
+seeded         DUTY_MAX := limit;
 fix 24         limit := DUTY_MAX - 1;
 reject nvc analyse
 reject ghdl analyse
+expect nvc target of variable assignment must be a variable name or aggregate
+expect ghdl constant "DUTY_MAX" is not a variable to be assigned
 
 case target-class-violation-generic-depth
 stage types
@@ -1405,9 +1816,12 @@ class target-class-violation
 file work target-class-violation/generic_depth.vhd
 top work line_buffer
 defect target-class-violation/generic_depth.vhd 26
+seeded         DEPTH := fill;
 fix 26         fill := DEPTH;
 reject nvc analyse
 reject ghdl analyse
+expect nvc target of variable assignment must be a variable name or aggregate
+expect ghdl generic "DEPTH" is not a variable to be assigned
 
 case target-class-violation-loop-parameter
 stage types
@@ -1415,9 +1829,12 @@ class target-class-violation
 file work target-class-violation/loop_parameter.vhd
 top work popcount
 defect target-class-violation/loop_parameter.vhd 20
+seeded         i := i + 1;
 fix 20         ones := ones + 1;
 reject nvc analyse
 reject ghdl analyse
+expect nvc target of variable assignment must be a variable name or aggregate
+expect ghdl constant "i" is not a variable to be assigned
 
 case target-class-violation-variable-with-signal-symbol
 stage types
@@ -1425,9 +1842,12 @@ class target-class-violation
 file work target-class-violation/variable_with_signal_symbol.vhd
 top work mac8
 defect target-class-violation/variable_with_signal_symbol.vhd 23
+seeded         acc <= acc + a * b;
 fix 23         acc := acc + a * b;
 reject nvc analyse
 reject ghdl analyse
+expect nvc variable ACC is not a valid target of signal assignment
+expect ghdl target \(variable "acc"\) is not a signal
 
 case target-class-violation-signal-with-variable-symbol
 stage types
@@ -1435,27 +1855,36 @@ class target-class-violation
 file work target-class-violation/signal_with_variable_symbol.vhd
 top work edge_detect
 defect target-class-violation/signal_with_variable_symbol.vhd 19
+seeded       rise := sig and not last;
 fix 19       rise <= sig and not last;
 reject nvc analyse
 reject ghdl analyse
+expect nvc target of variable assignment must be a variable name or aggregate
+expect ghdl port "rise" is not a variable to be assigned
 
 case target-class-violation-in-parameter
 stage types
 class target-class-violation
 file work target-class-violation/in_parameter.vhd
 defect target-class-violation/in_parameter.vhd 9
+seeded     weight := total + weight;
 fix 9     total := total + weight;
 reject nvc analyse
 reject ghdl analyse
+expect nvc target of variable assignment must be a variable name or aggregate
+expect ghdl constant interface "weight" is not a variable to be assigned
 
 case target-class-violation-record-constant-field
 stage types
 class target-class-violation
 file work target-class-violation/record_constant_field.vhd
 defect target-class-violation/record_constant_field.vhd 19
+seeded       DEFAULT_CFG.parity := odd;
 fix 19       cfg.parity := odd;
 reject nvc analyse
 reject ghdl analyse
+expect nvc target of variable assignment must be a variable name or aggregate
+expect ghdl target is not a variable name
 
 case target-class-violation-concurrent-to-constant
 stage types
@@ -1463,9 +1892,12 @@ class target-class-violation
 file work target-class-violation/concurrent_to_constant.vhd
 top work status_leds
 defect target-class-violation/concurrent_to_constant.vhd 25
+seeded   OFF <= ready;
 fix 25   leds(0) <= ready;
 reject nvc analyse
 reject ghdl analyse
+expect nvc constant OFF is not a valid target of signal assignment
+expect ghdl target \(constant "OFF"\) is not a signal
 
 case target-class-violation-generate-parameter
 stage types
@@ -1473,9 +1905,12 @@ class target-class-violation
 file work target-class-violation/generate_parameter.vhd
 top work bit_reverse
 defect target-class-violation/generate_parameter.vhd 19
+seeded       i := WIDTH - 1 - i;
 fix 19       rev(WIDTH - 1 - i) <= vec(i);
 reject nvc analyse
 reject ghdl analyse
+expect nvc target of variable assignment must be a variable name or aggregate
+expect ghdl constant "i" is not a variable to be assigned
 
 case port-mode-violation-write-in-port
 stage types
@@ -1483,9 +1918,12 @@ class port-mode-violation
 file work port-mode-violation/write_in_port.vhd
 top work debounce
 defect port-mode-violation/write_in_port.vhd 25
+seeded         button <= sample;
 fix 25         stable <= sample;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot assign to input port BUTTON
+expect ghdl port "button" can't be assigned
 
 case port-mode-violation-in-port-signal-parameter
 stage types
@@ -1493,9 +1931,12 @@ class port-mode-violation
 file work port-mode-violation/in_port_signal_parameter.vhd
 top work handshake
 defect port-mode-violation/in_port_signal_parameter.vhd 23
+seeded     pulse(ack);
 fix 23     pulse(ack_int);
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot associate port ACK of mode IN with formal LINE of mode OUT
+expect ghdl cannot associate an in object with out signal interface "line"
 
 case port-mode-violation-linkage-read
 stage types
@@ -1503,9 +1944,12 @@ class port-mode-violation
 file work port-mode-violation/linkage_read.vhd
 top work adc_front
 defect port-mode-violation/linkage_read.vhd 17
+seeded   ref_ok <= vref;
 fix 17   ref_ok <= enable;
 reject nvc analyse
 reject ghdl analyse
+expect nvc linkage port VREF may not be read except as an actual corresponding to an interface of mode linkage
+expect ghdl port "vref" cannot be read
 
 case port-mode-violation-out-formal-to-in-port
 stage types
@@ -1513,9 +1957,12 @@ class port-mode-violation
 file work port-mode-violation/out_formal_to_in_port.vhd
 top work sync_top
 defect port-mode-violation/out_formal_to_in_port.vhd 35
+seeded     port map (clk => clk, d => async_in, q => ready);
 fix 35     port map (clk => clk, d => async_in, q => synced);
 reject nvc analyse
 reject ghdl analyse
+expect nvc port READY with mode IN cannot be associated with formal port Q with mode OUT
+expect ghdl cannot associate out port "q" with actual port "ready" of mode in
 
 case port-mode-violation-record-in-port-element
 stage types
@@ -1523,9 +1970,12 @@ class port-mode-violation
 file work port-mode-violation/record_in_port_element.vhd
 top work apb_slave
 defect port-mode-violation/record_in_port_element.vhd 41
+seeded         req.ack <= '1';
 fix 41         resp.ready <= '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot assign to input port REQ
+expect ghdl port "req" can't be assigned
 
 case port-mode-violation-inout-formal-to-in-port
 stage types
@@ -1533,9 +1983,12 @@ class port-mode-violation
 file work port-mode-violation/inout_formal_to_in_port.vhd
 top work pad_ring
 defect port-mode-violation/inout_formal_to_in_port.vhd 33
+seeded     port map (oe => oe, o => o, pad => sense);
 fix 33     port map (oe => oe, o => o, pad => pad_int);
 reject nvc analyse
 reject ghdl analyse
+expect nvc port SENSE with mode IN cannot be associated with formal port PAD with mode INOUT
+expect ghdl cannot associate inout port "pad" with actual port "sense" of mode in
 
 case port-mode-violation-generate-writes-in-port
 stage types
@@ -1543,9 +1996,12 @@ class port-mode-violation
 file work port-mode-violation/generate_writes_in_port.vhd
 top work lane_mask
 defect port-mode-violation/generate_writes_in_port.vhd 21
+seeded       data(i) <= masked(i) and mask(i);
 fix 21       masked(i) <= data(i) and mask(i);
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot assign to input port DATA
+expect ghdl port "data" can't be assigned
 
 case port-mode-violation-in-port-variable-update
 stage types
@@ -1553,9 +2009,12 @@ class port-mode-violation
 file work port-mode-violation/in_port_variable_update.vhd
 top work frame_counter
 defect port-mode-violation/in_port_variable_update.vhd 27
+seeded         advance(frames);
 fix 27         seen := frames;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot associate port FRAMES of mode IN with formal COUNT of mode INOUT
+expect ghdl cannot associate an in object with inout signal interface "count"
 
 case purity-violation-signal-assign-in-function
 stage types
@@ -1563,18 +2022,24 @@ class purity-violation
 file work purity-violation/signal_assign_in_function.vhd
 top work parity_gen
 defect purity-violation/signal_assign_in_function.vhd 20
+seeded       last_bit <= d(i);
 fix 20       result := result xor d(i);
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot reference signal LAST_BIT in pure function EVEN_PARITY
+expect ghdl signal "last_bit" is not a formal parameter
 
 case purity-violation-pure-calls-impure
 stage types
 class purity-violation
 file work purity-violation/pure_calls_impure.vhd
 defect purity-violation/pure_calls_impure.vhd 24
+seeded     return next_value;
 fix 24     return scramble(seed);
 reject nvc analyse
 reject ghdl analyse
+expect nvc pure function FIRST_VALUES cannot call impure function NEXT_VALUE
+expect ghdl pure function "first_values" cannot call \(impure\) function "next_value"
 
 case purity-violation-outer-signal-read
 stage types
@@ -1582,18 +2047,24 @@ class purity-violation
 file work purity-violation/outer_signal_read.vhd
 top work gated_and
 defect purity-violation/outer_signal_read.vhd 18
+seeded     return a and b and gate;
 fix 18     return a and b;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot reference signal GATE in pure function MASKED
+expect ghdl reference to signal "gate" violate pure rule for function "masked"
 
 case purity-violation-shared-variable-in-pure
 stage types
 class purity-violation
 file work purity-violation/shared_variable_in_pure.vhd
 defect purity-violation/shared_variable_in_pure.vhd 28
+seeded     return credits.available;
 fix 28     return limit;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot reference variable CREDITS in pure function BUDGET
+expect ghdl pure function "budget" cannot call \(impure\) function "available"
 
 case purity-violation-impure-method-in-pure
 stage types
@@ -1601,9 +2072,12 @@ class purity-violation
 file work purity-violation/impure_method_in_pure.vhd
 top work id_alloc
 defect purity-violation/impure_method_in_pure.vhd 30
+seeded     return pool.grab;
 fix 30     return base + 1;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot reference variable POOL in pure function SUCCESSOR
+expect ghdl pure function "successor" cannot call \(impure\) function "grab"
 
 case purity-violation-procedure-with-signal-in-pure
 stage types
@@ -1611,9 +2085,12 @@ class purity-violation
 file work purity-violation/procedure_with_signal_in_pure.vhd
 top work alarm_unit
 defect purity-violation/procedure_with_signal_in_pure.vhd 26
+seeded         raise(flag);
 fix 26         hits := hits + 1;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot reference signal FLAG in pure function OVER_LIMIT
+expect ghdl signal "flag" is not a formal parameter
 
 case purity-violation-process-variable-in-pure
 stage types
@@ -1621,18 +2098,24 @@ class purity-violation
 file work purity-violation/process_variable_in_pure.vhd
 top work run_length
 defect purity-violation/process_variable_in_pure.vhd 20
+seeded       return v = last;
 fix 20       return v = prev;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot reference variable LAST in pure function REPEATS
+expect ghdl reference to variable "last" violate pure rule for function "repeats"
 
 case wait-misuse-wait-in-function
 stage types
 class wait-misuse
 file work wait-misuse/wait_in_function.vhd
 defect wait-misuse/wait_in_function.vhd 14
+seeded     wait for SETUP;
 fix 14     null;
 reject nvc analyse
 reject ghdl analyse
+expect nvc wait statement not allowed in function body
+expect ghdl wait statement not allowed in a function subprogram
 
 case wait-misuse-wait-in-sensitized-process
 stage types
@@ -1640,18 +2123,24 @@ class wait-misuse
 file work wait-misuse/wait_in_sensitized_process.vhd
 top work shift_out
 defect wait-misuse/wait_in_sensitized_process.vhd 22
+seeded         wait until load = '0';
 fix 22         null;
 reject nvc analyse
 reject ghdl analyse
+expect nvc wait statement not allowed in process with sensitvity list
+expect ghdl wait statement not allowed in a sensitized process
 
 case wait-misuse-waiting-procedure-in-function
 stage types
 class wait-misuse
 file work wait-misuse/waiting_procedure_in_function.vhd
 defect wait-misuse/waiting_procedure_in_function.vhd 25
+seeded     settle;
 fix 25     settle_count := settle_count + 1;
 reject nvc analyse
 reject ghdl analyse
+expect nvc function READ_TEMPERATURE cannot call procedure SETTLE which contains a wait statement
+expect ghdl function "read_temperature" must not contain wait statement, but calls
 
 case wait-misuse-wait-in-process-all
 stage types
@@ -1659,18 +2148,24 @@ class wait-misuse
 file work wait-misuse/wait_in_process_all.vhd
 top work mux4
 defect wait-misuse/wait_in_process_all.vhd 26
+seeded     wait for 1 ns;
 fix 26     null;
 reject nvc analyse
 reject ghdl analyse
+expect nvc wait statement not allowed in process with sensitvity list
+expect ghdl wait statement not allowed in a sensitized process
 
 case wait-misuse-wait-in-protected-function
 stage types
 class wait-misuse
 file work wait-misuse/wait_in_protected_function.vhd
 defect wait-misuse/wait_in_protected_function.vhd 29
+seeded       wait on depth;
 fix 29       return depth;
 reject nvc analyse
 reject ghdl analyse
+expect nvc wait statement not allowed in protected subprogram body
+expect ghdl wait statement not allowed in a function subprogram
 
 case wait-misuse-wait-in-generate-process
 stage types
@@ -1678,9 +2173,12 @@ class wait-misuse
 file work wait-misuse/wait_in_generate_process.vhd
 top work req_sync
 defect wait-misuse/wait_in_generate_process.vhd 24
+seeded       wait until req(i) = '1';
 fix 24       null;
 reject nvc analyse
 reject ghdl analyse
+expect nvc wait statement not allowed in process with sensitvity list
+expect ghdl wait statement not allowed in a sensitized process
 
 case wait-misuse-wait-in-process-local-function
 stage types
@@ -1688,9 +2186,12 @@ class wait-misuse
 file work wait-misuse/wait_in_process_local_function.vhd
 top work spi_sampler
 defect wait-misuse/wait_in_process_local_function.vhd 21
+seeded       wait until rising_edge(sclk);
 fix 21       return sdi = '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc wait statement not allowed in function body
+expect ghdl wait statement not allowed in a function subprogram
 
 case wait-misuse-wait-in-architecture-impure-function
 stage types
@@ -1698,27 +2199,36 @@ class wait-misuse
 file work wait-misuse/wait_in_architecture_impure_function.vhd
 top work bus_probe
 defect wait-misuse/wait_in_architecture_impure_function.vhd 15
+seeded     wait until strobe = '1';
 fix 15     return data;
 reject nvc analyse
 reject ghdl analyse
+expect nvc wait statement not allowed in function body
+expect ghdl wait statement not allowed in a function subprogram
 
 case return-misuse-value-in-procedure
 stage types
 class return-misuse
 file work return-misuse/value_in_procedure.vhd
 defect return-misuse/value_in_procedure.vhd 18
+seeded         return i;
 fix 18         return;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot return a value from a procedure
+expect ghdl return in a procedure can't have an expression
 
 case return-misuse-bare-return-in-function
 stage types
 class return-misuse
 file work return-misuse/bare_return_in_function.vhd
 defect return-misuse/bare_return_in_function.vhd 15
+seeded       return;
 fix 15       return acc;
 reject nvc analyse
 reject ghdl analyse
+expect nvc return in function must have an expression
+expect ghdl return in a function must have an expression
 
 case return-misuse-return-in-process
 stage types
@@ -1726,27 +2236,36 @@ class return-misuse
 file work return-misuse/return_in_process.vhd
 top work watchdog
 defect return-misuse/return_in_process.vhd 21
+seeded         return;
 fix 21         null;
 reject nvc analyse
 reject ghdl analyse
+expect nvc return statement not allowed outside subprogram
+expect ghdl return statement not allowed in a process
 
 case return-misuse-value-in-protected-procedure
 stage types
 class return-misuse
 file work return-misuse/value_in_protected_procedure.vhd
 defect return-misuse/value_in_protected_procedure.vhd 20
+seeded         return count;
 fix 20         return;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot return a value from a procedure
+expect ghdl return in a procedure can't have an expression
 
 case return-misuse-bare-return-in-protected-function
 stage types
 class return-misuse
 file work return-misuse/bare_return_in_protected_function.vhd
 defect return-misuse/bare_return_in_protected_function.vhd 27
+seeded         return;
 fix 27         return 0;
 reject nvc analyse
 reject ghdl analyse
+expect nvc return in function must have an expression
+expect ghdl return in a function must have an expression
 
 case return-misuse-value-in-nested-procedure
 stage types
@@ -1754,9 +2273,12 @@ class return-misuse
 file work return-misuse/value_in_nested_procedure.vhd
 top work min_finder
 defect return-misuse/value_in_nested_procedure.vhd 19
+seeded         return best;
 fix 19         return;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot return a value from a procedure
+expect ghdl return in a procedure can't have an expression
 
 case return-misuse-value-in-generic-procedure
 stage types
@@ -1764,9 +2286,12 @@ class return-misuse
 file work return-misuse/value_in_generic_procedure.vhd
 top work sorter
 defect return-misuse/value_in_generic_procedure.vhd 14
+seeded       return a;
 fix 14       return;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot return a value from a procedure
+expect ghdl return in a procedure can't have an expression
 
 case sensitivity-misuse-constant-in-list
 stage types
@@ -1774,9 +2299,12 @@ class sensitivity-misuse
 file work sensitivity-misuse/constant_in_list.vhd
 top work reset_sync
 defect sensitivity-misuse/constant_in_list.vhd 17
+seeded   sync : process (clk, ASSERTED) is
 fix 17   sync : process (clk, arst) is
 reject nvc analyse
 reject ghdl analyse
+expect nvc name ASSERTED in sensitivity list is not a signal
+expect ghdl "ASSERTED" is neither a signal nor a port
 
 case sensitivity-misuse-generic-in-list
 stage types
@@ -1784,9 +2312,12 @@ class sensitivity-misuse
 file work sensitivity-misuse/generic_in_list.vhd
 top work blinker
 defect sensitivity-misuse/generic_in_list.vhd 20
+seeded   flash : process (clk, RATE_HZ) is
 fix 20   flash : process (clk) is
 reject nvc analyse
 reject ghdl analyse
+expect nvc name RATE_HZ in sensitivity list is not a signal
+expect ghdl "RATE_HZ" is neither a signal nor a port
 
 case sensitivity-misuse-shared-variable-in-list
 stage types
@@ -1794,9 +2325,12 @@ class sensitivity-misuse
 file work sensitivity-misuse/shared_variable_in_list.vhd
 top work event_counter
 defect sensitivity-misuse/shared_variable_in_list.vhd 32
+seeded   tally : process (clk, hits) is
 fix 32   tally : process (clk) is
 reject nvc analyse
 reject ghdl analyse
+expect nvc name HITS in sensitivity list is not a signal
+expect ghdl "hits" is neither a signal nor a port
 
 case sensitivity-misuse-function-call-in-list
 stage types
@@ -1804,9 +2338,12 @@ class sensitivity-misuse
 file work sensitivity-misuse/function_call_in_list.vhd
 top work zero_flag
 defect sensitivity-misuse/function_call_in_list.vhd 16
+seeded   flag : process (to_integer(value)) is
 fix 16   flag : process (value) is
 reject nvc analyse
 reject ghdl analyse
+expect nvc name in sensitivity list is not a static signal name
+expect ghdl a sensitivity element must be a signal name
 
 case sensitivity-misuse-wait-on-variable
 stage types
@@ -1814,9 +2351,12 @@ class sensitivity-misuse
 file work sensitivity-misuse/wait_on_variable.vhd
 top work bus_monitor
 defect sensitivity-misuse/wait_on_variable.vhd 17
+seeded     wait on beats;
 fix 17     wait on valid;
 reject nvc analyse
 reject ghdl analyse
+expect nvc name BEATS in sensitivity list is not a signal
+expect ghdl "beats" is neither a signal nor a port
 
 case sensitivity-misuse-event-attribute-in-list
 stage types
@@ -1824,18 +2364,24 @@ class sensitivity-misuse
 file work sensitivity-misuse/event_attribute_in_list.vhd
 top work ddr_capture
 defect sensitivity-misuse/event_attribute_in_list.vhd 15
+seeded   capture : process (clk'event) is
 fix 15   capture : process (clk) is
 reject nvc analyse
 reject ghdl analyse
+expect nvc name in sensitivity list is not a static signal name
+expect ghdl a sensitivity element must be a signal name
 
 case sensitivity-misuse-wait-on-parameter-constant
 stage types
 class sensitivity-misuse
 file work sensitivity-misuse/wait_on_parameter_constant.vhd
 defect sensitivity-misuse/wait_on_parameter_constant.vhd 22
+seeded     wait on level until clk = '1';
 fix 22     wait on clk until clk = '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc name LEVEL in sensitivity list is not a signal
+expect ghdl "level" is neither a signal nor a port
 
 case sensitivity-misuse-type-name-in-list
 stage types
@@ -1843,9 +2389,12 @@ class sensitivity-misuse
 file work sensitivity-misuse/type_name_in_list.vhd
 top work fsm_out
 defect sensitivity-misuse/type_name_in_list.vhd 27
+seeded   decode : process (state_t) is
 fix 27   decode : process (state) is
 reject nvc analyse
 reject ghdl analyse
+expect nvc invalid use of type STATE_T
+expect ghdl a sensitivity element must be a signal name
 
 case physical-type-misuse-integer-for-time
 stage types
@@ -1853,18 +2402,24 @@ class physical-type-misuse
 file work physical-type-misuse/integer_for_time.vhd
 top work clock_gen
 defect physical-type-misuse/integer_for_time.vhd 13
+seeded   constant PERIOD : time := 10;
 fix 13   constant PERIOD : time := 10 ns;
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of initial value universal_integer does not match type of declaration TIME
+expect ghdl can't match integer literal with type physical type "time"
 
 case physical-type-misuse-foreign-unit
 stage types
 class physical-type-misuse
 file work physical-type-misuse/foreign_unit.vhd
 defect physical-type-misuse/foreign_unit.vhd 16
+seeded   constant TRACE_LENGTH : distance := 120 ns_unit;
 fix 16   constant TRACE_LENGTH : distance := 120 mm;
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of initial value FLIGHT_TIME does not match type of declaration DISTANCE
+expect ghdl can't match physical literal with type physical type "distance"
 
 case physical-type-misuse-time-times-time
 stage types
@@ -1872,9 +2427,12 @@ class physical-type-misuse
 file work physical-type-misuse/time_times_time.vhd
 top work energy_meter
 defect physical-type-misuse/time_times_time.vhd 24
+seeded       energy <= energy + active * active;
 fix 24       energy <= energy + active / 1 ns * POWER_MW;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "\*" \[TIME, TIME return INTEGER\]
+expect ghdl no function declarations for operator "\*"
 
 case physical-type-misuse-time-plus-integer
 stage types
@@ -1882,9 +2440,12 @@ class physical-type-misuse
 file work physical-type-misuse/time_plus_integer.vhd
 top work pulse_stretch
 defect physical-type-misuse/time_plus_integer.vhd 18
+seeded     deadline := now + 50;
 fix 18     deadline := now + HOLD;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "\+" \[DELAY_LENGTH, universal_integer return TIME\]
+expect ghdl no function declarations for operator "\+"
 
 case physical-type-misuse-integer-ratio-as-time
 stage types
@@ -1892,9 +2453,12 @@ class physical-type-misuse
 file work physical-type-misuse/integer_ratio_as_time.vhd
 top work baud_timer
 defect physical-type-misuse/integer_ratio_as_time.vhd 16
+seeded   constant HALF : time := PERIOD / 2 ns;
 fix 16   constant HALF : time := PERIOD / 2;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "/" \[TIME, TIME return TIME\]
+expect ghdl no function declarations for operator "/"
 
 case physical-type-misuse-wait-for-integer
 stage types
@@ -1902,9 +2466,12 @@ class physical-type-misuse
 file work physical-type-misuse/wait_for_integer.vhd
 top work reset_gen
 defect physical-type-misuse/wait_for_integer.vhd 24
+seeded     wait for CYCLES;
 fix 24     wait for CYCLES * PERIOD;
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of delay must be TIME but have POSITIVE
+expect ghdl can't match "CYCLES" with type physical type "time"
 
 case physical-type-misuse-after-integer
 stage types
@@ -1912,9 +2479,12 @@ class physical-type-misuse
 file work physical-type-misuse/after_integer.vhd
 top work delay_line
 defect physical-type-misuse/after_integer.vhd 23
+seeded   q <= transport d after 250;
 fix 23   q <= transport d after TAP_DELAY;
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of delay must be TIME but have universal_integer
+expect ghdl can't match integer literal with type physical type "time"
 
 case physical-type-misuse-time-into-integer-signal
 stage types
@@ -1922,9 +2492,12 @@ class physical-type-misuse
 file work physical-type-misuse/time_into_integer_signal.vhd
 top work latency_probe
 defect physical-type-misuse/time_into_integer_signal.vhd 20
+seeded     latency <= now - t0;
 fix 20     latency <= (now - t0) / 1 ns;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "-" \[DELAY_LENGTH, TIME return NATURAL\]
+expect ghdl no function declarations for operator "-"
 
 case object-class-misuse-access-constant
 stage types
@@ -1932,36 +2505,48 @@ class object-class-misuse
 file work object-class-misuse/access_constant.vhd
 top work req_queue_tb
 defect object-class-misuse/access_constant.vhd 13
+seeded     constant NONE : request_ptr := null;
 fix 13     variable none : request_ptr := null;
 reject nvc analyse
 reject ghdl analyse
+expect nvc constants may not have access type
+expect ghdl type of constant "NONE" cannot be access type "request_ptr"
 
 case object-class-misuse-file-signal
 stage types
 class object-class-misuse
 file work object-class-misuse/file_signal.vhd
 defect object-class-misuse/file_signal.vhd 14
+seeded   signal trace : text;
 fix 14   file trace : text open write_mode is "bus_trace.log";
 reject nvc analyse
 reject ghdl analyse
+expect nvc signals may not have file type
+expect ghdl signal "trace" cannot be of type file
 
 case object-class-misuse-access-generic
 stage types
 class object-class-misuse
 file work object-class-misuse/access_generic.vhd
 defect object-class-misuse/access_generic.vhd 11
+seeded     INIT  : word_table
 fix 11     INIT  : word_array := (0 to 7 => 0)
 reject nvc analyse
 reject ghdl analyse
+expect nvc generic INIT may not have access type
+expect ghdl type of generic "INIT" cannot be access type "word_table"
 
 case object-class-misuse-protected-signal
 stage types
 class object-class-misuse
 file work object-class-misuse/protected_signal.vhd
 defect object-class-misuse/protected_signal.vhd 29
+seeded   signal edges : event_counter;
 fix 29   shared variable edges : event_counter;
 reject nvc analyse
 reject ghdl analyse
+expect nvc signals may not have protected type
+expect ghdl type of signal "edges" cannot be protected type "event_counter"
 
 case object-class-misuse-access-record-signal
 stage types
@@ -1969,540 +2554,720 @@ class object-class-misuse
 file work object-class-misuse/access_record_signal.vhd
 top work dma_queue
 defect object-class-misuse/access_record_signal.vhd 16
+seeded   signal pending : queue_state;
 fix 16   signal pending : natural;
 reject nvc analyse
 reject ghdl analyse
+expect nvc signals may not have a type with a subelement of access type
+expect ghdl type of signal "pending" cannot be record type "queue_state"
 
 case object-class-misuse-file-port
 stage types
 class object-class-misuse
 file work object-class-misuse/file_port.vhd
 defect object-class-misuse/file_port.vhd 8
+seeded     source : in  text;
 fix 8     source : in  std_ulogic;
 reject nvc analyse
 reject ghdl analyse
+expect nvc port SOURCE cannot be declared with file type TEXT
+expect ghdl type of port "source" cannot be file type "text"
 
 case object-class-misuse-protected-constant
 stage types
 class object-class-misuse
 file work object-class-misuse/protected_constant.vhd
 defect object-class-misuse/protected_constant.vhd 29
+seeded   constant GEN : lfsr_rng;
 fix 29   shared variable GEN : lfsr_rng;
 reject nvc analyse
 reject ghdl analyse
+expect nvc constants may not have protected type
+expect ghdl type of constant "GEN" cannot be protected type "lfsr_rng"
 
 case protected-type-misuse-missing-method
 stage types
 class protected-type-misuse
 file work protected-type-misuse/missing_method.vhd
 defect protected-type-misuse/missing_method.vhd 44
+seeded     stats.reset;
 fix 44     stats.clear;
 reject nvc analyse
 reject ghdl analyse
+expect nvc protected type LATENCY_STATS has no method named RESET
+expect ghdl no method "reset" in variable "stats"
 
 case protected-type-misuse-private-variable
 stage types
 class protected-type-misuse
 file work protected-type-misuse/private_variable.vhd
 defect protected-type-misuse/private_variable.vhd 40
+seeded     report "credits left: " & integer'image(pool.credits);
 fix 40     report "credits left: " & integer'image(pool.available);
 reject nvc analyse
 reject ghdl analyse
+expect nvc protected type CREDIT_POOL has no method named CREDITS
+expect ghdl no method "credits" in variable "pool"
 
 case protected-type-misuse-body-name
 stage types
 class protected-type-misuse
 file work protected-type-misuse/body_name.vhd
 defect protected-type-misuse/body_name.vhd 10
+seeded   type word_fifo_t is protected body
 fix 10   type word_fifo is protected body
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for WORD_FIFO_T
+expect ghdl no protected type declaration for this body
 
 case protected-type-misuse-in-parameter
 stage types
 class protected-type-misuse
 file work protected-type-misuse/in_parameter.vhd
 defect protected-type-misuse/in_parameter.vhd 8
+seeded   procedure summarize(board : in scoreboard; name : string);
 fix 8   procedure summarize(variable board : inout scoreboard; name : string);
 reject nvc analyse
 reject ghdl analyse
+expect nvc formal parameter BOARD with protected type must have class VARIABLE
+expect ghdl type of constant interface "board" cannot be protected type "scoreboard"
 
 case protected-type-misuse-compare
 stage types
 class protected-type-misuse
 file work protected-type-misuse/compare.vhd
 defect protected-type-misuse/compare.vhd 36
+seeded     assert tx_seq = rx_seq report "sequence drift" severity error;
 fix 36     assert tx_seq.value = rx_seq.value report "sequence drift" severity error;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "=" \[SEQUENCE_COUNTER, SEQUENCE_COUNTER return BOOLEAN \| BIT\]
+expect ghdl no function declarations for operator "="
 
 case access-file-misuse-allocator-type
 stage types
 class access-file-misuse
 file work access-file-misuse/allocator_type.vhd
 defect access-file-misuse/allocator_type.vhd 16
+seeded     msg.text := new integer'(42);
 fix 16     msg.text := new string'("link up");
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of allocator expresion INTEGER does not match access type STRING
+expect ghdl can't match allocator with type access type "string_ptr"
 
 case access-file-misuse-deallocate-value
 stage types
 class access-file-misuse
 file work access-file-misuse/deallocate_value.vhd
 defect access-file-misuse/deallocate_value.vhd 22
+seeded       deallocate(buf_len);
 fix 22       deallocate(buf);
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of actual NATURAL does not match formal P type PACKET_PTR
+expect ghdl can't associate "buf_len" with variable interface "p"
 
 case access-file-misuse-null-scalar
 stage types
 class access-file-misuse
 file work access-file-misuse/null_scalar.vhd
 defect access-file-misuse/null_scalar.vhd 17
+seeded     hops := null;
 fix 17     hops := 0;
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of null expression cannot be determined from the surrounding context
+expect ghdl can't match null literal with type integer subtype "natural"
 
 case access-file-misuse-write-wrong-file
 stage types
 class access-file-misuse
 file work access-file-misuse/write_wrong_file.vhd
 defect access-file-misuse/write_wrong_file.vhd 16
+seeded     write(dump, checksum);
 fix 16     write(dump, character'val(checksum mod 256));
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of actual NATURAL does not match formal VALUE type CHARACTER
+expect ghdl can't associate "checksum" with anonymous interface
 
 case access-file-misuse-impure-file
 stage types
 class access-file-misuse
 file work access-file-misuse/impure_file.vhd
 defect access-file-misuse/impure_file.vhd 10
+seeded   function load_coefficients return coeff_array is
 fix 10   impure function load_coefficients return coeff_array is
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot declare a file object in a pure function
+expect ghdl cannot declare a file in a pure function
 
 case access-file-misuse-deref-scalar
 stage types
 class access-file-misuse
 file work access-file-misuse/deref_scalar.vhd
 defect access-file-misuse/deref_scalar.vhd 20
+seeded     report "bytes " & integer'image(total.all);
 fix 20     report "bytes " & integer'image(total);
 reject nvc analyse
 reject ghdl analyse
+expect nvc prefix of a selected name with suffix ALL must have access type
+expect ghdl prefix type is not an access type
 
 case access-file-misuse-unconstrained-new
 stage types
 class access-file-misuse
 file work access-file-misuse/unconstrained_new.vhd
 defect access-file-misuse/unconstrained_new.vhd 14
+seeded       table(r) := new bit_vector;
 fix 14       table(r) := new bit_vector(0 to COLS - 1);
 reject nvc analyse
 reject ghdl analyse
+expect nvc unconstrained array type BIT_VECTOR not allowed in allocator expression
+expect ghdl allocator of unconstrained array type "bit_vector" is not allowed
 
 case access-file-misuse-file-of-access
 stage types
 class access-file-misuse
 file work access-file-misuse/file_of_access.vhd
 defect access-file-misuse/file_of_access.vhd 9
+seeded   type entry_file is file of entry_ptr;
 fix 9   type entry_file is file of natural;
 reject nvc analyse
 reject ghdl analyse
+expect nvc files may not be of access type
+expect ghdl access type "entry_ptr" cannot be a file type
 
 case force-misuse-variable-target
 stage types
 class force-misuse
 file work force-misuse/variable_target.vhd
 defect force-misuse/variable_target.vhd 20
+seeded     glitch <= force '1';
 fix 20     arst_n <= force '0';
 reject nvc analyse
 reject ghdl analyse
+expect nvc variable GLITCH is not a valid target of simple force assignment
+expect ghdl target \(variable "glitch"\) is not a signal
 
 case force-misuse-release-variable
 stage types
 class force-misuse
 file work force-misuse/release_variable.vhd
 defect force-misuse/release_variable.vhd 23
+seeded     kicks <= release;
 fix 23     timeout <= release;
 reject nvc analyse
 reject ghdl analyse
+expect nvc variable KICKS is not a valid target of simple release assignment
+expect ghdl target \(variable "kicks"\) is not a signal
 
 case force-misuse-constant-target
 stage types
 class force-misuse
 file work force-misuse/constant_target.vhd
 defect force-misuse/constant_target.vhd 17
+seeded     IDLE_PATTERN <= force x"A4";
 fix 17     data <= force x"A4";
 reject nvc analyse
 reject ghdl analyse
+expect nvc constant IDLE_PATTERN is not a valid target of simple force assignment
+expect ghdl target \(constant "IDLE_PATTERN"\) is not a signal
 
 case force-misuse-generic-target
 stage types
 class force-misuse
 file work force-misuse/generic_target.vhd
 defect force-misuse/generic_target.vhd 18
+seeded     LOCK_TIME <= force 10 ns;
 fix 18     locked <= force '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc target of simple force assignment must be a signal name
+expect ghdl target \(generic "LOCK_TIME"\) is not a signal
 
 case force-misuse-aggregate-target
 stage types
 class force-misuse
 file work force-misuse/aggregate_target.vhd
 defect force-misuse/aggregate_target.vhd 18
+seeded     (req, ack) <= force std_ulogic_vector'("10");
 fix 18     ack <= force '0';
 reject nvc analyse
 reject ghdl analyse
+expect nvc target of a simple force assignment may not be an aggregate
+expect ghdl target of \(unlabeled\) signal force assignment cannot be an aggregate
 
 case force-misuse-loop-parameter
 stage types
 class force-misuse
 file work force-misuse/loop_parameter.vhd
 defect force-misuse/loop_parameter.vhd 16
+seeded       cell <= force 0;
 fix 16       chain(cell) <= force '0';
 reject nvc analyse
 reject ghdl analyse
+expect nvc force is not a valid target of simple CELL assignment
+expect ghdl target \(constant "cell"\) is not a signal
 
 case force-misuse-function-force
 stage types
 class force-misuse
 file work force-misuse/function_force.vhd
 defect force-misuse/function_force.vhd 13
+seeded     sense <= force level;
 fix 13     return not level;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot reference signal SENSE in pure function STUCK
+expect ghdl reference to signal "sense" violate pure rule for function "stuck"
 
 case generic-map-mismatch-unknown-formal
 stage types
 class generic-map-mismatch
 file work generic-map-mismatch/unknown_formal.vhd
 defect generic-map-mismatch/unknown_formal.vhd 36
+seeded     generic map (DEPTH => 3, WIDHT => 4)
 fix 36     generic map (DEPTH => 3, WIDTH => 4)
 reject nvc analyse
 reject ghdl analyse
+expect nvc WORK\.SHIFT_REG has no generic named WIDHT
+expect ghdl no declaration for "widht"
 
 case generic-map-mismatch-string-actual
 stage types
 class generic-map-mismatch
 file work generic-map-mismatch/string_actual.vhd
 defect generic-map-mismatch/string_actual.vhd 36
+seeded     generic map (PERIOD => "250")
 fix 36     generic map (PERIOD => 250)
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of string literal cannot be determined from the surrounding context
+expect ghdl can't associate string literal with generic "PERIOD"
 
 case generic-map-mismatch-twice
 stage types
 class generic-map-mismatch
 file work generic-map-mismatch/twice.vhd
 defect generic-map-mismatch/twice.vhd 41
+seeded     generic map (STABLE_CYCLES => 32, STABLE_CYCLES => 64)
 fix 41     generic map (STABLE_CYCLES => 32, ACTIVE_LOW => true)
 reject nvc analyse
 reject ghdl analyse
+expect nvc formal generic STABLE_CYCLES already has an actual
+expect ghdl generic "STABLE_CYCLES" already associated
 
 case generic-map-mismatch-type-actual-value
 stage types
 class generic-map-mismatch
 file work generic-map-mismatch/type_actual_value.vhd
 defect generic-map-mismatch/type_actual_value.vhd 34
+seeded     generic map (sample_t => left_in, RESET_VALUE => 0, TAPS => 3)
 fix 34     generic map (sample_t => integer, RESET_VALUE => 0, TAPS => 3)
 reject nvc analyse
 reject ghdl analyse
+expect nvc type mark LEFT_IN does not denote a type or a subtype
+expect ghdl a type mark must denote a type or a subtype
 
 case generic-map-mismatch-subprogram-signature
 stage types
 class generic-map-mismatch
 file work generic-map-mismatch/subprogram_signature.vhd
 defect generic-map-mismatch/subprogram_signature.vhd 42
+seeded     generic map (item_t => natural, better => larger)
 fix 42     generic map (item_t => natural, better => above)
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible subprogram LARGER matches signature \[ITEM_T, ITEM_T return BOOLEAN\]
+expect ghdl profile of function "larger" doesn't match profile of interface function "better"
 
 case generic-map-mismatch-too-many-positional
 stage types
 class generic-map-mismatch
 file work generic-map-mismatch/too_many_positional.vhd
 defect generic-map-mismatch/too_many_positional.vhd 31
+seeded     generic map (8, 4, 2)
 fix 31     generic map (8, 4)
 reject nvc analyse
 reject ghdl analyse
+expect nvc found at least 3 positional actuals but WORK\.CLOCK_DIV has only 2 generics
+expect ghdl too many actuals for component instance "div8"
 
 case generic-map-mismatch-component-formal
 stage types
 class generic-map-mismatch
 file work generic-map-mismatch/component_formal.vhd
 defect generic-map-mismatch/component_formal.vhd 35
+seeded     generic map (DEPTH => 3)
 fix 35     generic map (STAGES => 3)
 reject nvc analyse
 reject ghdl analyse
+expect nvc SYNC_FF has no generic named DEPTH
+expect ghdl no declaration for "depth"
 
 case port-map-mismatch-unknown-formal
 stage types
 class port-map-mismatch
 file work port-map-mismatch/unknown_formal.vhd
 defect port-map-mismatch/unknown_formal.vhd 36
+seeded     port map (clk => clk, sig_in => key, rise => pressed, fall => released);
 fix 36     port map (clk => clk, signal_in => key, rise => pressed, fall => released);
 reject nvc analyse
 reject ghdl analyse
+expect nvc WORK\.EDGE_DETECT has no port named SIG_IN
+expect ghdl no declaration for "sig_in"
 
 case port-map-mismatch-type-mismatch
 stage types
 class port-map-mismatch
 file work port-map-mismatch/type_mismatch.vhd
 defect port-map-mismatch/type_mismatch.vhd 39
+seeded     port map (clk => clk, en => tick, count => frames);
 fix 39     port map (clk => clk, en => tick, count => raw);
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of actual NATURAL does not match type UNSIGNED of formal port COUNT
+expect ghdl can't associate "frames" with port "count"
 
 case port-map-mismatch-formal-twice
 stage types
 class port-map-mismatch
 file work port-map-mismatch/formal_twice.vhd
 defect port-map-mismatch/formal_twice.vhd 34
+seeded     port map (sel => bypass, a => pipe_out, a => raw_in, y => result);
 fix 34     port map (sel => bypass, a => pipe_out, b => raw_in, y => result);
 reject nvc analyse
 reject ghdl analyse
+expect nvc formal port A already has an actual
+expect ghdl port "a" already associated
 
 case port-map-mismatch-expression-to-out
 stage types
 class port-map-mismatch
 file work port-map-mismatch/expression_to_out.vhd
 defect port-map-mismatch/expression_to_out.vhd 33
+seeded     port map (data => byte_in, parity => computed xor expected, zero => open);
 fix 33     port map (data => byte_in, parity => computed, zero => open);
 reject nvc analyse
 reject ghdl analyse
+expect nvc actual associated with port PARITY of mode OUT must be a static signal name or OPEN
+expect ghdl only 'in' ports may be associated with expression
 
 case port-map-mismatch-too-many-positional
 stage types
 class port-map-mismatch
 file work port-map-mismatch/too_many_positional.vhd
 defect port-map-mismatch/too_many_positional.vhd 25
+seeded   ha2 : entity work.half_adder port map (s1, cin, s, c2, cout);
 fix 25   ha2 : entity work.half_adder port map (s1, cin, s, c2);
 reject nvc analyse
 reject ghdl analyse
+expect nvc found at least 5 positional actuals but WORK\.HALF_ADDER has only 4 ports
+expect ghdl too many actuals for component instance "ha2"
 
 case port-map-mismatch-whole-and-partial
 stage types
 class port-map-mismatch
 file work port-map-mismatch/whole_and_partial.vhd
 defect port-map-mismatch/whole_and_partial.vhd 30
+seeded     port map (din => whole, din(7 downto 4) => hi, din(3 downto 0) => lo, dout => swapped);
 fix 30     port map (din(7 downto 4) => hi, din(3 downto 0) => lo, dout => swapped);
 reject nvc analyse
 reject ghdl analyse
+expect nvc formal port DIN already has an actual
+expect ghdl port "din" already associated
 
 case port-map-mismatch-component-port
 stage types
 class port-map-mismatch
 file work port-map-mismatch/component_port.vhd
 defect port-map-mismatch/component_port.vhd 26
+seeded   drv1 : component tristate_buf port map (en => en1, d => d1, y => line_out);
 fix 26   drv1 : component tristate_buf port map (en => en1, a => d1, y => line_out);
 reject nvc analyse
 reject ghdl analyse
+expect nvc TRISTATE_BUF has no port named D
+expect ghdl no declaration for "d"
 
 case matching-op-misuse-integer-match-eq
 stage types
 class matching-op-misuse
 file work matching-op-misuse/integer_match_eq.vhd
 defect matching-op-misuse/integer_match_eq.vhd 22
+seeded   last <= beat ?= BURST - 1;
 fix 22   last <= '1' when beat = BURST - 1 else '0';
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "\?=" \[NATURAL, INTEGER return STD_ULOGIC\]
+expect ghdl no function declarations for operator "\?="
 
 case matching-op-misuse-condition-integer
 stage types
 class matching-op-misuse
 file work matching-op-misuse/condition_integer.vhd
 defect matching-op-misuse/condition_integer.vhd 22
+seeded       elsif request and credits then
 fix 22       elsif request = '1' and credits > 0 then
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "and" \[STD_ULOGIC, NATURAL return BOOLEAN \| BIT \| STD_ULOGIC\]
+expect ghdl no function declarations for operator "and"
 
 case matching-op-misuse-case-integer
 stage types
 class matching-op-misuse
 file work matching-op-misuse/case_integer.vhd
 defect matching-op-misuse/case_integer.vhd 22
+seeded     case? opcode_num is
 fix 22     case? opcode is
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of string literal cannot be determined from the surrounding context
+expect ghdl can't match string literal with type integer
 
 case matching-op-misuse-ordering-vector
 stage types
 class matching-op-misuse
 file work matching-op-misuse/ordering_vector.vhd
 defect matching-op-misuse/ordering_vector.vhd 15
+seeded   over  <= limit ?< level;
 fix 15   over  <= '1' when limit < level else '0';
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "\?<" \[STD_ULOGIC_VECTOR, STD_ULOGIC_VECTOR return STD_ULOGIC\]
+expect ghdl no function declarations for operator "\?<"
 
 case matching-op-misuse-mixed-bit-std
 stage types
 class matching-op-misuse
 file work matching-op-misuse/mixed_bit_std.vhd
 defect matching-op-misuse/mixed_bit_std.vhd 16
+seeded   agree  <= mode_pins ?= cfg_mode;
 fix 16   agree  <= straps ?= cfg_mode;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "\?=" \[BIT_VECTOR, STD_ULOGIC_VECTOR return STD_ULOGIC\]
+expect ghdl no function declarations for operator "\?="
 
 case matching-op-misuse-while-condition-real
 stage types
 class matching-op-misuse
 file work matching-op-misuse/while_condition_real.vhd
 defect matching-op-misuse/while_condition_real.vhd 15
+seeded     while error_v loop
 fix 15     while abs error_v > 0.01 loop
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of loop condition must be BOOLEAN but is REAL
+expect ghdl cannot convert expression to boolean \(no "\?\?" found\)
 
 case alias-misuse-type-with-subtype
 stage types
 class alias-misuse
 file work alias-misuse/type_with_subtype.vhd
 defect alias-misuse/type_with_subtype.vhd 23
+seeded   alias level_t : integer is channel;
 fix 23   alias level_t is channel;
 reject nvc analyse
 reject ghdl analyse
+expect nvc nonobject alias may not have a subtype indication
+expect ghdl subtype indication shall not appear in a nonobject alias
 
 case alias-misuse-signature-mismatch
 stage types
 class alias-misuse
 file work alias-misuse/signature_mismatch.vhd
 defect alias-misuse/signature_mismatch.vhd 26
+seeded   alias step is crc8_step [bit_vector, bit return natural];
 fix 26   alias step is crc8_step [bit_vector, bit return bit_vector];
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible subprogram CRC8_STEP matches signature \[BIT_VECTOR, BIT return NATURAL\]
+expect ghdl cannot resolve signature, no matching subprogram
 
 case alias-misuse-length-mismatch
 stage types
 class alias-misuse
 file work alias-misuse/length_mismatch.vhd
 defect alias-misuse/length_mismatch.vhd 15
+seeded   alias ethertype : std_ulogic_vector(15 downto 0) is frame(15 downto 4);
 fix 15   alias ethertype : std_ulogic_vector(15 downto 0) is frame(15 downto 0);
 reject nvc analyse
 reject ghdl analyse
+expect nvc length of value 12 does not match length of target 16 for alias ETHERTYPE
+expect ghdl number of elements not matching in type and name
 
 case alias-misuse-element-type
 stage types
 class alias-misuse
 file work alias-misuse/element_type.vhd
 defect alias-misuse/element_type.vhd 14
+seeded   alias held_bits : bit_vector(7 downto 0) is held;
 fix 14   alias held_bits : std_ulogic_vector(7 downto 0) is held;
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of aliased object STD_ULOGIC_VECTOR does not match expected type BIT_VECTOR
+expect ghdl base type of aliased name and name mismatch
 
 case alias-misuse-attribute-name
 stage types
 class alias-misuse
 file work alias-misuse/attribute_name.vhd
 defect alias-misuse/attribute_name.vhd 19
+seeded     alias other is clk'event;
 fix 19     alias other is c0;
 reject nvc analyse
 reject ghdl analyse
+expect nvc aliased name is not static
+expect ghdl name of nonobject alias is not a name
 
 case alias-misuse-signature-on-object
 stage types
 class alias-misuse
 file work alias-misuse/signature_on_object.vhd
 defect alias-misuse/signature_on_object.vhd 16
+seeded   alias budget is tokens [return natural];
 fix 16   alias budget is tokens;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible subprogram or enumeration literal TOKENS matches signature \[return NATURAL\]
+expect ghdl cannot resolve signature, no matching subprogram
 
 case alias-misuse-literal-wrong-type
 stage types
 class alias-misuse
 file work alias-misuse/literal_wrong_type.vhd
 defect alias-misuse/literal_wrong_type.vhd 13
+seeded   alias ADDRESS is ADDR [return mode_t];
 fix 13   alias ADDRESS is ADDR [return phase_t];
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible subprogram or enumeration literal ADDR matches signature \[return MODE_T\]
+expect ghdl cannot resolve signature, no matching subprogram
 
 case generic-package-misuse-not-generic
 stage types
 class generic-package-misuse
 file work generic-package-misuse/not_generic.vhd
 defect generic-package-misuse/not_generic.vhd 22
+seeded package fifo64_util is new work.util_pkg generic map (DEPTH => 64);
 fix 22 package fifo64_util is new work.sizing_pkg generic map (DEPTH => 64);
 reject nvc analyse
 reject ghdl analyse
+expect nvc unit WORK\.UTIL_PKG is not an uninstantiated package
+expect ghdl package "util_pkg" is not an uninstantiated package
 
 case generic-package-misuse-use-uninstantiated
 stage types
 class generic-package-misuse
 file work generic-package-misuse/use_uninstantiated.vhd
 defect generic-package-misuse/use_uninstantiated.vhd 15
+seeded use work.ring_math.all;
 fix 15 use work.ring8.all;
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot use an uninstantiated package
+expect ghdl use of uninstantiated package is not allowed
 
 case generic-package-misuse-missing-actual
 stage types
 class generic-package-misuse
 file work generic-package-misuse/missing_actual.vhd
 defect generic-package-misuse/missing_actual.vhd 10
+seeded package int_queue is new work.queue_gpkg generic map (element_t => integer);
 fix 10 package int_queue is new work.queue_gpkg generic map (element_t => integer, DEPTH => 16);
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing actual for generic DEPTH without a default expression
+expect ghdl no actual for constant interface "DEPTH"
 
 case generic-package-misuse-type-actual-object
 stage types
 class generic-package-misuse
 file work generic-package-misuse/type_actual_object.vhd
 defect generic-package-misuse/type_actual_object.vhd 22
+seeded   package nat_pair is new work.pair_gpkg generic map (item_t => LANE_WIDTH);
 fix 22   package nat_pair is new work.pair_gpkg generic map (item_t => natural);
 reject nvc analyse
 reject ghdl analyse
+expect nvc type mark LANE_WIDTH does not denote a type or a subtype
+expect ghdl a type mark must denote a type or a subtype
 
 case generic-package-misuse-unknown-formal
 stage types
 class generic-package-misuse
 file work generic-package-misuse/unknown_formal.vhd
 defect generic-package-misuse/unknown_formal.vhd 16
+seeded package to_millivolts is new work.scaler_gpkg generic map (NUMERATOR => 3300, DIVISOR => 4096);
 fix 16 package to_millivolts is new work.scaler_gpkg generic map (NUMERATOR => 3300, DENOMINATOR => 4096);
 reject nvc analyse
 reject ghdl analyse
+expect nvc WORK\.TO_MILLIVOLTS has no generic named DIVISOR
+expect ghdl no declaration for "divisor"
 
 case generic-package-misuse-generic-value-wrong-type
 stage types
 class generic-package-misuse
 file work generic-package-misuse/generic_value_wrong_type.vhd
 defect generic-package-misuse/generic_value_wrong_type.vhd 13
+seeded package spi_timeout is new work.timeout_gpkg generic map (LIMIT => 2.5);
 fix 13 package spi_timeout is new work.timeout_gpkg generic map (LIMIT => 250);
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of actual universal_real does not match type NATURAL of formal generic LIMIT
+expect ghdl can't associate floating point literal with constant interface "LIMIT"
 
 case matching-op-misuse-condition-boolean
 stage types
 class matching-op-misuse
 file work matching-op-misuse/condition_boolean.vhd
 defect matching-op-misuse/condition_boolean.vhd 25
+seeded       if ?? AUTO_SLEEP then
 fix 25       if AUTO_SLEEP then
 reject nvc analyse
 reject ghdl analyse
+expect nvc no matching operator "\?\?" \[BOOLEAN return BOOLEAN \| BIT \| STD_ULOGIC\]
+expect ghdl no function declarations for operator "\?\?"
 
 case generic-package-misuse-subprogram-actual
 stage types
 class generic-package-misuse
 file work generic-package-misuse/subprogram_actual.vhd
 defect generic-package-misuse/subprogram_actual.vhd 28
+seeded     generic map (elem_t => integer, IDENTITY => 0, combine => "and");
 fix 28     generic map (elem_t => integer, IDENTITY => 0, combine => "+");
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible subprogram "and" matches signature \[ELEM_T, ELEM_T return ELEM_T\]
+expect ghdl no matching name for interface function "combine"
 
 case protected-type-misuse-procedure-as-value
 stage types
 class protected-type-misuse
 file work protected-type-misuse/procedure_as_value.vhd
 defect protected-type-misuse/procedure_as_value.vhd 41
+seeded       backlog := log.flush;
 fix 41       backlog := log.pending;
 reject nvc analyse
 reject ghdl analyse
+expect nvc procedure FLUSH not allowed in an expression
+expect ghdl procedure "flush" not allowed in an expression
 
 case protected-type-misuse-array-element
 stage types
 class protected-type-misuse
 file work protected-type-misuse/array_element.vhd
 defect protected-type-misuse/array_element.vhd 8
+seeded   type channel_bank is array (0 to 3) of dma_channel;
 fix 8   type channel_bank is array (0 to 3) of natural;
 reject nvc analyse
 reject ghdl analyse
+expect nvc array CHANNEL_BANK cannot have element of protected type
+expect ghdl protected type element not allowed in a composite type
 
 case missing-choice-fsm-state
 stage eval
@@ -2510,9 +3275,12 @@ class missing-choice
 file work missing-choice/fsm_state.vhd
 top work door_ctrl
 defect missing-choice/fsm_state.vhd 31
+seeded             if close_req = '1' then state <= CLOSING; end if;
 fix 31             if close_req = '1' then state <= CLOSING; end if; when CLOSING => if at_limit = '1' then state <= CLOSED; end if;
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing choice for element CLOSING of type STATE_T
+expect ghdl no choice for CLOSING
 
 case missing-choice-slv-decoder
 stage eval
@@ -2520,9 +3288,12 @@ class missing-choice
 file work missing-choice/slv_decoder.vhd
 top work bank_select
 defect missing-choice/slv_decoder.vhd 26
+seeded       when "11" => cs_ext <= '1';
 fix 26       when "11" => cs_ext <= '1'; when others => null;
 reject nvc analyse
 reject ghdl analyse
+expect nvc choices cover only 4 of 81 possible values
+expect ghdl missing choice\(s\)
 
 case missing-choice-int-range
 stage eval
@@ -2530,9 +3301,12 @@ class missing-choice
 file work missing-choice/int_range.vhd
 top work gain_top
 defect missing-choice/int_range.vhd 18
+seeded       when 6      => gain <= 32;
 fix 18       when 6 to 7 => gain <= 32;
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing choice for element 7 of type NATURAL range 0 to 7
+expect ghdl no choice for 7
 
 case missing-choice-selected-assign
 stage eval
@@ -2540,9 +3314,12 @@ class missing-choice
 file work missing-choice/selected_assign.vhd
 top work tiny_alu
 defect missing-choice/selected_assign.vhd 28
+seeded               a xor b when OP_XOR;
 fix 28               a xor b when OP_XOR, a when OP_PASS;
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing choice for element OP_PASS of type ALU_OP
+expect ghdl no choice for OP_PASS
 
 case missing-choice-pkg-function
 stage eval
@@ -2550,9 +3327,12 @@ class missing-choice
 file work missing-choice/pkg_function.vhd
 top work uart_frame
 defect missing-choice/pkg_function.vhd 13
+seeded       when MARK        => extra := 1;
 fix 13       when MARK | SPACE => extra := 1;
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing choice for element SPACE of type PARITY_T
+expect ghdl no choice for SPACE
 
 case missing-choice-bit-vector
 stage eval
@@ -2560,9 +3340,12 @@ class missing-choice
 file work missing-choice/bit_vector.vhd
 top work seg_top
 defect missing-choice/bit_vector.vhd 19
+seeded       when "110" => segs <= "1111101";
 fix 19       when "110" => segs <= "1111101"; when "111" => segs <= "0000111";
 reject nvc analyse
 reject ghdl analyse
+expect nvc choices cover only 7 of 8 possible values
+expect ghdl missing choice\(s\)
 
 case duplicate-choice-fsm-twice
 stage eval
@@ -2570,9 +3353,12 @@ class duplicate-choice
 file work duplicate-choice/fsm_twice.vhd
 top work spi_ctrl
 defect duplicate-choice/fsm_twice.vhd 30
+seeded           when SHIFT      => null;
 fix 30           when others     => null;
 reject nvc analyse
 reject ghdl analyse
+expect nvc duplicate choice for SHIFT
+expect ghdl duplicate choice for SHIFT
 
 case duplicate-choice-overlap-range
 stage eval
@@ -2580,9 +3366,12 @@ class duplicate-choice
 file work duplicate-choice/overlap_range.vhd
 top work thermal_top
 defect duplicate-choice/overlap_range.vhd 17
+seeded       when 60 to 99  => zone <= 2;
 fix 17       when 70 to 99  => zone <= 2;
 reject nvc analyse
 reject ghdl analyse
+expect nvc range 60 to 69 is already covered
+expect ghdl duplicate choices for 60 to 69
 
 case duplicate-choice-string-twice
 stage eval
@@ -2590,9 +3379,12 @@ class duplicate-choice
 file work duplicate-choice/string_twice.vhd
 top work irq_vector
 defect duplicate-choice/string_twice.vhd 22
+seeded       when "010"  => vector <= x"10";
 fix 22       when "111"  => vector <= x"10";
 reject nvc analyse
 reject ghdl analyse
+expect nvc duplicate choice in case statement
+expect ghdl duplicate choice with choice at line 22:7
 
 case duplicate-choice-selected-dup
 stage eval
@@ -2600,9 +3392,12 @@ class duplicate-choice
 file work duplicate-choice/selected_dup.vhd
 top work led_top
 defect duplicate-choice/selected_dup.vhd 18
+seeded            '0'        when "01",
 fix 18            '1'        when "11",
 reject nvc analyse
 reject ghdl analyse
+expect nvc duplicate choice in case statement
+expect ghdl duplicate choice with choice at line 18:23
 
 case duplicate-choice-char-choice
 stage eval
@@ -2610,9 +3405,12 @@ class duplicate-choice
 file work duplicate-choice/char_choice.vhd
 top work id_reg
 defect duplicate-choice/char_choice.vhd 12
+seeded       when 'x' | 'b'  => return 0;
 fix 12       when 'x' | 'X'  => return 0;
 reject nvc analyse
 reject ghdl analyse
+expect nvc duplicate choice for 'b'
+expect ghdl duplicate choice for 'b'
 
 case duplicate-choice-constant-alias
 stage eval
@@ -2620,9 +3418,12 @@ class duplicate-choice
 file work duplicate-choice/constant_alias.vhd
 top work cmd_decoder
 defect duplicate-choice/constant_alias.vhd 29
+seeded       when CMD_FLUSH | CMD_SYNC => do_other <= '1';
 fix 29       when CMD_FLUSH            => do_other <= '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc value 2 is already covered
+expect ghdl duplicate choice for 2
 
 case non-static-choice-signal-choice
 stage eval
@@ -2630,9 +3431,12 @@ class non-static-choice
 file work non-static-choice/signal_choice.vhd
 top work match_unit
 defect non-static-choice/signal_choice.vhd 20
+seeded         when pattern => hit <= '1';
 fix 20         when 255     => hit <= '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc case choice must be locally static
+expect ghdl choice is not locally static
 
 case non-static-choice-generic-choice
 stage eval
@@ -2640,9 +3444,12 @@ class non-static-choice
 file work non-static-choice/generic_choice.vhd
 top work addr_top
 defect non-static-choice/generic_choice.vhd 20
+seeded       when BASE to BASE + SIZE - 1 => sel <= '1';
 fix 20       when 16#40# to 16#43# => sel <= '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc left index of case choice range is not locally static
+expect ghdl choice is not locally static
 
 case non-static-choice-variable-choice
 stage eval
@@ -2650,9 +3457,12 @@ class non-static-choice
 file work non-static-choice/variable_choice.vhd
 top work burst_counter
 defect non-static-choice/variable_choice.vhd 25
+seeded           when limit => last <= '1'; n := 0;
 fix 25           when 7 => last <= '1'; n := 0;
 reject nvc analyse
 reject ghdl analyse
+expect nvc case choice must be locally static
+expect ghdl choice is not locally static
 
 case non-static-choice-function-choice
 stage eval
@@ -2660,9 +3470,12 @@ class non-static-choice
 file work non-static-choice/function_choice.vhd
 top work len_check
 defect non-static-choice/function_choice.vhd 26
+seeded       when bytes(32) => valid <= '1';
 fix 26       when 4         => valid <= '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc case choice must be locally static
+expect ghdl choice is not locally static
 
 case non-static-choice-port-range
 stage eval
@@ -2670,9 +3483,12 @@ class non-static-choice
 file work non-static-choice/port_range.vhd
 top work window_top
 defect non-static-choice/port_range.vhd 18
+seeded       when low_lim to 1023 => inside <= '1';
 fix 18       when 500 to 1023     => inside <= '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc left index of case choice range is not locally static
+expect ghdl choice is not locally static
 
 case non-static-choice-deferred-choice
 stage eval
@@ -2680,45 +3496,60 @@ class non-static-choice
 file work non-static-choice/deferred_choice.vhd
 top work op_class
 defect non-static-choice/deferred_choice.vhd 29
+seeded       when OP_LOAD => is_mem <= '1';
 fix 29       when 4       => is_mem <= '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc case choice must be locally static
+expect ghdl choice is not locally static
 
 case non-static-choice-record-field
 stage eval
 class non-static-choice
 file work non-static-choice/record_field.vhd
 defect non-static-choice/record_field.vhd 30
+seeded       when map_in.uart_id => to_uart <= '1';
 fix 30       when 3 => to_uart <= '1';
 reject nvc analyse
 reject ghdl analyse
+expect nvc case choice must be locally static
+expect ghdl choice is not locally static
 
 case non-static-required-generate-range-signal
 stage eval
 class non-static-required
 file work non-static-required/generate_range_signal.vhd
 defect non-static-required/generate_range_signal.vhd 17
+seeded   lane : for i in 0 to active - 1 generate
 fix 17   lane : for i in 0 to LANES - 1 generate
 reject nvc analyse
 reject ghdl analyse
+expect nvc range of generate statement must be static
+expect ghdl range must be a static discrete range
 
 case non-static-required-if-generate-signal
 stage eval
 class non-static-required
 file work non-static-required/if_generate_signal.vhd
 defect non-static-required/if_generate_signal.vhd 16
+seeded   with_reg : if bypass = '0' generate
 fix 16   with_reg : if REGISTERED generate
 reject nvc analyse
 reject ghdl analyse
+expect nvc condition of generate statement must be static
+expect ghdl condition must be a static expression
 
 case non-static-required-physical-bound
 stage eval
 class non-static-required
 file work non-static-required/physical_bound.vhd
 defect non-static-required/physical_bound.vhd 14
+seeded   type duration is range 0 to MAX_SECONDS * 1000
 fix 14   type duration is range 0 to 86_400_000
 reject nvc analyse
 reject ghdl analyse
+expect nvc range constraint of type DURATION must be locally static
+expect ghdl range constraint for a physical type must be static
 
 case non-static-required-integer-type-bound
 stage eval
@@ -2726,27 +3557,36 @@ class non-static-required
 file work non-static-required/integer_type_bound.vhd
 top work tick_timer
 defect non-static-required/integer_type_bound.vhd 14
+seeded   type count_t is range 0 to PERIOD - 1;
 fix 14   subtype count_t is natural range 0 to PERIOD - 1;
 reject nvc analyse
 reject ghdl analyse
+expect nvc range constraint of type COUNT_T must be locally static
+expect ghdl range constraint of type must be locally static
 
 case non-static-required-disconnect-time
 stage eval
 class non-static-required
 file work non-static-required/disconnect_time.vhd
 defect non-static-required/disconnect_time.vhd 14
+seeded   disconnect line : std_logic after release_time;
 fix 14   disconnect line : std_logic after 2 ns;
 reject nvc analyse
 reject ghdl analyse
+expect nvc time expression in disconnection specificiation must be static
+expect ghdl time expression must be static
 
 case non-static-required-element-range-signal
 stage eval
 class non-static-required
 file work non-static-required/element_range_signal.vhd
 defect non-static-required/element_range_signal.vhd 29
+seeded   guard_g : for i in 0 to words generate
 fix 29   guard_g : for i in 0 to 63 generate
 reject nvc analyse
 reject ghdl analyse
+expect nvc range of generate statement must be static
+expect ghdl range must be a static discrete range
 
 case static-range-violation-natural-negative
 stage eval
@@ -2754,9 +3594,12 @@ class static-range-violation
 file work static-range-violation/natural_negative.vhd
 top work tag_store
 defect static-range-violation/natural_negative.vhd 8
+seeded   constant OFFSET_LSB : natural  := -1;
 fix 8   constant OFFSET_LSB : natural  := 0;
 reject nvc analyse
 reject ghdl elaborate
+expect nvc value -1 outside of NATURAL range 0 to 2147483647 for constant OFFSET_LSB
+expect ghdl out of bound expression
 
 case static-range-violation-signal-init
 stage eval
@@ -2764,9 +3607,12 @@ class static-range-violation
 file work static-range-violation/signal_init.vhd
 top work pwm_gen
 defect static-range-violation/signal_init.vhd 13
+seeded   signal phase : natural range 0 to 15 := 16;
 fix 13   signal phase : natural range 0 to 15 := 0;
 reject nvc analyse
 reject ghdl elaborate
+expect nvc value 16 outside of NATURAL range 0 to 15 for signal PHASE
+expect ghdl out of bound expression
 
 case static-range-violation-enum-val
 stage eval
@@ -2774,9 +3620,12 @@ class static-range-violation
 file work static-range-violation/enum_val.vhd
 top work link_fsm
 defect static-range-violation/enum_val.vhd 6
+seeded   constant RESET_STATE : link_state := link_state'val(4);
 fix 6   constant RESET_STATE : link_state := link_state'val(0);
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 4 outside of LINK_STATE range DOWN to ERROR_STATE for attribute 'VAL
+expect ghdl out of bound expression
 
 case static-range-violation-table-index
 stage eval
@@ -2784,9 +3633,12 @@ class static-range-violation
 file work static-range-violation/table_index.vhd
 top work crc_top
 defect static-range-violation/table_index.vhd 7
+seeded   constant SEED_ENTRY : natural := CRC4_TABLE(16);
 fix 7   constant SEED_ENTRY : natural := CRC4_TABLE(15);
 reject nvc analyse
 reject ghdl elaborate
+expect nvc array CRC4_TABLE index 16 outside of INTEGER range 0 to 15
+expect ghdl out of bound expression
 
 case static-range-violation-subtype-literal
 stage eval
@@ -2794,9 +3646,12 @@ class static-range-violation
 file work static-range-violation/subtype_literal.vhd
 top work line_top
 defect static-range-violation/subtype_literal.vhd 6
+seeded   constant IDLE_LEVEL : binary := 'Z';
 fix 6   constant IDLE_LEVEL : binary := '1';
 reject nvc analyse
 reject ghdl elaborate
+expect nvc value 'Z' outside of BINARY range '0' to '1' for constant IDLE_LEVEL
+expect ghdl out of bound expression
 
 case static-range-violation-generic-default
 stage eval
@@ -2804,9 +3659,12 @@ class static-range-violation
 file work static-range-violation/generic_default.vhd
 top work sat_counter
 defect static-range-violation/generic_default.vhd 7
+seeded     WIDTH : positive := 0;
 fix 7     WIDTH : positive := 8;
 reject nvc analyse
 reject ghdl elaborate
+expect nvc value 0 outside of POSITIVE range 1 to 2147483647 for generic WIDTH
+expect ghdl out of bound expression
 
 case static-range-violation-real-subtype
 stage eval
@@ -2814,9 +3672,12 @@ class static-range-violation
 file work static-range-violation/real_subtype.vhd
 top work smoother
 defect static-range-violation/real_subtype.vhd 4
+seeded   constant SMOOTHING : coef_array(0 to 4) := (0.1, 0.2, 1.4, 0.2, 0.1);
 fix 4   constant SMOOTHING : coef_array(0 to 4) := (0.1, 0.2, 0.4, 0.2, 0.1);
 reject nvc analyse
 reject ghdl elaborate
+expect nvc value 1\.3999999999999999 outside of COEFFICIENT range -1 to 1
+expect ghdl out of bound expression
 
 case static-length-mismatch-hex-constant
 stage eval
@@ -2824,9 +3685,12 @@ class static-length-mismatch
 file work static-length-mismatch/hex_constant.vhd
 top work eth_classifier
 defect static-length-mismatch/hex_constant.vhd 7
+seeded   constant ETHERTYPE_VLAN : std_ulogic_vector(15 downto 0) := x"81000";
 fix 7   constant ETHERTYPE_VLAN : std_ulogic_vector(15 downto 0) := x"8100";
 reject nvc analyse
 reject ghdl analyse
+expect nvc expected 16 elements in string literal but have 20
+expect ghdl string length does not match that of anonymous integer subtype defined at .*
 
 case static-length-mismatch-positional-aggregate
 stage eval
@@ -2834,9 +3698,12 @@ class static-length-mismatch
 file work static-length-mismatch/positional_aggregate.vhd
 top work tdm_top
 defect static-length-mismatch/positional_aggregate.vhd 4
+seeded   constant ROUND : schedule_t := (CPU, VIDEO, DMA, VIDEO, CPU, VIDEO, AUDIO, VIDEO, CPU);
 fix 4   constant ROUND : schedule_t := (CPU, VIDEO, DMA, VIDEO, CPU, VIDEO, AUDIO, VIDEO);
 reject nvc analyse
 reject ghdl analyse
+expect nvc expected at most 8 positional associations in SCHEDULE_T aggregate with index type INTEGER range 0 t
+expect ghdl too many elements associated
 
 case static-length-mismatch-concat-init
 stage eval
@@ -2844,9 +3711,12 @@ class static-length-mismatch
 file work static-length-mismatch/concat_init.vhd
 top work preamble_gen
 defect static-length-mismatch/concat_init.vhd 13
+seeded   constant SYNC_WORD : std_ulogic_vector(11 downto 0) := "1010" & "1010" & "1011" & "01";
 fix 13   constant SYNC_WORD : std_ulogic_vector(11 downto 0) := "1010" & "1010" & "1011";
 reject nvc analyse
 reject ghdl elaborate
+expect nvc length of value 14 does not match length of target 12 for constant SYNC_WORD
+expect ghdl out of bound expression
 
 case static-length-mismatch-port-width
 stage eval
@@ -2854,9 +3724,12 @@ class static-length-mismatch
 file work static-length-mismatch/port_width.vhd
 top work byte_lane
 defect static-length-mismatch/port_width.vhd 31
+seeded     port map (data => byte_in, parity => p);
 fix 31     port map (data => padded, parity => p);
 reject nvc analyse
 reject ghdl analyse
+expect nvc length of value 8 does not match length of target 16 for signal DATA
+expect ghdl actual constraints don't match formal ones
 
 case static-length-mismatch-record-field-init
 stage eval
@@ -2864,9 +3737,12 @@ class static-length-mismatch
 file work static-length-mismatch/record_field_init.vhd
 top work desc_reg
 defect static-length-mismatch/record_field_init.vhd 15
+seeded     flags => "00000"
 fix 15     flags => "0000"
 reject nvc analyse
 reject ghdl analyse
+expect nvc expected 4 elements in string literal but have 5
+expect ghdl string length does not match that of anonymous integer subtype defined at .*
 
 case static-length-mismatch-generic-default-vector
 stage eval
@@ -2874,9 +3750,12 @@ class static-length-mismatch
 file work static-length-mismatch/generic_default_vector.vhd
 top work id_register
 defect static-length-mismatch/generic_default_vector.vhd 8
+seeded     VERSION : std_ulogic_vector(3 downto 0)  := x"12"
 fix 8     VERSION : std_ulogic_vector(3 downto 0)  := x"2"
 reject nvc analyse
 reject ghdl analyse
+expect nvc expected 4 elements in string literal but have 8
+expect ghdl string length does not match that of anonymous integer subtype defined at .*
 
 case static-evaluation-error-divide-zero
 stage eval
@@ -2884,9 +3763,12 @@ class static-evaluation-error
 file work static-evaluation-error/divide_zero.vhd
 top work tick_gen
 defect static-evaluation-error/divide_zero.vhd 6
+seeded   constant PRESCALE    : natural  := 0;
 fix 6   constant PRESCALE    : natural  := 1_000;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): division by zero
+expect ghdl out of bound expression
 
 case static-evaluation-error-power-overflow
 stage eval
@@ -2894,9 +3776,12 @@ class static-evaluation-error
 file work static-evaluation-error/power_overflow.vhd
 top work space_top
 defect static-evaluation-error/power_overflow.vhd 12
+seeded   constant ADDR_BITS : natural := 34;
 fix 12   constant ADDR_BITS : natural := 24;
 reject nvc analyse
 reject ghdl elaborate
+expect nvc value 17179869183 outside of NATURAL range 0 to 2147483647 for constant SPACE
+expect ghdl out of bound expression
 
 case static-evaluation-error-mod-zero
 stage eval
@@ -2904,9 +3789,12 @@ class static-evaluation-error
 file work static-evaluation-error/mod_zero.vhd
 top work ring_ptr
 defect static-evaluation-error/mod_zero.vhd 2
+seeded   constant ENTRIES : natural := 0;
 fix 2   constant ENTRIES : natural := 8;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): division by zero
+expect ghdl out of bound expression
 
 case static-evaluation-error-succ-last
 stage eval
@@ -2914,9 +3802,12 @@ class static-evaluation-error
 file work static-evaluation-error/succ_last.vhd
 top work boot_ctrl
 defect static-evaluation-error/succ_last.vhd 7
+seeded   constant AFTER_LAST  : boot_phase := boot_phase'succ(RUNNING);
 fix 7   constant AFTER_LAST  : boot_phase := boot_phase'succ(FIRMWARE);
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 5 outside of BOOT_PHASE range POWER_ON to RUNNING for constant AFTER_LAST
+expect ghdl out of bound expression
 
 case static-evaluation-error-integer-value
 stage eval
@@ -2924,9 +3815,12 @@ class static-evaluation-error
 file work static-evaluation-error/integer_value.vhd
 top work version_top
 defect static-evaluation-error/integer_value.vhd 13
+seeded   constant MINOR : natural := natural'value("1O");
 fix 13   constant MINOR : natural := natural'value("10");
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): found invalid characters "O" after value "1O"
+expect ghdl out of bound expression
 
 case static-evaluation-error-time-overflow
 stage eval
@@ -2934,129 +3828,168 @@ class static-evaluation-error
 file work static-evaluation-error/time_overflow.vhd
 top work watchdog
 defect static-evaluation-error/time_overflow.vhd 15
+seeded   constant LIMIT      : integer := integer'high + TIMEOUT / CLK_PERIOD;
 fix 15   constant LIMIT      : integer := TIMEOUT / CLK_PERIOD;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 2347483647 outside of INTEGER range -2147483648 to 2147483647 for constant LIMIT
+expect ghdl integer overflow
 
 case elab-assertion-failure-pow2-depth
-stage eval
+stage elab
 class elab-assertion-failure
 file work elab-assertion-failure/pow2_depth.vhd
 top work ring_fifo
 defect elab-assertion-failure/pow2_depth.vhd 22
+seeded   generic (DEPTH : positive := 100);
 fix 22   generic (DEPTH : positive := 128);
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): depth must be a power of two
+expect ghdl \(assert failure\): depth must be a power of two
 
 case elab-assertion-failure-baud-tolerance
-stage eval
+stage elab
 class elab-assertion-failure
 file work elab-assertion-failure/baud_tolerance.vhd
 top work console
 defect elab-assertion-failure/baud_tolerance.vhd 38
+seeded     generic map (CLOCK_HZ => 1_000_000, BAUD => 115_200)
 fix 38     generic map (CLOCK_HZ => 1_000_000, BAUD => 9_600)
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): baud error above 2 percent
+expect ghdl \(assert failure\): baud error above 2 percent
 
 case elab-assertion-failure-deferred-check
-stage eval
+stage elab
 class elab-assertion-failure
 file work elab-assertion-failure/deferred_check.vhd
 top work bus_decoder
 defect elab-assertion-failure/deferred_check.vhd 22
+seeded     (base => 16#3000#, size => 16#1000#),
 fix 22     (base => 16#4000#, size => 16#1000#),
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): memory regions overlap
+expect ghdl \(assert failure\): memory regions overlap
 
 case elab-assertion-failure-generate-check
-stage eval
+stage elab
 class elab-assertion-failure
 file work elab-assertion-failure/generate_check.vhd
 top work link_top
 defect elab-assertion-failure/generate_check.vhd 33
+seeded   constant LANE_W : positive := 10;
 fix 33   constant LANE_W : positive := 8;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): lane width must be a multiple of four
+expect ghdl \(report failure\): lane width must be a multiple of four
 
 case elab-assertion-failure-port-bound-check
-stage eval
+stage elab
 class elab-assertion-failure
 file work elab-assertion-failure/port_bound_check.vhd
 top work video_top
 defect elab-assertion-failure/port_bound_check.vhd 25
+seeded   generic (FORMAT : string := "RGB556");
 fix 25   generic (FORMAT : string := "RGB565");
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): unknown pixel format RGB556
+expect ghdl \(assert failure\): unknown pixel format RGB556
 
 case elab-assertion-failure-config-table
-stage eval
+stage elab
 class elab-assertion-failure
 file work elab-assertion-failure/config_table.vhd
 top work timer_block
 defect elab-assertion-failure/config_table.vhd 37
+seeded     ("rtc ", 10_000_000, true),
 fix 37     ("rtc ", 1_000_000,  true),
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): timer rtc  divides below 1 Hz
+expect ghdl \(assert failure\): timer rtc  divides below 1 Hz
 
 case elab-evaluation-error-table-overrun
-stage eval
+stage elab
 class elab-evaluation-error
 file work elab-evaluation-error/table_overrun.vhd
 top work gamma_unit
 defect elab-evaluation-error/table_overrun.vhd 23
+seeded   generic (POINTS : positive := 9);
 fix 23   generic (POINTS : positive := 8);
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): index 8 outside of INTEGER range 0 to 7
+expect ghdl index \(8\) out of bounds \(0 to 7\)
 
 case elab-evaluation-error-generic-divide
-stage eval
+stage elab
 class elab-evaluation-error
 file work elab-evaluation-error/generic_divide.vhd
 top work sample_rate
 defect elab-evaluation-error/generic_divide.vhd 7
+seeded     OVERSAMPLE : natural := 0
 fix 7     OVERSAMPLE : natural := 4
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): division by zero
+expect ghdl division by zero
 
 case elab-evaluation-error-loop-overflow
-stage eval
+stage elab
 class elab-evaluation-error
 file work elab-evaluation-error/loop_overflow.vhd
 top work prescaler_chain
 defect elab-evaluation-error/loop_overflow.vhd 5
+seeded   generic (STAGES : positive := 40);
 fix 5   generic (STAGES : positive := 20);
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): result of 1073741824 \* 2 cannot be represented as INTEGER
+expect ghdl integer overflow
 
 case elab-evaluation-error-null-dereference
-stage eval
+stage elab
 class elab-evaluation-error
 file work elab-evaluation-error/null_dereference.vhd
 top work lfsr_taps
 defect elab-evaluation-error/null_dereference.vhd 33
+seeded   generic (TAPS : natural := 3);
 fix 33   generic (TAPS : natural := 4);
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): null access dereference
+expect ghdl NULL access dereferenced
 
 case elab-evaluation-error-slice-overrun
-stage eval
+stage elab
 class elab-evaluation-error
 file work elab-evaluation-error/slice_overrun.vhd
 top work id_rom
 defect elab-evaluation-error/slice_overrun.vhd 23
+seeded     WIDTH : positive := 5
 fix 23     WIDTH : positive := 4
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): index 14 outside of POSITIVE range 1 to 13
+expect ghdl index \(14\) out of bounds \(1 to 13\)
 
 case elab-evaluation-error-real-to-integer
-stage eval
+stage elab
 class elab-evaluation-error
 file work elab-evaluation-error/real_to_integer.vhd
 top work nco
 defect elab-evaluation-error/real_to_integer.vhd 9
+seeded     ACC_BITS : positive := 48
 fix 9     ACC_BITS : positive := 30
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 2814749767 outside of NATURAL range -2147483648 to 2147483647
+expect ghdl value out of range
 
 case elab-range-violation-pwm-period
 stage elab
@@ -3064,9 +3997,12 @@ class elab-range-violation
 file work elab-range-violation/pwm_period.vhd
 top work fan_ctrl
 defect elab-range-violation/pwm_period.vhd 37
+seeded     generic map (PERIOD => CLK_MHZ * 50)
 fix 37     generic map (PERIOD => CLK_MHZ * 40)
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 5000 outside of POSITIVE range 4 to 4096 for generic PERIOD
+expect ghdl value out of range
 
 case elab-range-violation-mux-default
 stage elab
@@ -3074,9 +4010,12 @@ class elab-range-violation
 file work elab-range-violation/mux_default.vhd
 top work serdes_tx
 defect elab-range-violation/mux_default.vhd 40
+seeded     generic map (LANES => WIDTH, DEFAULT_SEL => WIDTH)
 fix 40     generic map (LANES => WIDTH, DEFAULT_SEL => WIDTH - 1)
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 8 outside of NATURAL range 0 to 7 for signal SEL
+expect ghdl value out of range
 
 case elab-range-violation-fir-taps
 stage elab
@@ -3084,9 +4023,12 @@ class elab-range-violation
 file work elab-range-violation/fir_taps.vhd
 top work fir_bank
 defect elab-range-violation/fir_taps.vhd 24
+seeded     constant COEF : integer := COEFS(i + 1);
 fix 24     constant COEF : integer := COEFS(i);
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): index 4 outside of INTEGER range 0 to 3
+expect ghdl index \(4\) out of bounds \(0 to 3\)
 
 case elab-range-violation-mode-val
 stage elab
@@ -3094,9 +4036,12 @@ class elab-range-violation
 file work elab-range-violation/mode_val.vhd
 top work link_trainer
 defect elab-range-violation/mode_val.vhd 6
+seeded     START_MODE : natural := 4;
 fix 6     START_MODE : natural := 3;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 4 outside of SPEED_T range GEN1 to GEN4 for attribute 'VAL
+expect ghdl value out of range
 
 case elab-range-violation-settle-time
 stage elab
@@ -3104,9 +4049,12 @@ class elab-range-violation
 file work elab-range-violation/settle_time.vhd
 top work adc_sequencer
 defect elab-range-violation/settle_time.vhd 19
+seeded   constant SETTLE : settle_t := CYCLES * CLK_PERIOD;
 fix 19   constant SETTLE : settle_t := CYCLES * CLK_PERIOD / 2;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 120 NS outside of SETTLE_T range 0 HR to 100 NS for constant SETTLE
+expect ghdl value out of range
 
 case elab-length-mismatch-port-width
 stage elab
@@ -3114,9 +4062,12 @@ class elab-length-mismatch
 file work elab-length-mismatch/port_width.vhd
 top work addr_stage
 defect elab-length-mismatch/port_width.vhd 40
+seeded     generic map (WIDTH => BUS_W / 2)
 fix 40     generic map (WIDTH => BUS_W)
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): actual length 16 does not match formal length 8
+expect ghdl mismatching vector length; got 16, expect 8
 
 case elab-length-mismatch-reset-image
 stage elab
@@ -3124,9 +4075,12 @@ class elab-length-mismatch
 file work elab-length-mismatch/reset_image.vhd
 top work shadow_regs
 defect elab-length-mismatch/reset_image.vhd 21
+seeded   constant MARKS : std_ulogic_vector(DEPTH - 1 downto 0) := x"0F0F";
 fix 21   constant MARKS : std_ulogic_vector(DEPTH - 1 downto 0) := x"F0F";
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value length 16 does not match constant MARKS length 12
+expect ghdl string length doesn't match constraints
 
 case elab-length-mismatch-crc-poly
 stage elab
@@ -3134,9 +4088,12 @@ class elab-length-mismatch
 file work elab-length-mismatch/crc_poly.vhd
 top work hdlc_fcs
 defect elab-length-mismatch/crc_poly.vhd 46
+seeded     generic map (WIDTH => 16, POLY => x"04C11DB7")
 fix 46     generic map (WIDTH => 16, POLY => x"1021")
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value length 32 does not match constant P length 16
+expect ghdl mismatching vector length; got 32, expect 16
 
 case elab-length-mismatch-header-alias
 stage elab
@@ -3144,9 +4101,12 @@ class elab-length-mismatch
 file work elab-length-mismatch/header_alias.vhd
 top work frame_split
 defect elab-length-mismatch/header_alias.vhd 18
+seeded   alias header : std_ulogic_vector(HDR - 1 downto 0) is frame_in(FRAME - 1 downto FRAME - 16);
 fix 18   alias header : std_ulogic_vector(HDR - 1 downto 0) is frame_in(FRAME - 1 downto FRAME - HDR);
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value length 16 does not match alias HEADER length 8
+expect ghdl mismatching vector length; got 16, expect 8
 
 case elab-length-mismatch-lane-slice
 stage elab
@@ -3154,9 +4114,12 @@ class elab-length-mismatch
 file work elab-length-mismatch/lane_slice.vhd
 top work bus_sync
 defect elab-length-mismatch/lane_slice.vhd 43
+seeded                 d => bus_in(i * W + W downto i * W),
 fix 43                 d => bus_in(i * W + W - 1 downto i * W),
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): actual length 9 does not match formal length 8
+expect ghdl mismatching vector length; got 9, expect 8
 
 case elab-length-mismatch-record-field
 stage elab
@@ -3164,119 +4127,155 @@ class elab-length-mismatch
 file work elab-length-mismatch/record_field.vhd
 top work desc_fetch
 defect elab-length-mismatch/record_field.vhd 33
+seeded   constant IDLE : local_desc_t := (addr => (others => '0'), count => (COUNT_W downto 0 => '0'), last => '1');
 fix 33   constant IDLE : local_desc_t := (addr => (others => '0'), count => (others => '0'), last => '1');
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): aggregate length 13 does not match subtype STD_ULOGIC_VECTOR length 12
+expect ghdl index out of bounds
 
 case missing-generic-actual-direct-inst
-stage elab
+stage types
 class missing-generic-actual
 file work missing-generic-actual/direct_inst.vhd
 top work keypad
 defect missing-generic-actual/direct_inst.vhd 47
+seeded       generic map (ACTIVE_LOW => true)
 fix 47       generic map (STABLE_CYCLES => 5000, ACTIVE_LOW => true)
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing actual for generic STABLE_CYCLES without a default expression
+expect ghdl no actual for generic "STABLE_CYCLES"
 
 case missing-generic-actual-component-default
-stage elab
+stage types
 class missing-generic-actual
 file work missing-generic-actual/component_default.vhd
 top work tx_path
 defect missing-generic-actual/component_default.vhd 6
+seeded     DEPTH : positive;
 fix 6     DEPTH : positive := 32;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): generic DEPTH in entity WORK\.SYNC_FIFO without a default value has no corresponding generic
+expect ghdl no actual for generic "DEPTH"
 
 case missing-generic-actual-type-generic
-stage elab
+stage types
 class missing-generic-actual
 file work missing-generic-actual/type_generic.vhd
 top work cmd_stage
 defect missing-generic-actual/type_generic.vhd 42
+seeded     generic map (RESET_ITEM => 0)
 fix 42     generic map (item_t => integer, RESET_ITEM => 0)
 reject nvc analyse
 reject ghdl analyse
+expect nvc type of actual universal_integer does not match type ITEM_T of formal generic RESET_ITEM
+expect ghdl expression associated before its type
 
 case missing-generic-actual-block-generic
-stage elab
+stage types
 class missing-generic-actual
 file work missing-generic-actual/block_generic.vhd
 top work tick_gen
 defect missing-generic-actual/block_generic.vhd 17
+seeded     generic (MS_DIV : positive);
 fix 17     generic (MS_DIV : positive); generic map (MS_DIV => CLK_HZ / 1000);
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing actual for generic MS_DIV without a default expression
+expect ghdl no actual for generic "MS_DIV"
 
 case missing-generic-actual-generic-function
-stage elab
+stage types
 class missing-generic-actual
 file work missing-generic-actual/generic_function.vhd
 top work flow_cache
 defect missing-generic-actual/generic_function.vhd 41
+seeded     generic map (BUCKETS => 64)
 fix 41     generic map (BUCKETS => 64, hash => fold)
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing actual for generic HASH without a default expression
+expect ghdl interface function "hash" must be associated
 
 case missing-port-actual-omitted-reset
-stage elab
+stage types
 class missing-port-actual
 file work missing-port-actual/omitted_reset.vhd
 top work button_events
 defect missing-port-actual/omitted_reset.vhd 41
+seeded     port map (clk => clk, sig => button, rise => pressed, fall => released);
 fix 41     port map (clk => clk, rst => rst, sig => button, rise => pressed, fall => released);
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing actual for port RST of mode IN without a default expression
+expect ghdl port "rst" of mode IN must be connected
 
 case missing-port-actual-open-enable
-stage elab
+stage types
 class missing-port-actual
 file work missing-port-actual/open_enable.vhd
 top work baud_clock
 defect missing-port-actual/open_enable.vhd 44
+seeded     port map (clk => clk, enable => open, tick => baud_tick);
 fix 44     port map (clk => clk, enable => '1', tick => baud_tick);
 reject nvc analyse
 reject ghdl analyse
+expect nvc unconnected port ENABLE with mode IN must have a default value
+expect ghdl port "enable" of mode IN must be connected
 
 case missing-port-actual-unconstrained-open
-stage elab
+stage types
 class missing-port-actual
 file work missing-port-actual/unconstrained_open.vhd
 top work fft_index
 defect missing-port-actual/unconstrained_open.vhd 39
+seeded   probe : entity work.bit_reverse port map (din => natural_order, dout => open);
 fix 39   probe : entity work.bit_reverse port map (din => natural_order, dout => mirror);
 reject nvc analyse
 reject ghdl analyse
+expect nvc port DOUT of unconstrained type STD_ULOGIC_VECTOR cannot be unconnected
+expect ghdl unconstrained port "dout" must be connected
 
 case missing-port-actual-component-positional
-stage elab
+stage types
 class missing-port-actual
 file work missing-port-actual/component_positional.vhd
 top work shift4
 defect missing-port-actual/component_positional.vhd 32
+seeded   first : component dff_en port map (clk, open, chain(4), chain(3));
 fix 32   first : component dff_en port map (clk, load, chain(4), chain(3));
 reject nvc analyse
 reject ghdl analyse
+expect nvc unconnected port EN with mode IN must have a default value
+expect ghdl signal interface "en" of mode IN must be connected
 
 case missing-port-actual-record-config
-stage elab
+stage types
 class missing-port-actual
 file work missing-port-actual/record_config.vhd
 top work timer_bank
 defect missing-port-actual/record_config.vhd 54
+seeded     u : entity work.timer port map (clk => clk, expire => irq(i));
 fix 54     u : entity work.timer port map (clk => clk, cfg => cfgs, expire => irq(i));
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing actual for port CFG of mode IN without a default expression
+expect ghdl port "cfg" of mode IN must be connected
 
 case missing-port-actual-block-port
-stage elab
+stage types
 class missing-port-actual
 file work missing-port-actual/block_port.vhd
 top work parity_unit
 defect missing-port-actual/block_port.vhd 21
+seeded     port map (bits => data, p => check);
 fix 21     port map (bits => data, mode => odd, p => check);
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing actual for port MODE of mode IN without a default expression
+expect ghdl port "mode" of mode IN must be connected
 
 case misbound-component-port-name
 stage elab
@@ -3284,9 +4283,12 @@ class misbound-component
 file work misbound-component/port_name.vhd
 top work console
 defect misbound-component/port_name.vhd 50
+seeded       din   : in  std_ulogic_vector(7 downto 0);
 fix 50       data  : in  std_ulogic_vector(7 downto 0);
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): port DATA in entity WORK\.UART_TX without a default value has no corresponding port in compon
+expect ghdl for default port binding of component instance "tx0":
 
 case misbound-component-port-type
 stage elab
@@ -3294,9 +4296,12 @@ class misbound-component
 file work misbound-component/port_type.vhd
 top work console
 defect misbound-component/port_type.vhd 52
+seeded       busy  : out boolean
 fix 52       busy  : out std_ulogic
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): port BUSY in component UART_TX has type BOOLEAN which is incompatible with type STD_ULOGIC i
+expect ghdl for default port binding of component instance "tx0":
 
 case misbound-component-extra-generic
 stage elab
@@ -3304,9 +4309,12 @@ class misbound-component
 file work misbound-component/extra_generic.vhd
 top work console
 defect misbound-component/extra_generic.vhd 46
+seeded     generic (BAUD_DIV : positive := 868; PARITY : boolean := false);
 fix 46     generic (BAUD_DIV : positive := 868);
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): generic PARITY not found in entity WORK\.UART_TX
+expect ghdl for default port binding of component instance "tx0":
 
 case misbound-component-missing-arch
 stage elab
@@ -3314,89 +4322,116 @@ class misbound-component
 file work misbound-component/missing_arch.vhd
 top work console
 defect misbound-component/missing_arch.vhd 52
+seeded   for tx0 : uart_tx use entity work.uart_tx(fast);
 fix 52   for tx0 : uart_tx use entity work.uart_tx(rtl);
 reject nvc analyse
 reject ghdl elaborate
+expect nvc design unit UART_TX-FAST not found in library WORK
+expect ghdl cannot find architecture "fast" of entity "uart_tx"
 
-case misbound-component-port-width
-stage elab
-class misbound-component
-file work misbound-component/port_width.vhd
+case static-length-mismatch-binding-port-width
+stage eval
+class static-length-mismatch
+file work static-length-mismatch/binding_port_width.vhd
 top work console
-defect misbound-component/port_width.vhd 48
+defect static-length-mismatch/binding_port_width.vhd 48
+seeded       data       : in std_ulogic_vector(8 downto 0);
 fix 48       data       : in std_ulogic_vector(7 downto 0);
 reject nvc analyse
 reject ghdl analyse
+expect nvc length of value 8 does not match length of target 9 for signal DATA
+expect ghdl actual constraints don't match formal ones
 
-case misbound-component-spec-port-map
-stage elab
-class misbound-component
-file work misbound-component/spec_port_map.vhd
+case undeclared-name-binding-port-map
+stage bind
+class undeclared-name
+file work undeclared-name/binding_port_map.vhd
 top work console
-defect misbound-component/spec_port_map.vhd 53
+defect undeclared-name/binding_port_map.vhd 53
+seeded     port map (clk => clk, start => start, data => data, txd => txd, busy => ready);
 fix 53     port map (clk => clk, start => start, data => data, txd => txd, busy => busy);
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for READY
+expect ghdl no declaration for "ready"
 
 case configuration-mismatch-wrong-arch
-stage elab
+stage bind
 class configuration-mismatch
 file work configuration-mismatch/wrong_arch.vhd
 top work datapath_cfg
 defect configuration-mismatch/wrong_arch.vhd 41
+seeded   for structural
 fix 41   for structure
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot find architecture STRUCTURAL of entity WORK\.DATAPATH
+expect ghdl no architecture "structural"
 
 case configuration-mismatch-wrong-label
-stage elab
+stage bind
 class configuration-mismatch
 file work configuration-mismatch/wrong_label.vhd
 top work datapath_cfg
 defect configuration-mismatch/wrong_label.vhd 43
+seeded       for alu : slice_c use entity work.alu_slice(logic); end for;
 fix 43       for u : slice_c use entity work.alu_slice(logic); end for;
 reject nvc analyse
 reject ghdl analyse
+expect nvc instance ALU not found
+expect ghdl no component instantation with label "alu"
 
 case configuration-mismatch-wrong-component
-stage elab
+stage bind
 class configuration-mismatch
 file work configuration-mismatch/wrong_component.vhd
 top work datapath_cfg
 defect configuration-mismatch/wrong_component.vhd 43
+seeded       for u : alu_c use entity work.alu_slice(logic); end for;
 fix 43       for u : slice_c use entity work.alu_slice(logic); end for;
 reject nvc analyse
 reject ghdl analyse
+expect nvc no visible declaration for ALU_C
+expect ghdl no declaration for "alu_c"
 
 case configuration-mismatch-wrong-entity
-stage elab
+stage bind
 class configuration-mismatch
 file work configuration-mismatch/wrong_entity.vhd
 top work datapath_cfg
 defect configuration-mismatch/wrong_entity.vhd 40
+seeded configuration datapath_cfg of alu_slice is
 fix 40 configuration datapath_cfg of datapath is
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot find architecture STRUCTURE of entity WORK\.ALU_SLICE
+expect ghdl no architecture "structure"
 
 case configuration-mismatch-not-a-block
-stage elab
+stage bind
 class configuration-mismatch
 file work configuration-mismatch/not_a_block.vhd
 top work datapath_cfg
 defect configuration-mismatch/not_a_block.vhd 43
+seeded       for u
 fix 43       for u : slice_c use entity work.alu_slice(logic);
 reject nvc analyse
 reject ghdl analyse
+expect nvc U is not a block that can be configured
+expect ghdl block or generate statement label expected
 
 case configuration-mismatch-nested-wrong-arch
-stage elab
+stage bind
 class configuration-mismatch
 file work configuration-mismatch/nested_wrong_arch.vhd
 top work datapath_cfg
 defect configuration-mismatch/nested_wrong_arch.vhd 44
+seeded         for xor_logic
 fix 44         for xor_only
 reject nvc analyse
 reject ghdl analyse
+expect nvc cannot find architecture XOR_LOGIC of entity WORK\.ALU_SLICE
+expect ghdl no architecture "xor_logic"
 
 case recursive-instantiation-tree-base
 stage elab
@@ -3404,9 +4439,12 @@ class recursive-instantiation
 file work recursive-instantiation/tree_base.vhd
 top work adder_tree
 defect recursive-instantiation/tree_base.vhd 17
+seeded   leaf : if N = 0 generate
 fix 17   leaf : if N = 1 generate
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 0 outside of POSITIVE range 1 to 2147483647 for generic N
+expect ghdl value out of range
 
 case recursive-instantiation-delay-chain
 stage elab
@@ -3414,9 +4452,12 @@ class recursive-instantiation
 file work recursive-instantiation/delay_chain.vhd
 top work delay_chain
 defect recursive-instantiation/delay_chain.vhd 25
+seeded       generic map (STAGES => STAGES + 1)
 fix 25       generic map (STAGES => STAGES - 1)
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 65 outside of POSITIVE range 1 to 64 for generic STAGES
+expect ghdl value out of range
 
 case recursive-instantiation-ping-pong
 stage elab
@@ -3424,9 +4465,12 @@ class recursive-instantiation
 file work recursive-instantiation/ping_pong.vhd
 top work ping
 defect recursive-instantiation/ping_pong.vhd 26
+seeded   deeper : if DEPTH >= 0 generate
 fix 26   deeper : if DEPTH > 0 generate
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value -1 outside of NATURAL range 0 to 2147483647 for generic DEPTH
+expect ghdl value out of range
 
 case recursive-instantiation-level-case
 stage elab
@@ -3434,9 +4478,12 @@ class recursive-instantiation
 file work recursive-instantiation/level_case.vhd
 top work prefix_or
 defect recursive-instantiation/level_case.vhd 21
+seeded         generic map (LEVEL => LEVEL + 1)
 fix 21         generic map (LEVEL => LEVEL - 1)
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): actual length 4 does not match formal length 16
+expect ghdl mismatching vector length; got 4, expect 16
 
 case recursive-instantiation-mux-halves
 stage elab
@@ -3444,9 +4491,12 @@ class recursive-instantiation
 file work recursive-instantiation/mux_halves.vhd
 top work mux_tree
 defect recursive-instantiation/mux_halves.vhd 14
+seeded   constant LO_W : natural := WIDTH / 2 - 1;
 fix 14   constant LO_W : natural := WIDTH / 2;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 0 outside of POSITIVE range 1 to 2147483647 for generic WIDTH
+expect ghdl value out of range
 
 case recursive-instantiation-shrink-function
 stage elab
@@ -3454,9 +4504,12 @@ class recursive-instantiation
 file work recursive-instantiation/shrink_function.vhd
 top work reduce_xor
 defect recursive-instantiation/shrink_function.vhd 11
+seeded     return n - 2;
 fix 11     return n / 2;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): value 0 outside of POSITIVE range 1 to 2147483647 for generic N
+expect ghdl value out of range
 
 case external-name-mismatch-missing-object
 stage elab
@@ -3464,9 +4517,12 @@ class external-name-mismatch
 file work external-name-mismatch/missing_object.vhd
 top work beat_tb
 defect external-name-mismatch/missing_object.vhd 40
+seeded     alias probe is << signal .beat_tb.dut.cnt : unsigned(7 downto 0) >>;
 fix 40     alias probe is << signal .beat_tb.dut.count : unsigned(7 downto 0) >>;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): external name CNT not found
+expect ghdl cannot find object "cnt" in "rtl"
 
 case external-name-mismatch-wrong-class
 stage elab
@@ -3474,9 +4530,12 @@ class external-name-mismatch
 file work external-name-mismatch/wrong_class.vhd
 top work beat_tb
 defect external-name-mismatch/wrong_class.vhd 40
+seeded     alias probe is << constant .beat_tb.dut.count : unsigned(7 downto 0) >>;
 fix 40     alias probe is << signal .beat_tb.dut.count : unsigned(7 downto 0) >>;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): class of object COUNT is not constant
+expect ghdl denoted object name "count" is a not a constant
 
 case external-name-mismatch-wrong-type
 stage elab
@@ -3484,9 +4543,12 @@ class external-name-mismatch
 file work external-name-mismatch/wrong_type.vhd
 top work beat_tb
 defect external-name-mismatch/wrong_type.vhd 40
+seeded     alias probe is << signal .beat_tb.dut.count : std_ulogic_vector(7 downto 0) >>;
 fix 40     alias probe is << signal .beat_tb.dut.count : unsigned(7 downto 0) >>;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): type of signal COUNT is UNSIGNED but external name has STD_ULOGIC_VECTOR
+expect ghdl external name and object have different type
 
 case external-name-mismatch-generate-index
 stage elab
@@ -3494,9 +4556,12 @@ class external-name-mismatch
 file work external-name-mismatch/generate_index.vhd
 top work beat_tb
 defect external-name-mismatch/generate_index.vhd 40
+seeded     alias probe is << signal .beat_tb.dut.lane(4).acc : natural >>;
 fix 40     alias probe is << signal .beat_tb.dut.lane(3).acc : natural >>;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): external name ACC not found
+expect ghdl literal out of range
 
 case external-name-mismatch-length
 stage elab
@@ -3504,9 +4569,12 @@ class external-name-mismatch
 file work external-name-mismatch/length.vhd
 top work beat_tb
 defect external-name-mismatch/length.vhd 40
+seeded     alias probe is << signal .beat_tb.dut.data : std_ulogic_vector(15 downto 0) >>;
 fix 40     alias probe is << signal .beat_tb.dut.data : std_ulogic_vector(7 downto 0) >>;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): object DATA length 8 does not match external name subtype indication length 16
+expect ghdl mismatching vector length; got 8, expect 16
 
 case external-name-mismatch-variable-class
 stage elab
@@ -3514,16 +4582,22 @@ class external-name-mismatch
 file work external-name-mismatch/variable_class.vhd
 top work beat_tb
 defect external-name-mismatch/variable_class.vhd 40
+seeded     alias probe is << variable .beat_tb.dut.count : unsigned(7 downto 0) >>;
 fix 40     alias probe is << signal .beat_tb.dut.count : unsigned(7 downto 0) >>;
 reject nvc elaborate
 reject ghdl elaborate
+expect nvc \(init\): class of object COUNT is not variable
+expect ghdl denoted object name "count" is a not a variable
 
 case missing-generic-actual-package-instance
-stage elab
+stage types
 class missing-generic-actual
 file work missing-generic-actual/package_instance.vhd
 top work trace_ring
 defect missing-generic-actual/package_instance.vhd 29
+seeded   package ring16 is new work.ring_pkg generic map (WIDTH => 16);
 fix 29   package ring16 is new work.ring_pkg generic map (DEPTH => 64, WIDTH => 16);
 reject nvc analyse
 reject ghdl analyse
+expect nvc missing actual for generic DEPTH without a default expression
+expect ghdl no actual for constant interface "DEPTH"

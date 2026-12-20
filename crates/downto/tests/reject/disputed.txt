@@ -8,12 +8,14 @@ file work use-clause-conflict/literal_vs_constant_pkgs.vhd
 file work use-clause-conflict/literal_vs_constant_top.vhd
 top work link_monitor
 defect use-clause-conflict/literal_vs_constant_top.vhd 24
+seeded         state <= UP;
 fix 24         state <= work.link_states.UP;
 accept nvc
 reject ghdl analyse
 note ghdl: rejects at analysis, no declaration for "up" (due to conflicts): the enumeration literal UP
 note and the constant UP are use-visible homographs, so neither is directly visible (LRM 12.4).
 note nvc: analyses and elaborates the design, resolving UP to the enumeration literal by type.
+expect ghdl no declaration for "up" \(due to conflicts\)
 
 case missing-completion-incomplete-type
 stage bind
@@ -21,12 +23,14 @@ class missing-completion
 file work missing-completion/incomplete_type.vhd
 top work free_list_model
 defect missing-completion/incomplete_type.vhd 11
+seeded   type block_node;
 fix 11   type block_node is record id : natural; end record;
 accept nvc
 reject ghdl analyse
 note ghdl: rejects at analysis, missing full type declaration for type "block_node" (LRM 5.4.2
 note requires the full declaration in the same declarative part).
 note nvc: analyses and elaborates the design; the never-completed incomplete type is not reported.
+expect ghdl missing full type declaration for type "block_node"
 
 case purity-violation-now-in-pure
 stage types
@@ -34,22 +38,26 @@ class purity-violation
 file work purity-violation/now_in_pure.vhd
 top work timestamp
 defect purity-violation/now_in_pure.vhd 15
+seeded     return now / 1 ns;
 fix 15     return t / 1 ns;
 reject nvc analyse
 accept ghdl
 note nvc: analysis error "pure function TO_NS cannot call impure function NOW" on the defect line
 note ghdl: analyses and elaborates without a diagnostic
+expect nvc pure function TO_NS cannot call impure function NOW
 
 case purity-violation-file-in-pure
 stage types
 class purity-violation
 file work purity-violation/file_in_pure.vhd
 defect purity-violation/file_in_pure.vhd 13
+seeded     writeline(trace_file, text);
 fix 13     write(text, string'("bus error "));
 reject nvc analyse
 accept ghdl
 note nvc: analysis error "cannot reference file TRACE_FILE in pure function DESCRIBE" on the defect line
 note ghdl: analyses the package and body without a diagnostic
+expect nvc cannot reference file TRACE_FILE in pure function DESCRIBE
 
 case wait-misuse-waiting-procedure-in-sensitized-process
 stage types
@@ -57,44 +65,52 @@ class wait-misuse
 file work wait-misuse/waiting_procedure_in_sensitized_process.vhd
 top work strobe_gen
 defect wait-misuse/waiting_procedure_in_sensitized_process.vhd 28
+seeded       pulse(strobe);
 fix 28       mark(strobe);
 accept nvc
 reject ghdl analyse
 note nvc: analyses and elaborates without a diagnostic
 note ghdl: analysis error "process labeled fire must not contain wait statement, but calls pulse" on the defect line
+expect ghdl process labeled "fire" must not contain wait statement, but calls
 
 case protected-type-misuse-assignment
 stage types
 class protected-type-misuse
 file work protected-type-misuse/assignment.vhd
 defect protected-type-misuse/assignment.vhd 36
+seeded     lane_a := lane_b;
 fix 36     lane_a.add(lane_b.total);
 reject nvc analyse
 accept ghdl
 note nvc: rejects at analysis on the assignment line: may not assign to variable of a protected type
 note ghdl: accepts the variable assignment between two shared variables of a protected type
+expect nvc may not assign to variable of a protected type
 
 case matching-op-misuse-case-enum
 stage types
 class matching-op-misuse
 file work matching-op-misuse/case_enum.vhd
 defect matching-op-misuse/case_enum.vhd 31
+seeded   with state select? up <=
 fix 31   with state select up <=
 reject nvc analyse
 accept ghdl
 note nvc: rejects at analysis: type of expression in a matching case statement must be BIT, STD_ULOGIC, or a one-dimensional array of these types
 note ghdl: accepts a matching selected signal assignment (select?) on an enumeration selector
+expect nvc type of expression in a matching case statement must be BIT, STD_ULOGIC, or a one-dimensional array
 
 case generic-package-misuse-selected-uninstantiated
 stage types
 class generic-package-misuse
 file work generic-package-misuse/selected_uninstantiated.vhd
 defect generic-package-misuse/selected_uninstantiated.vhd 29
+seeded       crc <= work.crc_gpkg.next_crc(crc, din);
 fix 29       crc <= work.crc8_atm.next_crc(crc, din);
 accept nvc
 reject ghdl analyse
 note nvc: accepts the expanded name work.crc_gpkg.next_crc into an uninstantiated generic package
 note ghdl: rejects at analysis on the call: cannot refer a declaration in an uninstantiated package
+expect ghdl cannot refer a declaration in an uninstantiated package
 
 case missing-choice-case-generate
 stage eval
@@ -102,11 +118,13 @@ class missing-choice
 file work missing-choice/case_generate.vhd
 top work sync_bit
 defect missing-choice/case_generate.vhd 27
+seeded       q  <= s2;
 fix 27       q  <= s2; when three : TRIPLE => s1 <= d when rising_edge(clk); s2 <= s1 when rising_edge(clk); s3 <= s2 when rising_edge(clk); q <= s3;
 accept nvc
 reject ghdl analyse
 note nvc: analyses and elaborates without a diagnostic; with STYLE=TRIPLE the generate yields no alternative
 note ghdl: analysis error "no choice for TRIPLE" at the case generate
+expect ghdl no choice for TRIPLE
 
 case duplicate-choice-case-gen-dup
 stage eval
@@ -114,22 +132,26 @@ class duplicate-choice
 file work duplicate-choice/case_gen_dup.vhd
 top work edge_top
 defect duplicate-choice/case_gen_dup.vhd 19
+seeded     when both : 1 =>
 fix 19     when both : 2 =>
 accept nvc
 reject ghdl analyse
 note nvc: analyses and elaborates without a diagnostic
 note ghdl: analysis error "duplicate choice for 1" at the repeated alternative
+expect ghdl duplicate choice for 1
 
 case non-static-required-case-generate-signal
 stage eval
 class non-static-required
 file work non-static-required/case_generate_signal.vhd
 defect non-static-required/case_generate_signal.vhd 19
+seeded   poly : case variant generate
 fix 19   poly : case POLY_SEL generate
 accept nvc
 reject ghdl analyse
 note nvc: analyses and elaborates crc_engine without a diagnostic although the case generate selects on the port variant
 note ghdl: analysis error "case expression must be a static expression" at the case generate
+expect ghdl case expression must be a static expression
 
 case elab-range-violation-timing-record
 stage elab
@@ -137,46 +159,54 @@ class elab-range-violation
 file work elab-range-violation/timing_record.vhd
 top work sram_ctrl
 defect elab-range-violation/timing_record.vhd 20
+seeded     SETUP_NS  : natural := 1200;
 fix 20     SETUP_NS  : natural := 120;
 accept nvc
 reject ghdl elaborate
 note nvc: accepts; the record aggregate element setup => 120 is not checked against cycles_t (0 to 100) during elaboration
 note ghdl: rejects at elaboration: value out of range in the aggregate of constant T
+expect ghdl value out of range
 
 case missing-generic-actual-top-width
-stage elab
+stage types
 class missing-generic-actual
 file work missing-generic-actual/top_width.vhd
 top work event_counter
 defect missing-generic-actual/top_width.vhd 7
+seeded     WIDTH : positive;
 fix 7     WIDTH : positive := 16;
 accept ghdl
 reject nvc elaborate
 note nvc: rejects at elaboration: missing value for top-level generic WIDTH with no default
 note ghdl: accepts the top-level elaboration with WIDTH unassociated and no -g override
+expect nvc \(init\): generic WIDTH of top-level entity must have default value or be specified using -gNAME=VALUE
 
 case configuration-mismatch-index-range
-stage elab
+stage bind
 class configuration-mismatch
 file work configuration-mismatch/index_range.vhd
 top work datapath_cfg
 defect configuration-mismatch/index_range.vhd 45
+seeded     for lane(4)
 fix 45     for lane(3)
 accept nvc
 reject ghdl elaborate
 note nvc: accepts; the block configuration for lane(4) is silently ignored although lane has indices 0 to 3
 note ghdl: rejects at elaboration: literal out of range for the generate index 4
+expect ghdl literal out of range
 
 case configuration-mismatch-spec-rebind
-stage elab
+stage bind
 class configuration-mismatch
 file work configuration-mismatch/spec_rebind.vhd
 top work datapath_cfg
 defect configuration-mismatch/spec_rebind.vhd 45
+seeded       for u : slice_c use entity work.alu_slice(xor_only); end for;
 accept nvc
 reject ghdl analyse
 note nvc: accepts the configuration although the component instance is already bound by a configuration specification
 note ghdl: rejects at analysis: entity aspect not allowed for incremental binding
+expect ghdl entity aspect not allowed for incremental binding
 
 case unresolved-multiple-drivers-ready-two-processes
 stage elab
@@ -184,10 +214,12 @@ class unresolved-multiple-drivers
 file work unresolved-multiple-drivers/ready_two_processes.vhd
 top work handshake
 defect unresolved-multiple-drivers/ready_two_processes.vhd 14
+seeded   signal rdy : std_ulogic := '0';
 accept nvc
 reject ghdl elaborate
 note nvc: accepts at analysis and elaboration (-e); it reports 'unresolved signal has multiple sources' only when the simulation initialises (-r)
 note ghdl: rejects at elaboration: too many drivers for the unresolved signal
+expect ghdl too many drivers for signal "rdy"
 
 case unresolved-multiple-drivers-lane-state
 stage elab
@@ -195,11 +227,13 @@ class unresolved-multiple-drivers
 file work unresolved-multiple-drivers/lane_state.vhd
 top work lane_status
 defect unresolved-multiple-drivers/lane_state.vhd 20
+seeded         summary <= std_ulogic_vector'("01") when i = 0 else "10";
 fix 20         summary(i mod 2) <= '1';
 accept nvc
 reject ghdl elaborate
 note nvc: accepts at analysis and elaboration (-e); it reports 'unresolved signal has multiple sources' only when the simulation initialises (-r)
 note ghdl: rejects at elaboration: too many drivers for the unresolved signal
+expect ghdl too many drivers for signal "summary"
 
 case unresolved-multiple-drivers-port-and-process
 stage elab
@@ -207,11 +241,13 @@ class unresolved-multiple-drivers
 file work unresolved-multiple-drivers/port_and_process.vhd
 top work irq_merge
 defect unresolved-multiple-drivers/port_and_process.vhd 23
+seeded   signal line_irq : std_ulogic;
 fix 23   signal line_irq : std_logic;
 accept nvc
 reject ghdl elaborate
 note nvc: accepts at analysis and elaboration (-e); it reports 'unresolved signal has multiple sources' only when the simulation initialises (-r)
 note ghdl: rejects at elaboration: too many drivers for the unresolved signal
+expect ghdl too many drivers for signal "line_irq"
 
 case unresolved-multiple-drivers-record-field
 stage elab
@@ -219,11 +255,13 @@ class unresolved-multiple-drivers
 file work unresolved-multiple-drivers/record_field.vhd
 top work cmd_decoder
 defect unresolved-multiple-drivers/record_field.vhd 31
+seeded     ctrl.wr <= not flush;
 fix 31     ctrl.rd <= ctrl.rd;
 accept nvc
 reject ghdl elaborate
 note nvc: accepts at analysis and elaboration (-e); it reports 'unresolved signal has multiple sources' only when the simulation initialises (-r)
 note ghdl: rejects at elaboration: too many drivers for the unresolved signal
+expect ghdl too many drivers for signal "ctrl"
 
 case unresolved-multiple-drivers-integer-level
 stage elab
@@ -231,8 +269,10 @@ class unresolved-multiple-drivers
 file work unresolved-multiple-drivers/integer_level.vhd
 top work level_meter
 defect unresolved-multiple-drivers/integer_level.vhd 23
+seeded   held <= 0 when reset = '1';
 fix 23   assert reset /= 'X' severity note;
 accept nvc
 reject ghdl elaborate
 note nvc: accepts at analysis and elaboration (-e); it reports 'unresolved signal has multiple sources' only when the simulation initialises (-r)
 note ghdl: rejects at elaboration: too many drivers for the unresolved signal
+expect ghdl too many drivers for signal "held"

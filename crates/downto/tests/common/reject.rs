@@ -5,7 +5,7 @@
 //! diagnose it, its class from `classes.txt`, the defect's file and line and
 //! an optional positive twin. A stage gate is one function over
 //! [`cases_at`]: run the stage on [`Case::files`], expect a diagnostic on
-//! [`Case::defect_line`] and none on [`Case::twin`].
+//! [`Case::defect_range`] and none on the files of [`Case::twin`].
 #![allow(dead_code)]
 use super::corpus::{File, Top};
 use std::path::{Path, PathBuf};
@@ -40,7 +40,27 @@ impl Stage {
 pub enum Verdict {
     RejectAnalyse,
     RejectElaborate,
+    /// NVC only: rejected when the elaborated design is initialised.
+    RejectInitialise,
     Accept,
+    /// Only in disputed cases: the tool crashes or hangs.
+    Crash,
+}
+
+impl Verdict {
+    pub fn rejects(self) -> bool {
+        matches!(
+            self,
+            Verdict::RejectAnalyse | Verdict::RejectElaborate | Verdict::RejectInitialise
+        )
+    }
+}
+
+/// A positive twin: the case's files with the defect line fixed.
+pub struct Twin {
+    pub files: Vec<File>,
+    /// Manifest path of the fixed file.
+    pub fixed_path: String,
 }
 
 pub struct Class {
@@ -59,10 +79,14 @@ pub struct Case {
     pub defect_path: String,
     /// 1-based line of the defect.
     pub defect_line: usize,
+    /// Recorded text of the defect line, which pins it against edits.
+    pub seeded: Option<String>,
     /// Replacement for the defect line that yields the positive twin.
     pub fix: Option<String>,
     /// Verdict of each reference tool, in manifest order.
     pub verdicts: Vec<(String, Verdict)>,
+    /// Extended regular expression that each rejecting tool's output matches.
+    pub expects: Vec<(String, String)>,
     pub notes: Vec<String>,
 }
 
@@ -80,8 +104,13 @@ impl Case {
             .unwrap_or_else(|| panic!("{}: no line {}", self.name, self.defect_line))
     }
 
+    /// Current text of the defect line.
+    pub fn defect_text(&self) -> &str {
+        &self.defect_file().text[self.defect_range()]
+    }
+
     /// The case's files with the defect line replaced by the fix.
-    pub fn twin(&self) -> Option<Vec<File>> {
+    pub fn twin(&self) -> Option<Twin> {
         let fix = self.fix.as_ref()?;
         let files = self
             .files
@@ -98,7 +127,10 @@ impl Case {
                 }
             })
             .collect();
-        Some(files)
+        Some(Twin {
+            files,
+            fixed_path: self.defect_path.clone(),
+        })
     }
 }
 
@@ -172,8 +204,10 @@ fn load(manifest: &str) -> Vec<Case> {
                 top: None,
                 defect_path: String::new(),
                 defect_line: 0,
+                seeded: None,
                 fix: None,
                 verdicts: Vec::new(),
+                expects: Vec::new(),
                 notes: Vec::new(),
             });
             continue;
@@ -229,15 +263,25 @@ fn load(manifest: &str) -> Vec<Case> {
                         .to_string(),
                 );
             }
+            ["seeded", ..] => {
+                let text = line.strip_prefix("seeded").unwrap();
+                case.seeded = Some(text.strip_prefix(' ').unwrap_or(text).to_string());
+            }
             ["reject", tool, phase] => {
                 let verdict = match *phase {
                     "analyse" => Verdict::RejectAnalyse,
                     "elaborate" => Verdict::RejectElaborate,
+                    "initialise" => Verdict::RejectInitialise,
                     _ => panic!("{}", context()),
                 };
                 case.verdicts.push((tool.to_string(), verdict));
             }
             ["accept", tool] => case.verdicts.push((tool.to_string(), Verdict::Accept)),
+            ["crash", tool] => case.verdicts.push((tool.to_string(), Verdict::Crash)),
+            ["expect", tool, _, ..] => {
+                let rest = line.strip_prefix("expect ").unwrap()[tool.len()..].trim_start();
+                case.expects.push((tool.to_string(), rest.to_string()));
+            }
             ["note", ..] => case.notes.push(line["note".len()..].trim().to_string()),
             _ => panic!("malformed {}", context()),
         }

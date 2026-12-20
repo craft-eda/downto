@@ -67,26 +67,49 @@ fn check_case(case: &Case, gated: bool, failures: &mut Vec<String>) {
             fail(format!("top {}.{} is not declared", top.library, top.unit));
         }
     }
+    match &case.seeded {
+        None => fail("needs a seeded line".into()),
+        Some(seeded) if seeded != case.defect_text() => fail(format!(
+            "line {} is {:?}, seeded {seeded:?}",
+            case.defect_line,
+            case.defect_text()
+        )),
+        Some(_) => {}
+    }
+    match &case.fix {
+        Some(fix) if fix == case.defect_text() => fail("fix repeats the defect line".into()),
+        None if gated && case.notes.is_empty() => {
+            fail("needs a fix, or a note explaining why it has none".into())
+        }
+        _ => {}
+    }
     let tools: BTreeSet<&str> = case.verdicts.iter().map(|(t, _)| t.as_str()).collect();
     if tools != BTreeSet::from(["ghdl", "nvc"]) || case.verdicts.len() != 2 {
         fail("needs exactly one verdict per tool".into());
     }
-    let accepts = case
-        .verdicts
-        .iter()
-        .filter(|(_, v)| *v == Verdict::Accept)
-        .count();
-    if gated && accepts != 0 {
+    let rejecting = case.verdicts.iter().filter(|(_, v)| v.rejects()).count();
+    if gated && rejecting != 2 {
         fail("a gated case must be rejected by both tools".into());
     }
-    if !gated && (accepts != 1 || case.notes.is_empty()) {
-        fail("a disputed case needs one accepting tool and notes".into());
+    if !gated && (rejecting == 2 || case.notes.is_empty()) {
+        fail("a disputed case needs differing verdicts and notes".into());
+    }
+    for (tool, verdict) in &case.verdicts {
+        let expects = case.expects.iter().filter(|(t, _)| t == tool).count();
+        if verdict.rejects() != (expects == 1) {
+            fail(format!(
+                "{tool} needs an expect line exactly when it rejects"
+            ));
+        }
+        if *verdict == Verdict::RejectInitialise && tool != "nvc" {
+            fail("only nvc has an initialise phase".into());
+        }
     }
     if case.top.is_none()
         && case
             .verdicts
             .iter()
-            .any(|(_, v)| *v == Verdict::RejectElaborate)
+            .any(|(_, v)| matches!(v, Verdict::RejectElaborate | Verdict::RejectInitialise))
     {
         fail("rejected at elaboration but has no top".into());
     }
@@ -194,8 +217,9 @@ fn every_case_parses_cleanly_and_reprints() {
             count += 1;
             parse_clean(&case.name, file, &mut failures);
         }
-        for file in case.twin().iter().flatten() {
-            if file.path == case.defect_path {
+        let twin = case.twin();
+        for file in twin.iter().flat_map(|t| &t.files) {
+            if twin.as_ref().is_some_and(|t| t.fixed_path == file.path) {
                 count += 1;
                 parse_clean(&format!("{} twin", case.name), file, &mut failures);
             }
@@ -206,5 +230,23 @@ fn every_case_parses_cleanly_and_reprints() {
         "{count} files, {} problems:\n{}",
         failures.len(),
         failures.join("\n")
+    );
+}
+
+/// `tools/reject.sh --self-test` runs the script against fake tools: a crash,
+/// an acceptance and a rejection for the wrong reason must each fail a case.
+#[test]
+fn reject_script_fails_crashes_and_wrong_reasons() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/reject.sh");
+    let output = std::process::Command::new("bash")
+        .arg(script)
+        .arg("--self-test")
+        .output()
+        .expect("bash runs");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
