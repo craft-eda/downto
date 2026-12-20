@@ -8,12 +8,12 @@
 -- CHECK-NEXT: deps work.outer
 -- CHECK-NEXT: arch arch user.vhd:57..169
 -- CHECK-NEXT: deps work.user
--- CHECK-NEXT: work.user2 entity user.vhd:207..227
+-- CHECK-NEXT: work.user2 entity user.vhd:203..223
 -- CHECK-NEXT: deps work.outer
 -- CHECK-NEXT: order work.outer
 -- CHECK-NEXT: order work.user
--- CHECK-NEXT: order work.user2
 -- CHECK-NEXT: order work.user(arch)
+-- CHECK-NEXT: order work.user2
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: outer.vhd
 package outer is
