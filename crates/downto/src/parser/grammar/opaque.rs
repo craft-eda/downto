@@ -136,10 +136,10 @@ pub(super) fn opaque_statements(p: &mut Parser<'_>) -> bool {
                     }
                     // `end [alternative_label];` inside an if or case generate.
                     Some((Construct::Generate, _)) => {}
+                    // Only a subprogram or a generate alternative ends with a bare
+                    // `end`. Leave other constructs open so the report names them.
                     _ if at_unit_keyword(next) => break,
-                    _ => {
-                        stack.pop();
-                    }
+                    _ => {}
                 }
             }
             Kind::Process | Kind::Block | Kind::Loop | Kind::Record => {
