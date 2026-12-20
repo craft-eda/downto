@@ -34,12 +34,16 @@ mod visible;
 mod walk;
 
 pub use data::{
-    body_parents_query, decl_targets_query, instance_target, instance_target_query, unit_id,
+    alternatives_query, body_parents_query, decl_targets_query, instance_target,
+    instance_target_query, unit_id,
 };
 pub use imports::{
     Container, Exports, Import, ImportKind, RegionImports, exports_query, region_imports_query,
 };
-pub use report::{BindReport, BindUnit, Category, ResolvedUse, decl_span, describe, report};
+pub use report::{
+    BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,
+    unit_report,
+};
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
 pub use visible::{Visible, resolve_name_query};
 pub use walk::{resolve_body_query, resolve_unit_query};
@@ -150,6 +154,9 @@ pub enum Def {
     Library(Name),
     /// A design unit.
     Unit(UnitSource),
+    /// An alternative label of the if or case generate statement whose
+    /// label is the declaration.
+    Alternative(DeclKey, Name),
 }
 
 /// Why a name was not resolved here.

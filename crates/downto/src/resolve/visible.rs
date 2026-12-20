@@ -388,6 +388,7 @@ pub(crate) fn what(db: &dyn Db, def: &Def) -> String {
         },
         Def::Decl(k) => format!("{} {}", super::report::kind_word(db, def), k.name),
         Def::Implicit(k) => format!("implicit operation of {}", k.name),
+        Def::Alternative(_, l) => format!("alternative {l}"),
     }
 }
 
@@ -623,6 +624,9 @@ fn select_depth(
                 _ => Selected::NotSelectable(format!("{} cannot be selected from", what(db, def))),
             },
             Def::Implicit(_) => Selected::Deferred,
+            Def::Alternative(..) => {
+                Selected::NotSelectable(format!("{} cannot be selected from", what(db, def)))
+            }
             Def::Decl(k) => {
                 let Some(kind) = decl_kind(db, def) else {
                     return Selected::Silent;

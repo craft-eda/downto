@@ -256,3 +256,41 @@ pub(crate) fn all_bodies(db: &dyn Db, unit: UnitSource) -> Vec<BodyId> {
     }
     out
 }
+
+/// TEMPORARY ACCESSOR until the item tree links generate alternatives to
+/// their if or case generate statement: the AST ids of the alternatives of
+/// each if and case generate statement of a unit, in order. Reads the
+/// unit's syntax only; equal results backdate.
+pub(crate) fn alternatives(db: &dyn Db, unit: UnitSource) -> Arc<Alternatives> {
+    alternatives_query(db, unit.file, unit.ast)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Alternatives(pub BTreeMap<FileAstId, Vec<FileAstId>>);
+
+#[salsa::tracked(returns(clone))]
+pub fn alternatives_query(db: &dyn Db, file: SourceFile, ast: FileAstId) -> Arc<Alternatives> {
+    use crate::syntax::SyntaxKind as K;
+    db.note_execution("alternatives");
+    let map = crate::index::ast_id_map(db, file);
+    let tree = &crate::db::parse(db, file).tree;
+    let mut out = BTreeMap::new();
+    let Some(root) = map.ptr(ast).and_then(|p| p.to_node(tree)) else {
+        return Arc::default();
+    };
+    for node in root.descendants() {
+        let alternative = match node.kind() {
+            K::IfGenerate => K::IfGenerateBranch,
+            K::CaseGenerate => K::CaseGenerateAlternative,
+            _ => continue,
+        };
+        let Some(id) = map.id(&node) else { continue };
+        let alts = node
+            .children()
+            .filter(|n| n.kind() == alternative)
+            .filter_map(|n| map.id(&n))
+            .collect();
+        out.insert(id, alts);
+    }
+    Arc::new(Alternatives(out))
+}

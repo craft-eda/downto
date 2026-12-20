@@ -3,7 +3,9 @@
 use crate::index::{IndexReport, UnitInfo, UnitKind};
 use std::fmt::Write as _;
 
+mod bind;
 mod lowered;
+pub use bind::{BindCounts, bind};
 pub use lowered::{hir, hir_with_digest};
 
 fn location(out: &mut String, unit: &UnitInfo) {

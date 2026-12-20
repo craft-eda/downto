@@ -64,6 +64,9 @@ pub struct BindReport {
     pub diagnostics: Vec<(Arc<str>, Diagnostic)>,
     /// The resolution diagnostics alone, sorted the same way.
     pub resolution: Vec<(Arc<str>, Diagnostic)>,
+    /// Lowering and resolution diagnostics inside bundled units, when they
+    /// were resolved. They stay out of the host's listing.
+    pub bundled: Vec<(Arc<str>, Diagnostic)>,
 }
 
 fn sort(list: &mut Vec<(Arc<str>, Diagnostic)>) {
@@ -79,14 +82,19 @@ fn sort(list: &mut Vec<(Arc<str>, Diagnostic)>) {
     list.dedup();
 }
 
-/// Resolve every unit of the project.
-pub fn report(db: &dyn Db, project: Project) -> BindReport {
+/// Resolve every unit of the host's files, and with `bundled` also the
+/// units of bundled standard library files.
+pub fn report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
     let mut out = BindReport::default();
     let index = index::report(db, project);
     out.diagnostics.extend(index.diagnostics.iter().cloned());
     let mut keyed = Vec::new();
     for &file in project.files(db).iter() {
         let path = file.path(db);
+        let is_bundled = matches!(file.origin(db), Origin::Bundled(_));
+        if is_bundled && !bundled {
+            continue;
+        }
         for s in &file_units(db, file).units {
             let unit = UnitSource { file, ast: s.ast };
             let Some(id) = unit_id(db, unit) else {
@@ -105,45 +113,21 @@ pub fn report(db: &dyn Db, project: Project) -> BindReport {
                 path.clone(),
                 s.ordinal,
             );
-            let mut results: Vec<Arc<Resolved>> =
-                vec![resolve_unit_query(db, project, unit.file, unit.ast)];
-            let (_, map) = hir::decl_exprs_with_source_map(db, unit);
-            let mut problems = map.problems.clone();
-            for b in all_bodies(db, unit) {
-                let (f, a, k) = split(b);
-                results.push(resolve_body_query(db, project, f, a, k));
-                let (_, m) = hir::body_with_source_map(db, b);
-                problems.extend(m.problems.iter().cloned());
-            }
-            for p in problems {
-                let span = Span {
-                    source: file.id(db),
-                    range: p.range,
-                };
-                out.diagnostics
-                    .push((path.clone(), Diagnostic::error(p.code, span, p.message)));
-            }
-            let mut uses = Vec::new();
-            for r in &results {
-                for u in &r.uses {
-                    let range = locate(db, &u.site).map(|s| s.range).unwrap_or(0..0);
-                    uses.push(resolved_use(db, range, &u.name, &u.res));
+            let one = unit_report(db, project, unit);
+            if is_bundled {
+                for d in one.lowering.into_iter().chain(one.resolution) {
+                    out.bundled.push((path.clone(), d));
                 }
-                for issue in &r.issues {
-                    let d = diagnostic(db, file.id(db), issue);
+            } else {
+                for d in one.lowering {
+                    out.diagnostics.push((path.clone(), d));
+                }
+                for d in one.resolution {
                     out.resolution.push((path.clone(), d.clone()));
                     out.diagnostics.push((path.clone(), d));
                 }
             }
-            uses.sort_by(|a, b| {
-                (a.range.start, a.range.end, &a.name, &a.text).cmp(&(
-                    b.range.start,
-                    b.range.end,
-                    &b.name,
-                    &b.text,
-                ))
-            });
-            uses.dedup();
+            let uses = one.uses;
             keyed.push((
                 key,
                 BindUnit {
@@ -160,6 +144,60 @@ pub fn report(db: &dyn Db, project: Project) -> BindReport {
     out.units = keyed.into_iter().map(|(_, u)| u).collect();
     sort(&mut out.diagnostics);
     sort(&mut out.resolution);
+    sort(&mut out.bundled);
+    out
+}
+
+/// The resolution of one design unit and all of its bodies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitReport {
+    /// Sorted by range.
+    pub uses: Vec<ResolvedUse>,
+    /// Lowering problems of the unit and its bodies.
+    pub lowering: Vec<Diagnostic>,
+    pub resolution: Vec<Diagnostic>,
+}
+
+/// Resolve one design unit and its bodies.
+pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitReport {
+    let file = unit.file;
+    let mut out = UnitReport::default();
+    let mut results: Vec<Arc<Resolved>> =
+        vec![resolve_unit_query(db, project, unit.file, unit.ast)];
+    let (_, map) = hir::decl_exprs_with_source_map(db, unit);
+    let mut problems = map.problems.clone();
+    for b in all_bodies(db, unit) {
+        let (f, a, k) = split(b);
+        results.push(resolve_body_query(db, project, f, a, k));
+        let (_, m) = hir::body_with_source_map(db, b);
+        problems.extend(m.problems.iter().cloned());
+    }
+    for p in problems {
+        let span = Span {
+            source: file.id(db),
+            range: p.range,
+        };
+        out.lowering
+            .push(Diagnostic::error(p.code, span, p.message));
+    }
+    for r in &results {
+        for u in &r.uses {
+            let range = locate(db, &u.site).map(|s| s.range).unwrap_or(0..0);
+            out.uses.push(resolved_use(db, range, &u.name, &u.res));
+        }
+        for issue in &r.issues {
+            out.resolution.push(diagnostic(db, file.id(db), issue));
+        }
+    }
+    out.uses.sort_by(|a, b| {
+        (a.range.start, a.range.end, &a.name, &a.text).cmp(&(
+            b.range.start,
+            b.range.end,
+            &b.name,
+            &b.text,
+        ))
+    });
+    out.uses.dedup();
     out
 }
 
@@ -169,16 +207,17 @@ fn resolved_use(db: &dyn Db, range: Range<usize>, name: &Name, res: &Res) -> Res
     let (category, text) = match res {
         Res::Def(def) => {
             target = def_span(db, def);
-            let label = matches!(decl_kind(db, def), Some(DeclKind::Label(_)));
+            let label = matches!(def, Def::Alternative(..))
+                || matches!(decl_kind(db, def), Some(DeclKind::Label(_)));
             let category = if label {
                 Category::Label
             } else {
                 Category::Declaration
             };
-            (category, describe(db, def))
+            (category, describe(db, def, name))
         }
         Res::Overloaded(defs) => {
-            candidates = defs.iter().map(|d| describe(db, d)).collect();
+            candidates = defs.iter().map(|d| describe(db, d, name)).collect();
             candidates.sort();
             (Category::Overloaded, format!("overloaded({})", defs.len()))
         }
@@ -194,7 +233,10 @@ fn resolved_use(db: &dyn Db, range: Range<usize>, name: &Name, res: &Res) -> Res
         Res::Formal(None) => (Category::Formal, "formal".to_owned()),
         Res::Formal(Some(def)) => {
             target = def_span(db, def);
-            (Category::Formal, format!("formal {}", describe(db, def)))
+            (
+                Category::Formal,
+                format!("formal {}", describe(db, def, name)),
+            )
         }
         Res::PredefinedAttribute => (
             Category::PredefinedAttribute,
@@ -232,6 +274,7 @@ pub fn kind_word(db: &dyn Db, def: &Def) -> &'static str {
     match def {
         Def::Library(_) => "library",
         Def::Implicit(_) => "implicit",
+        Def::Alternative(..) => "alternative",
         Def::Unit(u) => match unit_kind(db, *u) {
             Some(UnitKind::Entity) => "entity",
             Some(UnitKind::Architecture) => "architecture",
@@ -300,13 +343,21 @@ fn unit_text(db: &dyn Db, u: UnitSource) -> String {
 }
 
 /// A stable description: `lib.unit.path.name@kind`, with `[n]` after a
-/// name declared more than once in its region.
-pub fn describe(db: &dyn Db, def: &Def) -> String {
+/// name declared more than once in its region. An implicit operation
+/// `name` of a type prints as `lib.unit.path.name(type)@implicit`.
+pub fn describe(db: &dyn Db, def: &Def, name: &Name) -> String {
     match def {
         Def::Library(l) => format!("{l}@library"),
         Def::Unit(u) => format!("{}@{}", unit_text(db, *u), kind_word(db, def)),
         Def::Decl(k) => format!("{}@{}", key_text(db, k), kind_word(db, def)),
-        Def::Implicit(k) => format!("{}@implicit", key_text(db, k)),
+        Def::Alternative(k, l) => format!("{}.{l}@alternative", key_text(db, k)),
+        Def::Implicit(k) => {
+            let mut s = arena_text(db, k.arena);
+            path_text(db, k.arena, &k.region, &mut s);
+            let ty = key_text(db, k);
+            let ty = ty.rsplit_once('.').map_or(ty.as_str(), |(_, t)| t);
+            format!("{s}.{name}({ty})@implicit")
+        }
     }
 }
 
@@ -362,7 +413,7 @@ fn path_text(db: &dyn Db, arena: Arena, path: &[RegionSeg], out: &mut String) {
                     out.push_str(&format!("[{}]", nth + 1));
                 }
             }
-            RegionSeg::Ast(ast) => ast_text(tree, *ast, out),
+            RegionSeg::Ast(ast) => ast_text(db, arena.unit(), tree, *ast, out),
             RegionSeg::Loop(stmt) => {
                 let label = tree
                     .decls
@@ -384,7 +435,13 @@ fn path_text(db: &dyn Db, arena: Arena, path: &[RegionSeg], out: &mut String) {
 
 /// A statement or configuration region: its label, or its kind and
 /// position among its kind's siblings. Never an id.
-fn ast_text(tree: &ItemTree, ast: index::FileAstId, out: &mut String) {
+fn ast_text(
+    db: &dyn Db,
+    unit: UnitSource,
+    tree: &ItemTree,
+    ast: index::FileAstId,
+    out: &mut String,
+) {
     let label = tree
         .decls_of_ast(ast)
         .find(|&d| matches!(tree.decl(d).kind, DeclKind::Label(_)))
@@ -398,6 +455,26 @@ fn ast_text(tree: &ItemTree, ast: index::FileAstId, out: &mut String) {
         return;
     };
     let owner = &tree.region(r).owner;
+    if let Owner::Alternative { .. } = owner {
+        // The alternative's generate statement comes first.
+        let all = super::data::alternatives(db, unit);
+        let generate = all.0.iter().find(|(_, alts)| alts.contains(&ast));
+        if let Some((g, alts)) = generate {
+            let label = tree
+                .decls_of_ast(*g)
+                .find(|&d| matches!(tree.decl(d).kind, DeclKind::Label(_)))
+                .and_then(|d| tree.decl(d).name.clone());
+            if let Some(l) = label {
+                out.push_str(l.as_str());
+                out.push('.');
+            }
+            if let Owner::Alternative { label: None, .. } = owner {
+                let k = alts.iter().position(|a| *a == ast).unwrap_or(0);
+                out.push_str(&format!("alternative#{}", k + 1));
+                return;
+            }
+        }
+    }
     match owner {
         Owner::Alternative { label: Some(l), .. } => return out.push_str(l.as_str()),
         Owner::BlockConfiguration { name: Some(n), .. } => {

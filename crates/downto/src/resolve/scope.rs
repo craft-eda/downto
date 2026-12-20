@@ -282,7 +282,15 @@ pub(crate) fn configured(db: &dyn Db, project: Project, scope: ScopeId) -> Optio
                     region: parent,
                 },
             )?;
-            label_region(db, outer, &name)
+            let ex = exprs(db, scope.arena);
+            let index = match ex.region(scope.region) {
+                RegionData::BlockConfiguration { index: Some(e) } => match ex.expr(*e) {
+                    crate::hir::Expr::Name(n) => Some(n.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            label_region(db, outer, &name, index.as_ref())
         }
         Owner::ComponentConfiguration { .. } => {
             let ex = exprs(db, scope.arena);
@@ -331,12 +339,15 @@ fn architecture(
     }
 }
 
-/// The region of the block or generate statement labelled `label`
-/// immediately within the block of `outer`.
-pub(crate) fn label_region(db: &dyn Db, outer: Frame, label: &Name) -> Option<Frame> {
+/// The label declaration named `label` immediately within the block of
+/// `outer`, with its item tree.
+pub(crate) fn label_decl(
+    db: &dyn Db,
+    outer: Frame,
+    label: &Name,
+) -> Option<(super::data::Items, crate::hir::DeclId, RegionId)> {
     let arena = outer.scope.arena;
     let items = items(db, arena);
-    let tree = items.tree();
     let t = table(db, arena);
     let lookup = t.lookup.get(outer.scope.region.0 as usize).copied()?;
     let d = t
@@ -345,17 +356,60 @@ pub(crate) fn label_region(db: &dyn Db, outer: Frame, label: &Name) -> Option<Fr
         .get(label)?
         .iter()
         .find_map(|i| match i.def {
-            ItemDef::Decl(d) if matches!(tree.decl(d).kind, DeclKind::Label(_)) => Some(d),
+            ItemDef::Decl(d) if matches!(items.tree().decl(d).kind, DeclKind::Label(_)) => Some(d),
             _ => None,
         })?;
+    Some((items, d, lookup))
+}
+
+/// The alternatives of the if or case generate statement labelled `label`
+/// immediately within the block of `outer`, as regions with their
+/// alternative labels. None when no such generate statement exists.
+pub(crate) fn alternatives_of(
+    db: &dyn Db,
+    outer: Frame,
+    label: &Name,
+) -> Option<Vec<(RegionId, Option<Name>)>> {
+    let (items, d, lookup) = label_decl(db, outer, label)?;
+    let tree = items.tree();
     let crate::hir::Src::Ast(ast) = tree.decl(d).src else {
         return None;
     };
-    if let Some(r) = tree.region_of_ast(ast) {
-        return Some(Frame::new(arena, r, Pos::END));
+    let unit = outer.scope.arena.unit();
+    let all = super::data::alternatives(db, unit);
+    let alts = all.0.get(&ast)?;
+    Some(
+        tree.children(lookup)
+            .filter_map(|r| match &tree.region(r).owner {
+                Owner::Alternative { ast, label } if alts.contains(ast) => Some((r, label.clone())),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// The region of the block or generate statement labelled `label`
+/// immediately within the block of `outer`. For an if or case generate,
+/// the alternative labelled `alternative`, or the first one.
+pub(crate) fn label_region(
+    db: &dyn Db,
+    outer: Frame,
+    label: &Name,
+    alternative: Option<&Name>,
+) -> Option<Frame> {
+    let arena = outer.scope.arena;
+    if let Some(alts) = alternatives_of(db, outer, label) {
+        let found = match alternative {
+            Some(a) => alts.iter().find(|(_, l)| l.as_ref() == Some(a)),
+            None => alts.first(),
+        };
+        return found.map(|(r, _)| Frame::new(arena, *r, Pos::END));
     }
-    // An if or case generate: its alternatives are child regions.
-    tree.children(lookup)
-        .find(|&r| matches!(tree.region(r).owner, Owner::Alternative { .. }))
+    let (items, d, _) = label_decl(db, outer, label)?;
+    let tree = items.tree();
+    let crate::hir::Src::Ast(ast) = tree.decl(d).src else {
+        return None;
+    };
+    tree.region_of_ast(ast)
         .map(|r| Frame::new(arena, r, Pos::END))
 }

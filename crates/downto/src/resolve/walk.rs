@@ -1,7 +1,9 @@
 //! Resolution of every name use of a unit's declarations and of each body.
 use super::data::{Exprs, Items, exprs, items, stub, unit_kind};
 use super::imports::region_imports;
-use super::scope::{Frame, chain, configured, extended_unit, label_region};
+use super::scope::{
+    Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
+};
 use super::table::{ItemDef, Table, join, overloadable, table};
 use super::visible::{Selected, Visible, decl_kind, decl_of, item_def, resolve_name, select, what};
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
@@ -686,7 +688,7 @@ impl<'a> Walker<'a> {
                 ) => {
                     self.block_spec(unit, r, name.as_ref());
                     if let Some(e) = index {
-                        self.expr(e, f);
+                        self.block_index(r, name.as_ref(), e, f);
                     }
                 }
                 (Owner::BlockConfiguration { name, .. }, _) => {
@@ -783,7 +785,7 @@ impl<'a> Walker<'a> {
         };
         let defs = self.labels_in(outer, name);
         match defs.as_slice() {
-            [one] if label_region(self.db, outer, name).is_some() => {
+            [one] if label_region(self.db, outer, name, None).is_some() => {
                 self.record(site, name, Res::Def(one.clone()))
             }
             _ => {
@@ -794,6 +796,48 @@ impl<'a> Walker<'a> {
                     format!("no block or generate statement labelled {name}"),
                 );
             }
+        }
+    }
+
+    /// The index of a block configuration: an alternative label of an if
+    /// or case generate, or an expression of generate parameter values.
+    fn block_index(&mut self, r: RegionId, name: Option<&Name>, e: ExprId, f: Frame) {
+        let tree = self.items.tree().clone();
+        let outer = tree.region(r).parent.and_then(|p| {
+            configured(
+                self.db,
+                self.project,
+                ScopeId {
+                    arena: self.arena,
+                    region: p,
+                },
+            )
+        });
+        let generate = name.zip(outer).and_then(|(n, o)| {
+            let alts = alternatives_of(self.db, o, n)?;
+            let (_, d, _) = label_decl(self.db, o, n)?;
+            let t = table(self.db, o.scope.arena);
+            Some((t.key(d).cloned()?, alts))
+        });
+        let Some((key, alts)) = generate else {
+            return self.expr(e, f);
+        };
+        let Expr::Name(label) = self.exprs.expr(e).clone() else {
+            return self.expr(e, f);
+        };
+        let site = Site::Expr(self.arena, e);
+        if alts.iter().any(|(_, l)| l.as_ref() == Some(&label)) {
+            self.record(site, &label, Res::Def(Def::Alternative(key, label.clone())));
+        } else {
+            self.record(site.clone(), &label, Res::Unresolved);
+            self.issue(
+                code::UNDECLARED,
+                site,
+                format!(
+                    "no alternative labelled {label} in generate statement {}",
+                    key.name
+                ),
+            );
         }
     }
 
@@ -863,8 +907,11 @@ impl<'a> Walker<'a> {
             (&binding.port_map, ListKind::Port),
         ] {
             if let Some(map) = map {
-                let formals = match &target {
-                    Den::Defs(defs) => self.formals_of(defs, list),
+                let formals = match (&target, &binding.aspect) {
+                    (Den::Defs(defs), _) => self.formals_of(defs, list),
+                    // Incremental binding (LRM 7.3.2.1): the formals belong
+                    // to the entity of the primary binding, bound later.
+                    (_, None) => Formals::Deferred,
                     _ => Formals::Unknown,
                 };
                 self.assocs(map, f, &formals);
