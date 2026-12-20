@@ -2111,18 +2111,22 @@ impl<'a> Typer<'a> {
                     )
                 ) =>
             {
-                self.issue(
-                    code::ALIAS,
-                    At::Expr(target),
-                    format!(
-                        "an alias of {} needs a signature",
-                        if self.kind_of(k) == Some(DeclKind::EnumLiteral) {
-                            "an enumeration literal"
-                        } else {
-                            "a subprogram"
-                        }
-                    ),
-                );
+                // Without a subtype indication name resolution reports the
+                // missing signature (DT0218).
+                if subtype.is_some() {
+                    self.issue(
+                        code::ALIAS,
+                        At::Expr(target),
+                        format!(
+                            "an alias of {} needs a signature",
+                            if self.kind_of(k) == Some(DeclKind::EnumLiteral) {
+                                "an enumeration literal"
+                            } else {
+                                "a subprogram"
+                            }
+                        ),
+                    );
+                }
                 return DeclTy::Untyped(Untyped::NotAType);
             }
             [_] => None,
