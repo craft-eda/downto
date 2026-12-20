@@ -142,6 +142,18 @@ DOWNTO_IEEE_DIR=$PWD/target/ieee-2008 cargo test --test stdlib -- --ignored
 
 The script downloads the files from https://opensource.ieee.org/vasg/Packages at the commit pinned in [ieee-2008.sha256](crates/downto-stdlib/ieee-2008.sha256). It checks each file's SHA-256 and fails on any mismatch without changing the destination. The script prints the upstream licence (Apache-2.0) and writes it next to the files. The fetched packages are the upstream 1076-2019 tag (commit 16a012320947d378611cc7457f64ed76cb52bac4). Downto uses them with the 2008 profile because upstream publishes no 2008 edition. All 22 files analyse without errors or warnings under NVC 1.23.1 with `nvc --std=2008 --work=ieee:<scratch dir> -a`, in manifest order. Because the work library is named `ieee`, their `library ieee` references resolve to the fetched files themselves. `downto_stdlib::load_ieee_2008(dir)` reads the files present in a directory in analysis order. A normal `cargo test` lists the IEEE check as ignored, not passed.
 
+## VHDL corpus
+
+[crates/downto/tests/corpus](crates/downto/tests/corpus) holds original VHDL-2008 designs that every pipeline stage is tested against. [manifest.txt](crates/downto/tests/corpus/manifest.txt) lists each design's sources in analysis order with their logical libraries and the units to elaborate, optionally with generic overrides. A design that only one reference tool accepts names that tool, with the reason in a comment. `cargo test --test corpus` checks the manifest and runs each stage's per-design assertions. Other integration tests load the manifest through `tests/common/corpus.rs`.
+
+Every design must analyse and elaborate with the pinned reference tools. CI does not install them. Run the check locally with Nix.
+
+```sh
+nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c tools/corpus.sh
+```
+
+The script prints one PASS, FAIL or SKIP line per tool and step. It exits non-zero on any failure, a malformed manifest, an unknown design name or a tool version other than the pinned one. Set `ALLOW_UNPINNED=1` to run other versions. Pass design names to check a subset. Set `TOOLS=nvc` to use one tool.
+
 ## Run the lit suites
 
 Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse`, `tree` and `check`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.
@@ -156,7 +168,7 @@ Each stage is a separate test. It discovers fixtures recursively in sorted order
 ## Design
 
 - [Founding specification](docs/spec.md)
-- [Delivery plan and first issue](docs/plan.md)
+- [Delivery plan](docs/plan.md)
 - [Agent operating agreement](AGENTS.md)
 
 The owner approves scope. Agents write implementation, tests and documentation. The proposed controls below require separate configuration before autonomous merges.

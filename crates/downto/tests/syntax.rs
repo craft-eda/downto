@@ -607,6 +607,95 @@ fn statement_queries_find_roles() {
     assert_eq!(assignment_target(&selected).unwrap().text(), "q");
 }
 
+#[test]
+fn statement_accessors_answer_only_for_their_kinds() {
+    use downto::syntax::ast::{
+        AstNode, BlockStatement, IfGenerateBranch, WaitStatement, assignment_target, is_statement,
+        statement_label,
+    };
+    let text = "architecture a of e is begin \
+        p: process begin \
+          wait; \
+          l1: x <= a; \
+          y := b; \
+          z(1) <= force in c; \
+          z(1) <= release; \
+          (q, r) := f(1); \
+          with s select w <= a when '0', b when others; \
+          if c then null; end if; \
+          assert c report \"m\"; \
+          proc(x); \
+          for i in 0 to 1 loop next; end loop; \
+          return; \
+        end process; \
+        b: block is generic (g : integer := 1); begin end block; \
+        v <= a when c else b; \
+        assert c; \
+        cp(x); \
+        u: c port map (a => b); \
+        n: amb; \
+        g: if alt: c generate end generate; \
+        end;";
+    let r = parsed(text);
+    assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
+    let mut targets = Vec::new();
+    for node in r.tree.descendants() {
+        let target = assignment_target(&node).map(|t| t.text().to_string());
+        if !is_statement(node.kind()) {
+            assert!(target.is_none(), "{:?}", node.kind());
+            assert!(statement_label(&node).is_none(), "{:?}", node.kind());
+            continue;
+        }
+        let assignment = format!("{:?}", node.kind()).contains("Assignment");
+        assert_eq!(target.is_some(), assignment, "{:?}", node.kind());
+        if let Some(t) = target {
+            targets.push(t);
+        }
+    }
+    assert_eq!(targets, ["x", "y", "z(1)", "z(1)", "(q, r)", "w", "v"]);
+    let labels: Vec<_> = r
+        .tree
+        .descendants()
+        .filter_map(|n| statement_label(&n))
+        .map(|l| l.name().unwrap().text().to_string())
+        .collect();
+    assert_eq!(labels, ["p", "l1", "b", "u", "n", "g"]);
+    let wait = r.tree.descendants().find_map(WaitStatement::cast).unwrap();
+    assert!(wait.sensitivity_list().is_none() && wait.condition().is_none());
+    assert!(wait.timeout().is_none());
+    let block = r.tree.descendants().find_map(BlockStatement::cast).unwrap();
+    assert!(block.guard().is_none() && block.header().is_some());
+    let branch = r
+        .tree
+        .descendants()
+        .find_map(IfGenerateBranch::cast)
+        .unwrap();
+    assert_eq!(branch.condition().unwrap().text(), "c");
+    assert_eq!(
+        branch.alternative_label().unwrap().name().unwrap().text(),
+        "alt"
+    );
+}
+
+/// Each stray `end` looks ahead for the open statement's own `end`; a run of
+/// them must not rescan the rest of the file every time.
+#[test]
+fn stray_ends_stay_linear() {
+    let mut text =
+        String::from("entity e is end;\narchitecture a of e is begin process begin if c then\n");
+    let strays = 100_000;
+    text.push_str(&"end loop;\n".repeat(strays));
+    text.push_str("end if; wait; end process; end;\n");
+    let start = std::time::Instant::now();
+    let r = parsed(&text);
+    let elapsed = start.elapsed();
+    assert_eq!(r.diagnostics.len(), strays);
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "{elapsed:?} for {strays} stray ends"
+    );
+}
+
 /// The corpus of legal VHDL-2008 designs, validated by NVC and GHDL, lands in
 /// `tests/corpus`. Every file must parse without a diagnostic and reprint.
 #[test]

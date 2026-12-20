@@ -30,5 +30,5 @@ end;
 -- CHECK-NEXT: Wait@95..99 wait
 -- CHECK-NEXT: Semicolon@99..100 ;
 -- CHECK-NOT: error[
--- CHECK: input.vhd:89..89: error[DT0101]: expected the closing reserved word
+-- CHECK: input.vhd:89..89: error[DT0101]: a matching case statement ends with 'end case?'
 -- CHECK-NOT: error[

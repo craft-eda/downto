@@ -5,7 +5,7 @@ use super::declarations::{
 };
 use super::expressions::discrete_range;
 use super::names::type_mark;
-use super::statements::end_statement;
+use super::statements::{end_statement, stray_end};
 use super::units::use_clause;
 use super::{at_hard_boundary, code, is_identifier};
 use crate::Kind;
@@ -22,6 +22,9 @@ pub(super) fn configuration_body(p: &mut Parser<'_>) {
         block_configuration(p);
     } else {
         p.missing("expected a block configuration");
+    }
+    while p.at(Kind::End) && p.nth_at(1, Kind::For) {
+        stray_end(p, "'end for' closes no open block configuration");
     }
 }
 
