@@ -3,4 +3,6 @@ package p is
   constant z : integer := p.n;
 end;
 -- RUN: not downto check %s 2>&1 | FileCheck %s
--- CHECK: error[DT0101]: expected ';' after declaration
+-- CHECK: 39..40 Literal : integer
+-- CHECK: input.vhd:68..71: error[DT0307]: expression outside the checked subset
+-- CHECK-NOT: error

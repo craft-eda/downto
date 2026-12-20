@@ -5,4 +5,5 @@ package p is
   constant a : T := f(1)(2);
 end;
 -- RUN: not downto check %s 2>&1 | FileCheck %s
--- CHECK: error[DT0101]: expected ';' after declaration
+-- CHECK: input.vhd:128..135: error[DT0307]: expression outside the checked subset
+-- CHECK-NOT: error

@@ -109,10 +109,18 @@ fn arithmetic_order_and_vhdl_signs() {
             (Plus, "-2*3**2+4/2 mod 2 rem 1")
         ]
     );
-    for bad in ["2**3**4", "1 + -2", "()", "abs abs 1", "1 *", "3 / / 2"] {
+    for (bad, code) in [
+        ("2**3**4", "DT0106"),
+        ("1 + -2", "DT0106"),
+        ("abs abs 1", "DT0106"),
+        ("-2 ** 2 ** 2", "DT0106"),
+        ("()", "DT0101"),
+        ("1 *", "DT0101"),
+        ("3 / / 2", "DT0101"),
+    ] {
         assert_eq!(
             codes(&check(&format!("constant n:integer:={bad};"))),
-            ["DT0101"],
+            [code],
             "{bad}"
         );
     }
@@ -176,7 +184,8 @@ fn long_chains_and_nesting_recovery() {
     );
     let file = s.analyze(A).unwrap();
     assert_eq!(file.diagnostics()[0].code, "DT0104");
-    assert_eq!(file.units()[0].name, "good");
+    assert_eq!(file.diagnostics().len(), 1);
+    assert_eq!(file.units().last().unwrap().name, "good");
 }
 
 #[test]

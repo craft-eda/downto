@@ -1,4 +1,4 @@
-//! Lossless VHDL-2008 lexer and simple design-unit parser.
+//! Lossless VHDL-2008 lexer, concrete syntax tree and design-unit index.
 use std::ops::Range;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -37,6 +37,9 @@ pub struct Lexed {
 
 mod lexer;
 pub use lexer::{Kind, lex};
+
+pub mod syntax;
+pub use syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 mod parser;
 pub use parser::{

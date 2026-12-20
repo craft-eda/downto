@@ -34,6 +34,10 @@ fn run(path: &Path, command: &std::ffi::OsStr) -> io::Result<ExitCode> {
         let result = bindings.diagnostics.clone();
         checked = Some(bindings);
         result
+    } else if command == "tree" {
+        let result = parse(source);
+        write!(stdout, "{}", downto::syntax::dump(&result.tree))?;
+        result.diagnostics
     } else if command == "parse" {
         let result = parse(source);
         for unit in result.units {
@@ -105,7 +109,10 @@ fn main() -> ExitCode {
             });
         }
         (Some(command), Some(file), None)
-            if command == "lex" || command == "parse" || command == "check" =>
+            if command == "lex"
+                || command == "parse"
+                || command == "tree"
+                || command == "check" =>
         {
             let path = Path::new(&file);
             match run(path, &command) {
@@ -118,7 +125,7 @@ fn main() -> ExitCode {
         _ => {
             let _ = writeln!(
                 io::stderr(),
-                "usage: downto <lex|parse|check> <file.vhd> | downto lsp"
+                "usage: downto <lex|parse|tree|check> <file.vhd> | downto lsp"
             );
         }
     }

@@ -95,8 +95,9 @@ fn bad_constants_recover() {
         );
         let file = s.analyze(A).unwrap();
         assert!(!file.diagnostics().is_empty());
-        assert_eq!(file.units().len(), 1);
-        assert_eq!(file.units()[0].name, "good");
+        let names: Vec<_> = file.units().iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(names, ["broken", "good"]);
+        assert!(file.units()[0].declarations.is_empty());
     }
 }
 

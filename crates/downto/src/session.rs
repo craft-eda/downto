@@ -1,5 +1,5 @@
 //! On-demand, per-source analysis. The database and input handles stay private.
-use crate::{Diagnostic, Source, SourceId, Span, Token, Unit, parse};
+use crate::{Diagnostic, Source, SourceId, Span, SyntaxNode, Token, Unit, parse};
 use salsa::Setter;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,6 +18,8 @@ pub struct Analysis {
     tokens: Vec<Token>,
     missing: Vec<Token>,
     diagnostics: Vec<Diagnostic>,
+    unsupported: Vec<Diagnostic>,
+    tree: SyntaxNode,
     entities: Vec<IndexedEntity>,
     units: Vec<Unit>,
     names: HashMap<String, Vec<usize>>,
@@ -33,8 +35,17 @@ impl Analysis {
     pub fn missing(&self) -> &[Token] {
         &self.missing
     }
+    /// Lexical and syntax diagnostics.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
+    }
+    /// Valid constructs outside the subset that binding checks (DT0307).
+    pub fn unsupported(&self) -> &[Diagnostic] {
+        &self.unsupported
+    }
+    /// The lossless syntax tree of this revision.
+    pub fn tree(&self) -> &SyntaxNode {
+        &self.tree
     }
     pub fn units(&self) -> &[Unit] {
         &self.units
@@ -80,6 +91,8 @@ fn analyze_file(db: &dyn salsa::Database, file: File) -> Arc<Analysis> {
         tokens: parsed.tokens,
         missing: parsed.missing,
         diagnostics: parsed.diagnostics,
+        unsupported: parsed.unsupported,
+        tree: parsed.tree,
         entities,
         units: parsed.units,
         names: parsed.names,
