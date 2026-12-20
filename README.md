@@ -48,6 +48,30 @@ The output `0..25 Entity cpu` identifies a design unit by its half-open byte spa
 
 The command exits with status 1 if any diagnostic was emitted. The library's `parse(Source)` retains source text, tokens, missing-token positions, the tree and diagnostics. `Parsed::lookup` returns all matching entities in that file, including duplicates. Each parse rebuilds the index.
 
+## List units across libraries
+
+```sh
+cargo run --quiet -- units --assume-lib ieee --assume-lib std \
+  ctx_lib=crates/downto/tests/corpus/context_lib/ctx_packages.vhd \
+  ctx_lib=crates/downto/tests/corpus/context_lib/contexts.vhd \
+  crates/downto/tests/corpus/context_lib/panel.vhd
+```
+
+`downto units [--assume-lib LIB]... [LIB=]PATH...` indexes the design units of several files at once. Each path may carry a logical library, `work` by default. Library and unit names are printed folded to lower case. Output is sorted by library and unit name, so it does not depend on the order of the arguments:
+
+```text
+work.debouncer entity crates/downto/tests/corpus/context_lib/panel.vhd:45..268
+  deps ctx_lib.board_ctx
+  arch rtl crates/downto/tests/corpus/context_lib/panel.vhd:270..984
+    deps work.debouncer
+```
+
+Each primary unit line gives the library, name, kind and byte range; configurations and package instantiations also name their entity or uninstantiated package (`configuration of work.top`). `deps` lists the units the unit depends on: units named by its context clause, including context declarations, its entity or package, and units named by configurations, entity aspects and direct instantiations. Architectures and package bodies follow their primary unit; a secondary unit whose primary unit is absent appears under `LIB.NAME missing`. Then come `external` lines and one `order` line per unit, an analysis order in which every unit follows its dependencies.
+
+Missing units, duplicates, wrong unit kinds, invisible libraries, context reference cycles and dependency cycles are reported on stderr with codes DT0200 to DT0212, as listed in the [unit index boundary](docs/spec.md#dt20-unit-index-boundary); the exit status is then 1. Downto does not bundle STD and IEEE yet. `--assume-lib NAME` declares a library external: units missing from it are listed as `external` dependencies instead of diagnosed.
+
+In Rust, `downto::api::Session` holds files and libraries and recomputes only what an edit affects. `Session::units` returns an immutable `IndexReport` that stays valid after edits; `downto::dump::units` prints it. Adding a missing package repairs earlier misses without reanalysing unrelated files, and an edit inside a unit body leaves the unit maps and lookups untouched.
+
 ## Edit sources in memory
 
 The library's `Session` caches analysis per source ID. The host assigns stable IDs and supplies UTF-8 text. Unknown IDs return `None`.
@@ -131,7 +155,7 @@ For a uniquely resolved expression, each entry in `Expression::decisions` corres
 
 ## Run the lit suites
 
-Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse`, `tree` and `check`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.
+Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse`, `tree`, `check` and `units`. A fixture may hold several files, each starting at a `-- FILE: name.vhd` line; they are staged next to `input.vhd` and can be passed to the command by name, as in `-- RUN: downto units util=pkg.vhd top.vhd | FileCheck %s`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.
 
 ```sh
 cargo test --test lit          # all stages
