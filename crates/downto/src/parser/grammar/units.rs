@@ -44,7 +44,7 @@ fn design_unit(p: &mut Parser<'_>) {
         Some(Kind::Entity) => entity_declaration(p),
         Some(Kind::Architecture) => architecture_body(p),
         Some(Kind::Package) => {
-            package(p);
+            package(p, false);
         }
         Some(Kind::Configuration) => configuration_declaration(p),
         Some(Kind::Context) => context_declaration(p),
@@ -179,13 +179,20 @@ fn architecture_body(p: &mut Parser<'_>) {
 
 /// Package declaration, package body or package instantiation, as a library
 /// unit or a nested declaration.
-pub(super) fn package(p: &mut Parser<'_>) -> SyntaxKind {
+pub(super) fn package(p: &mut Parser<'_>, local: bool) -> SyntaxKind {
     let m = p.start();
     p.bump();
     if p.eat(Kind::Body) {
         let name = defining_name(p, &[Kind::Is]);
         p.expect(Kind::Is, "expected 'is'");
-        declarative_part(p, Region::PackageBody);
+        declarative_part(
+            p,
+            if local {
+                Region::LocalPackageBody
+            } else {
+                Region::PackageBody
+            },
+        );
         end_clause(p, &[Kind::Package, Kind::Body], false, name, UNIT_END);
         return m.complete(p, SyntaxKind::PackageBody).kind();
     }
@@ -206,7 +213,14 @@ pub(super) fn package(p: &mut Parser<'_>) -> SyntaxKind {
             p.expect(Kind::Semicolon, "expected ';'");
         }
     }
-    declarative_part(p, Region::Package);
+    declarative_part(
+        p,
+        if local {
+            Region::LocalPackage
+        } else {
+            Region::Package
+        },
+    );
     end_clause(p, &[Kind::Package], false, name, UNIT_END);
     m.complete(p, SyntaxKind::PackageDeclaration).kind()
 }

@@ -25,6 +25,23 @@ pub(super) enum Region {
     Subprogram,
     ProtectedDeclaration,
     ProtectedBody,
+    /// A package declared, directly or indirectly, inside a subprogram body,
+    /// process or protected type body (LRM 6.4.2.4).
+    LocalPackage,
+    LocalPackageBody,
+}
+
+impl Region {
+    /// Packages declared in this region hold ordinary variables.
+    pub(super) fn is_local(self) -> bool {
+        matches!(
+            self,
+            Region::Subprogram
+                | Region::ProtectedBody
+                | Region::LocalPackage
+                | Region::LocalPackageBody
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +122,10 @@ fn allowed(region: Region, item: Item) -> bool {
         Region::PackageBody => {
             common || matches!(item, SubprogramBody | PackageBody | SharedVariable)
         }
+        Region::LocalPackage => {
+            common || matches!(item, Signal | Variable | Disconnection | Psl | Component)
+        }
+        Region::LocalPackageBody => common || matches!(item, SubprogramBody | PackageBody | Variable),
         Region::Subprogram | Region::ProtectedBody => {
             common || matches!(item, SubprogramBody | PackageBody | Variable)
         }
@@ -125,8 +146,9 @@ pub(super) fn declarative_part(p: &mut Parser<'_>, region: Region) {
             break;
         }
         let keyword = p.current_range();
-        if let Some(item) = declaration(p) {
-            if !allowed(region, item) {
+        if let Some(item) = declaration(p, region) {
+            // PSL declarations are already reported as unsupported.
+            if item != Item::Psl && !allowed(region, item) {
                 p.report_always(
                     code::REGION,
                     "declaration is not allowed in this declarative region",
@@ -168,7 +190,7 @@ fn starts_declaration(p: &Parser<'_>) -> bool {
 }
 
 /// Parse one declaration, or return None without consuming anything.
-fn declaration(p: &mut Parser<'_>) -> Option<Item> {
+fn declaration(p: &mut Parser<'_>, region: Region) -> Option<Item> {
     use Kind::*;
     if !starts_declaration(p) {
         return None;
@@ -237,7 +259,7 @@ fn declaration(p: &mut Parser<'_>) -> Option<Item> {
             if !p.enter() {
                 return Some(Item::PackageDeclaration);
             }
-            let kind = package(p);
+            let kind = package(p, region.is_local());
             p.leave();
             match kind {
                 SyntaxKind::PackageBody => Item::PackageBody,
