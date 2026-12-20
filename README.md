@@ -292,3 +292,7 @@ All buffers default to logical library `work`. For a cross-library example, pass
 ```
 
 Open `file:///rtl/defs.vhd` with `package defs is constant Width : integer := 8; end;`. In a second buffer enter `library util; use util.defs.all; package consumer is constant N : integer := Width; end;`. Jump from `Width` to its declaration. Rename it in the first buffer to see the unresolved reference in the second. Closing a document removes it from analysis. The server never scans the filesystem.
+
+## Licence
+
+downto is licensed under the [Apache License 2.0](LICENSE). The vendored IEEE packages carry their own Apache-2.0 notices in [crates/downto-stdlib/vendor/ieee](crates/downto-stdlib/vendor/ieee).

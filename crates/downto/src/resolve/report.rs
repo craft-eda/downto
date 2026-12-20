@@ -933,7 +933,7 @@ pub(crate) fn locate(db: &dyn Db, nodes: &Nodes, site: &Site) -> Option<Span> {
             let (_, map) = hir::body_with_source_map(db, *b);
             let node = node_at(db, nodes, unit, map.stmt_node(*stmt)?)?;
             // The loop label, or the keyword of a statement without one.
-            let t = match node.children().find(|n| n.kind() == K::SimpleName) {
+            let t = match crate::syntax::ast::loop_label(&node) {
                 Some(name) => significant(&name).into_iter().next()?,
                 None => significant(&node).into_iter().find(|t| {
                     let text = t.text();

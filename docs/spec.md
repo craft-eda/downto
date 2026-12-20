@@ -1,6 +1,6 @@
 # Downto • Founding specification
 
-Draft 0.1 · Review before implementation · Stable Rust 2024 · Proposed MIT OR Apache-2.0 for original code
+Draft 0.1 · Review before implementation · Stable Rust 2024 · Apache-2.0
 
 ## DT-01 • Product contract
 

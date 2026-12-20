@@ -1,6 +1,6 @@
 //! Typed views over syntax nodes. Each wrapper checks the node kind once and
 //! exposes children by role. Accessors return None for absent or malformed parts.
-use super::{SyntaxKind, SyntaxNode, SyntaxToken};
+use super::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 use crate::Kind;
 
 pub trait AstNode: Sized + 'static {
@@ -618,6 +618,22 @@ pub fn assignment_target(node: &SyntaxNode) -> Option<SyntaxNode> {
         | ConcurrentConditionalSignalAssignment => first_operand(node),
         _ => None,
     }
+}
+
+/// The loop label of a next or exit statement: the simple name before
+/// `when`, never a condition that is itself a simple name. None for any other
+/// node.
+pub fn loop_label(node: &SyntaxNode) -> Option<SyntaxNode> {
+    if !matches!(
+        node.kind(),
+        SyntaxKind::NextStatement | SyntaxKind::ExitStatement
+    ) {
+        return None;
+    }
+    node.children_with_tokens()
+        .take_while(|e| !matches!(e, SyntaxElement::Token(t) if t.kind() == Kind::When))
+        .filter_map(SyntaxElement::into_node)
+        .find(|n| n.kind() == SyntaxKind::SimpleName)
 }
 
 impl Label {

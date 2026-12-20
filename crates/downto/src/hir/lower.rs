@@ -1519,7 +1519,7 @@ impl<'a> Lower<'a> {
             }
             K::LoopStatement => return Some(self.loop_statement(node, label)),
             K::NextStatement | K::ExitStatement => {
-                let target = child(node, K::SimpleName)
+                let target = crate::syntax::ast::loop_label(node)
                     .and_then(|n| first_token(&n))
                     .and_then(|t| designator(&t));
                 let condition = after(node, Kind::When).map(|n| self.expr(&n));
