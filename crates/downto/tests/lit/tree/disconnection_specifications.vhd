@@ -1,0 +1,25 @@
+package p is disconnect s : t after 5 ns; disconnect all : t after 1 ns; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: DisconnectionSpecification@13..41
+-- CHECK-NEXT: Disconnect@13..23 disconnect
+-- CHECK-NEXT: SignalList@24..25
+-- CHECK-NEXT: SimpleName@24..25
+-- CHECK: Colon@26..27 :
+-- CHECK-NEXT: SimpleName@28..29
+-- CHECK-NEXT: Identifier@28..29 t
+-- CHECK-NEXT: After@30..35 after
+-- CHECK-NEXT: PhysicalLiteral@36..40
+-- CHECK-NEXT: DecimalLiteral@36..37 5
+-- CHECK-NEXT: SimpleName@38..40
+-- CHECK: Semicolon@40..41 ;
+-- CHECK: DisconnectionSpecification@42..72
+-- CHECK-NEXT: Disconnect@42..52 disconnect
+-- CHECK-NEXT: SignalList@53..56
+-- CHECK: Colon@57..58 :
+-- CHECK-NEXT: SimpleName@59..60
+-- CHECK: After@61..66 after
+-- CHECK-NEXT: PhysicalLiteral@67..71
+-- CHECK: Semicolon@71..72 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

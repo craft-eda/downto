@@ -1,0 +1,36 @@
+package p is constant k : integer := 1; signal s, t : bit register := '0'; signal u : bit bus; shared variable v : q; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ConstantDeclaration@13..39
+-- CHECK-NEXT: Constant@13..21 constant
+-- CHECK-NEXT: IdentifierList@22..23
+-- CHECK: Colon@24..25 :
+-- CHECK-NEXT: SubtypeIndication@26..33
+-- CHECK: Assign@34..36 :=
+-- CHECK-NEXT: Literal@37..38
+-- CHECK: Semicolon@38..39 ;
+-- CHECK: SignalDeclaration@40..74
+-- CHECK-NEXT: Signal@40..46 signal
+-- CHECK-NEXT: IdentifierList@47..51
+-- CHECK: Colon@52..53 :
+-- CHECK-NEXT: SubtypeIndication@54..57
+-- CHECK: Register@58..66 register
+-- CHECK-NEXT: Assign@67..69 :=
+-- CHECK-NEXT: Literal@70..73
+-- CHECK: Semicolon@73..74 ;
+-- CHECK: SignalDeclaration@75..94
+-- CHECK-NEXT: Signal@75..81 signal
+-- CHECK-NEXT: IdentifierList@82..83
+-- CHECK: Colon@84..85 :
+-- CHECK-NEXT: SubtypeIndication@86..89
+-- CHECK: Bus@90..93 bus
+-- CHECK-NEXT: Semicolon@93..94 ;
+-- CHECK: VariableDeclaration@95..117
+-- CHECK-NEXT: Shared@95..101 shared
+-- CHECK-NEXT: Variable@102..110 variable
+-- CHECK-NEXT: IdentifierList@111..112
+-- CHECK: Colon@113..114 :
+-- CHECK-NEXT: SubtypeIndication@115..116
+-- CHECK: Semicolon@116..117 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

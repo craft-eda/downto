@@ -1,0 +1,55 @@
+package g is generic (type t; function f (x : t) return t is <>; function h return t is work.p.d; package q is new work.fp generic map (<>); package r is new work.fp generic map (default)); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: InterfaceTypeDeclaration@22..28
+-- CHECK-NEXT: Type@22..26 type
+-- CHECK-NEXT: DefiningName@27..28
+-- CHECK-NEXT: Identifier@27..28 t
+-- CHECK: InterfaceSubprogramDeclaration@30..63
+-- CHECK-NEXT: SubprogramSpecification@30..57
+-- CHECK: Is@58..60 is
+-- CHECK-NEXT: Box@61..63 <>
+-- CHECK: InterfaceSubprogramDeclaration@65..96
+-- CHECK-NEXT: SubprogramSpecification@65..84
+-- CHECK: Is@85..87 is
+-- CHECK-NEXT: SelectedName@88..96
+-- CHECK: InterfacePackageDeclaration@98..139
+-- CHECK-NEXT: Package@98..105 package
+-- CHECK-NEXT: DefiningName@106..107
+-- CHECK-NEXT: Identifier@106..107 q
+-- CHECK-NEXT: Is@108..110 is
+-- CHECK-NEXT: New@111..114 new
+-- CHECK-NEXT: SelectedName@115..122
+-- CHECK-NEXT: SimpleName@115..119
+-- CHECK-NEXT: Identifier@115..119 work
+-- CHECK-NEXT: Dot@119..120 .
+-- CHECK-NEXT: Identifier@120..122 fp
+-- CHECK-NEXT: GenericMapAspect@123..139
+-- CHECK-NEXT: Generic@123..130 generic
+-- CHECK-NEXT: Map@131..134 map
+-- CHECK-NEXT: AssociationList@135..139
+-- CHECK-NEXT: LeftParen@135..136 (
+-- CHECK-NEXT: AssociationElement@136..138
+-- CHECK-NEXT: Box@136..138 <>
+-- CHECK-NEXT: RightParen@138..139 )
+-- CHECK: InterfacePackageDeclaration@141..187
+-- CHECK-NEXT: Package@141..148 package
+-- CHECK-NEXT: DefiningName@149..150
+-- CHECK-NEXT: Identifier@149..150 r
+-- CHECK-NEXT: Is@151..153 is
+-- CHECK-NEXT: New@154..157 new
+-- CHECK-NEXT: SelectedName@158..165
+-- CHECK-NEXT: SimpleName@158..162
+-- CHECK-NEXT: Identifier@158..162 work
+-- CHECK-NEXT: Dot@162..163 .
+-- CHECK-NEXT: Identifier@163..165 fp
+-- CHECK-NEXT: GenericMapAspect@166..187
+-- CHECK-NEXT: Generic@166..173 generic
+-- CHECK-NEXT: Map@174..177 map
+-- CHECK-NEXT: AssociationList@178..187
+-- CHECK-NEXT: LeftParen@178..179 (
+-- CHECK-NEXT: AssociationElement@179..186
+-- CHECK-NEXT: Default@179..186 default
+-- CHECK-NEXT: RightParen@186..187 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

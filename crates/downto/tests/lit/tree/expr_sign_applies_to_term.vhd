@@ -1,0 +1,13 @@
+package p is constant c : t := -a mod b; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: PrefixExpr@31..39
+-- CHECK-NEXT: Minus@31..32 -
+-- CHECK-NEXT: BinaryExpr@32..39
+-- CHECK-NEXT: SimpleName@32..33
+-- CHECK-NEXT: Identifier@32..33 a
+-- CHECK-NEXT: Mod@34..37 mod
+-- CHECK-NEXT: SimpleName@38..39
+-- CHECK-NEXT: Identifier@38..39 b
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

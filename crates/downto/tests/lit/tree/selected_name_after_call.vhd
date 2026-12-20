@@ -1,0 +1,17 @@
+package p is constant c : t := f(x).field; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: SelectedName@31..41
+-- CHECK-NEXT: Application@31..35
+-- CHECK-NEXT: SimpleName@31..32
+-- CHECK-NEXT: Identifier@31..32 f
+-- CHECK-NEXT: AssociationList@32..35
+-- CHECK-NEXT: LeftParen@32..33 (
+-- CHECK-NEXT: AssociationElement@33..34
+-- CHECK-NEXT: SimpleName@33..34
+-- CHECK-NEXT: Identifier@33..34 x
+-- CHECK-NEXT: RightParen@34..35 )
+-- CHECK-NEXT: Dot@35..36 .
+-- CHECK-NEXT: Identifier@36..41 field
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

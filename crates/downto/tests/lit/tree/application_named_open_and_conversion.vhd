@@ -1,0 +1,36 @@
+package p is constant c : t := f(1, b => open, to_int(x) => y); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: Application@31..62
+-- CHECK-NEXT: SimpleName@31..32
+-- CHECK-NEXT: Identifier@31..32 f
+-- CHECK-NEXT: AssociationList@32..62
+-- CHECK-NEXT: LeftParen@32..33 (
+-- CHECK-NEXT: AssociationElement@33..34
+-- CHECK-NEXT: Literal@33..34
+-- CHECK-NEXT: DecimalLiteral@33..34 1
+-- CHECK-NEXT: Comma@34..35 ,
+-- CHECK-NEXT: AssociationElement@36..45
+-- CHECK-NEXT: Formal@36..37
+-- CHECK-NEXT: SimpleName@36..37
+-- CHECK-NEXT: Identifier@36..37 b
+-- CHECK-NEXT: Arrow@38..40 =>
+-- CHECK-NEXT: Open@41..45 open
+-- CHECK-NEXT: Comma@45..46 ,
+-- CHECK-NEXT: AssociationElement@47..61
+-- CHECK-NEXT: Formal@47..56
+-- CHECK-NEXT: Application@47..56
+-- CHECK-NEXT: SimpleName@47..53
+-- CHECK-NEXT: Identifier@47..53 to_int
+-- CHECK-NEXT: AssociationList@53..56
+-- CHECK-NEXT: LeftParen@53..54 (
+-- CHECK-NEXT: AssociationElement@54..55
+-- CHECK-NEXT: SimpleName@54..55
+-- CHECK-NEXT: Identifier@54..55 x
+-- CHECK-NEXT: RightParen@55..56 )
+-- CHECK-NEXT: Arrow@57..59 =>
+-- CHECK-NEXT: SimpleName@60..61
+-- CHECK-NEXT: Identifier@60..61 y
+-- CHECK-NEXT: RightParen@61..62 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

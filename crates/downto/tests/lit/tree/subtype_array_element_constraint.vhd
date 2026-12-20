@@ -1,0 +1,25 @@
+package p is subtype m is mem(0 to 3)(open)(7 downto 0); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: SubtypeIndication@26..55
+-- CHECK-NEXT: SimpleName@26..29
+-- CHECK-NEXT: Identifier@26..29 mem
+-- CHECK-NEXT: ArrayConstraint@29..55
+-- CHECK-NEXT: IndexConstraint@29..37
+-- CHECK-NEXT: LeftParen@29..30 (
+-- CHECK-NEXT: RangeExpr@30..36
+-- CHECK-NEXT: Literal@30..31
+-- CHECK: To@32..34 to
+-- CHECK-NEXT: Literal@35..36
+-- CHECK: RightParen@36..37 )
+-- CHECK-NEXT: ArrayConstraint@37..55
+-- CHECK-NEXT: IndexConstraint@37..43
+-- CHECK-NEXT: LeftParen@37..38 (
+-- CHECK-NEXT: Open@38..42 open
+-- CHECK-NEXT: RightParen@42..43 )
+-- CHECK-NEXT: IndexConstraint@43..55
+-- CHECK-NEXT: LeftParen@43..44 (
+-- CHECK-NEXT: RangeExpr@44..54
+-- CHECK: RightParen@54..55 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

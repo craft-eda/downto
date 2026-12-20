@@ -1,0 +1,29 @@
+package p is alias a : bit_vector(3 downto 0) is v(7 downto 4); alias f is work.q.g [integer return bit]; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: AliasDeclaration@13..63
+-- CHECK-NEXT: Alias@13..18 alias
+-- CHECK-NEXT: DefiningName@19..20
+-- CHECK: Colon@21..22 :
+-- CHECK-NEXT: SubtypeIndication@23..45
+-- CHECK: Is@46..48 is
+-- CHECK-NEXT: Application@49..62
+-- CHECK: Semicolon@62..63 ;
+-- CHECK: AliasDeclaration@64..105
+-- CHECK-NEXT: Alias@64..69 alias
+-- CHECK-NEXT: DefiningName@70..71
+-- CHECK-NEXT: Identifier@70..71 f
+-- CHECK-NEXT: Is@72..74 is
+-- CHECK-NEXT: SelectedName@75..83
+-- CHECK-NEXT: SelectedName@75..81
+-- CHECK: Dot@81..82 .
+-- CHECK-NEXT: Identifier@82..83 g
+-- CHECK-NEXT: Signature@84..104
+-- CHECK-NEXT: LeftBracket@84..85 [
+-- CHECK-NEXT: SimpleName@85..92
+-- CHECK: Return@93..99 return
+-- CHECK-NEXT: SimpleName@100..103
+-- CHECK: RightBracket@103..104 ]
+-- CHECK-NEXT: Semicolon@104..105 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

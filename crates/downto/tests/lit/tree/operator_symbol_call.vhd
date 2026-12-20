@@ -1,0 +1,18 @@
+package p is constant c : t := "+"(a, b); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: Application@31..40
+-- CHECK-NEXT: OperatorSymbol@31..34
+-- CHECK-NEXT: StringLiteral@31..34 "+"
+-- CHECK-NEXT: AssociationList@34..40
+-- CHECK-NEXT: LeftParen@34..35 (
+-- CHECK-NEXT: AssociationElement@35..36
+-- CHECK-NEXT: SimpleName@35..36
+-- CHECK-NEXT: Identifier@35..36 a
+-- CHECK-NEXT: Comma@36..37 ,
+-- CHECK-NEXT: AssociationElement@38..39
+-- CHECK-NEXT: SimpleName@38..39
+-- CHECK-NEXT: Identifier@38..39 b
+-- CHECK-NEXT: RightParen@39..40 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

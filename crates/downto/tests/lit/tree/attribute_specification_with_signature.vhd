@@ -1,0 +1,19 @@
+package p is attribute foo of "and" [bit, bit return bit] : function is 3; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: AttributeSpecification@13..74
+-- CHECK-NEXT: Attribute@13..22 attribute
+-- CHECK-NEXT: SimpleName@23..26
+-- CHECK-NEXT: Identifier@23..26 foo
+-- CHECK-NEXT: Of@27..29 of
+-- CHECK-NEXT: EntitySpecification@30..68
+-- CHECK-NEXT: EntityNameList@30..57
+-- CHECK-NEXT: EntityDesignator@30..57
+-- CHECK: Colon@58..59 :
+-- CHECK-NEXT: Function@60..68 function
+-- CHECK-NEXT: Is@69..71 is
+-- CHECK-NEXT: Literal@72..73
+-- CHECK-NEXT: DecimalLiteral@72..73 3
+-- CHECK-NEXT: Semicolon@73..74 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

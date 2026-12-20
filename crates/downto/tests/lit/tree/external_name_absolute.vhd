@@ -1,0 +1,20 @@
+package p is constant c : t := <<signal .top.u1.s : bit>>; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ExternalName@31..57
+-- CHECK-NEXT: DoubleLess@31..33 <<
+-- CHECK-NEXT: Signal@33..39 signal
+-- CHECK-NEXT: ExternalPathname@40..49
+-- CHECK-NEXT: Dot@40..41 .
+-- CHECK-NEXT: Identifier@41..44 top
+-- CHECK-NEXT: Dot@44..45 .
+-- CHECK-NEXT: Identifier@45..47 u1
+-- CHECK-NEXT: Dot@47..48 .
+-- CHECK-NEXT: Identifier@48..49 s
+-- CHECK-NEXT: Colon@50..51 :
+-- CHECK-NEXT: SubtypeIndication@52..55
+-- CHECK-NEXT: SimpleName@52..55
+-- CHECK-NEXT: Identifier@52..55 bit
+-- CHECK-NEXT: DoubleGreater@55..57 >>
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

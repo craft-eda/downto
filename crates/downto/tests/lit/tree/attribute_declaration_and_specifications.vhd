@@ -1,0 +1,37 @@
+package p is attribute keep : boolean; attribute keep of s, t : signal is true; attribute keep of others : constant is false; attribute keep of all : label is true; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: AttributeDeclaration@13..38
+-- CHECK-NEXT: Attribute@13..22 attribute
+-- CHECK-NEXT: DefiningName@23..27
+-- CHECK: Colon@28..29 :
+-- CHECK-NEXT: SimpleName@30..37
+-- CHECK: Semicolon@37..38 ;
+-- CHECK: AttributeSpecification@39..79
+-- CHECK-NEXT: Attribute@39..48 attribute
+-- CHECK-NEXT: SimpleName@49..53
+-- CHECK-NEXT: Identifier@49..53 keep
+-- CHECK-NEXT: Of@54..56 of
+-- CHECK-NEXT: EntitySpecification@57..70
+-- CHECK-NEXT: EntityNameList@57..61
+-- CHECK-NEXT: EntityDesignator@57..58
+-- CHECK: Comma@58..59 ,
+-- CHECK-NEXT: EntityDesignator@60..61
+-- CHECK: Colon@62..63 :
+-- CHECK-NEXT: Signal@64..70 signal
+-- CHECK-NEXT: Is@71..73 is
+-- CHECK-NEXT: SimpleName@74..78
+-- CHECK-NEXT: Identifier@74..78 true
+-- CHECK-NEXT: Semicolon@78..79 ;
+-- CHECK: EntitySpecification@98..115
+-- CHECK-NEXT: EntityNameList@98..104
+-- CHECK-NEXT: Others@98..104 others
+-- CHECK-NEXT: Colon@105..106 :
+-- CHECK-NEXT: Constant@107..115 constant
+-- CHECK: EntitySpecification@144..155
+-- CHECK-NEXT: EntityNameList@144..147
+-- CHECK-NEXT: All@144..147 all
+-- CHECK-NEXT: Colon@148..149 :
+-- CHECK-NEXT: Label@150..155 label
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

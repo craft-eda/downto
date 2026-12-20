@@ -1,0 +1,50 @@
+architecture a of e is for u1 : c use entity work.leaf(rtl) generic map (n => 4) port map (x => open); for all : c use configuration work.cfg; for others : c use open; begin end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ConfigurationSpecification@23..102
+-- CHECK-NEXT: For@23..26 for
+-- CHECK-NEXT: ComponentSpecification@27..33
+-- CHECK-NEXT: InstantiationList@27..29
+-- CHECK-NEXT: SimpleName@27..29
+-- CHECK: Colon@30..31 :
+-- CHECK-NEXT: SimpleName@32..33
+-- CHECK-NEXT: Identifier@32..33 c
+-- CHECK-NEXT: BindingIndication@34..101
+-- CHECK-NEXT: Use@34..37 use
+-- CHECK-NEXT: EntityAspect@38..59
+-- CHECK-NEXT: Entity@38..44 entity
+-- CHECK-NEXT: SelectedName@45..54
+-- CHECK: LeftParen@54..55 (
+-- CHECK-NEXT: SimpleName@55..58
+-- CHECK: RightParen@58..59 )
+-- CHECK-NEXT: GenericMapAspect@60..80
+-- CHECK-NEXT: Generic@60..67 generic
+-- CHECK-NEXT: Map@68..71 map
+-- CHECK-NEXT: AssociationList@72..80
+-- CHECK: PortMapAspect@81..101
+-- CHECK-NEXT: Port@81..85 port
+-- CHECK-NEXT: Map@86..89 map
+-- CHECK-NEXT: AssociationList@90..101
+-- CHECK: Semicolon@101..102 ;
+-- CHECK: ConfigurationSpecification@103..142
+-- CHECK-NEXT: For@103..106 for
+-- CHECK-NEXT: ComponentSpecification@107..114
+-- CHECK-NEXT: InstantiationList@107..110
+-- CHECK: Colon@111..112 :
+-- CHECK-NEXT: SimpleName@113..114
+-- CHECK: BindingIndication@115..141
+-- CHECK-NEXT: Use@115..118 use
+-- CHECK-NEXT: EntityAspect@119..141
+-- CHECK: Semicolon@141..142 ;
+-- CHECK: ConfigurationSpecification@143..167
+-- CHECK-NEXT: For@143..146 for
+-- CHECK-NEXT: ComponentSpecification@147..157
+-- CHECK-NEXT: InstantiationList@147..153
+-- CHECK: Colon@154..155 :
+-- CHECK-NEXT: SimpleName@156..157
+-- CHECK: BindingIndication@158..166
+-- CHECK-NEXT: Use@158..161 use
+-- CHECK-NEXT: EntityAspect@162..166
+-- CHECK: Semicolon@166..167 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

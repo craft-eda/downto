@@ -1,0 +1,12 @@
+package p is constant c : t := 2 ** -1; end;
+-- RUN: not downto tree %s 2>&1 | FileCheck %s
+-- CHECK: BinaryExpr@31..38
+-- CHECK-NEXT: Literal@31..32
+-- CHECK-NEXT: DecimalLiteral@31..32 2
+-- CHECK-NEXT: Power@33..35 **
+-- CHECK-NEXT: PrefixExpr@36..38
+-- CHECK-NEXT: Minus@36..37 -
+-- CHECK-NEXT: Literal@37..38
+-- CHECK-NEXT: DecimalLiteral@37..38 1
+-- CHECK: input.vhd:36..37: error[DT0106]: an operator operand must be a primary; parenthesize
+-- CHECK-NOT: error[

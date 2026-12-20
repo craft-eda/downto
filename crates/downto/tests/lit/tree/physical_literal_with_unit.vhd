@@ -1,0 +1,15 @@
+package p is constant c : t := 10 ns + 2.5 us; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: BinaryExpr@31..45
+-- CHECK-NEXT: PhysicalLiteral@31..36
+-- CHECK-NEXT: DecimalLiteral@31..33 10
+-- CHECK-NEXT: SimpleName@34..36
+-- CHECK-NEXT: Identifier@34..36 ns
+-- CHECK-NEXT: Plus@37..38 +
+-- CHECK-NEXT: PhysicalLiteral@39..45
+-- CHECK-NEXT: DecimalLiteral@39..42 2.5
+-- CHECK-NEXT: SimpleName@43..45
+-- CHECK-NEXT: Identifier@43..45 us
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

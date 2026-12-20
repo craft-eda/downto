@@ -1,0 +1,27 @@
+entity \My Unit\ is end entity \My Unit\;
+entity Mixed is end mIXED;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: EntityDeclaration@0..41
+-- CHECK-NEXT: Entity@0..6 entity
+-- CHECK-NEXT: DefiningName@7..16
+-- CHECK-NEXT: ExtendedIdentifier@7..16 \My Unit\
+-- CHECK-NEXT: Is@17..19 is
+-- CHECK-NEXT: DeclarativePart@20..20
+-- CHECK-NEXT: End@20..23 end
+-- CHECK-NEXT: Entity@24..30 entity
+-- CHECK-NEXT: ClosingName@31..40
+-- CHECK-NEXT: ExtendedIdentifier@31..40 \My Unit\
+-- CHECK-NEXT: Semicolon@40..41 ;
+-- CHECK: EntityDeclaration@42..68
+-- CHECK-NEXT: Entity@42..48 entity
+-- CHECK-NEXT: DefiningName@49..54
+-- CHECK-NEXT: Identifier@49..54 Mixed
+-- CHECK-NEXT: Is@55..57 is
+-- CHECK-NEXT: DeclarativePart@58..58
+-- CHECK-NEXT: End@58..61 end
+-- CHECK-NEXT: ClosingName@62..67
+-- CHECK-NEXT: Identifier@62..67 mIXED
+-- CHECK-NEXT: Semicolon@67..68 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

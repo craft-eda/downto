@@ -1,0 +1,16 @@
+package p is type s is (idle, 'x', \Busy\); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: EnumerationTypeDefinition@23..42
+-- CHECK-NEXT: LeftParen@23..24 (
+-- CHECK-NEXT: DefiningName@24..28
+-- CHECK-NEXT: Identifier@24..28 idle
+-- CHECK-NEXT: Comma@28..29 ,
+-- CHECK-NEXT: DefiningName@30..33
+-- CHECK-NEXT: CharacterLiteral@30..33 'x'
+-- CHECK-NEXT: Comma@33..34 ,
+-- CHECK-NEXT: DefiningName@35..41
+-- CHECK-NEXT: ExtendedIdentifier@35..41 \Busy\
+-- CHECK-NEXT: RightParen@41..42 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

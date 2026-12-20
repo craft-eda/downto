@@ -1,0 +1,12 @@
+package p is constant c : t := abs a ** 2; end;
+-- RUN: not downto tree %s 2>&1 | FileCheck %s
+-- CHECK: BinaryExpr@31..41
+-- CHECK-NEXT: PrefixExpr@31..36
+-- CHECK-NEXT: Abs@31..34 abs
+-- CHECK-NEXT: SimpleName@35..36
+-- CHECK-NEXT: Identifier@35..36 a
+-- CHECK-NEXT: Power@37..39 **
+-- CHECK-NEXT: Literal@40..41
+-- CHECK-NEXT: DecimalLiteral@40..41 2
+-- CHECK: input.vhd:37..39: error[DT0106]: the operand of '**' must be a primary; parenthesize
+-- CHECK-NOT: error[

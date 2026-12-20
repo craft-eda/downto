@@ -1,0 +1,12 @@
+package p is constant c : t := a + -b; end;
+-- RUN: not downto tree %s 2>&1 | FileCheck %s
+-- CHECK: BinaryExpr@31..37
+-- CHECK-NEXT: SimpleName@31..32
+-- CHECK-NEXT: Identifier@31..32 a
+-- CHECK-NEXT: Plus@33..34 +
+-- CHECK-NEXT: PrefixExpr@35..37
+-- CHECK-NEXT: Minus@35..36 -
+-- CHECK-NEXT: SimpleName@36..37
+-- CHECK-NEXT: Identifier@36..37 b
+-- CHECK: input.vhd:35..36: error[DT0106]: a sign may only begin a simple expression; parenthesize
+-- CHECK-NOT: error[

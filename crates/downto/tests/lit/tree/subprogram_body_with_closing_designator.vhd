@@ -1,0 +1,15 @@
+package body p is function f (x : integer) return integer is variable r : integer; begin r := x; return r; end function f; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: SubprogramBody@18..122
+-- CHECK-NEXT: SubprogramSpecification@18..57
+-- CHECK: Is@58..60 is
+-- CHECK-NEXT: DeclarativePart@61..82
+-- CHECK: Begin@83..88 begin
+-- CHECK-NEXT: OpaqueStatements@89..106
+-- CHECK: End@107..110 end
+-- CHECK-NEXT: Function@111..119 function
+-- CHECK-NEXT: ClosingName@120..121
+-- CHECK: Semicolon@121..122 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

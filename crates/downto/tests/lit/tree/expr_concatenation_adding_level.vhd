@@ -1,0 +1,19 @@
+package p is constant c : t := "ab" & c & d * 2; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: BinaryExpr@31..47
+-- CHECK-NEXT: BinaryExpr@31..39
+-- CHECK-NEXT: Literal@31..35
+-- CHECK-NEXT: StringLiteral@31..35 "ab"
+-- CHECK-NEXT: Ampersand@36..37 &
+-- CHECK-NEXT: SimpleName@38..39
+-- CHECK-NEXT: Identifier@38..39 c
+-- CHECK-NEXT: Ampersand@40..41 &
+-- CHECK-NEXT: BinaryExpr@42..47
+-- CHECK-NEXT: SimpleName@42..43
+-- CHECK-NEXT: Identifier@42..43 d
+-- CHECK-NEXT: Star@44..45 *
+-- CHECK-NEXT: Literal@46..47
+-- CHECK-NEXT: DecimalLiteral@46..47 2
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

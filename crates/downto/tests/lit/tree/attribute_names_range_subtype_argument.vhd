@@ -1,0 +1,34 @@
+package p is constant c : t := a'range + b'subtype'high + t'image(x); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: BinaryExpr@31..68
+-- CHECK-NEXT: BinaryExpr@31..55
+-- CHECK-NEXT: AttributeName@31..38
+-- CHECK-NEXT: SimpleName@31..32
+-- CHECK-NEXT: Identifier@31..32 a
+-- CHECK-NEXT: Tick@32..33 '
+-- CHECK-NEXT: Range@33..38 range
+-- CHECK-NEXT: Plus@39..40 +
+-- CHECK-NEXT: AttributeName@41..55
+-- CHECK-NEXT: AttributeName@41..50
+-- CHECK-NEXT: SimpleName@41..42
+-- CHECK-NEXT: Identifier@41..42 b
+-- CHECK-NEXT: Tick@42..43 '
+-- CHECK-NEXT: Subtype@43..50 subtype
+-- CHECK-NEXT: Tick@50..51 '
+-- CHECK-NEXT: Identifier@51..55 high
+-- CHECK-NEXT: Plus@56..57 +
+-- CHECK-NEXT: Application@58..68
+-- CHECK-NEXT: AttributeName@58..65
+-- CHECK-NEXT: SimpleName@58..59
+-- CHECK-NEXT: Identifier@58..59 t
+-- CHECK-NEXT: Tick@59..60 '
+-- CHECK-NEXT: Identifier@60..65 image
+-- CHECK-NEXT: AssociationList@65..68
+-- CHECK-NEXT: LeftParen@65..66 (
+-- CHECK-NEXT: AssociationElement@66..67
+-- CHECK-NEXT: SimpleName@66..67
+-- CHECK-NEXT: Identifier@66..67 x
+-- CHECK-NEXT: RightParen@67..68 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

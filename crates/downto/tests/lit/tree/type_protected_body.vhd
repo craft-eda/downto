@@ -1,0 +1,30 @@
+package body p is type q is protected body variable v : integer := 0; procedure push (x : integer) is begin v := x; end; end protected body q; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ProtectedTypeBody@28..141
+-- CHECK-NEXT: Protected@28..37 protected
+-- CHECK-NEXT: Body@38..42 body
+-- CHECK-NEXT: DeclarativePart@43..120
+-- CHECK-NEXT: VariableDeclaration@43..69
+-- CHECK-NEXT: Variable@43..51 variable
+-- CHECK-NEXT: IdentifierList@52..53
+-- CHECK: Colon@54..55 :
+-- CHECK-NEXT: SubtypeIndication@56..63
+-- CHECK: Assign@64..66 :=
+-- CHECK-NEXT: Literal@67..68
+-- CHECK: Semicolon@68..69 ;
+-- CHECK-NEXT: SubprogramBody@70..120
+-- CHECK-NEXT: SubprogramSpecification@70..98
+-- CHECK: Is@99..101 is
+-- CHECK-NEXT: DeclarativePart@102..102
+-- CHECK-NEXT: Begin@102..107 begin
+-- CHECK-NEXT: OpaqueStatements@108..115
+-- CHECK: End@116..119 end
+-- CHECK-NEXT: Semicolon@119..120 ;
+-- CHECK-NEXT: End@121..124 end
+-- CHECK-NEXT: Protected@125..134 protected
+-- CHECK-NEXT: Body@135..139 body
+-- CHECK-NEXT: ClosingName@140..141
+-- CHECK-NEXT: Identifier@140..141 q
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

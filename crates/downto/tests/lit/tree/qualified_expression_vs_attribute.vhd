@@ -1,0 +1,21 @@
+package p is constant c : t := t'(x) + t'x; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: BinaryExpr@31..42
+-- CHECK-NEXT: QualifiedExpr@31..36
+-- CHECK-NEXT: SimpleName@31..32
+-- CHECK-NEXT: Identifier@31..32 t
+-- CHECK-NEXT: Tick@32..33 '
+-- CHECK-NEXT: ParenExpr@33..36
+-- CHECK-NEXT: LeftParen@33..34 (
+-- CHECK-NEXT: SimpleName@34..35
+-- CHECK-NEXT: Identifier@34..35 x
+-- CHECK-NEXT: RightParen@35..36 )
+-- CHECK-NEXT: Plus@37..38 +
+-- CHECK-NEXT: AttributeName@39..42
+-- CHECK-NEXT: SimpleName@39..40
+-- CHECK-NEXT: Identifier@39..40 t
+-- CHECK-NEXT: Tick@40..41 '
+-- CHECK-NEXT: Identifier@41..42 x
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

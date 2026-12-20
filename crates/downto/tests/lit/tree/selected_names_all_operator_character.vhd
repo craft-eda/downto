@@ -1,0 +1,35 @@
+use work.pkg.all, work.pkg."+", work.pkg.'x';
+entity e is end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: UseClause@0..45
+-- CHECK-NEXT: Use@0..3 use
+-- CHECK-NEXT: SelectedName@4..16
+-- CHECK-NEXT: SelectedName@4..12
+-- CHECK-NEXT: SimpleName@4..8
+-- CHECK-NEXT: Identifier@4..8 work
+-- CHECK-NEXT: Dot@8..9 .
+-- CHECK-NEXT: Identifier@9..12 pkg
+-- CHECK-NEXT: Dot@12..13 .
+-- CHECK-NEXT: All@13..16 all
+-- CHECK-NEXT: Comma@16..17 ,
+-- CHECK-NEXT: SelectedName@18..30
+-- CHECK-NEXT: SelectedName@18..26
+-- CHECK-NEXT: SimpleName@18..22
+-- CHECK-NEXT: Identifier@18..22 work
+-- CHECK-NEXT: Dot@22..23 .
+-- CHECK-NEXT: Identifier@23..26 pkg
+-- CHECK-NEXT: Dot@26..27 .
+-- CHECK-NEXT: StringLiteral@27..30 "+"
+-- CHECK-NEXT: Comma@30..31 ,
+-- CHECK-NEXT: SelectedName@32..44
+-- CHECK-NEXT: SelectedName@32..40
+-- CHECK-NEXT: SimpleName@32..36
+-- CHECK-NEXT: Identifier@32..36 work
+-- CHECK-NEXT: Dot@36..37 .
+-- CHECK-NEXT: Identifier@37..40 pkg
+-- CHECK-NEXT: Dot@40..41 .
+-- CHECK-NEXT: CharacterLiteral@41..44 'x'
+-- CHECK-NEXT: Semicolon@44..45 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

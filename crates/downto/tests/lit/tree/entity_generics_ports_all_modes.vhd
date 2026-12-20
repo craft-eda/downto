@@ -1,0 +1,57 @@
+entity e is
+  generic (w : positive := 8);
+  port (a : in bit; b : out bit; c : inout bit; d : buffer bit; l : linkage bit);
+end entity e;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: GenericClause@14..42
+-- CHECK-NEXT: Generic@14..21 generic
+-- CHECK-NEXT: InterfaceList@22..41
+-- CHECK-NEXT: LeftParen@22..23 (
+-- CHECK-NEXT: InterfaceObjectDeclaration@23..40
+-- CHECK-NEXT: IdentifierList@23..24
+-- CHECK: Colon@25..26 :
+-- CHECK-NEXT: SubtypeIndication@27..35
+-- CHECK: Assign@36..38 :=
+-- CHECK-NEXT: Literal@39..40
+-- CHECK: RightParen@40..41 )
+-- CHECK-NEXT: Semicolon@41..42 ;
+-- CHECK: PortClause@45..124
+-- CHECK-NEXT: Port@45..49 port
+-- CHECK-NEXT: InterfaceList@50..123
+-- CHECK-NEXT: LeftParen@50..51 (
+-- CHECK-NEXT: InterfaceObjectDeclaration@51..61
+-- CHECK-NEXT: IdentifierList@51..52
+-- CHECK: Colon@53..54 :
+-- CHECK-NEXT: In@55..57 in
+-- CHECK-NEXT: SubtypeIndication@58..61
+-- CHECK: Semicolon@61..62 ;
+-- CHECK-NEXT: InterfaceObjectDeclaration@63..74
+-- CHECK-NEXT: IdentifierList@63..64
+-- CHECK: Colon@65..66 :
+-- CHECK-NEXT: Out@67..70 out
+-- CHECK-NEXT: SubtypeIndication@71..74
+-- CHECK: Semicolon@74..75 ;
+-- CHECK-NEXT: InterfaceObjectDeclaration@76..89
+-- CHECK-NEXT: IdentifierList@76..77
+-- CHECK: Colon@78..79 :
+-- CHECK-NEXT: Inout@80..85 inout
+-- CHECK-NEXT: SubtypeIndication@86..89
+-- CHECK: Semicolon@89..90 ;
+-- CHECK-NEXT: InterfaceObjectDeclaration@91..105
+-- CHECK-NEXT: IdentifierList@91..92
+-- CHECK: Colon@93..94 :
+-- CHECK-NEXT: Buffer@95..101 buffer
+-- CHECK-NEXT: SubtypeIndication@102..105
+-- CHECK: Semicolon@105..106 ;
+-- CHECK-NEXT: InterfaceObjectDeclaration@107..122
+-- CHECK-NEXT: IdentifierList@107..108
+-- CHECK: Colon@109..110 :
+-- CHECK-NEXT: Linkage@111..118 linkage
+-- CHECK-NEXT: SubtypeIndication@119..122
+-- CHECK: RightParen@122..123 )
+-- CHECK-NEXT: Semicolon@123..124 ;
+-- CHECK: ClosingName@136..137
+-- CHECK-NEXT: Identifier@136..137 e
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

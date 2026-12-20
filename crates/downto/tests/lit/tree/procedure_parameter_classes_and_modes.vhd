@@ -1,0 +1,42 @@
+package p is procedure q (signal s : out bit; variable v : inout integer; constant c : in integer := 0; file f : text; b : buffer bit); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: InterfaceList@25..134
+-- CHECK-NEXT: LeftParen@25..26 (
+-- CHECK-NEXT: InterfaceObjectDeclaration@26..44
+-- CHECK-NEXT: Signal@26..32 signal
+-- CHECK-NEXT: IdentifierList@33..34
+-- CHECK: Colon@35..36 :
+-- CHECK-NEXT: Out@37..40 out
+-- CHECK-NEXT: SubtypeIndication@41..44
+-- CHECK: Semicolon@44..45 ;
+-- CHECK-NEXT: InterfaceObjectDeclaration@46..72
+-- CHECK-NEXT: Variable@46..54 variable
+-- CHECK-NEXT: IdentifierList@55..56
+-- CHECK: Colon@57..58 :
+-- CHECK-NEXT: Inout@59..64 inout
+-- CHECK-NEXT: SubtypeIndication@65..72
+-- CHECK: Semicolon@72..73 ;
+-- CHECK-NEXT: InterfaceObjectDeclaration@74..102
+-- CHECK-NEXT: Constant@74..82 constant
+-- CHECK-NEXT: IdentifierList@83..84
+-- CHECK: Colon@85..86 :
+-- CHECK-NEXT: In@87..89 in
+-- CHECK-NEXT: SubtypeIndication@90..97
+-- CHECK: Assign@98..100 :=
+-- CHECK-NEXT: Literal@101..102
+-- CHECK: Semicolon@102..103 ;
+-- CHECK-NEXT: InterfaceObjectDeclaration@104..117
+-- CHECK-NEXT: File@104..108 file
+-- CHECK-NEXT: IdentifierList@109..110
+-- CHECK: Colon@111..112 :
+-- CHECK-NEXT: SubtypeIndication@113..117
+-- CHECK: Semicolon@117..118 ;
+-- CHECK-NEXT: InterfaceObjectDeclaration@119..133
+-- CHECK-NEXT: IdentifierList@119..120
+-- CHECK: Colon@121..122 :
+-- CHECK-NEXT: Buffer@123..129 buffer
+-- CHECK-NEXT: SubtypeIndication@130..133
+-- CHECK: RightParen@133..134 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

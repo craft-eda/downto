@@ -1,0 +1,24 @@
+package p is pure function f (x : integer) return integer; impure function g return bit; function "+" (l, r : t) return t; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: SubprogramSpecification@13..57
+-- CHECK-NEXT: Pure@13..17 pure
+-- CHECK-NEXT: Function@18..26 function
+-- CHECK-NEXT: DefiningName@27..28
+-- CHECK: ParameterList@29..42
+-- CHECK: Return@43..49 return
+-- CHECK-NEXT: SimpleName@50..57
+-- CHECK: SubprogramSpecification@59..87
+-- CHECK-NEXT: Impure@59..65 impure
+-- CHECK-NEXT: Function@66..74 function
+-- CHECK-NEXT: DefiningName@75..76
+-- CHECK: Return@77..83 return
+-- CHECK-NEXT: SimpleName@84..87
+-- CHECK: SubprogramSpecification@89..121
+-- CHECK-NEXT: Function@89..97 function
+-- CHECK-NEXT: DefiningName@98..101
+-- CHECK: ParameterList@102..112
+-- CHECK: Return@113..119 return
+-- CHECK-NEXT: SimpleName@120..121
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

@@ -1,0 +1,22 @@
+package p is function g generic (type t) parameter (x : t) return t; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: SubprogramSpecification@13..67
+-- CHECK-NEXT: Function@13..21 function
+-- CHECK-NEXT: DefiningName@22..23
+-- CHECK-NEXT: Identifier@22..23 g
+-- CHECK-NEXT: SubprogramHeader@24..40
+-- CHECK-NEXT: GenericClause@24..40
+-- CHECK-NEXT: Generic@24..31 generic
+-- CHECK-NEXT: InterfaceList@32..40
+-- CHECK: ParameterList@41..58
+-- CHECK-NEXT: Parameter@41..50 parameter
+-- CHECK-NEXT: InterfaceList@51..58
+-- CHECK-NEXT: LeftParen@51..52 (
+-- CHECK-NEXT: InterfaceObjectDeclaration@52..57
+-- CHECK: RightParen@57..58 )
+-- CHECK-NEXT: Return@59..65 return
+-- CHECK-NEXT: SimpleName@66..67
+-- CHECK-NEXT: Identifier@66..67 t
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

@@ -1,0 +1,34 @@
+package p is subtype r is rec(a(0 to 3), b(open)(1 downto 0)); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: SubtypeIndication@26..61
+-- CHECK-NEXT: SimpleName@26..29
+-- CHECK-NEXT: Identifier@26..29 rec
+-- CHECK-NEXT: RecordConstraint@29..61
+-- CHECK-NEXT: LeftParen@29..30 (
+-- CHECK-NEXT: RecordElementConstraint@30..39
+-- CHECK-NEXT: SimpleName@30..31
+-- CHECK-NEXT: Identifier@30..31 a
+-- CHECK-NEXT: IndexConstraint@31..39
+-- CHECK-NEXT: LeftParen@31..32 (
+-- CHECK-NEXT: RangeExpr@32..38
+-- CHECK-NEXT: Literal@32..33
+-- CHECK: To@34..36 to
+-- CHECK-NEXT: Literal@37..38
+-- CHECK: RightParen@38..39 )
+-- CHECK-NEXT: Comma@39..40 ,
+-- CHECK-NEXT: RecordElementConstraint@41..60
+-- CHECK-NEXT: SimpleName@41..42
+-- CHECK-NEXT: Identifier@41..42 b
+-- CHECK-NEXT: ArrayConstraint@42..60
+-- CHECK-NEXT: IndexConstraint@42..48
+-- CHECK-NEXT: LeftParen@42..43 (
+-- CHECK-NEXT: Open@43..47 open
+-- CHECK-NEXT: RightParen@47..48 )
+-- CHECK-NEXT: IndexConstraint@48..60
+-- CHECK-NEXT: LeftParen@48..49 (
+-- CHECK-NEXT: RangeExpr@49..59
+-- CHECK: RightParen@59..60 )
+-- CHECK-NEXT: RightParen@60..61 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

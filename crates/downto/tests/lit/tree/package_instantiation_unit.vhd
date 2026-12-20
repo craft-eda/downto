@@ -1,0 +1,22 @@
+package inst is new work.gen generic map (w => 8);
+entity e is end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: PackageInstantiation@0..50
+-- CHECK-NEXT: Package@0..7 package
+-- CHECK-NEXT: DefiningName@8..12
+-- CHECK-NEXT: Identifier@8..12 inst
+-- CHECK-NEXT: Is@13..15 is
+-- CHECK-NEXT: New@16..19 new
+-- CHECK-NEXT: SelectedName@20..28
+-- CHECK-NEXT: SimpleName@20..24
+-- CHECK: Dot@24..25 .
+-- CHECK-NEXT: Identifier@25..28 gen
+-- CHECK-NEXT: GenericMapAspect@29..49
+-- CHECK-NEXT: Generic@29..36 generic
+-- CHECK-NEXT: Map@37..40 map
+-- CHECK-NEXT: AssociationList@41..49
+-- CHECK: Semicolon@49..50 ;
+-- CHECK: EntityDeclaration@51..67
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

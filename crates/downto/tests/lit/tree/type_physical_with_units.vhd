@@ -1,0 +1,29 @@
+package p is type tm is range 0 to 1e9 units fs; ps = 1000 fs; ns = ps; end units tm; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: PhysicalTypeDefinition@24..84
+-- CHECK-NEXT: Range@24..29 range
+-- CHECK-NEXT: RangeExpr@30..38
+-- CHECK-NEXT: Literal@30..31
+-- CHECK: To@32..34 to
+-- CHECK-NEXT: Literal@35..38
+-- CHECK: Units@39..44 units
+-- CHECK-NEXT: PrimaryUnitDeclaration@45..48
+-- CHECK-NEXT: DefiningName@45..47
+-- CHECK: Semicolon@47..48 ;
+-- CHECK-NEXT: SecondaryUnitDeclaration@49..62
+-- CHECK-NEXT: DefiningName@49..51
+-- CHECK: Equal@52..53 =
+-- CHECK-NEXT: PhysicalLiteral@54..61
+-- CHECK: Semicolon@61..62 ;
+-- CHECK-NEXT: SecondaryUnitDeclaration@63..71
+-- CHECK-NEXT: DefiningName@63..65
+-- CHECK: Equal@66..67 =
+-- CHECK-NEXT: PhysicalLiteral@68..70
+-- CHECK: Semicolon@70..71 ;
+-- CHECK-NEXT: End@72..75 end
+-- CHECK-NEXT: Units@76..81 units
+-- CHECK-NEXT: ClosingName@82..84
+-- CHECK-NEXT: Identifier@82..84 tm
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

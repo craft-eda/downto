@@ -1,0 +1,20 @@
+package p is constant c : t := <<constant @lib.pkg.k : natural>>; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ExternalName@31..64
+-- CHECK-NEXT: DoubleLess@31..33 <<
+-- CHECK-NEXT: Constant@33..41 constant
+-- CHECK-NEXT: ExternalPathname@42..52
+-- CHECK-NEXT: At@42..43 @
+-- CHECK-NEXT: Identifier@43..46 lib
+-- CHECK-NEXT: Dot@46..47 .
+-- CHECK-NEXT: Identifier@47..50 pkg
+-- CHECK-NEXT: Dot@50..51 .
+-- CHECK-NEXT: Identifier@51..52 k
+-- CHECK-NEXT: Colon@53..54 :
+-- CHECK-NEXT: SubtypeIndication@55..62
+-- CHECK-NEXT: SimpleName@55..62
+-- CHECK-NEXT: Identifier@55..62 natural
+-- CHECK-NEXT: DoubleGreater@62..64 >>
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

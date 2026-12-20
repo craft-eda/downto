@@ -1,0 +1,18 @@
+package p is type q is protected procedure push (x : integer); impure function pop return integer; end protected q; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ProtectedTypeDefinition@23..114
+-- CHECK-NEXT: Protected@23..32 protected
+-- CHECK-NEXT: DeclarativePart@33..98
+-- CHECK-NEXT: SubprogramDeclaration@33..62
+-- CHECK-NEXT: SubprogramSpecification@33..61
+-- CHECK: Semicolon@61..62 ;
+-- CHECK-NEXT: SubprogramDeclaration@63..98
+-- CHECK-NEXT: SubprogramSpecification@63..97
+-- CHECK: Semicolon@97..98 ;
+-- CHECK-NEXT: End@99..102 end
+-- CHECK-NEXT: Protected@103..112 protected
+-- CHECK-NEXT: ClosingName@113..114
+-- CHECK-NEXT: Identifier@113..114 q
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

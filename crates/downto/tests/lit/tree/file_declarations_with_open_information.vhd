@@ -1,0 +1,35 @@
+package p is file f : text open read_mode is "in.txt"; file g : text is name; file h : text; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: FileDeclaration@13..54
+-- CHECK-NEXT: File@13..17 file
+-- CHECK-NEXT: IdentifierList@18..19
+-- CHECK-NEXT: DefiningName@18..19
+-- CHECK: Colon@20..21 :
+-- CHECK-NEXT: SubtypeIndication@22..26
+-- CHECK-NEXT: SimpleName@22..26
+-- CHECK: FileOpenInformation@27..53
+-- CHECK-NEXT: Open@27..31 open
+-- CHECK-NEXT: SimpleName@32..41
+-- CHECK: Is@42..44 is
+-- CHECK-NEXT: Literal@45..53
+-- CHECK: Semicolon@53..54 ;
+-- CHECK: FileDeclaration@55..77
+-- CHECK-NEXT: File@55..59 file
+-- CHECK-NEXT: IdentifierList@60..61
+-- CHECK-NEXT: DefiningName@60..61
+-- CHECK: Colon@62..63 :
+-- CHECK-NEXT: SubtypeIndication@64..68
+-- CHECK-NEXT: SimpleName@64..68
+-- CHECK: FileOpenInformation@69..76
+-- CHECK-NEXT: Is@69..71 is
+-- CHECK-NEXT: SimpleName@72..76
+-- CHECK: Semicolon@76..77 ;
+-- CHECK: FileDeclaration@78..92
+-- CHECK-NEXT: File@78..82 file
+-- CHECK-NEXT: IdentifierList@83..84
+-- CHECK: Colon@85..86 :
+-- CHECK-NEXT: SubtypeIndication@87..91
+-- CHECK: Semicolon@91..92 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

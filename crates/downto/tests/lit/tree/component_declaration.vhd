@@ -1,0 +1,15 @@
+package p is component c is generic (n : natural); port (a : in bit; b : out bit); end component c; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ComponentDeclaration@13..99
+-- CHECK-NEXT: Component@13..22 component
+-- CHECK-NEXT: DefiningName@23..24
+-- CHECK: Is@25..27 is
+-- CHECK-NEXT: GenericClause@28..50
+-- CHECK: PortClause@51..82
+-- CHECK: End@83..86 end
+-- CHECK-NEXT: Component@87..96 component
+-- CHECK-NEXT: ClosingName@97..98
+-- CHECK: Semicolon@98..99 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

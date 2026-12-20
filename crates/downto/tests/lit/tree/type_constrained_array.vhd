@@ -1,0 +1,30 @@
+package p is type m is array (0 to 3, t'range, s) of bit_vector(1 downto 0); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ArrayTypeDefinition@23..75
+-- CHECK-NEXT: Array@23..28 array
+-- CHECK-NEXT: IndexConstraint@29..49
+-- CHECK-NEXT: LeftParen@29..30 (
+-- CHECK-NEXT: RangeExpr@30..36
+-- CHECK-NEXT: Literal@30..31
+-- CHECK: To@32..34 to
+-- CHECK-NEXT: Literal@35..36
+-- CHECK: Comma@36..37 ,
+-- CHECK-NEXT: AttributeName@38..45
+-- CHECK-NEXT: SimpleName@38..39
+-- CHECK: Tick@39..40 '
+-- CHECK-NEXT: Range@40..45 range
+-- CHECK-NEXT: Comma@45..46 ,
+-- CHECK-NEXT: SimpleName@47..48
+-- CHECK-NEXT: Identifier@47..48 s
+-- CHECK-NEXT: RightParen@48..49 )
+-- CHECK-NEXT: Of@50..52 of
+-- CHECK-NEXT: SubtypeIndication@53..75
+-- CHECK-NEXT: SimpleName@53..63
+-- CHECK-NEXT: Identifier@53..63 bit_vector
+-- CHECK-NEXT: IndexConstraint@63..75
+-- CHECK-NEXT: LeftParen@63..64 (
+-- CHECK-NEXT: RangeExpr@64..74
+-- CHECK: RightParen@74..75 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
