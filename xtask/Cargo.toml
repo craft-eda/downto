@@ -1,0 +1,15 @@
+[package]
+name = "xtask"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Repository tooling for downto, run as `cargo xtask`"
+
+[lints]
+workspace = true
+
+[dependencies]
+downto-testdata = { path = "../crates/downto-testdata" }
+# The reject manifests record extended regular expressions; regex is already
+# in the lock file through the test dependency craft-lit.
+regex = "1.13"

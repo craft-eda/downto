@@ -1,0 +1,11 @@
+[package]
+name = "downto-testdata"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Manifest loaders for downto's test corpora, shared by the tests and xtask"
+
+[lints]
+workspace = true
+
+[dependencies]

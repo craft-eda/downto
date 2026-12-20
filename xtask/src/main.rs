@@ -1,0 +1,69 @@
+//! Repository tooling for downto: `cargo xtask <command>`.
+//!
+//! The reference tools NVC and GHDL are external programs expected on `PATH`,
+//! at the versions pinned in [`util::PINNED`]. The pinned nixpkgs revision
+//! provides both:
+//!
+//! ```text
+//! nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} \
+//!   -c cargo xtask reject
+//! ```
+mod bind_crosscheck;
+mod corpus;
+mod fetch_ieee;
+mod reject;
+mod reject_record;
+mod report;
+mod util;
+
+const USAGE: &str = "\
+usage: cargo xtask <command> [args]
+
+commands:
+  report                              print the requirement-to-example index;
+                                      fails on an unknown requirement or test
+  corpus [DESIGN ...]                 analyse and elaborate the corpus with
+                                      NVC and GHDL
+  reject [--disputed] [CASE ...]      check that both tools reject every
+                                      reject-corpus case as recorded
+  reject --self-test                  check the reject classifier against
+                                      fake tools
+  reject-record MANIFEST LOGS [CASE ...]
+                                      fill seeded and expect lines from logs
+  fetch-ieee [DEST | --check-vendored]
+                                      fetch the pinned IEEE sources and
+                                      verify their SHA-256
+  bind-crosscheck [FIXTURE ...]       compare bind fixtures with NVC and GHDL
+
+Commands that run NVC or GHDL expect them on PATH at the pinned versions,
+for example:
+  nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} \\
+    -c cargo xtask reject
+";
+
+fn main() {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        eprint!("{USAGE}");
+        std::process::exit(2);
+    }
+    let command = args.remove(0);
+    let code = match command.as_str() {
+        "report" => report::main(&args),
+        "corpus" => corpus::main(&args),
+        "reject" => reject::main(&args),
+        "reject-record" => reject_record::main(&args),
+        "fetch-ieee" => fetch_ieee::main(&args),
+        "bind-crosscheck" => bind_crosscheck::main(&args),
+        "help" | "-h" | "--help" => {
+            print!("{USAGE}");
+            0
+        }
+        _ => {
+            eprintln!("xtask: unknown command {command}");
+            eprint!("{USAGE}");
+            2
+        }
+    };
+    std::process::exit(code);
+}

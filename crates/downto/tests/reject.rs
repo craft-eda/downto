@@ -2,7 +2,8 @@
 //!
 //! Each semantic stage adds a gate here as it lands: run the stage over
 //! `cases_at(stage)`, expect a diagnostic on the defect line and none on the
-//! twin. The manifest loader lives in `common/reject.rs`.
+//! twin. The manifest loader lives in the `downto-testdata` crate; `cargo
+//! xtask reject` revalidates the cases with the reference tools.
 mod common;
 
 use common::corpus::File;
@@ -42,8 +43,12 @@ fn declares(text: &str, unit: &str) -> bool {
 fn check_case(case: &Case, gated: bool, failures: &mut Vec<String>) {
     let name = &case.name;
     let mut fail = |message: String| failures.push(format!("{name}: {message}"));
-    if case.class.is_empty() || case.files.is_empty() || case.defect_line == 0 {
-        fail("needs a class, files and a defect".into());
+    if case.stage.is_none()
+        || case.class.is_empty()
+        || case.files.is_empty()
+        || case.defect_line == 0
+    {
+        fail("needs a stage, a class, files and a defect".into());
         return;
     }
     if !case.files.iter().any(|f| f.path == case.defect_path) {
@@ -86,6 +91,10 @@ fn check_case(case: &Case, gated: bool, failures: &mut Vec<String>) {
         Some(_) => {}
     }
     match &case.fix {
+        Some(_) if case.fix_line != case.defect_line => fail(format!(
+            "fix replaces line {}, not defect line {}",
+            case.fix_line, case.defect_line
+        )),
         Some(fix) if fix == case.defect_text() => fail("fix repeats the defect line".into()),
         None if gated && case.notes.is_empty() => {
             fail("needs a fix, or a note explaining why it has none".into())
@@ -148,10 +157,10 @@ fn taxonomy_and_manifests_are_consistent() {
         }
         match stages.get(case.class.as_str()) {
             None => failures.push(format!("{}: unknown class {}", case.name, case.class)),
-            Some(stage) if *stage != case.stage => failures.push(format!(
+            Some(stage) if Some(*stage) != case.stage => failures.push(format!(
                 "{}: stage {} but class {} belongs to {}",
                 case.name,
-                case.stage.name(),
+                case.stage.map_or("none", |s| s.name()),
                 case.class,
                 stage.name()
             )),
@@ -239,23 +248,5 @@ fn every_case_parses_cleanly_and_reprints() {
         "{count} files, {} problems:\n{}",
         failures.len(),
         failures.join("\n")
-    );
-}
-
-/// `tools/reject.sh --self-test` runs the script against fake tools: a crash,
-/// an acceptance and a rejection for the wrong reason must each fail a case.
-#[test]
-fn reject_script_fails_crashes_and_wrong_reasons() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/reject.sh");
-    let output = std::process::Command::new("bash")
-        .arg(script)
-        .arg("--self-test")
-        .output()
-        .expect("bash runs");
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
     );
 }

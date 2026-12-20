@@ -1,7 +1,7 @@
 //! Checks every design of the reference-validated VHDL-2008 corpus.
 //!
 //! Each pipeline stage adds its own per-design check here as it becomes able to
-//! process the corpus. The manifest loader lives in `common/corpus.rs`.
+//! process the corpus. The manifest loader lives in the `downto-testdata` crate.
 mod common;
 
 use common::corpus::{Design, corpus_dir, designs};
