@@ -3,6 +3,9 @@
 use crate::index::{IndexReport, UnitInfo, UnitKind};
 use std::fmt::Write as _;
 
+mod lowered;
+pub use lowered::{hir, hir_with_digest};
+
 fn location(out: &mut String, unit: &UnitInfo) {
     let _ = writeln!(
         out,

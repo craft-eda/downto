@@ -37,11 +37,7 @@ impl AstPtr {
             if node.kind() == self.kind && node.text_range() == self.range {
                 return Some(node);
             }
-            let child = node.children().find(|c| {
-                let r = c.text_range();
-                r.start <= self.range.start && self.range.end <= r.end
-            })?;
-            node = child;
+            node = node.child_containing(&self.range)?;
         }
     }
 }
@@ -118,7 +114,18 @@ fn key_name(node: &SyntaxNode) -> String {
             K::SubprogramSpecification => child
                 .first_child_of(K::DefiningName)
                 .and_then(|d| token_name(&d)),
-            K::BlockSpecification | K::ComponentSpecification => Some(
+            // A block specification is keyed by the name it configures,
+            // not by its index: `for g(1)` and `for g(2)` differ only in the
+            // ordinal, so editing the index keeps the id.
+            K::BlockSpecification => Some(
+                child
+                    .significant_tokens()
+                    .take_while(|t| t.kind() != crate::Kind::LeftParen)
+                    .map(|t| Name::new(t.text()).as_str().to_owned())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            K::ComponentSpecification => Some(
                 child
                     .significant_tokens()
                     .map(|t| Name::new(t.text()).as_str().to_owned())
