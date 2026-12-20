@@ -176,6 +176,11 @@ DT-04	incremental_resolution_matches_fresh_sessions
 DT-06	resolution_is_independent_of_file_order
 DT-06	mutated_inputs_resolve_without_panicking
 DT-06	long_chains_resolve_on_a_small_stack
+DT-04	unrelated_declarations_do_not_reresolve_users
+DT-06	use_clauses_of_one_region_scale_linearly
+DT-06	an_overload_set_is_collected_once_per_region
+DT-06	body_edits_end_without_places_to_edit
+DT-04	definition_follows_name_resolution
 DT-03	alternatives_know_their_generate_statement
 DT-03	headers_record_generic_maps
 DT-03	subprogram_profiles_are_type_mark_paths

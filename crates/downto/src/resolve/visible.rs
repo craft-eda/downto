@@ -2,7 +2,7 @@
 //! selected name denotes given its prefix (LRM 8.3).
 use super::data::{decl_target, items, unit_kind};
 use super::imports::{
-    Container, Import, ImportKind, exports, imports_before, region_imports_query,
+    Container, Import, ImportKind, exported, imports_before, region_imports_query,
 };
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, table};
@@ -207,12 +207,23 @@ pub(crate) fn decl_of(db: &dyn Db, key: &DeclKey) -> Option<(super::data::Items,
 
 pub(crate) fn decl_kind(db: &dyn Db, def: &Def) -> Option<DeclKind> {
     match def {
-        Def::Decl(k) => {
-            let (items, d) = decl_of(db, k)?;
-            Some(items.tree().decl(d).kind.clone())
-        }
+        Def::Decl(k) if k.instance.is_none() => decl_kind_query(db, k.arena.unit().file, k.clone()),
+        Def::Decl(k) => decl_kind_query(db, k.arena.unit().file, k.uninstantiated()),
         _ => None,
     }
+}
+
+/// The kind of the declaration a key denotes. A query of its own, so that
+/// a unit naming a declaration of another unit depends on that
+/// declaration's kind alone, not on the other unit's whole table.
+#[salsa::tracked(returns(clone))]
+pub fn decl_kind_query(
+    db: &dyn Db,
+    _file: crate::db::SourceFile,
+    key: DeclKey,
+) -> Option<DeclKind> {
+    let (items, d) = decl_of(db, &key)?;
+    Some(items.tree().decl(d).kind.clone())
 }
 
 pub(crate) fn is_overloadable(db: &dyn Db, def: &Def) -> bool {
@@ -232,21 +243,19 @@ fn import_candidates(
     out: &mut Vec<Def>,
 ) {
     match &import.kind {
-        ImportKind::All(c) => {
-            if let Some(defs) = exports(db, project, c.clone()).names.get(name) {
-                out.extend(defs.iter().cloned());
-            }
-        }
+        ImportKind::All(c) => out.extend(exported(db, project, c, name).iter().cloned()),
         ImportKind::Item(c, item) => {
-            let e = exports(db, project, c.clone());
-            if item == name
-                && let Some(defs) = e.names.get(name)
-            {
-                out.extend(defs.iter().cloned());
+            if item == name {
+                out.extend(exported(db, project, c, name).iter().cloned());
             }
-            if let Some(defs) = e.extras.get(item).and_then(|x| x.get(name)) {
-                out.extend(defs.iter().cloned());
-            }
+            let extras = super::imports::exported_query(
+                db,
+                project,
+                c.clone(),
+                Some(item.clone()),
+                name.clone(),
+            );
+            out.extend(extras.iter().cloned());
         }
         ImportKind::Unit(source, unit) => {
             if unit == name {
@@ -838,11 +847,8 @@ fn select_depth(
             },
             Def::Unit(u) => match unit_kind(db, *u) {
                 Some(UnitKind::Package | UnitKind::PackageInstance) => {
-                    let e = exports(db, project, Container::Unit(*u));
-                    found(
-                        e.names.get(suffix).cloned().unwrap_or_default(),
-                        what(db, def),
-                    )
+                    let e = exported(db, project, &Container::Unit(*u), suffix);
+                    found(e.to_vec(), what(db, def))
                 }
                 Some(UnitKind::Entity | UnitKind::Architecture | UnitKind::Configuration) => {
                     let regions = enclosed_frames(db, frames, def);
@@ -869,11 +875,8 @@ fn select_depth(
                     DeclKind::Package { .. }
                     | DeclKind::PackageInstance
                     | DeclKind::InterfacePackage { .. } => {
-                        let e = exports(db, project, Container::Decl(k.clone()));
-                        found(
-                            e.names.get(suffix).cloned().unwrap_or_default(),
-                            what(db, def),
-                        )
+                        let e = exported(db, project, &Container::Decl(k.clone()), suffix);
+                        found(e.to_vec(), what(db, def))
                     }
                     DeclKind::Label(_) => {
                         let regions = enclosed_frames(db, frames, def);

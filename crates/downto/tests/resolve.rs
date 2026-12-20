@@ -495,3 +495,53 @@ fn an_overload_set_is_collected_once_per_region() {
     assert!(runs.get("imported") <= Some(&(4 * set)), "{runs:?}");
     assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
 }
+
+/// Declaring something new in a package that its users do not name
+/// changes no result they read: their resolution is not repeated. A
+/// declaration of a name they do use re-resolves them.
+#[test]
+fn unrelated_declarations_do_not_reresolve_users() {
+    let mut s = interface_session();
+    let first = s.resolve(false);
+    assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
+    s.take_executions();
+
+    let added = PKG.replace(
+        "  function f return integer;\n",
+        "  constant unrelated : integer := 1;\n  function f return integer;\n",
+    );
+    s.set_file(SourceId(0), "p.vhd", "work", added.clone());
+    let r = s.resolve(false);
+    let runs = s.take_executions();
+    // The package, whose declarations moved, and its body, which sees the
+    // package's declarations directly. The user of the package, which
+    // reaches it only through a use clause, does not re-run.
+    assert_eq!(runs.get("resolve_unit"), Some(&2), "{runs:?}");
+    assert_eq!(runs.get("resolve_body"), None, "{runs:?}");
+    let user = |r: &downto::api::BindReport| {
+        r.units
+            .iter()
+            .filter(|u| u.path.as_ref() == "e.vhd")
+            .flat_map(|u| u.uses.iter().map(|x| x.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(user(&r), user(&first));
+
+    // Without the body, only the package re-runs.
+    let mut alone = session(&[("p.vhd", "work", PKG), ("e.vhd", "work", USER)]);
+    alone.resolve(false);
+    alone.take_executions();
+    alone.set_file(SourceId(0), "p.vhd", "work", added);
+    alone.resolve(false);
+    let runs = alone.take_executions();
+    assert_eq!(runs.get("resolve_unit"), Some(&1), "{runs:?}");
+
+    let overload = PKG.replace(
+        "  function f return integer;\n",
+        "  function f return integer;\n  function f return boolean;\n",
+    );
+    s.set_file(SourceId(0), "p.vhd", "work", overload);
+    s.resolve(false);
+    let runs = s.take_executions();
+    assert!(runs.get("resolve_body") >= Some(&1), "{runs:?}");
+}

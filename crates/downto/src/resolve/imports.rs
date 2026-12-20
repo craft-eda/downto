@@ -46,6 +46,44 @@ fn exports_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _c: Container)
     Arc::default()
 }
 
+/// The declarations of `name` a container makes visible by selection, and
+/// with `item` those `use c.item` makes visible with it (the literals,
+/// units and operations of a type). A unit that names one member depends
+/// on that member alone: adding an unrelated declaration to a package
+/// does not re-resolve its users.
+#[salsa::tracked(returns(clone), cycle_result = exported_cycle)]
+pub fn exported_query(
+    db: &dyn Db,
+    project: Project,
+    c: Container,
+    item: Option<Name>,
+    name: Name,
+) -> Arc<[Def]> {
+    db.note_execution("exported");
+    let e = exports(db, project, c);
+    let defs = match &item {
+        None => e.names.get(&name),
+        Some(i) => e.extras.get(i).and_then(|x| x.get(&name)),
+    };
+    defs.map(|d| Arc::from(d.as_slice()))
+        .unwrap_or_else(|| Arc::from([]))
+}
+
+fn exported_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _c: Container,
+    _item: Option<Name>,
+    _name: Name,
+) -> Arc<[Def]> {
+    Arc::from([])
+}
+
+pub(crate) fn exported(db: &dyn Db, project: Project, c: &Container, name: &Name) -> Arc<[Def]> {
+    exported_query(db, project, c.clone(), None, name.clone())
+}
+
 fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Exports> {
     match c {
         Container::Unit(u) => match unit_kind(db, *u)? {

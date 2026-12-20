@@ -133,7 +133,12 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
                 }
             }
             if !is_bundled && is_primary(s.kind) {
-                graph.push((key.clone(), unit, path.clone(), dependencies(db, unit, &one.uses)));
+                graph.push((
+                    key.clone(),
+                    unit,
+                    path.clone(),
+                    dependencies(db, unit, &one.uses),
+                ));
             }
             let uses = one.uses;
             keyed.push((
@@ -231,11 +236,10 @@ fn dependency_cycles(
     let edges: Vec<Vec<(usize, Span)>> = graph
         .iter()
         .map(|n| {
-            let mut e: Vec<(usize, Span)> = n
-                .3
-                .iter()
-                .filter_map(|(u, s)| Some((*at.get(u)?, s.clone())))
-                .collect();
+            let mut e: Vec<(usize, Span)> =
+                n.3.iter()
+                    .filter_map(|(u, s)| Some((*at.get(u)?, s.clone())))
+                    .collect();
             e.sort_by_key(|(j, _)| *j);
             e
         })
