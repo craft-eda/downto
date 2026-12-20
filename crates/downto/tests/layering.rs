@@ -1,6 +1,8 @@
 //! Enforces the module layering of the library crate: each module may import
-//! only modules in earlier layers or in its own layer. Every `crate::` path
-//! in a module's sources counts, in `use` items and inline alike. Root items
+//! only modules in earlier layers or in its own layer. Every path reaching
+//! the crate root in a module's sources counts, through `crate::` or
+//! `super::`, in `use` items and inline alike; aliasing the crate root is
+//! rejected. Root items
 //! defined in `lib.rs` belong to `base`; root re-exports belong to the module
 //! they come from.
 use std::collections::BTreeMap;
@@ -48,35 +50,79 @@ fn identifier(s: &str) -> &str {
     &s[..end]
 }
 
-/// The first segment of every path imported through `crate::`.
-fn crate_paths(text: &str) -> Vec<String> {
-    let code = code(text);
+/// Remove whitespace around `::`, so `crate :: api` reads as `crate::api`.
+fn join_paths(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    while let Some(i) = rest.find("::") {
+        out.push_str(rest[..i].trim_end());
+        out.push_str("::");
+        rest = rest[i + 2..].trim_start();
+    }
+    out.push_str(rest);
+    out
+}
+
+fn ends_word(before: Option<char>) -> bool {
+    !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':')
+}
+
+/// The first segments named by a path continuing at the crate root: one for
+/// `a::b`, one per top-level item of `{a::b, c, d::{e, f}}`.
+fn first_segments(rest: &str, found: &mut Vec<String>) {
+    if let Some(group) = rest.strip_prefix('{') {
+        let mut depth = 0;
+        let mut start = true;
+        for (j, c) in group.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 0 => break,
+                '}' => depth -= 1,
+                ',' if depth == 0 => start = true,
+                c if start && (c.is_alphanumeric() || c == '_') => {
+                    found.push(identifier(&group[j..]).to_owned());
+                    start = false;
+                }
+                _ => {}
+            }
+        }
+    } else {
+        found.push(identifier(rest).to_owned());
+    }
+}
+
+/// The first segment of every path that reaches the crate root from the
+/// module at `module_path`: through `crate::`, or through enough `super::`
+/// segments. An alias of the crate root (`use crate as k`) yields `crate`,
+/// which belongs to no layer.
+fn crate_paths(module_path: &[&str], text: &str) -> Vec<String> {
+    let code = join_paths(&code(text));
     let mut found = Vec::new();
-    for (i, _) in code.match_indices("crate::") {
-        let before = code[..i].chars().next_back();
-        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':') {
+    for (i, _) in code.match_indices("crate") {
+        let after = &code[i + "crate".len()..];
+        if !ends_word(code[..i].chars().next_back())
+            || after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+        {
             continue;
         }
-        let rest = code[i + "crate::".len()..].trim_start();
-        if let Some(group) = rest.strip_prefix('{') {
-            // Top-level items of a `crate::{a::b, c, d::{e, f}}` group.
-            let mut depth = 0;
-            let mut start = true;
-            for (j, c) in group.char_indices() {
-                match c {
-                    '{' => depth += 1,
-                    '}' if depth == 0 => break,
-                    '}' => depth -= 1,
-                    ',' if depth == 0 => start = true,
-                    c if start && (c.is_alphanumeric() || c == '_') => {
-                        found.push(identifier(&group[j..]).to_owned());
-                        start = false;
-                    }
-                    _ => {}
-                }
-            }
-        } else {
-            found.push(identifier(rest).to_owned());
+        if let Some(rest) = after.strip_prefix("::") {
+            first_segments(rest, &mut found);
+        } else if after.trim_start().starts_with("as ") {
+            found.push("crate".to_owned());
+        }
+    }
+    for (i, _) in code.match_indices("super::") {
+        if !ends_word(code[..i].chars().next_back()) {
+            continue;
+        }
+        let mut rest = &code[i..];
+        let mut up = 0;
+        while let Some(r) = rest.strip_prefix("super::") {
+            rest = r;
+            up += 1;
+        }
+        if up >= module_path.len() {
+            first_segments(rest, &mut found);
         }
     }
     found
@@ -131,13 +177,19 @@ fn root_items(lib: &str) -> BTreeMap<String, String> {
     items
 }
 
-/// Violations of the layer table by the sources of `module`.
-fn violations(module: &str, text: &str, roots: &BTreeMap<String, String>) -> Vec<String> {
+/// Violations of the layer table by the sources of the module at
+/// `module_path`, whose first segment is its top-level module.
+fn violations(module_path: &[&str], text: &str, roots: &BTreeMap<String, String>) -> Vec<String> {
+    let module = module_path[0];
     let Some(own) = layer(module) else {
         return vec![format!("module {module} is missing from the layer table")];
     };
     let mut out = Vec::new();
-    for first in crate_paths(text) {
+    for first in crate_paths(module_path, text) {
+        if first == "crate" {
+            out.push(format!("{module} aliases the crate root"));
+            continue;
+        }
         let target = if layer(&first).is_some() {
             first.clone()
         } else if let Some(m) = roots.get(&first) {
@@ -187,14 +239,18 @@ fn modules_import_only_lower_layers() {
     let mut checked = 0;
     for path in files {
         let relative = path.strip_prefix(&src).unwrap();
-        let mut parts = relative.iter().map(|p| p.to_str().unwrap());
-        let first = parts.next().unwrap();
-        if first == "lib.rs" || first == "bin" {
+        let parts: Vec<&str> = relative.iter().map(|p| p.to_str().unwrap()).collect();
+        if parts[0] == "lib.rs" || parts[0] == "bin" {
             continue;
         }
-        let module = first.trim_end_matches(".rs");
+        // `a/b.rs` is module a::b and `a/mod.rs` is module a.
+        let module_path: Vec<&str> = parts
+            .iter()
+            .filter(|p| **p != "mod.rs")
+            .map(|p| p.trim_end_matches(".rs"))
+            .collect();
         let text = std::fs::read_to_string(&path).unwrap();
-        problems.extend(violations(module, &text, &roots));
+        problems.extend(violations(&module_path, &text, &roots));
         checked += 1;
     }
     assert!(checked > 20, "only {checked} source files checked");
