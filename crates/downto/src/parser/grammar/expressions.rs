@@ -482,16 +482,37 @@ fn association_element(p: &mut Parser<'_>, interface: bool) {
     let e = p.start();
     if !actual(p, interface)
         && let Some(formal) = discrete_range(p)
-        && p.at(Kind::Arrow)
     {
-        let f = formal.precede(p);
-        f.complete(p, SyntaxKind::Formal);
-        p.bump();
-        if !actual(p, interface) {
-            discrete_range(p);
+        if p.at(Kind::Arrow) {
+            let f = formal.precede(p);
+            f.complete(p, SyntaxKind::Formal);
+            p.bump();
+            if !actual(p, interface)
+                && let Some(value) = discrete_range(p)
+            {
+                resolved_subtype(p, value);
+            }
+        } else {
+            resolved_subtype(p, formal);
         }
     }
     e.complete(p, SyntaxKind::AssociationElement);
+}
+
+/// `resolved std_ulogic` as a generic type actual: a name directly followed
+/// by a type mark is a resolution function name.
+fn resolved_subtype(p: &mut Parser<'_>, lhs: CompletedMarker) {
+    if !matches!(lhs.kind(), SyntaxKind::SimpleName | SyntaxKind::SelectedName)
+        || !matches!(p.current(), Some(Kind::Identifier | Kind::ExtendedIdentifier))
+    {
+        return;
+    }
+    let r = lhs.precede(p);
+    let resolution = r.complete(p, SyntaxKind::ResolutionIndication);
+    let s = resolution.precede(p);
+    type_mark(p);
+    constraint(p);
+    s.complete(p, SyntaxKind::SubtypeIndication);
 }
 
 /// `open`, `inertial expression`, and in interface maps `<>` or `default`.
