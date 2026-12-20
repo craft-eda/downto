@@ -6,4 +6,4 @@ For the first nongeneric subset, identify a declared base by its source ID and d
 
 Use one ordered declaration sequence in the syntax tree. This replaces Unit.constants and ConstantDecl in the unpublished Rust API. Match Declaration.kind against DeclKind::Constant to access its mark and initializer. Host code can inspect Bindings.expressions without parsing CLI output. Unknown type marks now reach binding instead of invalidating a whole syntax unit. No previous decision is superseded.
 
-Superseded for the type stage by [0013](0013-type-identity-and-implicit-operations.md).
+Superseded for the type stage by [0014](0014-type-identity-and-implicit-operations.md).

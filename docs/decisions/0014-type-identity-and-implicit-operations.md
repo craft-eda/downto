@@ -1,4 +1,4 @@
-# 0013 • Type identity by declaration and the implicit operations of each type
+# 0014 • Type identity by declaration and the implicit operations of each type
 
 Context: the type stage ([0010](0010-semantic-architecture.md)) must tell types apart, find the language-defined types, derive the operations each type declares implicitly and hide homographs by profile. The bundled STANDARD does not write out the universal types or any implicit operation ([0009](0009-standard-library-sources.md)), so the analyser derives them. Name resolution identifies declarations by key and leaves hiding by profile to typing ([0012](0012-resolution-identity.md)). [0004](0004-type-identity.md) identified a type by source and name span within one snapshot of the `downto check` subset; that identity cannot name a type seen through a generic package instance and changes when text before the declaration moves.
 
