@@ -1,0 +1,686 @@
+# VHDL-2008 corpus manifest. Paths are relative to this directory.
+#
+#   design NAME                     starts a design; names are unique
+#   file LIBRARY PATH               source analysed into LIBRARY, in order
+#   top LIBRARY UNIT [G=VALUE ...]  entity or configuration to elaborate,
+#                                   with optional top-level generic overrides
+#   tools TOOL ...                  reference tools that validate the design
+#                                   (default: nvc ghdl); a comment above the
+#                                   line gives the reason for the restriction
+#
+# Every design is self-contained apart from the std and ieee libraries.
+# tools/corpus.sh analyses and elaborates each entry with NVC and GHDL.
+
+design lfsr
+file work lfsr/lfsr_pkg.vhd
+file work lfsr/lfsr.vhd
+file work lfsr/lfsr_tb.vhd
+top work lfsr_tb
+top work lfsr_tb WIDTH=16
+top work lfsr WIDTH=8
+
+design fir_fixed
+file dsp_lib fir_fixed/fir_pkg.vhd
+file dsp_lib fir_fixed/fir.vhd
+file work fir_fixed/fir_tb.vhd
+top work fir_tb
+top work fir_tb TAPS=31
+top dsp_lib fir TAPS=7
+
+design cordic
+file dsp_lib cordic/cordic_pkg.vhd
+file dsp_lib cordic/cordic.vhd
+file work cordic/cordic_tb.vhd
+top work cordic_tb
+top work cordic_tb WIDTH=24 ITERATIONS=20
+top dsp_lib cordic WIDTH=12 ITERATIONS=10
+
+design crc_gen
+file crc_lib crc_gen/crc_pkg.vhd
+file crc_lib crc_gen/crc_gen.vhd
+file crc_lib crc_gen/crc_bank.vhd
+file work crc_gen/crc_tb.vhd
+top crc_lib crc_bank
+top work crc_tb
+top work crc_tb WORD_BYTES=2
+top work crc_tb WORD_BYTES=1
+
+design hamming_ecc
+file ecc_lib hamming_ecc/secded_pkg.vhd
+file ecc_lib hamming_ecc/secded.vhd
+file work hamming_ecc/secded_tb.vhd
+top work secded_tb
+top work secded_tb DATA_WIDTH=8
+top work secded_tb DATA_WIDTH=64
+top ecc_lib secded_decoder DATA_WIDTH=57
+
+design tree_adder
+file work tree_adder/adder_pkg.vhd
+file work tree_adder/tree_adder.vhd
+file work tree_adder/tree_adder_tb.vhd
+top work tree_adder_tb
+top work tree_adder_tb COUNT=1
+top work tree_adder_tb COUNT=16 WIDTH=3
+top work popcount_sum
+
+design pipelined_mult
+file work pipelined_mult/booth_pkg.vhd
+file work pipelined_mult/booth_mult.vhd
+file work pipelined_mult/booth_mult_tb.vhd
+top work booth_mult_tb
+top work booth_mult_tb WIDTH=16 LATENCY=1
+top work booth_mult_tb WIDTH=12 LATENCY=6
+top work booth_mult
+
+design sine_rom
+file work sine_rom/sine_pkg.vhd
+file work sine_rom/sine_rom.vhd
+file work sine_rom/sine_rom_tb.vhd
+top work sine_rom_tb
+top work sine_rom_tb ADDR_BITS=12 DATA_BITS=16
+top work dds
+top work sine_rom ADDR_BITS=3
+
+design units_and_reals
+file work units_and_reals/units_pkg.vhd
+file work units_and_reals/baud_gen.vhd
+file work units_and_reals/units_tb.vhd
+top work units_tb
+top work units_tb BAUD=115200
+top work baud_gen BAUD=19200 OVERSAMPLE=8
+
+design divider
+file work divider/div_pkg.vhd
+file work divider/divider.vhd
+file work divider/divider_tb.vhd
+top work divider_tb
+top work divider_tb WIDTH=4
+top work divider_tb WIDTH=12
+top work divider WIDTH=64
+
+design prio_encoder
+file work prio_encoder/prio_pkg.vhd
+file work prio_encoder/prio_enc.vhd
+file work prio_encoder/prio_tb.vhd
+top work prio_tb
+top work prio_tb WIDTH=4
+top work prio_tb WIDTH=33
+top work prio_enc WIDTH=1
+top work prio_enc_flat WIDTH=64
+
+design gray_counter
+file work gray_counter/gray_generic_pkg.vhd
+file work gray_counter/gray_counter.vhd
+file work gray_counter/gray_tb.vhd
+top work gray_tb
+top work gray_tb WIDTH=2
+top work gray_tb WIDTH=10
+top work gray_bridge
+
+design uart
+file work uart/uart_pkg.vhd
+file work uart/uart_tx.vhd
+file work uart/uart_rx.vhd
+file work uart/uart_tb.vhd
+top work uart_tb
+top work uart_tb BAUD=2000000 PARITY=NONE
+top work uart_tx PARITY=ODD DATA_BITS=7
+
+design fifo_sync
+file work fifo_sync/fifo_pkg.vhd
+file work fifo_sync/fifo_sync.vhd
+file work fifo_sync/fifo_sync_tb.vhd
+top work fifo_sync_tb
+top work fifo_sync_tb DEPTH=5
+top work fifo_sync DEPTH=64 MODE=FWFT
+
+design fifo_async
+file work fifo_async/gray_pkg.vhd
+file work fifo_async/sync_bits.vhd
+file work fifo_async/fifo_async.vhd
+file work fifo_async/fifo_async_tb.vhd
+top work fifo_async_tb
+top work fifo_async_tb DEPTH=4
+top work fifo_async WIDTH=64 DEPTH=512
+
+design axi_lite_regs
+file bus_lib axi_lite_regs/axi_lite_pkg.vhd
+file work axi_lite_regs/axi_lite_regs.vhd
+file work axi_lite_regs/axi_lite_regs_tb.vhd
+top work axi_lite_regs_tb
+top work axi_lite_regs NUM_IRQS=32
+
+design axis_width_conv
+file work axis_width_conv/axis_pkg.vhd
+file work axis_width_conv/axis_width_conv.vhd
+file work axis_width_conv/axis_loopback.vhd
+top work axis_loopback
+top work axis_loopback WIDE_BYTES=16 NARROW_BYTES=4
+top work axis_width_conv IN_BYTES=3 OUT_BYTES=12
+
+design arbiter
+file work arbiter/arbiter.vhd
+file work arbiter/prio4.vhd
+file work arbiter/arbiter_tb.vhd
+top work arbiter_tb
+top work arbiter_tb N=4
+top work arbiter N=16 ROUND_ROBIN=false
+
+design spi_master
+file work spi_master/spi_master.vhd
+file work spi_master/spi_slave_model.vhd
+file work spi_master/spi_tb.vhd
+file work spi_master/spi_configs.vhd
+top work spi_tb
+top work spi_tb_counter
+top work spi_tb_fsm
+top work spi_tb_counter MODE=3
+top work spi_pair_mixed
+
+design dp_ram
+file work dp_ram/dp_ram.vhd
+file work dp_ram/ram_words_pkg.vhd
+file work dp_ram/dp_ram_tb.vhd
+top work dp_ram_tb
+top work dp_ram_tb DEPTH=256
+
+design scoreboard_tb
+file work scoreboard_tb/scoreboard_pkg.vhd
+file work scoreboard_tb/mac_pipe.vhd
+file work scoreboard_tb/mac_pipe_tb.vhd
+top work mac_pipe_tb
+top work mac_pipe_tb STAGES=1 SAMPLES=10
+top work mac_pipe IN_WIDTH=12 OUT_WIDTH=20 STAGES=5
+
+design packet_parser
+file net_lib packet_parser/net_pkg.vhd
+file work packet_parser/packet_parser.vhd
+file work packet_parser/packet_parser_tb.vhd
+top work packet_parser_tb
+top work packet_parser MAX_HEADER=128
+
+design cache_dm
+file work cache_dm/cache_pkg.vhd
+file work cache_dm/cache_dm.vhd
+file work cache_dm/cache_dm_tb.vhd
+top work cache_dm_tb
+top work cache_dm_tb LINE_WORDS=8 CAPACITY_BYTES=2048
+top work cache_dm
+
+design risc_cpu
+file cpu_lib risc_cpu/isa_pkg.vhd
+file cpu_lib risc_cpu/units.vhd
+file cpu_lib risc_cpu/core.vhd
+file work risc_cpu/cpu_top.vhd
+file work risc_cpu/cpu_tb.vhd
+top work cpu_tb
+top work cpu_tb KIND=FIBONACCI N=20
+top work cpu_tb KIND=MEMCOPY N=9 ADDR_BITS=7
+top cpu_lib core ADDR_BITS=10
+
+design stack_machine
+file work stack_machine/stack_pkg.vhd
+file work stack_machine/stack_cpu.vhd
+file work stack_machine/stack_tb.vhd
+top work stack_tb
+top work stack_tb USE_PRODUCT=true N=7
+top work stack_cpu DATA_WIDTH=8
+
+design config_zoo
+file work config_zoo/parts.vhd
+file work config_zoo/checksum.vhd
+file work config_zoo/configs.vhd
+top work checksum_tb_cfg
+top work checksum_small STAGES=6
+top work checksum_fast WIDTH=12
+top work checksum
+
+design generate_zoo
+file work generate_zoo/gen_pkg.vhd
+file work generate_zoo/rotator.vhd
+file work generate_zoo/rotator_tb.vhd
+top work rotator_tb
+top work rotator_tb WIDTH=8 LANES=7
+top work lane_array LANES=1 BASE_WIDTH=3
+top work rotator WIDTH=1 PIPELINE=4
+
+design guarded_blocks
+file work guarded_blocks/shared_bus.vhd
+file work guarded_blocks/shared_bus_tb.vhd
+top work shared_bus_tb
+top work shared_bus_tb MASTERS=6
+top work shared_bus MASTERS=1
+
+design resolved_bus
+file work resolved_bus/wires_pkg.vhd
+file work resolved_bus/bus_fabric.vhd
+top work bus_fabric_tb
+top work bus_fabric_tb NODES=7 WIDTH=12
+top work bus_fabric_tb NODES=1
+
+design external_names_tb
+file work external_names_tb/watchdog.vhd
+file work external_names_tb/watchdog_tb.vhd
+top work watchdog_tb
+top work watchdog_tb TIMEOUT=40 DIVIDE=2
+top work watchdog TIMEOUT=5
+
+design context_lib
+file ctx_lib context_lib/ctx_packages.vhd
+file ctx_lib context_lib/contexts.vhd
+file work context_lib/panel.vhd
+file work context_lib/panel_tb.vhd
+top work panel_tb
+top work panel_tb BUTTONS=11
+top work button_panel BUTTONS=1
+
+design traffic_fsm
+file work traffic_fsm/traffic_pkg.vhd
+file work traffic_fsm/traffic.vhd
+top work traffic_tb
+top work traffic_tb TICK_MS=100
+top work traffic_controller
+
+design bitonic_sorter
+file work bitonic_sorter/sort_pkgs.vhd
+file work bitonic_sorter/bitonic.vhd
+file work bitonic_sorter/sorter_tb.vhd
+top work sorter_tb
+top work sorter_tb LOG2_N=4 TRIALS=3
+top work sorter_tb LOG2_N=0
+
+design pwm_timer
+file work pwm_timer/pwm.vhd
+top work pwm_tb
+top work pwm_tb DUTY_PERCENT=75 CLK_MHZ=50
+top work pwm_core
+
+design generic_pkgs
+file dsp generic_pkgs/dsp_pkgs.vhd
+file dsp generic_pkgs/window_pkg.vhd
+file work generic_pkgs/moving_average.vhd
+file work generic_pkgs/moving_average_tb.vhd
+top work moving_average_tb
+top work moving_average_tb TAPS=5
+top work moving_average_tb SAMPLE_BITS=16 TAPS=16
+top work moving_average TAPS=3
+
+design protected_mem_model
+file vip protected_mem_model/mem_model_pkg.vhd
+file work protected_mem_model/byte_ram.vhd
+file work protected_mem_model/byte_ram_tb.vhd
+top work byte_ram_tb
+top work byte_ram_tb ADDR_BITS=12 DATA_BITS=64
+top work byte_ram DATA_BITS=16
+
+design textio_report
+file work textio_report/stats_pkg.vhd
+file work textio_report/stat_unit.vhd
+file work textio_report/stat_unit_tb.vhd
+top work stat_unit_tb
+top work stat_unit_tb WIDTH=16 BINS=16 SAMPLES=100
+top work stat_unit WIDTH=8 BINS=1
+
+design type_zoo
+file zoo type_zoo/zoo_types_pkg.vhd
+file work type_zoo/regfile.vhd
+file work type_zoo/regfile_tb.vhd
+top work regfile_tb
+top work regfile_tb REGS=4 WIDTH=32
+top work regfile REGS=32 READ_PORTS=4
+
+design aggregates_slices
+file work aggregates_slices/header_pkg.vhd
+file work aggregates_slices/frame_builder.vhd
+file work aggregates_slices/frame_builder_tb.vhd
+top work frame_builder_tb
+top work frame_builder_tb TAG_BITS=13
+top work frame_builder TAG_BITS=8 PORT_ID=3
+
+design matching_decoder
+file isa matching_decoder/isa_pkg.vhd
+file work matching_decoder/decoder.vhd
+file work matching_decoder/decoder_tb.vhd
+top work decoder_tb
+top work decoder_tb XLEN=64
+top work decoder XLEN=40
+
+design seq_assign_2008
+file work seq_assign_2008/irq_pkg.vhd
+file work seq_assign_2008/vic_ctrl.vhd
+file work seq_assign_2008/vic_ctrl_tb.vhd
+top work vic_ctrl_tb
+top work vic_ctrl_tb N_SOURCES=7
+top work vic_ctrl
+
+design attribute_zoo
+file work attribute_zoo/cdc_attrs_pkg.vhd
+file work attribute_zoo/cdc_sync.vhd
+file work attribute_zoo/cdc_checker.vhd
+file work attribute_zoo/cdc_bridge_tb.vhd
+top work cdc_bridge_tb
+top work cdc_bridge_tb WIDTH=8 STAGES=2
+top work cdc_sync WIDTH=16 STAGES=4
+
+design lexical_zoo
+file work lexical_zoo/periph_regs_pkg.vhd
+file work lexical_zoo/periph.vhd
+file work lexical_zoo/periph_tb.vhd
+top work periph_tb
+top work periph_tb GPIO_BITS=32
+top work periph GPIO_BITS=1 PRESCALE_HI=7
+
+design overloaded_ops
+file math overloaded_ops/cplx_pkg.vhd
+file work overloaded_ops/cmac.vhd
+file work overloaded_ops/cmac_tb.vhd
+top work cmac_tb
+top work cmac_tb WIDTH=16 CONJUGATE=true
+top work cmac WIDTH=8 GUARD=0
+
+design bcd_display
+file work bcd_display/display_pkg.vhd
+file work bcd_display/display_ctrl.vhd
+file work bcd_display/display_ctrl_tb.vhd
+top work display_ctrl_tb
+top work display_ctrl_tb WIDTH=17
+top work display_ctrl WIDTH=6 REFRESH_HZ=50000
+
+design fft_twiddle
+file work fft_twiddle/fft_pkg.vhd
+file work fft_twiddle/twiddle_rom.vhd
+file work fft_twiddle/butterfly.vhd
+file work fft_twiddle/fft_tb.vhd
+top work fft_tb
+top work fft_tb POINTS=64 STYLE=three_mult LATENCY=0
+top work fft_tb POINTS=8 LATENCY=3
+top work butterfly STYLE=three_mult LATENCY=2
+
+design float_mac
+file fp_lib float_mac/fp_ctx.vhd
+file fp_lib float_mac/fp_util.vhd
+file work float_mac/int_to_float.vhd
+file work float_mac/float_mac.vhd
+file work float_mac/float_mac_tb.vhd
+top work float_mac_tb
+top work float_mac_tb LATENCY=4 TERMS=20
+top work float_mac LATENCY=1
+top work int_to_float WIDTH=32
+
+design bit_alu
+file work bit_alu/alu_pkg.vhd
+file work bit_alu/bit_alu.vhd
+file work bit_alu/bit_alu_tb.vhd
+top work bit_alu_tb
+top work bit_alu_tb WIDTH=16 SEED=99
+top work bit_alu WIDTH=8
+
+design adc_logger
+file work adc_logger/adc_pkg.vhd
+file work adc_logger/adc_logger.vhd
+file work adc_logger/adc_logger_tb.vhd
+top work adc_logger_tb
+top work adc_logger_tb CHANNELS=12 BITS=16
+top work adc_logger CHANNELS=3 BITS=10
+
+design filter_bank
+# NVC 1.23.1 rejects three legal constructs here: a block configuration
+# naming a case-generate alternative label ("not a block that can be
+# configured"), 'element of a partially constrained (open) array subtype
+# ("invalid use of subtype"), and a concurrent assertion that starts with
+# an extended identifier (parse error). It also fails time'value("2.5 ns").
+tools ghdl
+file work filter_bank/bank_pkg.vhd
+file work filter_bank/iir_section.vhd
+file work filter_bank/filter_bank.vhd
+file work filter_bank/bank_cfg.vhd
+file work filter_bank/filter_bank_tb.vhd
+top work filter_bank_tb
+top work filter_bank_tb BANDS=6 WIDTH=20
+top work bank_fast_cfg
+top work bank_small_cfg BANDS=2
+
+design job_sched
+# GHDL 6.1.0 crashes (sem_call_purity_check, IIR_KIND_FUNCTION_INSTANTIATION_DECLARATION)
+# when a function calls an instantiated generic function.
+tools nvc
+file work job_sched/prio_queue_pkg.vhd
+file work job_sched/job_pkg.vhd
+file work job_sched/job_sched.vhd
+file work job_sched/job_sched_tb.vhd
+top work job_sched_tb
+top work job_sched_tb WORKERS=4 JOBS=16
+top work job_sched WORKERS=3
+
+design sat_audio
+file sat_lib sat_audio/sat_arith_pkg.vhd
+file sat_lib sat_audio/delay_line_pkg.vhd
+file work sat_audio/fir_stage.vhd
+file work sat_audio/audio_chain_tb.vhd
+top work audio_chain_tb
+top work audio_chain_tb SAMPLES=9
+
+design local_pkg_stats
+# NVC 1.23.1 rejects package declarations in a process declarative part,
+# crashes elaborating any package declared in an architecture (T_PACKAGE has
+# no I_REF) and rejects `reject 1 ns inertial x after GENERIC_DELAY` at analysis
+tools ghdl
+file work local_pkg_stats/latency_histogram.vhd
+file work local_pkg_stats/latency_histogram_tb.vhd
+top work latency_histogram_tb
+top work latency_histogram_tb BUCKETS=4 PROBE_SKEW=7ns
+top work latency_histogram BUCKETS=8 MAX_LATENCY=500
+
+design crc_link
+file work crc_link/crc_profile_pkg.vhd
+file work crc_link/crc_units.vhd
+file work crc_link/frame_link_tb.vhd
+top work frame_link_tb
+top work frame_link_tb MESSAGE=HELLO
+top work scrambler
+
+design framer_default
+# GHDL 6.1.0 cannot parse the interface package aspect `generic map (default)`
+# ("unexpected token 'default' in a primary"), force modes (`force in`,
+# `force out`, `release out`) or conditional force assignments
+tools nvc
+file work framer_default/frame_format_pkg.vhd
+file work framer_default/framer.vhd
+file work framer_default/framer_tb.vhd
+top work framer_tb
+top work framer_tb BYTES=7
+
+design power_meter
+file work power_meter/power_units_pkg.vhd
+file work power_meter/rail_monitor.vhd
+file work power_meter/power_meter_tb.vhd
+top work power_meter_tb
+top work power_meter_tb AMBIENT=97.25 LIMIT_MW=250
+top work rail_monitor
+
+design bus_matrix_guarded
+file work bus_matrix_guarded/bus_types.vhd
+file work bus_matrix_guarded/bus_target.vhd
+file work bus_matrix_guarded/bus_matrix.vhd
+file work bus_matrix_guarded/bus_matrix_tb.vhd
+top work bus_matrix_tb
+top work matrix_fast_cfg
+top work matrix_slow_cfg
+top work bus_matrix PIPELINE=1
+top work bus_matrix PIPELINE=0
+
+design probe_harness
+file work probe_harness/throttle.vhd
+file work probe_harness/probe_tb.vhd
+top work probe_tb
+top work probe_tb DWELL=9
+top work throttle DWELL=2
+
+design credit_probe
+# NVC 1.23.1 rejects method calls through an alias of an external variable
+# name of protected type ("protected type CREDIT_LEDGER has no method named ...")
+tools ghdl
+file work credit_probe/credit_flow.vhd
+top work credit_probe_tb
+top work credit_probe_tb CREDITS=1
+
+design irq_ctrl
+file work irq_ctrl/irq_pkg.vhd
+file work irq_ctrl/irq_ctrl.vhd
+file work irq_ctrl/irq_ctrl_tb.vhd
+top work irq_ctrl_tb
+top work irq_ctrl_tb SOURCES=32
+top work irq_ctrl SOURCES=3
+
+design power_seq
+# GHDL 6.1.0 cannot parse force modes (force in/out, release in/out) or
+# conditional force assignments.
+tools nvc
+file work power_seq/pwr_pkg.vhd
+file work power_seq/power_seq.vhd
+file work power_seq/power_seq_tb.vhd
+top work power_seq_tb
+top work power_seq_tb RAILS=2
+top work power_seq RAILS=3
+
+design perf_counters
+# NVC 1.23.1 rejects method calls through an external variable name
+# ("protected type STATS_T has no method named GET"), 'element of a
+# partially constrained subtype whose element constraint is not literal
+# ("invalid use of subtype HEADER_BYTES"),
+# block configurations of case-generate alternatives ("LIMIT is not a block
+# that can be configured") and incremental binding ("binding indication with
+# generic map aspect and OPEN entity aspect is not yet supported").
+tools ghdl
+file work perf_counters/perf_pkg.vhd
+file work perf_counters/ingress.vhd
+file work perf_counters/ingress_cfg.vhd
+file work perf_counters/perf_tb.vhd
+top work perf_tb
+top work perf_tb PORTS=1
+top work perf_tb LIMITER=UNLIMITED
+top work ingress_deploy
+top work ingress PORTS=8 LIMITER=BUCKET
+
+design sensor_frontend
+file work sensor_frontend/sensor_pkg.vhd
+file work sensor_frontend/sensor_frontend.vhd
+file work sensor_frontend/sensor_tb.vhd
+top work sensor_tb
+top work sensor_frontend CHANNELS=2
+top work sensor_frontend HYSTERESIS=0
+
+design backplane_arb
+file work backplane_arb/backplane_pkg.vhd
+file work backplane_arb/backplane.vhd
+file work backplane_arb/backplane_tb.vhd
+top work backplane_tb
+top work backplane_tb MASTERS=1
+top work backplane MASTERS=6
+
+design xbar_cfgs
+file xbar_ctx xbar_cfgs/xbar_types.vhd
+file work xbar_cfgs/generic_fifo_pkg.vhd
+file work xbar_cfgs/req_arbiter.vhd
+file work xbar_cfgs/out_queue.vhd
+file work xbar_cfgs/xbar.vhd
+file work xbar_cfgs/xbar_cfg.vhd
+file work xbar_cfgs/xbar_tb.vhd
+top work xbar_tb
+top work xbar_tb ARB_NAME=fixed_priority
+top work xbar_prod
+top work xbar_lab
+top work xbar DEPTH=0 OUTPUTS=2
+top work xbar DEPTH=1 ARB_NAME=fixed_priority
+
+design soc_config
+file soc_lib soc_config/periph_pkg.vhd
+file soc_lib soc_config/peripherals.vhd
+file work soc_config/periph_bus.vhd
+file work soc_config/soc_top.vhd
+file work soc_config/soc_tb.vhd
+top work soc_tb
+top work soc_cfg
+top work soc_top MAIN_TIMER_W=16
+top work bus_full
+top work bus_lite HAS_DEBUG=false
+
+design line_coder
+# NVC 1.23.1 rejects block configurations of case-generate alternatives ("CODER is not a block that can be configured").
+tools ghdl
+file work line_coder/coders.vhd
+file work line_coder/line_tx.vhd
+top work line_tx_tb
+top work line_tx_tb CODE=AMI
+top work line_tx_cfg CODE=NRZI LANES=4
+
+design timing_groups
+file work timing_groups/timing_pkg.vhd
+file work timing_groups/sync_pipe.vhd
+file work timing_groups/timing_tb.vhd
+top work timing_tb
+top work timing_tb STAGES=5 PVT=FAST
+top work sync_pipe WIDTH=16 STAGES=2
+
+design cdc_constraints
+# NVC 1.23.1 aborts on any attribute specification whose entity class is group ("missing class_of for T_GROUP").
+tools ghdl
+file work cdc_constraints/constraint_pkg.vhd
+file work cdc_constraints/handshake_cdc.vhd
+top work handshake_cdc_tb
+top work handshake_cdc_tb MTBF_DECADES=9
+top work handshake_cdc WIDTH=32
+
+design barrel_ctx
+file base_lib barrel_ctx/base.vhd
+file alu_lib barrel_ctx/shifter.vhd
+file work barrel_ctx/shifter_tb.vhd
+top work shifter_tb
+top work shifter_tb WIDTH=16
+top alu_lib barrel_shifter WIDTH=64
+
+design irq_wired
+file work irq_wired/wired_pkg.vhd
+file work irq_wired/wired_irq_ctrl.vhd
+file work irq_wired/irq_tb.vhd
+top work irq_tb
+top work irq_tb SOURCES=9
+top work wired_irq_ctrl SOURCES=2
+
+design trace_recorder
+file trace_lib trace_recorder/trace_buffer_pkg.vhd
+file work trace_recorder/bus_tracer.vhd
+file work trace_recorder/trace_tb.vhd
+top work trace_tb
+top work trace_tb DEPTH=16
+top work bus_tracer DEPTH=2
+
+design dma_chain
+file work dma_chain/dma_pkg.vhd
+file work dma_chain/dma_chain.vhd
+file work dma_chain/dma_chain_tb.vhd
+top work dma_chain_tb
+top work dma_chain_tb SEGMENTS=7 WIDTH=24
+top work dma_chain SLOTS=4 DATA_WORDS=32 WIDTH=8
+
+design beamformer
+file work beamformer/beam_pkg.vhd
+file work beamformer/beamformer.vhd
+file work beamformer/beamformer_tb.vhd
+top work beamformer_tb
+top work beamformer_tb TARGET=0
+top work beamformer_tb CHANNELS=16 BEAMS=9 TARGET=8
+
+design mac_cluster
+# NVC 1.23.1 crashes elaborating packages declared in an architecture,
+# rejects package declarations in a process declarative part, and does not
+# support incremental binding ("binding indication with generic map aspect
+# and OPEN entity aspect is not yet supported").
+tools ghdl
+file work mac_cluster/mac_unit.vhd
+file work mac_cluster/mac_cluster.vhd
+file work mac_cluster/mac_cluster_cfg.vhd
+file work mac_cluster/mac_cluster_tb.vhd
+top work mac_cluster_tb
+top work mac_cluster_tb LANES=2 WIDTH=16 TAPS=16
+top work mac_unit WIDTH=8 ACC_BITS=20
