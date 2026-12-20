@@ -1,0 +1,37 @@
+package p is constant a : r := new t; constant b : r := new t'(x); constant c : r := new t(0 to 3); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: Allocator@31..36
+-- CHECK-NEXT: New@31..34 new
+-- CHECK-NEXT: SubtypeIndication@35..36
+-- CHECK-NEXT: SimpleName@35..36
+-- CHECK-NEXT: Identifier@35..36 t
+-- CHECK: Allocator@56..65
+-- CHECK-NEXT: New@56..59 new
+-- CHECK-NEXT: QualifiedExpr@60..65
+-- CHECK-NEXT: SimpleName@60..61
+-- CHECK-NEXT: Identifier@60..61 t
+-- CHECK-NEXT: Tick@61..62 '
+-- CHECK-NEXT: ParenExpr@62..65
+-- CHECK-NEXT: LeftParen@62..63 (
+-- CHECK-NEXT: SimpleName@63..64
+-- CHECK-NEXT: Identifier@63..64 x
+-- CHECK-NEXT: RightParen@64..65 )
+-- CHECK: Allocator@85..98
+-- CHECK-NEXT: New@85..88 new
+-- CHECK-NEXT: SubtypeIndication@89..98
+-- CHECK-NEXT: SimpleName@89..90
+-- CHECK-NEXT: Identifier@89..90 t
+-- CHECK-NEXT: IndexConstraint@90..98
+-- CHECK-NEXT: LeftParen@90..91 (
+-- CHECK-NEXT: RangeExpr@91..97
+-- CHECK-NEXT: Literal@91..92
+-- CHECK-NEXT: DecimalLiteral@91..92 0
+-- CHECK-NEXT: To@93..95 to
+-- CHECK-NEXT: Literal@96..97
+-- CHECK-NEXT: DecimalLiteral@96..97 3
+-- CHECK-NEXT: RightParen@97..98 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

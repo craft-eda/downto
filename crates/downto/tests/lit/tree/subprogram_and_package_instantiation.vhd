@@ -1,0 +1,30 @@
+package p is function inst is new g generic map (t => integer); procedure pinst is new q; package nested is new work.gen generic map (n => 3); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: SubprogramInstantiation@13..63
+-- CHECK-NEXT: Function@13..21 function
+-- CHECK-NEXT: DefiningName@22..26
+-- CHECK: Is@27..29 is
+-- CHECK-NEXT: New@30..33 new
+-- CHECK-NEXT: SimpleName@34..35
+-- CHECK: GenericMapAspect@36..62
+-- CHECK: Semicolon@62..63 ;
+-- CHECK: SubprogramInstantiation@64..89
+-- CHECK-NEXT: Procedure@64..73 procedure
+-- CHECK-NEXT: DefiningName@74..79
+-- CHECK: Is@80..82 is
+-- CHECK-NEXT: New@83..86 new
+-- CHECK-NEXT: SimpleName@87..88
+-- CHECK: Semicolon@88..89 ;
+-- CHECK: PackageInstantiation@90..142
+-- CHECK-NEXT: Package@90..97 package
+-- CHECK-NEXT: DefiningName@98..104
+-- CHECK: Is@105..107 is
+-- CHECK-NEXT: New@108..111 new
+-- CHECK-NEXT: SelectedName@112..120
+-- CHECK: GenericMapAspect@121..141
+-- CHECK: Semicolon@141..142 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

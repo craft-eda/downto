@@ -1,0 +1,21 @@
+# 0007 • Lossless concrete syntax tree
+
+Context: the parser recognized a few unit headers and a constant subset directly from the token vector. Each later stage needs the full VHDL-2008 grammar, exact source positions, recovery that keeps valid neighbours, and editor features that work on broken input. Semantic results must stay outside syntax nodes (DT-03).
+
+Alternatives:
+
+- An abstract syntax tree of typed Rust structs. Compact to consume, but it drops trivia and malformed input, so it cannot reprint the source, and recovery must invent placeholder values.
+- A parser generator or the rowan crate. Both add dependencies. Generated parsers give poor control over recovery and diagnostics for an ambiguous grammar such as VHDL names.
+- Parse directly into tree nodes from recursive descent. Left-recursive constructs (operator chains, name suffixes) then need restructuring after the fact, and every grammar function owns allocation.
+
+Decision: build a handwritten, rowan-style two-layer tree with no new dependency and no unsafe code.
+
+- The green layer stores a `SyntaxKind` per node, the text length, and children that are nodes or tokens. Tokens keep the lexer's `Kind` and their spelling, including whitespace, comments, tool directives and invalid characters. Concatenating token texts reproduces any input byte for byte. A token with empty text marks an expected but absent token. An empty `Missing` node marks an absent construct, and an `Error` node holds tokens that could not be parsed in place. Nodes are shared through `Arc` and are immutable. Destruction and equality iterate, so a chain of 100 000 operators does not exhaust the stack.
+- The red layer (`SyntaxNode`, `SyntaxToken`) adds parent links and byte offsets on demand. Cloning is a reference count increment. `syntax::ast` provides thin typed wrappers that look up children by role.
+- Grammar functions are recursive descent over significant tokens and record start, token, missing and finish events through markers. `precede` wraps a completed node in a new parent, which keeps operator chains and name suffixes iterative. Replaying the events attaches trivia: a node starts at its first significant token and trailing trivia belongs to the parent.
+- Expressions use one loop per LRM 9.1 precedence level. Sequences that the grammar forbids without parentheses, such as mixed logical operators, chained relational, shift or `**` operators, or a sign after an operator, are parsed in the obvious shape and reported once (DT0106). `f(x)` is a single Application node whether it later turns out to be a call, an index, a slice or a conversion.
+- Statement parts of entities, architectures and subprogram bodies, and the body of a configuration declaration, are explicit opaque nodes. A scanner tracks every construct that owns an `end` so that the enclosing unit finds its own `end`. PSL verification units are opaque token runs.
+- Recovery: after an error, diagnostics stay quiet until the parser consumes a semicolon or starts a recognized declaration or unit, so one root cause gives one diagnostic. Declarative parts resynchronize at the next declaration keyword, `begin`, `end` or a design unit header. Nested parentheses and declarative regions are limited to 63 levels (DT0104). Beyond the limit the construct becomes one error node.
+- The unit index and the declaration subset that `check` binds are derived from the tree. A unit is indexed when its name is well formed and its final semicolon is present, even if its body or closing name contains errors.
+
+Consequences: every later stage can attach semantic tables to node ranges without changing syntax. The reprint property and the token-stream equality between tree and lexer are testable for arbitrary inputs. Kind enums grow with the grammar, and grammar changes must keep the opaque scanner and the typed accessors consistent. A tree costs more memory than the previous flat tables. Within-file incremental reparsing is not part of this decision. Decision 0005 is refined: the 63-level cap on grouping and application nesting now applies in the parser to all parenthesized constructs and nested regions, and the checker reports constructs outside its subset with DT0307 instead of a syntax error.

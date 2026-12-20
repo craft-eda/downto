@@ -5,5 +5,6 @@ entity view is end;
 -- CHECK-NOT: signal
 -- CHECK-NOT: Units
 -- CHECK: Entity view
--- CHECK: input.vhd:7..7: error[DT0101]: expected a basic identifier
+-- CHECK: input.vhd:7..13: error[DT0101]: a reserved word cannot be an identifier
+-- CHECK-NEXT: input.vhd:30..35: error[DT0101]: a reserved word cannot be an identifier
 -- CHECK-NOT: error

@@ -1,0 +1,23 @@
+package p is type m is array (natural range <>, work.q.idx range <>) of bit; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ArrayTypeDefinition@23..75
+-- CHECK-NEXT: Array@23..28 array
+-- CHECK-NEXT: LeftParen@29..30 (
+-- CHECK-NEXT: IndexSubtypeDefinition@30..46
+-- CHECK-NEXT: SimpleName@30..37
+-- CHECK: Range@38..43 range
+-- CHECK-NEXT: Box@44..46 <>
+-- CHECK-NEXT: Comma@46..47 ,
+-- CHECK-NEXT: IndexSubtypeDefinition@48..67
+-- CHECK-NEXT: SelectedName@48..58
+-- CHECK: Range@59..64 range
+-- CHECK-NEXT: Box@65..67 <>
+-- CHECK-NEXT: RightParen@67..68 )
+-- CHECK-NEXT: Of@69..71 of
+-- CHECK-NEXT: SubtypeIndication@72..75
+-- CHECK-NEXT: SimpleName@72..75
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

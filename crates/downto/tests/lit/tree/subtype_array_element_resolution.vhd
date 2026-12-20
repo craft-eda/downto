@@ -1,0 +1,22 @@
+package p is subtype r is (resolved) std_ulogic_vector(3 downto 0); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: SubtypeIndication@26..66
+-- CHECK-NEXT: ResolutionIndication@26..36
+-- CHECK-NEXT: LeftParen@26..27 (
+-- CHECK-NEXT: ArrayElementResolution@27..35
+-- CHECK-NEXT: ResolutionIndication@27..35
+-- CHECK: RightParen@35..36 )
+-- CHECK-NEXT: SimpleName@37..54
+-- CHECK-NEXT: Identifier@37..54 std_ulogic_vector
+-- CHECK-NEXT: IndexConstraint@54..66
+-- CHECK-NEXT: LeftParen@54..55 (
+-- CHECK-NEXT: RangeExpr@55..65
+-- CHECK-NEXT: Literal@55..56
+-- CHECK: Downto@57..63 downto
+-- CHECK-NEXT: Literal@64..65
+-- CHECK: RightParen@65..66 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

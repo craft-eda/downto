@@ -1,0 +1,23 @@
+package p is type r is record a, b : integer; c : bit; end record r; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: RecordTypeDefinition@23..67
+-- CHECK-NEXT: Record@23..29 record
+-- CHECK-NEXT: ElementDeclaration@30..45
+-- CHECK-NEXT: IdentifierList@30..34
+-- CHECK: Colon@35..36 :
+-- CHECK-NEXT: SubtypeIndication@37..44
+-- CHECK: Semicolon@44..45 ;
+-- CHECK-NEXT: ElementDeclaration@46..54
+-- CHECK-NEXT: IdentifierList@46..47
+-- CHECK: Colon@48..49 :
+-- CHECK-NEXT: SubtypeIndication@50..53
+-- CHECK: Semicolon@53..54 ;
+-- CHECK-NEXT: End@55..58 end
+-- CHECK-NEXT: Record@59..65 record
+-- CHECK-NEXT: ClosingName@66..67
+-- CHECK-NEXT: Identifier@66..67 r
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

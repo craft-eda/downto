@@ -1,0 +1,45 @@
+package p is group pair is (signal, signal); group many is (label <>); group g : pair (s1, s2); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: GroupTemplateDeclaration@13..44
+-- CHECK-NEXT: Group@13..18 group
+-- CHECK-NEXT: DefiningName@19..23
+-- CHECK-NEXT: Identifier@19..23 pair
+-- CHECK-NEXT: Is@24..26 is
+-- CHECK-NEXT: LeftParen@27..28 (
+-- CHECK-NEXT: EntityClassEntry@28..34
+-- CHECK-NEXT: Signal@28..34 signal
+-- CHECK-NEXT: Comma@34..35 ,
+-- CHECK-NEXT: EntityClassEntry@36..42
+-- CHECK-NEXT: Signal@36..42 signal
+-- CHECK-NEXT: RightParen@42..43 )
+-- CHECK-NEXT: Semicolon@43..44 ;
+-- CHECK: GroupTemplateDeclaration@45..70
+-- CHECK-NEXT: Group@45..50 group
+-- CHECK-NEXT: DefiningName@51..55
+-- CHECK-NEXT: Identifier@51..55 many
+-- CHECK-NEXT: Is@56..58 is
+-- CHECK-NEXT: LeftParen@59..60 (
+-- CHECK-NEXT: EntityClassEntry@60..68
+-- CHECK-NEXT: Label@60..65 label
+-- CHECK-NEXT: Box@66..68 <>
+-- CHECK-NEXT: RightParen@68..69 )
+-- CHECK-NEXT: Semicolon@69..70 ;
+-- CHECK: GroupDeclaration@71..95
+-- CHECK-NEXT: Group@71..76 group
+-- CHECK-NEXT: DefiningName@77..78
+-- CHECK-NEXT: Identifier@77..78 g
+-- CHECK-NEXT: Colon@79..80 :
+-- CHECK-NEXT: SimpleName@81..85
+-- CHECK-NEXT: Identifier@81..85 pair
+-- CHECK-NEXT: GroupConstituentList@86..94
+-- CHECK-NEXT: LeftParen@86..87 (
+-- CHECK-NEXT: SimpleName@87..89
+-- CHECK: Comma@89..90 ,
+-- CHECK-NEXT: SimpleName@91..93
+-- CHECK: RightParen@93..94 )
+-- CHECK-NEXT: Semicolon@94..95 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

@@ -79,3 +79,13 @@ DT-06	lossless_on_nasty_inputs
 DT-03	reserved_words_are_not_unit_names
 DT-03	malformed_literals_do_not_cascade
 DT-04	integer_literal_forms
+DT-06	tree
+DT-03	every_fixture_reprints_exactly
+DT-03	tree_fixtures_parse_without_unexpected_diagnostics
+DT-06	mutated_inputs_reprint_and_terminate
+DT-03	every_prefix_of_a_design_reprints
+DT-03	nesting_limit_reports_instead_of_overflowing
+DT-03	long_operator_chains_stay_iterative
+DT-06	incremental_session_tree_matches_fresh_parse
+DT-03	tree_queries_find_roles
+DT-03	dump_of_extreme_nesting_stays_linear

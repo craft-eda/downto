@@ -1,0 +1,24 @@
+package p is alias 'x' is std.standard.'X'; alias "and" is ieee.p."and" [bit, bit return bit]; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: AliasDeclaration@13..43
+-- CHECK-NEXT: Alias@13..18 alias
+-- CHECK-NEXT: DefiningName@19..22
+-- CHECK-NEXT: CharacterLiteral@19..22 'x'
+-- CHECK-NEXT: Is@23..25 is
+-- CHECK-NEXT: SelectedName@26..42
+-- CHECK-NEXT: SelectedName@26..38
+-- CHECK: Dot@38..39 .
+-- CHECK-NEXT: CharacterLiteral@39..42 'X'
+-- CHECK-NEXT: Semicolon@42..43 ;
+-- CHECK: AliasDeclaration@44..94
+-- CHECK-NEXT: Alias@44..49 alias
+-- CHECK-NEXT: DefiningName@50..55
+-- CHECK: Is@56..58 is
+-- CHECK-NEXT: SelectedName@59..71
+-- CHECK: Signature@72..93
+-- CHECK: Semicolon@93..94 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

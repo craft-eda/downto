@@ -1,0 +1,38 @@
+package p is constant c : t := (a ?= b) and (c ?/= d) and (e ?< f); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: BinaryExpr@31..66
+-- CHECK-NEXT: BinaryExpr@31..53
+-- CHECK-NEXT: ParenExpr@31..39
+-- CHECK-NEXT: LeftParen@31..32 (
+-- CHECK-NEXT: BinaryExpr@32..38
+-- CHECK-NEXT: SimpleName@32..33
+-- CHECK-NEXT: Identifier@32..33 a
+-- CHECK-NEXT: MatchEqual@34..36 ?=
+-- CHECK-NEXT: SimpleName@37..38
+-- CHECK-NEXT: Identifier@37..38 b
+-- CHECK-NEXT: RightParen@38..39 )
+-- CHECK-NEXT: And@40..43 and
+-- CHECK-NEXT: ParenExpr@44..53
+-- CHECK-NEXT: LeftParen@44..45 (
+-- CHECK-NEXT: BinaryExpr@45..52
+-- CHECK-NEXT: SimpleName@45..46
+-- CHECK-NEXT: Identifier@45..46 c
+-- CHECK-NEXT: MatchNotEqual@47..50 ?/=
+-- CHECK-NEXT: SimpleName@51..52
+-- CHECK-NEXT: Identifier@51..52 d
+-- CHECK-NEXT: RightParen@52..53 )
+-- CHECK-NEXT: And@54..57 and
+-- CHECK-NEXT: ParenExpr@58..66
+-- CHECK-NEXT: LeftParen@58..59 (
+-- CHECK-NEXT: BinaryExpr@59..65
+-- CHECK-NEXT: SimpleName@59..60
+-- CHECK-NEXT: Identifier@59..60 e
+-- CHECK-NEXT: MatchLess@61..63 ?<
+-- CHECK-NEXT: SimpleName@64..65
+-- CHECK-NEXT: Identifier@64..65 f
+-- CHECK-NEXT: RightParen@65..66 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

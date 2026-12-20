@@ -1,0 +1,17 @@
+package p is constant c : t := a and b and c; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: BinaryExpr@31..44
+-- CHECK-NEXT: BinaryExpr@31..38
+-- CHECK-NEXT: SimpleName@31..32
+-- CHECK-NEXT: Identifier@31..32 a
+-- CHECK-NEXT: And@33..36 and
+-- CHECK-NEXT: SimpleName@37..38
+-- CHECK-NEXT: Identifier@37..38 b
+-- CHECK-NEXT: And@39..42 and
+-- CHECK-NEXT: SimpleName@43..44
+-- CHECK-NEXT: Identifier@43..44 c
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
