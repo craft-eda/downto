@@ -228,7 +228,7 @@ fn malformed_literals_do_not_cascade() {
     ] {
         let r = checked(text);
         let codes: Vec<_> = r.diagnostics.iter().map(|d| d.code).collect();
-        assert_eq!(codes[0], code, "{text}");
+        assert_eq!(codes, [code], "{text}");
         assert!(r.units.is_empty(), "{text}");
     }
 }

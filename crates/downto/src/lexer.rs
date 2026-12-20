@@ -390,24 +390,45 @@ impl Lexer<'_> {
     }
 
     fn string(&mut self, start: usize, quote: char) -> Kind {
-        loop {
+        let closed = loop {
             match self.peek() {
-                None => break self.unterminated_string(start),
-                Some(c) if is_line_end(c) => break self.unterminated_string(start),
-                Some(c) => {
+                Some(c) if !is_line_end(c) => {
                     self.bump();
                     if c == quote && !self.eat(quote) {
-                        break;
+                        break true;
                     }
                 }
+                _ => break false,
             }
-        }
+        };
         self.graphic_only(start + 1..self.pos);
+        self.percent_without_quotes(quote, start + 1..self.pos);
+        if !closed {
+            self.rest_of_line();
+            self.error(start..self.pos, "DT0005", "unterminated string literal");
+        }
         Kind::StringLiteral
     }
 
-    fn unterminated_string(&mut self, start: usize) {
-        self.error(start..self.pos, "DT0005", "unterminated string literal");
+    /// A `%` replacement is allowed only if the literal has no `"`.
+    fn percent_without_quotes(&mut self, quote: char, range: std::ops::Range<usize>) {
+        if quote != '%' {
+            return;
+        }
+        for (i, _) in self.source.text[range.clone()].match_indices('"') {
+            let at = range.start + i;
+            self.error(
+                at..at + 1,
+                "DT0019",
+                "quotation mark in a literal delimited by '%'",
+            );
+        }
+    }
+
+    // A malformed literal cut by a vertical tab or form feed keeps the rest of
+    // its physical line, so the tail does not start a second literal.
+    fn rest_of_line(&mut self) {
+        self.eat_while(|c| !matches!(c, '\n' | '\r'));
     }
 
     fn extended_identifier(&mut self, start: usize) -> Kind {
@@ -419,7 +440,9 @@ impl Lexer<'_> {
                 break;
             }
         }
+        self.graphic_only(start + 1..self.pos);
         if !closed {
+            self.rest_of_line();
             self.error(
                 start..self.pos,
                 "DT0006",
@@ -428,12 +451,13 @@ impl Lexer<'_> {
         } else if self.pos - start == 2 {
             self.error(start..self.pos, "DT0007", "extended identifier is empty");
         }
-        self.graphic_only(start + 1..self.pos);
         Kind::ExtendedIdentifier
     }
 
-    // An apostrophe after a name, `)`, `]` or `all` begins an attribute or a
-    // qualified expression. Elsewhere `'c'` is a character literal.
+    // An apostrophe after a name, `)`, `]`, `all` or the attribute `subtype`
+    // begins an attribute or a qualified expression. Elsewhere `'c'` is a
+    // character literal. `range` is excluded: `x'range` never prefixes a
+    // tick, while `character range 'a' to 'z'` needs character literals.
     fn tick(&mut self, start: usize) -> Kind {
         let after_name = matches!(
             self.significant,
@@ -443,6 +467,7 @@ impl Lexer<'_> {
                     | Kind::RightParen
                     | Kind::RightBracket
                     | Kind::All
+                    | Kind::Subtype
             )
         );
         if !after_name
@@ -598,7 +623,9 @@ impl Lexer<'_> {
         let value = self.pos;
         self.eat_while(|c| c != quote && !is_line_end(c));
         let value = value..self.pos;
+        self.percent_without_quotes(quote, value.clone());
         if !self.eat(quote) {
+            self.rest_of_line();
             self.error(start..self.pos, "DT0014", "unterminated bit string literal");
         }
         let text = &self.source.text[value.clone()];

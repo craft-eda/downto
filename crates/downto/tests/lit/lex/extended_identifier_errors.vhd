@@ -13,5 +13,6 @@ entity next_unit is end;
 -- CHECK-NEXT: Whitespace
 -- CHECK-NEXT: Identifier next_unit
 -- CHECK: error[DT0006]: unterminated extended identifier
--- CHECK: error[DT0007]: extended identifier is empty
--- CHECK: error[DT0012]: separator required after identifier or abstract literal
+-- CHECK-NEXT: error[DT0007]: extended identifier is empty
+-- CHECK-NEXT: error[DT0012]: separator required after identifier or abstract literal
+-- CHECK-NOT: error

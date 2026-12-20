@@ -6,6 +6,9 @@ u := unsigned'(x"FF");
 w := string'("ab") & character'(''');
 -- After `all` the apostrophe is a tick, so `'('` is not a character literal.
 r := buf.all'('1');
+-- The `subtype` attribute names a type mark; `range` is followed by literals.
+q <= x'subtype'('0');
+subtype lower is character range 'a' to 'z';
 -- CHECK: Identifier character
 -- CHECK-NEXT: Tick '
 -- CHECK-NEXT: LeftParen (
@@ -33,3 +36,17 @@ r := buf.all'('1');
 -- CHECK-NEXT: LeftParen (
 -- CHECK-NEXT: CharacterLiteral '1'
 -- CHECK-NEXT: RightParen )
+-- CHECK: Identifier x
+-- CHECK-NEXT: Tick '
+-- CHECK-NEXT: Subtype subtype
+-- CHECK-NEXT: Tick '
+-- CHECK-NEXT: LeftParen (
+-- CHECK-NEXT: CharacterLiteral '0'
+-- CHECK-NEXT: RightParen )
+-- CHECK: Range range
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: CharacterLiteral 'a'
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: To to
+-- CHECK-NEXT: Whitespace
+-- CHECK-NEXT: CharacterLiteral 'z'

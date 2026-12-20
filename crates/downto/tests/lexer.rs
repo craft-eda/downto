@@ -323,6 +323,32 @@ fn character_literals_and_ticks() {
         ("'ab'", &[Tick, Identifier, Tick]),
         ("'", &[Tick]),
         ("'\n'", &[Tick, Tick]),
+        (
+            "x'subtype'('0')",
+            &[
+                Identifier,
+                Tick,
+                Subtype,
+                Tick,
+                LeftParen,
+                CharacterLiteral,
+                RightParen,
+            ],
+        ),
+        (
+            "subtype lc is character range 'a' to 'z';",
+            &[
+                Subtype,
+                Identifier,
+                Is,
+                Identifier,
+                Range,
+                CharacterLiteral,
+                To,
+                CharacterLiteral,
+                Semicolon,
+            ],
+        ),
     ];
     for (text, expected) in cases {
         assert_eq!(kinds(text), *expected, "{text}");
@@ -341,7 +367,6 @@ fn string_literals() {
         r#""""""#,
         "\"Ünïcödé ÿ\"",
         "%a%%b%",
-        r#"%"%"#,
         r#""--x""#,
     ] {
         single(lit, Kind::StringLiteral);
@@ -361,6 +386,11 @@ fn string_literals() {
     assert_eq!(codes("\"a\r\n\""), ["DT0005", "DT0005"]);
     assert_eq!(codes("\"a\tb\""), ["DT0008"]);
     assert_eq!(codes("\"€\""), ["DT0008"]);
+    // `%` replaces quotation marks only when the literal contains none.
+    assert_eq!(codes("%a\"b%"), ["DT0019"]);
+    assert_eq!(run("%a\"b%").diagnostics[0].span.range, 2..3);
+    assert_eq!(codes("X%\"0%"), ["DT0019"]);
+    assert_eq!(kinds("X%\"0%"), [Kind::BitStringLiteral]);
     assert_eq!(codes("\"a\"\"\""), [] as [&str; 0]);
 }
 
@@ -531,8 +561,21 @@ fn comments_and_directives() {
         let text = format!("-- c{effector}entity e");
         assert_eq!(kinds(&text), [Entity, Identifier]);
         assert_eq!(run(&text).tokens[0].span.range, 0..4);
-        let text = format!("\"a{effector}\"");
-        assert_eq!(codes(&text), ["DT0005", "DT0005"]);
+        // A literal cut by the effector keeps the rest of its physical line.
+        for (text, kind, code) in [
+            (format!("\"a{effector}b\" x"), StringLiteral, "DT0005"),
+            (format!("\\a{effector}b\\ x"), ExtendedIdentifier, "DT0006"),
+            (format!("X\"1{effector}0\" x"), BitStringLiteral, "DT0014"),
+        ] {
+            let r = run(&text);
+            assert_eq!(codes(&text), [code], "{text:?}");
+            assert_eq!(r.tokens.len(), 1, "{text:?}");
+            assert_eq!(r.tokens[0].kind, kind);
+        }
+        assert_eq!(
+            kinds(&format!("\"a{effector}\nb")),
+            [StringLiteral, Identifier]
+        );
     }
     // A tick after a comment still sees the preceding name.
     assert_eq!(kinds("x /* c */ 'y"), [Identifier, Tick, Identifier]);

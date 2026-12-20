@@ -10,6 +10,7 @@ signal a×b : bit;
 -- CHECK-NEXT: Invalid ×
 -- CHECK-NEXT: Identifier b
 -- CHECK: error[DT0003]: invalid underscore in basic identifier
--- CHECK: error[DT0003]: invalid underscore in basic identifier
--- CHECK: error[DT0003]: invalid underscore in basic identifier
--- CHECK: error[DT0018]: character cannot begin a token
+-- CHECK-NEXT: error[DT0003]: invalid underscore in basic identifier
+-- CHECK-NEXT: error[DT0003]: invalid underscore in basic identifier
+-- CHECK-NEXT: error[DT0018]: character cannot begin a token
+-- CHECK-NOT: error
