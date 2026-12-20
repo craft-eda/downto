@@ -158,3 +158,4 @@ DT-05	host_duplicates_of_bundled_units_are_reported_at_the_host_copy
 DT-03	layering_check_confines_the_standard_library_crate_to_api
 DT-05	bundled_paths_are_unknown_while_standard_libraries_are_off
 DT-05	bundled_libraries_are_never_external
+DT-06	bundled_libraries_lower_cleanly

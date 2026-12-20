@@ -5,7 +5,7 @@
 mod common;
 
 use common::corpus::{Design, corpus_dir, designs};
-use downto::api::{Dependency, HirReport, IndexReport, Lookup, Session, UnitKind};
+use downto::api::{Dependency, HirReport, IndexReport, Lookup, Session, StdLibraries, UnitKind};
 use downto::{Source, SourceId, dump, lex, parse};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -297,7 +297,8 @@ fn corpus_units_dump_ignores_file_order() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Lower a design with its files in the given order.
+/// Lower a design with its files in the given order, against the bundled
+/// STD and IEEE (the session default) and assuming no external libraries.
 fn lower(design: &Design, order: &[usize]) -> HirReport {
     let mut session = Session::default();
     for (id, &i) in order.iter().enumerate() {
@@ -309,7 +310,34 @@ fn lower(design: &Design, order: &[usize]) -> HirReport {
             file.text.as_str(),
         );
     }
+    assert!(
+        session.units().external.is_empty(),
+        "{}: libraries outside the project",
+        design.name
+    );
     session.hir()
+}
+
+/// The bundled STD and IEEE sources, supplied as host files with the
+/// bundled libraries off, lower to HIR without diagnostics.
+#[test]
+fn bundled_libraries_lower_cleanly() {
+    let mut session = Session::default();
+    session.set_std(StdLibraries::None);
+    let sources = downto_stdlib::std_2008()
+        .iter()
+        .chain(downto_stdlib::ieee_2008());
+    for (id, source) in sources.enumerate() {
+        session.set_file(
+            SourceId(id as u32),
+            source.path,
+            source.library,
+            source.text,
+        );
+    }
+    let report = session.hir();
+    assert!(report.units.len() > 20, "{} units", report.units.len());
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
 }
 
 /// Every unit of every design lowers to HIR without diagnostics.
