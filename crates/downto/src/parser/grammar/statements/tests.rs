@@ -9,12 +9,20 @@ use std::path::Path;
 
 thread_local! {
     static STEPS: Cell<usize> = const { Cell::new(0) };
+    static BUDGET: Cell<usize> = const { Cell::new(usize::MAX) };
     static CHECK: Cell<bool> = const { Cell::new(false) };
     static CHECKED: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(super) fn count_step() {
-    STEPS.with(|s| s.set(s.get() + 1));
+    let steps = STEPS.with(|s| {
+        s.set(s.get() + 1);
+        s.get()
+    });
+    // Fail at the first step over budget, so a quadratic lookahead fails
+    // quickly instead of running to completion.
+    let budget = BUDGET.with(Cell::get);
+    assert!(steps <= budget, "more than {budget} lookahead steps");
 }
 
 /// The forward scan that the table replaces, kept as the reference.
@@ -47,13 +55,17 @@ pub(super) fn check_against_scan(p: &Parser<'_>, own: Kind, answer: bool) {
     }
 }
 
-fn steps_for(text: &str) -> (usize, usize) {
+/// Parse `text` and count its diagnostics, failing as soon as the lookahead
+/// takes more than `budget` steps.
+fn steps_for(text: &str, budget: usize) -> usize {
     STEPS.with(|s| s.set(0));
+    BUDGET.with(|b| b.set(budget));
     let r = parse(Source {
         id: SourceId(1),
         text,
     });
-    (STEPS.with(Cell::get), r.diagnostics.len())
+    BUDGET.with(|b| b.set(usize::MAX));
+    r.diagnostics.len()
 }
 
 /// A process holding an open `if` and `n` copies of `body`.
@@ -89,15 +101,9 @@ fn stray_end_lookahead_is_linear() {
         ),
     ];
     for text in &shapes {
-        let (steps, diagnostics) = steps_for(text);
-        assert!(diagnostics > 0);
         // One table row per token plus one step per open construct per
         // query: well under one step per byte.
-        assert!(
-            steps <= text.len(),
-            "{steps} lookahead steps for {} bytes",
-            text.len()
-        );
+        assert!(steps_for(text, text.len()) > 0);
     }
 }
 
@@ -233,7 +239,7 @@ fn stray_end_table_matches_forward_scan() {
     CHECKED.with(|c| c.set(0));
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     for text in &designs {
-        steps_for(text);
+        steps_for(text, usize::MAX);
     }
     for i in 0..cases {
         // Half mutate real designs, half are random statement soups that
@@ -243,7 +249,7 @@ fn stray_end_table_matches_forward_scan() {
         } else {
             soup(&mut rng)
         };
-        steps_for(&text);
+        steps_for(&text, usize::MAX);
     }
     CHECK.with(|c| c.set(false));
     let checked = CHECKED.with(Cell::get);
