@@ -159,6 +159,8 @@ struct Parser<'a> {
     source: Source<'a>,
     result: Parsed<'a>,
     pos: usize,
+    /// Tokens covered by a lexical diagnostic, aligned with `result.tokens`.
+    malformed: Vec<bool>,
 }
 
 impl<'a> Parser<'a> {
@@ -174,7 +176,7 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_trivia(&mut self) {
-        while matches!(self.current(), Some(Kind::Comment | Kind::Whitespace)) {
+        while self.current().is_some_and(Kind::is_trivia) {
             self.pos += 1
         }
     }
@@ -196,6 +198,10 @@ impl<'a> Parser<'a> {
             kind,
             span: span.clone(),
         });
+        // The lexer already reported a malformed token here.
+        if self.malformed.get(self.pos) == Some(&true) {
+            return None;
+        }
         self.result.diagnostics.push(Diagnostic {
             code: "DT0101",
             message,
@@ -214,6 +220,10 @@ impl<'a> Parser<'a> {
     }
 
     fn name(&mut self) -> Option<Name> {
+        // The lexer already reported a malformed identifier.
+        if self.current() == Some(Kind::Identifier) && self.malformed[self.pos] {
+            return None;
+        }
         let span = self.expect(Kind::Identifier, "expected a basic identifier")?;
         Some(Name {
             text: self.source.text[span.range.clone()].to_owned(),
@@ -227,7 +237,7 @@ impl<'a> Parser<'a> {
         let mut ahead = self.result.tokens[self.pos..]
             .iter()
             .map(|t| t.kind)
-            .filter(|k| !matches!(k, Comment | Whitespace))
+            .filter(|k| !k.is_trivia())
             .peekable();
         let Some(keyword) = ahead.next() else {
             return false;
@@ -250,11 +260,14 @@ impl<'a> Parser<'a> {
         if !minus {
             self.take(Kind::Plus);
         }
-        let mut span = self.expect(Kind::Decimal, "expected decimal integer")?;
-        let digits = self.source.text[span.range.clone()].replace('_', "");
+        if self.current() != Some(Kind::DecimalLiteral) {
+            self.expect(Kind::DecimalLiteral, "expected decimal integer");
+            return None;
+        }
+        let (value, mut span) = self.literal()?;
         span.range.start = start?;
-        let sign = if minus { "-" } else { "" };
-        match format!("{sign}{digits}").parse() {
+        let value = i128::from(value);
+        match i64::try_from(if minus { -value } else { value }) {
             Ok(n) => Some((n, span)),
             Err(_) => {
                 self.result.diagnostics.push(Diagnostic {
@@ -345,12 +358,8 @@ impl<'a> Parser<'a> {
         Some(lhs)
     }
     fn primary(&mut self, e: &mut Initializer, depth: usize, negative: bool) -> Option<usize> {
-        if self.current() == Some(Kind::Decimal) {
-            let span = self.advance();
-            let digits = self.source.text[span.range.clone()].replace('_', "");
-            let Ok(value) = digits.parse::<u64>() else {
-                return self.large_literal(span);
-            };
+        if self.current() == Some(Kind::DecimalLiteral) {
+            let (value, span) = self.literal()?;
             if value > i64::MAX as u64 + u64::from(negative) {
                 return self.large_literal(span);
             }
@@ -372,6 +381,26 @@ impl<'a> Parser<'a> {
             None => ExprKind::Group(argument),
         };
         Some(e.push(span, kind))
+    }
+    /// Value of the current integer decimal literal, which is consumed.
+    fn literal(&mut self) -> Option<(u64, Span)> {
+        let malformed = self.malformed[self.pos];
+        let span = self.advance();
+        if malformed {
+            return None;
+        }
+        match integer_value(&self.source.text[span.range.clone()]) {
+            Ok(value) => return Some((value, span)),
+            Err(Real) => self.result.diagnostics.push(Diagnostic {
+                span,
+                code: "DT0105",
+                message: "expected an integer literal, found a real literal",
+            }),
+            Err(Overflow) => {
+                self.large_literal(span);
+            }
+        }
+        None
     }
     fn large_literal(&mut self, span: Span) -> Option<usize> {
         self.result.diagnostics.push(Diagnostic {
@@ -480,8 +509,10 @@ impl<'a> Parser<'a> {
         }
         let Some(keyword @ (Entity | Architecture | Package)) = self.current() else {
             let span = if let Some(k) = self.current() {
+                // The lexer already reported invalid and malformed tokens.
+                let reported = k == Invalid || self.malformed[self.pos];
                 let span = self.advance();
-                if k == Unsupported {
+                if reported {
                     return None;
                 }
                 span
@@ -562,11 +593,48 @@ impl<'a> Parser<'a> {
     }
 }
 
+enum LiteralError {
+    Real,
+    Overflow,
+}
+use LiteralError::*;
+
+/// Value of a decimal literal without fraction, including its exponent.
+fn integer_value(text: &str) -> Result<u64, LiteralError> {
+    let text = text.replace('_', "").to_ascii_lowercase();
+    if text.contains('.') {
+        return Err(Real);
+    }
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let mantissa: u64 = mantissa.parse().map_err(|_| Overflow)?;
+    let exponent: u32 = exponent
+        .trim_start_matches('+')
+        .parse()
+        .map_err(|_| Overflow)?;
+    if mantissa == 0 {
+        return Ok(0);
+    }
+    10u64
+        .checked_pow(exponent)
+        .and_then(|scale| mantissa.checked_mul(scale))
+        .ok_or(Overflow)
+}
+
 pub fn parse(source: Source<'_>) -> Parsed<'_> {
     let lexed = lex(source);
+    let mut malformed = vec![false; lexed.tokens.len()];
+    for d in &lexed.diagnostics {
+        let i = lexed
+            .tokens
+            .partition_point(|t| t.span.range.end <= d.span.range.start);
+        if let Some(flag) = malformed.get_mut(i) {
+            *flag = true;
+        }
+    }
     let mut parser = Parser {
         source,
         pos: 0,
+        malformed,
         result: Parsed {
             text: source.text,
             tokens: lexed.tokens,

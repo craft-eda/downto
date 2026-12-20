@@ -192,3 +192,23 @@ fn signed_minimum_does_not_bypass_constraints() {
     );
     assert_eq!(codes(&b), ["DT0304", "DT0304"]);
 }
+
+#[test]
+fn integer_literal_forms() {
+    let b = check(
+        "type T is range 0 to 1E3; constant a:T:=1_0e2; constant b:integer:=2E+1*0e99; constant c:T:=1e4;",
+    );
+    assert_eq!(codes(&b), ["DT0304"]);
+    for (bad, code) in [
+        ("1.5", "DT0105"),
+        ("2.0e3", "DT0105"),
+        ("1e19", "DT0103"),
+        ("99e9999999999", "DT0103"),
+    ] {
+        assert_eq!(
+            codes(&check(&format!("constant n:integer:={bad};"))),
+            [code],
+            "{bad}"
+        );
+    }
+}
