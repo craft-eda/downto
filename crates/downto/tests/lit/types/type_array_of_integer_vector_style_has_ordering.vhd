@@ -1,8 +1,33 @@
 -- INTEGER_VECTOR is an ordinary one-dimensional array of a discrete
--- element: ordering and both forms of MINIMUM and MAXIMUM are predefined.
+-- element: the ordering relations, binary MINIMUM and MAXIMUM, and unary
+-- MINIMUM and MAXIMUM returning the element are predefined. The alias
+-- brings every operation of the type.
 -- RUN: downto types --overloads maximum t.vhd | FileCheck %s
--- CHECK: visible implicit maximum of std.standard.integer_vector [std.standard.integer_vector return std.standard.integer]
--- CHECK: visible implicit maximum of std.standard.integer_vector [std.standard.integer_vector, std.standard.integer_vector return std.standard.integer_vector]
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: alias work.p.iv : type std.standard.integer_vector
+-- CHECK-NEXT: brings "=" "/=" "<" "<=" ">" ">=" "&" minimum maximum
+-- CHECK-NEXT: overloads maximum
+-- CHECK-NEXT: visible implicit maximum of std.standard.bit [std.standard.bit, std.standard.bit return std.standard.bit]
+-- CHECK-NEXT: visible implicit maximum of std.standard.bit_vector [std.standard.bit_vector return std.standard.bit]
+-- CHECK-NEXT: visible implicit maximum of std.standard.bit_vector [std.standard.bit_vector, std.standard.bit_vector return std.standard.bit_vector]
+-- CHECK-NEXT: visible implicit maximum of std.standard.boolean [std.standard.boolean, std.standard.boolean return std.standard.boolean]
+-- CHECK-NEXT: visible implicit maximum of std.standard.boolean_vector [std.standard.boolean_vector return std.standard.boolean]
+-- CHECK-NEXT: visible implicit maximum of std.standard.boolean_vector [std.standard.boolean_vector, std.standard.boolean_vector return std.standard.boolean_vector]
+-- CHECK-NEXT: visible implicit maximum of std.standard.character [std.standard.character, std.standard.character return std.standard.character]
+-- CHECK-NEXT: visible implicit maximum of std.standard.file_open_kind [std.standard.file_open_kind, std.standard.file_open_kind return std.standard.file_open_kind]
+-- CHECK-NEXT: visible implicit maximum of std.standard.file_open_status [std.standard.file_open_status, std.standard.file_open_status return std.standard.file_open_status]
+-- CHECK-NEXT: visible implicit maximum of std.standard.integer [std.standard.integer, std.standard.integer return std.standard.integer]
+-- CHECK-NEXT: visible implicit maximum of std.standard.integer_vector [std.standard.integer_vector return std.standard.integer]
+-- CHECK-NEXT: visible implicit maximum of std.standard.integer_vector [std.standard.integer_vector, std.standard.integer_vector return std.standard.integer_vector]
+-- CHECK-NEXT: visible implicit maximum of std.standard.real [std.standard.real, std.standard.real return std.standard.real]
+-- CHECK-NEXT: visible implicit maximum of std.standard.real_vector [std.standard.real_vector return std.standard.real]
+-- CHECK-NEXT: visible implicit maximum of std.standard.severity_level [std.standard.severity_level, std.standard.severity_level return std.standard.severity_level]
+-- CHECK-NEXT: visible implicit maximum of std.standard.string [std.standard.string return std.standard.character]
+-- CHECK-NEXT: visible implicit maximum of std.standard.string [std.standard.string, std.standard.string return std.standard.string]
+-- CHECK-NEXT: visible implicit maximum of std.standard.time [std.standard.time, std.standard.time return std.standard.time]
+-- CHECK-NEXT: visible implicit maximum of std.standard.time_vector [std.standard.time_vector return std.standard.time]
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is
+  alias iv is integer_vector;
 end;

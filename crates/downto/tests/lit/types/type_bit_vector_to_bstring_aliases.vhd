@@ -1,7 +1,22 @@
--- TO_BSTRING, TO_OSTRING and TO_HSTRING, and the TO_BINARY_STRING family
--- of aliases, are predefined for BIT_VECTOR (LRM 5.3.2.4, 16.3).
--- RUN: downto types --overloads to_ostring t.vhd | FileCheck %s
--- CHECK: visible implicit to_ostring of std.standard.bit_vector [std.standard.bit_vector return std.standard.string]
+-- TO_BSTRING, TO_OSTRING and TO_HSTRING, and their aliases
+-- TO_BINARY_STRING, TO_OCTAL_STRING and TO_HEX_STRING, are predefined for
+-- BIT_VECTOR alone (LRM 5.3.2.4, 16.3). NVC 1.23.1 accepts calls of all
+-- six; GHDL 6.1.0 rejects TO_BSTRING and TO_HEX_STRING.
+-- RUN: downto types --overloads to_bstring --overloads to_binary_string --overloads to_ostring --overloads to_octal_string --overloads to_hstring --overloads to_hex_string t.vhd | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: overloads to_bstring
+-- CHECK-NEXT: visible implicit to_bstring of std.standard.bit_vector [std.standard.bit_vector return std.standard.string]
+-- CHECK-NEXT: overloads to_binary_string
+-- CHECK-NEXT: visible implicit to_binary_string of std.standard.bit_vector [std.standard.bit_vector return std.standard.string]
+-- CHECK-NEXT: overloads to_ostring
+-- CHECK-NEXT: visible implicit to_ostring of std.standard.bit_vector [std.standard.bit_vector return std.standard.string]
+-- CHECK-NEXT: overloads to_octal_string
+-- CHECK-NEXT: visible implicit to_octal_string of std.standard.bit_vector [std.standard.bit_vector return std.standard.string]
+-- CHECK-NEXT: overloads to_hstring
+-- CHECK-NEXT: visible implicit to_hstring of std.standard.bit_vector [std.standard.bit_vector return std.standard.string]
+-- CHECK-NEXT: overloads to_hex_string
+-- CHECK-NEXT: visible implicit to_hex_string of std.standard.bit_vector [std.standard.bit_vector return std.standard.string]
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is
 end;

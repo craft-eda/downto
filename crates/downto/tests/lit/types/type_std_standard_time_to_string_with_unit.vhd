@@ -1,11 +1,22 @@
 -- TO_STRING(TIME, TIME) and the REAL forms with digits and format are
 -- predefined for those types alone (LRM 5.7).
 -- RUN: downto types --overloads to_string t.vhd | FileCheck %s
--- CHECK: visible implicit to_string of std.standard.real [std.standard.real return std.standard.string]
--- CHECK: visible implicit to_string of std.standard.real [std.standard.real, std.standard.integer return std.standard.string]
--- CHECK: visible implicit to_string of std.standard.real [std.standard.real, std.standard.string return std.standard.string]
--- CHECK: visible implicit to_string of std.standard.time [std.standard.time return std.standard.string]
--- CHECK: visible implicit to_string of std.standard.time [std.standard.time, std.standard.time return std.standard.string]
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: overloads to_string
+-- CHECK-NEXT: visible implicit to_string of std.standard.bit [std.standard.bit return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.bit_vector [std.standard.bit_vector return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.boolean [std.standard.boolean return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.character [std.standard.character return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.file_open_kind [std.standard.file_open_kind return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.file_open_status [std.standard.file_open_status return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.integer [std.standard.integer return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.real [std.standard.real return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.real [std.standard.real, std.standard.integer return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.real [std.standard.real, std.standard.string return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.severity_level [std.standard.severity_level return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.time [std.standard.time return std.standard.string]
+-- CHECK-NEXT: visible implicit to_string of std.standard.time [std.standard.time, std.standard.time return std.standard.string]
+-- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is
 end;

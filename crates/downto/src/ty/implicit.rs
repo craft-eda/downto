@@ -143,7 +143,7 @@ pub(crate) fn ops(defs: &mut dyn Defs, lang: &LangItems, ty: &Ty) -> Vec<Implici
             out.unary(&["\"+\"", "\"-\"", "\"abs\""], t, t);
             out.binary(&["\"**\""], t, &integer, t);
             if *ty == Ty::UniversalReal {
-                // LRM 9.2.7: the mixed universal operations.
+                // LRM 9.5: the mixed universal multiplying operators.
                 let ui = Ty::UniversalInteger;
                 out.binary(&["\"*\""], t, &ui, t);
                 out.binary(&["\"*\""], &ui, t, t);
@@ -325,4 +325,59 @@ fn scalar(out: &mut Out, t: &Ty, boolean: &Ty, string: &Ty) {
     out.binary(ORDERING, t, t, boolean);
     out.binary(&["minimum", "maximum"], t, t, t);
     out.func("to_string", &[("value", t)], string);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoDefs;
+
+    impl Defs for NoDefs {
+        fn def(&mut self, _: &Ty) -> Option<TypeDef> {
+            None
+        }
+    }
+
+    fn binary(ops: &[ImplicitOp], name: &str) -> Vec<(Ty, Ty, Ty)> {
+        ops.iter()
+            .filter(|o| o.name.as_str() == name && o.params.len() == 2)
+            .map(|o| {
+                let r = o.result.clone().unwrap_or(Ty::Error);
+                (o.params[0].ty.clone(), o.params[1].ty.clone(), r)
+            })
+            .collect()
+    }
+
+    /// LRM 9.5 predefines, besides the floating-point operations, `*` of
+    /// universal_real and universal_integer in both orders and `/` of
+    /// universal_real by universal_integer, all returning universal_real;
+    /// universal_integer by universal_real has no `/`.
+    #[test]
+    fn universal_real_has_the_mixed_multiplying_operators() {
+        let (ur, ui) = (Ty::UniversalReal, Ty::UniversalInteger);
+        let lang = LangItems::default();
+        let real = ops(&mut NoDefs, &lang, &ur);
+        assert_eq!(
+            binary(&real, "\"*\""),
+            vec![
+                (ur.clone(), ur.clone(), ur.clone()),
+                (ur.clone(), ui.clone(), ur.clone()),
+                (ui.clone(), ur.clone(), ur.clone()),
+            ]
+        );
+        assert_eq!(
+            binary(&real, "\"/\""),
+            vec![
+                (ur.clone(), ur.clone(), ur.clone()),
+                (ur.clone(), ui.clone(), ur.clone()),
+            ]
+        );
+        let integer = ops(&mut NoDefs, &lang, &ui);
+        assert_eq!(
+            binary(&integer, "\"*\""),
+            vec![(ui.clone(), ui.clone(), ui.clone())]
+        );
+        assert_eq!(binary(&integer, "\"/\""), vec![(ui.clone(), ui.clone(), ui)]);
+    }
 }
