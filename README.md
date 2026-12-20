@@ -108,7 +108,7 @@ The parse command checks syntax. Use the binding API, language server or check c
 
 Run `cargo run --quiet -- check crates/downto/tests/fixtures/nominal.vhd` to see an intentional error. The file declares Bytes and Bits with the same bounds. Downto reports both declarations and exits with status 1. The dump lists initializer byte ranges, decisions and expected base types. The number after @ is the declaration offset in that file.
 
-The checker works on entity and package declarations within the [implementation boundary](docs/spec.md#dt31-implementation-boundary). Valid syntax outside that subset, such as ports, signals, architecture declarations or multi-argument calls, is reported once with DT0307 rather than ignored. Declarations with syntax errors are skipped because the parse already reported them.
+The checker works on entity and package declarations within the [implementation boundary](docs/spec.md#dt31-implementation-boundary). Valid syntax outside that subset, such as ports, signals, architecture declarations or multi-argument calls, is reported with DT0307 rather than ignored: one diagnostic per design unit, at the first such construct, stating how many constructs in the unit are outside the subset. Declarations with syntax errors are skipped because the parse already reported them.
 
 ```vhdl
 package choices is

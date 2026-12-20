@@ -1,11 +1,14 @@
 //! Lowering of entity and package declarations to the subset that `check`
 //! binds (DT3.1, DT3.2). Declarations with syntax errors are skipped silently.
-//! Valid constructs outside the subset are reported once with DT0307.
+//! Valid constructs outside the subset are counted per design unit and
+//! reported once, at the first of them, with DT0307.
 use super::{Bounds, DeclKind, Declaration, Direction, ExprKind, Initializer, Name};
 use crate::syntax::ast::{self, AstNode, LibraryUnit};
 use crate::syntax::{SyntaxKind, SyntaxNode};
 use crate::{Diagnostic, Kind, SourceId, Span};
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 const UNSUPPORTED: &str = "DT0307";
 
@@ -19,6 +22,38 @@ pub(super) fn unsupported(
         .first_significant_token()
         .map_or_else(|| node.text_range(), |t| t.text_range());
     out.push(diagnostic(source, UNSUPPORTED, message, range));
+}
+
+/// Replace the DT0307 diagnostics of one design unit by a single one at its
+/// first construct outside the subset, stating how many there are. Literal
+/// diagnostics pass through.
+pub(super) fn summarize(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let (outside, mut rest): (Vec<_>, Vec<_>) = diagnostics
+        .into_iter()
+        .partition(|d| d.code == UNSUPPORTED);
+    if let Some(first) = outside.iter().min_by_key(|d| d.span.range.start) {
+        rest.push(Diagnostic {
+            message: count_message(outside.len()),
+            ..first.clone()
+        });
+    }
+    rest
+}
+
+/// Diagnostic messages are static. Each distinct count is formatted once.
+fn count_message(count: usize) -> &'static str {
+    if count == 1 {
+        return "1 construct in this design unit is outside the checked subset";
+    }
+    static MESSAGES: OnceLock<Mutex<HashMap<usize, &'static str>>> = OnceLock::new();
+    let mut messages = MESSAGES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    messages.entry(count).or_insert_with(|| {
+        let text = format!("{count} constructs in this design unit are outside the checked subset");
+        Box::leak(text.into_boxed_str())
+    })
 }
 
 fn diagnostic(

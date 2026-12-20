@@ -321,6 +321,7 @@ fn index<'a>(source: Source<'a>, parsed: &mut Parsed<'a>) {
         };
         let mut libraries = Vec::new();
         let mut uses = Vec::new();
+        let mut outside = Vec::new();
         for item in design.context_items() {
             if let Some(clause) = ast::LibraryClause::cast(item.clone()) {
                 libraries.extend(
@@ -334,7 +335,7 @@ fn index<'a>(source: Source<'a>, parsed: &mut Parsed<'a>) {
                     match use_clause(id, &n, &item) {
                         Some(u) => uses.push(u),
                         None => subset::unsupported(
-                            &mut parsed.unsupported,
+                            &mut outside,
                             id,
                             &n,
                             "use clause outside the checked subset",
@@ -343,14 +344,15 @@ fn index<'a>(source: Source<'a>, parsed: &mut Parsed<'a>) {
                 }
             } else {
                 subset::unsupported(
-                    &mut parsed.unsupported,
+                    &mut outside,
                     id,
                     &item,
                     "context reference outside the checked subset",
                 );
             }
         }
-        let declarations = subset::lower(id, &unit, &errors, &mut parsed.unsupported);
+        let declarations = subset::lower(id, &unit, &errors, &mut outside);
+        parsed.unsupported.extend(subset::summarize(outside));
         let unit_range = unit.syntax().text_range();
         let name_text = token.text().to_owned();
         if kind == UnitKind::Entity {
