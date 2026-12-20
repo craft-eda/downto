@@ -5,12 +5,17 @@
 -- CHECK: work.e entity t.vhd
 -- CHECK-NEXT: function work.e.f : [std.standard.integer return std.standard.integer]
 -- CHECK-NEXT: parameter work.e.f.x : std.standard.integer
+-- CHECK-NEXT: overloads f in work.e.f
+-- CHECK-NEXT: visible work.e.f [std.standard.integer return std.standard.integer]
 -- CHECK-NEXT: overloads f
 -- CHECK-NEXT: visible work.e.f [std.standard.integer return std.standard.integer]
 -- CHECK-NEXT: work.e(a) architecture t.vhd
 -- CHECK-NEXT: function work.e(a).f : [std.standard.bit return std.standard.integer]
 -- CHECK-NEXT: parameter work.e(a).f.x : std.standard.bit
 -- CHECK-NEXT: constant work.e(a).c : std.standard.integer
+-- CHECK-NEXT: overloads f in work.e(a).f
+-- CHECK-NEXT: visible work.e(a).f [std.standard.bit return std.standard.integer]
+-- CHECK-NEXT: visible work.e.f [std.standard.integer return std.standard.integer]
 -- CHECK-NEXT: overloads f
 -- CHECK-NEXT: visible work.e(a).f [std.standard.bit return std.standard.integer]
 -- CHECK-NEXT: visible work.e.f [std.standard.integer return std.standard.integer]

@@ -9,6 +9,10 @@
 -- CHECK-NEXT: parameter work.p(body).f[1].x : std.standard.integer
 -- CHECK-NEXT: function work.p(body).f[2] : [std.standard.bit return std.standard.integer]
 -- CHECK-NEXT: parameter work.p(body).f[2].x : std.standard.bit
+-- CHECK-NEXT: overloads f in work.p(body).f[1]
+-- CHECK-NEXT: visible work.p.f [std.standard.integer return std.standard.integer]
+-- CHECK-NEXT: overloads f in work.p(body).f[2]
+-- CHECK-NEXT: visible work.p.f [std.standard.integer return std.standard.integer]
 -- CHECK-NEXT: overloads f
 -- CHECK-NEXT: visible work.p.f [std.standard.integer return std.standard.integer]
 -- CHECK-NOT: {{[a-z]}}

@@ -11,6 +11,9 @@
 -- CHECK-NEXT: function work.q(body).f : [std.standard.integer return std.standard.integer]
 -- CHECK-NEXT: parameter work.q(body).f.x : std.standard.integer
 -- CHECK-NEXT: constant work.q(body).c : std.standard.integer
+-- CHECK-NEXT: overloads f in work.q(body).f
+-- CHECK-NEXT: hidden work.p.f [std.standard.integer return std.standard.integer] by work.q.f
+-- CHECK-NEXT: visible work.q.f [std.standard.integer return std.standard.integer]
 -- CHECK-NEXT: overloads f
 -- CHECK-NEXT: hidden work.p.f [std.standard.integer return std.standard.integer] by work.q.f
 -- CHECK-NEXT: visible work.q.f [std.standard.integer return std.standard.integer]
