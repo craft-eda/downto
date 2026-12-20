@@ -167,3 +167,8 @@ DT-06	bundled_libraries_lower_cleanly
 DT-03	identifier_lists_expose_each_names_position
 DT-06	taxonomy_and_manifests_are_consistent
 DT-06	every_case_parses_cleanly_and_reprints
+DT-03	alternatives_know_their_generate_statement
+DT-03	headers_record_generic_maps
+DT-03	subprogram_profiles_are_type_mark_paths
+DT-03	facts_change_only_with_the_declarations_they_describe
+DT-03	signatures_record_their_marks

@@ -6,8 +6,8 @@
 -- RUN: downto hir --bodies e.vhd | FileCheck %s
 -- CHECK: work.e entity e.vhd
 -- CHECK-NEXT: 0 ports
--- CHECK-NEXT: 0 signal x in : (subtype bit) [name 1 of 2]
--- CHECK-NEXT: 1 signal y in : (subtype bit) [name 2 of 2]
+-- CHECK-NEXT: 0 signal x in : (subtype bit) [mark bit] [name 1 of 2]
+-- CHECK-NEXT: 1 signal y in : (subtype bit) [mark bit] [name 2 of 2]
 -- CHECK-NEXT: body concurrent
 -- CHECK-NEXT: work.e(arch) architecture e.vhd
 -- CHECK-NEXT: 0 constant b : (subtype integer) := 1
