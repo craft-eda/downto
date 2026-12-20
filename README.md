@@ -12,7 +12,7 @@ Run from the repository root with stable Rust.
 cargo run --quiet -- lex crates/downto/tests/fixtures/entity.vhd
 ```
 
-`downto lex <file.vhd>` reads one UTF-8 file. Each stdout line contains a half-open byte range and token kind, including whitespace and comments. Other tokens also show their spelling, with control characters escaped. For example, `0..6 Entity EnTiTy` covers the first six bytes. Exit codes are 0 for a clean scan, 1 for lexical diagnostics and 2 for usage or I/O errors.
+`downto lex <file.vhd>` reads one file, as UTF-8 when it is valid UTF-8 and otherwise as ISO 8859-1 (every byte one character); ranges count bytes of the UTF-8 text, so a Latin-1 letter above 0x7F spans two. All commands read sources this way. Each stdout line contains a half-open byte range and token kind, including whitespace and comments. Other tokens also show their spelling, with control characters escaped. For example, `0..6 Entity EnTiTy` covers the first six bytes. Exit codes are 0 for a clean scan, 1 for lexical diagnostics and 2 for usage or I/O errors.
 
 The lexer covers the VHDL-2008 lexical grammar: all 115 reserved words, basic and extended identifiers, decimal and based literals, character, string and bit string literals, every delimiter including `?=`, `??`, `<<` and `>>`, comments and tool directives. An apostrophe after a name, `)`, `]`, `all` or the `subtype` attribute is a tick. Elsewhere `'c'` is a character literal, so `t'('1')`, `x'subtype'('0')` and `x'range` all lex as written. Each malformed token keeps its intended kind and receives a diagnostic with a stable code (DT0001 to DT0019) on stderr. Lexing then continues. The [lexical boundary](docs/spec.md#dt03-lexical-boundary) lists the rules. Craft Lit fixtures for every token category live in [crates/downto/tests/lit/lex](crates/downto/tests/lit/lex).
 
@@ -47,6 +47,30 @@ cargo run --quiet -- parse crates/downto/tests/fixtures/entity.vhd
 The output `0..25 Entity cpu` identifies a design unit by its half-open byte span and original spelling. Architectures, configurations and package instantiations also name their target, as in `Architecture rtl of work.cpu`. Entities, architectures, packages, package bodies, package instantiations, configurations and context declarations are listed. A unit is listed when its name is well formed and its final semicolon is present, even if its body or closing name contains errors. Reserved words such as `signal` or `units` cannot name units. String literals, extended identifiers and comments are single tokens, so embedded text cannot create declarations.
 
 The command exits with status 1 if any diagnostic was emitted. The library's `parse(Source)` retains source text, tokens, missing-token positions, the tree and diagnostics. `Parsed::lookup` returns all matching entities in that file, including duplicates. Each parse rebuilds the index.
+
+## List units across libraries
+
+```sh
+cargo run --quiet -- units --assume-lib ieee --assume-lib std \
+  ctx_lib=crates/downto/tests/corpus/context_lib/ctx_packages.vhd \
+  ctx_lib=crates/downto/tests/corpus/context_lib/contexts.vhd \
+  crates/downto/tests/corpus/context_lib/panel.vhd
+```
+
+`downto units [--assume-lib LIB]... [--] [LIB=]PATH...` indexes the design units of several files at once. Each path may carry a logical library, `work` by default. After `--` every argument is a path. A file named again for the same library, under any spelling of its path, is read once. Library and unit names are printed folded to lower case. Output is sorted by library and unit name, so it does not depend on the order of the arguments:
+
+```text
+work.debouncer entity crates/downto/tests/corpus/context_lib/panel.vhd:45..268
+  deps ctx_lib.board_ctx
+  arch rtl crates/downto/tests/corpus/context_lib/panel.vhd:270..984
+    deps work.debouncer
+```
+
+Each primary unit line gives the library, name, kind and byte range; configurations and package instantiations also name their entity or uninstantiated package (`configuration of work.top`). `deps` lists the units the unit depends on: units named by its context clause, including context declarations, its entity or package, and entities and configurations named by configurations, entity aspects and direct instantiations. Architectures named in entity aspects and direct instantiations are bound at elaboration and impose no analysis order: `binds` lists those that exist and `unresolved` those that do not. Architectures and package bodies follow their primary unit; a secondary unit whose primary unit is absent appears under `LIB.NAME missing`. Then come `external` lines and one `order` line per unit, an analysis order in which every unit follows its dependencies.
+
+Missing units, duplicates, wrong unit kinds, invisible libraries, context reference cycles and dependency cycles are reported on stderr with codes DT0200 to DT0212, as listed in the [unit index boundary](docs/spec.md#dt20-unit-index-boundary); the exit status is then 1. Downto does not bundle STD and IEEE yet. `--assume-lib NAME` declares a library external: units missing from it are listed as `external` dependencies instead of diagnosed, so a misspelt unit of an assumed library is only visible in the dump until STD and IEEE are bundled.
+
+In Rust, `downto::api::Session` holds files and libraries and recomputes only what an edit affects. `Session::units` returns an immutable `IndexReport` that stays valid after edits; `downto::dump::units` prints it. Adding a missing package repairs earlier misses without reanalysing unrelated files, and an edit inside a unit body leaves the unit maps and lookups untouched.
 
 ## Edit sources in memory
 
@@ -144,6 +168,17 @@ tools/fetch-ieee.sh                    # fetch and verify into target/ieee-2008
 
 The script checks every file's SHA-256 and prints the upstream licence. On any mismatch it fails without changing the destination. To move to another upstream revision, update the commit and hashes in the manifest, fetch, copy the files into `vendor/ieee`, and update its PROVENANCE.md and NOTICE.
 
+## Run the lit suites
+
+Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse`, `tree`, `check` and `units`. A fixture may hold several files, each starting at a `-- FILE: name.vhd` line; they are staged next to `input.vhd` and can be passed to the command by name, as in `-- RUN: downto units util=pkg.vhd top.vhd | FileCheck %s`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.
+
+```sh
+cargo test --test lit          # all stages
+cargo test --test lit parse    # one stage
+```
+
+Each stage is a separate test. It discovers fixtures recursively in sorted order, reports every failing fixture and fails when its directory holds none. A new stage adds a directory and its name to the `stages!` list in `crates/downto/tests/lit.rs`.
+
 ## VHDL corpus
 
 [crates/downto/tests/corpus](crates/downto/tests/corpus) holds original VHDL-2008 designs that every pipeline stage is tested against. [manifest.txt](crates/downto/tests/corpus/manifest.txt) lists each design's sources in analysis order with their logical libraries and the units to elaborate, optionally with generic overrides. A design that only one reference tool accepts names that tool, with the reason in a comment. `cargo test --test corpus` checks the manifest and runs each stage's per-design assertions. Other integration tests load the manifest through `tests/common/corpus.rs`.
@@ -155,17 +190,6 @@ nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghd
 ```
 
 The script prints one PASS, FAIL or SKIP line per tool and step. It exits non-zero on any failure, a malformed manifest, an unknown design name or a tool version other than the pinned one. Set `ALLOW_UNPINNED=1` to run other versions. Pass design names to check a subset. Set `TOOLS=nvc` to use one tool.
-
-## Run the lit suites
-
-Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse`, `tree` and `check`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.
-
-```sh
-cargo test --test lit          # all stages
-cargo test --test lit parse    # one stage
-```
-
-Each stage is a separate test. It discovers fixtures recursively in sorted order, reports every failing fixture and fails when its directory holds none. A new stage adds a directory and its name to the `stages!` list in `crates/downto/tests/lit.rs`.
 
 ## Design
 

@@ -18,11 +18,35 @@ Index primary and secondary units before demand-driven analysis. Preserve contex
 
 A check request examines the supplied project. An elaboration request follows the selected root and its required dependencies. Distinguish unrelated diagnostics from failures that invalidate the root.
 
+### DT2.0 unit index boundary
+
+Following the [semantic architecture](decisions/0010-semantic-architecture.md), the host supplies files, each with a path, text and logical library, and may declare libraries external. A design unit is indexed when its name is well formed and its final semicolon is present. Its identity is its library, kind, folded name and, for an architecture, the folded entity and architecture names. Basic identifiers fold ISO 8859-1 case; extended identifiers compare exactly. Primary units of every kind share one name space per library; architectures are scoped by their entity. Duplicates are retained, each copy is reported (DT0201) with the others as related sites, and a reference into a duplicated name chooses no target (DT0203).
+
+Each unit's context is resolved to the unit level. STD and WORK are implicitly visible library names, except that STD is not implicit inside a context declaration (LRM 13.2); WORK denotes the library of the file being analysed. Any other library name must appear in a preceding library clause of the same unit, of the primary unit for a secondary unit, or of a referenced context declaration (DT0200). A use clause `L.U.x` or `L.U.all` names a package or package instance, `L.U` any primary unit other than a context, and `L.all` makes the units of L usable as prefixes of later use clauses. A prefix made visible by a use clause must denote a package or package instance (DT0204). Members are not checked. A context reference names a context declaration; its library clauses, use clauses and nested references apply as if written in its place. A context declaration may not name WORK (DT0212). A cycle of context references is reported once, by the context declaration on it that sorts first by library and name (DT0210), and not again as a dependency cycle.
+
+A unit depends on the units its context names, on its entity or package (architecture, package body), on the entity and architecture it configures and the units its binding indications name (configuration), on its uninstantiated package (package instantiation) and on the entities and configurations named by entity aspects and direct instantiations. An architecture named in an entity aspect or a direct instantiation imposes no analysis order (LRM 13.5) and is bound at elaboration: it is listed as bound when it exists and as unresolved otherwise, without a diagnostic, so an architecture may instantiate its own entity. A unit name without a library resolves through units made visible by use clauses and `use L.all`, then in the current library. When use clauses make two different units of that name visible, they hide each other (LRM 12.4): the name denotes neither, and the reference is reported (DT0203) with each clause as a related site. The same unit made visible twice is one candidate. Binding indications inside a configuration see the context of the configured entity and architecture. A missing unit (DT0202), a unit of the wrong kind (DT0204) and an architecture of an entity in another library (DT0205) are reported at the name. A unit missing from an external library is an external dependency rather than a diagnostic. The analysis order lists every unit after its dependencies, breaking ties by library, name, kind, architecture, path and position. A dependency cycle is reported once at the first unit on it (DT0211) and the order continues from that unit.
+
+Results do not depend on the order in which files are supplied. Adding a unit repairs every lookup that missed it. An edit that keeps every unit's name, target, context and unit references leaves unit maps and lookups unchanged.
+
+`downto units [--assume-lib LIB]... [--] [LIB=]PATH...` prints, sorted by library and unit name, each primary unit with its kind, target, path and byte range, its sorted direct dependencies and its bound and unresolved architectures, then its architectures by name and its body. Secondary units without a primary unit appear under a `missing` header. External units and the analysis order follow. Diagnostics go to stderr. `--assume-lib` declares a library external; the corpus gate assumes STD and IEEE until they are bundled. Until then a misspelt unit of an assumed library is an external dependency, not a diagnostic. After `--` every argument is a path. A file named again for the same library, under any spelling of its path, is indexed once at its first position. The command line reads every source as UTF-8 when valid and otherwise as ISO 8859-1, one character per byte, matching the lexer's code mapping; byte ranges count bytes of the decoded UTF-8 text. Paths need not be UTF-8.
+
+| Code | Meaning |
+|---|---|
+| DT0200 | Library is not visible here |
+| DT0201 | Duplicate design unit |
+| DT0202 | Referenced design unit is missing |
+| DT0203 | Reference to an ambiguous design unit |
+| DT0204 | Design unit has the wrong kind |
+| DT0205 | Architecture and entity in different libraries |
+| DT0210 | Context reference cycle |
+| DT0211 | Design unit dependency cycle |
+| DT0212 | Context declaration names WORK |
+
 ### DT2.1 implementation boundary
 
 Bind a host-supplied list of files in two passes. Collect primary and secondary declarations before resolving references. Fold ASCII case, map WORK relative to each file and scope architecture names by entity. A library prefix on an import must be WORK, STD or declared earlier in that unit’s context. The host supplies library contents, including any standard packages. A lookup into an ambiguous or missing primary returns a diagnostic without choosing a target.
 
-Keep syntax snapshots and byte ranges together for navigation. Sort diagnostics by source ID and offset. Rebuild this index per binding request so newly added files repair prior misses. This covers simple unit references only. Full visibility within bodies, inherited declarations, general package members, dependency cycles and configuration binding remain future work.
+Keep syntax snapshots and byte ranges together for navigation. The binding API sorts its diagnostics by source ID and offset; the DT2.0 unit index sorts by path, offset, code and message. The binding API builds its own index per request; the DT2.0 unit index memoises lookups instead. This covers simple unit references only. Full visibility within bodies, inherited declarations, general package members and configuration binding remain future work; dependency cycles are reported by the unit index (DT0211).
 
 For DT2.2 resolve one selected member or all directly declared constants per use clause. Resolve initializers in declaration order, before introducing the current declaration. Normalize ASCII case and deduplicate repeated imports by declaration span. A local declaration hides imported homographs. Missing (DT0206) and ambiguous (DT0207) references have no definition link. Flag repeated local declarations (DT0208) and direct self-imports (DT0209). Check navigation independently of numeric evaluation.
 
@@ -37,6 +61,8 @@ For DT2.2 resolve one selected member or all directly declared constants per use
 | Elaborated design | Instances, bindings, concrete objects, ports, drivers, processes and origins | Same specialization, distinct instance identities |
 
 Start with a handwritten lexer and recursive descent parser. Use compact local IDs and immutable tables. Keep semantic results outside syntax nodes. Use Salsa behind the API for file parsing, unit indices, interfaces, bodies and pure derived results. Track lookup failures so newly introduced declarations invalidate older answers. Separate interface dependencies from body evaluation. Avoid recording a query per expression. Keep semantic and evaluation interfaces acyclic at the crate level. Begin with modules and split crates as independent responsibilities become clear.
+
+Semantic modules follow the [semantic architecture](decisions/0010-semantic-architecture.md): `base`, the syntax modules, `db`, `index`, `hir`, `resolve`, `ty`, `infer`, `ir`, `eval`, `validate`, `elab`, `dump` and `api`, each importing only earlier layers, as a test enforces. Queries above parsing are free of byte offsets, so edits inside a unit body stop at the first unchanged result. Stable AST ids key item-like syntax nodes by parent, kind, folded name and ordinal. Diagnostics own their messages and are returned with query results. The public API exposes no Salsa types.
 
 Snapshots support independent sessions, cancellation and bounded concurrency supplied by the host. Deterministic dumps must avoid addresses and allocation order. Expose a printer per stage. Keep the core portable to WebAssembly. Do not require LLVM.
 
@@ -77,7 +103,7 @@ Index a design unit when its name is well formed and its final semicolon is pres
 
 ### DT1.2 implementation boundary
 
-The [first Salsa integration](decisions/0002-salsa.md) caches a complete syntax result per source ID. Session owns the inputs. Its analyze method returns a shared immutable result or None for an unknown source. Lookups in that result describe the same source revision even after edits. Changing one buffer invalidates that file's parse. Whole-project snapshots, cross-file dependencies, cancellation and within-file incremental parsing remain future work.
+The [first Salsa integration](decisions/0002-salsa.md) caches a complete syntax result per source ID. Session owns the inputs. Its analyze method returns a shared immutable result or None for an unknown source. Lookups in that result describe the same source revision even after edits. Changing one buffer invalidates that file's parse. The DT2.0 project session adds whole-project inputs and cross-file unit dependencies. Cancellation and within-file incremental parsing remain future work.
 
 ## DT-04 • Types and resolution
 

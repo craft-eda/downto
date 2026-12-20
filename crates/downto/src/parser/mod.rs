@@ -180,9 +180,9 @@ impl<'a> Parsed<'a> {
     }
 }
 
-/// Lex and parse one source. Never fails: malformed input yields error nodes
-/// and diagnostics, and the tree always reprints the input exactly.
-pub fn parse(source: Source<'_>) -> Parsed<'_> {
+/// Lex and parse one source into its tree, tokens and lexical and syntax
+/// diagnostics ordered by position, without deriving the unit index.
+pub(crate) fn parse_tree(source: Source<'_>) -> (SyntaxNode, Vec<Token>, Vec<Diagnostic>) {
     let lexed = lex(source);
     let mut parser = core::Parser::new(source.text, source.id, &lexed.tokens, &lexed.diagnostics);
     grammar::source_file(&mut parser);
@@ -191,6 +191,13 @@ pub fn parse(source: Source<'_>) -> Parsed<'_> {
     let mut diagnostics = lexed.diagnostics;
     diagnostics.extend(syntax);
     diagnostics.sort_by_key(|d| d.span.range.start);
+    (tree, lexed.tokens, diagnostics)
+}
+
+/// Lex and parse one source. Never fails: malformed input yields error nodes
+/// and diagnostics, and the tree always reprints the input exactly.
+pub fn parse(source: Source<'_>) -> Parsed<'_> {
+    let (tree, tokens, diagnostics) = parse_tree(source);
     let missing = tree
         .tokens()
         .filter(|t| t.is_missing())
@@ -201,7 +208,7 @@ pub fn parse(source: Source<'_>) -> Parsed<'_> {
         .collect();
     let mut parsed = Parsed {
         text: source.text,
-        tokens: lexed.tokens,
+        tokens,
         missing,
         diagnostics,
         tree,

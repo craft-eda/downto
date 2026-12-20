@@ -1,0 +1,3 @@
+-- After `--` every argument is a source path.
+-- RUN: not --status 2 downto units -- --assume-lib 2>&1 | FileCheck %s
+-- CHECK: downto: --assume-lib:

@@ -13,4 +13,4 @@ serde_json = "1"
 
 [dev-dependencies]
 downto-stdlib = { path = "../downto-stdlib" }
-craft-lit = { git = "https://github.com/craft-eda/craft-lit", rev = "f332728d55ca222eb1c82c4c77b0ddf38c778e73" }
+craft-lit = { git = "https://github.com/craft-eda/craft-lit", rev = "ffd9f87bc8fbfc96516c16db7fa96b009cc89139" }

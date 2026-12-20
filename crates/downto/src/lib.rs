@@ -1,7 +1,13 @@
 //! Lossless VHDL-2008 lexer, concrete syntax tree and design-unit index.
+//!
+//! Modules are layered and each imports only modules of earlier layers, as
+//! `tests/layering.rs` enforces: `base`, the syntax layer (`lexer`, `syntax`,
+//! `parser`), `db`, `index`, `hir`, `resolve`, `ty`, `infer`, `ir`, `eval`,
+//! `validate` and `elab`, then the older `session` and `binding` prototype,
+//! then `dump` and `api`. See docs/decisions/0010-semantic-architecture.md.
 use std::ops::Range;
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId(pub u32);
 
 #[derive(Debug, Copy, Clone)]
@@ -50,3 +56,17 @@ pub use parser::{
 mod session;
 pub use session::{Analysis, IndexedEntity, Session};
 pub mod binding;
+
+pub mod api;
+pub mod base;
+mod db;
+pub mod dump;
+mod elab;
+mod eval;
+mod hir;
+pub mod index;
+mod infer;
+mod ir;
+mod resolve;
+mod ty;
+mod validate;

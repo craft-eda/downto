@@ -1,0 +1,230 @@
+//! Minimal host for the in-memory front end.
+mod lsp;
+use downto::{Session, Source, SourceId, api, binding::Base, dump, lex, parse};
+use std::ffi::{OsStr, OsString};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// Source text: UTF-8 when the bytes are valid UTF-8, otherwise ISO 8859-1
+/// with each byte one character. Offsets count bytes of the decoded UTF-8
+/// text, so a Latin-1 letter above 0x7F spans two.
+fn read_source(path: &Path) -> io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|e| e.into_bytes().iter().map(|&b| char::from(b)).collect()))
+}
+
+fn run(path: &Path, command: &str) -> io::Result<ExitCode> {
+    let text = read_source(path)?;
+    let source = Source {
+        id: SourceId(0),
+        text: &text,
+    };
+    let mut stdout = BufWriter::new(io::stdout().lock());
+    let mut checked = None;
+    let diagnostics = if command == "check" {
+        let mut session = Session::default();
+        session.set_source(source.id, text.as_str());
+        let bindings = session
+            .bind(&[(source.id, "work")])
+            .expect("one known source");
+        for expr in &bindings.expressions {
+            let ty = match &expr.expected.base {
+                Base::Integer => "integer".to_string(),
+                Base::Declared(span) => {
+                    format!("{}@{}", &text[span.range.clone()], span.range.start)
+                }
+            };
+            let decision = expr
+                .resolution
+                .map_or_else(|| "Unresolved".to_owned(), |r| format!("{r:?}"));
+            writeln!(stdout, "{:?} {decision} : {ty}", expr.span.range)?;
+        }
+        let result = bindings.diagnostics.clone();
+        checked = Some(bindings);
+        result
+    } else if command == "tree" {
+        let result = parse(source);
+        write!(stdout, "{}", downto::syntax::dump(&result.tree))?;
+        result.diagnostics
+    } else if command == "parse" {
+        let result = parse(source);
+        for unit in result.units {
+            write!(
+                stdout,
+                "{:?} {:?} {}",
+                unit.span.range, unit.kind, unit.name
+            )?;
+            if let Some(target) = unit.entity {
+                write!(stdout, " of ")?;
+                if let Some(lib) = unit.entity_library {
+                    write!(stdout, "{}.", lib.text)?;
+                }
+                write!(stdout, "{}", target.text)?;
+            }
+            writeln!(stdout)?;
+        }
+        result.diagnostics
+    } else {
+        let result = lex(source);
+        for token in result.tokens {
+            write!(stdout, "{:?} {:?}", token.span.range, token.kind)?;
+            if !token.kind.is_trivia() {
+                write!(stdout, " ")?;
+                for c in text[token.span.range].chars() {
+                    if c.is_control() {
+                        write!(stdout, "{}", c.escape_default())?;
+                    } else {
+                        write!(stdout, "{c}")?;
+                    }
+                }
+            }
+            writeln!(stdout)?;
+        }
+        result.diagnostics
+    };
+    stdout.flush()?;
+
+    let mut stderr = io::stderr().lock();
+    for diagnostic in &diagnostics {
+        writeln!(
+            stderr,
+            "{}:{:?}: error[{}]: {}",
+            path.display(),
+            diagnostic.span.range,
+            diagnostic.code,
+            diagnostic.message
+        )?;
+        if let Some(b) = &checked {
+            for (note, site) in b.related_types(diagnostic) {
+                writeln!(stderr, "{}:{:?}: note: {note}", path.display(), site.range)?;
+            }
+        }
+    }
+    Ok(if diagnostics.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// `[LIB=]PATH`: a library prefix is a basic identifier before `=`.
+fn library_and_path(arg: &OsStr) -> (String, PathBuf) {
+    if let Some((lib, path)) = arg.to_str().and_then(|a| a.split_once('='))
+        && lib.starts_with(|c: char| c.is_ascii_alphabetic())
+        && lib.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return (lib.to_ascii_lowercase(), PathBuf::from(path));
+    }
+    ("work".to_owned(), PathBuf::from(arg))
+}
+
+/// `downto units [--assume-lib NAME]... [--] [LIB=]PATH...`
+fn units(args: &[OsString]) -> Result<ExitCode, String> {
+    let mut external: Vec<String> = Vec::new();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut options = true;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str();
+        if options && text == Some("--") {
+            options = false;
+        } else if options && text == Some("--assume-lib") {
+            let lib = args.next().ok_or("--assume-lib needs a library name")?;
+            let lib = lib.to_str().ok_or("--assume-lib needs a UTF-8 name")?;
+            external.push(lib.to_owned());
+        } else if let Some(lib) = text
+            .filter(|_| options)
+            .and_then(|t| t.strip_prefix("--assume-lib="))
+        {
+            external.push(lib.to_owned());
+        } else if options && arg.as_encoded_bytes().starts_with(b"-") {
+            return Err(format!("unknown option {}", arg.to_string_lossy()));
+        } else {
+            files.push(library_and_path(arg));
+        }
+    }
+    if files.is_empty() {
+        return Err("no source files".to_owned());
+    }
+    let external: Vec<&str> = external.iter().map(String::as_str).collect();
+    let mut session = api::Session::default();
+    session.set_external_libraries(&external);
+    // A file named again for the same library, under any spelling of its
+    // path, is read once, at its first position.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut paths = Vec::new();
+    for (library, path) in files {
+        let shown = path.to_string_lossy().into_owned();
+        let fail = |e: io::Error| format!("{shown}: {e}");
+        let canonical = std::fs::canonicalize(&path).map_err(fail)?;
+        if !seen.insert((library.clone(), canonical)) {
+            continue;
+        }
+        let text = read_source(&path).map_err(fail)?;
+        session.set_file(SourceId(paths.len() as u32), &shown, &library, text);
+        paths.push(shown);
+    }
+    let report = session.units();
+    let write = || -> io::Result<()> {
+        let mut stdout = BufWriter::new(io::stdout().lock());
+        stdout.write_all(dump::units(&report).as_bytes())?;
+        stdout.flush()?;
+        let mut stderr = io::stderr().lock();
+        for (path, d) in &report.diagnostics {
+            writeln!(
+                stderr,
+                "{path}:{:?}: {}[{}]: {}",
+                d.span.range, d.severity, d.code, d.message
+            )?;
+            for (span, note) in &d.related {
+                let path = paths
+                    .get(span.source.0 as usize)
+                    .map_or("?", String::as_str);
+                writeln!(stderr, "{path}:{:?}: note: {note}", span.range)?;
+            }
+        }
+        Ok(())
+    };
+    write().map_err(|e| e.to_string())?;
+    Ok(if report.diagnostics.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>\n       downto units [--assume-lib LIB]... [--] [LIB=]PATH...\n       downto lsp";
+
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let command = args.first().and_then(|a| a.to_str());
+    match (command, args.len()) {
+        (Some("lsp"), 1) => {
+            return lsp::run().unwrap_or_else(|e| {
+                eprintln!("downto: {e}");
+                ExitCode::from(2)
+            });
+        }
+        (Some("units"), _) => match units(&args[1..]) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
+        (Some(command @ ("lex" | "parse" | "tree" | "check")), 2) => {
+            let path = Path::new(&args[1]);
+            match run(path, command) {
+                Ok(status) => return status,
+                Err(error) => {
+                    let _ = writeln!(io::stderr(), "downto: {}: {error}", path.display());
+                }
+            }
+        }
+        _ => {
+            let _ = writeln!(io::stderr(), "{USAGE}");
+        }
+    }
+    ExitCode::from(2)
+}

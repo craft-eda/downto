@@ -4,10 +4,12 @@
 //! process the corpus. The manifest loader lives in `common/corpus.rs`.
 mod common;
 
-use common::corpus::{corpus_dir, designs};
-use downto::{Source, SourceId, lex};
+use common::corpus::{Design, corpus_dir, designs};
+use downto::api::{Dependency, IndexReport, Lookup, Session, UnitKind};
+use downto::{Source, SourceId, dump, lex, parse};
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 fn vhdl_files(dir: &Path, found: &mut BTreeSet<String>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -129,6 +131,146 @@ fn lexer_round_trips_every_file() {
                 file.path,
                 file.text.len()
             ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn corpus_parses_cleanly_and_reprints() {
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for file in designs().iter().flat_map(|d| &d.files) {
+        count += 1;
+        let r = parse(Source {
+            id: SourceId(0),
+            text: &file.text,
+        });
+        if r.tree.text() != file.text {
+            failures.push(format!("{}: reprint differs", file.path));
+        }
+        for d in &r.diagnostics {
+            failures.push(format!(
+                "{}:{:?}: {} {}",
+                file.path, d.span.range, d.code, d.message
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{count} corpus files, {} problems:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// Index a design with its files in the given order, STD and IEEE external.
+fn index(design: &Design, order: &[usize]) -> (Session, Arc<IndexReport>) {
+    let mut session = Session::default();
+    session.set_external_libraries(&["std", "ieee"]);
+    for (id, &i) in order.iter().enumerate() {
+        let file = &design.files[i];
+        session.set_file(
+            SourceId(id as u32),
+            &file.path,
+            &file.library,
+            file.text.as_str(),
+        );
+    }
+    let report = session.units();
+    (session, report)
+}
+
+/// Every design indexes without diagnostics, every top names an entity or a
+/// configuration, and the manifest's analysis order respects every
+/// dependency the index finds, as does the index's own order.
+#[test]
+fn corpus_units_index_cleanly() {
+    let mut failures = Vec::new();
+    let designs = designs();
+    for design in &designs {
+        let natural: Vec<usize> = (0..design.files.len()).collect();
+        let (session, report) = index(design, &natural);
+        for (path, d) in &report.diagnostics {
+            failures.push(format!(
+                "{}: {path}:{:?}: {} {}",
+                design.name, d.span.range, d.code, d.message
+            ));
+        }
+        for top in &design.tops {
+            match session.lookup(&top.library, &top.unit) {
+                Lookup::Found(id)
+                    if matches!(id.kind, UnitKind::Entity | UnitKind::Configuration) => {}
+                other => failures.push(format!(
+                    "{}: top {}.{} is {other:?}",
+                    design.name, top.library, top.unit
+                )),
+            }
+        }
+        // Manifest position of each unit: file index, then offset.
+        let position = |i: usize| (report.units[i].file.0, report.units[i].range.start);
+        let mut rank = vec![0; report.units.len()];
+        for (r, &i) in report.order.iter().enumerate() {
+            rank[i] = r;
+        }
+        for (u, unit) in report.units.iter().enumerate() {
+            for dep in &unit.deps {
+                let Dependency::Unit(id) = dep else { continue };
+                for (d, _) in report.units.iter().enumerate().filter(|(_, x)| x.id == *id) {
+                    if position(d) >= position(u) {
+                        failures.push(format!(
+                            "{}: manifest analyses {} before its dependency {id}",
+                            design.name, unit.id
+                        ));
+                    }
+                    if rank[d] >= rank[u] {
+                        failures.push(format!(
+                            "{}: order puts {} before its dependency {id}",
+                            design.name, unit.id
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} designs, {} problems:\n{}",
+        designs.len(),
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// A deterministic permutation of `0..n` for each seed.
+fn permutation(n: usize, seed: u64) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..n).collect();
+    let mut state = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    for i in (1..n).rev() {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        order.swap(i, (state >> 33) as usize % (i + 1));
+    }
+    order
+}
+
+/// Permuting the source order of any corpus design leaves the dump unchanged.
+#[test]
+fn corpus_units_dump_ignores_file_order() {
+    let mut failures = Vec::new();
+    for design in &designs() {
+        let n = design.files.len();
+        let natural: Vec<usize> = (0..n).collect();
+        let expected = dump::units(&index(design, &natural).1);
+        let mut orders = vec![natural.iter().rev().copied().collect::<Vec<_>>()];
+        orders.extend((1..=3).map(|seed| permutation(n, seed)));
+        for order in orders {
+            if dump::units(&index(design, &order).1) != expected {
+                failures.push(format!("{}: dump differs for order {order:?}", design.name));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

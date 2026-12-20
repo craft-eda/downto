@@ -1,0 +1,5 @@
+-- A file without design units yields empty output and exit status 0.
+-- RUN: downto units empty.vhd | FileCheck --allow-empty %s
+-- CHECK-NOT: {{[a-z]+}}
+-- FILE: empty.vhd
+-- nothing here
