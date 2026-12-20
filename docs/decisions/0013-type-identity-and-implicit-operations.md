@@ -17,6 +17,12 @@ Decision:
 - Language items are the root declarations of the named types in STD.STANDARD, and STD_ULOGIC and STD_ULOGIC_VECTOR in IEEE.STD_LOGIC_1164. They are found by declaration and never by visibility. STANDARD is looked up once per project. An IEEE item is recognised from its own declaration, so designs that do not use IEEE never index it.
 - The implicit operations of a type are a function of its class, its element and index types and whether it or its element is a language item, as the specification lists. They are computed on demand per type and are not written as source.
 - Hiding by profile is a query over a candidate set at a place. It compares base type profiles and applies the region, explicit-over-implicit and use-clause rules of LRM 12.3 and 12.4. Name resolution keeps its non-hiding candidate sets. Expression typing will consume the query.
+- Use clauses follow the three cases of LRM 12.4, quoted from IEEE 1076-2008:
+  - a) "A potentially visible declaration is not made directly visible if the place considered is within the immediate scope of a homograph of the declaration."
+  - b) "If two potentially visible declarations are homographs and one is explicitly declared and the other is implicitly declared, then the implicit declaration is not made directly visible."
+  - c) "Potentially visible declarations that have the same designator and that are not covered by case b) are not made directly visible unless each of them is either an enumeration literal specification or the declaration of a subprogram."
+
+  The query hides by profile, so it sees only subprograms, enumeration literals and predefined operations. Case c) therefore never removes one of them: two explicit homographs imported from different declarations both stay visible, and a call that cannot choose between them is ambiguous where it is made. NVC 1.23.1 and GHDL 6.1.0 both accept such a pair when a named association picks one, and both reject a call that both match.
 - A unit reads the types of other units' declarations through a per-declaration query. Edits to initial values and bodies therefore stop at the edited unit.
 
 Consequences:
@@ -25,5 +31,5 @@ Consequences:
 - `--std=none` designs can declare BOOLEAN or INTEGER without becoming the language types. Their relations then have no result type to name.
 - Implicit operations cost nothing for types whose operations are never asked for. They print with the type in `downto types`.
 - Inserting a homograph type before an existing one renumbers its key, as for every declaration.
-- Generic types inside an uninstantiated unit are interface types. Substituting actuals is left to a later stage. Until then the members of an instance keep the generic type.
+- Generic types inside an uninstantiated unit are interface types. Substituting actuals is left to a later stage. Until then the members of an instance keep the generic type. That type's class is unknown, so checks that depend on it are skipped and never reported.
 - This decision supersedes [0004](0004-type-identity.md) for the type stage. `downto check` keeps 0004's snapshot-local identity for its subset until expression typing replaces it.

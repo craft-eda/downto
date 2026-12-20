@@ -472,6 +472,59 @@ fn package_chains_type_in_linear_work() {
     }
 }
 
+/// Hiding by profile looks up each candidate's homographs once: an
+/// operator of many types, and one profile imported from many packages,
+/// cost work linear in the candidates.
+#[test]
+fn hiding_by_profile_is_linear_in_the_candidates() {
+    for n in [100usize, 1_000] {
+        // `=` of n types, each with its own signature.
+        let mut src = String::from("package p is\n");
+        for i in 0..n {
+            src.push_str(&format!("  type t{i} is (a{i}, b{i});\n"));
+        }
+        src.push_str("end package;\n");
+        let s = session(&[("p.vhd", "work", &src)]);
+        s.take_executions();
+        let out = text(&s.types(false, &["\"=\""]));
+        let visible = out.lines().filter(|l| l.trim_start().starts_with("visible")).count();
+        assert!(visible > n, "{n}: {visible}");
+        let runs = s.take_executions();
+        let lookups = runs.get("homograph_lookup").copied().unwrap_or(0);
+        assert!(lookups <= n + 64, "{n}: {runs:?}");
+        assert!(
+            runs.get("implicit_ops").copied().unwrap_or(0) <= n + 64,
+            "{n}: {runs:?}"
+        );
+
+        // One function profile imported from n packages: n homographs that
+        // all stay visible (LRM 12.4 c).
+        let mut files = Vec::new();
+        let mut user = String::new();
+        for i in 0..n {
+            files.push((
+                format!("q{i}.vhd"),
+                format!("package q{i} is function f(x : integer) return integer; end;"),
+            ));
+            user.push_str(&format!("use work.q{i}.all; "));
+        }
+        user.push_str("package u is end;");
+        files.push(("u.vhd".to_owned(), user));
+        let refs: Vec<(&str, &str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), "work", t.as_str()))
+            .collect();
+        let s = session(&refs);
+        s.take_executions();
+        let out = text(&s.types(false, &["f"]));
+        assert!(!out.contains("hidden"), "{out}");
+        let runs = s.take_executions();
+        let lookups = runs.get("homograph_lookup").copied().unwrap_or(0);
+        // The probe of `u` sees n candidates; each package sees its own.
+        assert!(lookups <= 3 * n, "{n}: {runs:?}");
+    }
+}
+
 /// Long subtype chains and wide types type in one pass without deep
 /// recursion: each declaration is computed once.
 #[test]

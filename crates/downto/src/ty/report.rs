@@ -129,10 +129,23 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool, probe: &[Name]) -> T
             let mut diags = Vec::new();
             for arena in arenas(db, unit) {
                 r.arena(arena, &mut lines, &mut diags);
+                if !is_bundled && let Some(label) = r.body_label(arena) {
+                    let scope = ScopeId {
+                        arena,
+                        region: ItemTree::ROOT,
+                    };
+                    for name in probe {
+                        r.probe(scope, Some(&label), name, &mut lines);
+                    }
+                }
             }
             if !is_bundled {
+                let scope = ScopeId {
+                    arena: Arena::Unit(unit),
+                    region: ItemTree::ROOT,
+                };
                 for name in probe {
-                    r.probe(name, &mut lines);
+                    r.probe(scope, None, name, &mut lines);
                 }
             }
             for d in diags {
@@ -617,15 +630,27 @@ impl<'a> Render<'a> {
         out
     }
 
-    /// The overload set of `name` at the end of the unit's declarative
-    /// region.
-    fn probe(&mut self, name: &Name, lines: &mut Vec<String>) {
-        let scope = ScopeId {
-            arena: Arena::Unit(self.unit),
-            region: ItemTree::ROOT,
+    /// The path of the declaration of a labelled process or subprogram
+    /// body, which names the place of its probes.
+    fn body_label(&mut self, arena: Arena) -> Option<String> {
+        let Arena::Body(b @ (BodyId::Process(..) | BodyId::Subprogram(..))) = arena else {
+            return None;
         };
+        let scope = hir::body_scope(self.db, b);
+        let d = scope.decl?;
+        let parent = scope.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
+        let key = super::arena::table(self.db, parent).key(d).cloned()?;
+        Some(self.path(&key))
+    }
+
+    /// The overload set of `name` at the end of a region: the unit's
+    /// declarative region, or the local declarations of a body.
+    fn probe(&mut self, scope: ScopeId, at: Option<&str>, name: &Name, lines: &mut Vec<String>) {
         let set = overloads_at(self.db, self.project, scope, Pos::END, name);
-        lines.push(format!("overloads {name}"));
+        lines.push(match at {
+            Some(at) => format!("overloads {name} in {at}"),
+            None => format!("overloads {name}"),
+        });
         let mut group: Vec<String> = Vec::new();
         for e in &set.visible {
             group.push(format!("  visible {}", self.entry(e)));
@@ -634,7 +659,6 @@ impl<'a> Render<'a> {
             let what = self.entry(e);
             group.push(match why {
                 Hidden::By(o) => format!("  hidden {what} by {}", self.overload(o)),
-                Hidden::Conflict(o) => format!("  conflict {what} with {}", self.overload(o)),
             });
         }
         for d in &set.other {

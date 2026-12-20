@@ -14,9 +14,9 @@
 //!   use clause would make potentially visible (12.4 a);
 //! - of two potentially visible homographs, an explicit declaration hides
 //!   a predefined operation (12.4 b);
-//! - two different potentially visible explicit homographs hide each
-//!   other, so neither is visible: a real conflict, which is an error
-//!   where overload resolution would need either (12.4).
+//! - potentially visible subprograms and enumeration literals stay
+//!   directly visible together even when they are homographs (12.4 c):
+//!   which one a call means is decided by overload resolution at the call.
 //!
 //! Candidates without a known profile are never hidden and hide nothing.
 use super::arena::decl_type;
@@ -24,7 +24,9 @@ use super::implicit::implicit_ops;
 use super::model::*;
 use crate::base::Name;
 use crate::db::{Db, Project};
-use crate::resolve::{Def, Pos, ScopeId, resolve_name_query};
+use crate::hir::{self, BodyId, ItemTree, RegionId};
+use crate::resolve::{Arena, DeclKey, Def, Pos, RegionSeg, ScopeId, resolve_name_query};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// One overloadable candidate after expanding predefined operations.
@@ -42,9 +44,6 @@ pub struct Entry {
 pub enum Hidden {
     /// By this homograph.
     By(Overload),
-    /// By a potentially visible explicit homograph from another
-    /// declaration: the two hide each other.
-    Conflict(Overload),
 }
 
 /// The candidates of an overload set that stay visible, and those that do
@@ -77,13 +76,17 @@ pub fn hide_by_profile_query(
     db.note_execution("hide_by_profile");
     let mut out = Overloads::default();
     let mut entries: Vec<Entry> = Vec::new();
-    let push = |e: Entry, entries: &mut Vec<Entry>| {
+    let mut seen: HashMap<Overload, usize> = HashMap::new();
+    let mut others: HashSet<Def> = HashSet::new();
+    let mut push = |e: Entry, entries: &mut Vec<Entry>| {
         // The same declaration seen twice keeps its strongest visibility.
-        if let Some(x) = entries.iter_mut().find(|x| x.overload == e.overload) {
+        if let Some(&i) = seen.get(&e.overload) {
+            let x = &mut entries[i];
             if stronger(e.visibility, x.visibility) {
                 x.visibility = e.visibility;
             }
         } else {
+            seen.insert(e.overload.clone(), entries.len());
             entries.push(e);
         }
     };
@@ -99,7 +102,7 @@ pub fn hide_by_profile_query(
                     }),
                     DeclTy::Untyped(_) => None,
                     _ => {
-                        if !out.other.contains(&c.def) {
+                        if others.insert(c.def.clone()) {
                             out.other.push(c.def.clone());
                         }
                         continue;
@@ -132,25 +135,35 @@ pub fn hide_by_profile_query(
                 }
             }
             other => {
-                if !out.other.contains(other) {
+                if others.insert(other.clone()) {
                     out.other.push(other.clone());
                 }
             }
         }
     }
+    // Only homographs can hide each other, so candidates are grouped by
+    // signature, and each group is summarised once: its deepest direct
+    // declaration, the first explicit declaration at each depth, the first
+    // direct and the first explicit imported declaration. Each candidate
+    // then looks up its hider in constant time, so the work is linear in
+    // the candidates however many homographs a group holds.
+    let mut groups: HashMap<&Signature, Group> = HashMap::new();
     for (i, e) in entries.iter().enumerate() {
-        let mut reason = None;
-        for (j, h) in entries.iter().enumerate() {
-            if i == j || e.signature.is_none() || e.signature != h.signature {
-                continue;
-            }
-            if let Some(r) = hides(h, e) {
-                reason = Some(r);
-                break;
-            }
+        if let Some(sig) = &e.signature {
+            groups.entry(sig).or_default().add(i, e);
         }
-        match reason {
-            Some(r) => out.hidden.push((e.clone(), r)),
+    }
+    for e in &entries {
+        let hider = e
+            .signature
+            .as_ref()
+            .and_then(|s| groups.get(s))
+            .and_then(|g| g.hider(e));
+        db.note_execution("homograph_lookup");
+        match hider {
+            Some(j) => out
+                .hidden
+                .push((e.clone(), Hidden::By(entries[j].overload.clone()))),
             None => out.visible.push(e.clone()),
         }
     }
@@ -165,28 +178,67 @@ fn stronger(a: Visibility, b: Visibility) -> bool {
     }
 }
 
-/// Whether homograph `h` hides `e`, and how.
-fn hides(h: &Entry, e: &Entry) -> Option<Hidden> {
-    let by = || Some(Hidden::By(h.overload.clone()));
-    match (h.visibility, e.visibility) {
-        (Visibility::Direct(a), Visibility::Direct(b)) if a > b => by(),
-        (Visibility::Direct(a), Visibility::Direct(b)) if a == b && h.explicit && !e.explicit => {
-            by()
+/// The homographs of one signature, summarised for hiding (LRM 12.3,
+/// 12.4).
+#[derive(Default)]
+struct Group {
+    /// The first direct declaration of the deepest region, with its depth.
+    deepest: Option<(u32, usize)>,
+    /// The first explicit direct declaration of each depth.
+    explicit_at: HashMap<u32, usize>,
+    /// The first direct declaration.
+    direct: Option<usize>,
+    /// The first explicit imported declaration.
+    explicit_imported: Option<usize>,
+}
+
+impl Group {
+    fn add(&mut self, i: usize, e: &Entry) {
+        match e.visibility {
+            Visibility::Direct(d) => {
+                if self.deepest.is_none_or(|(x, _)| d > x) {
+                    self.deepest = Some((d, i));
+                }
+                if e.explicit {
+                    self.explicit_at.entry(d).or_insert(i);
+                }
+                self.direct.get_or_insert(i);
+            }
+            Visibility::Imported => {
+                if e.explicit {
+                    self.explicit_imported.get_or_insert(i);
+                }
+            }
         }
-        (Visibility::Direct(_), Visibility::Imported) => by(),
-        (Visibility::Imported, Visibility::Imported) => match (h.explicit, e.explicit) {
-            (true, false) => by(),
-            (true, true) => Some(Hidden::Conflict(h.overload.clone())),
-            _ => None,
-        },
-        _ => None,
+    }
+
+    /// The homograph that hides `e`, if any:
+    ///
+    /// - a declaration of a deeper region hides one of an enclosing region;
+    /// - in one region an explicit declaration hides a predefined operation;
+    /// - a direct declaration hides every imported homograph (12.4 a);
+    /// - of imported homographs an explicit declaration hides a predefined
+    ///   operation (12.4 b), and explicit ones all stay visible (12.4 c).
+    fn hider(&self, e: &Entry) -> Option<usize> {
+        match e.visibility {
+            Visibility::Direct(b) => match self.deepest {
+                Some((a, j)) if a > b => Some(j),
+                _ if !e.explicit => self.explicit_at.get(&b).copied(),
+                _ => None,
+            },
+            Visibility::Imported => self
+                .direct
+                .or(if e.explicit { None } else { self.explicit_imported }),
+        }
     }
 }
 
 /// The overload set of `name` at a place, as name resolution collects it,
-/// after hiding by profile. Declarations of the place's arena and of the
-/// regions around it count as direct, the deeper the region the stronger;
-/// declarations that use clauses make visible count as imported.
+/// after hiding by profile. Declarations of the regions around the place
+/// count as direct, ranked by how deeply their region is nested: the
+/// region path within the arena plus the nesting of the arena's body in
+/// the bodies and regions around it. Declarations that use clauses make
+/// visible count as imported.
 pub fn overloads_at(
     db: &dyn Db,
     project: Project,
@@ -195,23 +247,9 @@ pub fn overloads_at(
     name: &Name,
 ) -> Arc<Overloads> {
     let v = resolve_name_query(db, project, scope, pos, name.clone());
-    let place = super::arena::table(db, scope.arena);
-    let here: Arc<[crate::resolve::RegionSeg]> = place
-        .region_paths
-        .get(scope.region.0 as usize)
-        .cloned()
-        .unwrap_or_else(|| Arc::from(Vec::new()));
+    let frames = frames(db, scope);
     let unit = scope.arena.unit();
-    // A secondary unit shares the declarative region of its primary unit
-    // (LRM 12.1), so their root declarations are at the same depth.
-    let depth = |k: &crate::resolve::DeclKey| -> u32 {
-        let own = match k.arena {
-            crate::resolve::Arena::Body(_) => 2000,
-            crate::resolve::Arena::Unit(u) if u == unit || extends(db, unit, u) => 1000,
-            _ => 0,
-        };
-        own + k.region.len() as u32
-    };
+    let depth = |k: &DeclKey| arena_depth(db, k.arena, 0) + k.region.len() as u32;
     let mut candidates = Vec::new();
     for d in &v.direct {
         let visibility = match d {
@@ -234,13 +272,14 @@ pub fn overloads_at(
             continue;
         };
         // A predefined operation is direct when its type is declared in a
-        // region around the place: in the place's own unit on its region
-        // path, or at the root of the unit the place's unit extends.
+        // region around the place, or at the root of the unit the place's
+        // unit extends.
         let enclosing = k.instance.is_none()
-            && match k.arena {
-                crate::resolve::Arena::Unit(u) if u == unit => here.starts_with(&k.region),
-                a => a == scope.arena || (k.region.is_empty() && extends(db, unit, a.unit())),
-            };
+            && (frames
+                .iter()
+                .any(|(a, path)| *a == k.arena && path.starts_with(&k.region))
+                || matches!(k.arena, Arena::Unit(p)
+                    if k.region.is_empty() && extends(db, unit, p)));
         candidates.push(Candidate {
             def: d.clone(),
             visibility: if enclosing {
@@ -251,6 +290,73 @@ pub fn overloads_at(
         });
     }
     hide_by_profile(db, project, name, &candidates)
+}
+
+/// The region path of `region` in `arena`.
+fn region_path(db: &dyn Db, arena: Arena, region: RegionId) -> Arc<[RegionSeg]> {
+    super::arena::table(db, arena)
+        .region_paths
+        .get(region.0 as usize)
+        .cloned()
+        .unwrap_or_else(|| Arc::from(Vec::new()))
+}
+
+/// Where the local declarations of a body continue: the arena and region
+/// that enclose them, as name resolution chains them. None for a unit and
+/// for the concurrent statement part, whose declarations are the unit's.
+fn body_parent(db: &dyn Db, arena: Arena) -> Option<(Arena, RegionId)> {
+    let Arena::Body(b) = arena else {
+        return None;
+    };
+    let scope = hir::body_scope(db, b);
+    let u = b.unit();
+    let parent = scope.parent.map_or(Arena::Unit(u), Arena::Body);
+    let region = match (b, scope.decl) {
+        (BodyId::Concurrent(_), _) => return None,
+        (BodyId::Process(_, ast), Some(_)) => {
+            tree_of(db, parent, |t| t.region_of_ast(ast)).unwrap_or(scope.region)
+        }
+        (BodyId::Subprogram(..), Some(d)) => {
+            tree_of(db, parent, |t| t.decl(d).region).unwrap_or(scope.region)
+        }
+        _ => scope.region,
+    };
+    Some((parent, region))
+}
+
+fn tree_of<T>(db: &dyn Db, arena: Arena, f: impl FnOnce(&ItemTree) -> T) -> T {
+    match arena {
+        Arena::Unit(u) => f(&hir::item_tree(db, u)),
+        Arena::Body(b) => f(&hir::body(db, b).locals),
+    }
+}
+
+/// How deeply the root of an arena is nested: zero for a unit, and for a
+/// body one more than the depth of the region its declarations continue.
+fn arena_depth(db: &dyn Db, arena: Arena, guard: u32) -> u32 {
+    match body_parent(db, arena) {
+        Some((parent, region)) if guard < 256 => {
+            arena_depth(db, parent, guard + 1) + region_path(db, parent, region).len() as u32 + 1
+        }
+        _ => 0,
+    }
+}
+
+/// The arenas and region paths around a place, innermost first.
+fn frames(db: &dyn Db, scope: ScopeId) -> Vec<(Arena, Arc<[RegionSeg]>)> {
+    let mut out = vec![(scope.arena, region_path(db, scope.arena, scope.region))];
+    let mut arena = scope.arena;
+    while let Some((parent, region)) = body_parent(db, arena) {
+        if out.len() > 256 {
+            break;
+        }
+        out.push((parent, region_path(db, parent, region)));
+        arena = parent;
+    }
+    if let Arena::Body(BodyId::Concurrent(u)) = arena {
+        out.push((Arena::Unit(u), Arc::from(Vec::new())));
+    }
+    out
 }
 
 /// Whether `unit` is a secondary unit of `primary`.
