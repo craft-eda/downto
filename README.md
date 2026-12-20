@@ -103,6 +103,18 @@ Run `cargo run --quiet -- check crates/downto/tests/fixtures/expressions.vhd`. T
 
 For a uniquely resolved expression, each entry in `Expression::decisions` corresponds to the same index in `Initializer::nodes`. The root is last. A missing decision base denotes a universal integer. Use `Bindings::definition_at` on nested names to navigate to the selected declarations.
 
+## VHDL corpus
+
+[crates/downto/tests/corpus](crates/downto/tests/corpus) holds original VHDL-2008 designs that every pipeline stage is tested against. [manifest.txt](crates/downto/tests/corpus/manifest.txt) lists each design's sources in analysis order with their logical libraries and the units to elaborate, optionally with generic overrides. `cargo test --test corpus` checks the manifest and runs each stage's per-design assertions.
+
+Every design must analyse and elaborate with the pinned reference tools. CI does not install them. Run the check locally with Nix.
+
+```sh
+nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c tools/corpus.sh
+```
+
+The script prints one PASS or FAIL line per tool and step and exits non-zero on any failure. Pass design names to check a subset. Set `TOOLS=nvc` to use one tool.
+
 ## Design
 
 - [Founding specification](docs/spec.md)
