@@ -77,7 +77,7 @@ fn corpus_types_cleanly() {
         metrics_line(&total)
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(designs.len(), 75);
+    assert_eq!(designs.len(), 125);
     assert!(total.typed > 5_000, "{total:?}");
 }
 
