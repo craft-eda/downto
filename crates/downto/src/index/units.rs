@@ -2,7 +2,7 @@
 use super::{AstIdMap, FileAstId, Issue, Loc, Site, UnitId, UnitKind, UnitSource, code};
 use crate::Kind;
 use crate::base::Name;
-use crate::db::{Db, Origin, Project, Shared, SourceFile, parse, shared};
+use crate::db::{Db, ManifestUnit, Origin, Project, Shared, SourceFile, parse, shared};
 use crate::syntax::ast::{self, AstNode, LibraryUnit};
 use crate::syntax::{SyntaxKind, SyntaxNode};
 use std::collections::BTreeMap;
@@ -357,6 +357,81 @@ fn duplicates(issues: &mut Vec<Issue>, id: &UnitId, entries: &[Entry]) {
     }
 }
 
+/// What [`library_units`] needs of one design unit of a file.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Declared {
+    pub kind: UnitKind,
+    pub name: Name,
+    pub ast: FileAstId,
+    pub ordinal: u32,
+    /// The entity of an architecture.
+    pub entity: Option<Target>,
+}
+
+impl Declared {
+    pub(crate) fn of_stub(stub: &UnitStub) -> Self {
+        Self {
+            kind: stub.kind,
+            name: stub.name.clone(),
+            ast: stub.ast,
+            ordinal: stub.ordinal,
+            entity: stub
+                .target
+                .clone()
+                .filter(|_| stub.kind == UnitKind::Architecture),
+        }
+    }
+}
+
+/// The design units of a file as its manifest lists them, in source order,
+/// or `None` if it lists a node kind that is not a design unit.
+pub(crate) fn from_manifest(manifest: &[ManifestUnit]) -> Option<Vec<Declared>> {
+    let mut seen: BTreeMap<(SyntaxKind, &Name), u32> = BTreeMap::new();
+    manifest
+        .iter()
+        .enumerate()
+        .map(|(ordinal, unit)| {
+            let kind = match unit.kind {
+                SyntaxKind::EntityDeclaration => UnitKind::Entity,
+                SyntaxKind::ArchitectureBody => UnitKind::Architecture,
+                SyntaxKind::PackageDeclaration => UnitKind::Package,
+                SyntaxKind::PackageBody => UnitKind::PackageBody,
+                SyntaxKind::PackageInstantiation => UnitKind::PackageInstance,
+                SyntaxKind::ConfigurationDeclaration => UnitKind::Configuration,
+                SyntaxKind::ContextDeclaration => UnitKind::Context,
+                _ => return None,
+            };
+            let nth = seen.entry((unit.kind, &unit.name)).or_default();
+            let ast = FileAstId::of_unit(unit.kind, unit.name.as_str(), *nth);
+            *nth += 1;
+            Some(Declared {
+                kind,
+                name: unit.name.clone(),
+                ast,
+                ordinal: ordinal as u32,
+                entity: unit.entity.clone().map(|name| Target {
+                    library: None,
+                    name,
+                }),
+            })
+        })
+        .collect()
+}
+
+/// The design units of a file: from the manifest of a bundled file, which
+/// spares parsing it, or else from [`file_units`].
+fn declared(db: &dyn Db, file: SourceFile) -> Vec<Declared> {
+    file.manifest(db)
+        .and_then(|m| from_manifest(&m))
+        .unwrap_or_else(|| {
+            file_units(db, file)
+                .units
+                .iter()
+                .map(Declared::of_stub)
+                .collect()
+        })
+}
+
 /// All units analysed into `library`.
 #[salsa::tracked(returns(clone))]
 pub fn library_units(db: &dyn Db, project: Project, library: Name) -> Arc<UnitMap> {
@@ -368,7 +443,7 @@ pub fn library_units(db: &dyn Db, project: Project, library: Name) -> Arc<UnitMa
         }
         let path = file.path(db);
         let bundled = matches!(file.origin(db), Origin::Bundled(_));
-        for stub in &file_units(db, file).units {
+        for stub in declared(db, file) {
             let entry = Entry {
                 bundled,
                 kind: stub.kind,
@@ -381,7 +456,7 @@ pub fn library_units(db: &dyn Db, project: Project, library: Name) -> Arc<UnitMa
             };
             match stub.kind {
                 UnitKind::Architecture => {
-                    let Some(target) = &stub.target else { continue };
+                    let Some(target) = &stub.entity else { continue };
                     if let Some(prefix) = &target.library
                         && prefix.as_str() != "work"
                         && *prefix != library
