@@ -177,6 +177,51 @@ fn phase_counts(lines: &[String], tool: &str) -> String {
     out
 }
 
+/// Checks that an `expect` pattern stays inside the subset of POSIX extended
+/// regular expressions that the regex crate reads the same way: literal
+/// text, metacharacters escaped with `\`, `.*`, and bracket expressions of
+/// plain characters and ranges, optionally followed by `+`.
+#[cfg(test)]
+fn portable_pattern(pattern: &str) -> Result<(), String> {
+    const META: &str = ".[](){}*+?|^$\\";
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(m) if META.contains(m) => {}
+                other => {
+                    return Err(format!(
+                        "escape \\{}",
+                        other.map_or(String::new(), String::from)
+                    ));
+                }
+            },
+            '.' if chars.peek() == Some(&'*') => {
+                chars.next();
+            }
+            '[' => {
+                let mut body = String::new();
+                loop {
+                    match chars.next() {
+                        Some(']') if !body.is_empty() => break,
+                        Some(b @ ('[' | '\\' | '^')) | Some(b @ ']') => {
+                            return Err(format!("bracket expression with {b}"));
+                        }
+                        Some(b) => body.push(b),
+                        None => return Err("unterminated bracket expression".into()),
+                    }
+                }
+                if chars.peek() == Some(&'+') {
+                    chars.next();
+                }
+            }
+            c if META.contains(c) => return Err(format!("unescaped {c}")),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Crash reports of NVC and GHDL.
 fn crash_pattern() -> Regex {
     Regex::new(
@@ -615,17 +660,35 @@ mod tests {
     }
 
     /// The manifests record POSIX extended regular expressions; each must
-    /// mean the same to the regex crate.
+    /// stay in the subset that means the same to the regex crate.
     #[test]
-    fn recorded_expect_patterns_compile() {
+    fn recorded_expect_patterns_are_portable() {
         let dir = root().join("crates/downto/tests/reject");
         for (manifest, gated) in [("manifest.txt", true), ("disputed.txt", false)] {
             let cases = load(&dir.join(manifest), &dir, gated).unwrap();
             for case in &cases {
                 for (tool, expect) in &case.expects {
-                    assert!(Regex::new(expect).is_ok(), "{} {tool}: {expect}", case.name);
+                    let name = &case.name;
+                    assert_eq!(portable_pattern(expect), Ok(()), "{name} {tool}: {expect}");
+                    assert!(Regex::new(expect).is_ok(), "{name} {tool}: {expect}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn portable_subset_is_enforced() {
+        for ok in [
+            r"a \(b\) .* c\.d",
+            r"x\.vhd:11:[0-9]+:error",
+            r"\[INTEGER \| BIT\]",
+        ] {
+            assert_eq!(portable_pattern(ok), Ok(()), "{ok}");
+        }
+        for bad in [
+            r"a|b", r"a?", r"\d", r"[\]]", r"[^a]", r"(x)", r"a.b", "[ab", "\\\"", "x$",
+        ] {
+            assert!(portable_pattern(bad).is_err(), "{bad}");
         }
     }
 

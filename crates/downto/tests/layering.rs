@@ -345,7 +345,7 @@ fn layering_check_resolves_super_and_crate_aliases() {
 }
 
 /// Repository tooling is Rust, run as `cargo xtask`: no tracked file is a
-/// Python or shell script.
+/// Python or shell script, by extension or, without one, by a `#!` line.
 #[test]
 fn repository_tracks_no_python_or_shell_scripts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -358,11 +358,11 @@ fn repository_tracks_no_python_or_shell_scripts() {
     let scripts: Vec<String> = output
         .stdout
         .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
         .map(|p| String::from_utf8_lossy(p).into_owned())
-        .filter(|p| {
-            Path::new(p)
-                .extension()
-                .is_some_and(|e| e == "py" || e == "sh")
+        .filter(|p| match Path::new(p).extension() {
+            Some(e) => e == "py" || e == "sh",
+            None => std::fs::read(root.join(p)).is_ok_and(|b| b.starts_with(b"#!")),
         })
         .collect();
     assert!(
@@ -371,6 +371,7 @@ fn repository_tracks_no_python_or_shell_scripts() {
         scripts.join(", ")
     );
 }
+
 #[test]
 fn layering_check_places_types_between_resolution_and_inference() {
     let roots = BTreeMap::new();
