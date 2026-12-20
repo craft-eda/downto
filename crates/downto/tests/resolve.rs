@@ -238,7 +238,9 @@ fn body_edits_reresolve_only_the_edited_file() {
         for _ in 0..4 {
             let i = rng.below(design.files.len());
             let file = &design.files[i];
-            let edited = common::edits::body_edits(&file.text, &mut rng, 1).remove(0);
+            let Some(edited) = common::edits::body_edits(&file.text, &mut rng, 1).pop() else {
+                continue;
+            };
             s.set_file(
                 SourceId(i as u32),
                 &file.path,
@@ -293,7 +295,9 @@ fn incremental_resolution_matches_fresh_sessions() {
             let file = &design.files[i];
             texts[i] = match rng.below(3) {
                 0 => mutations(&texts[i], &mut rng, 1).remove(0),
-                1 => common::edits::body_edits(&texts[i], &mut rng, 1).remove(0),
+                1 => common::edits::body_edits(&texts[i], &mut rng, 1)
+                    .pop()
+                    .unwrap_or_else(|| texts[i].clone()),
                 // Restore, which repairs earlier mutations.
                 _ => file.text.clone(),
             };
@@ -412,4 +416,82 @@ fn long_chains_resolve_on_a_small_stack() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn body_edits_end_without_places_to_edit() {
+    let mut rng = common::mutate::Rng(7);
+    for text in ["", "entity e is end;", "package p is end;"] {
+        assert!(common::edits::body_edits(text, &mut rng, 3).is_empty());
+    }
+    let some = common::edits::body_edits("entity e is end;\nentity f is end;\n", &mut rng, 3);
+    assert_eq!(some.len(), 3);
+}
+
+/// Many use clauses in one region: each clause is resolved once, against
+/// the imports of the clauses before it, and every later name shares one
+/// import scan.
+#[test]
+fn use_clauses_of_one_region_scale_linearly() {
+    let n = 10_000;
+    let mut src = String::from(
+        "package p is constant k : integer := 1; end package;\n\
+         entity e is end;\narchitecture a of e is\n",
+    );
+    for _ in 0..n {
+        src.push_str("  use work.p.all;\n");
+    }
+    for i in 0..100 {
+        src.push_str(&format!("  constant c{i} : integer := k;\n"));
+    }
+    src.push_str("begin end;\n");
+    let s = session(&[("e.vhd", "work", &src)]);
+    s.take_executions();
+    let start = Instant::now();
+    let report = s.resolve(false);
+    let elapsed = start.elapsed();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let runs = s.take_executions();
+    // The region's clauses once, plus the prefix before them for the
+    // names of the clauses' own frames.
+    assert!(runs.get("region_imports") <= Some(&8), "{runs:?}");
+    assert!(runs.get("imported") <= Some(&8), "{runs:?}");
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+}
+
+/// One overload set used many times: the candidates are collected once per
+/// region and name, and described once.
+#[test]
+fn an_overload_set_is_collected_once_per_region() {
+    let (set, uses) = (200, 2_000);
+    let mut src = String::from("package p is\n");
+    for i in 0..set {
+        src.push_str(&format!(
+            "  type t{i} is range 0 to 1;\n  function f (x : t{i}) return integer;\n"
+        ));
+    }
+    src.push_str("end package;\nuse work.p.all;\nentity e is end;\narchitecture a of e is\n");
+    for i in 0..uses {
+        src.push_str(&format!("  constant c{i} : integer := f(0);\n"));
+    }
+    src.push_str("begin end;\n");
+    let s = session(&[("e.vhd", "work", &src)]);
+    s.take_executions();
+    let start = Instant::now();
+    let report = s.resolve(false);
+    let elapsed = start.elapsed();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let overloaded = report
+        .units
+        .iter()
+        .flat_map(|u| &u.uses)
+        .filter(|u| u.name.as_str() == "f")
+        .inspect(|u| assert_eq!(u.candidates.len(), set))
+        .count();
+    assert_eq!(overloaded, uses);
+    let runs = s.take_executions();
+    // Scans per region and name, independent of the number of uses: the
+    // package's own subprogram regions account for the rest.
+    assert!(runs.get("imported") <= Some(&(4 * set)), "{runs:?}");
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
 }

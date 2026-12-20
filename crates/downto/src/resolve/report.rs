@@ -323,6 +323,7 @@ pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitRepor
     let file = unit.file;
     let mut out = UnitReport::default();
     let nodes = Nodes::default();
+    let mut described = Described::default();
     let mut results: Vec<Arc<Resolved>> =
         vec![resolve_unit_query(db, project, unit.file, unit.ast)];
     let (_, map) = hir::decl_exprs_with_source_map(db, unit);
@@ -344,7 +345,8 @@ pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitRepor
     for r in &results {
         for u in &r.uses {
             let range = locate(db, &nodes, &u.site).map(|s| s.range).unwrap_or(0..0);
-            out.uses.push(resolved_use(db, range, &u.name, &u.res));
+            out.uses
+                .push(resolved_use(db, &mut described, range, &u.name, &u.res));
         }
         for issue in &r.issues {
             out.resolution
@@ -363,7 +365,42 @@ pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitRepor
     out
 }
 
-fn resolved_use(db: &dyn Db, range: Range<usize>, name: &Name, res: &Res) -> ResolvedUse {
+/// Descriptions of candidates already described, and sorted candidate
+/// lists: an overload set used many times is described once.
+#[derive(Default)]
+struct Described {
+    defs: std::collections::HashMap<(Def, Name), String>,
+    sets: std::collections::HashMap<(Arc<[Def]>, Name), Vec<String>>,
+}
+
+impl Described {
+    fn candidates(&mut self, db: &dyn Db, defs: &Arc<[Def]>, name: &Name) -> Vec<String> {
+        let key = (defs.clone(), name.clone());
+        if let Some(list) = self.sets.get(&key) {
+            return list.clone();
+        }
+        let mut list: Vec<String> = defs
+            .iter()
+            .map(|d| {
+                self.defs
+                    .entry((d.clone(), name.clone()))
+                    .or_insert_with(|| describe(db, d, name))
+                    .clone()
+            })
+            .collect();
+        list.sort();
+        self.sets.insert(key, list.clone());
+        list
+    }
+}
+
+fn resolved_use(
+    db: &dyn Db,
+    described: &mut Described,
+    range: Range<usize>,
+    name: &Name,
+    res: &Res,
+) -> ResolvedUse {
     let mut candidates = Vec::new();
     let mut target = None;
     let (category, text) = match res {
@@ -379,8 +416,7 @@ fn resolved_use(db: &dyn Db, range: Range<usize>, name: &Name, res: &Res) -> Res
             (category, describe(db, def, name))
         }
         Res::Overloaded(defs) => {
-            candidates = defs.iter().map(|d| describe(db, d, name)).collect();
-            candidates.sort();
+            candidates = described.candidates(db, defs, name);
             (Category::Overloaded, format!("overloaded({})", defs.len()))
         }
         Res::Deferred(d) => (

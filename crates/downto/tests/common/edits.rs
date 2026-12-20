@@ -25,7 +25,8 @@ pub fn lit_fixtures(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// Edits that change no declaration: comments and blank space between
 /// lines, other values of decimal literals, and `null;` at the start of a
-/// statement sequence.
+/// statement sequence. Fewer than `count`, possibly none, when the text
+/// offers few places to edit.
 pub fn body_edits(text: &str, rng: &mut Rng, count: usize) -> Vec<String> {
     let root = tree(text);
     let mut literals = Vec::new();
@@ -48,7 +49,14 @@ pub fn body_edits(text: &str, rng: &mut Rng, count: usize) -> Vec<String> {
     }
     let lines: Vec<usize> = text.match_indices('\n').map(|(i, _)| i + 1).collect();
     let mut out = Vec::new();
-    while out.len() < count {
+    // Without a place to edit there is nothing to return; a literal may
+    // be redrawn with its own value, so attempts are bounded as well.
+    if lines.is_empty() && literals.is_empty() && sequences.is_empty() {
+        return out;
+    }
+    let mut attempts = 0;
+    while out.len() < count && attempts < count * 64 {
+        attempts += 1;
         let mut edited = text.to_string();
         match rng.below(4) {
             0 if !lines.is_empty() => {
