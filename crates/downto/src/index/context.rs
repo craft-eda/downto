@@ -56,6 +56,9 @@ struct Resolver<'a> {
     used: Vec<(Name, UnitId, UnitSource, Site)>,
     /// Libraries made visible by `use library.all`, with the clause.
     used_all: Vec<(Name, Site)>,
+    /// An earlier use clause selected a member or `all` from a library unit,
+    /// so a later prefix may denote a declaration the index does not track.
+    selected_members: bool,
     /// The unit whose context items are being applied.
     current: UnitSource,
     deps: Vec<Dep>,
@@ -75,6 +78,9 @@ struct Resolver<'a> {
 enum Prefix {
     Library(Name),
     Unit(UnitId, UnitSource),
+    /// Possibly a declaration inside a library unit, which name resolution
+    /// resolves.
+    Deferred,
     Invisible,
 }
 
@@ -293,6 +299,15 @@ impl Resolver<'_> {
                 None => Prefix::Invisible,
             };
         }
+        if self.selected_members {
+            // A member of a selected unit may be a homograph of any library
+            // unit visible here, so record each as a potential dependency
+            // and leave visibility and diagnostics to name resolution.
+            for (id, source, _) in self.candidates(name, Expect::Primary) {
+                self.dep(id, source, whole);
+            }
+            return Prefix::Deferred;
+        }
         match self.use_visible(name, Expect::Primary, whole) {
             Ok(Some((id, source))) => return Prefix::Unit(id, source),
             Ok(None) => {}
@@ -360,6 +375,15 @@ impl Resolver<'_> {
         };
         match self.prefix(first, at(0), at(Loc::WHOLE)) {
             Prefix::Library(lib) => match segs.get(1) {
+                Some(Seg::Name(unit)) if segs.len() > 2 => {
+                    self.selected_members = true;
+                    if let Some((id, source)) =
+                        self.resolve(&lib, Expect::PackageLike, unit, None, at(1))
+                    {
+                        let site = self.here(at(1));
+                        self.used.push((unit.clone(), id, source, site));
+                    }
+                }
                 Some(Seg::All) => {
                     if !self.used_all.iter().any(|(l, _)| *l == lib) {
                         let site = self.here(at(Loc::WHOLE));
@@ -367,12 +391,9 @@ impl Resolver<'_> {
                     }
                 }
                 Some(Seg::Name(unit)) => {
-                    let expect = if segs.len() > 2 {
-                        Expect::PackageLike
-                    } else {
-                        Expect::Primary
-                    };
-                    if let Some((id, source)) = self.resolve(&lib, expect, unit, None, at(1)) {
+                    if let Some((id, source)) =
+                        self.resolve(&lib, Expect::Primary, unit, None, at(1))
+                    {
                         let site = self.here(at(1));
                         self.used.push((unit.clone(), id, source, site));
                     }
@@ -392,7 +413,15 @@ impl Resolver<'_> {
                         ),
                     );
                 }
+                if segs.len() > 1 {
+                    self.selected_members = true;
+                }
                 self.dep(id, source, at(0));
+            }
+            Prefix::Deferred => {
+                if segs.len() > 1 {
+                    self.selected_members = true;
+                }
             }
             Prefix::Invisible => {}
         }
@@ -551,6 +580,7 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         },
         used: Vec::new(),
         used_all: Vec::new(),
+        selected_members: false,
         current: unit,
         deps: Vec::new(),
         issues: Vec::new(),

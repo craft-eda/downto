@@ -7,7 +7,7 @@
 use super::StmtId;
 use crate::base::Name;
 use crate::index::{FileAstId, UnitKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Index of a region in its [`ItemTree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -32,6 +32,45 @@ pub struct ItemTree {
     /// units and for a body's local declarations.
     pub target: Option<Target>,
     index: TreeIndex,
+    facts: Facts,
+}
+
+/// Facts about regions that their [`Owner`] does not carry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+struct Facts {
+    /// The generate statement of each generate alternative region.
+    alternatives: BTreeMap<RegionId, Alternative>,
+    /// Regions whose owner's header has a generic map aspect.
+    mapped: BTreeSet<RegionId>,
+}
+
+/// The if or case generate statement that a generate alternative region
+/// ([`Owner::Alternative`]) belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Alternative {
+    /// The generate statement; its label is a [`DeclKind::Label`] with this
+    /// [`Src::Ast`].
+    pub statement: FileAstId,
+    /// The generate statement's label.
+    pub label: Option<Name>,
+    pub kind: GenerateKind,
+    /// The position of the alternative in the statement, from 0.
+    pub position: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GenerateKind {
+    If,
+    Case,
+}
+
+/// The type mark of a subtype indication, as written. Constraints and
+/// resolution indications are not part of it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Mark {
+    /// The simple or selected name; None for any other mark, such as an
+    /// attribute name, or a malformed one.
+    pub path: Option<Vec<Seg>>,
 }
 
 /// Lookup tables derived from the regions and declarations.
@@ -51,6 +90,53 @@ struct TreeIndex {
 
 impl ItemTree {
     pub const ROOT: RegionId = RegionId(0);
+
+    /// The generate statement of a generate alternative region.
+    pub fn alternative(&self, region: RegionId) -> Option<&Alternative> {
+        self.facts.alternatives.get(&region)
+    }
+
+    /// Whether the header of the region's owner has a generic map aspect:
+    /// the root of a package unit, or the region of a package or subprogram
+    /// declaration (LRM 4.2.1, 4.7).
+    pub fn has_generic_map(&self, region: RegionId) -> bool {
+        self.facts.mapped.contains(&region)
+    }
+
+    pub(super) fn set_alternative(&mut self, region: RegionId, alternative: Alternative) {
+        self.facts.alternatives.insert(region, alternative);
+    }
+
+    pub(super) fn set_generic_map(&mut self, region: RegionId) {
+        self.facts.mapped.insert(region);
+    }
+
+    /// The parameters of a subprogram or interface subprogram, in order:
+    /// the interface objects of its parameter list. With their
+    /// [`Decl::name`], class, mode and [`Decl::mark`], and the subprogram's
+    /// own [`Decl::mark`] for a function's result, they form its profile.
+    pub fn parameters(&self, decl: DeclId) -> Vec<DeclId> {
+        let Some(region) = self.decl(decl).region else {
+            return Vec::new();
+        };
+        self.region(region)
+            .entries
+            .iter()
+            .filter_map(|e| match e.kind {
+                EntryKind::Interface(r)
+                    if self.region(r).owner == Owner::Interface(ListKind::Parameter) =>
+                {
+                    Some(r)
+                }
+                _ => None,
+            })
+            .flat_map(|r| self.region(r).entries.iter())
+            .filter_map(|e| match e.kind {
+                EntryKind::Decl(d) => Some(d),
+                _ => None,
+            })
+            .collect()
+    }
 
     pub fn region(&self, id: RegionId) -> &Region {
         &self.regions[id.0 as usize]
@@ -462,6 +548,20 @@ pub struct Decl {
     /// What a package or subprogram instantiation, interface package or
     /// alias names. None for other declarations.
     pub target: Option<Target>,
+    /// The type mark of an interface object, or the result type mark of a
+    /// function or interface function. None for other declarations.
+    pub mark: Option<Mark>,
+    /// The type marks of the signature of an alias or subprogram
+    /// instantiation. None for other declarations and when no signature
+    /// follows.
+    pub signature: Option<SignatureMarks>,
+}
+
+/// The type marks of a signature (LRM 4.5.3), as written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SignatureMarks {
+    pub params: Vec<Mark>,
+    pub result: Option<Mark>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
