@@ -513,9 +513,13 @@ fn association_element(p: &mut Parser<'_>, interface: bool) {
 /// `resolved std_ulogic` as a generic type actual: a name directly followed
 /// by a type mark is a resolution function name.
 fn resolved_subtype(p: &mut Parser<'_>, lhs: CompletedMarker) {
-    if !matches!(lhs.kind(), SyntaxKind::SimpleName | SyntaxKind::SelectedName)
-        || !matches!(p.current(), Some(Kind::Identifier | Kind::ExtendedIdentifier))
-    {
+    if !matches!(
+        lhs.kind(),
+        SyntaxKind::SimpleName | SyntaxKind::SelectedName
+    ) || !matches!(
+        p.current(),
+        Some(Kind::Identifier | Kind::ExtendedIdentifier)
+    ) {
         return;
     }
     let r = lhs.precede(p);

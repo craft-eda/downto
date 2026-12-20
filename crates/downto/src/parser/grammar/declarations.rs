@@ -7,8 +7,8 @@ use super::opaque::opaque_statements;
 use super::types::{subtype_indication, type_declaration};
 use super::units::{package, use_clause};
 use super::{
-    at_foreign_end, at_hard_boundary, code, defining_name, designator, end_clause,
-    identifier_list, is_identifier,
+    at_foreign_end, at_hard_boundary, code, defining_name, designator, end_clause, identifier_list,
+    is_identifier,
 };
 use crate::Kind;
 use crate::parser::core::Parser;
@@ -126,7 +126,9 @@ fn allowed(region: Region, item: Item) -> bool {
         Region::LocalPackage => {
             common || matches!(item, Signal | Variable | Disconnection | Psl | Component)
         }
-        Region::LocalPackageBody => common || matches!(item, SubprogramBody | PackageBody | Variable),
+        Region::LocalPackageBody => {
+            common || matches!(item, SubprogramBody | PackageBody | Variable)
+        }
         Region::Subprogram | Region::ProtectedBody => {
             common || matches!(item, SubprogramBody | PackageBody | Variable)
         }
@@ -146,8 +148,7 @@ pub(super) fn declarative_part(p: &mut Parser<'_>, region: Region) {
         if p.at_end() || p.at_any(&[Kind::Begin, Kind::End]) || at_hard_boundary(p) {
             break;
         }
-        if region == Region::ProtectedDeclaration && !at_protected_item(p) && !protected_closed(p)
-        {
+        if region == Region::ProtectedDeclaration && !at_protected_item(p) && !protected_closed(p) {
             break;
         }
         let keyword = p.current_range();

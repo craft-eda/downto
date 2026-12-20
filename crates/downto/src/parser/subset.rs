@@ -28,9 +28,8 @@ pub(super) fn unsupported(
 /// first construct outside the subset, stating how many there are. Literal
 /// diagnostics pass through.
 pub(super) fn summarize(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    let (outside, mut rest): (Vec<_>, Vec<_>) = diagnostics
-        .into_iter()
-        .partition(|d| d.code == UNSUPPORTED);
+    let (outside, mut rest): (Vec<_>, Vec<_>) =
+        diagnostics.into_iter().partition(|d| d.code == UNSUPPORTED);
     if let Some(first) = outside.iter().min_by_key(|d| d.span.range.start) {
         rest.push(Diagnostic {
             message: count_message(outside.len()),
