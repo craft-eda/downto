@@ -155,6 +155,27 @@ fn fnv(parts: &[&[u8]]) -> u64 {
     hash
 }
 
+/// The id of an item before collisions are resolved: a hash of its parent's
+/// id, its kind, its key name and its ordinal among siblings with that key.
+fn first_id(parent: u64, kind: SyntaxKind, name: &str, ordinal: u32) -> u64 {
+    let kind = format!("{kind:?}");
+    fnv(&[
+        &parent.to_le_bytes(),
+        kind.as_bytes(),
+        name.as_bytes(),
+        &ordinal.to_le_bytes(),
+    ])
+}
+
+impl FileAstId {
+    /// The id [`AstIdMap::from_tree`] gives a design unit of node kind `kind`
+    /// keyed by the folded name `name`, the `ordinal`th unit of that kind and
+    /// name in its file, unless resolving a collision moved it.
+    pub(crate) fn of_unit(kind: SyntaxKind, name: &str, ordinal: u32) -> Self {
+        Self(first_id(0, kind, name, ordinal))
+    }
+}
+
 /// Ids of the item-like nodes of one file.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AstIdMap {
@@ -182,13 +203,7 @@ impl AstIdMap {
                 .entry((parent, node.kind(), name.clone()))
                 .and_modify(|n| *n += 1)
                 .or_insert(0);
-            let kind = format!("{:?}", node.kind());
-            let mut id = fnv(&[
-                &parent.to_le_bytes(),
-                kind.as_bytes(),
-                name.as_bytes(),
-                &ordinal.to_le_bytes(),
-            ]);
+            let mut id = first_id(parent, node.kind(), &name, *ordinal);
             // Resolve the rare collision deterministically, in tree order.
             while id == 0 || map.ptrs.contains_key(&FileAstId(id)) {
                 id = fnv(&[&id.to_le_bytes()]);

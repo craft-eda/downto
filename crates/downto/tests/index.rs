@@ -524,3 +524,32 @@ fn bundled_libraries_are_never_external() {
     s.set_std(StdLibraries::None);
     assert!(codes(&s).is_empty());
 }
+
+/// Bundled libraries are indexed from their manifest: a design that uses
+/// only STD_LOGIC_1164 parses the host file, that package, STANDARD, which
+/// every unit reaches, and TEXTIO, which the package uses: no other file.
+#[test]
+fn only_the_bundled_files_a_design_reaches_are_parsed() {
+    let mut s = Session::default();
+    s.set_file(
+        SourceId(1),
+        "e.vhd",
+        "work",
+        IEEE_USER.replace("numeric_std", "std_logic_1164"),
+    );
+    let report = s.units();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let reached: Vec<String> = report.bundled.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        reached,
+        ["ieee.std_logic_1164", "std.standard", "std.textio"]
+    );
+    // Bundled results are shared by every session of the process, so a
+    // bundled file summarised before need not be parsed again.
+    let runs = s.take_executions();
+    assert_eq!(runs.get("file_units"), Some(&4), "{runs:?}");
+    assert!(
+        runs.get("parse").is_some_and(|&n| (1..=4).contains(&n)),
+        "{runs:?}"
+    );
+}

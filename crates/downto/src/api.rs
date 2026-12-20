@@ -5,7 +5,7 @@
 //! The older single-request binding API ([`crate::Session`]) is separate and
 //! unchanged; it will become a shim over these queries.
 use crate::base::{FileId, Name, Span};
-use crate::db::{Db, Options, Origin, Project, SourceFile, parse};
+use crate::db::{Db, ManifestUnit, Options, Origin, Project, SourceFile, parse};
 use crate::hir;
 pub use crate::hir::{BodyKind, HirBody, HirReport, HirUnit};
 use crate::index::{self, Listing};
@@ -22,13 +22,32 @@ pub use crate::index::{Dependency, IndexReport, UnitId, UnitInfo, UnitKind};
 /// The first file id reserved for bundled files. Host ids must be below it.
 pub const FIRST_BUNDLED_FILE: FileId = crate::SourceId(0xFFFF_FF00);
 
-/// One bundled standard library file: library, virtual path, text and
-/// content hash.
+/// One bundled standard library file: library, virtual path, text, content
+/// hash and the design units it declares.
 struct BundledFile {
     library: &'static str,
     path: Arc<str>,
     text: Arc<str>,
     hash: u64,
+    units: Arc<[ManifestUnit]>,
+}
+
+fn manifest_unit(unit: &downto_stdlib::DesignUnit) -> ManifestUnit {
+    use crate::syntax::SyntaxKind as K;
+    use downto_stdlib::UnitKind;
+    ManifestUnit {
+        kind: match unit.kind {
+            UnitKind::Entity => K::EntityDeclaration,
+            UnitKind::Architecture => K::ArchitectureBody,
+            UnitKind::Package => K::PackageDeclaration,
+            UnitKind::PackageBody => K::PackageBody,
+            UnitKind::PackageInstance => K::PackageInstantiation,
+            UnitKind::Configuration => K::ConfigurationDeclaration,
+            UnitKind::Context => K::ContextDeclaration,
+        },
+        name: Name::new(unit.name),
+        entity: unit.entity.map(Name::new),
+    }
 }
 
 /// The bundled STD and IEEE files in analysis order, shared by every
@@ -47,6 +66,7 @@ fn bundled_files() -> &'static [BundledFile] {
                     path: format!("<{}>/{name}", source.library).into(),
                     text: source.text.into(),
                     hash: downto_stdlib::content_hash(source.text),
+                    units: source.units.iter().map(manifest_unit).collect(),
                 }
             })
             .collect()
@@ -151,6 +171,7 @@ impl Default for Session {
                     file.text.clone(),
                     Name::new(file.library),
                     Origin::Bundled(file.hash),
+                    Some(file.units.clone()),
                 )
                 .durability(Durability::HIGH)
                 .new(&db)
@@ -194,7 +215,7 @@ impl Session {
             }
             return;
         }
-        let file = SourceFile::new(&self.db, id, path.into(), text, library, Origin::User);
+        let file = SourceFile::new(&self.db, id, path.into(), text, library, Origin::User, None);
         self.files.insert(id, file);
         self.sync_files();
     }
