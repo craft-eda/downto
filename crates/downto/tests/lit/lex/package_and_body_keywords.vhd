@@ -1,0 +1,12 @@
+package p is end package; package body p is end package body;
+-- RUN: downto lex %s | FileCheck %s
+-- CHECK: 0..7 Package
+-- CHECK: 17..24 Package
+-- CHECK-NEXT: 24..25 Semicolon
+-- CHECK: 26..33 Package
+-- CHECK-NEXT: 33..34 Whitespace
+-- CHECK-NEXT: 34..38 Body
+-- CHECK: 48..55 Package
+-- CHECK-NEXT: 55..56 Whitespace
+-- CHECK-NEXT: 56..60 Body
+-- CHECK-NEXT: 60..61 Semicolon

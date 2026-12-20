@@ -1,0 +1,39 @@
+package p is constant c : t := (0 | 2 => '1', 3 to 5 => b, others => '0'); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: Aggregate@31..73
+-- CHECK-NEXT: LeftParen@31..32 (
+-- CHECK-NEXT: ElementAssociation@32..44
+-- CHECK-NEXT: Choices@32..37
+-- CHECK-NEXT: Literal@32..33
+-- CHECK-NEXT: DecimalLiteral@32..33 0
+-- CHECK-NEXT: Bar@34..35 |
+-- CHECK-NEXT: Literal@36..37
+-- CHECK-NEXT: DecimalLiteral@36..37 2
+-- CHECK-NEXT: Arrow@38..40 =>
+-- CHECK-NEXT: Literal@41..44
+-- CHECK-NEXT: CharacterLiteral@41..44 '1'
+-- CHECK-NEXT: Comma@44..45 ,
+-- CHECK-NEXT: ElementAssociation@46..57
+-- CHECK-NEXT: Choices@46..52
+-- CHECK-NEXT: RangeExpr@46..52
+-- CHECK-NEXT: Literal@46..47
+-- CHECK-NEXT: DecimalLiteral@46..47 3
+-- CHECK-NEXT: To@48..50 to
+-- CHECK-NEXT: Literal@51..52
+-- CHECK-NEXT: DecimalLiteral@51..52 5
+-- CHECK-NEXT: Arrow@53..55 =>
+-- CHECK-NEXT: SimpleName@56..57
+-- CHECK-NEXT: Identifier@56..57 b
+-- CHECK-NEXT: Comma@57..58 ,
+-- CHECK-NEXT: ElementAssociation@59..72
+-- CHECK-NEXT: Choices@59..65
+-- CHECK-NEXT: Others@59..65 others
+-- CHECK-NEXT: Arrow@66..68 =>
+-- CHECK-NEXT: Literal@69..72
+-- CHECK-NEXT: CharacterLiteral@69..72 '0'
+-- CHECK-NEXT: RightParen@72..73 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

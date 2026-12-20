@@ -109,10 +109,18 @@ fn arithmetic_order_and_vhdl_signs() {
             (Plus, "-2*3**2+4/2 mod 2 rem 1")
         ]
     );
-    for bad in ["2**3**4", "1 + -2", "()", "abs abs 1", "1 *", "3 / / 2"] {
+    for (bad, code) in [
+        ("2**3**4", "DT0106"),
+        ("1 + -2", "DT0106"),
+        ("abs abs 1", "DT0106"),
+        ("-2 ** 2 ** 2", "DT0106"),
+        ("()", "DT0101"),
+        ("1 *", "DT0101"),
+        ("3 / / 2", "DT0101"),
+    ] {
         assert_eq!(
             codes(&check(&format!("constant n:integer:={bad};"))),
-            ["DT0101"],
+            [code],
             "{bad}"
         );
     }
@@ -176,7 +184,8 @@ fn long_chains_and_nesting_recovery() {
     );
     let file = s.analyze(A).unwrap();
     assert_eq!(file.diagnostics()[0].code, "DT0104");
-    assert_eq!(file.units()[0].name, "good");
+    assert_eq!(file.diagnostics().len(), 1);
+    assert_eq!(file.units().last().unwrap().name, "good");
 }
 
 #[test]
@@ -191,4 +200,24 @@ fn signed_minimum_does_not_bypass_constraints() {
         "subtype S is integer range 0 to 3; type V is array (0 to 3) of integer; function data return V; constant n:S:=-(-9223372036854775808); constant m:integer:=data(-(-9223372036854775808));",
     );
     assert_eq!(codes(&b), ["DT0304", "DT0304"]);
+}
+
+#[test]
+fn integer_literal_forms() {
+    let b = check(
+        "type T is range 0 to 1E3; constant a:T:=1_0e2; constant b:integer:=2E+1*0e99; constant c:T:=1e4;",
+    );
+    assert_eq!(codes(&b), ["DT0304"]);
+    for (bad, code) in [
+        ("1.5", "DT0105"),
+        ("2.0e3", "DT0105"),
+        ("1e19", "DT0103"),
+        ("99e9999999999", "DT0103"),
+    ] {
+        assert_eq!(
+            codes(&check(&format!("constant n:integer:={bad};"))),
+            [code],
+            "{bad}"
+        );
+    }
 }

@@ -1,0 +1,31 @@
+package p is type n; type a is access n; type f is file of string; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: TypeDeclaration@13..20
+-- CHECK-NEXT: Type@13..17 type
+-- CHECK-NEXT: DefiningName@18..19
+-- CHECK-NEXT: Identifier@18..19 n
+-- CHECK-NEXT: Semicolon@19..20 ;
+-- CHECK: TypeDeclaration@21..40
+-- CHECK-NEXT: Type@21..25 type
+-- CHECK-NEXT: DefiningName@26..27
+-- CHECK-NEXT: Identifier@26..27 a
+-- CHECK-NEXT: Is@28..30 is
+-- CHECK-NEXT: AccessTypeDefinition@31..39
+-- CHECK-NEXT: Access@31..37 access
+-- CHECK-NEXT: SubtypeIndication@38..39
+-- CHECK: Semicolon@39..40 ;
+-- CHECK: TypeDeclaration@41..66
+-- CHECK-NEXT: Type@41..45 type
+-- CHECK-NEXT: DefiningName@46..47
+-- CHECK-NEXT: Identifier@46..47 f
+-- CHECK-NEXT: Is@48..50 is
+-- CHECK-NEXT: FileTypeDefinition@51..65
+-- CHECK-NEXT: File@51..55 file
+-- CHECK-NEXT: Of@56..58 of
+-- CHECK-NEXT: SimpleName@59..65
+-- CHECK: Semicolon@65..66 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

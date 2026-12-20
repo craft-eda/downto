@@ -1,0 +1,22 @@
+architecture rtl of work.cpu is begin end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ArchitectureBody@0..42
+-- CHECK-NEXT: Architecture@0..12 architecture
+-- CHECK-NEXT: DefiningName@13..16
+-- CHECK-NEXT: Identifier@13..16 rtl
+-- CHECK-NEXT: Of@17..19 of
+-- CHECK-NEXT: SelectedName@20..28
+-- CHECK-NEXT: SimpleName@20..24
+-- CHECK: Dot@24..25 .
+-- CHECK-NEXT: Identifier@25..28 cpu
+-- CHECK-NEXT: Is@29..31 is
+-- CHECK-NEXT: DeclarativePart@32..32
+-- CHECK-NEXT: Begin@32..37 begin
+-- CHECK-NEXT: ConcurrentStatements@38..38
+-- CHECK-NEXT: End@38..41 end
+-- CHECK-NEXT: Semicolon@41..42 ;
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

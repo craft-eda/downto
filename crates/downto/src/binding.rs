@@ -48,7 +48,11 @@ enum Key {
 fn key(lib: &str, unit: &Unit) -> Key {
     let name = unit.name.to_ascii_lowercase();
     match unit.kind {
-        UnitKind::Entity | UnitKind::Package => Key::Primary(lib.to_owned(), name),
+        UnitKind::Entity
+        | UnitKind::Package
+        | UnitKind::PackageInstance
+        | UnitKind::Configuration
+        | UnitKind::Context => Key::Primary(lib.to_owned(), name),
         UnitKind::PackageBody => Key::Body(lib.to_owned(), name),
         UnitKind::Architecture => Key::Architecture(
             lib.to_owned(),
@@ -258,12 +262,14 @@ impl Session {
         let mut checker = types::Checker::default();
         for (lib, file) in files.values() {
             links.diagnostics.extend_from_slice(file.diagnostics());
-            for unit in file.units() {
+            links.diagnostics.extend_from_slice(file.unsupported());
+            // Other unit kinds are indexed but not yet bound.
+            for unit in file.units().iter().filter(|u| u.kind.is_bound()) {
                 links.collect(&mut index, lib, unit);
             }
         }
         for (lib, file) in files.values() {
-            for unit in file.units() {
+            for unit in file.units().iter().filter(|u| u.kind.is_bound()) {
                 links.bind_unit(&index, lib, unit, &mut checker);
             }
         }

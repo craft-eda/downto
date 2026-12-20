@@ -1,0 +1,41 @@
+package p is constant c : t := (1_000, 16#FF#, 2.5e-3, 'x', "str", x"0F", 12d"5", null); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: Aggregate@31..87
+-- CHECK-NEXT: LeftParen@31..32 (
+-- CHECK-NEXT: ElementAssociation@32..37
+-- CHECK-NEXT: Literal@32..37
+-- CHECK-NEXT: DecimalLiteral@32..37 1_000
+-- CHECK-NEXT: Comma@37..38 ,
+-- CHECK-NEXT: ElementAssociation@39..45
+-- CHECK-NEXT: Literal@39..45
+-- CHECK-NEXT: BasedLiteral@39..45 16#FF#
+-- CHECK-NEXT: Comma@45..46 ,
+-- CHECK-NEXT: ElementAssociation@47..53
+-- CHECK-NEXT: Literal@47..53
+-- CHECK-NEXT: DecimalLiteral@47..53 2.5e-3
+-- CHECK-NEXT: Comma@53..54 ,
+-- CHECK-NEXT: ElementAssociation@55..58
+-- CHECK-NEXT: Literal@55..58
+-- CHECK-NEXT: CharacterLiteral@55..58 'x'
+-- CHECK-NEXT: Comma@58..59 ,
+-- CHECK-NEXT: ElementAssociation@60..65
+-- CHECK-NEXT: Literal@60..65
+-- CHECK-NEXT: StringLiteral@60..65 "str"
+-- CHECK-NEXT: Comma@65..66 ,
+-- CHECK-NEXT: ElementAssociation@67..72
+-- CHECK-NEXT: Literal@67..72
+-- CHECK-NEXT: BitStringLiteral@67..72 x"0F"
+-- CHECK-NEXT: Comma@72..73 ,
+-- CHECK-NEXT: ElementAssociation@74..80
+-- CHECK-NEXT: Literal@74..80
+-- CHECK-NEXT: BitStringLiteral@74..80 12d"5"
+-- CHECK-NEXT: Comma@80..81 ,
+-- CHECK-NEXT: ElementAssociation@82..86
+-- CHECK-NEXT: Literal@82..86
+-- CHECK-NEXT: Null@82..86 null
+-- CHECK-NEXT: RightParen@86..87 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

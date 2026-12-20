@@ -1,0 +1,53 @@
+configuration c of top is
+  for rtl
+    for u1 : cell use entity work.cell;
+  end for;
+end configuration c;
+-- RUN: not downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ConfigurationDeclaration@0..107
+-- CHECK-NEXT: Configuration@0..13 configuration
+-- CHECK-NEXT: DefiningName@14..15
+-- CHECK-NEXT: Identifier@14..15 c
+-- CHECK-NEXT: Of@16..18 of
+-- CHECK-NEXT: SimpleName@19..22
+-- CHECK-NEXT: Identifier@19..22 top
+-- CHECK-NEXT: Is@23..25 is
+-- CHECK-NEXT: DeclarativePart@28..28
+-- CHECK-NEXT: BlockConfiguration@28..86
+-- CHECK-NEXT: For@28..31 for
+-- CHECK-NEXT: BlockSpecification@32..35
+-- CHECK-NEXT: SimpleName@32..35
+-- CHECK-NEXT: Identifier@32..35 rtl
+-- CHECK-NEXT: ComponentConfiguration@40..86
+-- CHECK-NEXT: For@40..43 for
+-- CHECK-NEXT: ComponentSpecification@44..53
+-- CHECK-NEXT: InstantiationList@44..46
+-- CHECK-NEXT: SimpleName@44..46
+-- CHECK-NEXT: Identifier@44..46 u1
+-- CHECK-NEXT: Colon@47..48 :
+-- CHECK-NEXT: SimpleName@49..53
+-- CHECK-NEXT: Identifier@49..53 cell
+-- CHECK-NEXT: BindingIndication@54..74
+-- CHECK-NEXT: Use@54..57 use
+-- CHECK-NEXT: EntityAspect@58..74
+-- CHECK-NEXT: Entity@58..64 entity
+-- CHECK-NEXT: SelectedName@65..74
+-- CHECK-NEXT: SimpleName@65..69
+-- CHECK-NEXT: Identifier@65..69 work
+-- CHECK-NEXT: Dot@69..70 .
+-- CHECK-NEXT: Identifier@70..74 cell
+-- CHECK-NEXT: Semicolon@74..75 ;
+-- CHECK-NEXT: End@78..81 end
+-- CHECK-NEXT: For@82..85 for
+-- CHECK-NEXT: Semicolon@85..86 ;
+-- CHECK-NEXT: End@86..86 missing
+-- CHECK-NEXT: For@86..86 missing
+-- CHECK-NEXT: Semicolon@86..86 missing
+-- CHECK-NEXT: End@87..90 end
+-- CHECK-NEXT: Configuration@91..104 configuration
+-- CHECK-NEXT: ClosingName@105..106
+-- CHECK-NEXT: Identifier@105..106 c
+-- CHECK-NEXT: Semicolon@106..107 ;
+-- CHECK-NOT: error[
+-- CHECK: input.vhd:86..86: error[DT0101]: expected 'end for'
+-- CHECK-NOT: error[

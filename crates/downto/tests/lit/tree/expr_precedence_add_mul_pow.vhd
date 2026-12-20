@@ -1,0 +1,21 @@
+package p is constant c : t := a + b * c ** d; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: BinaryExpr@31..45
+-- CHECK-NEXT: SimpleName@31..32
+-- CHECK-NEXT: Identifier@31..32 a
+-- CHECK-NEXT: Plus@33..34 +
+-- CHECK-NEXT: BinaryExpr@35..45
+-- CHECK-NEXT: SimpleName@35..36
+-- CHECK-NEXT: Identifier@35..36 b
+-- CHECK-NEXT: Star@37..38 *
+-- CHECK-NEXT: BinaryExpr@39..45
+-- CHECK-NEXT: SimpleName@39..40
+-- CHECK-NEXT: Identifier@39..40 c
+-- CHECK-NEXT: Power@41..43 **
+-- CHECK-NEXT: SimpleName@44..45
+-- CHECK-NEXT: Identifier@44..45 d
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

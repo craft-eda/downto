@@ -1,0 +1,122 @@
+package body p is
+  procedure shift(variable v : inout bit_vector; n : natural) is
+    variable t : bit_vector(v'range);
+  begin
+    for i in 1 to n loop
+      t := v(v'left - 1 downto 0) & '0';
+      v := t;
+    end loop;
+  end procedure shift;
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: SubprogramBody@20..245
+-- CHECK-NEXT: SubprogramSpecification@20..79
+-- CHECK-NEXT: Procedure@20..29 procedure
+-- CHECK-NEXT: DefiningName@30..35
+-- CHECK-NEXT: Identifier@30..35 shift
+-- CHECK-NEXT: ParameterList@35..79
+-- CHECK-NEXT: InterfaceList@35..79
+-- CHECK-NEXT: LeftParen@35..36 (
+-- CHECK-NEXT: InterfaceObjectDeclaration@36..65
+-- CHECK-NEXT: Variable@36..44 variable
+-- CHECK-NEXT: IdentifierList@45..46
+-- CHECK-NEXT: DefiningName@45..46
+-- CHECK-NEXT: Identifier@45..46 v
+-- CHECK-NEXT: Colon@47..48 :
+-- CHECK-NEXT: Inout@49..54 inout
+-- CHECK-NEXT: SubtypeIndication@55..65
+-- CHECK-NEXT: SimpleName@55..65
+-- CHECK-NEXT: Identifier@55..65 bit_vector
+-- CHECK-NEXT: Semicolon@65..66 ;
+-- CHECK-NEXT: InterfaceObjectDeclaration@67..78
+-- CHECK-NEXT: IdentifierList@67..68
+-- CHECK-NEXT: DefiningName@67..68
+-- CHECK-NEXT: Identifier@67..68 n
+-- CHECK-NEXT: Colon@69..70 :
+-- CHECK-NEXT: SubtypeIndication@71..78
+-- CHECK-NEXT: SimpleName@71..78
+-- CHECK-NEXT: Identifier@71..78 natural
+-- CHECK-NEXT: RightParen@78..79 )
+-- CHECK-NEXT: Is@80..82 is
+-- CHECK-NEXT: DeclarativePart@87..120
+-- CHECK-NEXT: VariableDeclaration@87..120
+-- CHECK-NEXT: Variable@87..95 variable
+-- CHECK-NEXT: IdentifierList@96..97
+-- CHECK-NEXT: DefiningName@96..97
+-- CHECK-NEXT: Identifier@96..97 t
+-- CHECK-NEXT: Colon@98..99 :
+-- CHECK-NEXT: SubtypeIndication@100..119
+-- CHECK-NEXT: SimpleName@100..110
+-- CHECK-NEXT: Identifier@100..110 bit_vector
+-- CHECK-NEXT: IndexConstraint@110..119
+-- CHECK-NEXT: LeftParen@110..111 (
+-- CHECK-NEXT: AttributeName@111..118
+-- CHECK-NEXT: SimpleName@111..112
+-- CHECK-NEXT: Identifier@111..112 v
+-- CHECK-NEXT: Tick@112..113 '
+-- CHECK-NEXT: Range@113..118 range
+-- CHECK-NEXT: RightParen@118..119 )
+-- CHECK-NEXT: Semicolon@119..120 ;
+-- CHECK-NEXT: Begin@123..128 begin
+-- CHECK-NEXT: SequentialStatements@133..222
+-- CHECK-NEXT: LoopStatement@133..222
+-- CHECK-NEXT: IterationScheme@133..148
+-- CHECK-NEXT: For@133..136 for
+-- CHECK-NEXT: ParameterSpecification@137..148
+-- CHECK-NEXT: DefiningName@137..138
+-- CHECK-NEXT: Identifier@137..138 i
+-- CHECK-NEXT: In@139..141 in
+-- CHECK-NEXT: RangeExpr@142..148
+-- CHECK-NEXT: Literal@142..143
+-- CHECK-NEXT: DecimalLiteral@142..143 1
+-- CHECK-NEXT: To@144..146 to
+-- CHECK-NEXT: SimpleName@147..148
+-- CHECK-NEXT: Identifier@147..148 n
+-- CHECK-NEXT: Loop@149..153 loop
+-- CHECK-NEXT: SequentialStatements@160..208
+-- CHECK-NEXT: SimpleVariableAssignment@160..194
+-- CHECK-NEXT: SimpleName@160..161
+-- CHECK-NEXT: Identifier@160..161 t
+-- CHECK-NEXT: Assign@162..164 :=
+-- CHECK-NEXT: BinaryExpr@165..193
+-- CHECK-NEXT: Application@165..187
+-- CHECK-NEXT: SimpleName@165..166
+-- CHECK-NEXT: Identifier@165..166 v
+-- CHECK-NEXT: AssociationList@166..187
+-- CHECK-NEXT: LeftParen@166..167 (
+-- CHECK-NEXT: AssociationElement@167..186
+-- CHECK-NEXT: RangeExpr@167..186
+-- CHECK-NEXT: BinaryExpr@167..177
+-- CHECK-NEXT: AttributeName@167..173
+-- CHECK-NEXT: SimpleName@167..168
+-- CHECK-NEXT: Identifier@167..168 v
+-- CHECK-NEXT: Tick@168..169 '
+-- CHECK-NEXT: Identifier@169..173 left
+-- CHECK-NEXT: Minus@174..175 -
+-- CHECK-NEXT: Literal@176..177
+-- CHECK-NEXT: DecimalLiteral@176..177 1
+-- CHECK-NEXT: Downto@178..184 downto
+-- CHECK-NEXT: Literal@185..186
+-- CHECK-NEXT: DecimalLiteral@185..186 0
+-- CHECK-NEXT: RightParen@186..187 )
+-- CHECK-NEXT: Ampersand@188..189 &
+-- CHECK-NEXT: Literal@190..193
+-- CHECK-NEXT: CharacterLiteral@190..193 '0'
+-- CHECK-NEXT: Semicolon@193..194 ;
+-- CHECK-NEXT: SimpleVariableAssignment@201..208
+-- CHECK-NEXT: SimpleName@201..202
+-- CHECK-NEXT: Identifier@201..202 v
+-- CHECK-NEXT: Assign@203..205 :=
+-- CHECK-NEXT: SimpleName@206..207
+-- CHECK-NEXT: Identifier@206..207 t
+-- CHECK-NEXT: Semicolon@207..208 ;
+-- CHECK-NEXT: End@213..216 end
+-- CHECK-NEXT: Loop@217..221 loop
+-- CHECK-NEXT: Semicolon@221..222 ;
+-- CHECK-NEXT: End@225..228 end
+-- CHECK-NEXT: Procedure@229..238 procedure
+-- CHECK-NEXT: ClosingName@239..244
+-- CHECK-NEXT: Identifier@239..244 shift
+-- CHECK-NEXT: Semicolon@244..245 ;

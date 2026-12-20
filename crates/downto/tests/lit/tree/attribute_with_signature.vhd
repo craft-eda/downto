@@ -1,0 +1,23 @@
+package p is constant c : t := f[integer, bit return bit]'path_name; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: AttributeName@31..67
+-- CHECK-NEXT: SimpleName@31..32
+-- CHECK-NEXT: Identifier@31..32 f
+-- CHECK-NEXT: Signature@32..57
+-- CHECK-NEXT: LeftBracket@32..33 [
+-- CHECK-NEXT: SimpleName@33..40
+-- CHECK-NEXT: Identifier@33..40 integer
+-- CHECK-NEXT: Comma@40..41 ,
+-- CHECK-NEXT: SimpleName@42..45
+-- CHECK-NEXT: Identifier@42..45 bit
+-- CHECK-NEXT: Return@46..52 return
+-- CHECK-NEXT: SimpleName@53..56
+-- CHECK-NEXT: Identifier@53..56 bit
+-- CHECK-NEXT: RightBracket@56..57 ]
+-- CHECK-NEXT: Tick@57..58 '
+-- CHECK-NEXT: Identifier@58..67 path_name
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

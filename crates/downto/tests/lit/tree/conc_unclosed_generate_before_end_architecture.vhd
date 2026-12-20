@@ -1,0 +1,70 @@
+architecture a of e is
+begin
+  g: for i in 0 to 3 generate
+    y(i) <= a(i);
+end architecture a;
+-- RUN: not downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ArchitectureBody@0..96
+-- CHECK-NEXT: Architecture@0..12 architecture
+-- CHECK-NEXT: DefiningName@13..14
+-- CHECK-NEXT: Identifier@13..14 a
+-- CHECK-NEXT: Of@15..17 of
+-- CHECK-NEXT: SimpleName@18..19
+-- CHECK-NEXT: Identifier@18..19 e
+-- CHECK-NEXT: Is@20..22 is
+-- CHECK-NEXT: DeclarativePart@23..23
+-- CHECK-NEXT: Begin@23..28 begin
+-- CHECK-NEXT: ConcurrentStatements@31..76
+-- CHECK-NEXT: ForGenerate@31..76
+-- CHECK-NEXT: Label@31..33
+-- CHECK-NEXT: DefiningName@31..32
+-- CHECK-NEXT: Identifier@31..32 g
+-- CHECK-NEXT: Colon@32..33 :
+-- CHECK-NEXT: For@34..37 for
+-- CHECK-NEXT: ParameterSpecification@38..49
+-- CHECK-NEXT: DefiningName@38..39
+-- CHECK-NEXT: Identifier@38..39 i
+-- CHECK-NEXT: In@40..42 in
+-- CHECK-NEXT: RangeExpr@43..49
+-- CHECK-NEXT: Literal@43..44
+-- CHECK-NEXT: DecimalLiteral@43..44 0
+-- CHECK-NEXT: To@45..47 to
+-- CHECK-NEXT: Literal@48..49
+-- CHECK-NEXT: DecimalLiteral@48..49 3
+-- CHECK-NEXT: Generate@50..58 generate
+-- CHECK-NEXT: GenerateStatementBody@63..76
+-- CHECK-NEXT: ConcurrentStatements@63..76
+-- CHECK-NEXT: ConcurrentSimpleSignalAssignment@63..76
+-- CHECK-NEXT: Application@63..67
+-- CHECK-NEXT: SimpleName@63..64
+-- CHECK-NEXT: Identifier@63..64 y
+-- CHECK-NEXT: AssociationList@64..67
+-- CHECK-NEXT: LeftParen@64..65 (
+-- CHECK-NEXT: AssociationElement@65..66
+-- CHECK-NEXT: SimpleName@65..66
+-- CHECK-NEXT: Identifier@65..66 i
+-- CHECK-NEXT: RightParen@66..67 )
+-- CHECK-NEXT: LessEqual@68..70 <=
+-- CHECK-NEXT: Waveform@71..75
+-- CHECK-NEXT: WaveformElement@71..75
+-- CHECK-NEXT: Application@71..75
+-- CHECK-NEXT: SimpleName@71..72
+-- CHECK-NEXT: Identifier@71..72 a
+-- CHECK-NEXT: AssociationList@72..75
+-- CHECK-NEXT: LeftParen@72..73 (
+-- CHECK-NEXT: AssociationElement@73..74
+-- CHECK-NEXT: SimpleName@73..74
+-- CHECK-NEXT: Identifier@73..74 i
+-- CHECK-NEXT: RightParen@74..75 )
+-- CHECK-NEXT: Semicolon@75..76 ;
+-- CHECK-NEXT: End@76..76 missing
+-- CHECK-NEXT: Generate@76..76 missing
+-- CHECK-NEXT: Semicolon@76..76 missing
+-- CHECK-NEXT: End@77..80 end
+-- CHECK-NEXT: Architecture@81..93 architecture
+-- CHECK-NEXT: ClosingName@94..95
+-- CHECK-NEXT: Identifier@94..95 a
+-- CHECK-NEXT: Semicolon@95..96 ;
+-- CHECK-NOT: error[
+-- CHECK: input.vhd:76..76: error[DT0101]: expected 'end generate'
+-- CHECK-NOT: error[

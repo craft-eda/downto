@@ -1,0 +1,30 @@
+package p is subtype s is integer range 0 to 15; subtype v is bit_vector(7 downto 0); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: SubtypeIndication@26..47
+-- CHECK-NEXT: SimpleName@26..33
+-- CHECK-NEXT: Identifier@26..33 integer
+-- CHECK-NEXT: RangeConstraint@34..47
+-- CHECK-NEXT: Range@34..39 range
+-- CHECK-NEXT: RangeExpr@40..47
+-- CHECK-NEXT: Literal@40..41
+-- CHECK-NEXT: DecimalLiteral@40..41 0
+-- CHECK-NEXT: To@42..44 to
+-- CHECK-NEXT: Literal@45..47
+-- CHECK-NEXT: DecimalLiteral@45..47 15
+-- CHECK: SubtypeIndication@62..84
+-- CHECK-NEXT: SimpleName@62..72
+-- CHECK-NEXT: Identifier@62..72 bit_vector
+-- CHECK-NEXT: IndexConstraint@72..84
+-- CHECK-NEXT: LeftParen@72..73 (
+-- CHECK-NEXT: RangeExpr@73..83
+-- CHECK-NEXT: Literal@73..74
+-- CHECK-NEXT: DecimalLiteral@73..74 7
+-- CHECK-NEXT: Downto@75..81 downto
+-- CHECK-NEXT: Literal@82..83
+-- CHECK-NEXT: DecimalLiteral@82..83 0
+-- CHECK-NEXT: RightParen@83..84 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

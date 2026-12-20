@@ -1,0 +1,49 @@
+architecture a of e is
+begin
+  u1: entity work.rom generic map (depth => 16, init => (others => '0'));
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..102
+-- CHECK-NEXT: ComponentInstantiation@31..102
+-- CHECK-NEXT: Label@31..34
+-- CHECK-NEXT: DefiningName@31..33
+-- CHECK-NEXT: Identifier@31..33 u1
+-- CHECK-NEXT: Colon@33..34 :
+-- CHECK-NEXT: InstantiatedUnit@35..50
+-- CHECK-NEXT: Entity@35..41 entity
+-- CHECK-NEXT: SelectedName@42..50
+-- CHECK-NEXT: SimpleName@42..46
+-- CHECK-NEXT: Identifier@42..46 work
+-- CHECK-NEXT: Dot@46..47 .
+-- CHECK-NEXT: Identifier@47..50 rom
+-- CHECK-NEXT: GenericMapAspect@51..101
+-- CHECK-NEXT: Generic@51..58 generic
+-- CHECK-NEXT: Map@59..62 map
+-- CHECK-NEXT: AssociationList@63..101
+-- CHECK-NEXT: LeftParen@63..64 (
+-- CHECK-NEXT: AssociationElement@64..75
+-- CHECK-NEXT: Formal@64..69
+-- CHECK-NEXT: SimpleName@64..69
+-- CHECK-NEXT: Identifier@64..69 depth
+-- CHECK-NEXT: Arrow@70..72 =>
+-- CHECK-NEXT: Literal@73..75
+-- CHECK-NEXT: DecimalLiteral@73..75 16
+-- CHECK-NEXT: Comma@75..76 ,
+-- CHECK-NEXT: AssociationElement@77..100
+-- CHECK-NEXT: Formal@77..81
+-- CHECK-NEXT: SimpleName@77..81
+-- CHECK-NEXT: Identifier@77..81 init
+-- CHECK-NEXT: Arrow@82..84 =>
+-- CHECK-NEXT: Aggregate@85..100
+-- CHECK-NEXT: LeftParen@85..86 (
+-- CHECK-NEXT: ElementAssociation@86..99
+-- CHECK-NEXT: Choices@86..92
+-- CHECK-NEXT: Others@86..92 others
+-- CHECK-NEXT: Arrow@93..95 =>
+-- CHECK-NEXT: Literal@96..99
+-- CHECK-NEXT: CharacterLiteral@96..99 '0'
+-- CHECK-NEXT: RightParen@99..100 )
+-- CHECK-NEXT: RightParen@100..101 )
+-- CHECK-NEXT: Semicolon@101..102 ;

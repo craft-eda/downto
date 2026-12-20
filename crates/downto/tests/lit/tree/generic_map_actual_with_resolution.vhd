@@ -1,0 +1,14 @@
+package inst is new work.gp generic map (t => resolved std_ulogic);
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: error[
+-- CHECK: AssociationElement@41..65
+-- CHECK-NEXT: Formal@41..42
+-- CHECK-NEXT: SimpleName@41..42
+-- CHECK-NEXT: Identifier@41..42 t
+-- CHECK-NEXT: Arrow@43..45 =>
+-- CHECK-NEXT: SubtypeIndication@46..65
+-- CHECK-NEXT: ResolutionIndication@46..54
+-- CHECK-NEXT: SimpleName@46..54
+-- CHECK-NEXT: Identifier@46..54 resolved
+-- CHECK-NEXT: SimpleName@55..65
+-- CHECK-NOT: error[

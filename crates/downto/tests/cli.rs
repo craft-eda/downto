@@ -38,7 +38,7 @@ fn unsupported_recovers_with_byte_offsets() {
     assert_eq!(out.status.code(), Some(1));
     assert!(
         out.stdout
-            .starts_with(b"0..3 Unsupported\n3..4 Whitespace\n4..10 Entity\n")
+            .starts_with("0..3 Invalid €\n3..4 Whitespace\n4..10 Entity entity\n".as_bytes())
     );
     assert!(
         out.stderr

@@ -1,0 +1,102 @@
+architecture a of e is
+  constant table : table_t := init;
+  subtype code_t is table(0).raw'subtype;
+  subtype elem_t is table(1 to 2)'element;
+  signal c : table(0).raw'subtype := (others => '0');
+begin
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: DeclarativePart@25..197
+-- CHECK-NEXT: ConstantDeclaration@25..58
+-- CHECK-NEXT: Constant@25..33 constant
+-- CHECK-NEXT: IdentifierList@34..39
+-- CHECK-NEXT: DefiningName@34..39
+-- CHECK-NEXT: Identifier@34..39 table
+-- CHECK-NEXT: Colon@40..41 :
+-- CHECK-NEXT: SubtypeIndication@42..49
+-- CHECK-NEXT: SimpleName@42..49
+-- CHECK-NEXT: Identifier@42..49 table_t
+-- CHECK-NEXT: Assign@50..52 :=
+-- CHECK-NEXT: SimpleName@53..57
+-- CHECK-NEXT: Identifier@53..57 init
+-- CHECK-NEXT: Semicolon@57..58 ;
+-- CHECK-NEXT: SubtypeDeclaration@61..100
+-- CHECK-NEXT: Subtype@61..68 subtype
+-- CHECK-NEXT: DefiningName@69..75
+-- CHECK-NEXT: Identifier@69..75 code_t
+-- CHECK-NEXT: Is@76..78 is
+-- CHECK-NEXT: SubtypeIndication@79..99
+-- CHECK-NEXT: AttributeName@79..99
+-- CHECK-NEXT: SelectedName@79..91
+-- CHECK-NEXT: Application@79..87
+-- CHECK-NEXT: SimpleName@79..84
+-- CHECK-NEXT: Identifier@79..84 table
+-- CHECK-NEXT: AssociationList@84..87
+-- CHECK-NEXT: LeftParen@84..85 (
+-- CHECK-NEXT: AssociationElement@85..86
+-- CHECK-NEXT: Literal@85..86
+-- CHECK-NEXT: DecimalLiteral@85..86 0
+-- CHECK-NEXT: RightParen@86..87 )
+-- CHECK-NEXT: Dot@87..88 .
+-- CHECK-NEXT: Identifier@88..91 raw
+-- CHECK-NEXT: Tick@91..92 '
+-- CHECK-NEXT: Subtype@92..99 subtype
+-- CHECK-NEXT: Semicolon@99..100 ;
+-- CHECK-NEXT: SubtypeDeclaration@103..143
+-- CHECK-NEXT: Subtype@103..110 subtype
+-- CHECK-NEXT: DefiningName@111..117
+-- CHECK-NEXT: Identifier@111..117 elem_t
+-- CHECK-NEXT: Is@118..120 is
+-- CHECK-NEXT: SubtypeIndication@121..142
+-- CHECK-NEXT: AttributeName@121..142
+-- CHECK-NEXT: Application@121..134
+-- CHECK-NEXT: SimpleName@121..126
+-- CHECK-NEXT: Identifier@121..126 table
+-- CHECK-NEXT: AssociationList@126..134
+-- CHECK-NEXT: LeftParen@126..127 (
+-- CHECK-NEXT: AssociationElement@127..133
+-- CHECK-NEXT: RangeExpr@127..133
+-- CHECK-NEXT: Literal@127..128
+-- CHECK-NEXT: DecimalLiteral@127..128 1
+-- CHECK-NEXT: To@129..131 to
+-- CHECK-NEXT: Literal@132..133
+-- CHECK-NEXT: DecimalLiteral@132..133 2
+-- CHECK-NEXT: RightParen@133..134 )
+-- CHECK-NEXT: Tick@134..135 '
+-- CHECK-NEXT: Identifier@135..142 element
+-- CHECK-NEXT: Semicolon@142..143 ;
+-- CHECK-NEXT: SignalDeclaration@146..197
+-- CHECK-NEXT: Signal@146..152 signal
+-- CHECK-NEXT: IdentifierList@153..154
+-- CHECK-NEXT: DefiningName@153..154
+-- CHECK-NEXT: Identifier@153..154 c
+-- CHECK-NEXT: Colon@155..156 :
+-- CHECK-NEXT: SubtypeIndication@157..177
+-- CHECK-NEXT: AttributeName@157..177
+-- CHECK-NEXT: SelectedName@157..169
+-- CHECK-NEXT: Application@157..165
+-- CHECK-NEXT: SimpleName@157..162
+-- CHECK-NEXT: Identifier@157..162 table
+-- CHECK-NEXT: AssociationList@162..165
+-- CHECK-NEXT: LeftParen@162..163 (
+-- CHECK-NEXT: AssociationElement@163..164
+-- CHECK-NEXT: Literal@163..164
+-- CHECK-NEXT: DecimalLiteral@163..164 0
+-- CHECK-NEXT: RightParen@164..165 )
+-- CHECK-NEXT: Dot@165..166 .
+-- CHECK-NEXT: Identifier@166..169 raw
+-- CHECK-NEXT: Tick@169..170 '
+-- CHECK-NEXT: Subtype@170..177 subtype
+-- CHECK-NEXT: Assign@178..180 :=
+-- CHECK-NEXT: Aggregate@181..196
+-- CHECK-NEXT: LeftParen@181..182 (
+-- CHECK-NEXT: ElementAssociation@182..195
+-- CHECK-NEXT: Choices@182..188
+-- CHECK-NEXT: Others@182..188 others
+-- CHECK-NEXT: Arrow@189..191 =>
+-- CHECK-NEXT: Literal@192..195
+-- CHECK-NEXT: CharacterLiteral@192..195 '0'
+-- CHECK-NEXT: RightParen@195..196 )
+-- CHECK-NEXT: Semicolon@196..197 ;

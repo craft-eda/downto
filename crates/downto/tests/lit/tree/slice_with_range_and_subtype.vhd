@@ -1,0 +1,40 @@
+package p is constant c : t := a(0 to 3) & a(natural range 0 to 3); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: BinaryExpr@31..66
+-- CHECK-NEXT: Application@31..40
+-- CHECK-NEXT: SimpleName@31..32
+-- CHECK-NEXT: Identifier@31..32 a
+-- CHECK-NEXT: AssociationList@32..40
+-- CHECK-NEXT: LeftParen@32..33 (
+-- CHECK-NEXT: AssociationElement@33..39
+-- CHECK-NEXT: RangeExpr@33..39
+-- CHECK-NEXT: Literal@33..34
+-- CHECK-NEXT: DecimalLiteral@33..34 0
+-- CHECK-NEXT: To@35..37 to
+-- CHECK-NEXT: Literal@38..39
+-- CHECK-NEXT: DecimalLiteral@38..39 3
+-- CHECK-NEXT: RightParen@39..40 )
+-- CHECK-NEXT: Ampersand@41..42 &
+-- CHECK-NEXT: Application@43..66
+-- CHECK-NEXT: SimpleName@43..44
+-- CHECK-NEXT: Identifier@43..44 a
+-- CHECK-NEXT: AssociationList@44..66
+-- CHECK-NEXT: LeftParen@44..45 (
+-- CHECK-NEXT: AssociationElement@45..65
+-- CHECK-NEXT: SubtypeIndication@45..65
+-- CHECK-NEXT: SimpleName@45..52
+-- CHECK-NEXT: Identifier@45..52 natural
+-- CHECK-NEXT: RangeConstraint@53..65
+-- CHECK-NEXT: Range@53..58 range
+-- CHECK-NEXT: RangeExpr@59..65
+-- CHECK-NEXT: Literal@59..60
+-- CHECK-NEXT: DecimalLiteral@59..60 0
+-- CHECK-NEXT: To@61..63 to
+-- CHECK-NEXT: Literal@64..65
+-- CHECK-NEXT: DecimalLiteral@64..65 3
+-- CHECK-NEXT: RightParen@65..66 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

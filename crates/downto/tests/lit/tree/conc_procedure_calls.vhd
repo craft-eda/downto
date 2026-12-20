@@ -1,0 +1,75 @@
+architecture a of e is
+begin
+  check(clk, d);
+  c1: work.util.monitor(sig => s, name => "s");
+  tick;
+  postponed report_all(s);
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..128
+-- CHECK-NEXT: ConcurrentProcedureCall@31..45
+-- CHECK-NEXT: Application@31..44
+-- CHECK-NEXT: SimpleName@31..36
+-- CHECK-NEXT: Identifier@31..36 check
+-- CHECK-NEXT: AssociationList@36..44
+-- CHECK-NEXT: LeftParen@36..37 (
+-- CHECK-NEXT: AssociationElement@37..40
+-- CHECK-NEXT: SimpleName@37..40
+-- CHECK-NEXT: Identifier@37..40 clk
+-- CHECK-NEXT: Comma@40..41 ,
+-- CHECK-NEXT: AssociationElement@42..43
+-- CHECK-NEXT: SimpleName@42..43
+-- CHECK-NEXT: Identifier@42..43 d
+-- CHECK-NEXT: RightParen@43..44 )
+-- CHECK-NEXT: Semicolon@44..45 ;
+-- CHECK-NEXT: ConcurrentProcedureCall@48..93
+-- CHECK-NEXT: Label@48..51
+-- CHECK-NEXT: DefiningName@48..50
+-- CHECK-NEXT: Identifier@48..50 c1
+-- CHECK-NEXT: Colon@50..51 :
+-- CHECK-NEXT: Application@52..92
+-- CHECK-NEXT: SelectedName@52..69
+-- CHECK-NEXT: SelectedName@52..61
+-- CHECK-NEXT: SimpleName@52..56
+-- CHECK-NEXT: Identifier@52..56 work
+-- CHECK-NEXT: Dot@56..57 .
+-- CHECK-NEXT: Identifier@57..61 util
+-- CHECK-NEXT: Dot@61..62 .
+-- CHECK-NEXT: Identifier@62..69 monitor
+-- CHECK-NEXT: AssociationList@69..92
+-- CHECK-NEXT: LeftParen@69..70 (
+-- CHECK-NEXT: AssociationElement@70..78
+-- CHECK-NEXT: Formal@70..73
+-- CHECK-NEXT: SimpleName@70..73
+-- CHECK-NEXT: Identifier@70..73 sig
+-- CHECK-NEXT: Arrow@74..76 =>
+-- CHECK-NEXT: SimpleName@77..78
+-- CHECK-NEXT: Identifier@77..78 s
+-- CHECK-NEXT: Comma@78..79 ,
+-- CHECK-NEXT: AssociationElement@80..91
+-- CHECK-NEXT: Formal@80..84
+-- CHECK-NEXT: SimpleName@80..84
+-- CHECK-NEXT: Identifier@80..84 name
+-- CHECK-NEXT: Arrow@85..87 =>
+-- CHECK-NEXT: Literal@88..91
+-- CHECK-NEXT: StringLiteral@88..91 "s"
+-- CHECK-NEXT: RightParen@91..92 )
+-- CHECK-NEXT: Semicolon@92..93 ;
+-- CHECK-NEXT: ConcurrentProcedureCall@96..101
+-- CHECK-NEXT: SimpleName@96..100
+-- CHECK-NEXT: Identifier@96..100 tick
+-- CHECK-NEXT: Semicolon@100..101 ;
+-- CHECK-NEXT: ConcurrentProcedureCall@104..128
+-- CHECK-NEXT: Postponed@104..113 postponed
+-- CHECK-NEXT: Application@114..127
+-- CHECK-NEXT: SimpleName@114..124
+-- CHECK-NEXT: Identifier@114..124 report_all
+-- CHECK-NEXT: AssociationList@124..127
+-- CHECK-NEXT: LeftParen@124..125 (
+-- CHECK-NEXT: AssociationElement@125..126
+-- CHECK-NEXT: SimpleName@125..126
+-- CHECK-NEXT: Identifier@125..126 s
+-- CHECK-NEXT: RightParen@126..127 )
+-- CHECK-NEXT: Semicolon@127..128 ;

@@ -1,0 +1,31 @@
+package p is subtype r is (a resolved, b (sum)) rec; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: SubtypeIndication@26..51
+-- CHECK-NEXT: ResolutionIndication@26..47
+-- CHECK-NEXT: LeftParen@26..27 (
+-- CHECK-NEXT: RecordResolution@27..46
+-- CHECK-NEXT: RecordElementResolution@27..37
+-- CHECK-NEXT: SimpleName@27..28
+-- CHECK-NEXT: Identifier@27..28 a
+-- CHECK-NEXT: ResolutionIndication@29..37
+-- CHECK-NEXT: SimpleName@29..37
+-- CHECK-NEXT: Identifier@29..37 resolved
+-- CHECK-NEXT: Comma@37..38 ,
+-- CHECK-NEXT: RecordElementResolution@39..46
+-- CHECK-NEXT: SimpleName@39..40
+-- CHECK-NEXT: Identifier@39..40 b
+-- CHECK-NEXT: ResolutionIndication@41..46
+-- CHECK-NEXT: LeftParen@41..42 (
+-- CHECK-NEXT: ArrayElementResolution@42..45
+-- CHECK-NEXT: ResolutionIndication@42..45
+-- CHECK-NEXT: SimpleName@42..45
+-- CHECK-NEXT: Identifier@42..45 sum
+-- CHECK-NEXT: RightParen@45..46 )
+-- CHECK-NEXT: RightParen@46..47 )
+-- CHECK-NEXT: SimpleName@48..51
+-- CHECK-NEXT: Identifier@48..51 rec
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

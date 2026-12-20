@@ -1,0 +1,27 @@
+package p is constant c : t := <<variable ^.^.g(3).v : integer>>; end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ExternalName@31..64
+-- CHECK-NEXT: DoubleLess@31..33 <<
+-- CHECK-NEXT: Variable@33..41 variable
+-- CHECK-NEXT: ExternalPathname@42..52
+-- CHECK-NEXT: Caret@42..43 ^
+-- CHECK-NEXT: Dot@43..44 .
+-- CHECK-NEXT: Caret@44..45 ^
+-- CHECK-NEXT: Dot@45..46 .
+-- CHECK-NEXT: Identifier@46..47 g
+-- CHECK-NEXT: LeftParen@47..48 (
+-- CHECK-NEXT: Literal@48..49
+-- CHECK-NEXT: DecimalLiteral@48..49 3
+-- CHECK-NEXT: RightParen@49..50 )
+-- CHECK-NEXT: Dot@50..51 .
+-- CHECK-NEXT: Identifier@51..52 v
+-- CHECK-NEXT: Colon@53..54 :
+-- CHECK-NEXT: SubtypeIndication@55..62
+-- CHECK-NEXT: SimpleName@55..62
+-- CHECK-NEXT: Identifier@55..62 integer
+-- CHECK-NEXT: DoubleGreater@62..64 >>
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

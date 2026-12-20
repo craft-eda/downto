@@ -1,0 +1,17 @@
+package p is constant c : t := (a, b); end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: Aggregate@31..37
+-- CHECK-NEXT: LeftParen@31..32 (
+-- CHECK-NEXT: ElementAssociation@32..33
+-- CHECK-NEXT: SimpleName@32..33
+-- CHECK-NEXT: Identifier@32..33 a
+-- CHECK-NEXT: Comma@33..34 ,
+-- CHECK-NEXT: ElementAssociation@35..36
+-- CHECK-NEXT: SimpleName@35..36
+-- CHECK-NEXT: Identifier@35..36 b
+-- CHECK-NEXT: RightParen@36..37 )
+-- CHECK-NOT: error[
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing

@@ -1,0 +1,210 @@
+//! Node kinds of the concrete syntax tree. Token kinds are the lexer's `Kind`.
+
+/// Kinds of interior nodes. Names follow IEEE 1076-2008 productions where one exists.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SyntaxKind {
+    // Design files and units (LRM 13, 3, 4).
+    SourceFile,
+    DesignUnit,
+    LibraryClause,
+    UseClause,
+    ContextReference,
+    ContextDeclaration,
+    EntityDeclaration,
+    ArchitectureBody,
+    PackageDeclaration,
+    PackageBody,
+    PackageInstantiation,
+    ConfigurationDeclaration,
+    /// PSL `vunit`, `vprop` or `vmode`, kept as tokens.
+    VerificationUnit,
+    GenericClause,
+    PortClause,
+    GenericMapAspect,
+    PortMapAspect,
+    InterfaceList,
+    InterfaceObjectDeclaration,
+    InterfaceTypeDeclaration,
+    InterfaceSubprogramDeclaration,
+    InterfacePackageDeclaration,
+    DeclarativePart,
+    /// A defining occurrence: identifier, character literal or operator symbol.
+    DefiningName,
+    /// Repeated designator after `end`.
+    ClosingName,
+    IdentifierList,
+
+    // Declarations and specifications (LRM 4 to 7).
+    TypeDeclaration,
+    SubtypeDeclaration,
+    ConstantDeclaration,
+    SignalDeclaration,
+    VariableDeclaration,
+    FileDeclaration,
+    FileOpenInformation,
+    AliasDeclaration,
+    AttributeDeclaration,
+    AttributeSpecification,
+    EntitySpecification,
+    EntityNameList,
+    EntityDesignator,
+    ComponentDeclaration,
+    GroupTemplateDeclaration,
+    EntityClassEntry,
+    GroupDeclaration,
+    GroupConstituentList,
+    DisconnectionSpecification,
+    SignalList,
+    ConfigurationSpecification,
+    ComponentSpecification,
+    InstantiationList,
+    BindingIndication,
+    EntityAspect,
+    SubprogramDeclaration,
+    SubprogramBody,
+    SubprogramSpecification,
+    SubprogramHeader,
+    ParameterList,
+    SubprogramInstantiation,
+    Signature,
+    /// PSL property, sequence or default clock declaration, kept as tokens.
+    PslDeclaration,
+
+    // Type definitions (LRM 5).
+    EnumerationTypeDefinition,
+    RangeTypeDefinition,
+    PhysicalTypeDefinition,
+    PrimaryUnitDeclaration,
+    SecondaryUnitDeclaration,
+    ArrayTypeDefinition,
+    IndexSubtypeDefinition,
+    RecordTypeDefinition,
+    ElementDeclaration,
+    AccessTypeDefinition,
+    FileTypeDefinition,
+    ProtectedTypeDefinition,
+    ProtectedTypeBody,
+
+    // Subtype indications and constraints (LRM 6.3, 5.3).
+    SubtypeIndication,
+    ResolutionIndication,
+    ArrayElementResolution,
+    RecordResolution,
+    RecordElementResolution,
+    RangeConstraint,
+    IndexConstraint,
+    ArrayConstraint,
+    RecordConstraint,
+    RecordElementConstraint,
+
+    // Names and expressions (LRM 8, 9).
+    Literal,
+    PhysicalLiteral,
+    SimpleName,
+    OperatorSymbol,
+    SelectedName,
+    AttributeName,
+    /// `prefix(...)`: a call, index, slice or conversion, undecided until types are known.
+    Application,
+    AssociationList,
+    AssociationElement,
+    Formal,
+    QualifiedExpr,
+    ExternalName,
+    ExternalPathname,
+    ParenExpr,
+    Aggregate,
+    ElementAssociation,
+    Choices,
+    Allocator,
+    PrefixExpr,
+    BinaryExpr,
+    RangeExpr,
+
+    // Statements shared by sequential and concurrent parts (LRM 10, 11).
+    /// `identifier :` before a statement or a generate alternative.
+    Label,
+    /// A statement part of an entity, architecture, block or generate body.
+    ConcurrentStatements,
+    /// A sequence of statements of a process, subprogram or compound statement.
+    SequentialStatements,
+    SensitivityList,
+    DelayMechanism,
+    Waveform,
+    WaveformElement,
+    ConditionalWaveforms,
+    ConditionalWaveform,
+    ConditionalExpressions,
+    ConditionalExpression,
+    SelectedWaveforms,
+    SelectedWaveform,
+    SelectedExpressions,
+    SelectedExpression,
+    /// `identifier in discrete_range` of a loop or for generate.
+    ParameterSpecification,
+
+    // Sequential statements (LRM 10).
+    WaitStatement,
+    SensitivityClause,
+    ConditionClause,
+    TimeoutClause,
+    AssertionStatement,
+    ReportStatement,
+    SimpleSignalAssignment,
+    ConditionalSignalAssignment,
+    SelectedSignalAssignment,
+    SimpleForceAssignment,
+    ConditionalForceAssignment,
+    SelectedForceAssignment,
+    SimpleReleaseAssignment,
+    SimpleVariableAssignment,
+    ConditionalVariableAssignment,
+    SelectedVariableAssignment,
+    ProcedureCallStatement,
+    IfStatement,
+    /// `if`, `elsif` or `else` with its condition and statements.
+    IfBranch,
+    CaseStatement,
+    CaseStatementAlternative,
+    LoopStatement,
+    IterationScheme,
+    NextStatement,
+    ExitStatement,
+    ReturnStatement,
+    NullStatement,
+
+    // Concurrent statements (LRM 11).
+    BlockStatement,
+    BlockHeader,
+    ProcessStatement,
+    ConcurrentProcedureCall,
+    ConcurrentAssertion,
+    ConcurrentSimpleSignalAssignment,
+    ConcurrentConditionalSignalAssignment,
+    ConcurrentSelectedSignalAssignment,
+    ComponentInstantiation,
+    InstantiatedUnit,
+    /// `label : name ;`: a component instantiation without maps or a
+    /// concurrent procedure call without parameters. Semantics decides.
+    AmbiguousInstantiationOrCall,
+    ForGenerate,
+    IfGenerate,
+    /// `if`, `elsif` or `else` alternative of an if generate.
+    IfGenerateBranch,
+    CaseGenerate,
+    CaseGenerateAlternative,
+    GenerateStatementBody,
+    /// PSL assertion, assumption, cover, restriction or fairness directive, kept as tokens.
+    PslDirective,
+
+    // Configurations (LRM 3.4).
+    BlockConfiguration,
+    BlockSpecification,
+    ComponentConfiguration,
+
+    // Recovery.
+    /// Tokens that could not be parsed in place.
+    Error,
+    /// A zero-width marker for an absent construct.
+    Missing,
+}

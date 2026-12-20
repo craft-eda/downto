@@ -2,7 +2,7 @@
 
 An incremental VHDL compiler and elaborator in Rust for SiliconCraft and other consumers.
 
-Downto currently lexes and indexes entities, architectures, packages and package bodies. It checks a first subset of typed constant initializers. Elaboration is still planned.
+Downto lexes and parses VHDL-2008 into a lossless syntax tree, indexes design units and checks a first subset of typed constant initializers. Statement parsing and elaboration are planned.
 
 ## Try the lexer
 
@@ -12,7 +12,31 @@ Run from the repository root with stable Rust.
 cargo run --quiet -- lex crates/downto/tests/fixtures/entity.vhd
 ```
 
-`downto lex <file.vhd>` reads one UTF-8 file. Each stdout line contains a half-open byte range and token kind, including whitespace and comments. For example, `0..6 Entity` covers the first six bytes. The lexer continues after unsupported characters and prints diagnostics on stderr. Exit codes are 0 for a clean scan, 1 for lexical diagnostics and 2 for usage or I/O errors.
+`downto lex <file.vhd>` reads one UTF-8 file. Each stdout line contains a half-open byte range and token kind, including whitespace and comments. Other tokens also show their spelling, with control characters escaped. For example, `0..6 Entity EnTiTy` covers the first six bytes. Exit codes are 0 for a clean scan, 1 for lexical diagnostics and 2 for usage or I/O errors.
+
+The lexer covers the VHDL-2008 lexical grammar: all 115 reserved words, basic and extended identifiers, decimal and based literals, character, string and bit string literals, every delimiter including `?=`, `??`, `<<` and `>>`, comments and tool directives. An apostrophe after a name, `)`, `]`, `all` or the `subtype` attribute is a tick. Elsewhere `'c'` is a character literal, so `t'('1')`, `x'subtype'('0')` and `x'range` all lex as written. Each malformed token keeps its intended kind and receives a diagnostic with a stable code (DT0001 to DT0019) on stderr. Lexing then continues. The [lexical boundary](docs/spec.md#dt03-lexical-boundary) lists the rules. Craft Lit fixtures for every token category live in [crates/downto/tests/lit/lex](crates/downto/tests/lit/lex).
+
+## Inspect the syntax tree
+
+```sh
+cargo run --quiet -- tree crates/downto/tests/fixtures/entity.vhd
+```
+
+`downto tree <file.vhd>` parses one file into a lossless concrete syntax tree and prints it with one line per node or token, indented by depth. Each node shows its kind and half-open byte range. Each token shows its kind, range and spelling. Whitespace and comments are omitted from the dump but kept in the tree, so the tree reprints the file exactly. For `package p is constant c : integer := a + b * c ** d; end;` the dump nests `c ** d` inside `b * ...` inside `a + ...`:
+
+```text
+BinaryExpr@37..51
+  SimpleName@37..38
+    Identifier@37..38 a
+  Plus@39..40 +
+  BinaryExpr@41..51
+    SimpleName@41..42
+      Identifier@41..42 b
+    Star@43..44 *
+    BinaryExpr@45..51
+```
+
+The grammar covers VHDL-2008 design units, context clauses, all declarations, the complete name and expression grammar, all sequential and concurrent statements, generates and configuration declarations. `f(x)` stays one Application node until types decide between a call, an index, a slice or a conversion. `label : name ;` is an AmbiguousInstantiationOrCall node, since it may be a component instantiation or a procedure call. PSL directives, declarations and verification units are kept as tokens. Absent tokens print as `missing` and unparsable tokens sit in Error nodes. Diagnostics go to stderr with stable codes (DT0100 to DT0109), and the exit status is 1 when any is emitted. The [syntax boundary](docs/spec.md#dt04-syntax-boundary) lists the rules. In Rust, `parse(Source).tree` is the root `SyntaxNode`, and `downto::syntax::ast` offers typed accessors.
 
 ## Index design units
 
@@ -20,9 +44,9 @@ cargo run --quiet -- lex crates/downto/tests/fixtures/entity.vhd
 cargo run --quiet -- parse crates/downto/tests/fixtures/entity.vhd
 ```
 
-The output `0..25 Entity cpu` identifies the declaration by its half-open byte span and original spelling. The initial grammar accepts `entity NAME is end [entity] [NAME];`. The closing name, when present, must match ignoring ASCII case. Basic names start with an ASCII letter and allow alphanumeric characters separated by single underscores. Only the keywords in the supported grammar are reserved. Other reserved words can still be indexed as names. The lexer preserves VHDL-2008 delimited comments and reports an unfinished comment at EOF. Double-quoted strings and extended identifiers are preserved as single unsupported tokens so that embedded text cannot create declarations. The parser also accepts empty architectures, packages and package bodies, library lists and individual `use library_name.package_name.all;` clauses. Ports, generics, subprograms and architecture statements are outside this slice.
+The output `0..25 Entity cpu` identifies a design unit by its half-open byte span and original spelling. Architectures, configurations and package instantiations also name their target, as in `Architecture rtl of work.cpu`. Entities, architectures, packages, package bodies, package instantiations, configurations and context declarations are listed. A unit is listed when its name is well formed and its final semicolon is present, even if its body or closing name contains errors. Reserved words such as `signal` or `units` cannot name units. String literals, extended identifiers and comments are single tokens, so embedded text cannot create declarations.
 
-After a syntax error the parser looks for the next context clause or supported unit header. It prints complete units in source order and exits with status 1 if any diagnostic was emitted. The library's `parse(Source)` retains source text, tokens, missing-token positions and diagnostics. `Parsed::lookup` returns all matching units in that file, including duplicates. Each parse rebuilds the index.
+The command exits with status 1 if any diagnostic was emitted. The library's `parse(Source)` retains source text, tokens, missing-token positions, the tree and diagnostics. `Parsed::lookup` returns all matching entities in that file, including duplicates. Each parse rebuilds the index.
 
 ## Edit sources in memory
 
@@ -84,6 +108,8 @@ The parse command checks syntax. Use the binding API, language server or check c
 
 Run `cargo run --quiet -- check crates/downto/tests/fixtures/nominal.vhd` to see an intentional error. The file declares Bytes and Bits with the same bounds. Downto reports both declarations and exits with status 1. The dump lists initializer byte ranges, decisions and expected base types. The number after @ is the declaration offset in that file.
 
+The checker works on entity and package declarations within the [implementation boundary](docs/spec.md#dt31-implementation-boundary). Valid syntax outside that subset, such as ports, signals, architecture declarations or multi-argument calls, is reported with DT0307 rather than ignored: one diagnostic per design unit, at the first such construct, stating how many constructs in the unit are outside the subset. Declarations with syntax errors are skipped because the parse already reported them.
+
 ```vhdl
 package choices is
   type T is range -1 to 5;
@@ -115,10 +141,21 @@ nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghd
 
 The script prints one PASS, FAIL or SKIP line per tool and step. It exits non-zero on any failure, a malformed manifest, an unknown design name or a tool version other than the pinned one. Set `ALLOW_UNPINNED=1` to run other versions. Pass design names to check a subset. Set `TOOLS=nvc` to use one tool.
 
+## Run the lit suites
+
+Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse`, `tree` and `check`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.
+
+```sh
+cargo test --test lit          # all stages
+cargo test --test lit parse    # one stage
+```
+
+Each stage is a separate test. It discovers fixtures recursively in sorted order, reports every failing fixture and fails when its directory holds none. A new stage adds a directory and its name to the `stages!` list in `crates/downto/tests/lit.rs`.
+
 ## Design
 
 - [Founding specification](docs/spec.md)
-- [Delivery plan and first issue](docs/plan.md)
+- [Delivery plan](docs/plan.md)
 - [Agent operating agreement](AGENTS.md)
 
 The owner approves scope. Agents write implementation, tests and documentation. The proposed controls below require separate configuration before autonomous merges.
