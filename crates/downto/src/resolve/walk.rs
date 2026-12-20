@@ -74,6 +74,7 @@ pub fn resolve_unit_query(
     let mut w = Walker::new(db, project, arena);
     w.imports_of_arena();
     w.duplicates();
+    w.completions();
     w.declarations();
     w.unit_regions(unit);
     w.targets(unit);
@@ -95,6 +96,7 @@ pub fn resolve_body_query(
     let mut w = Walker::new(db, project, arena);
     w.imports_of_arena();
     w.duplicates();
+    w.completions();
     w.declarations();
     let body = hir::body(db, id);
     let top = match id {
@@ -136,6 +138,17 @@ enum Want {
     Label,
     /// A resolution function.
     Function,
+    /// The callee of a procedure call statement.
+    Procedure,
+    /// The name of a labelled concurrent statement without map aspects: a
+    /// component or a procedure (LRM 11.4, 11.7.1).
+    ComponentOrProcedure,
+    /// A whole operand of an expression: a value, not a type, package,
+    /// label or procedure.
+    Expression,
+    /// The prefix of a function call, indexed name or conversion in an
+    /// operand.
+    Callee,
 }
 
 /// The interface a named association's formal belongs to.
@@ -161,6 +174,11 @@ struct Walker<'a> {
     overlay: Option<Frame>,
     /// The loop statements enclosing the statement being walked.
     loops: Vec<StmtId>,
+    /// Declarations reported as duplicates, which need no completion.
+    duplicated: std::collections::HashSet<DeclId>,
+    /// Names resolved inside a construct whose own name failed: their
+    /// diagnostics would repeat that failure.
+    quiet: bool,
     out: Resolved,
 }
 
@@ -176,6 +194,8 @@ impl<'a> Walker<'a> {
             body: None,
             overlay: None,
             loops: Vec::new(),
+            duplicated: Default::default(),
+            quiet: false,
             out: Resolved::default(),
         }
     }
@@ -208,6 +228,9 @@ impl<'a> Walker<'a> {
     }
 
     fn issue(&mut self, code: &'static str, site: Site, message: String) {
+        if self.quiet {
+            return;
+        }
         self.out.issues.push(Issue {
             code,
             site,
@@ -286,6 +309,39 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+        // The alternative labels of one if or case generate statement are
+        // distinct (LRM 11.8).
+        let mut seen: HashMap<(FileAstId, Name), RegionId> = HashMap::new();
+        for (r, region) in tree.regions.iter().enumerate() {
+            let r = RegionId(r as u32);
+            let (Owner::Alternative { label: Some(l), .. }, Some(a)) =
+                (&region.owner, tree.alternative(r))
+            else {
+                continue;
+            };
+            let scope = |region| ScopeId {
+                arena: self.arena,
+                region,
+            };
+            match seen.entry((a.statement, l.clone())) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(r);
+                }
+                std::collections::hash_map::Entry::Occupied(o) => {
+                    self.out.issues.push(Issue {
+                        code: code::DUPLICATE_LABEL,
+                        site: Site::Alternative(scope(r)),
+                        message: format!(
+                            "alternative label {l} is already used in this generate statement"
+                        ),
+                        related: vec![(
+                            Site::Alternative(scope(*o.get())),
+                            "first used here".to_owned(),
+                        )],
+                    });
+                }
+            }
+        }
         // A region that extends another: an architecture its entity, a
         // package body its package, a subprogram body its specification.
         let partner = self.partner_region();
@@ -320,6 +376,290 @@ impl<'a> Walker<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// Every subprogram declaration, deferred constant and protected type
+    /// declaration whose completion belongs to a region of this arena has
+    /// one there (LRM 4.2, 4.3, 4.7, 5.6.3), and the completion conforms
+    /// to it (LRM 4.10). A package with no body in the project is not
+    /// checked: its body may be analysed into the library later.
+    fn completions(&mut self) {
+        let tree = self.items.tree().clone();
+        // An incomplete type is completed by a full type declaration later
+        // in the same declarative part (LRM 5.4.2); a completed one shares
+        // its key with the full declaration.
+        for (i, decl) in tree.decls.iter().enumerate() {
+            let d = DeclId(i as u32);
+            if !matches!(decl.kind, DeclKind::Type(TypeKind::Incomplete))
+                || self.duplicated.contains(&d)
+            {
+                continue;
+            }
+            if let (Some(name), Some(key)) = (&decl.name, self.table.key(d).cloned())
+                && self.table.find(&key) == Some(d)
+            {
+                self.missing(
+                    key,
+                    format!("incomplete type {name} has no full declaration"),
+                );
+            }
+        }
+        // (arena and region of the declarations, region of their
+        // completions here, whether the completion region is the same).
+        let mut pairs: Vec<(Arena, RegionId, RegionId, bool)> = Vec::new();
+        for (i, region) in tree.regions.iter().enumerate() {
+            let r = RegionId(i as u32);
+            let holds = match &region.owner {
+                Owner::Interface(_) => false,
+                Owner::Unit(kind) => !matches!(kind, UnitKind::Package | UnitKind::PackageInstance),
+                Owner::Decl(d) => !matches!(
+                    tree.decl(*d).kind,
+                    DeclKind::Package { .. }
+                        | DeclKind::Type(TypeKind::Protected | TypeKind::Record)
+                        | DeclKind::Component
+                ),
+                _ => true,
+            };
+            if holds {
+                pairs.push((self.arena, r, r, true));
+            }
+        }
+        let package = match self.arena {
+            Arena::Unit(u) if unit_kind(self.db, u) == Some(UnitKind::PackageBody) => {
+                extended_unit(self.db, self.project, u, UnitKind::PackageBody).map(Arena::Unit)
+            }
+            _ => None,
+        };
+        if let Some(p) = package {
+            pairs.push((p, ItemTree::ROOT, ItemTree::ROOT, false));
+        }
+        // Nested package bodies and protected type bodies complete the
+        // declaration of their name in the same region, or for a body in a
+        // package body, in the package.
+        for (i, decl) in tree.decls.iter().enumerate() {
+            let spec = match decl.kind {
+                DeclKind::PackageBody => |k: &DeclKind| matches!(k, DeclKind::Package { .. }),
+                DeclKind::Type(TypeKind::ProtectedBody) => {
+                    |k: &DeclKind| matches!(k, DeclKind::Type(TypeKind::Protected))
+                }
+                _ => continue,
+            };
+            let (Some(name), Some(body_region)) = (&decl.name, decl.region) else {
+                continue;
+            };
+            let parent = self.frame_of(DeclId(i as u32)).scope.region;
+            let mut found = find_named(&tree, parent, name, spec).map(|s| (self.arena, s));
+            if found.is_none()
+                && parent == ItemTree::ROOT
+                && let Some(p) = package
+            {
+                let pt = items(self.db, p);
+                found = find_named(pt.tree(), ItemTree::ROOT, name, spec).map(|s| (p, s));
+            }
+            if let Some((arena, s)) = found {
+                let st = items(self.db, arena);
+                if let Some(r) = st.tree().decl(s).region {
+                    pairs.push((arena, r, body_region, false));
+                }
+            }
+        }
+        for (arena, spec_region, body_region, same) in pairs {
+            self.complete(&tree, arena, spec_region, body_region, same);
+        }
+    }
+
+    fn complete(
+        &mut self,
+        tree: &ItemTree,
+        arena: Arena,
+        spec_region: RegionId,
+        body_region: RegionId,
+        same: bool,
+    ) {
+        let spec_items = items(self.db, arena);
+        let st = spec_items.tree();
+        let spec_table = table(self.db, arena);
+        let bodies: Vec<DeclId> = tree
+            .region(body_region)
+            .entries
+            .iter()
+            .filter_map(|e| match e.kind {
+                EntryKind::Decl(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        let mut used: std::collections::HashSet<DeclId> = std::collections::HashSet::new();
+        for e in &st.region(spec_region).entries {
+            let EntryKind::Decl(s) = e.kind else { continue };
+            if arena == self.arena && self.duplicated.contains(&s) {
+                continue;
+            }
+            let sd = st.decl(s);
+            let Some(name) = &sd.name else { continue };
+            let after = |b: DeclId| !same || tree.decl(b).ordinal > sd.ordinal;
+            let named = |b: &DeclId| tree.decl(*b).name.as_ref() == Some(name) && after(*b);
+            let Some(spec_key) = spec_table.key(s).cloned() else {
+                continue;
+            };
+            match sd.kind {
+                DeclKind::Subprogram {
+                    function,
+                    form: crate::hir::SubprogramForm::Declaration,
+                    ..
+                } => {
+                    let wanted = shape(st, s);
+                    let kind = |b: &DeclId| {
+                        matches!(tree.decl(*b).kind, DeclKind::Subprogram {
+                            function: f,
+                            form: crate::hir::SubprogramForm::Body,
+                            ..
+                        } if f == function)
+                    };
+                    let same_shape: Vec<DeclId> = bodies
+                        .iter()
+                        .copied()
+                        .filter(named)
+                        .filter(kind)
+                        .filter(|&b| shape(tree, b) == wanted)
+                        .collect();
+                    // Prefer a body that conforms: of two specifications
+                    // with one shape, each takes its own body.
+                    let free: Vec<DeclId> = same_shape
+                        .iter()
+                        .copied()
+                        .filter(|b| !used.contains(b))
+                        .collect();
+                    let body = free
+                        .iter()
+                        .copied()
+                        .find(|&b| self.conforming(b, &spec_key))
+                        .or_else(|| free.first().copied())
+                        .or_else(|| {
+                            // A body whose marks are spelled differently but
+                            // denote the same base types is this
+                            // subprogram's body, written nonconformingly
+                            // (LRM 4.10, 12.3).
+                            if !same_shape.is_empty() {
+                                return None;
+                            }
+                            let ours = self.mark_bases(arena, s)?;
+                            bodies
+                                .iter()
+                                .copied()
+                                .filter(named)
+                                .filter(kind)
+                                .filter(|b| !used.contains(b))
+                                .find(|&b| self.mark_bases(self.arena, b).as_ref() == Some(&ours))
+                        });
+                    match body {
+                        // Already the body of an earlier specification of
+                        // this shape: this one is a duplicate, reported as
+                        // such.
+                        None if !same_shape.is_empty() => {}
+                        None => {
+                            let what = if function { "function" } else { "procedure" };
+                            self.missing(spec_key, format!("{what} {name} has no body"));
+                        }
+                        Some(b) => {
+                            used.insert(b);
+                            self.conforms(b, &spec_key, || {
+                                format!("the body of {name} does not conform to its declaration")
+                            });
+                        }
+                    }
+                }
+                DeclKind::Constant { deferred: true } if !same => {
+                    let full = bodies.iter().copied().filter(named).find(|&b| {
+                        matches!(tree.decl(b).kind, DeclKind::Constant { deferred: false })
+                    });
+                    match full {
+                        None => self.missing(
+                            spec_key,
+                            format!("deferred constant {name} has no full declaration"),
+                        ),
+                        Some(b) => self.conforms(b, &spec_key, || {
+                            format!(
+                                "the subtype of constant {name} does not conform to its deferred declaration"
+                            )
+                        }),
+                    }
+                }
+                DeclKind::Type(TypeKind::Protected) => {
+                    let has_body = bodies.iter().copied().filter(named).any(|b| {
+                        matches!(tree.decl(b).kind, DeclKind::Type(TypeKind::ProtectedBody))
+                    });
+                    if !has_body {
+                        self.missing(spec_key, format!("protected type {name} has no body"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn missing(&mut self, key: super::DeclKey, message: String) {
+        self.out.issues.push(Issue {
+            code: code::MISSING_COMPLETION,
+            site: Site::Decl(key),
+            message,
+            related: Vec::new(),
+        });
+    }
+
+    /// Whether a completion `b` of this arena conforms to `spec`.
+    fn conforming(&self, b: DeclId, spec: &super::DeclKey) -> bool {
+        let key = self.key(b);
+        spec_tokens(self.db, &key) == spec_tokens(self.db, spec)
+    }
+
+    /// The base types the parameter and result type marks of subprogram
+    /// `d` of `arena` denote, following subtypes; None when one does not
+    /// resolve.
+    fn mark_bases(&self, arena: Arena, d: DeclId) -> Option<Vec<Def>> {
+        let it = items(self.db, arena);
+        let tree = it.tree();
+        let t = table(self.db, arena);
+        let base = |m: &Option<crate::hir::Mark>, at: DeclId| -> Option<Def> {
+            let path: Vec<Name> = m
+                .as_ref()?
+                .path
+                .as_ref()?
+                .iter()
+                .map(|s| match s {
+                    crate::hir::Seg::Name(n) => Some(n.clone()),
+                    crate::hir::Seg::All => None,
+                })
+                .collect::<Option<_>>()?;
+            let (region, pos) = t.at.get(at.0 as usize).copied()?;
+            let def = resolve_path(self.db, self.project, Frame::new(arena, region, pos), &path)?;
+            Some(super::visible::base_of(self.db, self.project, def))
+        };
+        let mut out = Vec::new();
+        for p in tree.parameters(d) {
+            out.push(base(&tree.decl(p).mark, p)?);
+        }
+        if tree.decl(d).mark.is_some() {
+            out.push(base(&tree.decl(d).mark, d)?);
+        }
+        Some(out)
+    }
+
+    /// Report a completion `b` of this arena that does not conform to the
+    /// declaration `spec`.
+    fn conforms(&mut self, b: DeclId, spec: &super::DeclKey, message: impl Fn() -> String) {
+        let key = self.key(b);
+        let (Some(ours), Some(theirs)) = (spec_tokens(self.db, &key), spec_tokens(self.db, spec))
+        else {
+            return;
+        };
+        if ours != theirs {
+            self.out.issues.push(Issue {
+                code: code::NONCONFORMING,
+                site: Site::Decl(key),
+                message: message(),
+                related: vec![(Site::Decl(spec.clone()), "declared here".to_owned())],
+            });
         }
     }
 
@@ -397,6 +737,7 @@ impl<'a> Walker<'a> {
         } else {
             code::DUPLICATE
         };
+        self.duplicated.insert(later);
         let site = Site::Decl(self.key(later));
         self.out.issues.push(Issue {
             code,
@@ -411,7 +752,10 @@ impl<'a> Walker<'a> {
             arena: self.arena,
             region: Arc::from([]),
             name: Name::new(""),
-            nth: d.0,
+            which: super::Homograph {
+                profile: Arc::from(""),
+                nth: d.0,
+            },
             instance: None,
         })
     }
@@ -506,9 +850,43 @@ impl<'a> Walker<'a> {
                 if let Some(s) = subtype {
                     self.type_mark(*s, f);
                 }
-                self.name(*target, f, Want::Value);
+                let den = self.name(*target, f, Want::Value);
                 if let Some(sig) = signature {
                     self.signature(sig, f);
+                }
+                // An alias of a subprogram or enumeration literal needs a
+                // signature (LRM 6.6.3 b).
+                if signature.is_none()
+                    && subtype.is_none()
+                    && let Den::Defs(defs) = &den
+                    && !defs.is_empty()
+                    && defs.iter().all(|def| {
+                        matches!(def, Def::Implicit(_))
+                            || matches!(
+                                decl_kind(self.db, def),
+                                Some(
+                                    DeclKind::Subprogram { .. }
+                                        | DeclKind::InterfaceSubprogram { .. }
+                                        | DeclKind::EnumLiteral
+                                )
+                            )
+                    })
+                {
+                    let name = self
+                        .items
+                        .tree()
+                        .decl(d)
+                        .name
+                        .clone()
+                        .unwrap_or(Name::new(""));
+                    self.issue(
+                        code::WRONG_KIND,
+                        Site::Decl(self.key(d)),
+                        format!(
+                            "alias {name} of {} needs a signature",
+                            what(self.db, &defs[0])
+                        ),
+                    );
                 }
             }
             DeclData::Mark(e) => {
@@ -600,7 +978,10 @@ impl<'a> Walker<'a> {
                 {
                     for (i, label) in labels.iter().enumerate() {
                         let Some(label) = label else { continue };
-                        self.instance_label(f, label, Site::Item(self.arena, d, i as u32));
+                        let site = Site::Item(self.arena, d, i as u32);
+                        if let Some(instance) = self.instance_label(f, label, site.clone()) {
+                            self.instance_of(&instance, label, &comp, site);
+                        }
                     }
                 }
                 self.binding(binding, f, &comp);
@@ -674,6 +1055,27 @@ impl<'a> Walker<'a> {
             };
             let site = Site::Item(self.arena, d, i as u32);
             let defs = self.designated(f, designator, *class);
+            // Each designator must denote a named entity of the class
+            // (LRM 7.2).
+            if let (Some(c), [first, ..]) = (class, defs.as_slice())
+                && !defs.iter().any(|def| self.of_class(def, *c))
+            {
+                self.issue(
+                    code::WRONG_KIND,
+                    site.clone(),
+                    format!(
+                        "{designator} denotes {}, not a named entity of class {}",
+                        match decl_kind(self.db, first) {
+                            Some(DeclKind::Type(k)) if names_subtype(k) => format!(
+                                "the named subtype of an anonymous type declared as {}",
+                                what(self.db, first)
+                            ),
+                            _ => what(self.db, first),
+                        },
+                        class_word(*c)
+                    ),
+                );
+            }
             match defs.as_slice() {
                 [] => {
                     self.record(site.clone(), designator, Res::Unresolved);
@@ -747,6 +1149,83 @@ impl<'a> Walker<'a> {
         out
     }
 
+    /// Whether a named entity belongs to an entity class (LRM 7.2). Aliases
+    /// and implicit declarations, whose class is that of what they denote,
+    /// and the PSL classes are not checked.
+    fn of_class(&self, def: &Def, class: crate::hir::EntityClass) -> bool {
+        use crate::hir::EntityClass as C;
+        use crate::hir::ObjectClass as O;
+        let unit = |k: UnitKind| matches!(def, Def::Unit(u) if unit_kind(self.db, *u) == Some(k));
+        let kind = match def {
+            Def::Decl(_) => decl_kind(self.db, def),
+            Def::Unit(_) => None,
+            _ => return true,
+        };
+        let object =
+            |o: O| matches!(kind, Some(DeclKind::InterfaceObject { class, .. }) if class == o);
+        match kind {
+            Some(DeclKind::Alias { .. }) => return true,
+            None if !matches!(def, Def::Unit(_)) => return true,
+            _ => {}
+        }
+        match class {
+            C::Entity => unit(UnitKind::Entity),
+            C::Architecture => unit(UnitKind::Architecture),
+            C::Configuration => unit(UnitKind::Configuration),
+            C::Package => {
+                unit(UnitKind::Package)
+                    || unit(UnitKind::PackageInstance)
+                    || matches!(
+                        kind,
+                        Some(DeclKind::Package { .. } | DeclKind::PackageInstance)
+                    )
+            }
+            C::Procedure => matches!(
+                kind,
+                Some(
+                    DeclKind::Subprogram {
+                        function: false,
+                        ..
+                    } | DeclKind::InterfaceSubprogram {
+                        function: false,
+                        ..
+                    }
+                )
+            ),
+            C::Function => matches!(
+                kind,
+                Some(
+                    DeclKind::Subprogram { function: true, .. }
+                        | DeclKind::InterfaceSubprogram { function: true, .. }
+                )
+            ),
+            // An integer, floating, physical or constrained array type
+            // definition defines an anonymous type and a named subtype
+            // (LRM 5.2.3.1, 5.2.4.1, 5.2.5.1, 5.3.2.1): its name denotes the
+            // subtype.
+            C::Type => {
+                matches!(kind, Some(DeclKind::Type(_) | DeclKind::InterfaceType))
+                    && !matches!(kind, Some(DeclKind::Type(k)) if names_subtype(k))
+            }
+            C::Subtype => {
+                matches!(kind, Some(DeclKind::Subtype))
+                    || matches!(kind, Some(DeclKind::Type(k)) if names_subtype(k))
+            }
+            C::Constant => matches!(kind, Some(DeclKind::Constant { .. })) || object(O::Constant),
+            C::Signal => {
+                matches!(kind, Some(DeclKind::Signal(_) | DeclKind::Guard)) || object(O::Signal)
+            }
+            C::Variable => matches!(kind, Some(DeclKind::Variable { .. })) || object(O::Variable),
+            C::File => matches!(kind, Some(DeclKind::File)) || object(O::File),
+            C::Component => matches!(kind, Some(DeclKind::Component)),
+            C::Label => matches!(kind, Some(DeclKind::Label(_))),
+            C::Literal => matches!(kind, Some(DeclKind::EnumLiteral)),
+            C::Units => matches!(kind, Some(DeclKind::PhysicalUnit { .. })),
+            C::Group => matches!(kind, Some(DeclKind::Group)),
+            C::Property | C::Sequence => true,
+        }
+    }
+
     fn own_formals(&self, region: Option<RegionId>, list: ListKind) -> Formals {
         match region {
             Some(r) => Formals::Known(
@@ -805,18 +1284,21 @@ impl<'a> Walker<'a> {
                     Owner::ComponentConfiguration { instances, .. },
                     RegionData::ComponentConfiguration { component, binding },
                 ) => {
+                    let block = region.parent.and_then(|p| {
+                        configured(
+                            self.db,
+                            self.project,
+                            ScopeId {
+                                arena: self.arena,
+                                region: p,
+                            },
+                        )
+                    });
+                    // Inside a block configuration of a missing block,
+                    // which is reported already, nothing more is.
+                    self.quiet = block.is_none();
                     let comp = self.name(component, f, Want::Component);
                     if let Instances::List(labels) = instances {
-                        let block = region.parent.and_then(|p| {
-                            configured(
-                                self.db,
-                                self.project,
-                                ScopeId {
-                                    arena: self.arena,
-                                    region: p,
-                                },
-                            )
-                        });
                         for (k, label) in labels.iter().enumerate() {
                             let Some(label) = label else { continue };
                             let site = Site::RegionItem(
@@ -827,7 +1309,11 @@ impl<'a> Walker<'a> {
                                 k as u32,
                             );
                             match block {
-                                Some(b) => self.instance_label(b, label, site),
+                                Some(b) => {
+                                    if let Some(i) = self.instance_label(b, label, site.clone()) {
+                                        self.instance_of(&i, label, &comp, site);
+                                    }
+                                }
                                 None => self.record(site, label, Res::Unresolved),
                             }
                         }
@@ -835,6 +1321,7 @@ impl<'a> Walker<'a> {
                     if let Some(b) = binding {
                         self.binding(&b, f, &comp);
                     }
+                    self.quiet = false;
                 }
                 _ => {}
             }
@@ -990,10 +1477,60 @@ impl<'a> Walker<'a> {
 
     /// A label in an instantiation list: a component instantiation
     /// statement of the block of `f`.
-    fn instance_label(&mut self, f: Frame, label: &Name, site: Site) {
+    /// Check that the labelled statement of a configuration specification
+    /// instantiates the specification's component (LRM 7.3.1).
+    fn instance_of(&mut self, label: &Def, name: &Name, component: &Den, site: Site) {
+        let (Def::Decl(k), Den::Defs(comp)) = (label, component) else {
+            return;
+        };
+        let [comp] = comp.as_slice() else { return };
+        // A component name of the wrong kind is reported already.
+        if !matches!(decl_kind(self.db, comp), Some(DeclKind::Component)) {
+            return;
+        }
+        let Arena::Unit(unit) = k.arena else { return };
+        let Some((it, d)) = decl_of(self.db, k) else {
+            return;
+        };
+        if it.tree().decl(d).src != Src::Label {
+            return;
+        }
+        let region = it.tree().region_of_decl(d);
+        match super::data::instantiated_query(self.db, unit.file, unit.ast, region, k.name.clone())
+        {
+            super::data::Instantiated::Unit => self.issue(
+                code::WRONG_KIND,
+                site,
+                format!("{name} instantiates a design entity, not a component"),
+            ),
+            super::data::Instantiated::Component(Some(path)) => {
+                let at = Frame::new(k.arena, region, Pos::END);
+                if let Some(other) = resolve_path(self.db, self.project, at, &path)
+                    && other != *comp
+                    && matches!(decl_kind(self.db, &other), Some(DeclKind::Component))
+                {
+                    self.issue(
+                        code::WRONG_KIND,
+                        site,
+                        format!(
+                            "{name} is an instance of {}, not of {}",
+                            what(self.db, &other),
+                            what(self.db, comp)
+                        ),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn instance_label(&mut self, f: Frame, label: &Name, site: Site) -> Option<Def> {
         let defs = self.labels_of(f, label, &[LabelClass::Statement]);
         match defs.as_slice() {
-            [one] => self.record(site, label, Res::Def(one.clone())),
+            [one] => {
+                self.record(site, label, Res::Def(one.clone()));
+                Some(one.clone())
+            }
             _ => {
                 self.record(site.clone(), label, Res::Unresolved);
                 self.issue(
@@ -1001,6 +1538,7 @@ impl<'a> Walker<'a> {
                     site,
                     format!("no component instantiation labelled {label}"),
                 );
+                None
             }
         }
     }
@@ -1127,7 +1665,7 @@ impl<'a> Walker<'a> {
         match &stmt.kind {
             StmtKind::Wait { on, until, timeout } => {
                 for &e in on.iter().chain(until).chain(timeout) {
-                    self.expr(e, f);
+                    self.value(e, f);
                 }
             }
             StmtKind::Assert {
@@ -1136,12 +1674,12 @@ impl<'a> Walker<'a> {
                 severity,
             } => {
                 for &e in std::iter::once(condition).chain(report).chain(severity) {
-                    self.expr(e, f);
+                    self.value(e, f);
                 }
             }
             StmtKind::Report { message, severity } => {
                 for &e in std::iter::once(message).chain(severity) {
-                    self.expr(e, f);
+                    self.value(e, f);
                 }
             }
             StmtKind::SignalAssign {
@@ -1161,13 +1699,24 @@ impl<'a> Walker<'a> {
                 self.values(value, f);
             }
             StmtKind::Release { target, .. } => self.expr(*target, f),
-            StmtKind::Call(e) | StmtKind::InstanceOrCall(e) => {
-                self.name(*e, f, Want::Value);
+            StmtKind::Call(e) => {
+                let callee = match self.exprs.expr(*e) {
+                    Expr::Apply { prefix, .. } => *prefix,
+                    _ => *e,
+                };
+                self.name_at(*e, f, callee, Want::Procedure);
+            }
+            StmtKind::InstanceOrCall(e) => {
+                let callee = match self.exprs.expr(*e) {
+                    Expr::Apply { prefix, .. } => *prefix,
+                    _ => *e,
+                };
+                self.name_at(*e, f, callee, Want::ComponentOrProcedure);
             }
             StmtKind::If { branches } => {
                 for (c, b) in branches {
                     if let Some(c) = c {
-                        self.expr(*c, f);
+                        self.value(*c, f);
                     }
                     self.statements(b, f);
                 }
@@ -1186,7 +1735,7 @@ impl<'a> Walker<'a> {
             StmtKind::Loop { scheme, body } => {
                 let inner = match scheme {
                     Scheme::While(c) => {
-                        self.expr(*c, f);
+                        self.value(*c, f);
                         f
                     }
                     Scheme::For { region, .. } => Frame::new(self.arena, *region, Pos::END),
@@ -1197,15 +1746,34 @@ impl<'a> Walker<'a> {
                 self.loops.pop();
             }
             StmtKind::Next { label, condition } | StmtKind::Exit { label, condition } => {
+                if label.is_none() && self.loops.is_empty() {
+                    let word = if matches!(stmt.kind, StmtKind::Exit { .. }) {
+                        "an exit"
+                    } else {
+                        "a next"
+                    };
+                    self.issue(
+                        code::WRONG_KIND,
+                        Site::Label(body_id, id),
+                        format!("{word} statement must be inside a loop"),
+                    );
+                }
                 if let Some(label) = label {
                     let v = resolve_name(self.db, self.project, f, label);
                     let site = Site::Label(body_id, id);
                     self.simple(site.clone(), label, &v, Want::Label);
                     // The label must denote an enclosing loop (LRM 10.11).
+                    // A loop of another body, such as the process around a
+                    // subprogram, never encloses the statement.
                     let outside = match v.candidates().as_slice() {
-                        [def @ Def::Decl(k)] if k.arena == self.arena => {
-                            matches!(decl_kind(self.db, def), Some(DeclKind::Label(LabelClass::Loop)))
-                                && decl_of(self.db, k).is_some_and(|(it, d)| {
+                        [def @ Def::Decl(k)]
+                            if matches!(
+                                decl_kind(self.db, def),
+                                Some(DeclKind::Label(LabelClass::Loop))
+                            ) =>
+                        {
+                            k.arena != self.arena
+                                || decl_of(self.db, k).is_some_and(|(it, d)| {
                                     matches!(it.tree().decl(d).src, Src::Stmt(s) if !self.loops.contains(&s))
                                 })
                         }
@@ -1225,7 +1793,7 @@ impl<'a> Walker<'a> {
             }
             StmtKind::Return(e) => {
                 if let Some(e) = e {
-                    self.expr(*e, f);
+                    self.value(*e, f);
                 }
             }
             StmtKind::Null | StmtKind::Psl | StmtKind::Process { .. } => {}
@@ -1306,7 +1874,7 @@ impl<'a> Walker<'a> {
     fn waveform(&mut self, w: &Waveform, f: Frame) {
         if let Waveform::Elements(list) = w {
             for (v, after) in list {
-                self.expr(*v, f);
+                self.value(*v, f);
                 if let Some(a) = after {
                     self.expr(*a, f);
                 }
@@ -1341,12 +1909,12 @@ impl<'a> Walker<'a> {
 
     fn values(&mut self, v: &Values, f: Frame) {
         match v {
-            Values::Simple(e) => self.expr(*e, f),
+            Values::Simple(e) => self.value(*e, f),
             Values::Conditional(list) => {
                 for (e, c) in list {
-                    self.expr(*e, f);
+                    self.value(*e, f);
                     if let Some(c) = c {
-                        self.expr(*c, f);
+                        self.value(*c, f);
                     }
                 }
             }
@@ -1483,6 +2051,34 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// An expression whose operands must be values (LRM 9.1): names that
+    /// denote types, packages, labels or procedures are reported.
+    fn value(&mut self, e: ExprId, f: Frame) {
+        let mut stack = vec![e];
+        while let Some(e) = stack.pop() {
+            match self.exprs.expr(e).clone() {
+                Expr::Paren(x) => stack.push(x),
+                Expr::Unary { operand, .. } => stack.push(operand),
+                Expr::Binary { lhs, rhs, .. } => {
+                    stack.push(rhs);
+                    stack.push(lhs);
+                }
+                Expr::Name(_) | Expr::Selected { .. } => {
+                    self.name(e, f, Want::Expression);
+                }
+                Expr::Apply { prefix, .. }
+                    if matches!(
+                        self.exprs.expr(prefix),
+                        Expr::Name(_) | Expr::Selected { .. }
+                    ) =>
+                {
+                    self.name_at(e, f, prefix, Want::Callee);
+                }
+                _ => self.expr(e, f),
+            }
+        }
+    }
+
     fn is_char(&self, e: ExprId) -> bool {
         matches!(self.exprs.expr(e), Expr::Literal(Literal::Char(_)))
     }
@@ -1490,6 +2086,11 @@ impl<'a> Walker<'a> {
     /// Resolve a name and report it. Prefix chains are folded from the
     /// innermost prefix outward without recursion.
     fn name(&mut self, e: ExprId, f: Frame, want: Want) -> Den {
+        self.name_at(e, f, e, want)
+    }
+
+    /// Resolve a name whose link `target` must be of the kind `want`.
+    fn name_at(&mut self, e: ExprId, f: Frame, target: ExprId, want: Want) -> Den {
         let mut chain = vec![e];
         let mut cur = e;
         while let Expr::Selected { prefix, .. }
@@ -1501,7 +2102,13 @@ impl<'a> Walker<'a> {
         }
         let mut den: Option<Den> = None;
         for &x in chain.iter().rev() {
-            let w = if x == e { want } else { Want::Value };
+            // The prefixes of a unit name are library and unit names the
+            // index has checked.
+            let w = if x == target || want == Want::Unit {
+                want
+            } else {
+                Want::Value
+            };
             den = Some(self.name_one(x, f, w, den));
         }
         den.unwrap_or(Den::Silent)
@@ -1542,7 +2149,7 @@ impl<'a> Walker<'a> {
                     self.signature(sig, f);
                 }
                 if let Some(d) = designator {
-                    self.attribute(e, &d, f, matches!(p, Den::Silent));
+                    self.attribute(e, &d, f, &p);
                 }
                 Den::Value
             }
@@ -1584,10 +2191,11 @@ impl<'a> Walker<'a> {
                 .copied()
                 .unwrap_or(o.scope.region);
             if let Some(list) = t.region(lookup).names.get(n) {
-                let direct: Vec<Def> = list
+                let mut direct: Vec<Def> = list
                     .iter()
                     .filter_map(|i| item_def(self.db, o.scope.arena, i))
                     .collect();
+                super::visible::dedup(&mut direct);
                 if !direct.is_empty() {
                     return Arc::new(Visible {
                         direct,
@@ -1651,10 +2259,8 @@ impl<'a> Walker<'a> {
                 Den::Defs(defs)
             }
             _ => {
-                if matches!(
-                    want,
-                    Want::Type | Want::Component | Want::Label | Want::Function
-                ) && defs.iter().all(|d| !self.fits(d, want))
+                if !matches!(want, Want::Value | Want::Unit)
+                    && defs.iter().all(|d| !self.fits(d, want))
                 {
                     self.check(&site, n, &defs[0], want);
                 }
@@ -1709,6 +2315,59 @@ impl<'a> Walker<'a> {
                     )
             }
             Want::Label => matches!(kind, Some(DeclKind::Label(crate::hir::LabelClass::Loop))),
+            Want::Procedure => {
+                matches!(def, Def::Implicit(_))
+                    || matches!(def, Def::Decl(_))
+                        && matches!(
+                            kind,
+                            None | Some(
+                                DeclKind::Subprogram {
+                                    function: false,
+                                    ..
+                                } | DeclKind::InterfaceSubprogram {
+                                    function: false,
+                                    ..
+                                } | DeclKind::Alias { .. }
+                            )
+                        )
+            }
+            Want::ComponentOrProcedure => {
+                matches!(kind, Some(DeclKind::Component)) || self.fits(def, Want::Procedure)
+            }
+            Want::Expression | Want::Callee => {
+                let not_value = match def {
+                    Def::Library(_) | Def::Unit(_) | Def::Alternative(..) => true,
+                    Def::Implicit(_) => false,
+                    Def::Decl(_) => matches!(
+                        kind,
+                        Some(
+                            DeclKind::Package { .. }
+                                | DeclKind::PackageBody
+                                | DeclKind::PackageInstance
+                                | DeclKind::InterfacePackage { .. }
+                                | DeclKind::Component
+                                | DeclKind::Label(_)
+                                | DeclKind::GroupTemplate
+                                | DeclKind::Group
+                                | DeclKind::Subprogram {
+                                    function: false,
+                                    ..
+                                }
+                                | DeclKind::InterfaceSubprogram {
+                                    function: false,
+                                    ..
+                                }
+                        )
+                    ),
+                };
+                // A type mark may prefix a conversion, not stand alone.
+                let bare_type = want == Want::Expression
+                    && matches!(
+                        kind,
+                        Some(DeclKind::Type(_) | DeclKind::Subtype | DeclKind::InterfaceType)
+                    );
+                !not_value && !bare_type
+            }
             _ => true,
         }
     }
@@ -1720,6 +2379,10 @@ impl<'a> Walker<'a> {
                 Want::Component => "a component",
                 Want::Unit => "a design unit",
                 Want::Function => "a resolution function",
+                Want::Procedure => "a procedure",
+                Want::ComponentOrProcedure => "a component or a procedure",
+                Want::Expression => "a value",
+                Want::Callee => "a function, an object or a type",
                 _ => "a loop label",
             };
             self.issue(
@@ -1749,7 +2412,9 @@ impl<'a> Walker<'a> {
                             self.check(&site, s, &found[0], want);
                             self.record(site, s, Res::Def(found[0].clone()));
                         } else {
-                            if want == Want::Type || want == Want::Component {
+                            if !matches!(want, Want::Value | Want::Unit)
+                                && found.iter().all(|d| !self.fits(d, want))
+                            {
                                 self.check(&site, s, &found[0], want);
                             }
                             self.record(site, s, Res::Overloaded(found.clone().into()));
@@ -1787,7 +2452,8 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn attribute(&mut self, e: ExprId, d: &Name, f: Frame, quiet: bool) {
+    fn attribute(&mut self, e: ExprId, d: &Name, f: Frame, prefix: &Den) {
+        let quiet = matches!(prefix, Den::Silent);
         let site = self.expr_site(e);
         let v = resolve_name(self.db, self.project, f, d);
         let user: Vec<Def> = v
@@ -1796,9 +2462,44 @@ impl<'a> Walker<'a> {
             .filter(|c| matches!(decl_kind(self.db, c), Some(DeclKind::Attribute)))
             .collect();
         if let Some(a) = user.first() {
-            self.record(site, d, Res::Def(a.clone()));
+            self.record(site.clone(), d, Res::Def(a.clone()));
+            if let Den::Defs(defs) = prefix
+                && let [Def::Decl(k)] = defs.as_slice()
+            {
+                match self.decorated(k, d, f) {
+                    Decorated::Yes => {}
+                    Decorated::Later => self.issue(
+                        code::BEFORE_DECLARATION,
+                        site,
+                        format!(
+                            "{} is decorated with attribute {d} only after this use",
+                            k.name
+                        ),
+                    ),
+                    Decorated::No => self.issue(
+                        code::UNDECLARED,
+                        site,
+                        format!("no attribute specification gives {} attribute {d}", k.name),
+                    ),
+                }
+            }
         } else if PREDEFINED_ATTRIBUTES.contains(&d.as_str()) {
-            self.record(site, d, Res::PredefinedAttribute);
+            self.record(site.clone(), d, Res::PredefinedAttribute);
+            // 'RANGE and 'REVERSE_RANGE need an array prefix (LRM 16.2.3).
+            if matches!(d.as_str(), "range" | "reverse_range")
+                && let Den::Defs(defs) = prefix
+                && let [def] = defs.as_slice()
+                && super::visible::is_scalar_type(self.db, self.project, def)
+            {
+                self.issue(
+                    code::WRONG_KIND,
+                    site,
+                    format!(
+                        "the prefix of '{d} must be an array, not scalar {}",
+                        what(self.db, def)
+                    ),
+                );
+            }
         } else {
             self.record(site.clone(), d, Res::Unresolved);
             if !quiet {
@@ -1808,6 +2509,70 @@ impl<'a> Walker<'a> {
                     format!("no attribute {d} is visible"),
                 );
             }
+        }
+    }
+
+    /// Whether an attribute specification for attribute `a` of the named
+    /// entity `k` precedes a use at `f`. It appears in the declarative part
+    /// that declares the entity (LRM 7.2). Entities whose declarative part
+    /// is in another arena, such as subprogram parameters, and aliases,
+    /// whose attributes are those of the aliased name, count as decorated.
+    fn decorated(&self, k: &super::DeclKey, a: &Name, f: Frame) -> Decorated {
+        if k.instance.is_some() {
+            return Decorated::Yes;
+        }
+        let Some((it, d)) = decl_of(self.db, k) else {
+            return Decorated::Yes;
+        };
+        let tree = it.tree();
+        if matches!(tree.decl(d).kind, DeclKind::Alias { .. }) {
+            return Decorated::Yes;
+        }
+        let t = table(self.db, k.arena);
+        let Some(&(mut region, _)) = t.at.get(d.0 as usize) else {
+            return Decorated::Yes;
+        };
+        match &tree.region(region).owner {
+            Owner::Interface(ListKind::Generic | ListKind::Port) => {
+                match tree.region(region).parent {
+                    Some(p) if p == ItemTree::ROOT => region = p,
+                    _ => return Decorated::Yes,
+                }
+            }
+            Owner::Interface(_) => return Decorated::Yes,
+            Owner::Decl(o) if !matches!(tree.decl(*o).kind, DeclKind::Package { .. }) => {
+                return Decorated::Yes;
+            }
+            _ => {}
+        }
+        let mut later = false;
+        for e in &tree.region(region).entries {
+            let EntryKind::Decl(s) = e.kind else { continue };
+            let sd = tree.decl(s);
+            let DeclKind::AttributeSpec { entities, .. } = &sd.kind else {
+                continue;
+            };
+            if sd.name.as_ref() != Some(a) {
+                continue;
+            }
+            let names = match entities {
+                Entities::Others | Entities::All => true,
+                Entities::List(list) => list.iter().any(|(n, _)| n.as_ref() == Some(&k.name)),
+            };
+            if !names {
+                continue;
+            }
+            let here = f.scope.arena == k.arena && f.scope.region == region;
+            let before = t.at.get(s.0 as usize).is_some_and(|&(_, pos)| pos < f.pos);
+            if !here || before {
+                return Decorated::Yes;
+            }
+            later = true;
+        }
+        if later {
+            Decorated::Later
+        } else {
+            Decorated::No
         }
     }
 
@@ -1995,7 +2760,18 @@ impl<'a> Walker<'a> {
         let what = what(self.db, def);
         match def {
             Def::Unit(u) => match unit_kind(self.db, *u) {
-                Some(UnitKind::Entity | UnitKind::Package) => Formals::Known(
+                // A package has no ports, and one without generics no
+                // generic map: such a map names the wrong kind of unit,
+                // which is reported where the unit is named.
+                Some(UnitKind::Package) => {
+                    let formals = interface_of(self.db, Arena::Unit(*u), ItemTree::ROOT, list);
+                    if list == ListKind::Port || formals.is_empty() {
+                        Formals::Unknown
+                    } else {
+                        Formals::Known(formals, what)
+                    }
+                }
+                Some(UnitKind::Entity) => Formals::Known(
                     interface_of(self.db, Arena::Unit(*u), ItemTree::ROOT, list),
                     what,
                 ),
@@ -2091,4 +2867,91 @@ fn completes(earlier: &DeclKind, later: &DeclKind) -> bool {
             DeclKind::Constant { deferred: false }
         )
     ) || matches!(earlier, DeclKind::Type(TypeKind::Incomplete))
+}
+
+/// The declaration named `name` of a kind `spec` accepts in `region`.
+fn find_named(
+    tree: &ItemTree,
+    region: RegionId,
+    name: &Name,
+    spec: fn(&DeclKind) -> bool,
+) -> Option<DeclId> {
+    tree.region(region)
+        .entries
+        .iter()
+        .find_map(|e| match e.kind {
+            EntryKind::Decl(d)
+                if tree.decl(d).name.as_ref() == Some(name) && spec(&tree.decl(d).kind) =>
+            {
+                Some(d)
+            }
+            _ => None,
+        })
+}
+
+/// The type marks of a subprogram's parameters and result as written, by
+/// their final segment: enough to pair a body with its declaration among
+/// overloads, as the type stage would by profile.
+fn shape(tree: &ItemTree, d: DeclId) -> (Vec<Option<Name>>, Option<Name>) {
+    let last = |m: &Option<crate::hir::Mark>| -> Option<Name> {
+        match m.as_ref()?.path.as_ref()?.last()? {
+            crate::hir::Seg::Name(n) => Some(n.clone()),
+            crate::hir::Seg::All => None,
+        }
+    };
+    let params = tree
+        .parameters(d)
+        .into_iter()
+        .map(|p| last(&tree.decl(p).mark))
+        .collect();
+    (params, last(&tree.decl(d).mark))
+}
+
+/// Whether a type declaration with this definition names a subtype of an
+/// anonymous type.
+fn names_subtype(kind: TypeKind) -> bool {
+    matches!(
+        kind,
+        TypeKind::Range | TypeKind::Physical | TypeKind::Array { constrained: true }
+    )
+}
+
+enum Decorated {
+    Yes,
+    Later,
+    No,
+}
+
+fn class_word(c: crate::hir::EntityClass) -> &'static str {
+    use crate::hir::EntityClass as C;
+    match c {
+        C::Entity => "entity",
+        C::Architecture => "architecture",
+        C::Configuration => "configuration",
+        C::Procedure => "procedure",
+        C::Function => "function",
+        C::Package => "package",
+        C::Type => "type",
+        C::Subtype => "subtype",
+        C::Constant => "constant",
+        C::Signal => "signal",
+        C::Variable => "variable",
+        C::Component => "component",
+        C::Label => "label",
+        C::Literal => "literal",
+        C::Units => "units",
+        C::Group => "group",
+        C::File => "file",
+        C::Property => "property",
+        C::Sequence => "sequence",
+    }
+}
+
+/// The specification tokens the HIR records for a declaration.
+fn spec_tokens(db: &dyn Db, key: &super::DeclKey) -> Option<Arc<[String]>> {
+    let (items, d) = super::visible::decl_of(db, key)?;
+    let crate::hir::Src::Ast(ast) = items.tree().decl(d).src else {
+        return None;
+    };
+    crate::hir::spec_tokens_query(db, key.arena.unit().file, ast)
 }

@@ -74,7 +74,7 @@ elab-range-violation          elab   a value that depends on an instance's gener
 elab-length-mismatch          elab   array lengths that depend on an instance's generics do not match
 elab-evaluation-error         elab   evaluating a value that depends on an instance's generics fails (division, index, overflow)
 elab-assertion-failure        elab   an assertion of severity failure fires for a value that depends on an instance's generics
-misbound-component            elab   a component instance whose default or explicit binding meets an incompatible entity interface
+misbound-component            elab   a component instance whose default or explicit binding meets an incompatible entity interface or names a missing architecture
 recursive-instantiation       elab   an instantiation hierarchy that never terminates
 external-name-mismatch        elab   an external name whose object is missing or of another class or subtype
 unresolved-multiple-drivers   elab   an unresolved signal with more than one source

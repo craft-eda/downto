@@ -15,5 +15,8 @@ end entity;
 architecture a of e is
   procedure f (x : t);
   procedure f (x : work.p.t);
+  procedure f (x : t) is
+  begin
+  end procedure;
 begin
 end architecture;
