@@ -287,9 +287,10 @@ pub fn report(db: &dyn Db, project: Project, listing: Listing) -> Arc<IndexRepor
         let Some(stub) = file_units(db, source.file).get(source.ast).cloned() else {
             continue;
         };
-        add_file_diagnostics(source.file, &mut diagnostics);
-        let (node, raised) = node(db, project, source, &stub);
-        issues.extend(raised);
+        // Problems inside reached bundled units are the consequence of a
+        // host unit, such as a duplicate, which is reported at the host's
+        // copy; a full listing reports them.
+        let (node, _) = node(db, project, source, &stub);
         reach(&node, &mut known, &mut queue);
         nodes.push(node);
     }
