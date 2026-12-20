@@ -56,9 +56,9 @@ struct Resolver<'a> {
     used: Vec<(Name, UnitId, UnitSource, Site)>,
     /// Libraries made visible by `use library.all`, with the clause.
     used_all: Vec<(Name, Site)>,
-    /// Packages nested in a library package that a use clause makes
-    /// visible, with the unit that declares each.
-    used_nested: Vec<(Name, UnitId, UnitSource)>,
+    /// An earlier use clause selected a member or `all` from a library unit,
+    /// so a later prefix may denote a declaration the index does not track.
+    selected_members: bool,
     /// The unit whose context items are being applied.
     current: UnitSource,
     deps: Vec<Dep>,
@@ -78,9 +78,9 @@ struct Resolver<'a> {
 enum Prefix {
     Library(Name),
     Unit(UnitId, UnitSource),
-    /// A package declared in a library package, which name resolution
-    /// resolves further.
-    Nested(UnitId, UnitSource),
+    /// Possibly a declaration inside a library unit, which name resolution
+    /// resolves.
+    Deferred,
     Invisible,
 }
 
@@ -299,13 +299,19 @@ impl Resolver<'_> {
                 None => Prefix::Invisible,
             };
         }
+        if self.selected_members {
+            // A member of a selected unit may be a homograph of any library
+            // unit visible here, so record each as a potential dependency
+            // and leave visibility and diagnostics to name resolution.
+            for (id, source, _) in self.candidates(name, Expect::Primary) {
+                self.dep(id, source, whole);
+            }
+            return Prefix::Deferred;
+        }
         match self.use_visible(name, Expect::Primary, whole) {
             Ok(Some((id, source))) => return Prefix::Unit(id, source),
             Ok(None) => {}
             Err(()) => return Prefix::Invisible,
-        }
-        if let Some((_, id, source)) = self.used_nested.iter().find(|(n, _, _)| n == name) {
-            return Prefix::Nested(id.clone(), *source);
         }
         self.issue(
             code::LIBRARY_NOT_VISIBLE,
@@ -369,6 +375,15 @@ impl Resolver<'_> {
         };
         match self.prefix(first, at(0), at(Loc::WHOLE)) {
             Prefix::Library(lib) => match segs.get(1) {
+                Some(Seg::Name(unit)) if segs.len() > 2 => {
+                    self.selected_members = true;
+                    if let Some((id, source)) =
+                        self.resolve(&lib, Expect::PackageLike, unit, None, at(1))
+                    {
+                        let site = self.here(at(1));
+                        self.used.push((unit.clone(), id, source, site));
+                    }
+                }
                 Some(Seg::All) => {
                     if !self.used_all.iter().any(|(l, _)| *l == lib) {
                         let site = self.here(at(Loc::WHOLE));
@@ -376,14 +391,10 @@ impl Resolver<'_> {
                     }
                 }
                 Some(Seg::Name(unit)) => {
-                    let expect = if segs.len() > 2 {
-                        Expect::PackageLike
-                    } else {
-                        Expect::Primary
-                    };
-                    if let Some((id, source)) = self.resolve(&lib, expect, unit, None, at(1)) {
+                    if let Some((id, source)) =
+                        self.resolve(&lib, Expect::Primary, unit, None, at(1))
+                    {
                         let site = self.here(at(1));
-                        self.select_nested(&id, source, segs.get(2));
                         self.used.push((unit.clone(), id, source, site));
                     }
                 }
@@ -402,35 +413,17 @@ impl Resolver<'_> {
                         ),
                     );
                 }
-                self.select_nested(&id, source, segs.get(1));
+                if segs.len() > 1 {
+                    self.selected_members = true;
+                }
                 self.dep(id, source, at(0));
             }
-            Prefix::Nested(id, source) => self.dep(id, source, at(0)),
-            Prefix::Invisible => {}
-        }
-    }
-
-    /// Record the nested packages that selecting `seg` from package
-    /// `source` makes visible: the one named, or all of them for `all`.
-    fn select_nested(&mut self, id: &UnitId, source: UnitSource, seg: Option<&Seg>) {
-        let units = file_units(self.db, source.file);
-        let Some(stub) = units.get(source.ast) else {
-            return;
-        };
-        for name in &stub.nested {
-            let selected = match seg {
-                Some(Seg::All) => true,
-                Some(Seg::Name(n)) => n == name,
-                _ => false,
-            };
-            if selected
-                && !self
-                    .used_nested
-                    .iter()
-                    .any(|(n, _, s)| n == name && *s == source)
-            {
-                self.used_nested.push((name.clone(), id.clone(), source));
+            Prefix::Deferred => {
+                if segs.len() > 1 {
+                    self.selected_members = true;
+                }
             }
+            Prefix::Invisible => {}
         }
     }
 
@@ -587,7 +580,7 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         },
         used: Vec::new(),
         used_all: Vec::new(),
-        used_nested: Vec::new(),
+        selected_members: false,
         current: unit,
         deps: Vec::new(),
         issues: Vec::new(),

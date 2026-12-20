@@ -66,11 +66,6 @@ pub struct UnitStub {
     pub refs: Vec<Option<UnitRef>>,
     /// The architecture of a configuration's block configuration.
     pub config_arch: Option<Name>,
-    /// Names declared in a package's declarative part that may denote a
-    /// package: nested package declarations, package instantiations and
-    /// aliases. A use clause may select one and use it as the prefix of a
-    /// later use clause (LRM 12.4). Empty for other units.
-    pub nested: Vec<Name>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Hash)]
@@ -171,32 +166,6 @@ pub(crate) fn ref_parts(node: &SyntaxNode) -> (Option<SyntaxNode>, Option<Syntax
 fn simple_token_name(node: &SyntaxNode) -> Option<Name> {
     let t = ast::SimpleName::cast(node.clone())?.token()?;
     is_identifier(t.kind()).then(|| Name::new(t.text()))
-}
-
-/// Names in a package's declarative part that may denote packages.
-fn nested_packages(unit: &LibraryUnit) -> Vec<Name> {
-    if !matches!(unit, LibraryUnit::Package(_)) {
-        return Vec::new();
-    }
-    let Some(part) = unit.declarative_part() else {
-        return Vec::new();
-    };
-    part.declarations()
-        .filter(|d| {
-            matches!(
-                d.kind(),
-                SyntaxKind::PackageDeclaration
-                    | SyntaxKind::PackageInstantiation
-                    | SyntaxKind::AliasDeclaration
-            )
-        })
-        .filter_map(|d| {
-            let t = d
-                .first_child_of(SyntaxKind::DefiningName)?
-                .first_significant_token()?;
-            is_identifier(t.kind()).then(|| Name::new(t.text()))
-        })
-        .collect()
 }
 
 /// The block specification name of a configuration's outer block.
@@ -308,7 +277,6 @@ fn stub(map: &AstIdMap, ordinal: u32, unit: &LibraryUnit) -> Option<UnitStub> {
         context,
         refs,
         config_arch: config_arch_node(unit).as_ref().and_then(simple_token_name),
-        nested: nested_packages(unit),
     })
 }
 

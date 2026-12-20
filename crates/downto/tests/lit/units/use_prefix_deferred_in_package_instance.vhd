@@ -4,7 +4,7 @@
 -- RUN: downto units gen.vhd user.vhd | FileCheck %s
 -- CHECK: bundled std.standard
 -- CHECK-NEXT: work.gen package gen.vhd:{{[0-9.]+}}
--- CHECK-NEXT: work.inst package instance gen.vhd:{{[0-9.]+}}
+-- CHECK-NEXT: work.inst package instance of work.gen gen.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: deps work.gen
 -- CHECK-NEXT: work.user entity user.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: deps work.inst

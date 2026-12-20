@@ -8,7 +8,7 @@
 -- CHECK-NEXT: work.inner package outer.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: work.outer package outer.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: work.user entity user.vhd:{{[0-9.]+}}
--- CHECK-NEXT: deps work.outer work.inner
+-- CHECK-NEXT: deps work.inner work.outer
 -- CHECK-NEXT: order work.inner
 -- CHECK-NEXT: order work.outer
 -- CHECK-NEXT: order work.user
