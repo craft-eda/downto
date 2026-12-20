@@ -45,7 +45,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 use work.wired_pkg.all;
 
-entity irq_ctrl is
+entity wired_irq_ctrl is
   generic (SOURCES : positive := 6);
   port (
     clk     : in  std_ulogic;
@@ -57,9 +57,9 @@ entity irq_ctrl is
     busy    : out bit;
     pending : out std_ulogic_vector(3 downto 0)
   );
-end entity irq_ctrl;
+end entity wired_irq_ctrl;
 
-architecture rtl of irq_ctrl is
+architecture rtl of wired_irq_ctrl is
   constant LINES : positive := 4;
   signal irq          : irq_vector(LINES - 1 downto 0);
   signal irq_delayed  : std_ulogic_vector(LINES - 1 downto 0);

@@ -347,11 +347,11 @@ top work decoder XLEN=40
 
 design seq_assign_2008
 file work seq_assign_2008/irq_pkg.vhd
-file work seq_assign_2008/irq_ctrl.vhd
-file work seq_assign_2008/irq_ctrl_tb.vhd
-top work irq_ctrl_tb
-top work irq_ctrl_tb N_SOURCES=7
-top work irq_ctrl
+file work seq_assign_2008/vic_ctrl.vhd
+file work seq_assign_2008/vic_ctrl_tb.vhd
+top work vic_ctrl_tb
+top work vic_ctrl_tb N_SOURCES=7
+top work vic_ctrl
 
 design attribute_zoo
 file work attribute_zoo/cdc_attrs_pkg.vhd
@@ -386,78 +386,68 @@ top work display_ctrl_tb
 top work display_ctrl_tb WIDTH=17
 top work display_ctrl WIDTH=6 REFRESH_HZ=50000
 
-design a2_fft_twiddle
-file work a2_fft_twiddle/fft_pkg.vhd
-file work a2_fft_twiddle/twiddle_rom.vhd
-file work a2_fft_twiddle/butterfly.vhd
-file work a2_fft_twiddle/fft_tb.vhd
+design fft_twiddle
+file work fft_twiddle/fft_pkg.vhd
+file work fft_twiddle/twiddle_rom.vhd
+file work fft_twiddle/butterfly.vhd
+file work fft_twiddle/fft_tb.vhd
 top work fft_tb
 top work fft_tb POINTS=64 STYLE=three_mult LATENCY=0
 top work fft_tb POINTS=8 LATENCY=3
 top work butterfly STYLE=three_mult LATENCY=2
 
-design a2_float_mac
-file fp_lib a2_float_mac/fp_ctx.vhd
-file fp_lib a2_float_mac/fp_util.vhd
-file work a2_float_mac/int_to_float.vhd
-file work a2_float_mac/float_mac.vhd
-file work a2_float_mac/float_mac_tb.vhd
+design float_mac
+file fp_lib float_mac/fp_ctx.vhd
+file fp_lib float_mac/fp_util.vhd
+file work float_mac/int_to_float.vhd
+file work float_mac/float_mac.vhd
+file work float_mac/float_mac_tb.vhd
 top work float_mac_tb
 top work float_mac_tb LATENCY=4 TERMS=20
 top work float_mac LATENCY=1
 top work int_to_float WIDTH=32
 
-design a2_bit_alu
-file work a2_bit_alu/alu_pkg.vhd
-file work a2_bit_alu/bit_alu.vhd
-file work a2_bit_alu/bit_alu_tb.vhd
+design bit_alu
+file work bit_alu/alu_pkg.vhd
+file work bit_alu/bit_alu.vhd
+file work bit_alu/bit_alu_tb.vhd
 top work bit_alu_tb
 top work bit_alu_tb WIDTH=16 SEED=99
 top work bit_alu WIDTH=8
 
-design a2_shared_bus
-file work a2_shared_bus/bus_pkg.vhd
-file work a2_shared_bus/shared_bus.vhd
-file work a2_shared_bus/bus_monitor.vhd
-file work a2_shared_bus/shared_bus_tb.vhd
-top work shared_bus_tb
-top work shared_bus_tb MASTERS=7 WIDTH=12
-top work shared_bus MASTERS=2
-top work bus_monitor WIDTH=8
-
-design a2_adc_logger
-file work a2_adc_logger/adc_pkg.vhd
-file work a2_adc_logger/adc_logger.vhd
-file work a2_adc_logger/adc_logger_tb.vhd
+design adc_logger
+file work adc_logger/adc_pkg.vhd
+file work adc_logger/adc_logger.vhd
+file work adc_logger/adc_logger_tb.vhd
 top work adc_logger_tb
 top work adc_logger_tb CHANNELS=12 BITS=16
 top work adc_logger CHANNELS=3 BITS=10
 
-design a2_filter_bank
+design filter_bank
 # NVC 1.23.1 rejects three legal constructs here: a block configuration
 # naming a case-generate alternative label ("not a block that can be
 # configured"), 'element of a partially constrained (open) array subtype
 # ("invalid use of subtype"), and a concurrent assertion that starts with
 # an extended identifier (parse error). It also fails time'value("2.5 ns").
 tools ghdl
-file work a2_filter_bank/bank_pkg.vhd
-file work a2_filter_bank/iir_section.vhd
-file work a2_filter_bank/filter_bank.vhd
-file work a2_filter_bank/bank_cfg.vhd
-file work a2_filter_bank/filter_bank_tb.vhd
+file work filter_bank/bank_pkg.vhd
+file work filter_bank/iir_section.vhd
+file work filter_bank/filter_bank.vhd
+file work filter_bank/bank_cfg.vhd
+file work filter_bank/filter_bank_tb.vhd
 top work filter_bank_tb
 top work filter_bank_tb BANDS=6 WIDTH=20
 top work bank_fast_cfg
 top work bank_small_cfg BANDS=2
 
-design a2_job_sched
+design job_sched
 # GHDL 6.1.0 crashes (sem_call_purity_check, IIR_KIND_FUNCTION_INSTANTIATION_DECLARATION)
 # when a function calls an instantiated generic function.
 tools nvc
-file work a2_job_sched/prio_queue_pkg.vhd
-file work a2_job_sched/job_pkg.vhd
-file work a2_job_sched/job_sched.vhd
-file work a2_job_sched/job_sched_tb.vhd
+file work job_sched/prio_queue_pkg.vhd
+file work job_sched/job_pkg.vhd
+file work job_sched/job_sched.vhd
+file work job_sched/job_sched_tb.vhd
 top work job_sched_tb
 top work job_sched_tb WORKERS=4 JOBS=16
 top work job_sched WORKERS=3
@@ -519,17 +509,6 @@ top work matrix_slow_cfg
 top work bus_matrix PIPELINE=1
 top work bus_matrix PIPELINE=0
 
-design b2_line_codec
-# NVC 1.23.1 rejects block configurations that name a case-generate
-# alternative label ("CODER is not a block that can be configured")
-tools ghdl
-file work b2_line_codec/line_codec.vhd
-file work b2_line_codec/line_codec_tb.vhd
-top work line_codec_tb
-top work line_codec_tb CODE=NRZ
-top work line_codec_tb CODE=NRZI
-top work line_codec_cfg
-
 design probe_harness
 file work probe_harness/throttle.vhd
 file work probe_harness/probe_tb.vhd
@@ -537,11 +516,11 @@ top work probe_tb
 top work probe_tb DWELL=9
 top work throttle DWELL=2
 
-design b2_credit_probe
+design credit_probe
 # NVC 1.23.1 rejects method calls through an alias of an external variable
 # name of protected type ("protected type CREDIT_LEDGER has no method named ...")
 tools ghdl
-file work b2_credit_probe/credit_flow.vhd
+file work credit_probe/credit_flow.vhd
 top work credit_probe_tb
 top work credit_probe_tb CREDITS=1
 
@@ -662,11 +641,11 @@ top alu_lib barrel_shifter WIDTH=64
 
 design irq_wired
 file work irq_wired/wired_pkg.vhd
-file work irq_wired/irq_ctrl.vhd
+file work irq_wired/wired_irq_ctrl.vhd
 file work irq_wired/irq_tb.vhd
 top work irq_tb
 top work irq_tb SOURCES=9
-top work irq_ctrl SOURCES=2
+top work wired_irq_ctrl SOURCES=2
 
 design trace_recorder
 file trace_lib trace_recorder/trace_buffer_pkg.vhd
@@ -676,11 +655,32 @@ top work trace_tb
 top work trace_tb DEPTH=16
 top work bus_tracer DEPTH=2
 
-design d2_sensor_afe
-file work d2_sensor_afe/afe_pkg.vhd
-file work d2_sensor_afe/afe.vhd
-file work d2_sensor_afe/afe_tb.vhd
-top work afe_tb
-top work afe_tb CHANNELS=8
-top work afe CHANNELS=2 BITS=16
+design dma_chain
+file work dma_chain/dma_pkg.vhd
+file work dma_chain/dma_chain.vhd
+file work dma_chain/dma_chain_tb.vhd
+top work dma_chain_tb
+top work dma_chain_tb SEGMENTS=7 WIDTH=24
+top work dma_chain SLOTS=4 DATA_WORDS=32 WIDTH=8
 
+design beamformer
+file work beamformer/beam_pkg.vhd
+file work beamformer/beamformer.vhd
+file work beamformer/beamformer_tb.vhd
+top work beamformer_tb
+top work beamformer_tb TARGET=0
+top work beamformer_tb CHANNELS=16 BEAMS=9 TARGET=8
+
+design mac_cluster
+# NVC 1.23.1 crashes elaborating packages declared in an architecture,
+# rejects package declarations in a process declarative part, and does not
+# support incremental binding ("binding indication with generic map aspect
+# and OPEN entity aspect is not yet supported").
+tools ghdl
+file work mac_cluster/mac_unit.vhd
+file work mac_cluster/mac_cluster.vhd
+file work mac_cluster/mac_cluster_cfg.vhd
+file work mac_cluster/mac_cluster_tb.vhd
+top work mac_cluster_tb
+top work mac_cluster_tb LANES=2 WIDTH=16 TAPS=16
+top work mac_unit WIDTH=8 ACC_BITS=20

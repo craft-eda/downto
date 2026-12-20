@@ -3,7 +3,7 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use work.irq_pkg.all;
 
-entity irq_ctrl is
+entity vic_ctrl is
   generic (
     N_SOURCES  : positive := 8;
     TRIGGERS : trigger_vector := (0 to 7 => level_high);
@@ -22,9 +22,9 @@ entity irq_ctrl is
     irq_index : out unsigned(index_bits(N_SOURCES + 1) - 1 downto 0);
     grant     : out std_ulogic_vector(N_SOURCES downto 0)
   );
-end entity irq_ctrl;
+end entity vic_ctrl;
 
-architecture rtl of irq_ctrl is
+architecture rtl of vic_ctrl is
   alias trig : trigger_vector(0 to TRIGGERS'length - 1) is TRIGGERS;
   constant TIMER_SOURCE : natural := N_SOURCES;
   signal mask       : std_ulogic_vector(N_SOURCES - 1 downto 0);

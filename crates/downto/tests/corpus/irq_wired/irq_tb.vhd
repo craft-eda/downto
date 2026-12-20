@@ -18,7 +18,7 @@ architecture sim of irq_tb is
 begin
   clk <= not clk after 5 ns;
 
-  dut : entity work.irq_ctrl
+  dut : entity work.wired_irq_ctrl
     generic map (SOURCES => SOURCES)
     port map (clk, fire, ack, claim, vector, owner, busy, pending);
 

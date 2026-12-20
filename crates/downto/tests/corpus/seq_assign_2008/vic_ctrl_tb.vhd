@@ -3,11 +3,11 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use work.irq_pkg.all;
 
-entity irq_ctrl_tb is
+entity vic_ctrl_tb is
   generic (N_SOURCES : positive := 4);
-end entity irq_ctrl_tb;
+end entity vic_ctrl_tb;
 
-architecture sim of irq_ctrl_tb is
+architecture sim of vic_ctrl_tb is
   function make_triggers(n : positive) return trigger_vector is
     variable result : trigger_vector(0 to n - 1);
   begin
@@ -33,7 +33,7 @@ architecture sim of irq_ctrl_tb is
 begin
   clk <= not clk after 5 ns when not finished;
 
-  dut : entity work.irq_ctrl
+  dut : entity work.vic_ctrl
     generic map (N_SOURCES => N_SOURCES, TRIGGERS => make_triggers(N_SOURCES), TIMER_BITS => TIMER_BITS)
     port map (
       clk => clk, rst_n => rst_n, sources => sources, mask_we => mask_we, mask_in => mask_in,
