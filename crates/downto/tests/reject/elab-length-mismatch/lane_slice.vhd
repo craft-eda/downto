@@ -40,7 +40,7 @@ begin
     u : entity work.lane_sync
       generic map (W => W)
       port map (clk => clk,
-                d => bus_in(i * W + W downto i * W),
+                d => bus_in(i * W + W - 1 downto i * W + 1),
                 q => bus_out(i * W + W - 1 downto i * W));
   end generate lane;
 end architecture rtl;

@@ -11,11 +11,13 @@ entity alarm_unit is
 end entity alarm_unit;
 
 architecture rtl of alarm_unit is
-  signal flag : std_ulogic := '0';
+  signal armed : std_ulogic := '1';
 
-  procedure raise(signal s : out std_ulogic) is
+  procedure count_armed(variable n : inout natural) is
   begin
-    s <= '1';
+    if armed = '1' then
+      n := n + 1;
+    end if;
   end procedure;
 
   function over_limit(v : std_ulogic_vector) return boolean is
@@ -23,7 +25,7 @@ architecture rtl of alarm_unit is
   begin
     for i in v'range loop
       if v(i) = '1' then
-        raise(flag);
+        count_armed(hits);
       end if;
     end loop;
     return hits > LIMIT;

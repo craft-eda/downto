@@ -17,6 +17,6 @@ begin
     wait until req = '1';
     t0 := now;
     wait until ack = '1';
-    latency <= now - t0;
+    latency <= (now - t0 + 3) / 1 ns;
   end process measure;
 end architecture behav;

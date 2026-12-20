@@ -21,7 +21,7 @@ begin
   deassert : process is
   begin
     rst <= '1';
-    wait for CYCLES;
+    wait for CYCLES * PERIOD + 5;
     rst <= '0';
     wait;
   end process deassert;

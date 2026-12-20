@@ -13,7 +13,7 @@ entity baud_timer is
 end entity baud_timer;
 
 architecture behav of baud_timer is
-  constant HALF : time := PERIOD / 2 ns;
+  constant HALF : time := PERIOD - 2;
 begin
   run : process is
   begin

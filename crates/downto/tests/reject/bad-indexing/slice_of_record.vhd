@@ -15,9 +15,9 @@ use work.ipv4.all;
 
 entity ip_version is
   port (
-    clk : in  std_ulogic;
-    hdr : in  header_t;
-    v4  : out std_ulogic
+    clk     : in  std_ulogic;
+    hdr     : in  header_t;
+    version : out std_ulogic_vector(3 downto 0)
   );
 end entity ip_version;
 
@@ -26,7 +26,7 @@ begin
   check : process (clk) is
   begin
     if rising_edge(clk) then
-      v4 <= '1' when hdr(3 downto 0) = "0100" else '0';
+      version <= hdr(3 downto 0);
     end if;
   end process check;
 end architecture rtl;

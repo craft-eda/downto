@@ -12,7 +12,7 @@ entity tri_buffer is
 end entity tri_buffer;
 
 architecture rtl of tri_buffer is
-  constant RELEASED : std_ulogic := std_ulogic'('2');
+  constant RELEASED : std_ulogic := '2';
 begin
   pads : for i in 0 to WIDTH - 1 generate
     pad(i) <= dout(i) when oe = '1' else RELEASED;

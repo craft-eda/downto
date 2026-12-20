@@ -15,8 +15,8 @@ entity pwm_ratio is
 end entity pwm_ratio;
 
 architecture rtl of pwm_ratio is
-  constant FULL      : real := 2.0 ** WIDTH;
-  constant THRESHOLD : unsigned(WIDTH - 1 downto 0) := to_unsigned(DUTY * FULL, WIDTH);
+  constant LEVEL     : real := round(DUTY * 2.0 ** WIDTH);
+  constant THRESHOLD : unsigned(WIDTH - 1 downto 0) := to_unsigned(LEVEL, WIDTH);
   signal phase       : unsigned(WIDTH - 1 downto 0) := (others => '0');
 begin
   ramp : process (clk) is

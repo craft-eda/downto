@@ -4,7 +4,7 @@ use ieee.std_logic_1164.all;
 entity skid_buffer is
   generic (
     type item_t;
-    RESET_ITEM : item_t
+    STAGES : positive := 1
   );
   port (
     clk      : in  std_ulogic;
@@ -16,7 +16,7 @@ entity skid_buffer is
 end entity skid_buffer;
 
 architecture rtl of skid_buffer is
-  signal held : item_t := RESET_ITEM;
+  signal held : item_t;
 begin
   hold : process (clk) is
   begin
@@ -39,6 +39,6 @@ end entity cmd_stage;
 architecture rtl of cmd_stage is
 begin
   skid : entity work.skid_buffer
-    generic map (RESET_ITEM => 0)
+    generic map (STAGES => 2)
     port map (clk => clk, in_valid => valid, in_item => cmd, ready => ready, out_item => cmd_out);
 end architecture rtl;

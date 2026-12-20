@@ -1,2 +1,430 @@
 # Disputed reject cases: the reference tools disagree. Same format as
 # manifest.txt; see its header. Notes record tool output only. Not gated.
+
+case use-clause-conflict-literal-vs-constant
+stage bind
+class use-clause-conflict
+file work use-clause-conflict/literal_vs_constant_pkgs.vhd
+file work use-clause-conflict/literal_vs_constant_top.vhd
+top work link_monitor
+defect use-clause-conflict/literal_vs_constant_top.vhd 24
+seeded         state <= UP;
+fix 24         state <= work.link_states.UP;
+accept nvc
+reject ghdl analyse
+note ghdl: rejects at analysis: no declaration for "up" (due to conflicts).
+note nvc: analyses and elaborates the design without a diagnostic.
+expect ghdl no declaration for "up" \(due to conflicts\)
+
+case missing-completion-incomplete-type
+stage bind
+class missing-completion
+file work missing-completion/incomplete_type.vhd
+top work free_list_model
+defect missing-completion/incomplete_type.vhd 11
+seeded   type block_node;
+fix 11   type block_node is record id : natural; end record;
+accept nvc
+reject ghdl analyse
+note ghdl: rejects at analysis: missing full type declaration for type "block_node".
+note nvc: analyses and elaborates the design without a diagnostic.
+expect ghdl missing full type declaration for type "block_node"
+
+case generate-misuse-if-alternative-labels
+stage bind
+class generate-misuse
+file work generate-misuse/if_alternative_labels.vhd
+top work output_stage
+defect generate-misuse/if_alternative_labels.vhd 22
+seeded   elsif reg_alt : INVERT generate
+fix 22   elsif inv_alt : INVERT generate
+accept nvc
+reject ghdl analyse
+note ghdl: rejects at analysis: identifier "reg_alt" already used for a declaration.
+note nvc: analyses and elaborates the design without a diagnostic.
+expect ghdl identifier "reg_alt" already used for a declaration
+
+case generate-misuse-else-alternative-label
+stage bind
+class generate-misuse
+file work generate-misuse/else_alternative_label.vhd
+top work clock_gate
+defect generate-misuse/else_alternative_label.vhd 24
+seeded   else latch_alt : generate
+fix 24   else plain_alt : generate
+accept nvc
+reject ghdl analyse
+note ghdl: rejects at analysis: identifier "latch_alt" already used for a declaration.
+note nvc: analyses and elaborates the design without a diagnostic.
+expect ghdl identifier "latch_alt" already used for a declaration
+
+case generate-misuse-case-alternative-labels
+stage bind
+class generate-misuse
+file work generate-misuse/case_alternative_labels.vhd
+top work adder_select
+defect generate-misuse/case_alternative_labels.vhd 20
+seeded     when fast : 2 =>
+fix 20     when wide : 2 =>
+accept nvc
+reject ghdl analyse
+note ghdl: rejects at analysis: identifier "fast" already used for a declaration.
+note nvc: analyses and elaborates the design without a diagnostic.
+expect ghdl identifier "fast" already used for a declaration
+
+
+case purity-violation-now-in-pure
+stage types
+class purity-violation
+file work purity-violation/now_in_pure.vhd
+top work timestamp
+defect purity-violation/now_in_pure.vhd 15
+seeded     return now / 1 ns;
+fix 15     return t / 1 ns;
+reject nvc analyse
+accept ghdl
+note nvc: analysis error "pure function TO_NS cannot call impure function NOW" on the defect line
+note ghdl: analyses and elaborates without a diagnostic
+expect nvc pure function TO_NS cannot call impure function NOW
+
+case purity-violation-file-in-pure
+stage types
+class purity-violation
+file work purity-violation/file_in_pure.vhd
+defect purity-violation/file_in_pure.vhd 13
+seeded     writeline(trace_file, text);
+fix 13     write(text, string'("bus error "));
+reject nvc analyse
+accept ghdl
+note nvc: analysis error "cannot reference file TRACE_FILE in pure function DESCRIBE" on the defect line
+note ghdl: analyses the package and body without a diagnostic
+expect nvc cannot reference file TRACE_FILE in pure function DESCRIBE
+
+case wait-misuse-waiting-procedure-in-sensitized-process
+stage types
+class wait-misuse
+file work wait-misuse/waiting_procedure_in_sensitized_process.vhd
+top work strobe_gen
+defect wait-misuse/waiting_procedure_in_sensitized_process.vhd 28
+seeded       pulse(strobe);
+fix 28       mark(strobe);
+accept nvc
+reject ghdl analyse
+note nvc: analyses and elaborates without a diagnostic
+note ghdl: analysis error "process labeled fire must not contain wait statement, but calls pulse" on the defect line
+expect ghdl process labeled "fire" must not contain wait statement, but calls
+
+
+case driver-scope-violation-entity-port
+stage types
+class driver-scope-violation
+file work driver-scope-violation/entity_port.vhd
+top work cmd_decoder
+defect driver-scope-violation/entity_port.vhd 14
+seeded     ack <= '1';
+fix 14     target <= '1';
+accept nvc
+reject ghdl analyse
+note nvc: analyses and elaborates without a diagnostic
+note ghdl: analysis error 'port "ack" is not a formal parameter' on the defect line
+expect ghdl port "ack" is not a formal parameter
+
+case driver-scope-violation-port-slice
+stage types
+class driver-scope-violation
+file work driver-scope-violation/port_slice.vhd
+top work led_bank
+defect driver-scope-violation/port_slice.vhd 16
+seeded     leds(3 downto 0) <= pattern;
+fix 16     bank <= pattern;
+accept nvc
+reject ghdl analyse
+note nvc: analyses and elaborates without a diagnostic
+note ghdl: analysis error 'port "leds" is not a formal parameter' on the defect line
+expect ghdl port "leds" is not a formal parameter
+
+case purity-violation-signal-actual-in-pure
+stage types
+class purity-violation
+file work purity-violation/signal_actual_in_pure.vhd
+top work alarm_unit
+defect purity-violation/signal_actual_in_pure.vhd 28
+seeded         count_if(armed, hits);
+fix 28         hits := hits + 1;
+reject nvc analyse
+accept ghdl
+note nvc: analysis error "cannot reference signal ARMED in pure function OVER_LIMIT" on the defect line
+note ghdl: analyses and elaborates without a diagnostic
+expect nvc cannot reference signal ARMED in pure function OVER_LIMIT
+
+case purity-violation-impure-procedure-in-pure
+stage types
+class purity-violation
+file work purity-violation/impure_procedure_in_pure.vhd
+top work alarm_unit
+defect purity-violation/impure_procedure_in_pure.vhd 28
+seeded         count_armed(hits);
+fix 28         hits := hits + 1;
+accept nvc
+reject ghdl analyse
+note nvc: analyses and elaborates without a diagnostic
+note ghdl: analysis error 'pure function "over_limit" cannot call (impure) procedure "count_armed"' on the defect line
+expect ghdl pure function "over_limit" cannot call \(impure\) procedure "count_armed"
+
+case protected-type-misuse-assignment
+stage types
+class protected-type-misuse
+file work protected-type-misuse/assignment.vhd
+defect protected-type-misuse/assignment.vhd 36
+seeded     lane_a := lane_b;
+fix 36     lane_a.add(lane_b.total);
+reject nvc analyse
+accept ghdl
+note nvc: analyse fails: may not assign to variable of a protected type
+note ghdl: analysis completes without a diagnostic
+expect nvc may not assign to variable of a protected type
+
+case matching-op-misuse-case-enum
+stage types
+class matching-op-misuse
+file work matching-op-misuse/case_enum.vhd
+defect matching-op-misuse/case_enum.vhd 31
+seeded   with state select? up <=
+fix 31   with state select up <=
+reject nvc analyse
+accept ghdl
+note nvc: analyse fails: type of expression in a matching case statement must be BIT, STD_ULOGIC, or a one-dimensional array of these types
+note ghdl: analysis completes without a diagnostic
+expect nvc type of expression in a matching case statement must be BIT, STD_ULOGIC, or a one-dimensional array
+
+case generic-package-misuse-selected-uninstantiated
+stage types
+class generic-package-misuse
+file work generic-package-misuse/selected_uninstantiated.vhd
+defect generic-package-misuse/selected_uninstantiated.vhd 29
+seeded       crc <= work.crc_gpkg.next_crc(crc, din);
+fix 29       crc <= work.crc8_atm.next_crc(crc, din);
+accept nvc
+reject ghdl analyse
+note nvc: analysis completes without a diagnostic
+note ghdl: analyse fails: cannot refer a declaration in an uninstantiated package
+expect ghdl cannot refer a declaration in an uninstantiated package
+
+case attribute-specification-misuse-foreign-region
+stage types
+class attribute-specification-misuse
+file work attribute-specification-misuse/foreign_region.vhd
+defect attribute-specification-misuse/foreign_region.vhd 15
+seeded   attribute io_standard of rxd : signal is "LVCMOS33";
+fix 15   attribute io_standard of rx_meta : signal is "LVCMOS33";
+accept nvc
+reject ghdl analyse
+expect ghdl attribute spec not in the same immediate scope as port "rxd"
+note nvc: analysis and elaboration complete without a diagnostic
+note ghdl: analyse fails: attribute spec not in the same immediate scope as port "rxd"
+
+case attribute-specification-misuse-others-then-named
+stage types
+class attribute-specification-misuse
+file work attribute-specification-misuse/others_then_named.vhd
+defect attribute-specification-misuse/others_then_named.vhd 16
+seeded   attribute false_path of rc : signal is true;
+fix 16   -- rc is timed like the other registers
+accept nvc
+reject ghdl analyse
+expect ghdl signal "rc" has already attribute specification
+note nvc: analysis and elaboration complete without a diagnostic
+note ghdl: analyse fails: signal "rc" has already attribute specification
+
+case attribute-specification-misuse-missing-label
+stage types
+class attribute-specification-misuse
+file work attribute-specification-misuse/missing_label.vhd
+defect attribute-specification-misuse/missing_label.vhd 16
+seeded   attribute placement of mem_proc : label is "RAMB_X0Y0";
+fix 16   attribute placement of ram_proc : label is "RAMB_X0Y0";
+accept nvc
+reject ghdl analyse
+expect ghdl no declaration for "mem_proc"
+note nvc: analysis and elaboration complete without a diagnostic
+note ghdl: analyse fails: no declaration for "mem_proc"
+
+case missing-choice-case-generate
+stage eval
+class missing-choice
+file work missing-choice/case_generate.vhd
+top work sync_bit
+defect missing-choice/case_generate.vhd 27
+seeded       q  <= s2;
+fix 27       q  <= s2; when three : TRIPLE => s1 <= d when rising_edge(clk); s2 <= s1 when rising_edge(clk); s3 <= s2 when rising_edge(clk); q <= s3;
+accept nvc
+reject ghdl analyse
+note nvc: analyses and elaborates without a diagnostic; with STYLE=TRIPLE the generate yields no alternative
+note ghdl: analysis error "no choice for TRIPLE" at the case generate
+expect ghdl no choice for TRIPLE
+
+case duplicate-choice-case-gen-dup
+stage eval
+class duplicate-choice
+file work duplicate-choice/case_gen_dup.vhd
+top work edge_top
+defect duplicate-choice/case_gen_dup.vhd 19
+seeded     when both : 1 =>
+fix 19     when both : 2 =>
+accept nvc
+reject ghdl analyse
+note nvc: analyses and elaborates without a diagnostic
+note ghdl: analysis error "duplicate choice for 1" at the repeated alternative
+expect ghdl duplicate choice for 1
+
+case non-static-required-case-generate-signal
+stage eval
+class non-static-required
+file work non-static-required/case_generate_signal.vhd
+defect non-static-required/case_generate_signal.vhd 19
+seeded   poly : case variant generate
+fix 19   poly : case POLY_SEL generate
+accept nvc
+reject ghdl analyse
+note nvc: analyses and elaborates crc_engine without a diagnostic although the case generate selects on the port variant
+note ghdl: analysis error "case expression must be a static expression" at the case generate
+expect ghdl case expression must be a static expression
+
+case static-range-violation-record-element
+stage eval
+class static-range-violation
+file work static-range-violation/record_element.vhd
+top work i2c_clkgen
+defect static-range-violation/record_element.vhd 11
+seeded     prescale  => 300,
+fix 11     prescale  => 250,
+accept nvc
+reject ghdl elaborate
+expect ghdl static expression violates bounds
+note nvc: analyses and elaborates i2c_clkgen without a diagnostic although the aggregate gives element prescale (range 0 to 255) the value 300
+note ghdl: analysis warning "static expression violates bounds" at prescale => 300, then the elaboration error "out of bound expression"
+
+case elab-range-violation-timing-record
+stage elab
+class elab-range-violation
+file work elab-range-violation/timing_record.vhd
+top work sram_ctrl
+defect elab-range-violation/timing_record.vhd 20
+seeded     SETUP_NS  : natural := 1200;
+fix 20     SETUP_NS  : natural := 120;
+accept nvc
+reject ghdl elaborate
+note nvc: accepts analysis, elaboration and initialisation without a diagnostic
+note ghdl: rejects at elaboration: value out of range (line 32)
+expect ghdl value out of range
+
+case missing-generic-actual-top-width
+stage types
+class missing-generic-actual
+file work missing-generic-actual/top_width.vhd
+top work event_counter
+defect missing-generic-actual/top_width.vhd 7
+seeded     WIDTH : positive;
+fix 7     WIDTH : positive := 16;
+accept ghdl
+reject nvc elaborate
+note nvc: rejects at elaboration: (init): generic WIDTH of top-level entity must have default value or be specified using -gNAME=VALUE
+note ghdl: accepts analysis and elaboration (--elab-run --no-run) without a diagnostic
+expect nvc \(init\): generic WIDTH of top-level entity must have default value or be specified using -gNAME=VALUE
+
+case configuration-mismatch-index-range
+stage bind
+class configuration-mismatch
+file work configuration-mismatch/index_range.vhd
+top work datapath_cfg
+defect configuration-mismatch/index_range.vhd 45
+seeded     for lane(4)
+fix 45     for lane(3)
+accept nvc
+reject ghdl elaborate
+note nvc: accepts analysis, elaboration and initialisation without a diagnostic
+note ghdl: rejects at elaboration: literal out of range (line 45)
+expect ghdl literal out of range
+
+case configuration-mismatch-spec-rebind
+stage bind
+class configuration-mismatch
+file work configuration-mismatch/spec_rebind.vhd
+top work datapath_cfg
+defect configuration-mismatch/spec_rebind.vhd 45
+seeded       for u : slice_c use entity work.alu_slice(xor_only); end for;
+accept nvc
+reject ghdl analyse
+note nvc: accepts analysis, elaboration and initialisation without a diagnostic
+note ghdl: rejects at analysis: entity aspect not allowed for incremental binding
+expect ghdl entity aspect not allowed for incremental binding
+
+case recursive-instantiation-dma-cycle
+stage elab
+class recursive-instantiation
+file work recursive-instantiation/dma_cycle.vhd
+top work dma_ctrl
+defect recursive-instantiation/dma_cycle.vhd 55
+seeded   nested : entity work.dma_ctrl port map (clk => clk, req => req, ack => inner);
+fix 55   inner <= req when rising_edge(clk);
+reject nvc elaborate
+crash ghdl
+note nvc: rejects at elaboration: (init): maximum instantiation depth of 127 reached
+note ghdl: crashes at elaboration (--elab-run): GHDL Bug occurred, raised STORAGE_ERROR : stack overflow
+expect nvc \(init\): maximum instantiation depth of 127 reached
+
+case recursive-instantiation-codec-loop
+stage elab
+class recursive-instantiation
+file work recursive-instantiation/codec_loop.vhd
+top work line_encoder
+defect recursive-instantiation/codec_loop.vhd 41
+seeded   enc : entity work.line_encoder port map (clk => clk, din => din, dout => coded);
+fix 41   coded <= din when rising_edge(clk);
+reject nvc elaborate
+crash ghdl
+note nvc: rejects at elaboration: (init): maximum instantiation depth of 127 reached
+note ghdl: crashes at elaboration (--elab-run): GHDL Bug occurred, raised STORAGE_ERROR : stack overflow
+expect nvc \(init\): maximum instantiation depth of 127 reached
+
+case recursive-instantiation-config-self-bind
+stage elab
+class recursive-instantiation
+file work recursive-instantiation/config_self_bind.vhd
+top work filter_bank
+defect recursive-instantiation/config_self_bind.vhd 39
+seeded   for all : slice_c use entity work.filter_bank;
+fix 39   for all : slice_c use entity work.filter_slice;
+reject nvc elaborate
+crash ghdl
+note nvc: rejects at elaboration: (init): maximum instantiation depth of 127 reached
+note ghdl: crashes at elaboration (--elab-run): GHDL Bug occurred, raised STORAGE_ERROR : stack overflow
+expect nvc \(init\): maximum instantiation depth of 127 reached
+
+case recursive-instantiation-lockstep-twin
+stage elab
+class recursive-instantiation
+file work recursive-instantiation/lockstep_twin.vhd
+top work watchdog
+defect recursive-instantiation/lockstep_twin.vhd 33
+seeded   twin : entity work.watchdog port map (clk => clk, rst => rst, kick => kick, timeout => twin_timeout);
+fix 33   twin_timeout <= expired;
+reject nvc elaborate
+crash ghdl
+note nvc: rejects at elaboration: (init): maximum instantiation depth of 127 reached
+note ghdl: crashes at elaboration (--elab-run): GHDL Bug occurred, raised STORAGE_ERROR : stack overflow
+expect nvc \(init\): maximum instantiation depth of 127 reached
+
+case recursive-instantiation-parity-shadow
+stage elab
+class recursive-instantiation
+file work recursive-instantiation/parity_shadow.vhd
+top work parity_track
+defect recursive-instantiation/parity_shadow.vhd 29
+seeded   reference : component parity_track port map (clk, clear, din, ref_parity, open);
+fix 29   ref_parity <= acc;
+reject nvc elaborate
+crash ghdl
+note nvc: rejects at elaboration: (init): maximum instantiation depth of 127 reached
+note ghdl: crashes at elaboration (--elab-run): GHDL Bug occurred, raised STORAGE_ERROR : stack overflow
+expect nvc \(init\): maximum instantiation depth of 127 reached

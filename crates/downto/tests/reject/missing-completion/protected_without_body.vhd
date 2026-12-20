@@ -7,6 +7,7 @@ architecture sim of txn_counter_tb is
     procedure increment;
     impure function value return natural;
   end protected counter_t;
+  -- counter_t body
 
   shared variable completed : counter_t;
   signal clk : bit := '0';

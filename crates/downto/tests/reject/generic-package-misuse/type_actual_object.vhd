@@ -13,14 +13,20 @@ package body pair_gpkg is
   end function;
 end package body pair_gpkg;
 
+package lane_cfg is
+  constant LANE_WIDTH : natural := 32;
+end package lane_cfg;
+
+use work.lane_cfg.all;
+package nat_pair is new work.pair_gpkg generic map (item_t => LANE_WIDTH);
+
+use work.nat_pair.all;
+
 entity lane_swap is
   port (a, b : in natural; x, y : out natural);
 end entity lane_swap;
 
 architecture rtl of lane_swap is
-  constant LANE_WIDTH : natural := 32;
-  package nat_pair is new work.pair_gpkg generic map (item_t => LANE_WIDTH);
-  use nat_pair.all;
   signal swapped : pair_t;
 begin
   swapped <= swap((first => a, second => b));

@@ -21,7 +21,7 @@ begin
       started := now;
       wait until busy = '0';
       active := now - started;
-      energy <= energy + active * active;
+      energy <= energy + (active mod 1000) / 1 ns;
     end loop;
   end process integrate;
 end architecture behav;

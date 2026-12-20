@@ -11,6 +11,7 @@ entity burst_monitor is
 end entity burst_monitor;
 
 architecture sim of burst_monitor is
+  constant PREFIX : string := "burst length ";
 begin
   watch : process (clk) is
     variable beats : natural := 0;
@@ -18,9 +19,7 @@ begin
     if rising_edge(clk) and valid = '1' then
       beats := beats + 1;
       if last = '1' then
-        assert beats <= LIMIT
-          report "burst of " & beats & " beats exceeds the limit"
-          severity error;
+        assert beats <= LIMIT report PREFIX & beats severity error;
         beats := 0;
       end if;
     end if;
