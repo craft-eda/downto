@@ -97,3 +97,6 @@ DT-03	statement_queries_find_roles
 DT-03	statement_accessors_answer_only_for_their_kinds
 DT-03	stray_ends_stay_linear
 DT-06	corpus_parses_cleanly_and_reprints
+DT-05	std_sources_parse_cleanly_and_reprint
+DT-05	every_std_subprogram_is_marked_foreign
+DT-05	std_content_hashes_are_distinct

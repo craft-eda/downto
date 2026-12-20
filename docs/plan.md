@@ -18,6 +18,8 @@ Downto grows as a pipeline of stages. Each stage has a printer, a CLI action and
 
 Stages land in order. Later stages may start on the subset earlier stages already support. A stage keeps an explicit unsupported diagnostic for anything it does not yet handle. A silent acceptance is a defect.
 
+Standard library selection: analysis will use the `downto-stdlib` STD sources by default. A host-selected IEEE source directory will make `library ieee` available. A later `--std` CLI option will choose between them. Analysis will not access the network.
+
 ## Tests
 
 Each stage owns a directory of Craft Lit fixtures in `crates/downto/tests/lit/<stage>/`. A fixture is one VHDL file with its RUN line and checks. Run one stage with `cargo test --test lit <stage>`. Fixtures are small and focused. Each has one reason to fail.

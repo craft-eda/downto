@@ -65,9 +65,14 @@ name = "downto"
 version = "0.0.0"
 dependencies = [
  "craft-lit",
+ "downto-stdlib",
  "salsa",
  "serde_json",
 ]
+
+[[package]]
+name = "downto-stdlib"
+version = "0.0.0"
 
 [[package]]
 name = "equivalent"
