@@ -1258,8 +1258,9 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Whether `s` names a type declared incomplete, at a place before the
-    /// end of its full declaration.
+    /// Whether `s` names a type declared incomplete, at a place before its
+    /// full declaration. A use inside the full declaration is name
+    /// resolution's (DT0213).
     fn incomplete(&self, s: &Subtype) -> bool {
         let (Some(k), Some(here)) = (&s.mark, self.current) else {
             return false;
@@ -1267,7 +1268,7 @@ impl<'a> Typer<'a> {
         if k.arena != self.arena || k.instance.is_some() || !self.incompletes.contains_key(k) {
             return false;
         }
-        self.table.find(k).is_none_or(|full| here <= full)
+        self.table.find(k).is_none_or(|full| here < full)
     }
 
     /// Report a subtype its place does not admit (LRM 5.3.2.1, 5.3.3.1,
