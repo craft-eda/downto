@@ -2003,6 +2003,49 @@ impl<'a> Typer<'a> {
             );
             return DeclTy::Untyped(Untyped::AliasTarget);
         }
+        // An attribute that denotes a subtype, or one of the implicit
+        // signals of LRM 16.2.4, with or without its parameter.
+        let attribute = match self.expr(target) {
+            Expr::Attribute {
+                prefix,
+                designator: Some(n),
+                ..
+            } => Some((prefix, n)),
+            Expr::Apply { prefix, .. } => match self.expr(prefix) {
+                Expr::Attribute {
+                    prefix: p,
+                    designator: Some(n),
+                    ..
+                } => Some((p, n)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((prefix, n)) = attribute {
+            if matches!(n.as_str(), "subtype" | "element") && subtype.is_none() {
+                return match self.attribute_mark(prefix, &n) {
+                    Ok(s) => DeclTy::Alias(AliasTy::Type {
+                        subtype: s,
+                        of_subtype: true,
+                    }),
+                    Err(u) => DeclTy::Untyped(u),
+                };
+            }
+            if matches!(n.as_str(), "delayed" | "stable" | "quiet" | "transaction") {
+                let of = self.object_subtype(target, 0);
+                let written = match subtype {
+                    Some(e) => match self.indication(e, Place::Plain) {
+                        Ok(s) => Some(s),
+                        Err(u) => return DeclTy::Untyped(u),
+                    },
+                    None => None,
+                };
+                return match written.or(of) {
+                    Some(s) => DeclTy::Alias(AliasTy::Object(s)),
+                    None => DeclTy::Untyped(Untyped::AliasTarget),
+                };
+            }
+        }
         let defs: Vec<Def> = match &res {
             Some(Res::Def(def)) => vec![def.clone()],
             Some(Res::Overloaded(ds)) => ds.to_vec(),
