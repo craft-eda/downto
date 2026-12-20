@@ -94,6 +94,9 @@ pub(super) struct Set {
     pub access: bool,
     /// Unknown: matches every type and is never diagnosed.
     pub any: bool,
+    /// Types of `tys` that every interpretation reaches only by an
+    /// implicit conversion somewhere in its operands.
+    pub converted: Vec<Ty>,
 }
 
 impl Set {
@@ -454,11 +457,19 @@ impl<'a> Engine<'a> {
 
     /// Whether `t` is in the set without an implicit conversion.
     fn exact(&mut self, s: &Set, t: &Ty) -> bool {
-        s.any
-            || s.tys.contains(t)
-            || (*t == Ty::UniversalInteger && s.uint)
-            || (*t == Ty::UniversalReal && s.ureal)
-            || (!s.uint && !s.ureal)
+        if s.any {
+            return true;
+        }
+        if s.tys.contains(t) {
+            return !s.converted.contains(t);
+        }
+        match t {
+            Ty::UniversalInteger => s.uint,
+            Ty::UniversalReal => s.ureal,
+            // A string literal, aggregate, null or allocator converts
+            // nothing; a universal literal to another type does.
+            _ => !(s.uint && self.integer_like(t)) && !(s.ureal && self.real_like(t)),
+        }
     }
 
     /// Whether a value of type `own` fits the type `want` requires.
@@ -1042,20 +1053,30 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn results(&mut self, i: &Interps) -> Set {
+    fn results(&mut self, i: &Interps, args: &[Assoc]) -> Set {
         let mut s = Set::default();
+        let mut pure: Vec<Ty> = Vec::new();
         for x in &i.list {
             if let Some(t) = x.result() {
                 if universal_ty(&t) && !self.convertible(x) {
                     // A universal expression keeps its universal type.
                     if !s.tys.contains(&t) {
-                        s.tys.push(t);
+                        s.tys.push(t.clone());
                     }
                 } else {
                     self.add(&mut s, &t);
                 }
+                if self.cost(x, args, &i.list) == 0 && !pure.contains(&t) {
+                    pure.push(t);
+                }
             }
         }
+        s.converted = s
+            .tys
+            .iter()
+            .filter(|t| !pure.contains(t))
+            .cloned()
+            .collect();
         if i.tainted || i.deferral.is_some() {
             s.any = true;
         }
@@ -1079,7 +1100,7 @@ impl<'a> Engine<'a> {
                         i.list.push(Interp::Call(c, Vec::new()));
                     }
                 }
-                let s = self.results(&i);
+                let s = self.results(&i, &[]);
                 self.interps.insert(e, Rc::new(i));
                 s
             }
@@ -1425,7 +1446,7 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let s = self.results(&out);
+        let s = self.results(&out, args);
         self.interps.insert(e, Rc::new(out));
         s
     }
@@ -1457,7 +1478,7 @@ impl<'a> Engine<'a> {
             ..Interps::default()
         };
         self.calls(&callees, &args, true, &mut out);
-        let s = self.results(&out);
+        let s = self.results(&out, &args);
         self.interps.insert(e, Rc::new(out));
         s
     }
@@ -1469,19 +1490,38 @@ impl<'a> Engine<'a> {
     /// Whether an interpretation converts an operand implicitly: one that
     /// does is chosen only when no interpretation needs no conversion (LRM
     /// 9.3.6).
-    fn cost(&mut self, i: &Interp, args: &[Assoc]) -> u32 {
-        let mut operands = 0;
-        if let Interp::Call(c, map) = i {
-            for (a, &p) in args.iter().zip(map) {
-                if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
-                    let s = self.cands(x);
-                    if !self.exact(&s, &c.params[p].ty) {
-                        operands += 1;
-                    }
-                }
+    /// An implicit conversion is applied only if there is no legal
+    /// interpretation without it, and only to a target type the context
+    /// determines uniquely (LRM 9.3.6). Conversions anywhere in the
+    /// operands count: `exact` holds only for an operand with an
+    /// interpretation that converts nothing. A conversion that every
+    /// interpretation in `list` makes to the same parameter type, such as
+    /// that of the right operand of `**` to INTEGER, does not count.
+    fn cost(&mut self, i: &Interp, args: &[Assoc], list: &[Interp]) -> u32 {
+        let Interp::Call(c, map) = i else { return 0 };
+        for (n, (a, &p)) in args.iter().zip(map).enumerate() {
+            let (Actual::Expr(x) | Actual::Inertial(x)) = a.actual else {
+                continue;
+            };
+            let t = &c.params[p].ty;
+            // A parameter of unknown type never makes an interpretation
+            // preferable: it ties, and the context is deferred.
+            if self.unknown(t) {
+                return 1;
+            }
+            let s = self.cands(x);
+            if self.exact(&s, t) {
+                continue;
+            }
+            let forced = list.iter().all(|o| match o {
+                Interp::Call(d, m) => m.get(n).is_some_and(|&q| d.params[q].ty == *t),
+                _ => false,
+            });
+            if !forced {
+                return 1;
             }
         }
-        operands.min(1)
+        0
     }
 
     /// Choose the interpretation that fits `want`.
@@ -1501,7 +1541,10 @@ impl<'a> Engine<'a> {
             0 => Err(Fail::Mismatch),
             1 => Ok(fit[0]),
             _ => {
-                let costs: Vec<u32> = fit.iter().map(|&i| self.cost(&list[i], args)).collect();
+                let costs: Vec<u32> = fit
+                    .iter()
+                    .map(|&i| self.cost(&list[i], args, list))
+                    .collect();
                 let best = costs.iter().min().copied().unwrap_or_default();
                 let winners: Vec<usize> = fit
                     .iter()
