@@ -106,10 +106,11 @@ pub fn shared<T: Clone>(
         return value;
     }
     let value = compute();
-    if let Ok(mut cache) = cache.lock() {
-        cache.entry(key).or_insert_with(|| value.clone());
+    // When another database stored a result meanwhile, share that one.
+    match cache.lock() {
+        Ok(mut cache) => cache.entry(key).or_insert(value).clone(),
+        Err(_) => value,
     }
-    value
 }
 
 #[salsa::db]
