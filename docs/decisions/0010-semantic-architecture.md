@@ -55,6 +55,6 @@ The front end parses all of VHDL-2008 into a lossless tree. The binding and type
 
 ## Consequences
 
-Interfaces between layers stay narrow and testable, and later stages land in disjoint modules. Offset-free results need a translation step to report spans. Hashed AST ids may collide; collisions are resolved deterministically in tree order. Until a standard library is bundled, hosts declare STD and IEEE external. Instance contexts and types are interned for the life of a session, which needs measuring in long editor sessions.
+Interfaces between layers stay narrow and testable, and later stages land in disjoint modules. Offset-free results need a translation step to report spans. Hashed AST ids may collide; collisions are resolved deterministically in tree order. The bundled STD and IEEE files enter each project as inputs built by `api` ([0011](0011-bundled-standard-libraries.md)). Instance contexts and types are interned for the life of a session, which needs measuring in long editor sessions.
 
 This record refines [0002](0002-salsa.md): Salsa now covers project inputs and cross-file queries, not only per-file syntax. It replaces the DT2.1 rule to rebuild the index per binding request for the new index. It supersedes the span-based identity of [0004](0004-type-identity.md) once the `ty` layer replaces the binding prototype, which keeps its current behaviour until then.

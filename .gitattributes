@@ -1,5 +1,7 @@
 # Vendored third-party files and their manifest keep their exact bytes.
 crates/downto-stdlib/vendor/** -text
+# Authored STD sources keep their bytes so their content hashes are stable.
+crates/downto-stdlib/std/** -text
 crates/downto-stdlib/ieee-2008.sha256 -text
 # Shell scripts must keep LF endings to run.
 *.sh text eol=lf

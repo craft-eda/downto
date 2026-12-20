@@ -3,7 +3,7 @@
 use super::units::{ContextItem, Expect, Seg, UnitLookup, UnitStub, file_units, lookup_unit};
 use super::{Issue, Loc, Site, UnitId, UnitKind, UnitSource, code};
 use crate::base::Name;
-use crate::db::{Db, Project};
+use crate::db::{Db, Project, StdLibraries};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -31,6 +31,16 @@ pub struct Context {
     /// analysis order (LRM 13.5), so they are neither dependencies nor
     /// diagnosed here.
     pub binds: Vec<(UnitId, bool)>,
+    /// STD.STANDARD, which every design unit other than a context
+    /// declaration and STANDARD itself uses implicitly (LRM 13.2), when it
+    /// resolves or its library is external.
+    pub implicit: Option<Dep>,
+    /// The unit needs STD.STANDARD and the project has none. The report
+    /// diagnoses this once per project.
+    pub standard_missing: bool,
+    /// The kind of the unit named STANDARD in library STD when it is not a
+    /// package. The report diagnoses this once per project.
+    pub standard_kind: Option<UnitKind>,
     pub issues: Vec<Issue>,
 }
 
@@ -501,6 +511,19 @@ impl Resolver<'_> {
     }
 }
 
+/// The libraries declared external, except bundled ones: a bundled library
+/// is complete, so a unit missing from it is a missing unit.
+fn external_libraries(db: &dyn Db, project: Project) -> Vec<Name> {
+    let options = project.options(db);
+    let bundled =
+        |l: &Name| options.std == StdLibraries::Bundled && matches!(l.as_str(), "std" | "ieee");
+    options
+        .external_libraries
+        .into_iter()
+        .filter(|l| !bundled(l))
+        .collect()
+}
+
 /// Resolve the context clause of a design unit, or the items of a context
 /// declaration, and collect the unit's direct dependencies: its primary unit,
 /// the entity a configuration configures and the architecture it selects, the
@@ -518,7 +541,7 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         project,
         root: unit,
         work: library.clone(),
-        external: project.options(db).external_libraries,
+        external: external_libraries(db, project),
         // STD is implicitly visible in every design unit except a context
         // declaration (LRM 13.2).
         libraries: if stub.kind == UnitKind::Context {
@@ -634,6 +657,33 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
             }
         }
     }
+    let std = Name::new("std");
+    let standard = Name::new("standard");
+    let is_standard = library == std
+        && matches!(stub.kind, UnitKind::Package | UnitKind::PackageBody)
+        && stub.name == standard;
+    let (mut implicit, mut standard_missing, mut standard_kind) = (None, false, None);
+    if stub.kind != UnitKind::Context && !is_standard {
+        match r.lookup(&std, Expect::Package, &standard, None) {
+            UnitLookup::Found(id, source) => {
+                implicit = Some(Dep::Unit(
+                    id,
+                    source,
+                    Site {
+                        unit,
+                        loc: Loc::UnitName,
+                    },
+                ));
+            }
+            UnitLookup::Missing if r.external.contains(&std) => {
+                implicit = Some(Dep::External(std, standard));
+            }
+            UnitLookup::Missing => standard_missing = true,
+            UnitLookup::WrongKind(kind) => standard_kind = Some(kind),
+            // Duplicates are diagnosed where they are declared.
+            UnitLookup::Ambiguous(_) => {}
+        }
+    }
     let mut libraries = r.libraries;
     libraries.insert(Name::new("work"));
     Arc::new(Context {
@@ -641,6 +691,9 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         deps: r.deps,
         target,
         binds,
+        implicit,
+        standard_missing,
+        standard_kind,
         issues: r.issues,
     })
 }

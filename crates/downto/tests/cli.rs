@@ -154,7 +154,7 @@ fn latin1_sources_are_decoded() {
     assert!(out.status.success(), "{stdout}");
     // `Ä` is two bytes once decoded, so the entity ends at 21, not 20.
     assert!(
-        stdout.starts_with(&format!("work.\u{e4}rger entity {path}:0..21\n")),
+        stdout.contains(&format!("\nwork.\u{e4}rger entity {path}:0..21\n")),
         "{stdout}"
     );
     assert!(stdout.contains("  arch a "), "{stdout}");

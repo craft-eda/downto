@@ -2,15 +2,15 @@
 //! deterministic analysis order, dependency cycles and all diagnostics.
 use super::context::{Dep, context_of};
 use super::units::{
-    ast_id_map, config_arch_node, context_nodes, file_units, item_names, library_units, path,
-    ref_nodes, ref_parts,
+    UnitStub, ast_id_map, config_arch_node, context_nodes, file_units, item_names, library_units,
+    path, ref_nodes, ref_parts,
 };
 use super::{Issue, Loc, Site, UnitId, UnitKind, UnitSource, code};
 use crate::base::{Diagnostic, FileId, Name, Span};
-use crate::db::{Db, Project, parse};
+use crate::db::{Db, Origin, Project, SourceFile, parse};
 use crate::syntax::SyntaxKind;
 use crate::syntax::ast::{AstNode, LibraryUnit, SimpleName};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -51,6 +51,22 @@ pub struct UnitInfo {
     pub binds: Vec<UnitId>,
     /// Such architectures that do not exist, sorted.
     pub unresolved: Vec<UnitId>,
+    /// STD.STANDARD, used implicitly by every design unit other than a
+    /// context declaration and STANDARD itself, when it resolves or its
+    /// library is external. It orders analysis like `deps`.
+    pub implicit: Option<Dependency>,
+    /// The unit comes from a bundled standard library file.
+    pub bundled: bool,
+}
+
+/// Which units a report lists in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Listing {
+    /// The host's units; bundled units they reach are named in
+    /// [`IndexReport::bundled`].
+    Host,
+    /// Every unit, bundled ones included.
+    All,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -64,6 +80,9 @@ pub struct IndexReport {
     pub order: Vec<usize>,
     /// Units of external libraries that the project references.
     pub external: Vec<(Name, Name)>,
+    /// Bundled units that the listed units depend on, directly or through
+    /// other bundled units, when they are not listed themselves. Sorted.
+    pub bundled: Vec<UnitId>,
     /// Lexical, syntax and index diagnostics, sorted by path and position.
     pub diagnostics: Vec<(Arc<str>, Diagnostic)>,
 }
@@ -131,7 +150,11 @@ struct Node {
     ordinal: u32,
     target: Option<UnitId>,
     deps: Vec<Dep>,
+    implicit: Option<Dep>,
+    standard_missing: bool,
+    standard_kind: Option<UnitKind>,
     binds: Vec<(UnitId, bool)>,
+    bundled: bool,
 }
 
 impl Node {
@@ -153,80 +176,167 @@ impl Node {
     }
 }
 
-/// Index every unit of the project, order them and collect diagnostics.
+/// The node of one design unit, with the issues its context raises.
+fn node(db: &dyn Db, project: Project, source: UnitSource, stub: &UnitStub) -> (Node, Vec<Issue>) {
+    let file = source.file;
+    let library = file.library(db);
+    let context = context_of(db, project, source);
+    let (primary, secondary) = match stub.kind {
+        UnitKind::Architecture => (
+            stub.target
+                .as_ref()
+                .map_or(stub.name.clone(), |t| t.name.clone()),
+            Some(stub.name.clone()),
+        ),
+        _ => (stub.name.clone(), None),
+    };
+    let target = match stub.kind {
+        UnitKind::Configuration | UnitKind::PackageInstance => {
+            let resolved = context.target.clone();
+            resolved.or_else(|| {
+                let t = stub.target.as_ref()?;
+                Some(UnitId {
+                    library: t
+                        .library
+                        .clone()
+                        .filter(|l| l.as_str() != "work")
+                        .unwrap_or_else(|| library.clone()),
+                    kind: if stub.kind == UnitKind::Configuration {
+                        UnitKind::Entity
+                    } else {
+                        UnitKind::Package
+                    },
+                    primary: t.name.clone(),
+                    secondary: None,
+                })
+            })
+        }
+        _ => None,
+    };
+    let node = Node {
+        id: UnitId {
+            library,
+            kind: stub.kind,
+            primary,
+            secondary,
+        },
+        source,
+        path: file.path(db),
+        ordinal: stub.ordinal,
+        target,
+        deps: context.deps.clone(),
+        implicit: context.implicit.clone(),
+        standard_missing: context.standard_missing,
+        standard_kind: context.standard_kind,
+        binds: context.binds.clone(),
+        bundled: matches!(file.origin(db), Origin::Bundled(_)),
+    };
+    (node, context.issues.clone())
+}
+
+/// Index the units of the project, order them and collect diagnostics.
+/// `listing` chooses whether bundled units are listed in full or only named
+/// when the host's units reach them; only the units examined are parsed.
 #[salsa::tracked(returns(clone))]
-pub fn report(db: &dyn Db, project: Project) -> Arc<IndexReport> {
+pub fn report(db: &dyn Db, project: Project, listing: Listing) -> Arc<IndexReport> {
     db.note_execution("report");
     let mut diagnostics = Vec::new();
     let mut issues = Vec::new();
     let mut libraries = BTreeSet::new();
     let mut nodes = Vec::new();
-    for &file in project.files(db).iter() {
-        let path = file.path(db);
-        let library = file.library(db);
-        libraries.insert(library.clone());
-        for d in &parse(db, file).diagnostics {
-            diagnostics.push((path.clone(), Diagnostic::from(d)));
+    let mut seen_files = BTreeSet::new();
+    let mut add_file_diagnostics = |file: SourceFile, diagnostics: &mut Vec<_>| {
+        if seen_files.insert(file.id(db)) {
+            let path = file.path(db);
+            for d in &parse(db, file).diagnostics {
+                diagnostics.push((path.clone(), Diagnostic::from(d)));
+            }
         }
+    };
+    for &file in project.files(db).iter() {
+        let bundled = matches!(file.origin(db), Origin::Bundled(_));
+        if bundled && listing == Listing::Host {
+            continue;
+        }
+        libraries.insert(file.library(db));
+        add_file_diagnostics(file, &mut diagnostics);
         for stub in &file_units(db, file).units {
             let source = UnitSource {
                 file,
                 ast: stub.ast,
             };
-            let context = context_of(db, project, source);
-            issues.extend(context.issues.iter().cloned());
-            let (primary, secondary) = match stub.kind {
-                UnitKind::Architecture => (
-                    stub.target
-                        .as_ref()
-                        .map_or(stub.name.clone(), |t| t.name.clone()),
-                    Some(stub.name.clone()),
-                ),
-                _ => (stub.name.clone(), None),
-            };
-            let target = match stub.kind {
-                UnitKind::Configuration | UnitKind::PackageInstance => {
-                    let resolved = context.target.clone();
-                    resolved.or_else(|| {
-                        let t = stub.target.as_ref()?;
-                        Some(UnitId {
-                            library: t
-                                .library
-                                .clone()
-                                .filter(|l| l.as_str() != "work")
-                                .unwrap_or_else(|| library.clone()),
-                            kind: if stub.kind == UnitKind::Configuration {
-                                UnitKind::Entity
-                            } else {
-                                UnitKind::Package
-                            },
-                            primary: t.name.clone(),
-                            secondary: None,
-                        })
-                    })
-                }
-                _ => None,
-            };
-            nodes.push(Node {
-                id: UnitId {
-                    library: library.clone(),
-                    kind: stub.kind,
-                    primary,
-                    secondary,
-                },
-                source,
-                path: path.clone(),
-                ordinal: stub.ordinal,
-                target,
-                deps: context.deps.clone(),
-                binds: context.binds.clone(),
-            });
+            let (node, raised) = node(db, project, source, stub);
+            issues.extend(raised);
+            nodes.push(node);
         }
+    }
+    // Bundled units the listed units reach, followed through each other.
+    let mut known: HashSet<UnitSource> = nodes.iter().map(|n| n.source).collect();
+    let mut queue: VecDeque<UnitSource> = VecDeque::new();
+    let reach = |n: &Node, known: &mut HashSet<UnitSource>, queue: &mut VecDeque<UnitSource>| {
+        for dep in n.deps.iter().chain(&n.implicit) {
+            if let Dep::Unit(_, source, _) = dep
+                && known.insert(*source)
+            {
+                queue.push_back(*source);
+            }
+        }
+    };
+    for n in &nodes {
+        reach(n, &mut known, &mut queue);
+    }
+    while let Some(source) = queue.pop_front() {
+        let Some(stub) = file_units(db, source.file).get(source.ast).cloned() else {
+            continue;
+        };
+        // Problems inside reached bundled units are the consequence of a
+        // host unit, such as a duplicate, which is reported at the host's
+        // copy; a full listing reports them.
+        let (node, _) = node(db, project, source, &stub);
+        reach(&node, &mut known, &mut queue);
+        nodes.push(node);
     }
     for library in libraries {
         issues.extend(library_units(db, project, library).issues.iter().cloned());
     }
     nodes.sort_by_key(Node::key);
+    // A project without STD.STANDARD gets one diagnostic, at the first unit
+    // that needs it.
+    if let Some(first) = nodes.iter().find(|n| n.standard_missing) {
+        issues.push(Issue {
+            code: code::MISSING_UNIT,
+            site: Site {
+                unit: first.source,
+                loc: Loc::UnitName,
+            },
+            message: "no package std.standard, which every design unit uses implicitly".to_owned(),
+            related: Vec::new(),
+        });
+    }
+    // A STANDARD of another kind is reported once, at its declaration.
+    if let Some(kind) = nodes.iter().find_map(|n| n.standard_kind) {
+        let declared = nodes.iter().find(|n| {
+            n.id.library.as_str() == "std"
+                && n.id.primary.as_str() == "standard"
+                && n.id.kind == kind
+        });
+        let first = nodes.iter().find(|n| n.standard_kind.is_some());
+        if let Some(at) = declared.or(first) {
+            issues.push(Issue {
+                code: code::WRONG_KIND,
+                site: Site {
+                    unit: at.source,
+                    loc: Loc::UnitName,
+                },
+                message: format!(
+                    "std.standard is {} {}, expected the package every design unit uses implicitly",
+                    if kind == UnitKind::Entity { "an" } else { "a" },
+                    kind.word()
+                ),
+                related: Vec::new(),
+            });
+        }
+    }
 
     let index: HashMap<UnitSource, usize> = nodes
         .iter()
@@ -237,7 +347,7 @@ pub fn report(db: &dyn Db, project: Project) -> Arc<IndexReport> {
     let mut edges: Vec<Vec<(usize, Site)>> = vec![Vec::new(); nodes.len()];
     let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
     for (i, node) in nodes.iter().enumerate() {
-        for dep in &node.deps {
+        for dep in node.deps.iter().chain(&node.implicit) {
             let Dep::Unit(_, source, site) = dep else {
                 continue;
             };
@@ -277,23 +387,42 @@ pub fn report(db: &dyn Db, project: Project) -> Arc<IndexReport> {
     });
     diagnostics.dedup();
 
+    // In a host listing, bundled units are named, not listed.
+    let listed = |n: &Node| listing == Listing::All || !n.bundled;
+    let bundled: Vec<UnitId> = nodes
+        .iter()
+        .filter(|n| !listed(n))
+        .map(|n| n.id.clone())
+        .collect();
+    let mut position = vec![None; nodes.len()];
+    let mut count = 0;
+    for (i, n) in nodes.iter().enumerate() {
+        if listed(n) {
+            position[i] = Some(count);
+            count += 1;
+        }
+    }
+    let order = order.into_iter().filter_map(|i| position[i]).collect();
     let mut external = BTreeSet::new();
+    let mut dependency = |dep: &Dep| match dep {
+        Dep::Unit(id, _, _) => Dependency::Unit(id.clone()),
+        Dep::External(library, name) => {
+            external.insert((library.clone(), name.clone()));
+            Dependency::External {
+                library: library.clone(),
+                name: name.clone(),
+            }
+        }
+    };
     let units = nodes
         .into_iter()
+        .filter(|n| listed(n))
         .map(|node| {
             let mut deps = BTreeSet::new();
             for dep in &node.deps {
-                deps.insert(match dep {
-                    Dep::Unit(id, _, _) => Dependency::Unit(id.clone()),
-                    Dep::External(library, name) => {
-                        external.insert((library.clone(), name.clone()));
-                        Dependency::External {
-                            library: library.clone(),
-                            name: name.clone(),
-                        }
-                    }
-                });
+                deps.insert(dependency(dep));
             }
+            let implicit = node.implicit.as_ref().map(&mut dependency);
             let range = unit_at(db, node.source).map_or(0..0, |u| u.syntax().text_range());
             let mut binds: Vec<UnitId> = Vec::new();
             let mut unresolved: Vec<UnitId> = Vec::new();
@@ -315,6 +444,8 @@ pub fn report(db: &dyn Db, project: Project) -> Arc<IndexReport> {
                 },
                 binds,
                 unresolved,
+                implicit,
+                bundled: node.bundled,
             }
         })
         .collect();
@@ -322,6 +453,7 @@ pub fn report(db: &dyn Db, project: Project) -> Arc<IndexReport> {
         units,
         order,
         external: external.into_iter().collect(),
+        bundled,
         diagnostics,
     })
 }
