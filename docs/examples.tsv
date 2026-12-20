@@ -227,5 +227,5 @@ DT-05	bundled_expressions_type_cleanly
 DT-04	types_stage_reject_cases_are_diagnosed_at_their_defect
 DT-06	long_expressions_type_on_a_small_stack
 DT-04	overload_table
-DT-04	infer::engine::tests::an_unknown_operand_defers_its_whole_context
+DT-04	api::tests::an_unknown_operand_defers_its_whole_context
 DT-06	chosen_overloads_match_the_baseline

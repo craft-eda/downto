@@ -45,7 +45,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod contagion;
 
 /// How deeply nested an expression the engine follows before deferring.
 const MAX_DEPTH: u32 = 120;

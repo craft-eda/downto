@@ -21,6 +21,8 @@ mod model;
 mod report;
 mod walk;
 
+#[cfg(test)]
+pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Inferred};
 pub use report::{ExprsReport, ExprsUnit, report};
 
