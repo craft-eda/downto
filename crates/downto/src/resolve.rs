@@ -43,6 +43,7 @@ pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,
     unit_report,
 };
+pub use scope::{Frame, chain};
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
 pub use visible::{
     Imported, Visible, alias_index_query, alias_members_query, decl_kind_query, imported_query,

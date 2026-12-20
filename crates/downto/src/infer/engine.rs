@@ -428,6 +428,30 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Whether a set has universal type `u` without a conversion.
+    fn universal(&mut self, s: &Set, u: &Ty) -> bool {
+        !s.any
+            && match u {
+                Ty::UniversalInteger => s.uint || s.tys.contains(u),
+                _ => s.ureal || s.tys.contains(u),
+            }
+    }
+
+    /// Whether the universal result of an interpretation converts
+    /// implicitly: only the division of two values of a physical type does,
+    /// besides literals and attributes (LRM 9.3.6).
+    fn convertible(&mut self, i: &Interp) -> bool {
+        match i {
+            Interp::Call(c, _) => match &c.ov {
+                Overload::Implicit(t, _) => {
+                    c.result == Some(Ty::UniversalInteger) && self.class(t) == Some(Class::Physical)
+                }
+                Overload::Decl(_) => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Whether `t` is in the set without an implicit conversion.
     fn exact(&mut self, s: &Set, t: &Ty) -> bool {
         s.any
@@ -773,8 +797,10 @@ impl<'a> Engine<'a> {
     /// Subprogram bodies without a specification that name resolution
     /// took for the body of a specification with the same parameter names
     /// but other parameter types: they are subprograms of their own (LRM
-    /// 4.10), so they join the candidates. Only bodies of the unit and of
-    /// the body being typed are considered.
+    /// 4.10), so they join the candidates. A body joins only where it is
+    /// visible: in a region around the place, declared before it, as name
+    /// resolution looks declarations up (LRM 12.2); a homograph already
+    /// among the candidates hides it.
     fn restore_bodies(&mut self, list: &mut Vec<Overload>, name: &Name) {
         let mut shapes = Vec::new();
         let mut signatures = Vec::new();
@@ -792,16 +818,24 @@ impl<'a> Engine<'a> {
         if shapes.is_empty() {
             return;
         }
-        let mut arenas = vec![Arena::Unit(self.arena.unit())];
-        if let Arena::Body(_) = self.arena {
-            arenas.push(self.arena);
-        }
-        for arena in arenas {
-            let (file, ast, key) = super::split(arena);
+        let (scope, pos) = self.place;
+        let frames =
+            crate::resolve::chain(self.db, self.project, crate::resolve::Frame { scope, pos });
+        for f in frames {
+            let (file, ast, key) = super::split(f.scope.arena);
             let t = crate::resolve::table_query(self.db, file, ast, key);
+            let region = t
+                .lookup
+                .get(f.scope.region.0 as usize)
+                .copied()
+                .unwrap_or(f.scope.region);
             for (d, s) in &t.shapes {
                 if !s.body || !shapes.contains(&(s.function, s.params.clone())) {
                     continue;
+                }
+                match t.at.get(d.0 as usize) {
+                    Some(&(r, p)) if r == region && p < f.pos => {}
+                    _ => continue,
                 }
                 let Some(k) = t.key(*d) else { continue };
                 if k.name != *name {
@@ -1012,7 +1046,14 @@ impl<'a> Engine<'a> {
         let mut s = Set::default();
         for x in &i.list {
             if let Some(t) = x.result() {
-                self.add(&mut s, &t);
+                if universal_ty(&t) && !self.convertible(x) {
+                    // A universal expression keeps its universal type.
+                    if !s.tys.contains(&t) {
+                        s.tys.push(t);
+                    }
+                } else {
+                    self.add(&mut s, &t);
+                }
             }
         }
         if i.tainted || i.deferral.is_some() {
@@ -1402,42 +1443,8 @@ impl<'a> Engine<'a> {
         (callees, partial)
     }
 
-    /// The matching relations of STD_ULOGIC (LRM 9.2.3), which name
-    /// resolution does not list among the predefined operations that make
-    /// an operator visible: those of the operands' type join the
-    /// candidates.
-    fn matching_ops(&mut self, callees: &mut Vec<Rc<Callee>>, name: &Name, operands: &[ExprId]) {
-        if !matches!(
-            name.as_str(),
-            "\"?=\"" | "\"?/=\"" | "\"?<\"" | "\"?<=\"" | "\"?>\"" | "\"?>=\""
-        ) {
-            return;
-        }
-        for x in operands {
-            for t in self.cands(*x).tys {
-                if self.def(&t).and_then(|d| d.lang) != Some(Lang::StdUlogic) {
-                    continue;
-                }
-                for (i, op) in ty::implicit_ops(self.db, self.project, &t)
-                    .iter()
-                    .enumerate()
-                {
-                    let ov = Overload::Implicit(t.clone(), i as u32);
-                    if op.name == *name
-                        && op.params.len() == operands.len()
-                        && !callees.iter().any(|c| c.ov == ov)
-                        && let Some(c) = self.callee(&ov)
-                    {
-                        callees.push(Rc::new(c));
-                    }
-                }
-            }
-        }
-    }
-
     fn operator_set(&mut self, e: ExprId, name: &Name, operands: &[ExprId]) -> Set {
-        let (mut callees, partial) = self.operator_callees(name, operands.len());
-        self.matching_ops(&mut callees, name, operands);
+        let (callees, partial) = self.operator_callees(name, operands.len());
         let args: Vec<Assoc> = operands
             .iter()
             .map(|x| Assoc {
@@ -1459,7 +1466,10 @@ impl<'a> Engine<'a> {
 
     /// The number of operands an interpretation converts implicitly, and
     /// whether its result needs converting to the required type.
-    fn cost(&mut self, i: &Interp, args: &[Assoc], want: &Want) -> (u32, u32) {
+    /// Whether an interpretation converts an operand implicitly: one that
+    /// does is chosen only when no interpretation needs no conversion (LRM
+    /// 9.3.6).
+    fn cost(&mut self, i: &Interp, args: &[Assoc]) -> u32 {
         let mut operands = 0;
         if let Interp::Call(c, map) = i {
             for (a, &p) in args.iter().zip(map) {
@@ -1471,17 +1481,17 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let result = match (i.result(), want) {
-            (Some(r @ (Ty::UniversalInteger | Ty::UniversalReal)), Want::Ty(t)) if r != *t => 1,
-            _ => 0,
-        };
-        (operands, result)
+        operands.min(1)
     }
 
     /// Choose the interpretation that fits `want`.
     fn choose(&mut self, list: &[Interp], args: &[Assoc], want: &Want) -> Result<usize, Fail> {
         let fit: Vec<usize> = (0..list.len())
             .filter(|&i| match list[i].result() {
+                Some(r) if universal_ty(&r) && !self.convertible(&list[i]) => match want {
+                    Want::Ty(t) => r == *t || self.unknown(t),
+                    _ => true,
+                },
                 Some(r) => self.fits(&r, want),
                 None => true,
             })
@@ -1491,10 +1501,7 @@ impl<'a> Engine<'a> {
             0 => Err(Fail::Mismatch),
             1 => Ok(fit[0]),
             _ => {
-                let costs: Vec<(u32, u32)> = fit
-                    .iter()
-                    .map(|&i| self.cost(&list[i], args, want))
-                    .collect();
+                let costs: Vec<u32> = fit.iter().map(|&i| self.cost(&list[i], args)).collect();
                 let best = costs.iter().min().copied().unwrap_or_default();
                 let winners: Vec<usize> = fit
                     .iter()
@@ -2505,8 +2512,8 @@ impl<'a> Engine<'a> {
         if l.any || r.any {
             return None;
         }
-        let only_uint = |s: &Set| s.uint && s.tys.is_empty() && !s.ureal;
-        if only_uint(&l) && only_uint(&r) {
+        // Both bounds universal without a conversion (LRM 5.3.2.2).
+        if self.universal(&l, &Ty::UniversalInteger) && self.universal(&r, &Ty::UniversalInteger) {
             let t = self.lang_ty(Lang::Integer);
             return (!self.unknown(&t)).then_some(t);
         }
@@ -2527,9 +2534,10 @@ impl<'a> Engine<'a> {
     pub(super) fn type_range(&mut self, e: ExprId) {
         if let Expr::Range { left, right, .. } = self.expr(e) {
             let (l, r) = (self.cands(left), self.cands(right));
-            let t = if l.uint && r.uint && l.tys.is_empty() && r.tys.is_empty() {
+            let (ui, ur) = (Ty::UniversalInteger, Ty::UniversalReal);
+            let t = if self.universal(&l, &ui) && self.universal(&r, &ui) {
                 Some(Ty::UniversalInteger)
-            } else if l.ureal && r.ureal && l.tys.is_empty() && r.tys.is_empty() {
+            } else if self.universal(&l, &ur) && self.universal(&r, &ur) {
                 Some(Ty::UniversalReal)
             } else {
                 self.bounds(left, right)
@@ -2694,4 +2702,8 @@ fn explicit_over_implicit(list: Vec<Rc<Callee>>) -> Vec<Rc<Callee>> {
             Overload::Implicit(..) => !explicit.contains(&sig(c)),
         })
         .collect()
+}
+
+fn universal_ty(t: &Ty) -> bool {
+    matches!(t, Ty::UniversalInteger | Ty::UniversalReal)
 }
