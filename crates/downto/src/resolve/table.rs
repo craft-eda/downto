@@ -55,6 +55,9 @@ pub struct RTable {
     pub uses: Vec<(Pos, u32)>,
     /// An interface list or record: not a lookup region of its own.
     pub transparent: bool,
+    /// Aliases without a signature, which may denote a type and then
+    /// implicitly alias its literals, units and operations (LRM 6.6.3).
+    pub aliases: Vec<(Pos, DeclId)>,
 }
 
 /// The parameter names of a subprogram, to pair a body with its
@@ -98,16 +101,15 @@ impl Table {
     }
 }
 
-/// Whether declarations of this kind are overloadable (LRM 4.5): subprograms,
-/// enumeration literals, physical units (following the semantic
-/// architecture) and aliases with signatures, which denote one of these.
+/// Whether declarations of this kind are overloadable (LRM 4.5, 12.3):
+/// subprograms, enumeration literals and aliases with signatures, which
+/// denote one of these. Physical units are not.
 pub(crate) fn overloadable(kind: &DeclKind) -> bool {
     matches!(
         kind,
         DeclKind::Subprogram { .. }
             | DeclKind::InterfaceSubprogram { .. }
             | DeclKind::EnumLiteral
-            | DeclKind::PhysicalUnit { .. }
             | DeclKind::Alias {
                 signature: true,
                 ..
@@ -364,16 +366,16 @@ fn build(
     let mut nth: Vec<u32> = vec![0; n_decls];
     let mut counts: BTreeMap<(RegionId, Name), u32> = BTreeMap::new();
     let mut home: Vec<RegionId> = vec![ItemTree::ROOT; n_decls];
-    for i in 0..n_regions {
+    for (i, &lookup) in t.lookup.iter().enumerate() {
         let r = RegionId(i as u32);
         let mut list: Vec<DeclId> = Vec::new();
         collect_decls(tree, r, &mut list);
         for d in list {
-            home[d.0 as usize] = t.lookup[i];
+            home[d.0 as usize] = lookup;
             let Some(name) = tree.decl(d).name.clone() else {
                 continue;
             };
-            let c = counts.entry((t.lookup[i], name)).or_default();
+            let c = counts.entry((lookup, name)).or_default();
             nth[d.0 as usize] = *c;
             *c += 1;
         }
@@ -399,6 +401,7 @@ fn build(
             region: region.clone(),
             name: name.clone(),
             nth: nth[i],
+            instance: None,
         };
         t.by_key.insert((region, name, nth[i]), DeclId(i as u32));
         t.keys[i] = Some(key);
@@ -447,6 +450,15 @@ fn build(
                 };
                 if declares_nothing(&decl.kind) {
                     continue;
+                }
+                if matches!(
+                    decl.kind,
+                    DeclKind::Alias {
+                        signature: false,
+                        ..
+                    }
+                ) {
+                    t.regions[i].aliases.push((pos, d));
                 }
                 // An identifier list is a sequence of single declarations
                 // whose scopes all begin at the list.

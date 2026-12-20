@@ -5,7 +5,9 @@ use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
 };
 use super::table::{ItemDef, Table, join, overloadable, table};
-use super::visible::{Selected, Visible, decl_kind, decl_of, item_def, resolve_name, select, what};
+use super::visible::{
+    Selected, Visible, decl_kind, decl_of, item_def, resolve_name, resolve_path, select, what,
+};
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
 use crate::base::Name;
 use crate::db::{Db, Project, SourceFile};
@@ -17,6 +19,7 @@ use crate::hir::{
     Waveform, Waveforms,
 };
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource, context_of, lookup_unit};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Attribute designators predefined by LRM 16.2.
@@ -118,6 +121,10 @@ enum Den {
     Defs(Vec<Def>),
 }
 
+/// Whether a function, whether a body, the parameter type marks and the
+/// result type mark, resolved.
+type Profile = (bool, bool, Vec<Def>, Option<Def>);
+
 /// What kind of entity a name must denote at its place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Want {
@@ -127,7 +134,6 @@ enum Want {
     /// An entity, configuration or package unit name the index reports.
     Unit,
     Label,
-    Choice,
     /// A resolution function.
     Function,
 }
@@ -232,11 +238,33 @@ impl<'a> Walker<'a> {
                         _ => None,
                     })
                     .collect();
-                for (j, &later) in decls.iter().enumerate() {
-                    if let Some(&earlier) = decls[..j].iter().find(|&&e| {
-                        clashes(&tree.decl(e).kind, &tree.decl(later).kind)
-                            || self.same_profile(e, later)
-                    }) {
+                // Homographs among subprograms by resolved profile; other
+                // clashes by kind.
+                let mut profiles: HashMap<Profile, DeclId> = HashMap::new();
+                let mut plains: Vec<DeclId> = Vec::new();
+                let mut first_overloadable: Option<DeclId> = None;
+                for &later in &decls {
+                    let kind = &tree.decl(later).kind;
+                    let by_kind = plains
+                        .iter()
+                        .copied()
+                        .find(|&e| clashes(&tree.decl(e).kind, kind));
+                    let earlier = if overloadable(kind) {
+                        let by_profile =
+                            self.profile(later).and_then(|p| match profiles.entry(p) {
+                                std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
+                                std::collections::hash_map::Entry::Vacant(v) => {
+                                    v.insert(later);
+                                    None
+                                }
+                            });
+                        first_overloadable.get_or_insert(later);
+                        by_kind.or(by_profile)
+                    } else {
+                        plains.push(later);
+                        by_kind.or(first_overloadable)
+                    };
+                    if let Some(earlier) = earlier {
                         let kinds = (&tree.decl(earlier).kind, &tree.decl(later).kind);
                         self.duplicate(name, later, Site::Decl(self.key(earlier)), kinds);
                     }
@@ -280,20 +308,14 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Two subprogram declarations of one region that are homographs: the
-    /// same kind of declaration (two specifications or two bodies) with the
-    /// same parameter and result type marks as written (LRM 4.5.1, 12.3).
-    /// Type marks are compared by spelling; marks that differ in spelling
-    /// but denote the same base type are left to the types stage.
-    fn same_profile(&self, a: DeclId, b: DeclId) -> bool {
-        let (Some(pa), Some(pb)) = (self.profile(a), self.profile(b)) else {
-            return false;
-        };
-        pa == pb
-    }
-
-    #[allow(clippy::type_complexity)]
-    fn profile(&self, d: DeclId) -> Option<(bool, bool, Vec<Vec<Name>>, Option<Vec<Name>>)> {
+    /// The parameter and result type profile of a subprogram declaration,
+    /// with each type mark resolved where it is written, and whether it is
+    /// a function and a body. Two specifications or two bodies of one
+    /// region with equal profiles are homographs (LRM 4.5.1, 12.3). None
+    /// when a mark does not resolve to one declaration, as for an attribute
+    /// name: marks that denote different declarations of one base type are
+    /// left to typing.
+    fn profile(&self, d: DeclId) -> Option<Profile> {
         let tree = self.items.tree();
         let decl = tree.decl(d);
         let DeclKind::Subprogram { function, form, .. } = decl.kind else {
@@ -307,13 +329,14 @@ impl<'a> Walker<'a> {
         else {
             return None;
         };
-        let mark = |e: ExprId| -> Option<Vec<Name>> {
-            match self.exprs.expr(e) {
+        let mark = |e: ExprId, f: Frame| -> Option<Def> {
+            let path = match self.exprs.expr(e) {
                 Expr::Subtype(si) if si.constraint.is_none() && si.resolution.is_none() => {
                     name_path(&self.exprs, si.mark)
                 }
                 _ => name_path(&self.exprs, e),
-            }
+            }?;
+            resolve_path(self.db, self.project, f, &path)
         };
         let mut params = Vec::new();
         for e in &tree.region(decl.region?).entries {
@@ -330,11 +353,11 @@ impl<'a> Walker<'a> {
                 let DeclData::Object { subtype, .. } = self.exprs.decl(p) else {
                     return None;
                 };
-                params.push(mark(*subtype)?);
+                params.push(mark(*subtype, self.frame_of(p))?);
             }
         }
         let result = match result {
-            Some(r) => Some(mark(*r)?),
+            Some(r) => Some(mark(*r, self.frame_of(d))?),
             None => None,
         };
         let body = form == crate::hir::SubprogramForm::Body;
@@ -374,6 +397,7 @@ impl<'a> Walker<'a> {
             region: Arc::from([]),
             name: Name::new(""),
             nth: d.0,
+            instance: None,
         })
     }
 
@@ -1328,8 +1352,11 @@ impl<'a> Walker<'a> {
     fn choices(&mut self, choices: &[Choice], f: Frame, aggregate: bool) {
         for c in choices {
             if let Choice::Expr(e) = c {
-                if aggregate && matches!(self.exprs.expr(*e), Expr::Name(_)) {
-                    self.name(*e, f, Want::Choice);
+                if aggregate && let Expr::Name(n) = self.exprs.expr(*e) {
+                    // A record element or an index value: only the
+                    // aggregate's type tells, so typing resolves it.
+                    let n = n.clone();
+                    self.record(self.expr_site(*e), &n, Res::Deferred(Defer::Choice));
                 } else {
                     self.expr(*e, f);
                 }
@@ -1576,10 +1603,6 @@ impl<'a> Walker<'a> {
         let defs = v.candidates();
         match defs.as_slice() {
             [] => {
-                if want == Want::Choice {
-                    self.record(site, n, Res::Deferred(Defer::Choice));
-                    return Den::Value;
-                }
                 self.record(site.clone(), n, Res::Unresolved);
                 let (code, message) = if v.later {
                     (

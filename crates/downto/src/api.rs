@@ -101,6 +101,7 @@ impl Default for Database {
                 .ingredient::<resolve::exports_query>()
                 .ingredient::<resolve::region_imports_query>()
                 .ingredient::<resolve::resolve_name_query>()
+                .ingredient::<resolve::alias_members_query>()
                 .ingredient::<resolve::resolve_unit_query>()
                 .ingredient::<resolve::resolve_body_query>()
                 .build(),

@@ -3,7 +3,7 @@
 -- RUN: downto bind --unit work.e e.vhd | FileCheck %s
 -- CHECK: 187..189 p4 -> work.e(a).p4@package-instance
 -- CHECK-NEXT: 208..218 bit_vector -> std.standard.bit_vector@type
--- CHECK-NEXT: 219..223 size -> work.gp.size@constant
+-- CHECK-NEXT: 219..223 size -> work.e(a).p4.size@constant
 -- CHECK-NOT: unresolved
 -- FILE: e.vhd
 package gp is

@@ -3,7 +3,9 @@
 use super::data::{decl_target, instance_target, items, unit_kind};
 use super::scope::{Frame, chain};
 use super::table::{ItemDef, table};
-use super::visible::{Selected, container_of, item_def, lookup, resolve_path, select, what};
+use super::visible::{
+    Selected, alias_members, container_of, item_def, lookup, resolve_path, select, what,
+};
 use super::{Arena, Def, Issue, NameUse, Pos, Res, ScopeId, Site, code};
 use crate::base::Name;
 use crate::db::{Db, Project};
@@ -47,13 +49,13 @@ fn exports_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _c: Container)
 fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Exports> {
     match c {
         Container::Unit(u) => match unit_kind(db, *u)? {
-            UnitKind::Package => Some(region_exports(db, Arena::Unit(*u), ItemTree::ROOT)),
+            UnitKind::Package => Some(region_exports(db, project, Arena::Unit(*u), ItemTree::ROOT)),
             UnitKind::PackageInstance => {
                 let path = instance_target(db, *u)?;
                 let frame = Frame::new(Arena::Unit(*u), ItemTree::ROOT, Pos::END);
                 let target = resolve_path(db, project, frame, &path)?;
                 let inner = container_of(db, project, &target)?;
-                (inner != *c).then(|| (*exports(db, project, inner)).clone())
+                (inner != *c).then(|| instantiate(db, project, c, &inner))
             }
             _ => None,
         },
@@ -63,7 +65,13 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
             let it = items(db, k.arena);
             let decl = it.tree().decl(d);
             match decl.kind {
-                DeclKind::Package { .. } => Some(region_exports(db, k.arena, decl.region?)),
+                DeclKind::Package { .. } => {
+                    let e = region_exports(db, project, k.arena, decl.region?);
+                    Some(match &k.instance {
+                        Some(i) => seen_through(e, i),
+                        None => e,
+                    })
+                }
                 DeclKind::PackageInstance
                 | DeclKind::InterfacePackage { .. }
                 | DeclKind::Alias { .. } => {
@@ -72,7 +80,14 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
                     let target =
                         resolve_path(db, project, Frame::new(k.arena, region, pos), &path)?;
                     let inner = container_of(db, project, &target)?;
-                    (inner != *c).then(|| (*exports(db, project, inner)).clone())
+                    if inner == *c {
+                        return None;
+                    }
+                    Some(if matches!(decl.kind, DeclKind::Alias { .. }) {
+                        (*exports(db, project, inner)).clone()
+                    } else {
+                        instantiate(db, project, c, &inner)
+                    })
                 }
                 _ => None,
             }
@@ -80,8 +95,45 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
     }
 }
 
+/// The exports of the uninstantiated package `inner` as seen through the
+/// instance or interface package `c`.
+fn instantiate(db: &dyn Db, project: Project, c: &Container, inner: &Container) -> Exports {
+    let depth = match inner {
+        Container::Unit(_) => 0,
+        Container::Decl(k) => k.region.len() as u32 + 1,
+    };
+    let instance = Arc::new(super::Instance {
+        container: c.clone(),
+        depth,
+    });
+    seen_through((*exports(db, project, inner.clone())).clone(), &instance)
+}
+
+/// Mark the declarations of an uninstantiated package as seen through an
+/// instance.
+fn seen_through(mut e: Exports, instance: &Arc<super::Instance>) -> Exports {
+    let mark = |defs: &mut Vec<Def>| {
+        for d in defs {
+            if let Def::Decl(k) | Def::Implicit(k) = d
+                && k.instance.is_none()
+            {
+                k.instance = Some(instance.clone());
+            }
+        }
+    };
+    for defs in e.names.values_mut() {
+        mark(defs);
+    }
+    for extra in e.extras.values_mut() {
+        for defs in extra.values_mut() {
+            mark(defs);
+        }
+    }
+    e
+}
+
 /// The declarations of one region, as seen by selection.
-fn region_exports(db: &dyn Db, arena: Arena, region: RegionId) -> Exports {
+fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId) -> Exports {
     let t = table(db, arena);
     let it = items(db, arena);
     let tree = it.tree();
@@ -95,6 +147,25 @@ fn region_exports(db: &dyn Db, arena: Arena, region: RegionId) -> Exports {
             if let Some(def) = item_def(db, arena, item) {
                 out.names.entry(name.clone()).or_default().push(def);
             }
+        }
+    }
+    // The literals, units and operations type aliases implicitly alias,
+    // also made visible by a use clause naming the alias.
+    for &(_, d) in &t.region(lookup).aliases {
+        let (Some(key), Some(alias)) = (t.key(d), tree.decl(d).name.clone()) else {
+            continue;
+        };
+        for (name, defs) in alias_members(db, project, key).iter() {
+            out.names
+                .entry(name.clone())
+                .or_default()
+                .extend(defs.iter().cloned());
+            out.extras
+                .entry(alias.clone())
+                .or_default()
+                .entry(name.clone())
+                .or_default()
+                .extend(defs.iter().cloned());
         }
     }
     // Literals, units and implicit operations of each type.
@@ -161,12 +232,38 @@ pub struct RegionImports {
     pub issues: Vec<Issue>,
 }
 
+/// The imports of every use clause and context reference of a region.
 pub(crate) fn region_imports(db: &dyn Db, project: Project, scope: ScopeId) -> Arc<RegionImports> {
-    region_imports_query(db, project, scope)
+    let n = table(db, scope.arena).region(scope.region).uses.len() as u32;
+    region_imports_query(db, project, scope, n)
 }
 
+/// The imports visible at `pos` of a region: those of the use clauses
+/// before it. Resolving a name inside the region's declarative part never
+/// needs the clauses after the name, so a use clause can name an alias or
+/// a package instance declared before it in the same region without
+/// depending on itself.
+pub(crate) fn imports_before(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    pos: Pos,
+) -> Arc<RegionImports> {
+    let t = table(db, scope.arena);
+    let uses = &t.region(scope.region).uses;
+    let n = uses.partition_point(|(p, _)| *p < pos) as u32;
+    region_imports_query(db, project, scope, n)
+}
+
+/// The imports of the first `upto` use clauses and context references of
+/// a region, in order.
 #[salsa::tracked(returns(clone), cycle_result = imports_cycle)]
-pub fn region_imports_query(db: &dyn Db, project: Project, scope: ScopeId) -> Arc<RegionImports> {
+pub fn region_imports_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    upto: u32,
+) -> Arc<RegionImports> {
     db.note_execution("region_imports");
     let mut out = RegionImports::default();
     let it = items(db, scope.arena);
@@ -217,7 +314,7 @@ pub fn region_imports_query(db: &dyn Db, project: Project, scope: ScopeId) -> Ar
     };
     let in_context_clause = |index: u32| (index as usize) < context_items;
     let uses = t.region(scope.region).uses.clone();
-    for (pos, index) in uses {
+    for (pos, index) in uses.into_iter().take(upto as usize) {
         let Some(clause) = region.uses.get(index as usize) else {
             continue;
         };
@@ -255,6 +352,7 @@ fn imports_cycle(
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
+    _upto: u32,
 ) -> Arc<RegionImports> {
     Arc::default()
 }
@@ -290,13 +388,12 @@ impl UseClause<'_> {
     }
 
     fn first(&mut self, name: &Name, site: Site) -> Option<Vec<Def>> {
-        let imports = self.out.imports.clone();
         let v = lookup(
             self.db,
             self.project,
             self.frames,
             name,
-            Some((self.scope, &imports)),
+            Some((self.scope, &self.out.imports)),
         );
         let defs = v.candidates();
         if v.conflict {
@@ -543,13 +640,12 @@ impl UseClause<'_> {
         let [Seg::Name(lib), Seg::Name(name)] = segs else {
             return;
         };
-        let imports = self.out.imports.clone();
         let v = lookup(
             self.db,
             self.project,
             self.frames,
             lib,
-            Some((self.scope, &imports)),
+            Some((self.scope, &self.out.imports)),
         );
         let library = match v.candidates().as_slice() {
             [Def::Library(l)] => l.clone(),

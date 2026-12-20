@@ -359,8 +359,7 @@ pub fn describe(db: &dyn Db, def: &Def, name: &Name) -> String {
         Def::Decl(k) => format!("{}@{}", key_text(db, k), kind_word(db, def)),
         Def::Alternative(k, l) => format!("{}.{l}@alternative", key_text(db, k)),
         Def::Implicit(k) => {
-            let mut s = arena_text(db, k.arena);
-            path_text(db, k.arena, &k.region, &mut s);
+            let s = scope_text(db, k);
             let ty = key_text(db, k);
             let ty = ty.rsplit_once('.').map_or(ty.as_str(), |(_, t)| t);
             format!("{s}.{name}({ty})@implicit")
@@ -407,10 +406,15 @@ fn region_text(db: &dyn Db, arena: Arena, r: RegionId, out: &mut String) {
 }
 
 fn path_text(db: &dyn Db, arena: Arena, path: &[RegionSeg], out: &mut String) {
+    path_text_from(db, arena, path, 0, out);
+}
+
+/// Append the segments of `path` from index `from`.
+fn path_text_from(db: &dyn Db, arena: Arena, path: &[RegionSeg], from: usize, out: &mut String) {
     let t = table(db, arena);
     let it = items(db, arena);
     let tree = it.tree();
-    for (i, seg) in path.iter().enumerate() {
+    for (i, seg) in path.iter().enumerate().skip(from) {
         out.push('.');
         match seg {
             RegionSeg::Decl(n, nth) => {
@@ -516,9 +520,28 @@ fn count(db: &dyn Db, arena: Arena, t: &Table, region: &[RegionSeg], name: &Name
         .count()
 }
 
+/// The region a declaration belongs to: its arena and region path, or the
+/// instance it is seen through and its path within the instance.
+fn scope_text(db: &dyn Db, k: &DeclKey) -> String {
+    match &k.instance {
+        Some(i) => {
+            let mut s = match &i.container {
+                super::Container::Unit(u) => unit_text(db, *u),
+                super::Container::Decl(c) => key_text(db, c),
+            };
+            path_text_from(db, k.arena, &k.region, i.depth as usize, &mut s);
+            s
+        }
+        None => {
+            let mut s = arena_text(db, k.arena);
+            path_text(db, k.arena, &k.region, &mut s);
+            s
+        }
+    }
+}
+
 fn key_text(db: &dyn Db, k: &DeclKey) -> String {
-    let mut s = arena_text(db, k.arena);
-    path_text(db, k.arena, &k.region, &mut s);
+    let mut s = scope_text(db, k);
     s.push('.');
     s.push_str(k.name.as_str());
     let t = table(db, k.arena);

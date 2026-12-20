@@ -1,7 +1,7 @@
--- A record aggregate choice names an element of the aggregate's type, which
--- is known only after type resolution (LRM 9.3.3.2), so an undeclared
--- choice simple name is deferred; a choice that denotes a visible constant
--- is an array index (LRM 9.3.3.3).
+-- A choice of an aggregate that is a simple name names a record element
+-- (LRM 9.3.3.2) or is an index expression (LRM 9.3.3.3), which only the
+-- aggregate's type tells apart, so it is deferred even when a declaration of
+-- that name is visible. Element values and other choices resolve.
 -- RUN: downto bind --unit work.e e.vhd | FileCheck %s
 -- CHECK: work.e entity e.vhd
 -- CHECK-NEXT: work.e(a) architecture e.vhd
@@ -14,7 +14,7 @@
 -- CHECK-NEXT: 210..212 hi -> deferred(choice)
 -- CHECK-NEXT: 216..221 first -> work.e(a).first@constant
 -- CHECK-NEXT: 239..242 arr -> work.e(a).arr@type
--- CHECK-NEXT: 247..252 first -> work.e(a).first@constant
+-- CHECK-NEXT: 247..252 first -> deferred(choice)
 -- CHECK-NEXT: 288..291 arr -> work.e(a).arr@type
 -- CHECK-NEXT: 306..311 first -> work.e(a).first@constant
 -- FILE: e.vhd

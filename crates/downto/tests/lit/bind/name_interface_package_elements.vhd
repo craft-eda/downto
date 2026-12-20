@@ -11,16 +11,16 @@
 -- CHECK-NEXT: 147..149 gp -> work.gp@package
 -- CHECK-NEXT: 187..194 natural -> std.standard.natural@subtype
 -- CHECK-NEXT: 198..199 p -> work.user.p@generic-package
--- CHECK-NEXT: 200..201 n -> work.gp.n@generic
+-- CHECK-NEXT: 200..201 n -> work.user.p.n@generic
 -- CHECK-NEXT: 224..225 p -> work.user.p@generic-package
--- CHECK-NEXT: 226..227 t -> work.gp.t@generic-type
+-- CHECK-NEXT: 226..227 t -> work.user.p.t@generic-type
 -- CHECK-NEXT: 236..243 integer -> std.standard.integer@type
 -- CHECK-NEXT: work.user package body e.vhd
 -- CHECK-NEXT: 300..301 p -> work.user.p@generic-package
--- CHECK-NEXT: 302..303 t -> work.gp.t@generic-type
+-- CHECK-NEXT: 302..303 t -> work.user.p.t@generic-type
 -- CHECK-NEXT: 312..319 integer -> std.standard.integer@type
 -- CHECK-NEXT: 346..347 p -> work.user.p@generic-package
--- CHECK-NEXT: 348..351 get -> work.gp.get@function
+-- CHECK-NEXT: 348..351 get -> work.user.p.get@function
 -- CHECK-NEXT: 352..353 v -> work.user(body).twice.v@parameter
 -- FILE: e.vhd
 package gp is

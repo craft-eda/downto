@@ -1,7 +1,7 @@
 //! What a simple name denotes at a place (LRM 12.3 and 12.4), and what a
 //! selected name denotes given its prefix (LRM 8.3).
 use super::data::{decl_target, items, unit_kind};
-use super::imports::{Container, Import, ImportKind, exports, region_imports};
+use super::imports::{Container, Import, ImportKind, exports, imports_before};
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, table};
 use super::{Arena, DeclKey, Def, Pos, ScopeId};
@@ -9,6 +9,7 @@ use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::hir::{BodyId, DeclId, DeclKind, ItemTree, Owner, Src};
 use crate::index::{Expect, UnitKind, UnitLookup, lookup_unit};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 /// The declarations a simple name may denote at a place, by how they became
@@ -36,17 +37,14 @@ pub struct Visible {
 impl Visible {
     /// Every candidate, direct first, each once.
     pub fn candidates(&self) -> Vec<Def> {
-        let mut out: Vec<Def> = Vec::new();
-        for d in self
+        let mut out: Vec<Def> = self
             .direct
             .iter()
             .chain(&self.via_use)
             .chain(&self.implicit_from)
-        {
-            if !out.contains(d) {
-                out.push(d.clone());
-            }
-        }
+            .cloned()
+            .collect();
+        dedup(&mut out);
         out
     }
 }
@@ -83,6 +81,93 @@ pub(crate) fn resolve_name(
     name: &Name,
 ) -> Arc<Visible> {
     resolve_name_query(db, project, frame.scope, frame.pos, name.clone())
+}
+
+/// The names an alias of a type implicitly declares with it (LRM 6.6.3):
+/// the literals of an enumeration type, the units of a physical type and
+/// the predefined operations of any type. Empty for other aliases and for
+/// an alias of a subtype, whose base type is known only to typing.
+#[salsa::tracked(returns(clone), cycle_result = alias_members_cycle)]
+pub fn alias_members_query(
+    db: &dyn Db,
+    project: Project,
+    alias: DeclKey,
+) -> Arc<BTreeMap<Name, Vec<Def>>> {
+    db.note_execution("alias_members");
+    let mut out: BTreeMap<Name, Vec<Def>> = BTreeMap::new();
+    let mut target = alias_target(db, project, &alias);
+    let mut depth = 0;
+    while let Some(Def::Decl(k)) = &target
+        && matches!(
+            decl_kind(db, &Def::Decl(k.clone())),
+            Some(DeclKind::Alias {
+                signature: false,
+                ..
+            })
+        )
+        && depth < 16
+    {
+        target = alias_target(db, project, k);
+        depth += 1;
+    }
+    if let Some(Def::Decl(k)) = target {
+        for (name, def) in type_members(db, &k) {
+            out.entry(name).or_default().push(def);
+        }
+    }
+    Arc::new(out)
+}
+
+fn alias_members_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _alias: DeclKey,
+) -> Arc<BTreeMap<Name, Vec<Def>>> {
+    Arc::default()
+}
+
+/// The literals, units and implicit operations a type declaration
+/// declares with it, seen the way the type is.
+pub(crate) fn type_members(db: &dyn Db, ty: &DeclKey) -> Vec<(Name, Def)> {
+    let mut out = Vec::new();
+    let Some((items, d)) = decl_of(db, ty) else {
+        return out;
+    };
+    let tree = items.tree();
+    let decl = tree.decl(d);
+    if !matches!(decl.kind, DeclKind::Type(_)) {
+        return out;
+    }
+    let t = table(db, ty.arena);
+    for (i, x) in tree.decls.iter().enumerate() {
+        if x.src == decl.src
+            && matches!(
+                x.kind,
+                DeclKind::EnumLiteral | DeclKind::PhysicalUnit { .. }
+            )
+            && let (Some(name), Some(k)) = (&x.name, t.key(DeclId(i as u32)))
+        {
+            let mut k = k.clone();
+            k.instance = ty.instance.clone();
+            out.push((name.clone(), Def::Decl(k)));
+        }
+    }
+    let unit = ty.arena.unit();
+    let standard = unit.file.library(db).as_str() == "std"
+        && super::data::stub(db, unit).is_some_and(|s| s.name.as_str() == "standard");
+    for name in super::table::implicit_names(&decl.kind, decl.name.as_ref(), standard) {
+        out.push((name, Def::Implicit(ty.clone())));
+    }
+    out
+}
+
+pub(crate) fn alias_members(
+    db: &dyn Db,
+    project: Project,
+    alias: &DeclKey,
+) -> Arc<BTreeMap<Name, Vec<Def>>> {
+    alias_members_query(db, project, alias.clone())
 }
 
 /// The definition an item of an arena's table stands for.
@@ -191,21 +276,20 @@ pub(crate) fn drop_completions(db: &dyn Db, defs: &mut Vec<Def>) {
             _ => None,
         })
         .collect();
-    let mut keep = vec![true; defs.len()];
-    for (i, s) in shapes.iter().enumerate() {
-        let Some(s) = s.as_ref().filter(|s| s.body) else {
-            continue;
-        };
-        let completes = shapes.iter().enumerate().any(|(j, o)| {
-            j != i
-                && keep[j]
-                && o.as_ref()
-                    .is_some_and(|o| !o.body && o.function == s.function && o.params == s.params)
-        });
-        if completes {
-            keep[i] = false;
-        }
-    }
+    // Specifications by kind and parameter names.
+    let specs: HashSet<(bool, &[Option<Name>])> = shapes
+        .iter()
+        .flatten()
+        .filter(|s| !s.body)
+        .map(|s| (s.function, s.params.as_slice()))
+        .collect();
+    let keep: Vec<bool> = shapes
+        .iter()
+        .map(|s| {
+            !s.as_ref()
+                .is_some_and(|s| s.body && specs.contains(&(s.function, s.params.as_slice())))
+        })
+        .collect();
     let mut i = 0;
     defs.retain(|_| {
         i += 1;
@@ -232,6 +316,33 @@ fn frame_items(db: &dyn Db, frame: &Frame, name: &Name) -> Vec<Item> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The members named `name` of the type aliases of a frame's region that
+/// precede the frame's position.
+fn frame_alias_members(
+    db: &dyn Db,
+    project: Project,
+    frame: &Frame,
+    name: &Name,
+) -> Vec<(Pos, Def)> {
+    let t = table(db, frame.scope.arena);
+    let lookup = t
+        .lookup
+        .get(frame.scope.region.0 as usize)
+        .copied()
+        .unwrap_or(frame.scope.region);
+    let mut out = Vec::new();
+    for &(pos, d) in &t.region(lookup).aliases {
+        if pos >= frame.pos {
+            continue;
+        }
+        let Some(key) = t.key(d) else { continue };
+        if let Some(defs) = alias_members(db, project, key).get(name) {
+            out.extend(defs.iter().map(|def| (pos, def.clone())));
+        }
+    }
+    out
 }
 
 /// Whether a declaration of `name` in the frame's region has begun but not
@@ -270,12 +381,13 @@ pub(crate) fn lookup(
             return v;
         }
         let items = frame_items(db, frame, name);
-        let imports: Arc<[Import]> = match own {
-            Some((s, list)) if s == frame.scope => list.into(),
-            _ => region_imports(db, project, frame.scope)
-                .imports
-                .clone()
-                .into(),
+        let held;
+        let imports: &[Import] = match own {
+            Some((s, list)) if s == frame.scope => list,
+            _ => {
+                held = imports_before(db, project, frame.scope, frame.pos);
+                &held.imports
+            }
         };
         let visible_imports = imports.iter().filter(|i| i.pos < frame.pos);
         let mut plain: Vec<(Pos, Def)> = Vec::new();
@@ -291,6 +403,13 @@ pub(crate) fn lookup(
                 (_, false) => plain.push((item.pos, def)),
             }
         }
+        for (pos, def) in frame_alias_members(db, project, frame, name) {
+            match &def {
+                Def::Implicit(_) => implicit.push(def),
+                _ if is_overloadable(db, &def) => overloads.push(def),
+                _ => plain.push((pos, def)),
+            }
+        }
         for import in visible_imports.clone() {
             if let ImportKind::Library(lib) = &import.kind
                 && lib == name
@@ -299,7 +418,10 @@ pub(crate) fn lookup(
             }
         }
         if !plain.is_empty() {
-            if v.direct.is_empty() && v.implicit_from.is_empty() {
+            // Implicit operations are a superset by type class, so they
+            // never hide: a non-overloadable declaration stays a candidate
+            // beside them, and typing keeps whichever applies.
+            if v.direct.is_empty() {
                 // The latest declaration: a full type completes an
                 // incomplete one; a declaration hides the unit's own name.
                 plain.sort_by_key(|(p, _)| *p);
@@ -320,15 +442,13 @@ pub(crate) fn lookup(
         }
     }
     if !stopped {
-        let mut distinct: Vec<Def> = Vec::new();
-        for d in imported {
-            if !distinct.contains(&d) {
-                distinct.push(d);
-            }
-        }
+        let mut distinct = imported;
+        dedup(&mut distinct);
         let (over, plain): (Vec<Def>, Vec<Def>) =
             distinct.into_iter().partition(|d| is_overloadable(db, d));
-        let have_direct = !v.direct.is_empty() || !v.implicit_from.is_empty();
+        // Only explicit declarations hide imports: implicit operations are
+        // a superset that never hides (see above).
+        let have_direct = !v.direct.is_empty();
         for d in over {
             match d {
                 Def::Implicit(_) => v.implicit_from.push(d),
@@ -336,13 +456,12 @@ pub(crate) fn lookup(
             }
         }
         if !have_direct && !plain.is_empty() {
-            if plain.len() == 1 && v.via_use.is_empty() && v.implicit_from.is_empty() {
+            if plain.len() == 1 && v.via_use.is_empty() {
                 v.via_use = plain;
             } else {
                 v.conflict = true;
                 v.conflicting = plain;
                 v.conflicting.append(&mut v.via_use);
-                v.conflicting.append(&mut v.implicit_from);
             }
         }
     }
@@ -370,16 +489,13 @@ pub(crate) fn lookup(
     v
 }
 
+/// Keep the first of equal definitions, in order.
 fn dedup(defs: &mut Vec<Def>) {
-    let mut seen: Vec<Def> = Vec::new();
-    defs.retain(|d| {
-        if seen.contains(d) {
-            false
-        } else {
-            seen.push(d.clone());
-            true
-        }
-    });
+    if defs.len() < 2 {
+        return;
+    }
+    let mut seen: HashSet<Def> = HashSet::with_capacity(defs.len());
+    defs.retain(|d| seen.insert(d.clone()));
 }
 
 /// What selecting a suffix from a prefix gives.

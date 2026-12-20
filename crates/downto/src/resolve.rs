@@ -42,7 +42,7 @@ pub use report::{
     unit_report,
 };
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
-pub use visible::{Visible, resolve_name_query};
+pub use visible::{Visible, alias_members_query, resolve_name_query};
 pub use walk::{resolve_body_query, resolve_unit_query};
 
 use crate::base::Name;
@@ -110,13 +110,39 @@ pub struct ScopeId {
 /// A stable declaration identity: its arena, the path of named regions
 /// from the arena's root to the region that declares it, its designator and
 /// its index among the declarations of that designator in the region.
-/// Adding or removing other declarations leaves it unchanged.
+/// Adding or removing declarations of other designators, or adding one of
+/// the same designator after it, leaves it unchanged.
+///
+/// A declaration of an uninstantiated package seen through a package
+/// instance or an interface package also carries that instance: the same
+/// declaration seen through two instances is two declarations.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DeclKey {
     pub arena: Arena,
     pub region: Arc<[RegionSeg]>,
     pub name: Name,
     pub nth: u32,
+    pub instance: Option<Arc<Instance>>,
+}
+
+/// The package instance or interface package a declaration is seen
+/// through.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Instance {
+    pub container: Container,
+    /// The length of the region path of the uninstantiated package: the
+    /// declaration's path below it is its path within the instance.
+    pub depth: u32,
+}
+
+impl DeclKey {
+    /// The declaration itself, without the instance it is seen through.
+    pub fn uninstantiated(&self) -> DeclKey {
+        DeclKey {
+            instance: None,
+            ..self.clone()
+        }
+    }
 }
 
 /// A position in a region's entry sequence. Entries at a position below a
@@ -162,8 +188,9 @@ pub enum Defer {
     /// A suffix selected from an object or a function result: a record
     /// element or protected method, typed later.
     Field,
-    /// A choice of an aggregate that names no visible declaration: a record
-    /// element name.
+    /// A choice of an aggregate that is a simple name: a record element
+    /// or an expression denoting an index value, which only the type of the
+    /// aggregate tells apart.
     Choice,
     /// A segment of an external pathname, bound at elaboration.
     External,
