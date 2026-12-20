@@ -1,13 +1,15 @@
-//! Recursive descent grammar for VHDL-2008 (IEEE 1076-2008 clauses 3 to 9 and 13).
+//! Recursive descent grammar for VHDL-2008 (IEEE 1076-2008 clauses 3 to 11 and 13).
 //!
 //! Each function parses one production at the cursor and records it through
 //! markers. Functions that cannot find their construct insert a zero-width
 //! marker or an error node and leave recovery to the enclosing list.
+mod concurrent;
+mod configurations;
 mod declarations;
 mod expressions;
 mod interfaces;
 mod names;
-mod opaque;
+mod statements;
 mod types;
 mod units;
 
@@ -22,9 +24,11 @@ pub(crate) mod code {
     pub const EXPECTED_UNIT: &str = "DT0100";
     pub const SYNTAX: &str = "DT0101";
     pub const CLOSING_NAME: &str = "DT0102";
+    pub const NESTING: &str = "DT0104";
     pub const PARENTHESES: &str = "DT0106";
     pub const REGION: &str = "DT0107";
     pub const UNSUPPORTED: &str = "DT0108";
+    pub const STATEMENT_PART: &str = "DT0109";
 }
 
 fn is_identifier(kind: Option<Kind>) -> bool {

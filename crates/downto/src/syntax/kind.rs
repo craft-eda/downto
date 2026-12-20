@@ -28,10 +28,6 @@ pub enum SyntaxKind {
     InterfaceSubprogramDeclaration,
     InterfacePackageDeclaration,
     DeclarativePart,
-    /// Statements kept as balanced tokens until the statement grammar exists.
-    OpaqueStatements,
-    /// Block configuration and items of a configuration declaration, kept as tokens.
-    OpaqueConfiguration,
     /// A defining occurrence: identifier, character literal or operator symbol.
     DefiningName,
     /// Repeated designator after `end`.
@@ -124,6 +120,87 @@ pub enum SyntaxKind {
     PrefixExpr,
     BinaryExpr,
     RangeExpr,
+
+    // Statements shared by sequential and concurrent parts (LRM 10, 11).
+    /// `identifier :` before a statement or a generate alternative.
+    Label,
+    /// A statement part of an entity, architecture, block or generate body.
+    ConcurrentStatements,
+    /// A sequence of statements of a process, subprogram or compound statement.
+    SequentialStatements,
+    SensitivityList,
+    DelayMechanism,
+    Waveform,
+    WaveformElement,
+    ConditionalWaveforms,
+    ConditionalWaveform,
+    ConditionalExpressions,
+    ConditionalExpression,
+    SelectedWaveforms,
+    SelectedWaveform,
+    SelectedExpressions,
+    SelectedExpression,
+    /// `identifier in discrete_range` of a loop or for generate.
+    ParameterSpecification,
+
+    // Sequential statements (LRM 10).
+    WaitStatement,
+    SensitivityClause,
+    ConditionClause,
+    TimeoutClause,
+    AssertionStatement,
+    ReportStatement,
+    SimpleSignalAssignment,
+    ConditionalSignalAssignment,
+    SelectedSignalAssignment,
+    SimpleForceAssignment,
+    ConditionalForceAssignment,
+    SelectedForceAssignment,
+    SimpleReleaseAssignment,
+    SimpleVariableAssignment,
+    ConditionalVariableAssignment,
+    SelectedVariableAssignment,
+    ProcedureCallStatement,
+    IfStatement,
+    /// `if`, `elsif` or `else` with its condition and statements.
+    IfBranch,
+    CaseStatement,
+    CaseStatementAlternative,
+    LoopStatement,
+    IterationScheme,
+    NextStatement,
+    ExitStatement,
+    ReturnStatement,
+    NullStatement,
+
+    // Concurrent statements (LRM 11).
+    BlockStatement,
+    BlockHeader,
+    ProcessStatement,
+    ConcurrentProcedureCall,
+    ConcurrentAssertion,
+    ConcurrentSimpleSignalAssignment,
+    ConcurrentConditionalSignalAssignment,
+    ConcurrentSelectedSignalAssignment,
+    ComponentInstantiation,
+    InstantiatedUnit,
+    /// `label : name ;`: a component instantiation without maps or a
+    /// concurrent procedure call without parameters. Semantics decides.
+    AmbiguousInstantiationOrCall,
+    ForGenerate,
+    IfGenerate,
+    /// `if`, `elsif` or `else` alternative of an if generate.
+    IfGenerateBranch,
+    CaseGenerate,
+    CaseGenerateAlternative,
+    GenerateStatementBody,
+    /// PSL assertion, assumption, cover, restriction or fairness directive, kept as tokens.
+    PslDirective,
+
+    // Configurations (LRM 3.4).
+    BlockConfiguration,
+    BlockSpecification,
+    ComponentConfiguration,
 
     // Recovery.
     /// Tokens that could not be parsed in place.

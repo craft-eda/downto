@@ -1,0 +1,79 @@
+architecture rtl of e is
+begin
+  p : postponed process begin
+    case? s is when "1-" => null; when others => null; end case?;
+  end postponed process p;
+  u : component c port map (a => b);
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@33..190
+-- CHECK-NEXT: ProcessStatement@33..153
+-- CHECK-NEXT: Label@33..36
+-- CHECK-NEXT: DefiningName@33..34
+-- CHECK-NEXT: Identifier@33..34 p
+-- CHECK-NEXT: Colon@35..36 :
+-- CHECK-NEXT: Postponed@37..46 postponed
+-- CHECK-NEXT: Process@47..54 process
+-- CHECK-NEXT: DeclarativePart@55..55
+-- CHECK-NEXT: Begin@55..60 begin
+-- CHECK-NEXT: SequentialStatements@65..126
+-- CHECK-NEXT: CaseStatement@65..126
+-- CHECK-NEXT: Case@65..69 case
+-- CHECK-NEXT: Question@69..70 ?
+-- CHECK-NEXT: SimpleName@71..72
+-- CHECK-NEXT: Identifier@71..72 s
+-- CHECK-NEXT: Is@73..75 is
+-- CHECK-NEXT: CaseStatementAlternative@76..94
+-- CHECK-NEXT: When@76..80 when
+-- CHECK-NEXT: Choices@81..85
+-- CHECK-NEXT: Literal@81..85
+-- CHECK-NEXT: StringLiteral@81..85 "1-"
+-- CHECK-NEXT: Arrow@86..88 =>
+-- CHECK-NEXT: SequentialStatements@89..94
+-- CHECK-NEXT: NullStatement@89..94
+-- CHECK-NEXT: Null@89..93 null
+-- CHECK-NEXT: Semicolon@93..94 ;
+-- CHECK-NEXT: CaseStatementAlternative@95..115
+-- CHECK-NEXT: When@95..99 when
+-- CHECK-NEXT: Choices@100..106
+-- CHECK-NEXT: Others@100..106 others
+-- CHECK-NEXT: Arrow@107..109 =>
+-- CHECK-NEXT: SequentialStatements@110..115
+-- CHECK-NEXT: NullStatement@110..115
+-- CHECK-NEXT: Null@110..114 null
+-- CHECK-NEXT: Semicolon@114..115 ;
+-- CHECK-NEXT: End@116..119 end
+-- CHECK-NEXT: Case@120..124 case
+-- CHECK-NEXT: Question@124..125 ?
+-- CHECK-NEXT: Semicolon@125..126 ;
+-- CHECK-NEXT: End@129..132 end
+-- CHECK-NEXT: Postponed@133..142 postponed
+-- CHECK-NEXT: Process@143..150 process
+-- CHECK-NEXT: ClosingName@151..152
+-- CHECK-NEXT: Identifier@151..152 p
+-- CHECK-NEXT: Semicolon@152..153 ;
+-- CHECK-NEXT: ComponentInstantiation@156..190
+-- CHECK-NEXT: Label@156..159
+-- CHECK-NEXT: DefiningName@156..157
+-- CHECK-NEXT: Identifier@156..157 u
+-- CHECK-NEXT: Colon@158..159 :
+-- CHECK-NEXT: InstantiatedUnit@160..171
+-- CHECK-NEXT: Component@160..169 component
+-- CHECK-NEXT: SimpleName@170..171
+-- CHECK-NEXT: Identifier@170..171 c
+-- CHECK-NEXT: PortMapAspect@172..189
+-- CHECK-NEXT: Port@172..176 port
+-- CHECK-NEXT: Map@177..180 map
+-- CHECK-NEXT: AssociationList@181..189
+-- CHECK-NEXT: LeftParen@181..182 (
+-- CHECK-NEXT: AssociationElement@182..188
+-- CHECK-NEXT: Formal@182..183
+-- CHECK-NEXT: SimpleName@182..183
+-- CHECK-NEXT: Identifier@182..183 a
+-- CHECK-NEXT: Arrow@184..186 =>
+-- CHECK-NEXT: SimpleName@187..188
+-- CHECK-NEXT: Identifier@187..188 b
+-- CHECK-NEXT: RightParen@188..189 )
+-- CHECK-NEXT: Semicolon@189..190 ;

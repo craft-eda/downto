@@ -1,9 +1,10 @@
 //! Declarative parts, object, alias, attribute, component, group and
 //! specification declarations, and subprograms (LRM 4, 6, 7).
+use super::concurrent::skip_psl;
 use super::expressions::expression;
 use super::interfaces::{generic_clause, generic_map_aspect, parameter_list, port_clause};
 use super::names::{name, signature, type_mark};
-use super::opaque::opaque_statements;
+use super::statements::sequence_of_statements;
 use super::types::{subtype_indication, type_declaration};
 use super::units::{package, use_clause};
 use super::{
@@ -30,6 +31,8 @@ pub(super) enum Region {
     /// process or protected type body (LRM 6.4.2.4).
     LocalPackage,
     LocalPackageBody,
+    /// The declarative part of a configuration declaration.
+    Configuration,
 }
 
 impl Region {
@@ -132,6 +135,7 @@ fn allowed(region: Region, item: Item) -> bool {
         Region::Subprogram | Region::ProtectedBody => {
             common || matches!(item, SubprogramBody | PackageBody | Variable)
         }
+        Region::Configuration => matches!(item, Use | AttributeSpecification | Group),
         Region::ProtectedDeclaration => {
             matches!(
                 item,
@@ -146,6 +150,12 @@ pub(super) fn declarative_part(p: &mut Parser<'_>, region: Region) {
     let m = p.start();
     loop {
         if p.at_end() || p.at_any(&[Kind::Begin, Kind::End]) || at_hard_boundary(p) {
+            break;
+        }
+        // A configuration's block configuration and verification unit bindings.
+        if region == Region::Configuration
+            && (p.at(Kind::For) || (p.at(Kind::Use) && p.nth_at(1, Kind::Vunit)))
+        {
             break;
         }
         if region == Region::ProtectedDeclaration && !at_protected_item(p) && !protected_closed(p) {
@@ -208,7 +218,7 @@ fn protected_closed(p: &Parser<'_>) -> bool {
     false
 }
 
-fn starts_declaration(p: &Parser<'_>) -> bool {
+pub(super) fn starts_declaration(p: &Parser<'_>) -> bool {
     use Kind::*;
     match p.current() {
         Some(
@@ -542,7 +552,7 @@ fn group(p: &mut Parser<'_>) -> Item {
 }
 
 /// `names | others | all` followed by `:` and a type or component mark.
-fn labelled_list(p: &mut Parser<'_>, kind: SyntaxKind) {
+pub(super) fn labelled_list(p: &mut Parser<'_>, kind: SyntaxKind) {
     let list = p.start();
     if p.at_any(&[Kind::Others, Kind::All]) {
         p.bump();
@@ -584,13 +594,7 @@ fn configuration_specification(p: &mut Parser<'_>) {
     binding_indication(p);
     p.expect(Kind::Semicolon, "expected ';'");
     if p.at(Kind::Use) && p.nth_at(1, Kind::Vunit) {
-        p.error_token(
-            code::UNSUPPORTED,
-            "verification unit binding is not supported yet",
-        );
-        let e = p.start();
-        p.skip_balanced(&[]);
-        e.complete(p, SyntaxKind::Error);
+        vunit_binding(p);
     }
     if p.at(Kind::End) && p.nth_at(1, Kind::For) {
         p.bump();
@@ -600,8 +604,19 @@ fn configuration_specification(p: &mut Parser<'_>) {
     m.complete(p, SyntaxKind::ConfigurationSpecification);
 }
 
+/// `use vunit name {, name} ;` is reported as unsupported and kept as an error node.
+pub(super) fn vunit_binding(p: &mut Parser<'_>) {
+    p.error_token(
+        code::UNSUPPORTED,
+        "verification unit binding is not supported yet",
+    );
+    let e = p.start();
+    p.skip_balanced(&[]);
+    e.complete(p, SyntaxKind::Error);
+}
+
 /// `[use entity_aspect] [generic_map_aspect] [port_map_aspect]`
-fn binding_indication(p: &mut Parser<'_>) {
+pub(super) fn binding_indication(p: &mut Parser<'_>) {
     let m = p.start();
     if p.eat(Kind::Use) {
         let a = p.start();
@@ -636,7 +651,7 @@ fn binding_indication(p: &mut Parser<'_>) {
 fn psl_declaration(p: &mut Parser<'_>) {
     p.error_token(code::UNSUPPORTED, "PSL declarations are not supported yet");
     let m = p.start();
-    p.skip_balanced(&[]);
+    skip_psl(p);
     m.complete(p, SyntaxKind::PslDeclaration);
 }
 
@@ -692,27 +707,23 @@ fn subprogram(p: &mut Parser<'_>) -> Item {
     }
     declarative_part(p, Region::Subprogram);
     p.leave();
-    let closed = if p.expect(Kind::Begin, "expected 'begin'") || !p.at(Kind::End) {
-        opaque_statements(p)
-    } else {
-        true
-    };
+    if p.expect(Kind::Begin, "expected 'begin'") || !p.at(Kind::End) {
+        sequence_of_statements(p, &[]);
+    }
     // `end package`, `end architecture` and the like close an enclosing
     // construct: this body is unclosed and leaves them alone.
     let own = [Kind::Function, Kind::Procedure];
-    if closed && at_foreign_end(p, &own) {
+    if at_foreign_end(p, &own) {
         p.error(code::SYNTAX, "expected 'end' to close the subprogram");
         p.missing_token(Kind::End);
         p.missing_token(Kind::Semicolon);
-    } else if closed {
+    } else {
         let keyword = if function {
             Kind::Function
         } else {
             Kind::Procedure
         };
         end_clause(p, &[keyword], false, name, "expected 'end'");
-    } else {
-        p.missing_token(Kind::End);
     }
     m.complete(p, SyntaxKind::SubprogramBody);
     Item::SubprogramBody

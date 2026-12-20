@@ -7,7 +7,7 @@ package body p is function f (x : integer) return integer is variable r : intege
 -- CHECK: Is@58..60 is
 -- CHECK-NEXT: DeclarativePart@61..82
 -- CHECK: Begin@83..88 begin
--- CHECK-NEXT: OpaqueStatements@89..106
+-- CHECK-NEXT: SequentialStatements@89..106
 -- CHECK: End@107..110 end
 -- CHECK-NEXT: Function@111..119 function
 -- CHECK-NEXT: ClosingName@120..121

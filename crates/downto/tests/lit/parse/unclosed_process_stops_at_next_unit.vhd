@@ -5,7 +5,7 @@ begin
 end;
 entity next_one is end;
 -- RUN: not downto parse %s 2>&1 | FileCheck %s
--- CHECK-NOT: Architecture
--- CHECK: 60..83 Entity next_one
--- CHECK: input.vhd:31..38: error[DT0101]: construct is not closed before the end of the region
+-- CHECK: 0..59 Architecture a of e
+-- CHECK-NEXT: 60..83 Entity next_one
+-- CHECK-NEXT: input.vhd:54..54: error[DT0101]: expected 'end process'
 -- CHECK-NOT: error

@@ -1,0 +1,80 @@
+architecture a of e is
+begin
+  mux: y <= a when s = "00" else
+            b when s = "01" else
+            c;
+  q <= guarded d after 1 ns when en = '1' else unaffected;
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..168
+-- CHECK-NEXT: ConcurrentConditionalSignalAssignment@31..109
+-- CHECK-NEXT: Label@31..35
+-- CHECK-NEXT: DefiningName@31..34
+-- CHECK-NEXT: Identifier@31..34 mux
+-- CHECK-NEXT: Colon@34..35 :
+-- CHECK-NEXT: SimpleName@36..37
+-- CHECK-NEXT: Identifier@36..37 y
+-- CHECK-NEXT: LessEqual@38..40 <=
+-- CHECK-NEXT: ConditionalWaveforms@41..108
+-- CHECK-NEXT: ConditionalWaveform@41..56
+-- CHECK-NEXT: Waveform@41..42
+-- CHECK-NEXT: WaveformElement@41..42
+-- CHECK-NEXT: SimpleName@41..42
+-- CHECK-NEXT: Identifier@41..42 a
+-- CHECK-NEXT: When@43..47 when
+-- CHECK-NEXT: BinaryExpr@48..56
+-- CHECK-NEXT: SimpleName@48..49
+-- CHECK-NEXT: Identifier@48..49 s
+-- CHECK-NEXT: Equal@50..51 =
+-- CHECK-NEXT: Literal@52..56
+-- CHECK-NEXT: StringLiteral@52..56 "00"
+-- CHECK-NEXT: Else@57..61 else
+-- CHECK-NEXT: ConditionalWaveform@74..89
+-- CHECK-NEXT: Waveform@74..75
+-- CHECK-NEXT: WaveformElement@74..75
+-- CHECK-NEXT: SimpleName@74..75
+-- CHECK-NEXT: Identifier@74..75 b
+-- CHECK-NEXT: When@76..80 when
+-- CHECK-NEXT: BinaryExpr@81..89
+-- CHECK-NEXT: SimpleName@81..82
+-- CHECK-NEXT: Identifier@81..82 s
+-- CHECK-NEXT: Equal@83..84 =
+-- CHECK-NEXT: Literal@85..89
+-- CHECK-NEXT: StringLiteral@85..89 "01"
+-- CHECK-NEXT: Else@90..94 else
+-- CHECK-NEXT: ConditionalWaveform@107..108
+-- CHECK-NEXT: Waveform@107..108
+-- CHECK-NEXT: WaveformElement@107..108
+-- CHECK-NEXT: SimpleName@107..108
+-- CHECK-NEXT: Identifier@107..108 c
+-- CHECK-NEXT: Semicolon@108..109 ;
+-- CHECK-NEXT: ConcurrentConditionalSignalAssignment@112..168
+-- CHECK-NEXT: SimpleName@112..113
+-- CHECK-NEXT: Identifier@112..113 q
+-- CHECK-NEXT: LessEqual@114..116 <=
+-- CHECK-NEXT: Guarded@117..124 guarded
+-- CHECK-NEXT: ConditionalWaveforms@125..167
+-- CHECK-NEXT: ConditionalWaveform@125..151
+-- CHECK-NEXT: Waveform@125..137
+-- CHECK-NEXT: WaveformElement@125..137
+-- CHECK-NEXT: SimpleName@125..126
+-- CHECK-NEXT: Identifier@125..126 d
+-- CHECK-NEXT: After@127..132 after
+-- CHECK-NEXT: PhysicalLiteral@133..137
+-- CHECK-NEXT: DecimalLiteral@133..134 1
+-- CHECK-NEXT: SimpleName@135..137
+-- CHECK-NEXT: Identifier@135..137 ns
+-- CHECK-NEXT: When@138..142 when
+-- CHECK-NEXT: BinaryExpr@143..151
+-- CHECK-NEXT: SimpleName@143..145
+-- CHECK-NEXT: Identifier@143..145 en
+-- CHECK-NEXT: Equal@146..147 =
+-- CHECK-NEXT: Literal@148..151
+-- CHECK-NEXT: CharacterLiteral@148..151 '1'
+-- CHECK-NEXT: Else@152..156 else
+-- CHECK-NEXT: ConditionalWaveform@157..167
+-- CHECK-NEXT: Waveform@157..167
+-- CHECK-NEXT: Unaffected@157..167 unaffected
+-- CHECK-NEXT: Semicolon@167..168 ;

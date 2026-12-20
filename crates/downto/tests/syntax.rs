@@ -183,6 +183,28 @@ const FRAGMENTS: &[&str] = &[
     "\\",
     "#",
     "`",
+    "wait",
+    "<=",
+    "block",
+    "with",
+    "select",
+    "?",
+    "postponed",
+    "configuration",
+    "assert",
+    "{",
+    "}",
+    "|",
+    "force",
+    "release",
+    "unaffected",
+    "guarded",
+    "port map (",
+    "generic map (",
+    "end for;",
+    "end generate;",
+    "end process;",
+    "label :",
 ];
 
 /// Token-level mutations of `text`: truncation, deletion, duplication,
@@ -430,4 +452,211 @@ fn tree_queries_find_roles() {
     let power = BinaryExpr::cast(rhs.rhs().unwrap()).unwrap();
     assert_eq!(power.op().unwrap().kind(), Kind::Power);
     assert_eq!(power.syntax().text(), "c ** d");
+}
+
+/// Nested statement constructs: an opener with a body hole and its closer.
+const NESTED: &[(&str, &str, &str)] = &[
+    ("process begin ", "if c then ", "end if; "),
+    ("process begin ", "loop ", "end loop; "),
+    ("process begin ", "case s is when others => ", "end case; "),
+    ("process begin ", "l: while c loop ", "end loop l; "),
+    ("", "b: block begin ", "end block; "),
+    ("", "g: for i in 0 to 1 generate ", "end generate; "),
+    ("", "g: if c generate ", "end generate; "),
+    ("", "g: case s generate when others => ", "end generate; "),
+];
+
+fn nested_design(prefix: &str, open: &str, close: &str, depth: usize) -> String {
+    let inner = if prefix.is_empty() {
+        "y <= a; "
+    } else {
+        "wait; "
+    };
+    let suffix = if prefix.is_empty() {
+        ""
+    } else {
+        "end process; "
+    };
+    format!(
+        "architecture a of e is begin {prefix}{}{inner}{}{suffix}end architecture a; entity next_one is end;",
+        open.repeat(depth),
+        close.repeat(depth)
+    )
+}
+
+#[test]
+fn nested_statements_within_the_limit_parse_cleanly() {
+    on_small_stack(|| {
+        for (prefix, open, close) in NESTED {
+            let text = nested_design(prefix, open, close, 50);
+            let r = parsed(&text);
+            assert!(r.diagnostics.is_empty(), "{open}: {:?}", r.diagnostics);
+            assert_eq!(r.units.len(), 2, "{open}");
+        }
+        let config = format!(
+            "configuration c of e is {}{}end configuration;",
+            "for b ".repeat(60),
+            "end for; ".repeat(60)
+        );
+        assert!(parsed(&config).diagnostics.is_empty());
+    });
+}
+
+#[test]
+fn nested_statements_beyond_the_limit_report_once() {
+    on_small_stack(|| {
+        for (prefix, open, close) in NESTED {
+            let text = nested_design(prefix, open, close, 20_000);
+            let r = parsed(&text);
+            assert_eq!(r.tree.text(), text);
+            assert_eq!(codes(&r), ["DT0104"], "{open}");
+            assert_eq!(r.units.len(), 2, "{open}");
+            let _ = dump(&r.tree);
+        }
+        let config = format!(
+            "configuration c of e is {}{}end configuration; entity next_one is end;",
+            "for b ".repeat(20_000),
+            "end for; ".repeat(20_000)
+        );
+        let r = parsed(&config);
+        assert_eq!(codes(&r), ["DT0104"]);
+        assert_eq!(r.units.len(), 2);
+        // Unbalanced openers end at the next unit and still terminate.
+        for (prefix, open, _) in NESTED {
+            let text = format!(
+                "architecture a of e is begin {prefix}{} entity next_one is end;",
+                open.repeat(20_000)
+            );
+            let r = parsed(&text);
+            assert_eq!(r.tree.text(), text);
+            assert!(!r.diagnostics.is_empty());
+            assert!(r.units.iter().any(|u| u.name == "next_one"), "{open}");
+        }
+    });
+}
+
+#[test]
+fn statement_queries_find_roles() {
+    use downto::syntax::ast::{
+        AstNode, CaseStatement, ComponentInstantiation, IfStatement, ProcessStatement,
+        assignment_target, statement_label,
+    };
+    let text = "architecture a of e is begin \
+        p: postponed process (all) begin \
+          if x then y <= '1'; elsif z then null; else v := 0; end if; \
+          case? s is when \"1-\" => null; end case?; \
+        end postponed process; \
+        u: entity work.leaf(rtl) port map (a => b); \
+        with s select q <= a when '0', b when others; \
+        end;";
+    let r = parsed(text);
+    assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
+    let process = r
+        .tree
+        .descendants()
+        .find_map(ProcessStatement::cast)
+        .unwrap();
+    assert!(process.is_postponed());
+    assert_eq!(process.label().unwrap().name().unwrap().text(), "p");
+    assert!(process.sensitivity_list().unwrap().is_all());
+    let branches: Vec<_> = r
+        .tree
+        .descendants()
+        .find_map(IfStatement::cast)
+        .unwrap()
+        .branches()
+        .collect();
+    assert_eq!(branches.len(), 3);
+    assert_eq!(branches[1].condition().unwrap().text(), "z");
+    assert!(branches[2].condition().is_none());
+    let first = branches[0]
+        .statements()
+        .unwrap()
+        .statements()
+        .next()
+        .unwrap();
+    assert_eq!(first.kind(), SyntaxKind::SimpleSignalAssignment);
+    assert_eq!(assignment_target(&first).unwrap().text(), "y");
+    let case = r.tree.descendants().find_map(CaseStatement::cast).unwrap();
+    assert!(case.is_matching());
+    assert_eq!(case.selector().unwrap().text(), "s");
+    assert_eq!(case.alternatives().count(), 1);
+    let inst = r
+        .tree
+        .descendants()
+        .find_map(ComponentInstantiation::cast)
+        .unwrap();
+    let unit = inst.unit().unwrap();
+    assert_eq!(unit.keyword(), Some(Kind::Entity));
+    assert_eq!(unit.name().unwrap().text(), "work.leaf");
+    assert_eq!(unit.architecture().unwrap().text(), "rtl");
+    assert!(inst.port_map().is_some() && inst.generic_map().is_none());
+    assert_eq!(
+        statement_label(inst.syntax())
+            .unwrap()
+            .name()
+            .unwrap()
+            .text(),
+        "u"
+    );
+    let selected = r
+        .tree
+        .descendants()
+        .find(|n| n.kind() == SyntaxKind::ConcurrentSelectedSignalAssignment)
+        .unwrap();
+    assert_eq!(assignment_target(&selected).unwrap().text(), "q");
+}
+
+/// The corpus of legal VHDL-2008 designs, validated by NVC and GHDL, lands in
+/// `tests/corpus`. Every file must parse without a diagnostic and reprint.
+#[test]
+fn corpus_parses_cleanly_and_reprints() {
+    use std::io::Write as _;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+    if !root.is_dir() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "note: {} is absent; corpus gate skipped",
+            root.display()
+        );
+        return;
+    }
+    let mut files = Vec::new();
+    let mut dirs = vec![root];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "vhd") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    assert!(!files.is_empty(), "corpus directory holds no .vhd files");
+    let mut failures = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).unwrap();
+        let r = parsed(&text);
+        if r.tree.text() != text {
+            failures.push(format!("{}: reprint differs", path.display()));
+        }
+        for d in &r.diagnostics {
+            failures.push(format!(
+                "{}:{:?}: {} {}",
+                path.display(),
+                d.span.range,
+                d.code,
+                d.message
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} corpus files, {} problems:\n{}",
+        files.len(),
+        failures.len(),
+        failures.join("\n")
+    );
 }

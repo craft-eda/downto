@@ -14,7 +14,7 @@ architecture rtl of work.cpu is begin end;
 -- CHECK-NEXT: Is@29..31 is
 -- CHECK-NEXT: DeclarativePart@32..32
 -- CHECK-NEXT: Begin@32..37 begin
--- CHECK-NEXT: OpaqueStatements@38..38
+-- CHECK-NEXT: ConcurrentStatements@38..38
 -- CHECK-NEXT: End@38..41 end
 -- CHECK-NEXT: Semicolon@41..42 ;
 -- CHECK-NOT: error[

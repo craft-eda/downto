@@ -1,0 +1,87 @@
+architecture a of e is
+begin
+  assert next_state /= idle or always_on = '1';
+  assert <<signal .tb.dut.s : bit>> = '1' report "x" severity note;
+  assert (a | b => '0') /= v;
+  assert t < 10 ns;
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..194
+-- CHECK-NEXT: ConcurrentAssertion@31..76
+-- CHECK-NEXT: Assert@31..37 assert
+-- CHECK-NEXT: BinaryExpr@38..75
+-- CHECK-NEXT: BinaryExpr@38..56
+-- CHECK-NEXT: SimpleName@38..48
+-- CHECK-NEXT: Identifier@38..48 next_state
+-- CHECK-NEXT: NotEqual@49..51 /=
+-- CHECK-NEXT: SimpleName@52..56
+-- CHECK-NEXT: Identifier@52..56 idle
+-- CHECK-NEXT: Or@57..59 or
+-- CHECK-NEXT: BinaryExpr@60..75
+-- CHECK-NEXT: SimpleName@60..69
+-- CHECK-NEXT: Identifier@60..69 always_on
+-- CHECK-NEXT: Equal@70..71 =
+-- CHECK-NEXT: Literal@72..75
+-- CHECK-NEXT: CharacterLiteral@72..75 '1'
+-- CHECK-NEXT: Semicolon@75..76 ;
+-- CHECK-NEXT: ConcurrentAssertion@79..144
+-- CHECK-NEXT: Assert@79..85 assert
+-- CHECK-NEXT: BinaryExpr@86..118
+-- CHECK-NEXT: ExternalName@86..112
+-- CHECK-NEXT: DoubleLess@86..88 <<
+-- CHECK-NEXT: Signal@88..94 signal
+-- CHECK-NEXT: ExternalPathname@95..104
+-- CHECK-NEXT: Dot@95..96 .
+-- CHECK-NEXT: Identifier@96..98 tb
+-- CHECK-NEXT: Dot@98..99 .
+-- CHECK-NEXT: Identifier@99..102 dut
+-- CHECK-NEXT: Dot@102..103 .
+-- CHECK-NEXT: Identifier@103..104 s
+-- CHECK-NEXT: Colon@105..106 :
+-- CHECK-NEXT: SubtypeIndication@107..110
+-- CHECK-NEXT: SimpleName@107..110
+-- CHECK-NEXT: Identifier@107..110 bit
+-- CHECK-NEXT: DoubleGreater@110..112 >>
+-- CHECK-NEXT: Equal@113..114 =
+-- CHECK-NEXT: Literal@115..118
+-- CHECK-NEXT: CharacterLiteral@115..118 '1'
+-- CHECK-NEXT: Report@119..125 report
+-- CHECK-NEXT: Literal@126..129
+-- CHECK-NEXT: StringLiteral@126..129 "x"
+-- CHECK-NEXT: Severity@130..138 severity
+-- CHECK-NEXT: SimpleName@139..143
+-- CHECK-NEXT: Identifier@139..143 note
+-- CHECK-NEXT: Semicolon@143..144 ;
+-- CHECK-NEXT: ConcurrentAssertion@147..174
+-- CHECK-NEXT: Assert@147..153 assert
+-- CHECK-NEXT: BinaryExpr@154..173
+-- CHECK-NEXT: Aggregate@154..168
+-- CHECK-NEXT: LeftParen@154..155 (
+-- CHECK-NEXT: ElementAssociation@155..167
+-- CHECK-NEXT: Choices@155..160
+-- CHECK-NEXT: SimpleName@155..156
+-- CHECK-NEXT: Identifier@155..156 a
+-- CHECK-NEXT: Bar@157..158 |
+-- CHECK-NEXT: SimpleName@159..160
+-- CHECK-NEXT: Identifier@159..160 b
+-- CHECK-NEXT: Arrow@161..163 =>
+-- CHECK-NEXT: Literal@164..167
+-- CHECK-NEXT: CharacterLiteral@164..167 '0'
+-- CHECK-NEXT: RightParen@167..168 )
+-- CHECK-NEXT: NotEqual@169..171 /=
+-- CHECK-NEXT: SimpleName@172..173
+-- CHECK-NEXT: Identifier@172..173 v
+-- CHECK-NEXT: Semicolon@173..174 ;
+-- CHECK-NEXT: ConcurrentAssertion@177..194
+-- CHECK-NEXT: Assert@177..183 assert
+-- CHECK-NEXT: BinaryExpr@184..193
+-- CHECK-NEXT: SimpleName@184..185
+-- CHECK-NEXT: Identifier@184..185 t
+-- CHECK-NEXT: Less@186..187 <
+-- CHECK-NEXT: PhysicalLiteral@188..193
+-- CHECK-NEXT: DecimalLiteral@188..190 10
+-- CHECK-NEXT: SimpleName@191..193
+-- CHECK-NEXT: Identifier@191..193 ns
+-- CHECK-NEXT: Semicolon@193..194 ;

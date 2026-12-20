@@ -1,0 +1,21 @@
+configuration c of top is
+end configuration c;
+-- RUN: not downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ConfigurationDeclaration@0..46
+-- CHECK-NEXT: Configuration@0..13 configuration
+-- CHECK-NEXT: DefiningName@14..15
+-- CHECK-NEXT: Identifier@14..15 c
+-- CHECK-NEXT: Of@16..18 of
+-- CHECK-NEXT: SimpleName@19..22
+-- CHECK-NEXT: Identifier@19..22 top
+-- CHECK-NEXT: Is@23..25 is
+-- CHECK-NEXT: DeclarativePart@26..26
+-- CHECK-NEXT: Missing@26..26
+-- CHECK-NEXT: End@26..29 end
+-- CHECK-NEXT: Configuration@30..43 configuration
+-- CHECK-NEXT: ClosingName@44..45
+-- CHECK-NEXT: Identifier@44..45 c
+-- CHECK-NEXT: Semicolon@45..46 ;
+-- CHECK-NOT: error[
+-- CHECK: input.vhd:25..25: error[DT0101]: expected a block configuration
+-- CHECK-NOT: error[

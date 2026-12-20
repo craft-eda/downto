@@ -40,6 +40,9 @@ pub(crate) struct Parser<'t> {
     /// so that one root cause yields one diagnostic.
     quiet: bool,
     pub(crate) depth: usize,
+    /// Closing reserved words of the statements and configurations being
+    /// parsed, innermost last, so a misplaced `end` can be left to its owner.
+    pub(crate) open: Vec<Kind>,
 }
 
 pub(crate) struct Marker {
@@ -117,6 +120,7 @@ impl<'t> Parser<'t> {
             diagnostics: Vec::new(),
             quiet: false,
             depth: 0,
+            open: Vec::new(),
         }
     }
 
