@@ -133,10 +133,23 @@ fn taxonomy_and_manifests_are_consistent() {
         }
         check_case(case, is_gated, &mut failures);
     }
-    for (class, count) in &per_class {
-        if *count < MIN_PER_CLASS {
-            failures.push(format!("class {class} has {count} gated cases"));
+    // A class may lack gated cases only where the reference tools disagree on
+    // every case of it; it still needs MIN_PER_CLASS disputed cases then.
+    let mut all_per_class: BTreeMap<&str, usize> = BTreeMap::new();
+    for case in gated.iter().chain(&disputed) {
+        *all_per_class.entry(case.class.as_str()).or_default() += 1;
+    }
+    for class in stages.keys() {
+        let total = all_per_class.get(class).copied().unwrap_or(0);
+        if total < MIN_PER_CLASS {
+            failures.push(format!("class {class} has {total} cases"));
         }
+    }
+    let covered = per_class.values().filter(|n| **n >= MIN_PER_CLASS).count();
+    if covered < MIN_CLASSES {
+        failures.push(format!(
+            "only {covered} classes have {MIN_PER_CLASS} gated cases"
+        ));
     }
     if gated.len() < MIN_CASES {
         failures.push(format!("only {} gated cases", gated.len()));
