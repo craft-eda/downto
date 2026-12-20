@@ -94,8 +94,8 @@ pub(crate) fn resolve_name(
 
 /// The names an alias of a type implicitly declares with it (LRM 6.6.3):
 /// the literals of an enumeration type, the units of a physical type and
-/// the predefined operations of any type. Empty for other aliases and for
-/// an alias of a subtype, whose base type is known only to typing.
+/// the predefined operations of any type, also when the alias names a
+/// subtype of the type. Empty for other aliases.
 #[salsa::tracked(returns(clone), cycle_result = alias_members_cycle)]
 pub fn alias_members_query(
     db: &dyn Db,
@@ -105,18 +105,23 @@ pub fn alias_members_query(
     db.note_execution("alias_members");
     let mut out: BTreeMap<Name, Vec<Def>> = BTreeMap::new();
     let mut target = alias_target(db, project, &alias);
+    // Through aliases of aliases and subtypes to the base type: an alias of
+    // a subtype declares the literals, units and operations of its base
+    // type too (LRM 6.6.3 c to e).
     let mut depth = 0;
     while let Some(Def::Decl(k)) = &target
-        && matches!(
-            decl_kind(db, &Def::Decl(k.clone())),
-            Some(DeclKind::Alias {
-                signature: false,
-                ..
-            })
-        )
         && depth < 16
     {
-        target = alias_target(db, project, k);
+        let def = Def::Decl(k.clone());
+        target = match decl_kind(db, &def) {
+            Some(DeclKind::Alias {
+                signature: false, ..
+            }) => alias_target(db, project, k),
+            Some(DeclKind::Subtype) if k.instance.is_none() => {
+                subtype_mark_query(db, project, k.arena.unit().file, k.clone())
+            }
+            _ => break,
+        };
         depth += 1;
     }
     if let Some(Def::Decl(k)) = target {
@@ -939,7 +944,7 @@ fn select_depth(
 /// The type mark of a subtype declaration, resolved where it is written.
 /// A query of its own, so that a name using the subtype in another unit
 /// depends on the mark alone.
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), cycle_result = subtype_mark_cycle)]
 pub fn subtype_mark_query(
     db: &dyn Db,
     project: Project,
@@ -991,4 +996,14 @@ pub(crate) fn is_scalar_type(db: &dyn Db, project: Project, def: &Def) -> bool {
         }
     }
     false
+}
+
+fn subtype_mark_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _file: crate::db::SourceFile,
+    _key: DeclKey,
+) -> Option<Def> {
+    None
 }

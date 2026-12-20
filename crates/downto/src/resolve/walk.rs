@@ -715,9 +715,43 @@ impl<'a> Walker<'a> {
                 if let Some(s) = subtype {
                     self.type_mark(*s, f);
                 }
-                self.name(*target, f, Want::Value);
+                let den = self.name(*target, f, Want::Value);
                 if let Some(sig) = signature {
                     self.signature(sig, f);
+                }
+                // An alias of a subprogram or enumeration literal needs a
+                // signature (LRM 6.6.3 b).
+                if signature.is_none()
+                    && subtype.is_none()
+                    && let Den::Defs(defs) = &den
+                    && !defs.is_empty()
+                    && defs.iter().all(|def| {
+                        matches!(def, Def::Implicit(_))
+                            || matches!(
+                                decl_kind(self.db, def),
+                                Some(
+                                    DeclKind::Subprogram { .. }
+                                        | DeclKind::InterfaceSubprogram { .. }
+                                        | DeclKind::EnumLiteral
+                                )
+                            )
+                    })
+                {
+                    let name = self
+                        .items
+                        .tree()
+                        .decl(d)
+                        .name
+                        .clone()
+                        .unwrap_or(Name::new(""));
+                    self.issue(
+                        code::WRONG_KIND,
+                        Site::Decl(self.key(d)),
+                        format!(
+                            "alias {name} of {} needs a signature",
+                            what(self.db, &defs[0])
+                        ),
+                    );
                 }
             }
             DeclData::Mark(e) => {
