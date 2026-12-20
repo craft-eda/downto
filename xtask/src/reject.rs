@@ -180,7 +180,8 @@ fn phase_counts(lines: &[String], tool: &str) -> String {
 /// Checks that an `expect` pattern stays inside the subset of POSIX extended
 /// regular expressions that the regex crate reads the same way: literal
 /// text, metacharacters escaped with `\`, `.*`, and bracket expressions of
-/// plain characters and ranges, optionally followed by `+`.
+/// ASCII letters, digits, `_`, space and digit ranges (see [`bracket_body`]),
+/// optionally followed by `+`.
 #[cfg(test)]
 fn portable_pattern(pattern: &str) -> Result<(), String> {
     const META: &str = ".[](){}*+?|^$\\";
@@ -200,23 +201,49 @@ fn portable_pattern(pattern: &str) -> Result<(), String> {
                 chars.next();
             }
             '[' => {
-                let mut body = String::new();
+                let mut body = Vec::new();
                 loop {
                     match chars.next() {
-                        Some(']') if !body.is_empty() => break,
-                        Some(b @ ('[' | '\\' | '^')) | Some(b @ ']') => {
-                            return Err(format!("bracket expression with {b}"));
-                        }
+                        Some(']') => break,
                         Some(b) => body.push(b),
                         None => return Err("unterminated bracket expression".into()),
                     }
                 }
+                bracket_body(&body)?;
                 if chars.peek() == Some(&'+') {
                     chars.next();
                 }
             }
             c if META.contains(c) => return Err(format!("unescaped {c}")),
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The body of a portable bracket expression: ASCII letters, digits, `_`
+/// and space, and digit ranges such as `0-9`. Everything else is excluded:
+/// the regex crate reads `&&`, `--`, `~~`, `[` and `\` inside brackets as
+/// set operations, nested classes or escapes, POSIX reads `^`, `[:` and
+/// leading or trailing `-` differently, and letter ranges depend on the
+/// POSIX locale's collation.
+#[cfg(test)]
+fn bracket_body(body: &[char]) -> Result<(), String> {
+    if body.is_empty() {
+        return Err("empty bracket expression".into());
+    }
+    let mut i = 0;
+    while i < body.len() {
+        match body[i..] {
+            [low, '-', high, ..] => {
+                if !(low.is_ascii_digit() && high.is_ascii_digit() && low <= high) {
+                    return Err(format!("bracket range {low}-{high}"));
+                }
+                i += 3;
+            }
+            [c, ..] if c.is_ascii_alphanumeric() || c == '_' || c == ' ' => i += 1,
+            [c, ..] => return Err(format!("bracket expression with {c}")),
+            [] => unreachable!(),
         }
     }
     Ok(())
@@ -682,11 +709,42 @@ mod tests {
             r"a \(b\) .* c\.d",
             r"x\.vhd:11:[0-9]+:error",
             r"\[INTEGER \| BIT\]",
+            "[ab_ 0-9]+",
         ] {
             assert_eq!(portable_pattern(ok), Ok(()), "{ok}");
         }
         for bad in [
-            r"a|b", r"a?", r"\d", r"[\]]", r"[^a]", r"(x)", r"a.b", "[ab", "\\\"", "x$",
+            r"a|b",
+            r"a?",
+            r"\d",
+            r"[\]]",
+            r"[^a]",
+            r"(x)",
+            r"a.b",
+            "[ab",
+            "\\\"",
+            "x$",
+            // Set operations and other characters that the regex crate reads
+            // specially inside brackets, and ranges that POSIX may collate.
+            "COUNT[_&&X]NXT",
+            "[a--b]",
+            "[a~~b]",
+            "[a&b]",
+            "[a-]",
+            "[-a]",
+            "[a-b-c]",
+            "[9-0]",
+            "[a-Z]",
+            "[a.b]",
+            "[[:alpha:]]",
+            "[é]",
+            "[a-é]",
+            "[]",
+            "[0-9]++",
+            ".**",
+            "*a",
+            "+a",
+            "[0-9]*",
         ] {
             assert!(portable_pattern(bad).is_err(), "{bad}");
         }

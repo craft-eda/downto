@@ -344,27 +344,85 @@ fn layering_check_resolves_super_and_crate_aliases() {
     );
 }
 
+/// Extensions of script languages; repository tooling is Rust only.
+const SCRIPT_EXTENSIONS: &[&str] = &[
+    "py", "pyw", "pyi", "pyz", "sh", "bash", "zsh", "ksh", "csh", "tcsh", "fish", "ps1", "bat",
+    "cmd", "pl", "rb",
+];
+
+/// Why a tracked file at `path` with git `mode` and contents `bytes` is a
+/// script, if it is one: a script extension, an interpreter line (`#!/` or
+/// `#! /`, after an optional byte order mark) whatever the extension, or the
+/// executable mode. Rust's `#![...]` attributes are not interpreter lines.
+fn script_reason(path: &str, mode: &str, bytes: &[u8]) -> Option<&'static str> {
+    let extension = Path::new(path).extension().and_then(|e| e.to_str());
+    if extension.is_some_and(|e| SCRIPT_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())) {
+        return Some("script extension");
+    }
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    if let Some(rest) = text.strip_prefix(b"#!") {
+        let rest = rest.trim_ascii_start();
+        if rest.starts_with(b"/") {
+            return Some("#! line");
+        }
+    }
+    if mode == "100755" {
+        return Some("executable");
+    }
+    None
+}
+
+#[test]
+fn script_guard_flags_every_script_form() {
+    let flagged = [
+        ("tools/a.sh", "100644", &b"echo"[..]),
+        ("a.py", "100644", b""),
+        ("docs/gen.pyw", "100644", b"#!/usr/bin/env python3\n"),
+        ("docs/run.bash", "100644", b"#!/bin/bash\n"),
+        ("x.zsh", "100644", b"print"),
+        ("x.ps1", "100644", b"Write-Host"),
+        ("notes.txt", "100644", b"#! /bin/sh\n"),
+        ("run", "100644", b"#!/bin/sh\n"),
+        ("RUN.SH", "100644", b""),
+        ("t.cfg", "100644", b"#!\t/bin/sh\n"),
+        ("bom.md", "100644", b"\xEF\xBB\xBF#!/bin/sh\n"),
+        ("tool", "100755", b"\x7fELF"),
+    ];
+    for (path, mode, bytes) in flagged {
+        assert!(script_reason(path, mode, bytes).is_some(), "{path}");
+    }
+    let clean = [
+        ("src/lib.rs", "100644", &b"#![forbid(unsafe_code)]\n"[..]),
+        ("README.md", "100644", b"# Downto\n"),
+        ("crates/x/tests/a.vhd", "100644", b"-- #!/bin/sh\n"),
+    ];
+    for (path, mode, bytes) in clean {
+        assert_eq!(script_reason(path, mode, bytes), None, "{path}");
+    }
+}
+
 /// Repository tooling is Rust, run as `cargo xtask`: no tracked file is a
-/// Python or shell script, by extension or, without one, by a `#!` line.
+/// script, by extension, by a `#!` line or by its executable mode.
 #[test]
 fn repository_tracks_no_python_or_shell_scripts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = std::process::Command::new("git")
-        .args(["ls-files", "-z"])
+        .args(["ls-files", "-s", "-z"])
         .current_dir(&root)
         .output()
         .expect("git runs");
     assert!(output.status.success(), "git ls-files failed");
-    let scripts: Vec<String> = output
-        .stdout
-        .split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .map(|p| String::from_utf8_lossy(p).into_owned())
-        .filter(|p| match Path::new(p).extension() {
-            Some(e) => e == "py" || e == "sh",
-            None => std::fs::read(root.join(p)).is_ok_and(|b| b.starts_with(b"#!")),
-        })
-        .collect();
+    let mut scripts = Vec::new();
+    for entry in output.stdout.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        // `MODE OBJECT STAGE\tPATH`
+        let entry = String::from_utf8_lossy(entry);
+        let (meta, path) = entry.split_once('\t').expect("ls-files -s entry");
+        let mode = meta.split(' ').next().unwrap_or_default();
+        let bytes = std::fs::read(root.join(path)).unwrap_or_default();
+        if let Some(reason) = script_reason(path, mode, &bytes) {
+            scripts.push(format!("{path} ({reason})"));
+        }
+    }
     assert!(
         scripts.is_empty(),
         "use a `cargo xtask` command instead of: {}",
