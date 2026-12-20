@@ -1,0 +1,67 @@
+-- An array of a constrained array subtype is a one-dimensional array whose
+-- element is itself an array: concatenation but no ordering of the outer
+-- array because its element is not discrete.
+-- RUN: downto types t.vhd | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: type work.p.word : array (15 downto 0 : std.standard.integer) of std.standard.bit
+-- CHECK-NEXT: implicit "=" [work.p.word, work.p.word return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.word, work.p.word return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.word, work.p.word return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.word, work.p.word return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.word, work.p.word return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.word, work.p.word return std.standard.boolean]
+-- CHECK-NEXT: implicit "&" [work.p.word, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "&" [work.p.word, std.standard.bit return work.p.word]
+-- CHECK-NEXT: implicit "&" [std.standard.bit, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "&" [std.standard.bit, std.standard.bit return work.p.word]
+-- CHECK-NEXT: implicit minimum [work.p.word, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit maximum [work.p.word, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit minimum [work.p.word return std.standard.bit]
+-- CHECK-NEXT: implicit maximum [work.p.word return std.standard.bit]
+-- CHECK-NEXT: implicit "and" [work.p.word, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "or" [work.p.word, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "nand" [work.p.word, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "nor" [work.p.word, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "xor" [work.p.word, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "xnor" [work.p.word, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "and" [work.p.word, std.standard.bit return work.p.word]
+-- CHECK-NEXT: implicit "or" [work.p.word, std.standard.bit return work.p.word]
+-- CHECK-NEXT: implicit "nand" [work.p.word, std.standard.bit return work.p.word]
+-- CHECK-NEXT: implicit "nor" [work.p.word, std.standard.bit return work.p.word]
+-- CHECK-NEXT: implicit "xor" [work.p.word, std.standard.bit return work.p.word]
+-- CHECK-NEXT: implicit "xnor" [work.p.word, std.standard.bit return work.p.word]
+-- CHECK-NEXT: implicit "and" [std.standard.bit, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "or" [std.standard.bit, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "nand" [std.standard.bit, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "nor" [std.standard.bit, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "xor" [std.standard.bit, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "xnor" [std.standard.bit, work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "not" [work.p.word return work.p.word]
+-- CHECK-NEXT: implicit "and" [work.p.word return std.standard.bit]
+-- CHECK-NEXT: implicit "or" [work.p.word return std.standard.bit]
+-- CHECK-NEXT: implicit "nand" [work.p.word return std.standard.bit]
+-- CHECK-NEXT: implicit "nor" [work.p.word return std.standard.bit]
+-- CHECK-NEXT: implicit "xor" [work.p.word return std.standard.bit]
+-- CHECK-NEXT: implicit "xnor" [work.p.word return std.standard.bit]
+-- CHECK-NEXT: implicit "sll" [work.p.word, std.standard.integer return work.p.word]
+-- CHECK-NEXT: implicit "srl" [work.p.word, std.standard.integer return work.p.word]
+-- CHECK-NEXT: implicit "sla" [work.p.word, std.standard.integer return work.p.word]
+-- CHECK-NEXT: implicit "sra" [work.p.word, std.standard.integer return work.p.word]
+-- CHECK-NEXT: implicit "rol" [work.p.word, std.standard.integer return work.p.word]
+-- CHECK-NEXT: implicit "ror" [work.p.word, std.standard.integer return work.p.word]
+-- CHECK-NEXT: implicit "?=" [work.p.word, work.p.word return std.standard.bit]
+-- CHECK-NEXT: implicit "?/=" [work.p.word, work.p.word return std.standard.bit]
+-- CHECK-NEXT: implicit to_string [work.p.word return std.standard.string]
+-- CHECK-NEXT: type work.p.memory : array (std.standard.natural (base std.standard.integer) range <>) of work.p.word
+-- CHECK-NEXT: implicit "=" [work.p.memory, work.p.memory return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.memory, work.p.memory return std.standard.boolean]
+-- CHECK-NEXT: implicit "&" [work.p.memory, work.p.memory return work.p.memory]
+-- CHECK-NEXT: implicit "&" [work.p.memory, work.p.word return work.p.memory]
+-- CHECK-NEXT: implicit "&" [work.p.word, work.p.memory return work.p.memory]
+-- CHECK-NEXT: implicit "&" [work.p.word, work.p.word return work.p.memory]
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+  type word is array (15 downto 0) of bit;
+  type memory is array (natural range <>) of word;
+end;

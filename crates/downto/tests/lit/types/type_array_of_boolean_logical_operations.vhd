@@ -1,0 +1,56 @@
+-- Arrays of BOOLEAN have logical, reduction and shift operators but no
+-- matching relations, and no TO_STRING because TRUE and FALSE are not
+-- character literals.
+-- RUN: downto types t.vhd | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: type work.p.flags : array (std.standard.natural (base std.standard.integer) range <>) of std.standard.boolean
+-- CHECK-NEXT: implicit "=" [work.p.flags, work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.flags, work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.flags, work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.flags, work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.flags, work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.flags, work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "&" [work.p.flags, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "&" [work.p.flags, std.standard.boolean return work.p.flags]
+-- CHECK-NEXT: implicit "&" [std.standard.boolean, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "&" [std.standard.boolean, std.standard.boolean return work.p.flags]
+-- CHECK-NEXT: implicit minimum [work.p.flags, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit maximum [work.p.flags, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit minimum [work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit maximum [work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "and" [work.p.flags, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "or" [work.p.flags, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "nand" [work.p.flags, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "nor" [work.p.flags, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "xor" [work.p.flags, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "xnor" [work.p.flags, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "and" [work.p.flags, std.standard.boolean return work.p.flags]
+-- CHECK-NEXT: implicit "or" [work.p.flags, std.standard.boolean return work.p.flags]
+-- CHECK-NEXT: implicit "nand" [work.p.flags, std.standard.boolean return work.p.flags]
+-- CHECK-NEXT: implicit "nor" [work.p.flags, std.standard.boolean return work.p.flags]
+-- CHECK-NEXT: implicit "xor" [work.p.flags, std.standard.boolean return work.p.flags]
+-- CHECK-NEXT: implicit "xnor" [work.p.flags, std.standard.boolean return work.p.flags]
+-- CHECK-NEXT: implicit "and" [std.standard.boolean, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "or" [std.standard.boolean, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "nand" [std.standard.boolean, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "nor" [std.standard.boolean, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "xor" [std.standard.boolean, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "xnor" [std.standard.boolean, work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "not" [work.p.flags return work.p.flags]
+-- CHECK-NEXT: implicit "and" [work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "or" [work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "nand" [work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "nor" [work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "xor" [work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "xnor" [work.p.flags return std.standard.boolean]
+-- CHECK-NEXT: implicit "sll" [work.p.flags, std.standard.integer return work.p.flags]
+-- CHECK-NEXT: implicit "srl" [work.p.flags, std.standard.integer return work.p.flags]
+-- CHECK-NEXT: implicit "sla" [work.p.flags, std.standard.integer return work.p.flags]
+-- CHECK-NEXT: implicit "sra" [work.p.flags, std.standard.integer return work.p.flags]
+-- CHECK-NEXT: implicit "rol" [work.p.flags, std.standard.integer return work.p.flags]
+-- CHECK-NEXT: implicit "ror" [work.p.flags, std.standard.integer return work.p.flags]
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+  type flags is array (natural range <>) of boolean;
+end;

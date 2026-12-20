@@ -1,0 +1,8 @@
+-- The mod and rem operators are predefined for physical types (LRM 9.2.7);
+-- the probe shows those of TIME.
+-- RUN: downto types --overloads mod t.vhd | FileCheck %s
+-- CHECK: visible implicit "mod" of std.standard.time [std.standard.time, std.standard.time return std.standard.time]
+-- FILE: t.vhd
+package p is
+  constant r : time := 7 ns mod 2 ns;
+end;

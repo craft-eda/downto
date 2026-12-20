@@ -1,0 +1,60 @@
+-- One-dimensional arrays of BIT and BOOLEAN have the logical operators,
+-- the mixed array-scalar forms, the reductions and the shift operators
+-- (LRM 9.2.2, 9.2.4), and BIT arrays have matching equality (9.2.3).
+-- TO_STRING exists because BIT has only character literals (5.7).
+-- RUN: downto types t.vhd | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK-NEXT: type work.p.bits : array (std.standard.integer range <>) of std.standard.bit
+-- CHECK-NEXT: implicit "=" [work.p.bits, work.p.bits return std.standard.boolean]
+-- CHECK-NEXT: implicit "/=" [work.p.bits, work.p.bits return std.standard.boolean]
+-- CHECK-NEXT: implicit "<" [work.p.bits, work.p.bits return std.standard.boolean]
+-- CHECK-NEXT: implicit "<=" [work.p.bits, work.p.bits return std.standard.boolean]
+-- CHECK-NEXT: implicit ">" [work.p.bits, work.p.bits return std.standard.boolean]
+-- CHECK-NEXT: implicit ">=" [work.p.bits, work.p.bits return std.standard.boolean]
+-- CHECK-NEXT: implicit "&" [work.p.bits, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "&" [work.p.bits, std.standard.bit return work.p.bits]
+-- CHECK-NEXT: implicit "&" [std.standard.bit, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "&" [std.standard.bit, std.standard.bit return work.p.bits]
+-- CHECK-NEXT: implicit minimum [work.p.bits, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit maximum [work.p.bits, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit minimum [work.p.bits return std.standard.bit]
+-- CHECK-NEXT: implicit maximum [work.p.bits return std.standard.bit]
+-- CHECK-NEXT: implicit "and" [work.p.bits, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "or" [work.p.bits, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "nand" [work.p.bits, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "nor" [work.p.bits, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "xor" [work.p.bits, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "xnor" [work.p.bits, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "and" [work.p.bits, std.standard.bit return work.p.bits]
+-- CHECK-NEXT: implicit "or" [work.p.bits, std.standard.bit return work.p.bits]
+-- CHECK-NEXT: implicit "nand" [work.p.bits, std.standard.bit return work.p.bits]
+-- CHECK-NEXT: implicit "nor" [work.p.bits, std.standard.bit return work.p.bits]
+-- CHECK-NEXT: implicit "xor" [work.p.bits, std.standard.bit return work.p.bits]
+-- CHECK-NEXT: implicit "xnor" [work.p.bits, std.standard.bit return work.p.bits]
+-- CHECK-NEXT: implicit "and" [std.standard.bit, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "or" [std.standard.bit, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "nand" [std.standard.bit, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "nor" [std.standard.bit, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "xor" [std.standard.bit, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "xnor" [std.standard.bit, work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "not" [work.p.bits return work.p.bits]
+-- CHECK-NEXT: implicit "and" [work.p.bits return std.standard.bit]
+-- CHECK-NEXT: implicit "or" [work.p.bits return std.standard.bit]
+-- CHECK-NEXT: implicit "nand" [work.p.bits return std.standard.bit]
+-- CHECK-NEXT: implicit "nor" [work.p.bits return std.standard.bit]
+-- CHECK-NEXT: implicit "xor" [work.p.bits return std.standard.bit]
+-- CHECK-NEXT: implicit "xnor" [work.p.bits return std.standard.bit]
+-- CHECK-NEXT: implicit "sll" [work.p.bits, std.standard.integer return work.p.bits]
+-- CHECK-NEXT: implicit "srl" [work.p.bits, std.standard.integer return work.p.bits]
+-- CHECK-NEXT: implicit "sla" [work.p.bits, std.standard.integer return work.p.bits]
+-- CHECK-NEXT: implicit "sra" [work.p.bits, std.standard.integer return work.p.bits]
+-- CHECK-NEXT: implicit "rol" [work.p.bits, std.standard.integer return work.p.bits]
+-- CHECK-NEXT: implicit "ror" [work.p.bits, std.standard.integer return work.p.bits]
+-- CHECK-NEXT: implicit "?=" [work.p.bits, work.p.bits return std.standard.bit]
+-- CHECK-NEXT: implicit "?/=" [work.p.bits, work.p.bits return std.standard.bit]
+-- CHECK-NEXT: implicit to_string [work.p.bits return std.standard.string]
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+package p is
+  type bits is array (integer range <>) of bit;
+end;

@@ -1,0 +1,60 @@
+-- The implicit MINIMUM of each user type joins the overload set.
+-- RUN: downto types --overloads minimum t.vhd | FileCheck %s
+-- CHECK: work.p package t.vhd
+-- CHECK: type work.p.a : integer range 0 to 3
+-- CHECK: implicit "=" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK: implicit "/=" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK: implicit "<" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK: implicit "<=" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK: implicit ">" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK: implicit ">=" [work.p.a, work.p.a return std.standard.boolean]
+-- CHECK: implicit minimum [work.p.a, work.p.a return work.p.a]
+-- CHECK: implicit maximum [work.p.a, work.p.a return work.p.a]
+-- CHECK: implicit to_string [work.p.a return std.standard.string]
+-- CHECK: implicit "+" [work.p.a, work.p.a return work.p.a]
+-- CHECK: implicit "-" [work.p.a, work.p.a return work.p.a]
+-- CHECK: implicit "+" [work.p.a return work.p.a]
+-- CHECK: implicit "-" [work.p.a return work.p.a]
+-- CHECK: implicit "abs" [work.p.a return work.p.a]
+-- CHECK: implicit "*" [work.p.a, work.p.a return work.p.a]
+-- CHECK: implicit "/" [work.p.a, work.p.a return work.p.a]
+-- CHECK: implicit "mod" [work.p.a, work.p.a return work.p.a]
+-- CHECK: implicit "rem" [work.p.a, work.p.a return work.p.a]
+-- CHECK: implicit "**" [work.p.a, std.standard.integer return work.p.a]
+-- CHECK: type work.p.b : enumeration (x, y)
+-- CHECK: implicit "=" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK: implicit "/=" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK: implicit "<" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK: implicit "<=" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK: implicit ">" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK: implicit ">=" [work.p.b, work.p.b return std.standard.boolean]
+-- CHECK: implicit minimum [work.p.b, work.p.b return work.p.b]
+-- CHECK: implicit maximum [work.p.b, work.p.b return work.p.b]
+-- CHECK: implicit to_string [work.p.b return std.standard.string]
+-- CHECK: literal work.p.x : work.p.b
+-- CHECK: literal work.p.y : work.p.b
+-- CHECK: type work.p.c : array (std.standard.natural (base std.standard.integer) range <>) of work.p.a
+-- CHECK: implicit "=" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK: implicit "/=" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK: implicit "<" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK: implicit "<=" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK: implicit ">" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK: implicit ">=" [work.p.c, work.p.c return std.standard.boolean]
+-- CHECK: implicit "&" [work.p.c, work.p.c return work.p.c]
+-- CHECK: implicit "&" [work.p.c, work.p.a return work.p.c]
+-- CHECK: implicit "&" [work.p.a, work.p.c return work.p.c]
+-- CHECK: implicit "&" [work.p.a, work.p.a return work.p.c]
+-- CHECK: implicit minimum [work.p.c, work.p.c return work.p.c]
+-- CHECK: implicit maximum [work.p.c, work.p.c return work.p.c]
+-- CHECK: implicit minimum [work.p.c return work.p.a]
+-- CHECK: implicit maximum [work.p.c return work.p.a]
+-- CHECK: visible implicit minimum of work.p.a [work.p.a, work.p.a return work.p.a]
+-- CHECK: visible implicit minimum of work.p.b [work.p.b, work.p.b return work.p.b]
+-- CHECK: visible implicit minimum of work.p.c [work.p.c return work.p.a]
+-- CHECK: visible implicit minimum of work.p.c [work.p.c, work.p.c return work.p.c]
+-- FILE: t.vhd
+package p is
+  type a is range 0 to 3;
+  type b is (x, y);
+  type c is array (natural range <>) of a;
+end;
