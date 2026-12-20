@@ -2,7 +2,7 @@
 -- clauses hide each other (LRM 12.4 c).
 -- RUN: not downto bind --unit work.e e.vhd 2>&1 | FileCheck %s
 -- CHECK: 158..159 c -> unresolved
--- CHECK: e.vhd:158..159: error[DT0207]: c is ambiguous: use clauses make constant c and type c visible, which hide each other
+-- CHECK: e.vhd:158..159: error[DT0207]: c is ambiguous: use clauses make constant work.q.c and type work.p.c visible, which hide each other
 -- FILE: e.vhd
 package p is
   type c is (u, v);

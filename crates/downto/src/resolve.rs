@@ -33,7 +33,7 @@ mod table;
 mod visible;
 mod walk;
 
-pub use data::{alternatives_query, instance_target, unit_id};
+pub use data::{instance_target, unit_id};
 pub use imports::{
     Container, Exports, Import, ImportKind, RegionImports, exports_query, region_imports_query,
 };
@@ -42,7 +42,7 @@ pub use report::{
     unit_report,
 };
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
-pub use visible::{Visible, alias_members_query, resolve_name_query};
+pub use visible::{Imported, Visible, alias_members_query, imported_query, resolve_name_query};
 pub use walk::{resolve_body_query, resolve_unit_query};
 
 use crate::base::Name;
@@ -149,7 +149,7 @@ impl DeclKey {
 /// place's position are visible there. Ordinal `n` of the item tree maps
 /// to `n + 1`, so implicit declarations can precede every entry; the low
 /// half orders the elements of an interface list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pos(pub u64);
 
 impl Pos {

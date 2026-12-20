@@ -1,6 +1,6 @@
 //! Resolution of every name use of a unit's declarations and of each body.
 use super::data::{Exprs, Items, exprs, items, name_path, stub, unit_kind};
-use super::imports::region_imports;
+use super::imports::{conflict_message, region_imports};
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
 };
@@ -1587,23 +1587,26 @@ impl<'a> Walker<'a> {
     fn simple(&mut self, site: Site, n: &Name, v: &Visible, want: Want) -> Den {
         if v.conflict {
             self.record(site.clone(), n, Res::Unresolved);
-            let mut list: Vec<String> = v.conflicting.iter().map(|d| what(self.db, d)).collect();
-            list.sort();
-            self.out.issues.push(Issue {
-                code: code::CONFLICT,
-                site,
-                message: format!(
-                    "{n} is ambiguous: use clauses make {} visible, which hide each other",
-                    list.join(" and ")
-                ),
-                related: Vec::new(),
-            });
+            let message = conflict_message(self.db, n, &v.conflicting);
+            self.issue(code::CONFLICT, site, message);
             return Den::Silent;
         }
         let defs = v.candidates();
         match defs.as_slice() {
             [] => {
                 self.record(site.clone(), n, Res::Unresolved);
+                if v.cycle {
+                    self.issue(
+                        crate::index::code::DEPENDENCY_CYCLE,
+                        site,
+                        format!("{n} cannot be resolved: what it denotes depends on itself"),
+                    );
+                    return Den::Silent;
+                }
+                // A use clause that failed has been diagnosed already.
+                if v.unknown && !v.later {
+                    return Den::Silent;
+                }
                 let (code, message) = if v.later {
                     (
                         code::BEFORE_DECLARATION,

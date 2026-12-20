@@ -215,6 +215,9 @@ pub enum ImportKind {
     /// A library clause of a referenced context declaration: the library
     /// name becomes directly visible.
     Library(Name),
+    /// A use clause whose name did not resolve: it might make any name
+    /// visible (None, for `.all`) or the one it selects.
+    Unknown(Option<Name>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -228,6 +231,8 @@ pub struct Import {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegionImports {
     pub imports: Vec<Import>,
+    /// A use clause of the context clause selected members of a unit.
+    pub members_selected: bool,
     pub uses: Vec<NameUse>,
     pub issues: Vec<Issue>,
 }
@@ -238,21 +243,15 @@ pub(crate) fn region_imports(db: &dyn Db, project: Project, scope: ScopeId) -> A
     region_imports_query(db, project, scope, n)
 }
 
-/// The imports visible at `pos` of a region: those of the use clauses
-/// before it. Resolving a name inside the region's declarative part never
+/// How many use clauses of a region precede `pos`: their imports are the
+/// ones visible there. Resolving a name inside the region's declarative part never
 /// needs the clauses after the name, so a use clause can name an alias or
 /// a package instance declared before it in the same region without
 /// depending on itself.
-pub(crate) fn imports_before(
-    db: &dyn Db,
-    project: Project,
-    scope: ScopeId,
-    pos: Pos,
-) -> Arc<RegionImports> {
+pub(crate) fn imports_before(db: &dyn Db, scope: ScopeId, pos: Pos) -> u32 {
     let t = table(db, scope.arena);
     let uses = &t.region(scope.region).uses;
-    let n = uses.partition_point(|(p, _)| *p < pos) as u32;
-    region_imports_query(db, project, scope, n)
+    uses.partition_point(|(p, _)| *p < pos) as u32
 }
 
 /// The imports of the first `upto` use clauses and context references of
@@ -313,13 +312,38 @@ pub fn region_imports_query(
         _ => 0,
     };
     let in_context_clause = |index: u32| (index as usize) < context_items;
+    // The index checks the first segment of a context clause's use clause
+    // until one selects members of a unit (including in the primary unit's
+    // context clause); from then on a first segment may be one of those
+    // members, and resolution checks it.
+    if context_items > 0
+        && let Arena::Unit(u) = scope.arena
+        && let Some(kind) = unit_kind(db, u)
+        && let Some(primary) = super::scope::extended_unit(db, project, u, kind)
+    {
+        let p = ScopeId {
+            arena: Arena::Unit(primary),
+            region: ItemTree::ROOT,
+        };
+        let n = super::data::stub(db, primary).map_or(0, |s| {
+            s.context
+                .iter()
+                .filter(|c| !matches!(c, crate::index::ContextItem::Library(_)))
+                .count()
+        });
+        out.members_selected = region_imports_query(db, project, p, n as u32).members_selected;
+    }
     let uses = t.region(scope.region).uses.clone();
     for (pos, index) in uses.into_iter().take(upto as usize) {
         let Some(clause) = region.uses.get(index as usize) else {
             continue;
         };
         let context = in_context_clause(index);
-        let frames = chain(db, project, Frame { scope, pos });
+        let frames = if context {
+            context_chain(db, project, scope, pos)
+        } else {
+            chain(db, project, Frame { scope, pos })
+        };
         for (ni, segs) in clause.names.iter().enumerate() {
             let Some(segs) = segs else { continue };
             let site = |seg: u32| Site::Use {
@@ -328,6 +352,7 @@ pub fn region_imports_query(
                 name: ni as u32,
                 seg,
             };
+            let checked = context && !out.members_selected;
             let mut use_clause = UseClause {
                 db,
                 project,
@@ -335,12 +360,27 @@ pub fn region_imports_query(
                 frames: &frames,
                 pos,
                 context,
+                checked,
+                first_library: false,
                 out: &mut out,
             };
             if clause.context {
                 use_clause.context_reference(segs, &site);
             } else {
+                let before = use_clause.out.imports.len();
                 use_clause.use_name(segs, &site);
+                if context && (segs.len() > 2 || (segs.len() > 1 && !use_clause.first_library)) {
+                    use_clause.out.members_selected = true;
+                }
+                // A use clause that failed, already diagnosed: the names it
+                // might make visible are not reported again.
+                if use_clause.out.imports.len() == before {
+                    let item = match segs.last() {
+                        Some(Seg::Name(n)) => Some(n.clone()),
+                        _ => None,
+                    };
+                    use_clause.push(ImportKind::Unknown(item));
+                }
             }
         }
     }
@@ -366,6 +406,10 @@ struct UseClause<'a> {
     /// An item of a unit's context clause: the index has reported its
     /// library and unit names already.
     context: bool,
+    /// The index has checked the first segment and what it selects.
+    checked: bool,
+    /// The first segment denotes a library.
+    first_library: bool,
     out: &'a mut RegionImports,
 }
 
@@ -396,27 +440,34 @@ impl UseClause<'_> {
             Some((self.scope, &self.out.imports)),
         );
         let defs = v.candidates();
+        // The index checks library names only; resolution owns every other
+        // first segment, in context clauses too.
         if v.conflict {
             self.record(site.clone(), name, Res::Unresolved);
-            if !self.context {
-                self.issue(
-                    code::CONFLICT,
-                    site,
-                    format!("{name} is made visible by more than one use clause"),
-                );
+            if !self.checked {
+                let message = conflict_message(self.db, name, &v.conflicting);
+                self.issue(code::CONFLICT, site, message);
             }
             return None;
         }
         match defs.as_slice() {
             [] => {
                 self.record(site.clone(), name, Res::Unresolved);
-                if v.later {
+                if v.cycle {
+                    self.issue(
+                        crate::index::code::DEPENDENCY_CYCLE,
+                        site,
+                        format!("{name} cannot be resolved: what it denotes depends on itself"),
+                    );
+                } else if self.checked {
+                    // The index reports a first segment it checked.
+                } else if v.later {
                     self.issue(
                         code::BEFORE_DECLARATION,
                         site,
                         format!("{name} is used before its declaration"),
                     );
-                } else if !self.context {
+                } else if !v.unknown {
                     self.issue(code::UNDECLARED, site, format!("{name} is not declared"));
                 }
                 None
@@ -439,6 +490,11 @@ impl UseClause<'_> {
         let Some(mut defs) = self.first(first, site(0)) else {
             return;
         };
+        // The index has checked the unit selected from a library in a
+        // context clause, and what a unit it checked selects.
+        let from_library = matches!(defs.as_slice(), [Def::Library(_)]);
+        self.first_library = from_library;
+        let index_checks = self.context && (from_library || self.checked);
         let last = segs.len() - 1;
         for (k, seg) in segs.iter().enumerate().skip(1) {
             let single = (defs.len() == 1).then(|| defs[0].clone());
@@ -457,7 +513,7 @@ impl UseClause<'_> {
                                 self.push(ImportKind::All(c));
                             }
                             // A context clause's unit is checked by the index.
-                            None if self.context && k == 2 => {}
+                            None if index_checks && k == if from_library { 2 } else { 1 } => {}
                             None => {
                                 let message =
                                     format!("{} is not a package or library", what(self.db, def));
@@ -471,7 +527,7 @@ impl UseClause<'_> {
                 Seg::Name(suffix) => {
                     let s = site(k as u32);
                     // A context clause's unit name is checked by the index.
-                    let quiet = self.context && k == 1;
+                    let quiet = index_checks && k == 1;
                     let container = single
                         .as_ref()
                         .and_then(|d| container_of(self.db, self.project, d));
@@ -553,26 +609,29 @@ impl UseClause<'_> {
     /// A use clause naming an uninstantiated package from outside it
     /// (LRM 12.4): only package instances may be used.
     fn uninstantiated(&mut self, c: &Container, site: Site) {
+        // A package whose header has a generic map is an instance of itself
+        // (LRM 4.7): only a generic package without one is uninstantiated.
         let generic = match c {
             Container::Unit(u) => {
+                let it = items(self.db, Arena::Unit(*u));
+                let tree = it.tree();
                 unit_kind(self.db, *u) == Some(UnitKind::Package)
-                    && items(self.db, Arena::Unit(*u))
-                        .tree()
-                        .regions
-                        .first()
-                        .is_some_and(|root| {
-                            root.entries.iter().any(|e| {
-                                matches!(e.kind, EntryKind::Interface(l)
-                                    if items(self.db, Arena::Unit(*u)).tree().region(l).owner
-                                        == crate::hir::Owner::Interface(crate::hir::ListKind::Generic))
-                            })
+                    && !tree.has_generic_map(ItemTree::ROOT)
+                    && tree.regions.first().is_some_and(|root| {
+                        root.entries.iter().any(|e| {
+                            matches!(e.kind, EntryKind::Interface(l)
+                                if tree.region(l).owner
+                                    == crate::hir::Owner::Interface(crate::hir::ListKind::Generic))
                         })
+                    })
             }
             Container::Decl(k) => {
                 let t = table(self.db, k.arena);
                 let it = items(self.db, k.arena);
                 t.find(k).is_some_and(|d| {
-                    matches!(it.tree().decl(d).kind, DeclKind::Package { generic: true })
+                    let decl = it.tree().decl(d);
+                    matches!(decl.kind, DeclKind::Package { generic: true })
+                        && !decl.region.is_some_and(|r| it.tree().has_generic_map(r))
                 })
             }
         };
@@ -689,6 +748,54 @@ impl UseClause<'_> {
             }
         }
     }
+}
+
+/// The frames of an item of a unit's context clause: the unit's own
+/// context, then the context clause of the primary unit a secondary unit
+/// extends (LRM 13.4). The primary unit's declarations are not visible
+/// there: the declarative region they belong to begins after the context
+/// clause.
+fn context_chain(db: &dyn Db, project: Project, scope: ScopeId, pos: Pos) -> Vec<Frame> {
+    let mut frames = vec![Frame { scope, pos }];
+    if let Arena::Unit(u) = scope.arena
+        && let Some(kind) = unit_kind(db, u)
+        && let Some(primary) = super::scope::extended_unit(db, project, u, kind)
+    {
+        let end = table(db, Arena::Unit(primary)).context_end;
+        frames.push(Frame::new(Arena::Unit(primary), ItemTree::ROOT, end));
+    }
+    frames
+}
+
+/// The message of a conflict between declarations that use clauses make
+/// potentially visible: the first few, by their full names.
+pub(crate) fn conflict_message(db: &dyn Db, name: &Name, defs: &[Def]) -> String {
+    const SHOWN: usize = 4;
+    let mut list: Vec<String> = defs
+        .iter()
+        .map(|d| {
+            let kind = super::report::kind_word(db, d);
+            format!(
+                "{kind} {}",
+                super::report::describe(db, d, name)
+                    .split('@')
+                    .next()
+                    .unwrap_or("")
+            )
+        })
+        .collect();
+    list.sort();
+    list.dedup();
+    let more = list.len().saturating_sub(SHOWN);
+    list.truncate(SHOWN);
+    if more > 0 {
+        list.push(format!("{more} more"));
+    }
+    let text = match list.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => list.join(""),
+    };
+    format!("{name} is ambiguous: use clauses make {text} visible, which hide each other")
 }
 
 /// Whether `outer` is `inner` or one of its ancestors.

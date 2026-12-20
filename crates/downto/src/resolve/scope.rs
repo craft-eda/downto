@@ -364,17 +364,20 @@ pub(crate) fn alternatives_of(
     let crate::hir::Src::Ast(ast) = tree.decl(d).src else {
         return None;
     };
-    let unit = outer.scope.arena.unit();
-    let all = super::data::alternatives(db, unit);
-    let alts = all.0.get(&ast)?;
-    Some(
-        tree.children(lookup)
-            .filter_map(|r| match &tree.region(r).owner {
-                Owner::Alternative { ast, label } if alts.contains(ast) => Some((r, label.clone())),
-                _ => None,
-            })
-            .collect(),
-    )
+    let mut alts: Vec<(u32, RegionId, Option<Name>)> = tree
+        .children(lookup)
+        .filter_map(|r| match (&tree.region(r).owner, tree.alternative(r)) {
+            (Owner::Alternative { label, .. }, Some(a)) if a.statement == ast => {
+                Some((a.position, r, label.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    if alts.is_empty() {
+        return None;
+    }
+    alts.sort_by_key(|(p, _, _)| *p);
+    Some(alts.into_iter().map(|(_, r, l)| (r, l)).collect())
 }
 
 /// The region of the block or generate statement labelled `label`

@@ -3,7 +3,7 @@
 -- subprogram or enumeration literal (LRM 12.4 c).
 -- RUN: not downto bind --unit work.e e.vhd 2>&1 | FileCheck %s
 -- CHECK: 167..168 f -> unresolved
--- CHECK: e.vhd:167..168: error[DT0207]: f is ambiguous: use clauses make constant f and function f visible, which hide each other
+-- CHECK: e.vhd:167..168: error[DT0207]: f is ambiguous: use clauses make constant work.q.f and function work.p.f visible, which hide each other
 -- FILE: e.vhd
 package p is
   function f return bit;

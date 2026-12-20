@@ -1,7 +1,9 @@
 //! What a simple name denotes at a place (LRM 12.3 and 12.4), and what a
 //! selected name denotes given its prefix (LRM 8.3).
 use super::data::{decl_target, items, unit_kind};
-use super::imports::{Container, Import, ImportKind, exports, imports_before};
+use super::imports::{
+    Container, Import, ImportKind, exports, imports_before, region_imports_query,
+};
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, table};
 use super::{Arena, DeclKey, Def, Pos, ScopeId};
@@ -32,6 +34,10 @@ pub struct Visible {
     /// Nothing is visible, but an enclosing region declares the name after
     /// this place or this place lies within that declaration.
     pub later: bool,
+    /// A use clause that did not resolve might make the name visible.
+    pub unknown: bool,
+    /// Resolving the name needs its own result: a circular dependency.
+    pub cycle: bool,
 }
 
 impl Visible {
@@ -71,7 +77,10 @@ fn resolve_name_cycle(
     _pos: Pos,
     _name: Name,
 ) -> Arc<Visible> {
-    Arc::default()
+    Arc::new(Visible {
+        cycle: true,
+        ..Visible::default()
+    })
 }
 
 pub(crate) fn resolve_name(
@@ -256,7 +265,7 @@ fn import_candidates(
                 out.push(Def::Unit(source));
             }
         }
-        ImportKind::Library(_) => {}
+        ImportKind::Library(_) | ImportKind::Unknown(_) => {}
     }
 }
 
@@ -372,7 +381,7 @@ pub(crate) fn lookup(
 ) -> Visible {
     let mut v = Visible::default();
     let mut stopped = false;
-    let mut imported: Vec<Def> = Vec::new();
+    let mut imported: Vec<Arc<Imported>> = Vec::new();
     for frame in frames {
         // Inside the declaration of a non-overloadable homograph of this
         // region: the name is hidden but not yet visible.
@@ -382,14 +391,20 @@ pub(crate) fn lookup(
         }
         let items = frame_items(db, frame, name);
         let held;
-        let imports: &[Import] = match own {
-            Some((s, list)) if s == frame.scope => list,
+        let scanned = match own {
+            Some((s, list)) if s == frame.scope => {
+                // Candidates only when no declaration of the region stops
+                // the search here.
+                let local = !items.iter().all(|i| i.overloadable);
+                held = Arc::new(scan_imports(db, project, list, frame.pos, name, !local));
+                &held
+            }
             _ => {
-                held = imports_before(db, project, frame.scope, frame.pos);
-                &held.imports
+                let n = imports_before(db, frame.scope, frame.pos);
+                held = imported_query(db, project, frame.scope, n, name.clone());
+                &held
             }
         };
-        let visible_imports = imports.iter().filter(|i| i.pos < frame.pos);
         let mut plain: Vec<(Pos, Def)> = Vec::new();
         let mut overloads: Vec<Def> = Vec::new();
         let mut implicit: Vec<Def> = Vec::new();
@@ -410,13 +425,8 @@ pub(crate) fn lookup(
                 _ => plain.push((pos, def)),
             }
         }
-        for import in visible_imports.clone() {
-            if let ImportKind::Library(lib) = &import.kind
-                && lib == name
-            {
-                plain.push((import.pos, Def::Library(lib.clone())));
-            }
-        }
+        plain.extend(scanned.libraries.iter().cloned());
+        v.unknown |= scanned.unknown;
         if !plain.is_empty() {
             // Implicit operations are a superset by type class, so they
             // never hide: a non-overloadable declaration stays a candidate
@@ -437,15 +447,24 @@ pub(crate) fn lookup(
         }
         v.direct.extend(overloads);
         v.implicit_from.extend(implicit);
-        for import in visible_imports {
-            import_candidates(db, project, import, name, &mut imported);
+        if !scanned.over.is_empty() || !scanned.plain.is_empty() {
+            imported.push(scanned.clone());
         }
     }
     if !stopped {
-        let mut distinct = imported;
-        dedup(&mut distinct);
-        let (over, plain): (Vec<Def>, Vec<Def>) =
-            distinct.into_iter().partition(|d| is_overloadable(db, d));
+        let (over, plain) = match imported.as_slice() {
+            [] => (Vec::new(), Vec::new()),
+            [one] => (one.over.clone(), one.plain.clone()),
+            many => {
+                let mut over: Vec<Def> = many.iter().flat_map(|i| i.over.iter().cloned()).collect();
+                let mut plain: Vec<Def> =
+                    many.iter().flat_map(|i| i.plain.iter().cloned()).collect();
+                dedup(&mut over);
+                dedup(&mut plain);
+                drop_completions(db, &mut over);
+                (over, plain)
+            }
+        };
         // Only explicit declarations hide imports: implicit operations are
         // a superset that never hides (see above).
         let have_direct = !v.direct.is_empty();
@@ -471,7 +490,6 @@ pub(crate) fn lookup(
     // A body completes a specification visible the same way: a use clause
     // never makes a body visible.
     drop_completions(db, &mut v.direct);
-    drop_completions(db, &mut v.via_use);
     if v.direct.is_empty() && v.via_use.is_empty() && v.implicit_from.is_empty() && !v.conflict {
         v.later = frames.iter().any(|f| {
             let t = table(db, f.scope.arena);
@@ -487,6 +505,85 @@ pub(crate) fn lookup(
         });
     }
     v
+}
+
+/// What the use clauses of one region before a place make visible for a
+/// name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Imported {
+    /// Library names made directly visible by referenced context
+    /// declarations.
+    libraries: Vec<(Pos, Def)>,
+    /// A use clause that did not resolve might make the name visible.
+    unknown: bool,
+    /// Overloadable declarations, each once, without bodies whose
+    /// specification is also visible.
+    over: Vec<Def>,
+    /// Other declarations, each once.
+    plain: Vec<Def>,
+}
+
+/// The candidates for `name` from the first `upto` use clauses of a
+/// region, shared by every place after them.
+#[salsa::tracked(returns(clone), cycle_result = imported_cycle)]
+pub fn imported_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    upto: u32,
+    name: Name,
+) -> Arc<Imported> {
+    db.note_execution("imported");
+    let imports = region_imports_query(db, project, scope, upto);
+    Arc::new(scan_imports(
+        db,
+        project,
+        &imports.imports,
+        Pos::END,
+        &name,
+        true,
+    ))
+}
+
+fn imported_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _scope: ScopeId,
+    _upto: u32,
+    _name: Name,
+) -> Arc<Imported> {
+    Arc::default()
+}
+
+fn scan_imports(
+    db: &dyn Db,
+    project: Project,
+    imports: &[Import],
+    before: Pos,
+    name: &Name,
+    candidates: bool,
+) -> Imported {
+    let mut out = Imported::default();
+    let mut defs = Vec::new();
+    for import in imports.iter().filter(|i| i.pos < before) {
+        match &import.kind {
+            ImportKind::Library(lib) if lib == name => {
+                out.libraries.push((import.pos, Def::Library(lib.clone())));
+            }
+            ImportKind::Unknown(None) => out.unknown = true,
+            ImportKind::Unknown(Some(item)) if item == name => out.unknown = true,
+            _ if candidates => import_candidates(db, project, import, name, &mut defs),
+            _ => {}
+        }
+    }
+    dedup(&mut defs);
+    let (mut over, plain): (Vec<Def>, Vec<Def>) =
+        defs.into_iter().partition(|d| is_overloadable(db, d));
+    drop_completions(db, &mut over);
+    out.over = over;
+    out.plain = plain;
+    out
 }
 
 /// Keep the first of equal definitions, in order.
@@ -632,17 +729,12 @@ fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
                             | Owner::ForGenerate { ast: a },
                             _,
                         ) => *a == ast && f.scope.arena == k.arena,
-                        (
-                            DeclKind::Label(_),
-                            Src::Ast(ast),
-                            Owner::Alternative { ast: alt, .. },
-                            _,
-                        ) => {
+                        (DeclKind::Label(_), Src::Ast(ast), Owner::Alternative { .. }, _) => {
                             f.scope.arena == k.arena
-                                && super::data::alternatives(db, k.arena.unit())
-                                    .0
-                                    .get(&ast)
-                                    .is_some_and(|alts| alts.contains(alt))
+                                && tree_f
+                                    .tree()
+                                    .alternative(f.scope.region)
+                                    .is_some_and(|a| a.statement == ast)
                         }
                         (DeclKind::Label(_), Src::Stmt(s), Owner::Loop { stmt }, _) => {
                             *stmt == s && f.scope.arena == k.arena

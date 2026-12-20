@@ -2,7 +2,7 @@
 -- other: not every one of them is overloadable (LRM 12.4 c).
 -- RUN: not downto bind --unit work.e e.vhd 2>&1 | FileCheck %s
 -- CHECK: 162..163 z -> unresolved
--- CHECK: e.vhd:162..163: error[DT0207]: z is ambiguous: use clauses make constant z and literal z visible, which hide each other
+-- CHECK: e.vhd:162..163: error[DT0207]: z is ambiguous: use clauses make constant work.q.z and literal work.p.z visible, which hide each other
 -- FILE: e.vhd
 package p is
   type t is (z, o);

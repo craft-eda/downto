@@ -82,6 +82,12 @@ pub struct Table {
     pub shapes: BTreeMap<DeclId, Shape>,
     /// Per region: the path of its lookup region.
     pub region_paths: Vec<Arc<[RegionSeg]>>,
+    /// The end of a design unit's context clause: its own name and its
+    /// declarations become visible only after it.
+    pub context_end: Pos,
+    /// Per region path and designator: how many declarations declare it,
+    /// without specifications and bodies, which declare nothing.
+    pub homographs: BTreeMap<(Arc<[RegionSeg]>, Name), usize>,
 }
 
 impl Table {
@@ -267,14 +273,24 @@ pub fn table_query(
     let mut stub_kind = None;
     let mut standard = false;
     let mut unit_name = None;
+    let mut context_items = 0;
     if key.is_none()
         && let Some(s) = stub(db, unit)
     {
         stub_kind = Some(s.kind);
         standard = file.library(db).as_str() == "std" && s.name.as_str() == "standard";
         unit_name = Some(s.name.clone());
+        context_items = s
+            .context
+            .iter()
+            .filter(|c| !matches!(c, crate::index::ContextItem::Library(_)))
+            .count();
     }
-    Arc::new(build(arena, &items, stub_kind, unit_name, standard))
+    let mut t = build(arena, &items, stub_kind, unit_name, standard, context_items);
+    if key.is_some() {
+        t.context_end = Pos::START;
+    }
+    Arc::new(t)
 }
 
 fn build(
@@ -283,6 +299,7 @@ fn build(
     kind: Option<UnitKind>,
     unit_name: Option<Name>,
     standard: bool,
+    context_items: usize,
 ) -> Table {
     let tree = items.tree();
     let n_regions = tree.regions.len();
@@ -295,6 +312,8 @@ fn build(
         by_key: BTreeMap::new(),
         shapes: BTreeMap::new(),
         region_paths: Vec::new(),
+        homographs: BTreeMap::new(),
+        context_end: Pos::START,
     };
     // Lookup regions: interface lists belong to their owner, transitively.
     for i in 0..n_regions {
@@ -403,6 +422,11 @@ fn build(
             nth: nth[i],
             instance: None,
         };
+        if !declares_nothing(&decl.kind) {
+            *t.homographs
+                .entry((region.clone(), name.clone()))
+                .or_default() += 1;
+        }
         t.by_key.insert((region, name, nth[i]), DeclId(i as u32));
         t.keys[i] = Some(key);
         if let DeclKind::Subprogram { function, form, .. } = decl.kind {
@@ -501,10 +525,28 @@ fn build(
             EntryKind::Interface(_) => {}
         }
     }
+    // The end of the context clause: just before the first declaration,
+    // interface list or use clause after the context items. Library
+    // clauses occur only in context clauses.
+    if let Some(root) = tree.regions.first() {
+        let first_entry = root
+            .entries
+            .iter()
+            .filter(|e| !matches!(e.kind, EntryKind::Library(_)))
+            .map(|e| e.ordinal)
+            .min();
+        let first_use = root.uses.get(context_items).map(|u| u.ordinal);
+        t.context_end = match first_entry.into_iter().chain(first_use).min() {
+            Some(0) => Pos::START,
+            Some(o) => Pos::through(o - 1),
+            None => Pos(Pos::END.0 - 1),
+        };
+    }
     // A design unit's own name and the implicit library clause.
     if let (Some(kind), Arena::Unit(_)) = (kind, arena)
         && !t.regions.is_empty()
     {
+        let context_end = t.context_end;
         let root = &mut t.regions[0];
         if kind != UnitKind::PackageBody
             && let Some(name) = unit_name
@@ -512,8 +554,8 @@ fn build(
             root.names.entry(name).or_default().insert(
                 0,
                 Item {
-                    pos: Pos::START,
-                    start: Pos::START,
+                    pos: context_end,
+                    start: context_end,
                     def: ItemDef::Unit,
                     overloadable: false,
                 },

@@ -419,11 +419,11 @@ fn path_text_from(db: &dyn Db, arena: Arena, path: &[RegionSeg], from: usize, ou
         match seg {
             RegionSeg::Decl(n, nth) => {
                 out.push_str(n.as_str());
-                if count(db, arena, &t, &path[..i], n) > 1 {
+                if count(&t, &path[..i], n) > 1 {
                     out.push_str(&format!("[{}]", nth + 1));
                 }
             }
-            RegionSeg::Ast(ast) => ast_text(db, arena.unit(), tree, *ast, out),
+            RegionSeg::Ast(ast) => ast_text(tree, *ast, out),
             RegionSeg::Loop(stmt) => {
                 let label = tree
                     .decls
@@ -445,13 +445,7 @@ fn path_text_from(db: &dyn Db, arena: Arena, path: &[RegionSeg], from: usize, ou
 
 /// A statement or configuration region: its label, or its kind and
 /// position among its kind's siblings. Never an id.
-fn ast_text(
-    db: &dyn Db,
-    unit: UnitSource,
-    tree: &ItemTree,
-    ast: index::FileAstId,
-    out: &mut String,
-) {
+fn ast_text(tree: &ItemTree, ast: index::FileAstId, out: &mut String) {
     let label = tree
         .decls_of_ast(ast)
         .find(|&d| matches!(tree.decl(d).kind, DeclKind::Label(_)))
@@ -465,24 +459,15 @@ fn ast_text(
         return;
     };
     let owner = &tree.region(r).owner;
-    if let Owner::Alternative { .. } = owner {
+    if let (Owner::Alternative { .. }, Some(a)) = (owner, tree.alternative(r)) {
         // The alternative's generate statement comes first.
-        let all = super::data::alternatives(db, unit);
-        let generate = all.0.iter().find(|(_, alts)| alts.contains(&ast));
-        if let Some((g, alts)) = generate {
-            let label = tree
-                .decls_of_ast(*g)
-                .find(|&d| matches!(tree.decl(d).kind, DeclKind::Label(_)))
-                .and_then(|d| tree.decl(d).name.clone());
-            if let Some(l) = label {
-                out.push_str(l.as_str());
-                out.push('.');
-            }
-            if let Owner::Alternative { label: None, .. } = owner {
-                let k = alts.iter().position(|a| *a == ast).unwrap_or(0);
-                out.push_str(&format!("alternative#{}", k + 1));
-                return;
-            }
+        if let Some(l) = &a.label {
+            out.push_str(l.as_str());
+            out.push('.');
+        }
+        if let Owner::Alternative { label: None, .. } = owner {
+            out.push_str(&format!("alternative#{}", a.position + 1));
+            return;
         }
     }
     match owner {
@@ -511,13 +496,11 @@ fn ast_text(
 
 /// The declarations of `name` in a region, without attribute
 /// specifications and bodies, which declare nothing.
-fn count(db: &dyn Db, arena: Arena, t: &Table, region: &[RegionSeg], name: &Name) -> usize {
-    let it = items(db, arena);
-    let region: Arc<[RegionSeg]> = Arc::from(region);
-    t.by_key
-        .range((region.clone(), name.clone(), 0)..=(region, name.clone(), u32::MAX))
-        .filter(|(_, d)| !super::table::declares_nothing(&it.tree().decl(**d).kind))
-        .count()
+fn count(t: &Table, region: &[RegionSeg], name: &Name) -> usize {
+    t.homographs
+        .get(&(Arc::from(region), name.clone()))
+        .copied()
+        .unwrap_or(0)
 }
 
 /// The region a declaration belongs to: its arena and region path, or the
@@ -545,7 +528,7 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
     s.push('.');
     s.push_str(k.name.as_str());
     let t = table(db, k.arena);
-    if count(db, k.arena, &t, &k.region, &k.name) > 1 {
+    if count(&t, &k.region, &k.name) > 1 {
         s.push_str(&format!("[{}]", k.nth + 1));
     }
     s
@@ -558,6 +541,8 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
 #[derive(Default)]
 pub(crate) struct Nodes(
     RefCell<BTreeMap<(FileId, index::FileAstId), BTreeMap<NodeKey, SyntaxNode>>>,
+    /// The use clause nodes of each region.
+    RefCell<std::collections::HashMap<ScopeId, Arc<Vec<SyntaxNode>>>>,
 );
 
 fn node_at(db: &dyn Db, nodes: &Nodes, unit: UnitSource, key: NodeKey) -> Option<SyntaxNode> {
@@ -687,8 +672,20 @@ pub(crate) fn locate(db: &dyn Db, nodes: &Nodes, site: &Site) -> Option<Span> {
             seg,
         } => {
             let unit = scope.arena.unit();
-            let owner = region_node(db, *scope)?;
-            let clauses = use_nodes(&owner, scope.region == ItemTree::ROOT, scope.arena);
+            let cached = nodes.1.borrow().get(scope).cloned();
+            let clauses = match cached {
+                Some(c) => c,
+                None => {
+                    let owner = region_node(db, *scope)?;
+                    let c = Arc::new(use_nodes(
+                        &owner,
+                        scope.region == ItemTree::ROOT,
+                        scope.arena,
+                    ));
+                    nodes.1.borrow_mut().insert(*scope, c.clone());
+                    c
+                }
+            };
             let clause = clauses.get(*clause as usize)?;
             let names: Vec<SyntaxNode> = clause
                 .children()

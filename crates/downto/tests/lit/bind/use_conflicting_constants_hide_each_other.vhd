@@ -2,7 +2,7 @@
 -- literals or subprograms are not made directly visible (LRM 12.4 c).
 -- RUN: not downto bind --unit work.e e.vhd 2>&1 | FileCheck %s
 -- CHECK: 169..170 c -> unresolved
--- CHECK: e.vhd:169..170: error[DT0207]: c is ambiguous: use clauses make constant c and constant c visible, which hide each other
+-- CHECK: e.vhd:169..170: error[DT0207]: c is ambiguous: use clauses make constant work.p.c and constant work.q.c visible, which hide each other
 -- FILE: e.vhd
 package p is
   constant c : bit := '1';

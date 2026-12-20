@@ -96,12 +96,12 @@ impl Default for Database {
                 .ingredient::<hir::lower_body_query>()
                 .ingredient::<hir::body_query>()
                 .ingredient::<hir::body_scope_query>()
-                .ingredient::<resolve::alternatives_query>()
                 .ingredient::<resolve::table_query>()
                 .ingredient::<resolve::exports_query>()
                 .ingredient::<resolve::region_imports_query>()
                 .ingredient::<resolve::resolve_name_query>()
                 .ingredient::<resolve::alias_members_query>()
+                .ingredient::<resolve::imported_query>()
                 .ingredient::<resolve::resolve_unit_query>()
                 .ingredient::<resolve::resolve_body_query>()
                 .build(),
