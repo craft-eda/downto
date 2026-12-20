@@ -539,3 +539,49 @@ fn stray_ends_stay_linear() {
         "{elapsed:?} for {strays} stray ends"
     );
 }
+
+/// Stray `end`s separated by nested constructs, alternating construct kinds,
+/// and stray ends in generate bodies: each must parse in linear time.
+#[test]
+fn stray_end_shapes_stay_linear() {
+    let n = 100_000;
+    let process = |body: &str, count: usize| {
+        format!(
+            "entity e is end;\narchitecture a of e is begin process begin if c then\n{}end if; wait; end process; end;\n",
+            body.repeat(count)
+        )
+    };
+    let shapes = [
+        (
+            "nested",
+            process("loop end case; end loop; end case;\n", n),
+            2 * n,
+        ),
+        (
+            "alternating",
+            process(
+                "case x is when others => end loop; end case; for i in 0 to 1 loop end block; end loop;\n",
+                n / 2,
+            ),
+            n,
+        ),
+        (
+            "generate",
+            format!(
+                "entity e is end;\narchitecture a of e is begin\n{}end;\n",
+                "g: for i in 0 to 1 generate end loop; end case; end generate;\n".repeat(n / 2)
+            ),
+            n,
+        ),
+    ];
+    for (name, text, strays) in &shapes {
+        let start = std::time::Instant::now();
+        let r = parsed(text);
+        let elapsed = start.elapsed();
+        assert_eq!(r.diagnostics.len(), *strays, "{name}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "{name}: {elapsed:?}"
+        );
+    }
+}

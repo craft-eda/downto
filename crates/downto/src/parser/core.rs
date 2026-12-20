@@ -8,7 +8,7 @@
 //! significant token and trailing trivia belongs to the enclosing node.
 use crate::syntax::{GreenBuilder, GreenNode, SyntaxKind};
 use crate::{Diagnostic, Kind, SourceId, Span, Token};
-use std::cell::RefCell;
+use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -25,6 +25,10 @@ enum Event {
     Token,
     Missing(Kind),
 }
+
+/// Entries of a `Parser::ends_ahead` row: seven closable constructs and the
+/// next design unit boundary.
+pub(crate) const END_SLOTS: usize = 8;
 
 pub(crate) struct Parser<'t> {
     text: &'t str,
@@ -44,11 +48,10 @@ pub(crate) struct Parser<'t> {
     /// Closing reserved words of the statements and configurations being
     /// parsed, innermost last, so a misplaced `end` can be left to its owner.
     pub(crate) open: Vec<Kind>,
-    /// The last stray-end lookahead: the open constructs it ran with, the
-    /// position of the token that decided it and the answer. The answer holds
-    /// for every earlier position with the same open constructs, which keeps
-    /// runs of stray `end`s linear.
-    pub(crate) stray_scan: RefCell<Option<(Vec<Kind>, usize, bool)>>,
+    /// For each significant token, the position of the next `end` closing each
+    /// kind of statement or configuration, and of the next design unit
+    /// boundary. Built in one backward pass on the first stray-end query.
+    pub(crate) ends_ahead: OnceCell<Vec<[u32; END_SLOTS]>>,
 }
 
 pub(crate) struct Marker {
@@ -127,7 +130,7 @@ impl<'t> Parser<'t> {
             quiet: false,
             depth: 0,
             open: Vec::new(),
-            stray_scan: RefCell::new(None),
+            ends_ahead: OnceCell::new(),
         }
     }
 
@@ -136,6 +139,14 @@ impl<'t> Parser<'t> {
     /// Index of the cursor among the significant tokens.
     pub(crate) fn position(&self) -> usize {
         self.pos
+    }
+    /// Number of significant tokens.
+    pub(crate) fn significant_len(&self) -> usize {
+        self.significant.len()
+    }
+    /// Kind of the significant token at absolute index `i`.
+    pub(crate) fn kind_at(&self, i: usize) -> Option<Kind> {
+        self.significant.get(i).map(|&t| self.tokens[t].kind)
     }
     pub(crate) fn nth(&self, n: usize) -> Option<Kind> {
         self.significant
