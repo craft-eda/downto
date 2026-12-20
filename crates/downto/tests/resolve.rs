@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 mod common;
 use common::corpus::{Design, designs};
 use common::mutate::{Rng, mutations};
+use common::reject::{Stage, cases_at, line_of};
 
 fn session(files: &[(&str, &str, &str)]) -> Session {
     let mut s = Session::default();
@@ -544,4 +545,76 @@ fn unrelated_declarations_do_not_reresolve_users() {
     s.resolve(false);
     let runs = s.take_executions();
     assert!(runs.get("resolve_body") >= Some(&1), "{runs:?}");
+}
+
+fn reject_session(files: &[common::corpus::File]) -> Session {
+    let list: Vec<(&str, &str, &str)> = files
+        .iter()
+        .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+        .collect();
+    session(&list)
+}
+
+/// The reject-corpus gate of the bind stage: every bind case is rejected by
+/// `downto bind` with a diagnostic on its defect line, and its positive
+/// twin resolves with no diagnostic.
+#[test]
+fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
+    let (mut at_line, mut elsewhere, mut accepted) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut clean, mut noisy) = (0, Vec::new());
+    for case in cases_at(Stage::Bind) {
+        let report = reject_session(&case.files).resolve(false);
+        let line = case.defect_line;
+        let hit = report.diagnostics.iter().any(|(path, d)| {
+            path.as_ref() == case.defect_path
+                && line_of(&case.defect_file().text, d.span.range.start) == line
+        });
+        let all: Vec<String> = report
+            .diagnostics
+            .iter()
+            .map(|(path, d)| format!("{path}:{:?}: {}: {}", d.span.range, d.code, d.message))
+            .collect();
+        if hit {
+            at_line.push(case.name.clone());
+        } else if all.is_empty() {
+            accepted.push(case.name.clone());
+        } else {
+            elsewhere.push(format!("{} (line {line}): {all:?}", case.name));
+        }
+        if let Some(twin) = case.twin() {
+            let report = reject_session(&twin.files).resolve(false);
+            if report.diagnostics.is_empty() {
+                clean += 1;
+            } else {
+                let all: Vec<String> = report
+                    .diagnostics
+                    .iter()
+                    .map(|(path, d)| {
+                        format!("{path}:{:?}: {}: {}", d.span.range, d.code, d.message)
+                    })
+                    .collect();
+                noisy.push(format!("{}: {all:?}", case.name));
+            }
+        }
+    }
+    println!(
+        "bind gate: {} rejected at the defect line, {} rejected elsewhere, {} accepted; twins: {clean} clean, {} with diagnostics",
+        at_line.len(),
+        elsewhere.len(),
+        accepted.len(),
+        noisy.len()
+    );
+    for e in &elsewhere {
+        println!("elsewhere {e}");
+    }
+    for a in &accepted {
+        println!("accepted {a}");
+    }
+    for n in &noisy {
+        println!("twin {n}");
+    }
+    assert!(
+        elsewhere.is_empty() && accepted.is_empty() && noisy.is_empty(),
+        "bind gate failures"
+    );
 }
