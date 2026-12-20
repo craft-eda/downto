@@ -447,13 +447,16 @@ fn generate_body(p: &mut Parser<'_>, alternative: Option<Option<&str>>, stops: &
         p.bump();
         closing_label(p, alternative.flatten());
         p.expect(Kind::Semicolon, "expected ';'");
-        // A run of further `end [name] ;` directly before `end generate`
-        // closes nothing: one diagnostic and one error node for the run.
+        // A run of further `end [name] ;` directly before `end generate` or
+        // the next alternative closes nothing: one diagnostic and one error
+        // node for the run.
         let mut run = 0;
         while let Some(len) = body_end_len(p, run) {
             run += len;
         }
-        if run > 0 && p.nth_at(run, Kind::End) && p.nth_at(run + 1, Kind::Generate) {
+        let closes_generate = p.nth_at(run, Kind::End) && p.nth_at(run + 1, Kind::Generate);
+        let next_alternative = p.nth(run).is_some_and(|k| stops.contains(&k));
+        if run > 0 && (closes_generate || next_alternative) {
             p.error_token(code::SYNTAX, "'end' closes no open statement");
             let e = p.start();
             for _ in 1..run {

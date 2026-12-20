@@ -98,6 +98,12 @@ DT-03	stray_end_shapes_stay_linear
 DT-03	parser::grammar::statements::tests::stray_end_lookahead_is_linear
 DT-03	gen_extra_end_run_in_body
 DT-03	gen_extra_end_run_in_if_alternative
+DT-03	gen_extra_end_before_elsif
+DT-03	gen_extra_end_run_before_elsif
+DT-03	gen_extra_end_before_else
+DT-03	gen_extra_end_run_before_else
+DT-03	gen_extra_end_before_when
+DT-03	gen_extra_end_run_before_when
 DT-03	seq_stray_ends_around_nested_constructs
 DT-06	corpus_parses_cleanly_and_reprints
 DT-06	manifest_is_complete_and_consistent
