@@ -290,9 +290,9 @@ impl Resolver<'_> {
         None
     }
 
-    /// What the first segment of a use clause denotes; `whole` locates the
-    /// entire selected name.
-    fn prefix(&mut self, name: &Name, loc: Loc, whole: Loc) -> Prefix {
+    /// What the first segment of a use clause of `len` segments denotes;
+    /// `whole` locates the entire selected name.
+    fn prefix(&mut self, name: &Name, len: usize, loc: Loc, whole: Loc) -> Prefix {
         if name.as_str() == "work" || self.libraries.contains(name) {
             return match self.library(name, loc) {
                 Some(lib) => Prefix::Library(lib),
@@ -313,11 +313,14 @@ impl Resolver<'_> {
             Ok(None) => {}
             Err(()) => return Prefix::Invisible,
         }
-        self.issue(
-            code::LIBRARY_NOT_VISIBLE,
-            loc,
-            format!("library {name} is not visible here"),
-        );
+        // `L.U.x` can only start with a library; a shorter name may as well
+        // name a package, so it is not called a library.
+        let message = if len > 2 {
+            format!("library {name} is not visible here")
+        } else {
+            format!("{name} is not visible in a context clause")
+        };
+        self.issue(code::LIBRARY_NOT_VISIBLE, loc, message);
         Prefix::Invisible
     }
 
@@ -373,7 +376,7 @@ impl Resolver<'_> {
         let Some(Seg::Name(first)) = segs.first() else {
             return;
         };
-        match self.prefix(first, at(0), at(Loc::WHOLE)) {
+        match self.prefix(first, segs.len(), at(0), at(Loc::WHOLE)) {
             Prefix::Library(lib) => match segs.get(1) {
                 Some(Seg::Name(unit)) if segs.len() > 2 => {
                     self.selected_members = true;

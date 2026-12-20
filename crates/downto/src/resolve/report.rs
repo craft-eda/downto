@@ -1,0 +1,1149 @@
+//! The project-wide resolution result: every name use with its byte range
+//! and a stable textual description, and all diagnostics.
+use super::data::{all_bodies, items, unit_id, unit_kind};
+use super::table::{RegionSeg, Table, split, table};
+use super::visible::{decl_kind, decl_of};
+use super::walk::{resolve_body_query, resolve_unit_query};
+use super::{Arena, DeclKey, Def, Defer, Issue, Res, Resolved, ScopeId, Site};
+use crate::Kind;
+use crate::base::{Diagnostic, FileId, Name, Span};
+use crate::db::{Db, Origin, Project, parse};
+use crate::hir::{
+    self, BodyId, DeclKind, ItemTree, ListKind, NodeKey, Owner, RegionId, SourceMap, Src,
+};
+use crate::index::{self, AstPtr, UnitId, UnitKind, UnitSource, ast_id_map, file_units};
+use crate::syntax::{SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+/// The class of a name use, for summaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Category {
+    /// One declaration, library or design unit.
+    Declaration,
+    Overloaded,
+    Deferred,
+    Formal,
+    Label,
+    PredefinedAttribute,
+    Unresolved,
+}
+
+/// One name use with its range and its resolution in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedUse {
+    pub range: Range<usize>,
+    pub name: Name,
+    pub res: Res,
+    pub category: Category,
+    /// `lib.unit.path.name@kind`, `overloaded(n)`, `deferred(field)`,
+    /// `formal ...`, `predefined-attribute` or `unresolved`.
+    pub text: String,
+    /// The candidates of an overloaded use, described and sorted.
+    pub candidates: Vec<String>,
+    /// The declaration's defining name, for navigation, when the use
+    /// denotes one declaration or design unit.
+    pub target: Option<Span>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindUnit {
+    pub id: UnitId,
+    pub file: FileId,
+    pub path: Arc<str>,
+    pub origin: Origin,
+    /// Sorted by range.
+    pub uses: Vec<ResolvedUse>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BindReport {
+    /// Sorted like the HIR report: library, primary name, primary units
+    /// first, architecture name, path and position.
+    pub units: Vec<BindUnit>,
+    /// Lexical, syntax, index, lowering and resolution diagnostics, sorted
+    /// by path, position and code.
+    pub diagnostics: Vec<(Arc<str>, Diagnostic)>,
+    /// The resolution diagnostics alone, sorted the same way.
+    pub resolution: Vec<(Arc<str>, Diagnostic)>,
+    /// Lowering and resolution diagnostics inside bundled units, when they
+    /// were resolved. They stay out of the host's listing.
+    pub bundled: Vec<(Arc<str>, Diagnostic)>,
+}
+
+fn sort(list: &mut Vec<(Arc<str>, Diagnostic)>) {
+    list.sort_by(|(pa, a), (pb, b)| {
+        (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
+            pb,
+            b.span.range.start,
+            b.span.range.end,
+            b.code,
+            &b.message,
+        ))
+    });
+    list.dedup();
+}
+
+/// Resolve every unit of the host's files, and with `bundled` also the
+/// units of bundled standard library files.
+pub fn report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
+    let mut out = BindReport::default();
+    let index = index::report(db, project, index::Listing::Host);
+    out.diagnostics.extend(index.diagnostics.iter().cloned());
+    let mut keyed = Vec::new();
+    let mut graph = Vec::new();
+    for &file in project.files(db).iter() {
+        let path = file.path(db);
+        let is_bundled = matches!(file.origin(db), Origin::Bundled(_));
+        if is_bundled && !bundled {
+            continue;
+        }
+        for s in &file_units(db, file).units {
+            let unit = UnitSource { file, ast: s.ast };
+            let Some(id) = unit_id(db, unit) else {
+                continue;
+            };
+            let rank = match s.kind {
+                UnitKind::Architecture => 1,
+                UnitKind::PackageBody => 2,
+                _ => 0,
+            };
+            let key = (
+                id.library.clone(),
+                id.primary.clone(),
+                rank,
+                id.secondary.clone(),
+                path.clone(),
+                s.ordinal,
+            );
+            let one = unit_report(db, project, unit);
+            if is_bundled {
+                for d in one.lowering.into_iter().chain(one.resolution) {
+                    out.bundled.push((path.clone(), d));
+                }
+            } else {
+                for d in one.lowering {
+                    out.diagnostics.push((path.clone(), d));
+                }
+                for d in one.resolution {
+                    out.resolution.push((path.clone(), d.clone()));
+                    out.diagnostics.push((path.clone(), d));
+                }
+            }
+            if !is_bundled && is_primary(s.kind) {
+                graph.push((
+                    key.clone(),
+                    unit,
+                    path.clone(),
+                    dependencies(db, unit, &one.uses),
+                ));
+            }
+            let uses = one.uses;
+            keyed.push((
+                key,
+                BindUnit {
+                    id,
+                    file: file.id(db),
+                    path: path.clone(),
+                    origin: file.origin(db),
+                    uses,
+                },
+            ));
+        }
+    }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    out.units = keyed.into_iter().map(|(_, u)| u).collect();
+    graph.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, d) in dependency_cycles(db, &graph, &out.diagnostics) {
+        out.resolution.push((path.clone(), d.clone()));
+        out.diagnostics.push((path, d));
+    }
+    sort(&mut out.diagnostics);
+    sort(&mut out.resolution);
+    sort(&mut out.bundled);
+    out
+}
+
+fn is_primary(kind: UnitKind) -> bool {
+    !matches!(kind, UnitKind::Architecture | UnitKind::PackageBody)
+}
+
+/// The primary units other than `unit` that its name uses denote or
+/// select from, each with the first use.
+fn dependencies(db: &dyn Db, unit: UnitSource, uses: &[ResolvedUse]) -> Vec<(UnitSource, Span)> {
+    let mut out: Vec<(UnitSource, Span)> = Vec::new();
+    let mut add = |u: UnitSource, range: &Range<usize>| {
+        if u != unit
+            && unit_kind(db, u).is_some_and(is_primary)
+            && !out.iter().any(|(x, _)| *x == u)
+        {
+            out.push((u, span(db, unit, range.clone())));
+        }
+    };
+    let mut def_units = |def: &Def, range: &Range<usize>| match def {
+        Def::Unit(u) => add(*u, range),
+        Def::Decl(k) | Def::Implicit(k) | Def::Alternative(k, _) => {
+            add(k.arena.unit(), range);
+            let mut instance = k.instance.clone();
+            while let Some(i) = instance {
+                instance = match &i.container {
+                    super::Container::Unit(u) => {
+                        add(*u, range);
+                        None
+                    }
+                    super::Container::Decl(c) => {
+                        add(c.arena.unit(), range);
+                        c.instance.clone()
+                    }
+                };
+            }
+        }
+        Def::Library(_) => {}
+    };
+    for u in uses {
+        match &u.res {
+            Res::Def(d) | Res::Formal(Some(d)) => def_units(d, &u.range),
+            Res::Overloaded(ds) => {
+                for d in ds.iter() {
+                    def_units(d, &u.range);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+type Node = (
+    (Name, Name, i32, Option<Name>, Arc<str>, u32),
+    UnitSource,
+    Arc<str>,
+    Vec<(UnitSource, Span)>,
+);
+
+/// Circular dependencies among primary units through names that the index
+/// does not see (LRM 13.5): one diagnostic per cycle, at the first unit's
+/// use of the next, unless the index reported the cycle.
+fn dependency_cycles(
+    db: &dyn Db,
+    graph: &[Node],
+    reported: &[(Arc<str>, Diagnostic)],
+) -> Vec<(Arc<str>, Diagnostic)> {
+    let at: std::collections::HashMap<UnitSource, usize> =
+        graph.iter().enumerate().map(|(i, n)| (n.1, i)).collect();
+    let edges: Vec<Vec<(usize, Span)>> = graph
+        .iter()
+        .map(|n| {
+            let mut e: Vec<(usize, Span)> =
+                n.3.iter()
+                    .filter_map(|(u, s)| Some((*at.get(u)?, s.clone())))
+                    .collect();
+            e.sort_by_key(|(j, _)| *j);
+            e
+        })
+        .collect();
+    let mut out = Vec::new();
+    let mut done = vec![false; graph.len()];
+    for start in 0..graph.len() {
+        if done[start] {
+            continue;
+        }
+        // The shortest path from `start` back to itself, by breadth.
+        let mut prev: Vec<Option<usize>> = vec![None; graph.len()];
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut seen = vec![false; graph.len()];
+        let mut back = None;
+        while let Some(i) = queue.pop_front() {
+            for (j, _) in &edges[i] {
+                if *j == start {
+                    back = Some(i);
+                    break;
+                }
+                if !seen[*j] && !done[*j] {
+                    seen[*j] = true;
+                    prev[*j] = Some(i);
+                    queue.push_back(*j);
+                }
+            }
+            if back.is_some() {
+                break;
+            }
+        }
+        let Some(mut last) = back else { continue };
+        let mut cycle = vec![last];
+        while let Some(p) = prev[last] {
+            cycle.push(p);
+            last = p;
+        }
+        if *cycle.last().unwrap_or(&start) != start {
+            cycle.push(start);
+        }
+        cycle.reverse();
+        for &i in &cycle {
+            done[i] = true;
+        }
+        let ids: Vec<String> = cycle
+            .iter()
+            .chain(std::iter::once(&start))
+            .map(|&i| unit_id(db, graph[i].1).map_or_else(|| "?".to_owned(), |id| id.to_string()))
+            .collect();
+        let known = reported.iter().any(|(_, d)| {
+            d.code == index::code::DEPENDENCY_CYCLE
+                && ids.iter().all(|id| d.message.contains(id.as_str()))
+        });
+        if known {
+            continue;
+        }
+        let next = cycle.get(1).copied().unwrap_or(start);
+        let Some((_, span)) = edges[start].iter().find(|(j, _)| *j == next) else {
+            continue;
+        };
+        out.push((
+            graph[start].2.clone(),
+            Diagnostic::error(
+                index::code::DEPENDENCY_CYCLE,
+                span.clone(),
+                format!("circular dependency: {}", ids.join(" -> ")),
+            ),
+        ));
+    }
+    out
+}
+
+/// The resolution of one design unit and all of its bodies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitReport {
+    /// Sorted by range.
+    pub uses: Vec<ResolvedUse>,
+    /// Lowering problems of the unit and its bodies.
+    pub lowering: Vec<Diagnostic>,
+    pub resolution: Vec<Diagnostic>,
+}
+
+/// Resolve one design unit and its bodies.
+pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitReport {
+    let file = unit.file;
+    let mut out = UnitReport::default();
+    let nodes = Nodes::default();
+    let mut described = Described::default();
+    let mut results: Vec<Arc<Resolved>> =
+        vec![resolve_unit_query(db, project, unit.file, unit.ast)];
+    let (_, map) = hir::decl_exprs_with_source_map(db, unit);
+    let mut problems = map.problems.clone();
+    for b in all_bodies(db, unit) {
+        let (f, a, k) = split(b);
+        results.push(resolve_body_query(db, project, f, a, k));
+        let (_, m) = hir::body_with_source_map(db, b);
+        problems.extend(m.problems.iter().cloned());
+    }
+    for p in problems {
+        let span = Span {
+            source: file.id(db),
+            range: p.range,
+        };
+        out.lowering
+            .push(Diagnostic::error(p.code, span, p.message));
+    }
+    for r in &results {
+        for u in &r.uses {
+            let range = locate(db, &nodes, &u.site).map(|s| s.range).unwrap_or(0..0);
+            out.uses
+                .push(resolved_use(db, &mut described, range, &u.name, &u.res));
+        }
+        for issue in &r.issues {
+            out.resolution
+                .push(diagnostic(db, &nodes, file.id(db), issue));
+        }
+    }
+    out.uses.sort_by(|a, b| {
+        (a.range.start, a.range.end, &a.name, &a.text).cmp(&(
+            b.range.start,
+            b.range.end,
+            &b.name,
+            &b.text,
+        ))
+    });
+    out.uses.dedup();
+    out
+}
+
+/// Descriptions of candidates already described, and sorted candidate
+/// lists: an overload set used many times is described once.
+#[derive(Default)]
+struct Described {
+    defs: std::collections::HashMap<(Def, Name), String>,
+    sets: std::collections::HashMap<(Arc<[Def]>, Name), Vec<String>>,
+}
+
+impl Described {
+    fn candidates(&mut self, db: &dyn Db, defs: &Arc<[Def]>, name: &Name) -> Vec<String> {
+        let key = (defs.clone(), name.clone());
+        if let Some(list) = self.sets.get(&key) {
+            return list.clone();
+        }
+        let mut list: Vec<String> = defs
+            .iter()
+            .map(|d| {
+                self.defs
+                    .entry((d.clone(), name.clone()))
+                    .or_insert_with(|| describe(db, d, name))
+                    .clone()
+            })
+            .collect();
+        list.sort();
+        self.sets.insert(key, list.clone());
+        list
+    }
+}
+
+fn resolved_use(
+    db: &dyn Db,
+    described: &mut Described,
+    range: Range<usize>,
+    name: &Name,
+    res: &Res,
+) -> ResolvedUse {
+    let mut candidates = Vec::new();
+    let mut target = None;
+    let (category, text) = match res {
+        Res::Def(def) => {
+            target = def_span(db, def);
+            let label = matches!(def, Def::Alternative(..))
+                || matches!(decl_kind(db, def), Some(DeclKind::Label(_)));
+            let category = if label {
+                Category::Label
+            } else {
+                Category::Declaration
+            };
+            (category, describe(db, def, name))
+        }
+        Res::Overloaded(defs) => {
+            candidates = described.candidates(db, defs, name);
+            (Category::Overloaded, format!("overloaded({})", defs.len()))
+        }
+        Res::Deferred(d) => (
+            Category::Deferred,
+            match d {
+                Defer::Field => "deferred(field)",
+                Defer::Choice => "deferred(choice)",
+                Defer::External => "deferred(external)",
+            }
+            .to_owned(),
+        ),
+        Res::Formal(None) => (Category::Formal, "formal".to_owned()),
+        Res::Formal(Some(def)) => {
+            target = def_span(db, def);
+            (
+                Category::Formal,
+                format!("formal {}", describe(db, def, name)),
+            )
+        }
+        Res::PredefinedAttribute => (
+            Category::PredefinedAttribute,
+            "predefined-attribute".to_owned(),
+        ),
+        Res::Unresolved => (Category::Unresolved, "unresolved".to_owned()),
+    };
+    ResolvedUse {
+        range,
+        name: name.clone(),
+        res: res.clone(),
+        category,
+        text,
+        candidates,
+        target,
+    }
+}
+
+fn diagnostic(db: &dyn Db, nodes: &Nodes, file: FileId, issue: &Issue) -> Diagnostic {
+    let span = locate(db, nodes, &issue.site).unwrap_or(Span {
+        source: file,
+        range: 0..0,
+    });
+    let mut d = Diagnostic::error(issue.code, span, issue.message.clone());
+    d.related = issue
+        .related
+        .iter()
+        .filter_map(|(s, note)| Some((locate(db, nodes, s)?, note.clone())))
+        .collect();
+    d
+}
+
+/// The kind word of a definition in dumps.
+pub fn kind_word(db: &dyn Db, def: &Def) -> &'static str {
+    match def {
+        Def::Library(_) => "library",
+        Def::Implicit(_) => "implicit",
+        Def::Alternative(..) => "alternative",
+        Def::Unit(u) => match unit_kind(db, *u) {
+            Some(UnitKind::Entity) => "entity",
+            Some(UnitKind::Architecture) => "architecture",
+            Some(UnitKind::Package) => "package",
+            Some(UnitKind::PackageBody) => "package-body",
+            Some(UnitKind::PackageInstance) => "package-instance",
+            Some(UnitKind::Configuration) => "configuration",
+            Some(UnitKind::Context) => "context",
+            None => "unit",
+        },
+        Def::Decl(_) => match decl_kind(db, def) {
+            Some(k) => decl_word(&k),
+            None => "declaration",
+        },
+    }
+}
+
+fn decl_word(kind: &DeclKind) -> &'static str {
+    match kind {
+        DeclKind::Type(_) => "type",
+        DeclKind::Subtype => "subtype",
+        DeclKind::Constant { .. } => "constant",
+        DeclKind::Signal(_) => "signal",
+        DeclKind::Variable { .. } => "variable",
+        DeclKind::File => "file",
+        DeclKind::Alias { .. } => "alias",
+        DeclKind::Attribute => "attribute",
+        DeclKind::AttributeSpec { .. } => "attribute-specification",
+        DeclKind::Component => "component",
+        DeclKind::Subprogram { function: true, .. } => "function",
+        DeclKind::Subprogram { .. } => "procedure",
+        DeclKind::Package { .. } => "package",
+        DeclKind::PackageBody => "package-body",
+        DeclKind::PackageInstance => "package-instance",
+        DeclKind::InterfaceObject { list, .. } => match list {
+            ListKind::Generic => "generic",
+            ListKind::Port => "port",
+            ListKind::Parameter => "parameter",
+        },
+        DeclKind::InterfaceType => "generic-type",
+        DeclKind::InterfaceSubprogram { .. } => "generic-subprogram",
+        DeclKind::InterfacePackage { .. } => "generic-package",
+        DeclKind::GroupTemplate => "group-template",
+        DeclKind::Group => "group",
+        DeclKind::Disconnection => "disconnection",
+        DeclKind::ConfigurationSpec { .. } => "configuration-specification",
+        DeclKind::Label(_) => "label",
+        DeclKind::Guard => "guard",
+        DeclKind::EnumLiteral => "literal",
+        DeclKind::PhysicalUnit { .. } => "unit",
+        DeclKind::Field => "field",
+        DeclKind::GenerateParameter => "generate-parameter",
+        DeclKind::LoopParameter => "loop-parameter",
+    }
+}
+
+/// A design unit as `lib.name`, `lib.entity(arch)` or `lib.package(body)`.
+fn unit_text(db: &dyn Db, u: UnitSource) -> String {
+    match unit_id(db, u) {
+        Some(id) => match (id.kind, &id.secondary) {
+            (_, Some(a)) => format!("{}.{}({a})", id.library, id.primary),
+            (UnitKind::PackageBody, None) => format!("{}.{}(body)", id.library, id.primary),
+            _ => format!("{}.{}", id.library, id.primary),
+        },
+        None => "?".to_owned(),
+    }
+}
+
+/// A stable description: `lib.unit.path.name@kind`, with `[n]` after a
+/// name declared more than once in its region. An implicit operation
+/// `name` of a type prints as `lib.unit.path.name(type)@implicit`.
+pub fn describe(db: &dyn Db, def: &Def, name: &Name) -> String {
+    match def {
+        Def::Library(l) => format!("{l}@library"),
+        Def::Unit(u) => format!("{}@{}", unit_text(db, *u), kind_word(db, def)),
+        Def::Decl(k) => format!("{}@{}", key_text(db, k), kind_word(db, def)),
+        Def::Alternative(k, l) => format!("{}.{l}@alternative", key_text(db, k)),
+        Def::Implicit(k) => {
+            let s = scope_text(db, k);
+            let ty = key_text(db, k);
+            let ty = ty.rsplit_once('.').map_or(ty.as_str(), |(_, t)| t);
+            format!("{s}.{name}({ty})@implicit")
+        }
+    }
+}
+
+fn arena_text(db: &dyn Db, arena: Arena) -> String {
+    match arena {
+        Arena::Unit(u) | Arena::Body(BodyId::Concurrent(u)) => unit_text(db, u),
+        Arena::Body(b @ BodyId::Process(u, ast)) => {
+            let it = items(db, Arena::Unit(u));
+            let mut s = unit_text(db, u);
+            if let Some(r) = it.tree().region_of_ast(ast) {
+                region_text(db, Arena::Unit(u), r, &mut s);
+            } else {
+                // An unlabelled process: its position among the processes.
+                let scope = hir::body_scope(db, b);
+                region_text(db, Arena::Unit(u), scope.region, &mut s);
+                let k = hir::processes(db, u).iter().position(|a| *a == ast);
+                s.push_str(&format!(".process#{}", k.map_or(0, |k| k + 1)));
+            }
+            s
+        }
+        Arena::Body(b @ BodyId::Subprogram(u, _)) => {
+            let scope = hir::body_scope(db, b);
+            let pa = scope.parent.map_or(Arena::Unit(u), Arena::Body);
+            let t = table(db, pa);
+            match scope.decl.and_then(|d| t.key(d).cloned()) {
+                Some(k) => key_text(db, &k),
+                None => arena_text(db, pa),
+            }
+        }
+    }
+}
+
+/// Append the path of region `r` of an arena, from its root.
+fn region_text(db: &dyn Db, arena: Arena, r: RegionId, out: &mut String) {
+    let t = table(db, arena);
+    let Some(path) = t.region_paths.get(r.0 as usize).cloned() else {
+        return;
+    };
+    path_text(db, arena, &path, out);
+}
+
+fn path_text(db: &dyn Db, arena: Arena, path: &[RegionSeg], out: &mut String) {
+    path_text_from(db, arena, path, 0, out);
+}
+
+/// Append the segments of `path` from index `from`.
+fn path_text_from(db: &dyn Db, arena: Arena, path: &[RegionSeg], from: usize, out: &mut String) {
+    let t = table(db, arena);
+    let it = items(db, arena);
+    let tree = it.tree();
+    for (i, seg) in path.iter().enumerate().skip(from) {
+        out.push('.');
+        match seg {
+            RegionSeg::Decl(n, nth) => {
+                out.push_str(n.as_str());
+                if count(&t, &path[..i], n) > 1 {
+                    out.push_str(&format!("[{}]", nth + 1));
+                }
+            }
+            RegionSeg::Ast(ast) => ast_text(tree, *ast, out),
+            RegionSeg::Loop(stmt) => {
+                let label = tree
+                    .decls
+                    .iter()
+                    .find(|d| {
+                        matches!(d.kind, DeclKind::Label(_))
+                            && d.src == Src::Stmt(crate::hir::StmtId(*stmt))
+                    })
+                    .and_then(|d| d.name.clone());
+                match label {
+                    Some(l) => out.push_str(l.as_str()),
+                    None => out.push_str("loop"),
+                }
+            }
+            RegionSeg::Anonymous(_) => out.push('?'),
+        }
+    }
+}
+
+/// A statement or configuration region: its label, or its kind and
+/// position among its kind's siblings. Never an id.
+fn ast_text(tree: &ItemTree, ast: index::FileAstId, out: &mut String) {
+    let label = tree
+        .decls_of_ast(ast)
+        .find(|&d| matches!(tree.decl(d).kind, DeclKind::Label(_)))
+        .and_then(|d| tree.decl(d).name.clone());
+    if let Some(l) = label {
+        out.push_str(l.as_str());
+        return;
+    }
+    let Some(r) = tree.region_of_ast(ast) else {
+        out.push('?');
+        return;
+    };
+    let owner = &tree.region(r).owner;
+    if let (Owner::Alternative { .. }, Some(a)) = (owner, tree.alternative(r)) {
+        // The alternative's generate statement comes first.
+        if let Some(l) = &a.label {
+            out.push_str(l.as_str());
+            out.push('.');
+        }
+        if let Owner::Alternative { label: None, .. } = owner {
+            out.push_str(&format!("alternative#{}", a.position + 1));
+            return;
+        }
+    }
+    match owner {
+        Owner::Alternative { label: Some(l), .. } => return out.push_str(l.as_str()),
+        Owner::BlockConfiguration { name: Some(n), .. } => {
+            return out.push_str(&format!("for({n})"));
+        }
+        _ => {}
+    }
+    let word = match owner {
+        Owner::Process { .. } => "process",
+        Owner::Alternative { .. } => "alternative",
+        Owner::ComponentConfiguration { .. } | Owner::BlockConfiguration { .. } => "for",
+        _ => "block",
+    };
+    let n = tree.region(r).parent.map_or(0, |p| {
+        tree.children(p)
+            .filter(|&c| {
+                std::mem::discriminant(&tree.region(c).owner) == std::mem::discriminant(owner)
+            })
+            .position(|c| c == r)
+            .unwrap_or(0)
+    });
+    out.push_str(&format!("{word}#{}", n + 1));
+}
+
+/// The declarations of `name` in a region, without attribute
+/// specifications and bodies, which declare nothing.
+fn count(t: &Table, region: &[RegionSeg], name: &Name) -> usize {
+    t.homographs
+        .get(&(Arc::from(region), name.clone()))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The region a declaration belongs to: its arena and region path, or the
+/// instance it is seen through and its path within the instance.
+fn scope_text(db: &dyn Db, k: &DeclKey) -> String {
+    match &k.instance {
+        Some(i) => {
+            let mut s = match &i.container {
+                super::Container::Unit(u) => unit_text(db, *u),
+                super::Container::Decl(c) => key_text(db, c),
+            };
+            path_text_from(db, k.arena, &k.region, i.depth as usize, &mut s);
+            s
+        }
+        None => {
+            let mut s = arena_text(db, k.arena);
+            path_text(db, k.arena, &k.region, &mut s);
+            s
+        }
+    }
+}
+
+fn key_text(db: &dyn Db, k: &DeclKey) -> String {
+    let mut s = scope_text(db, k);
+    s.push('.');
+    s.push_str(k.name.as_str());
+    let t = table(db, k.arena);
+    if count(&t, &k.region, &k.name) > 1 {
+        s.push_str(&format!("[{}]", k.nth + 1));
+    }
+    s
+}
+
+// Spans.
+
+/// The expression and statement nodes of units, indexed once per unit so
+/// that locating many uses in deep expressions stays linear.
+#[derive(Default)]
+pub(crate) struct Nodes(
+    RefCell<BTreeMap<(FileId, index::FileAstId), BTreeMap<NodeKey, SyntaxNode>>>,
+    /// The use clause nodes of each region.
+    RefCell<std::collections::HashMap<ScopeId, Arc<Vec<SyntaxNode>>>>,
+);
+
+fn node_at(db: &dyn Db, nodes: &Nodes, unit: UnitSource, key: NodeKey) -> Option<SyntaxNode> {
+    let mut cache = nodes.0.borrow_mut();
+    let map = cache
+        .entry((unit.file.id(db), unit.ast))
+        .or_insert_with(|| {
+            let Some(root) = ast_node(db, unit, unit.ast) else {
+                return BTreeMap::new();
+            };
+            root.descendants()
+                .map(|n| {
+                    let r = n.text_range();
+                    ((r.start, r.end, n.kind()), n)
+                })
+                .collect()
+        });
+    if let Some(n) = map.get(&key) {
+        return Some(n.clone());
+    }
+    let tree = &parse(db, unit.file).tree;
+    AstPtr {
+        kind: key.2,
+        range: key.0..key.1,
+    }
+    .to_node(tree)
+}
+
+fn ast_node(db: &dyn Db, unit: UnitSource, ast: index::FileAstId) -> Option<SyntaxNode> {
+    let tree = &parse(db, unit.file).tree;
+    ast_id_map(db, unit.file).ptr(ast)?.to_node(tree)
+}
+
+fn map_of(db: &dyn Db, arena: Arena) -> Arc<SourceMap> {
+    match arena {
+        Arena::Unit(u) => hir::decl_exprs_with_source_map(db, u).1,
+        Arena::Body(b) => hir::body_with_source_map(db, b).1,
+    }
+}
+
+fn significant(node: &SyntaxNode) -> Vec<SyntaxToken> {
+    node.significant_tokens()
+        .filter(|t| !t.is_missing())
+        .collect()
+}
+
+fn is_designator(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Identifier
+            | Kind::ExtendedIdentifier
+            | Kind::CharacterLiteral
+            | Kind::StringLiteral
+            | Kind::All
+    )
+}
+
+/// The token after the first `after` token among a node's own tokens.
+fn token_after(node: &SyntaxNode, after: Kind) -> Option<SyntaxToken> {
+    let mut seen = false;
+    for t in node.child_tokens() {
+        if t.kind() == after {
+            seen = true;
+        } else if seen && !t.kind().is_trivia() && !t.is_missing() {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// The designator token of a name expression node.
+fn designator_token(node: &SyntaxNode) -> Option<SyntaxToken> {
+    match node.kind() {
+        K::SelectedName => token_after(node, Kind::Dot),
+        K::AttributeName => token_after(node, Kind::Tick),
+        _ => significant(node).into_iter().next(),
+    }
+}
+
+fn span(db: &dyn Db, unit: UnitSource, range: Range<usize>) -> Span {
+    Span {
+        source: unit.file.id(db),
+        range,
+    }
+}
+
+/// The byte range of a site in the current revision.
+pub(crate) fn locate(db: &dyn Db, nodes: &Nodes, site: &Site) -> Option<Span> {
+    match site {
+        Site::Expr(arena, e) => {
+            let unit = arena.unit();
+            let node = node_at(db, nodes, unit, map_of(db, *arena).expr_node(*e)?)?;
+            let t = designator_token(&node)?;
+            Some(span(db, unit, t.text_range()))
+        }
+        Site::Path(arena, e, seg) => {
+            let unit = arena.unit();
+            let node = node_at(db, nodes, unit, map_of(db, *arena).expr_node(*e)?)?;
+            let path = node.children().find(|n| n.kind() == K::ExternalPathname)?;
+            let t = path
+                .child_tokens()
+                .filter(|t| matches!(t.kind(), Kind::Identifier | Kind::ExtendedIdentifier))
+                .nth(*seg as usize)?;
+            Some(span(db, unit, t.text_range()))
+        }
+        Site::Arch(arena, e) => {
+            let unit = arena.unit();
+            let node = node_at(db, nodes, unit, map_of(db, *arena).expr_node(*e)?)?;
+            let parent = node.parent()?;
+            let mut paren = false;
+            for el in parent.children_with_tokens() {
+                match el {
+                    SyntaxElement::Token(t) if t.kind() == Kind::LeftParen => paren = true,
+                    SyntaxElement::Node(n) if paren => {
+                        let t = significant(&n).into_iter().next()?;
+                        return Some(span(db, unit, t.text_range()));
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        Site::Use {
+            scope,
+            clause,
+            name,
+            seg,
+        } => {
+            let unit = scope.arena.unit();
+            let cached = nodes.1.borrow().get(scope).cloned();
+            let clauses = match cached {
+                Some(c) => c,
+                None => {
+                    let owner = region_node(db, *scope)?;
+                    let c = Arc::new(use_nodes(
+                        &owner,
+                        scope.region == ItemTree::ROOT,
+                        scope.arena,
+                    ));
+                    nodes.1.borrow_mut().insert(*scope, c.clone());
+                    c
+                }
+            };
+            let clause = clauses.get(*clause as usize)?;
+            let names: Vec<SyntaxNode> = clause
+                .children()
+                .filter(|n| matches!(n.kind(), K::SimpleName | K::SelectedName))
+                .collect();
+            let n = names.get(*name as usize)?;
+            let t = significant(n)
+                .into_iter()
+                .filter(|t| is_designator(t.kind()))
+                .nth(*seg as usize)?;
+            Some(span(db, unit, t.text_range()))
+        }
+        Site::Label(b, stmt) => {
+            let unit = b.unit();
+            let (_, map) = hir::body_with_source_map(db, *b);
+            let node = node_at(db, nodes, unit, map.stmt_node(*stmt)?)?;
+            let name = node.children().find(|n| n.kind() == K::SimpleName)?;
+            let t = significant(&name).into_iter().next()?;
+            Some(span(db, unit, t.text_range()))
+        }
+        Site::Decl(k) => decl_span_in(db, nodes, k),
+        Site::Item(arena, d, index) => {
+            let unit = arena.unit();
+            let it = items(db, *arena);
+            let Src::Ast(ast) = it.tree().decls.get(d.0 as usize)?.src else {
+                return None;
+            };
+            let node = ast_node(db, unit, ast)?;
+            item_token(&node, *index).map(|t| span(db, unit, t.text_range()))
+        }
+        Site::RegionItem(scope, index) => {
+            let unit = scope.arena.unit();
+            let node = region_node(db, *scope)?;
+            item_token(&node, *index).map(|t| span(db, unit, t.text_range()))
+        }
+        Site::BlockSpec(scope) => {
+            let unit = scope.arena.unit();
+            let node = region_node(db, *scope)?;
+            let spec = node
+                .children()
+                .find(|n| n.kind() == K::BlockSpecification)?;
+            let t = significant(&spec).into_iter().next()?;
+            Some(span(db, unit, t.text_range()))
+        }
+        Site::Target(u, seg) => {
+            let node = ast_node(db, *u, u.ast)?;
+            let unit = crate::syntax::ast::LibraryUnit::cast(node)?;
+            let target = unit.target()?;
+            let t = significant(&target)
+                .into_iter()
+                .filter(|t| is_designator(t.kind()))
+                .nth(*seg as usize)?;
+            Some(span(db, *u, t.text_range()))
+        }
+    }
+}
+
+/// Entity designator or instantiation-list label `index` below `node`.
+fn item_token(node: &SyntaxNode, index: u32) -> Option<SyntaxToken> {
+    let list = node
+        .descendants()
+        .find(|n| matches!(n.kind(), K::EntityNameList | K::InstantiationList))?;
+    let item = list
+        .children()
+        .filter(|n| n.kind() != K::Signature)
+        .nth(index as usize)?;
+    significant(&item).into_iter().next()
+}
+
+/// The syntax node that owns a region.
+fn region_node(db: &dyn Db, scope: ScopeId) -> Option<SyntaxNode> {
+    let unit = scope.arena.unit();
+    let it = items(db, scope.arena);
+    let region = it.tree().regions.get(scope.region.0 as usize)?;
+    let ast = match (&region.owner, scope.arena) {
+        (Owner::Unit(_), _) => unit.ast,
+        (Owner::Decl(d), _) => match it.tree().decl(*d).src {
+            Src::Ast(a) => a,
+            Src::Stmt(_) | Src::Label | Src::Implicit => return None,
+        },
+        (
+            Owner::Process { ast }
+            | Owner::Block { ast }
+            | Owner::ForGenerate { ast }
+            | Owner::Alternative { ast, .. }
+            | Owner::BlockConfiguration { ast, .. }
+            | Owner::ComponentConfiguration { ast, .. },
+            _,
+        ) => *ast,
+        (Owner::Body, Arena::Body(BodyId::Process(_, a) | BodyId::Subprogram(_, a))) => a,
+        _ => return None,
+    };
+    ast_node(db, unit, ast)
+}
+
+/// The use clauses and context references of a region's node, in order.
+fn use_nodes(node: &SyntaxNode, root: bool, arena: Arena) -> Vec<SyntaxNode> {
+    let mut out = Vec::new();
+    let is_use = |n: &SyntaxNode| matches!(n.kind(), K::UseClause | K::ContextReference);
+    if root
+        && let Arena::Unit(_) = arena
+        && let Some(unit) = crate::syntax::ast::LibraryUnit::cast(node.clone())
+    {
+        if let crate::syntax::ast::LibraryUnit::Context(c) = &unit {
+            out.extend(
+                crate::syntax::ast::AstNode::syntax(c)
+                    .children()
+                    .filter(is_use),
+            );
+            return out;
+        }
+        if let Some(parent) = node.parent() {
+            out.extend(parent.children().filter(is_use));
+        }
+    }
+    if node.kind() == K::BlockConfiguration {
+        out.extend(node.children().filter(|n| n.kind() == K::UseClause));
+        return out;
+    }
+    let mut holders = vec![node.clone()];
+    for n in node.children() {
+        if matches!(
+            n.kind(),
+            K::GenerateStatementBody | K::ProtectedTypeDefinition | K::ProtectedTypeBody
+        ) {
+            holders.push(n);
+        }
+    }
+    for h in holders {
+        if let Some(part) = h.children().find(|n| n.kind() == K::DeclarativePart) {
+            out.extend(part.children().filter(|n| n.kind() == K::UseClause));
+        }
+    }
+    out
+}
+
+/// The defining name of a declaration.
+pub fn decl_span(db: &dyn Db, key: &DeclKey) -> Option<Span> {
+    decl_span_in(db, &Nodes::default(), key)
+}
+
+fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
+    let (it, d) = decl_of(db, key)?;
+    let decl = it.tree().decl(d).clone();
+    let unit = key.arena.unit();
+    let node = match decl.src {
+        Src::Ast(ast) => ast_node(db, unit, ast)?,
+        Src::Stmt(s) => {
+            let Arena::Body(b) = key.arena else {
+                return None;
+            };
+            let (_, map) = hir::body_with_source_map(db, b);
+            node_at(db, nodes, unit, map.stmt_node(s)?)?
+        }
+        Src::Label => {
+            let region = it.tree().region_of_decl(d);
+            let scope = ScopeId {
+                arena: key.arena,
+                region,
+            };
+            let root = region_node(db, scope)?;
+            // Duplicated labels are told apart by their order.
+            let name = decl.name.as_ref()?;
+            let nth = (0..d.0)
+                .map(crate::hir::DeclId)
+                .filter(|&o| {
+                    let other = it.tree().decl(o);
+                    other.src == Src::Label
+                        && other.name.as_ref() == Some(name)
+                        && it.tree().region_of_decl(o) == region
+                })
+                .count();
+            let t = labelled_statement(&root, name, nth)?;
+            return Some(span(db, unit, t.text_range()));
+        }
+        Src::Implicit => return None,
+    };
+    let names = defining_names(&node);
+    let pick = match decl.kind {
+        DeclKind::EnumLiteral | DeclKind::PhysicalUnit { .. } => names.get(decl.sub as usize + 1),
+        DeclKind::GenerateParameter | DeclKind::LoopParameter => names.iter().find(|n| {
+            n.parent()
+                .is_some_and(|p| p.kind() == K::ParameterSpecification)
+        }),
+        _ => names.get(decl.sub as usize),
+    };
+    let token = match pick {
+        Some(n) => significant(n).into_iter().next(),
+        None => significant(&node)
+            .into_iter()
+            .find(|t| is_designator(t.kind())),
+    }?;
+    Some(span(db, unit, token.text_range()))
+}
+
+/// The label token of the statement labelled `name` directly within the
+/// statement part of `root`, not inside nested blocks, generates, processes
+/// or subprograms.
+fn labelled_statement(root: &SyntaxNode, name: &Name, nth: usize) -> Option<SyntaxToken> {
+    let mut seen = 0;
+    let mut stack: Vec<SyntaxNode> = root.children().collect();
+    stack.reverse();
+    while let Some(n) = stack.pop() {
+        if let Some(label) = n.children().find(|c| c.kind() == K::Label)
+            && let Some(t) = significant(&label)
+                .into_iter()
+                .find(|t| is_designator(t.kind()))
+            && Name::new(t.text()) == *name
+        {
+            if seen == nth {
+                return Some(t);
+            }
+            seen += 1;
+        }
+        if matches!(
+            n.kind(),
+            K::ProcessStatement
+                | K::BlockStatement
+                | K::ForGenerate
+                | K::IfGenerate
+                | K::CaseGenerate
+                | K::SubprogramBody
+        ) {
+            continue;
+        }
+        let mut children: Vec<SyntaxNode> = n.children().collect();
+        children.reverse();
+        stack.extend(children);
+    }
+    None
+}
+
+/// Defining names below a declaration node in preorder, without entering
+/// nested items.
+fn defining_names(node: &SyntaxNode) -> Vec<SyntaxNode> {
+    let mut out = Vec::new();
+    let mut stack: Vec<SyntaxNode> = node.children().collect();
+    stack.reverse();
+    while let Some(n) = stack.pop() {
+        if n.kind() == K::DefiningName {
+            out.push(n);
+            continue;
+        }
+        if index::is_item(n.kind()) {
+            continue;
+        }
+        let mut children: Vec<SyntaxNode> = n.children().collect();
+        children.reverse();
+        stack.extend(children);
+    }
+    out
+}
+
+/// The defining name a definition navigates to.
+pub(crate) fn def_span(db: &dyn Db, def: &Def) -> Option<Span> {
+    match def {
+        Def::Decl(k) => decl_span(db, k),
+        Def::Unit(u) => {
+            let node = ast_node(db, *u, u.ast)?;
+            let unit = crate::syntax::ast::LibraryUnit::cast(node)?;
+            Some(span(db, *u, unit.name()?.text_range()))
+        }
+        _ => None,
+    }
+}

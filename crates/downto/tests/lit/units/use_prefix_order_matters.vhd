@@ -6,7 +6,7 @@
 -- CHECK-NEXT: deps work.outer
 -- CHECK-NEXT: work.b entity b.vhd:{{[0-9.]+}}
 -- CHECK-NEXT: deps work.outer
--- CHECK: a.vhd:4..9: error[DT0200]: library inner is not visible here
+-- CHECK: a.vhd:4..9: error[DT0200]: inner is not visible in a context clause
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: outer.vhd
 package outer is

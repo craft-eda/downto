@@ -1,1 +1,274 @@
-//! Visibility, use clauses, expanded names and labels. Not yet implemented.
+//! Name resolution: declarative regions, visibility, use clauses, expanded
+//! names and labels (LRM 1076-2008 clause 12, with the naming rules of
+//! clauses 4 to 8).
+//!
+//! Every query here is offset-free and keyed by unit, body, region or
+//! container, never by expression:
+//!
+//! - [`table`] lists the names each region of a unit or body declares, with
+//!   positions derived from HIR ordinals. It reads one item tree.
+//! - [`exports`] lists the names a package, package instance or interface
+//!   package makes visible by selection. It reads item trees only.
+//! - [`region_imports`] resolves the use clauses and context references of
+//!   one region in order.
+//! - [`resolve_name`] answers what a simple name denotes at a position of a
+//!   region, as a [`Visible`] candidate set, following the hiding rules of
+//!   LRM 12.3 and 12.4.
+//! - [`resolve_unit`] and [`resolve_body`] resolve every name use of the
+//!   declarations of a unit and of one body, with their diagnostics.
+//!
+//! Results refer to declarations by [`DeclKey`], a location made of names,
+//! labels and AST ids that survives edits elsewhere in the unit. Units other
+//! than the one being resolved are read through their item trees only, so an
+//! edit to an initial value or a body in one unit never re-runs resolution of
+//! another. Names whose prefix denotes an object or a call are deferred to
+//! typing. Overloadable declarations accumulate as candidate sets: profiles
+//! decide between them in the types stage. Positions become byte ranges only
+//! in [`report`].
+mod data;
+mod imports;
+mod report;
+mod scope;
+mod table;
+mod visible;
+mod walk;
+
+pub use data::{instance_target, unit_id};
+pub use imports::{
+    Container, Exports, Import, ImportKind, RegionImports, exported_query, exports_query,
+    region_imports_query,
+};
+pub use report::{
+    BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,
+    unit_report,
+};
+pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
+pub use visible::{
+    Imported, Visible, alias_members_query, decl_kind_query, imported_query, resolve_name_query,
+};
+pub use walk::{resolve_body_query, resolve_unit_query};
+
+use crate::base::Name;
+use crate::hir::{BodyId, ExprId, RegionId, StmtId};
+use crate::index::UnitSource;
+use std::sync::Arc;
+
+/// Diagnostic codes of name resolution. DT0206 to DT0209 keep the meanings
+/// of the binding prototype.
+pub mod code {
+    /// No visible declaration of the name.
+    pub const UNDECLARED: &str = "DT0206";
+    /// Use clauses make two different declarations visible that hide each
+    /// other, so the name denotes neither.
+    pub const CONFLICT: &str = "DT0207";
+    /// A second declaration of a name in one declarative region that is
+    /// not an overload, a completion or a label.
+    pub const DUPLICATE: &str = "DT0208";
+    /// A package's use clause names the package itself.
+    pub const SELF_IMPORT: &str = "DT0209";
+    /// The name is declared, but only after this place or by the
+    /// declaration this place belongs to.
+    pub const BEFORE_DECLARATION: &str = "DT0213";
+    /// The selected suffix is not declared in the package, library or
+    /// construct the prefix denotes.
+    pub const NOT_IN_CONTAINER: &str = "DT0214";
+    /// The prefix of a selected name or use clause cannot be selected from.
+    pub const NOT_SELECTABLE: &str = "DT0215";
+    /// A label declared twice in one region, or a label and a declaration
+    /// sharing a name.
+    pub const DUPLICATE_LABEL: &str = "DT0216";
+    /// An instantiated component is not declared.
+    pub const MISSING_COMPONENT: &str = "DT0217";
+    /// The name denotes a declaration of the wrong kind for its place.
+    pub const WRONG_KIND: &str = "DT0218";
+    /// A named association names no formal of the instantiated unit.
+    pub const NO_SUCH_FORMAL: &str = "DT0219";
+}
+
+/// The holder of declarations: the item tree of a design unit, or the local
+/// declarations of a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Arena {
+    Unit(UnitSource),
+    Body(BodyId),
+}
+
+impl Arena {
+    pub fn unit(self) -> UnitSource {
+        match self {
+            Self::Unit(u) => u,
+            Self::Body(b) => b.unit(),
+        }
+    }
+}
+
+/// One declarative region of an arena, by position. Used to key queries of
+/// the unit being resolved; never stored in results other units read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ScopeId {
+    pub arena: Arena,
+    pub region: RegionId,
+}
+
+/// A stable declaration identity: its arena, the path of named regions
+/// from the arena's root to the region that declares it, its designator and
+/// its index among the declarations of that designator in the region.
+/// Adding or removing declarations of other designators, or adding one of
+/// the same designator after it, leaves it unchanged.
+///
+/// A declaration of an uninstantiated package seen through a package
+/// instance or an interface package also carries that instance: the same
+/// declaration seen through two instances is two declarations.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeclKey {
+    pub arena: Arena,
+    pub region: Arc<[RegionSeg]>,
+    pub name: Name,
+    pub nth: u32,
+    pub instance: Option<Arc<Instance>>,
+}
+
+/// The package instance or interface package a declaration is seen
+/// through.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Instance {
+    pub container: Container,
+    /// The length of the region path of the uninstantiated package: the
+    /// declaration's path below it is its path within the instance.
+    pub depth: u32,
+}
+
+impl DeclKey {
+    /// The declaration itself, without the instance it is seen through.
+    pub fn uninstantiated(&self) -> DeclKey {
+        DeclKey {
+            instance: None,
+            ..self.clone()
+        }
+    }
+}
+
+/// A position in a region's entry sequence. Entries at a position below a
+/// place's position are visible there. Ordinal `n` of the item tree maps
+/// to `n + 1`, so implicit declarations can precede every entry; the low
+/// half orders the elements of an interface list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pos(pub u64);
+
+impl Pos {
+    /// Before every entry: implicit library names and `use std.standard.all`.
+    pub const START: Pos = Pos(0);
+    /// After every entry: statement parts.
+    pub const END: Pos = Pos(u64::MAX);
+    pub fn at(ordinal: u32, sub: u32) -> Pos {
+        Pos(((u64::from(ordinal) + 1) << 32) | u64::from(sub))
+    }
+    /// Just after the entry with `ordinal`, including it.
+    pub fn through(ordinal: u32) -> Pos {
+        Pos::at(ordinal, u32::MAX)
+    }
+}
+
+/// What a name can denote.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Def {
+    Decl(DeclKey),
+    /// The predefined operations of the type declared by this declaration.
+    Implicit(DeclKey),
+    /// A logical library, by its actual name: WORK is replaced by the
+    /// library of the referring file.
+    Library(Name),
+    /// A design unit.
+    Unit(UnitSource),
+    /// An alternative label of the if or case generate statement whose
+    /// label is the declaration.
+    Alternative(DeclKey, Name),
+}
+
+/// Why a name was not resolved here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Defer {
+    /// A suffix selected from an object or a function result: a record
+    /// element or protected method, typed later.
+    Field,
+    /// A choice of an aggregate that is a simple name: a record element
+    /// or an expression denoting an index value, which only the type of the
+    /// aggregate tells apart.
+    Choice,
+    /// A segment of an external pathname, bound at elaboration.
+    External,
+}
+
+/// The resolution of one name use.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Res {
+    /// One declaration, library or unit.
+    Def(Def),
+    /// Two or more overloadable candidates, kept for overload resolution.
+    Overloaded(Arc<[Def]>),
+    Deferred(Defer),
+    /// The formal of a named association: the interface declaration when
+    /// the instantiated unit is known, otherwise left to overload resolution.
+    Formal(Option<Def>),
+    PredefinedAttribute,
+    Unresolved,
+}
+
+/// The offset-free place of a name use or a diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Site {
+    /// The designator of a name expression: the name itself, the suffix of
+    /// a selected name or the designator of an attribute name.
+    Expr(Arena, ExprId),
+    /// Segment `seg` of the pathname of an external name.
+    Path(Arena, ExprId, u32),
+    /// The architecture name of an entity aspect or entity instantiation
+    /// whose entity name is the expression.
+    Arch(Arena, ExprId),
+    /// Segment `seg` of name `name` of the `clause`th use clause or context
+    /// reference of a region.
+    Use {
+        scope: ScopeId,
+        clause: u32,
+        name: u32,
+        seg: u32,
+    },
+    /// The label of a next or exit statement.
+    Label(BodyId, StmtId),
+    /// The defining name of a declaration.
+    Decl(DeclKey),
+    /// Entity designator `index` of an attribute specification, or label
+    /// `index` of the instantiation list of a configuration specification.
+    Item(Arena, crate::hir::DeclId, u32),
+    /// Label `index` of the instantiation list of a component configuration.
+    RegionItem(ScopeId, u32),
+    /// The name of a block configuration's block specification.
+    BlockSpec(ScopeId),
+    /// Segment `seg` of the entity name after `of` in an architecture or
+    /// configuration.
+    Target(UnitSource, u32),
+}
+
+/// One resolved name use.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NameUse {
+    pub site: Site,
+    pub name: Name,
+    pub res: Res,
+}
+
+/// An offset-free resolution diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Issue {
+    pub code: &'static str,
+    pub site: Site,
+    pub message: String,
+    pub related: Vec<(Site, String)>,
+}
+
+/// Name uses and diagnostics of a unit's declarations or of one body.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Resolved {
+    pub uses: Vec<NameUse>,
+    pub issues: Vec<Issue>,
+}

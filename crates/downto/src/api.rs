@@ -9,6 +9,7 @@ use crate::db::{Db, Options, Origin, Project, SourceFile, parse};
 use crate::hir;
 pub use crate::hir::{BodyKind, HirBody, HirReport, HirUnit};
 use crate::index::{self, Listing};
+use crate::resolve;
 use salsa::{Durability, Setter};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -95,6 +96,16 @@ impl Default for Database {
                 .ingredient::<hir::lower_body_query>()
                 .ingredient::<hir::body_query>()
                 .ingredient::<hir::body_scope_query>()
+                .ingredient::<resolve::table_query>()
+                .ingredient::<resolve::exports_query>()
+                .ingredient::<resolve::exported_query>()
+                .ingredient::<resolve::region_imports_query>()
+                .ingredient::<resolve::resolve_name_query>()
+                .ingredient::<resolve::alias_members_query>()
+                .ingredient::<resolve::imported_query>()
+                .ingredient::<resolve::decl_kind_query>()
+                .ingredient::<resolve::resolve_unit_query>()
+                .ingredient::<resolve::resolve_body_query>()
                 .build(),
             executions: Arc::default(),
         }
@@ -423,5 +434,45 @@ impl Session {
             map,
             nested,
         }
+    }
+}
+
+pub use crate::resolve::{BindReport, BindUnit, Category, ResolvedUse};
+
+impl Session {
+    /// Resolve every name use of the host's design units. With `bundled`,
+    /// the units of the bundled standard libraries are resolved too; their
+    /// diagnostics go to [`BindReport::bundled`].
+    pub fn resolve(&self, bundled: bool) -> BindReport {
+        resolve::report(&self.db, self.project, bundled)
+    }
+
+    /// The innermost name use of `file` whose designator covers `byte`.
+    pub fn resolution_at(&self, file: FileId, byte: usize) -> Option<ResolvedUse> {
+        let db = &self.db;
+        let source = *self.files.get(&file)?;
+        let mut best: Option<ResolvedUse> = None;
+        for stub in &index::file_units(db, source).units {
+            let unit = index::UnitSource {
+                file: source,
+                ast: stub.ast,
+            };
+            let report = resolve::unit_report(db, self.project, unit);
+            for u in report.uses {
+                if u.range.start <= byte
+                    && byte < u.range.end
+                    && best.as_ref().is_none_or(|b| u.range.len() < b.range.len())
+                {
+                    best = Some(u);
+                }
+            }
+        }
+        best
+    }
+
+    /// The defining name of the declaration that the name at `byte`
+    /// denotes, when it denotes exactly one.
+    pub fn declaration_at(&self, file: FileId, byte: usize) -> Option<Span> {
+        self.resolution_at(file, byte)?.target
     }
 }

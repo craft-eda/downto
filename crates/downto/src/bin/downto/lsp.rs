@@ -110,6 +110,8 @@ impl Document {
 #[derive(Default)]
 struct Server {
     session: Session,
+    /// Name resolution, for navigation.
+    resolver: downto::api::Session,
     bindings: Bindings,
     docs: BTreeMap<String, Document>,
     libraries: Value,
@@ -147,23 +149,23 @@ impl Server {
             (old.id, changes.last()?["text"].as_str()?)
         };
         self.session.set_source(id, text);
+        let library = self.library(uri).to_owned();
+        self.resolver.set_file(id, uri, &library, text);
         self.docs
             .insert(uri.into(), Document::new(id, version, text));
         Some(())
+    }
+    fn library(&self, uri: &str) -> &str {
+        self.libraries[uri]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("work")
     }
     fn refresh(&mut self, out: &mut impl Write) -> io::Result<()> {
         let sources: Vec<_> = self
             .docs
             .iter()
-            .map(|(uri, d)| {
-                (
-                    d.id,
-                    self.libraries[uri]
-                        .as_str()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("work"),
-                )
-            })
+            .map(|(uri, d)| (d.id, self.library(uri)))
             .collect();
         self.bindings = self
             .session
@@ -209,12 +211,13 @@ impl Server {
         };
         let target = d
             .offset(self.bindings.text(d.id)?, line, col)
-            .and_then(|byte| self.bindings.definition_at(d.id, byte));
-        let Some(span) = target else {
-            return Some(Value::Null);
-        };
-        let (uri, doc) = self.docs.iter().find(|(_, d)| d.id == span.source)?;
-        Some(json!({"uri":uri,"range":doc.range(span)}))
+            .and_then(|byte| self.resolver.declaration_at(d.id, byte));
+        // A declaration in a bundled library has no document of the client.
+        let found = target.and_then(|span| {
+            let (uri, doc) = self.docs.iter().find(|(_, d)| d.id == span.source)?;
+            Some(json!({"uri":uri,"range":doc.range(&span)}))
+        });
+        Some(found.unwrap_or(Value::Null))
     }
 }
 
@@ -264,6 +267,7 @@ pub fn run() -> io::Result<ExitCode> {
                         && let Some(doc) = server.docs.remove(uri)
                     {
                         server.session.set_source(doc.id, "");
+                        server.resolver.remove_file(doc.id);
                         server.free.push(doc.id);
                         send(
                             &mut out,

@@ -1,0 +1,86 @@
+//! Edits for incrementality tests and the lit fixture list.
+#![allow(dead_code)]
+use super::mutate::Rng;
+use downto::{Kind, Source, SourceId, SyntaxKind as K, SyntaxNode, parse};
+use std::path::{Path, PathBuf};
+
+fn tree(text: &str) -> SyntaxNode {
+    parse(Source {
+        id: SourceId(0),
+        text,
+    })
+    .tree
+}
+
+pub fn lit_fixtures(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            lit_fixtures(&path, out);
+        } else if path.extension().is_some_and(|e| e == "vhd") {
+            out.push(path);
+        }
+    }
+}
+
+/// Edits that change no declaration: comments and blank space between
+/// lines, other values of decimal literals, and `null;` at the start of a
+/// statement sequence. Fewer than `count`, possibly none, when the text
+/// offers few places to edit.
+pub fn body_edits(text: &str, rng: &mut Rng, count: usize) -> Vec<String> {
+    let root = tree(text);
+    let mut literals = Vec::new();
+    let mut sequences = Vec::new();
+    for node in root.descendants() {
+        match node.kind() {
+            K::Literal => {
+                if let Some(t) = node.first_significant_token()
+                    && t.kind() == Kind::DecimalLiteral
+                    && t.text().bytes().all(|b| b.is_ascii_digit())
+                {
+                    literals.push(t.text_range());
+                }
+            }
+            K::SequentialStatements if !node.ancestors().any(|a| a.kind() == K::Error) => {
+                sequences.push(node.text_range().start);
+            }
+            _ => {}
+        }
+    }
+    let lines: Vec<usize> = text.match_indices('\n').map(|(i, _)| i + 1).collect();
+    let mut out = Vec::new();
+    // Without a place to edit there is nothing to return; a literal may
+    // be redrawn with its own value, so attempts are bounded as well.
+    if lines.is_empty() && literals.is_empty() && sequences.is_empty() {
+        return out;
+    }
+    let mut attempts = 0;
+    while out.len() < count && attempts < count * 64 {
+        attempts += 1;
+        let mut edited = text.to_string();
+        match rng.below(4) {
+            0 if !lines.is_empty() => {
+                let at = lines[rng.below(lines.len())];
+                edited.insert_str(at, "  -- edited\n");
+            }
+            1 if !lines.is_empty() => {
+                let at = lines[rng.below(lines.len())];
+                edited.insert_str(at, "\n   \t\n");
+            }
+            2 if !literals.is_empty() => {
+                let r = literals[rng.below(literals.len())].clone();
+                let value = format!("{}", 1 + rng.below(1000));
+                edited.replace_range(r, &value);
+            }
+            3 if !sequences.is_empty() => {
+                let at = sequences[rng.below(sequences.len())];
+                edited.insert_str(at, "null; ");
+            }
+            _ => continue,
+        }
+        if edited != text {
+            out.push(edited);
+        }
+    }
+    out
+}

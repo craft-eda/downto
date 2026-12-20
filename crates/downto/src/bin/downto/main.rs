@@ -307,7 +307,87 @@ fn hir(args: &[OsString]) -> Result<ExitCode, String> {
     })
 }
 
-const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>\n       downto units [--std=bundled|none] [--list-bundled] [--assume-lib LIB]... [--] [LIB=]PATH...\n       downto hir [--unit LIB.NAME] [--bodies] [--digest] [--] [LIB=]PATH...\n       downto lsp";
+/// `downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...`
+fn bind(args: &[OsString]) -> Result<ExitCode, String> {
+    let mut std = api::StdLibraries::Bundled;
+    let mut filter = None;
+    let mut candidates = false;
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut options = true;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().filter(|_| options);
+        let unit = if text == Some("--unit") {
+            let unit = args.next().ok_or("--unit needs LIB.NAME")?;
+            Some(unit.to_str().ok_or("--unit needs a UTF-8 name")?)
+        } else {
+            text.and_then(|t| t.strip_prefix("--unit="))
+        };
+        if let Some(unit) = unit {
+            let (library, name) = unit
+                .split_once('.')
+                .filter(|(l, n)| !l.is_empty() && !n.is_empty())
+                .ok_or_else(|| format!("--unit needs LIB.NAME, not {unit}"))?;
+            filter = Some((library.to_owned(), name.to_owned()));
+        } else if text == Some("--") {
+            options = false;
+        } else if let Some(value) = text.and_then(|t| {
+            t.strip_prefix("--std=").or_else(|| {
+                (t == "--std").then(|| args.next().and_then(|a| a.to_str()).unwrap_or(""))
+            })
+        }) {
+            std = match value {
+                "bundled" => api::StdLibraries::Bundled,
+                "none" => api::StdLibraries::None,
+                other => return Err(format!("--std takes bundled or none, not {other}")),
+            };
+        } else if text == Some("--candidates") {
+            candidates = true;
+        } else if options && arg.as_encoded_bytes().starts_with(b"-") {
+            return Err(format!("unknown option {}", arg.to_string_lossy()));
+        } else {
+            files.push(library_and_path(arg));
+        }
+    }
+    if files.is_empty() {
+        return Err("no source files".to_owned());
+    }
+    let mut session = api::Session::default();
+    session.set_std(std);
+    add_files(&mut session, files)?;
+    let report = session.resolve(false);
+    let filter = filter.as_ref().map(|(l, n)| (l.as_str(), n.as_str()));
+    let write = || -> io::Result<()> {
+        let mut stdout = BufWriter::new(io::stdout().lock());
+        stdout.write_all(dump::bind(&report, filter, candidates).as_bytes())?;
+        stdout.flush()?;
+        let mut stderr = io::stderr().lock();
+        for (path, d) in &report.diagnostics {
+            writeln!(
+                stderr,
+                "{path}:{:?}: {}[{}]: {}",
+                d.span.range, d.severity, d.code, d.message
+            )?;
+            for (span, note) in &d.related {
+                let path = session.path(span.source).unwrap_or_else(|| "?".into());
+                writeln!(stderr, "{path}:{:?}: note: {note}", span.range)?;
+            }
+        }
+        Ok(())
+    };
+    write().map_err(|e| e.to_string())?;
+    Ok(if report.diagnostics.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
+       downto units [--std=bundled|none] [--list-bundled] [--assume-lib LIB]... [--] [LIB=]PATH...
+       downto hir [--unit LIB.NAME] [--bodies] [--digest] [--] [LIB=]PATH...
+       downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...
+       downto lsp";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -320,6 +400,12 @@ fn main() -> ExitCode {
             });
         }
         (Some("units"), _) => match units(&args[1..]) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
+        (Some("bind"), _) => match bind(&args[1..]) {
             Ok(status) => return status,
             Err(error) => {
                 let _ = writeln!(io::stderr(), "downto: {error}");

@@ -105,6 +105,32 @@ Names are not resolved: `(apply f x)` stands for a call, an index, a slice or a 
 
 In Rust, `Session::hir` returns a `HirReport` with each unit's item tree, declaration expressions, bodies and source maps; `downto::dump::hir` prints it. The item tree holds no expressions or offsets, so an edit inside a body or an initial value leaves it equal and queries that read only the item tree do not rerun.
 
+## Resolve names
+
+```sh
+cargo run --quiet -- bind --unit work.debouncer \
+  ctx_lib=crates/downto/tests/corpus/context_lib/ctx_packages.vhd \
+  ctx_lib=crates/downto/tests/corpus/context_lib/contexts.vhd \
+  crates/downto/tests/corpus/context_lib/panel.vhd
+```
+
+`downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...` resolves every name of every unit and prints one line per name use, in source order, with the byte range and what the name denotes:
+
+```text
+work.debouncer(rtl) architecture crates/downto/tests/corpus/context_lib/panel.vhd
+  290..299 debouncer -> work.debouncer@entity
+  317..326 units_pkg -> ctx_lib.units_pkg@package
+  369..379 cycles_for -> ctx_lib.units_pkg.cycles_for@function
+  380..388 clk_freq -> work.debouncer.clk_freq@generic
+  493..497 hold -> work.debouncer(rtl).hold@constant
+  536..539 '0' -> overloaded(3)
+  679..690 rising_edge -> overloaded(3)
+```
+
+A declaration prints as its library, unit, enclosing labels and name, with its kind after `@`. Names that may denote several overloaded declarations print `overloaded(n)`; `--candidates` lists them, and the type stage chooses between them. Record elements and protected methods selected from objects print `deferred(field)`, formals of subprogram calls `formal`, and predefined attributes `predefined-attribute`. Paths, `--unit` and `--std` work as for `downto hir` and `downto units`. Diagnostics such as undeclared names (DT0206), conflicting use clauses (DT0207) and duplicate declarations (DT0208) go to stderr and make the exit status 1; the codes are listed in the [name resolution boundary](docs/spec.md#name-resolution-boundary).
+
+In Rust, `Session::resolve` returns a `BindReport` with every use and its resolution, `Session::resolution_at` the use at a byte offset and `Session::declaration_at` the defining name it denotes; `downto::dump::bind` prints a report. Resolution reads other units only through their item trees, so editing a body or an initial value re-resolves only that unit or body.
+
 ## Edit sources in memory
 
 The library's `Session` caches analysis per source ID. The host assigns stable IDs and supplies UTF-8 text. Unknown IDs return `None`.

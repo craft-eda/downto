@@ -1,0 +1,547 @@
+//! Native tests of name resolution: the corpus gate, incrementality with
+//! execution counters, incremental against fresh sessions, determinism
+//! under file permutation and robustness on mutated inputs.
+use downto::api::{BindReport, Category, Session};
+use downto::{SourceId, dump};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+mod common;
+use common::corpus::{Design, designs};
+use common::mutate::{Rng, mutations};
+
+fn session(files: &[(&str, &str, &str)]) -> Session {
+    let mut s = Session::default();
+    for (i, (path, library, text)) in files.iter().enumerate() {
+        s.set_file(SourceId(i as u32), path, library, *text);
+    }
+    s
+}
+
+fn design_files(design: &Design) -> Vec<(&str, &str, &str)> {
+    design
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+        .collect()
+}
+
+fn text(report: &BindReport) -> String {
+    let mut out = dump::bind(report, None, true);
+    for (path, d) in &report.diagnostics {
+        out.push_str(&format!(
+            "{path}:{:?}: {}: {}\n",
+            d.span.range, d.code, d.message
+        ));
+    }
+    out
+}
+
+fn resolutions(runs: &BTreeMap<&'static str, usize>) -> usize {
+    runs.get("resolve_unit").copied().unwrap_or(0) + runs.get("resolve_body").copied().unwrap_or(0)
+}
+
+/// Every corpus design resolves with no unresolved name and no resolution
+/// diagnostic, on the bundled standard libraries alone.
+#[test]
+fn corpus_resolves_completely() {
+    let mut total = dump::BindCounts::default();
+    let mut failures = Vec::new();
+    let mut table = String::new();
+    for design in &designs() {
+        let s = session(&design_files(design));
+        let units = s.units();
+        if !units.external.is_empty() {
+            failures.push(format!(
+                "{}: external units {:?}",
+                design.name, units.external
+            ));
+        }
+        let report = s.resolve(false);
+        let counts = dump::BindCounts::of(&report);
+        total.add(&counts);
+        table.push_str(&format!("{} {counts:?}\n", design.name));
+        if counts.unresolved > 0 {
+            let names: Vec<String> = report
+                .units
+                .iter()
+                .flat_map(|u| u.uses.iter().map(move |r| (u, r)))
+                .filter(|(_, r)| r.category == Category::Unresolved)
+                .map(|(u, r)| format!("{}:{:?} {}", u.path, r.range, r.name))
+                .collect();
+            failures.push(format!("{}: unresolved {names:?}", design.name));
+        }
+        if !report.diagnostics.is_empty() {
+            failures.push(format!("{}: {:?}", design.name, report.diagnostics));
+        }
+    }
+    println!("{table}TOTAL {total:?}");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(total.uses > 20_000, "{total:?}");
+}
+
+/// The bundled STD and IEEE units resolve completely too.
+#[test]
+fn bundled_libraries_resolve_completely() {
+    let s = Session::default();
+    let report = s.resolve(true);
+    let counts = dump::BindCounts::of(&report);
+    println!("bundled {counts:?}");
+    let unresolved: Vec<String> = report
+        .units
+        .iter()
+        .flat_map(|u| u.uses.iter().map(move |r| (u, r)))
+        .filter(|(_, r)| r.category == Category::Unresolved)
+        .map(|(u, r)| format!("{}:{:?} {}", u.path, r.range, r.name))
+        .collect();
+    assert!(unresolved.is_empty(), "{unresolved:?}");
+    assert!(report.bundled.is_empty(), "{:?}", report.bundled);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert!(
+        report.units.len() > 20 && counts.uses > 10_000,
+        "{counts:?}"
+    );
+}
+
+const PKG: &str = "package p is
+  constant c : integer := 5;
+  function f return integer;
+  type rec is record a : integer; end record;
+end package;
+";
+const PKG_BODY: &str = "package body p is
+  function f return integer is
+  begin
+    return c + 1;
+  end function;
+end package body;
+";
+const USER: &str = "use work.p.all;
+entity e is
+end entity;
+architecture a of e is
+  signal s : integer := c;
+  signal r : rec;
+begin
+  process
+    variable v : integer;
+  begin
+    v := f + c;
+    s <= r.a;
+    wait;
+  end process;
+end architecture;
+";
+
+fn interface_session() -> Session {
+    session(&[
+        ("p.vhd", "work", PKG),
+        ("pb.vhd", "work", PKG_BODY),
+        ("e.vhd", "work", USER),
+    ])
+}
+
+/// An initial value edited in a package re-resolves only that package; a
+/// body edited in a package body re-resolves only that body; a body edited
+/// in a user re-resolves only that body. Users of the package never re-run.
+#[test]
+fn edits_inside_a_unit_do_not_reresolve_its_users() {
+    let mut s = interface_session();
+    let first = s.resolve(false);
+    assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
+    s.take_executions();
+
+    s.set_file(SourceId(0), "p.vhd", "work", PKG.replace(":= 5", ":= 6"));
+    let r = s.resolve(false);
+    let runs = s.take_executions();
+    assert_eq!(runs.get("resolve_unit"), Some(&1), "{runs:?}");
+    assert_eq!(runs.get("resolve_body"), None, "{runs:?}");
+    assert!(!runs.contains_key("exports"), "{runs:?}");
+    assert_eq!(text(&r), text(&first));
+
+    s.set_file(
+        SourceId(1),
+        "pb.vhd",
+        "work",
+        PKG_BODY.replace("c + 1", "c + 2 - 1"),
+    );
+    s.resolve(false);
+    let runs = s.take_executions();
+    assert_eq!(runs.get("resolve_unit"), None, "{runs:?}");
+    assert_eq!(runs.get("resolve_body"), Some(&1), "{runs:?}");
+
+    s.set_file(SourceId(2), "e.vhd", "work", USER.replace("f + c", "c + f"));
+    s.resolve(false);
+    let runs = s.take_executions();
+    assert_eq!(runs.get("resolve_unit"), None, "{runs:?}");
+    assert_eq!(runs.get("resolve_body"), Some(&1), "{runs:?}");
+    // Only the edited body's own local table is rebuilt.
+    assert!(runs.get("resolve_table") <= Some(&1), "{runs:?}");
+}
+
+/// Adding the missing declaration repairs the use and its diagnostic.
+#[test]
+fn adding_a_missing_declaration_repairs_resolution() {
+    let user = USER.replace("f + c", "f + d");
+    let mut s = session(&[
+        ("p.vhd", "work", PKG),
+        ("pb.vhd", "work", PKG_BODY),
+        ("e.vhd", "work", &user),
+    ]);
+    let before = s.resolve(false);
+    assert_eq!(before.resolution.len(), 1, "{:?}", before.resolution);
+    assert_eq!(before.resolution[0].1.code, "DT0206");
+    s.set_file(
+        SourceId(0),
+        "p.vhd",
+        "work",
+        PKG.replace("  function f", "  constant d : integer := 1;\n  function f"),
+    );
+    let after = s.resolve(false);
+    assert!(after.diagnostics.is_empty(), "{:?}", after.diagnostics);
+    let d = after
+        .units
+        .iter()
+        .flat_map(|u| &u.uses)
+        .find(|u| u.name.as_str() == "d");
+    assert_eq!(d.map(|u| u.text.as_str()), Some("work.p.d@constant"));
+}
+
+/// The new API answers what the name at a position denotes.
+#[test]
+fn resolution_at_finds_the_declaration() {
+    let s = interface_session();
+    let at = USER.find("f + c").unwrap();
+    let r = s.resolution_at(SourceId(2), at).expect("a use at f");
+    assert_eq!(r.text, "work.p.f@function");
+    let target = s.declaration_at(SourceId(2), at).expect("a target");
+    assert_eq!(target.source, SourceId(0));
+    assert_eq!(&PKG[target.range], "f");
+    let field = USER.find("r.a").unwrap() + 2;
+    assert_eq!(
+        s.resolution_at(SourceId(2), field).map(|r| r.text),
+        Some("deferred(field)".to_owned())
+    );
+}
+
+/// Edits that change no declaration re-resolve at most the units and
+/// bodies of the edited file, never those of other files.
+#[test]
+fn body_edits_reresolve_only_the_edited_file() {
+    let mut rng = Rng(0xB14D_0000_0000_1235);
+    let mut failures = Vec::new();
+    for design in designs().iter().step_by(2) {
+        let mut s = session(&design_files(design));
+        s.resolve(false);
+        let hir = s.hir();
+        s.take_executions();
+        for _ in 0..4 {
+            let i = rng.below(design.files.len());
+            let file = &design.files[i];
+            let Some(edited) = common::edits::body_edits(&file.text, &mut rng, 1).pop() else {
+                continue;
+            };
+            s.set_file(
+                SourceId(i as u32),
+                &file.path,
+                &file.library,
+                edited.as_str(),
+            );
+            s.resolve(false);
+            let runs = s.take_executions();
+            let own: usize = hir
+                .units
+                .iter()
+                .filter(|u| u.file == SourceId(i as u32))
+                .map(|u| 1 + count_bodies(&u.bodies))
+                .sum();
+            if resolutions(&runs) > own {
+                failures.push(format!(
+                    "{}: editing {} re-resolved {} units and bodies, the file has {own}: {runs:?}",
+                    design.name,
+                    file.path,
+                    resolutions(&runs)
+                ));
+            }
+            s.set_file(
+                SourceId(i as u32),
+                &file.path,
+                &file.library,
+                file.text.as_str(),
+            );
+            s.resolve(false);
+            s.take_executions();
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn count_bodies(bodies: &[downto::api::HirBody]) -> usize {
+    bodies.iter().map(|b| 1 + count_bodies(&b.nested)).sum()
+}
+
+/// After random edits and mutations, an incremental session resolves like
+/// a fresh one.
+#[test]
+fn incremental_resolution_matches_fresh_sessions() {
+    let mut rng = Rng(0xFEED_BEEF_0000_0042);
+    let mut steps = 0;
+    for design in designs().iter().step_by(3) {
+        let mut s = session(&design_files(design));
+        s.resolve(false);
+        let mut texts: Vec<String> = design.files.iter().map(|f| f.text.clone()).collect();
+        for _ in 0..8 {
+            let i = rng.below(texts.len());
+            let file = &design.files[i];
+            texts[i] = match rng.below(3) {
+                0 => mutations(&texts[i], &mut rng, 1).remove(0),
+                1 => common::edits::body_edits(&texts[i], &mut rng, 1)
+                    .pop()
+                    .unwrap_or_else(|| texts[i].clone()),
+                // Restore, which repairs earlier mutations.
+                _ => file.text.clone(),
+            };
+            s.set_file(
+                SourceId(i as u32),
+                &file.path,
+                &file.library,
+                texts[i].as_str(),
+            );
+            let incremental = s.resolve(false);
+            let fresh_files: Vec<_> = design
+                .files
+                .iter()
+                .zip(&texts)
+                .map(|(f, t)| (f.path.as_str(), f.library.as_str(), t.as_str()))
+                .collect();
+            let fresh = session(&fresh_files).resolve(false);
+            assert_eq!(
+                text(&incremental),
+                text(&fresh),
+                "{} after editing {}",
+                design.name,
+                file.path
+            );
+            steps += 1;
+        }
+    }
+    assert!(steps >= 200, "{steps}");
+}
+
+/// The order in which files are given changes nothing but the file ids in
+/// diagnostics, which the dump does not show.
+#[test]
+fn resolution_is_independent_of_file_order() {
+    let mut rng = Rng(0x0DE7_0000_0000_0007);
+    for design in designs().iter().step_by(4) {
+        let files = design_files(design);
+        let expected = text(&session(&files).resolve(false));
+        for _ in 0..3 {
+            let mut permuted = files.clone();
+            for k in (1..permuted.len()).rev() {
+                permuted.swap(k, rng.below(k + 1));
+            }
+            let got = text(&session(&permuted).resolve(false));
+            assert_eq!(expected, got, "{}", design.name);
+        }
+    }
+}
+
+/// Resolving and dumping never panic on mutated corpus files and fixtures,
+/// and each input finishes quickly.
+#[test]
+fn mutated_inputs_resolve_without_panicking() {
+    let mut rng = Rng(0x0DD5_EED5_0000_0B1D);
+    let mut inputs: Vec<String> = designs()
+        .into_iter()
+        .flat_map(|d| d.files.into_iter().map(|f| f.text))
+        .collect();
+    let mut paths = Vec::new();
+    common::edits::lit_fixtures(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit/bind"),
+        &mut paths,
+    );
+    paths.sort();
+    inputs.extend(paths.iter().map(|p| std::fs::read_to_string(p).unwrap()));
+    let per_input = 20_000usize.div_ceil(inputs.len());
+    let mut s = Session::default();
+    let mut total = 0;
+    let mut slowest = Duration::ZERO;
+    for text in &inputs {
+        for m in mutations(text, &mut rng, per_input) {
+            let start = Instant::now();
+            s.set_file(SourceId(0), "m.vhd", "work", m.as_str());
+            let report = s.resolve(false);
+            let _ = dump::bind(&report, None, true);
+            slowest = slowest.max(start.elapsed());
+            total += 1;
+        }
+    }
+    assert!(total >= 20_000, "{total}");
+    assert!(
+        slowest < Duration::from_secs(2),
+        "slowest input took {slowest:?}"
+    );
+}
+
+/// Long chains of names, attributes, calls and operators resolve on a small
+/// stack and in linear time.
+#[test]
+fn long_chains_resolve_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let deep = 20_000;
+            let head = "package p is constant c : integer := 1; \
+                        function f (x : integer) return integer; end;\n\
+                        use work.p.all;\nentity e is end;\narchitecture a of e is\n";
+            let cases = [
+                format!("constant s : integer := c{};", " + c".repeat(deep)),
+                format!("constant s : integer := work.p.c{};", ".x".repeat(deep)),
+                format!("constant s : integer := c{};", "'high".repeat(deep)),
+                format!("constant s : integer := f{};", "(1)".repeat(deep)),
+            ];
+            for case in &cases {
+                let src = format!("{head}{case}\nbegin end;\n");
+                let start = Instant::now();
+                let report = session(&[("e.vhd", "work", &src)]).resolve(false);
+                let _ = dump::bind(&report, None, false);
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "{:?}",
+                    start.elapsed()
+                );
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn body_edits_end_without_places_to_edit() {
+    let mut rng = common::mutate::Rng(7);
+    for text in ["", "entity e is end;", "package p is end;"] {
+        assert!(common::edits::body_edits(text, &mut rng, 3).is_empty());
+    }
+    let some = common::edits::body_edits("entity e is end;\nentity f is end;\n", &mut rng, 3);
+    assert_eq!(some.len(), 3);
+}
+
+/// Many use clauses in one region: each clause is resolved once, against
+/// the imports of the clauses before it, and every later name shares one
+/// import scan.
+#[test]
+fn use_clauses_of_one_region_scale_linearly() {
+    let n = 10_000;
+    let mut src = String::from(
+        "package p is constant k : integer := 1; end package;\n\
+         entity e is end;\narchitecture a of e is\n",
+    );
+    for _ in 0..n {
+        src.push_str("  use work.p.all;\n");
+    }
+    for i in 0..100 {
+        src.push_str(&format!("  constant c{i} : integer := k;\n"));
+    }
+    src.push_str("begin end;\n");
+    let s = session(&[("e.vhd", "work", &src)]);
+    s.take_executions();
+    let start = Instant::now();
+    let report = s.resolve(false);
+    let elapsed = start.elapsed();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let runs = s.take_executions();
+    // The region's clauses once, plus the prefix before them for the
+    // names of the clauses' own frames.
+    assert!(runs.get("region_imports") <= Some(&8), "{runs:?}");
+    assert!(runs.get("imported") <= Some(&8), "{runs:?}");
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+}
+
+/// One overload set used many times: the candidates are collected once per
+/// region and name, and described once.
+#[test]
+fn an_overload_set_is_collected_once_per_region() {
+    let (set, uses) = (200, 2_000);
+    let mut src = String::from("package p is\n");
+    for i in 0..set {
+        src.push_str(&format!(
+            "  type t{i} is range 0 to 1;\n  function f (x : t{i}) return integer;\n"
+        ));
+    }
+    src.push_str("end package;\nuse work.p.all;\nentity e is end;\narchitecture a of e is\n");
+    for i in 0..uses {
+        src.push_str(&format!("  constant c{i} : integer := f(0);\n"));
+    }
+    src.push_str("begin end;\n");
+    let s = session(&[("e.vhd", "work", &src)]);
+    s.take_executions();
+    let start = Instant::now();
+    let report = s.resolve(false);
+    let elapsed = start.elapsed();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let overloaded = report
+        .units
+        .iter()
+        .flat_map(|u| &u.uses)
+        .filter(|u| u.name.as_str() == "f")
+        .inspect(|u| assert_eq!(u.candidates.len(), set))
+        .count();
+    assert_eq!(overloaded, uses);
+    let runs = s.take_executions();
+    // Scans per region and name, independent of the number of uses: the
+    // package's own subprogram regions account for the rest.
+    assert!(runs.get("imported") <= Some(&(4 * set)), "{runs:?}");
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
+/// Declaring something new in a package that its users do not name
+/// changes no result they read: their resolution is not repeated. A
+/// declaration of a name they do use re-resolves them.
+#[test]
+fn unrelated_declarations_do_not_reresolve_users() {
+    let mut s = interface_session();
+    let first = s.resolve(false);
+    assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
+    s.take_executions();
+
+    let added = PKG.replace(
+        "  function f return integer;\n",
+        "  constant unrelated : integer := 1;\n  function f return integer;\n",
+    );
+    s.set_file(SourceId(0), "p.vhd", "work", added.clone());
+    let r = s.resolve(false);
+    let runs = s.take_executions();
+    // The package, whose declarations moved, and its body, which sees the
+    // package's declarations directly. The user of the package, which
+    // reaches it only through a use clause, does not re-run.
+    assert_eq!(runs.get("resolve_unit"), Some(&2), "{runs:?}");
+    assert_eq!(runs.get("resolve_body"), None, "{runs:?}");
+    let user = |r: &downto::api::BindReport| {
+        r.units
+            .iter()
+            .filter(|u| u.path.as_ref() == "e.vhd")
+            .flat_map(|u| u.uses.iter().map(|x| x.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(user(&r), user(&first));
+
+    // Without the body, only the package re-runs.
+    let mut alone = session(&[("p.vhd", "work", PKG), ("e.vhd", "work", USER)]);
+    alone.resolve(false);
+    alone.take_executions();
+    alone.set_file(SourceId(0), "p.vhd", "work", added);
+    alone.resolve(false);
+    let runs = alone.take_executions();
+    assert_eq!(runs.get("resolve_unit"), Some(&1), "{runs:?}");
+
+    let overload = PKG.replace(
+        "  function f return integer;\n",
+        "  function f return integer;\n  function f return boolean;\n",
+    );
+    s.set_file(SourceId(0), "p.vhd", "work", overload);
+    s.resolve(false);
+    let runs = s.take_executions();
+    assert!(runs.get("resolve_body") >= Some(&1), "{runs:?}");
+}
