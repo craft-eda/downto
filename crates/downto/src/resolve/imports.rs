@@ -11,7 +11,7 @@ use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::hir::{DeclKind, EntryKind, ItemTree, RegionId, Seg};
 use crate::index::{Expect, UnitKind, UnitLookup, UnitSource, lookup_unit};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// Something declarations can be selected from by a use clause or an
@@ -303,6 +303,7 @@ pub fn region_imports_query(
 ) -> Arc<RegionImports> {
     db.note_execution("region_imports");
     let mut out = RegionImports::default();
+    let mut seen = OwnIndex::default();
     let it = items(db, scope.arena);
     let tree = it.tree();
     let Some(region) = tree.regions.get(scope.region.0 as usize) else {
@@ -401,6 +402,7 @@ pub fn region_imports_query(
                 checked,
                 first_library: false,
                 out: &mut out,
+                seen: &mut seen,
             };
             if clause.context {
                 use_clause.context_reference(segs, &site);
@@ -449,6 +451,21 @@ struct UseClause<'a> {
     /// The first segment denotes a library.
     first_library: bool,
     out: &'a mut RegionImports,
+    seen: &'a mut OwnIndex,
+}
+
+/// What the imports of a region so far make visible without selecting
+/// from a container, by name: what a later clause needs to resolve a first
+/// segment that a declaration of the region already denotes, without
+/// scanning every earlier clause.
+#[derive(Default)]
+pub(crate) struct OwnIndex {
+    /// Positions of library clauses of referenced contexts, by name.
+    pub libraries: HashMap<Name, Vec<Pos>>,
+    /// The first clause that failed to resolve its `.all`.
+    pub unknown_all: Option<Pos>,
+    /// The first failed clause for each name it would have selected.
+    pub unknown_items: HashMap<Name, Pos>,
 }
 
 impl UseClause<'_> {
@@ -475,7 +492,7 @@ impl UseClause<'_> {
             self.project,
             self.frames,
             name,
-            Some((self.scope, &self.out.imports)),
+            Some((self.scope, &self.out.imports, &*self.seen)),
         );
         let defs = v.candidates();
         // The index checks library names only; resolution owns every other
@@ -638,6 +655,21 @@ impl UseClause<'_> {
     }
 
     fn push(&mut self, kind: ImportKind) {
+        match &kind {
+            ImportKind::Library(l) => self
+                .seen
+                .libraries
+                .entry(l.clone())
+                .or_default()
+                .push(self.pos),
+            ImportKind::Unknown(None) => {
+                self.seen.unknown_all.get_or_insert(self.pos);
+            }
+            ImportKind::Unknown(Some(n)) => {
+                self.seen.unknown_items.entry(n.clone()).or_insert(self.pos);
+            }
+            _ => {}
+        }
         self.out.imports.push(Import {
             pos: self.pos,
             kind,
@@ -742,7 +774,7 @@ impl UseClause<'_> {
             self.project,
             self.frames,
             lib,
-            Some((self.scope, &self.out.imports)),
+            Some((self.scope, &self.out.imports, &*self.seen)),
         );
         let library = match v.candidates().as_slice() {
             [Def::Library(l)] => l.clone(),

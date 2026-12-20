@@ -2,7 +2,7 @@
 //! selected name denotes given its prefix (LRM 8.3).
 use super::data::{decl_target, items, unit_kind};
 use super::imports::{
-    Container, Import, ImportKind, exported, imports_before, region_imports_query,
+    Container, Import, ImportKind, exported, exports, imports_before, region_imports_query,
 };
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, table};
@@ -11,7 +11,7 @@ use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::hir::{BodyId, DeclId, DeclKind, ItemTree, Owner, Src};
 use crate::index::{Expect, UnitKind, UnitLookup, lookup_unit};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// The declarations a simple name may denote at a place, by how they became
@@ -391,7 +391,7 @@ pub(crate) fn lookup(
     project: Project,
     frames: &[Frame],
     name: &Name,
-    own: Option<(ScopeId, &[Import])>,
+    own: Option<(ScopeId, &[Import], &super::imports::OwnIndex)>,
 ) -> Visible {
     let mut v = Visible::default();
     let mut stopped = false;
@@ -406,11 +406,29 @@ pub(crate) fn lookup(
         let items = frame_items(db, frame, name);
         let held;
         let scanned = match own {
-            Some((s, list)) if s == frame.scope => {
+            Some((s, list, seen)) if s == frame.scope => {
                 // Candidates only when no declaration of the region stops
-                // the search here.
+                // the search here; otherwise the index of library clauses
+                // and failed clauses answers without a scan.
                 let local = !items.iter().all(|i| i.overloadable);
-                held = Arc::new(scan_imports(db, project, list, frame.pos, name, !local));
+                held = Arc::new(if local {
+                    let before = |p: &Pos| *p < frame.pos;
+                    Imported {
+                        libraries: seen
+                            .libraries
+                            .get(name)
+                            .into_iter()
+                            .flatten()
+                            .filter(|p| before(p))
+                            .map(|p| (*p, Def::Library(name.clone())))
+                            .collect(),
+                        unknown: seen.unknown_all.as_ref().is_some_and(before)
+                            || seen.unknown_items.get(name).is_some_and(before),
+                        ..Imported::default()
+                    }
+                } else {
+                    scan_imports(db, project, list, frame.pos, name, true)
+                });
                 &held
             }
             _ => {
@@ -549,14 +567,115 @@ pub fn imported_query(
 ) -> Arc<Imported> {
     db.note_execution("imported");
     let imports = region_imports_query(db, project, scope, upto);
+    let providers = providers_query(db, project, scope, upto, name.clone());
     Arc::new(scan_imports(
         db,
         project,
-        &imports.imports,
+        providers.iter().map(|&i| &imports.imports[i as usize]),
         Pos::END,
         &name,
         true,
     ))
+}
+
+/// For each name, the use clauses among the first `upto` of a region that
+/// can make it visible, so that looking a name up visits those alone
+/// rather than every clause: a region using many packages resolves each
+/// name in time independent of their number.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Providers {
+    /// Indices of the clauses that can make each name visible, in order.
+    by_name: HashMap<Name, Vec<u32>>,
+    /// Clauses that can make any name visible: `use lib.all` and clauses
+    /// that did not resolve.
+    any: Vec<u32>,
+}
+
+#[salsa::tracked(returns(clone), cycle_result = providers_index_cycle)]
+pub fn providers_index_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    upto: u32,
+) -> Arc<Providers> {
+    db.note_execution("providers index");
+    let imports = region_imports_query(db, project, scope, upto);
+    let mut out = Providers::default();
+    for (i, import) in imports.imports.iter().enumerate() {
+        let i = u32::try_from(i).unwrap_or(u32::MAX);
+        let mut add = |n: &Name| {
+            let list = out.by_name.entry(n.clone()).or_default();
+            if list.last() != Some(&i) {
+                list.push(i);
+            }
+        };
+        match &import.kind {
+            ImportKind::All(c) => {
+                for n in exports(db, project, c.clone()).names.keys() {
+                    add(n);
+                }
+            }
+            ImportKind::Item(c, item) => {
+                add(item);
+                if let Some(extras) = exports(db, project, c.clone()).extras.get(item) {
+                    for n in extras.keys() {
+                        add(n);
+                    }
+                }
+            }
+            ImportKind::Unit(_, n) | ImportKind::Library(n) | ImportKind::Unknown(Some(n)) => {
+                add(n)
+            }
+            ImportKind::LibraryAll(_) | ImportKind::Unknown(None) => out.any.push(i),
+        }
+    }
+    Arc::new(out)
+}
+
+fn providers_index_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _scope: ScopeId,
+    _upto: u32,
+) -> Arc<Providers> {
+    Arc::default()
+}
+
+/// The clauses that can make `name` visible, in order: a name's lookups
+/// depend on its own providers alone, so a declaration added to a used
+/// package re-runs only the lookups of its name.
+#[salsa::tracked(returns(clone), cycle_result = providers_cycle)]
+pub fn providers_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    upto: u32,
+    name: Name,
+) -> Arc<[u32]> {
+    let index = providers_index_query(db, project, scope, upto);
+    let mut out: Vec<u32> = index
+        .by_name
+        .get(&name)
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+    out.extend(index.any.iter().copied());
+    out.sort_unstable();
+    out.dedup();
+    Arc::from(out)
+}
+
+fn providers_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _scope: ScopeId,
+    _upto: u32,
+    _name: Name,
+) -> Arc<[u32]> {
+    Arc::from([])
 }
 
 fn imported_cycle(
@@ -570,17 +689,17 @@ fn imported_cycle(
     Arc::default()
 }
 
-fn scan_imports(
+fn scan_imports<'i>(
     db: &dyn Db,
     project: Project,
-    imports: &[Import],
+    imports: impl IntoIterator<Item = &'i Import>,
     before: Pos,
     name: &Name,
     candidates: bool,
 ) -> Imported {
     let mut out = Imported::default();
     let mut defs = Vec::new();
-    for import in imports.iter().filter(|i| i.pos < before) {
+    for import in imports.into_iter().filter(|i| i.pos < before) {
         match &import.kind {
             ImportKind::Library(lib) if lib == name => {
                 out.libraries.push((import.pos, Def::Library(lib.clone())));

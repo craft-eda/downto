@@ -460,6 +460,52 @@ fn use_clauses_of_one_region_scale_linearly() {
     assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
 }
 
+/// Use clauses of many distinct packages in one region: each clause's
+/// prefix resolves without scanning the packages of the clauses before it,
+/// so the work grows linearly with the number of packages.
+#[test]
+fn use_clauses_of_distinct_packages_scale_linearly() {
+    let steps = |n: usize| {
+        let mut files = Vec::new();
+        let mut user = String::new();
+        for i in 0..n {
+            files.push((
+                format!("p{i}.vhd"),
+                format!("package p{i} is constant k{i} : integer := {i}; end package;\n"),
+            ));
+            user.push_str(&format!("use work.p{i}.all;\n"));
+        }
+        user.push_str("entity e is end;\narchitecture a of e is\n");
+        // A use of every tenth package: the names grow with the packages.
+        for i in (0..n).step_by(10) {
+            user.push_str(&format!("  constant c{i} : integer := k{i};\n"));
+        }
+        user.push_str("begin end;\n");
+        files.push(("e.vhd".to_owned(), user));
+        let list: Vec<(&str, &str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), "work", t.as_str()))
+            .collect();
+        let s = session(&list);
+        s.take_executions();
+        let start = Instant::now();
+        let report = s.resolve(false);
+        let elapsed = start.elapsed();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let runs = s.take_executions();
+        let total: usize = runs.values().sum();
+        (total, runs, elapsed)
+    };
+    let (small, small_runs, _) = steps(500);
+    let (large, large_runs, elapsed) = steps(2_000);
+    // Four times the packages: about four times the query executions.
+    assert!(
+        large <= small * 5,
+        "{small} executions for 500 packages, {large} for 2000\n{small_runs:?}\n{large_runs:?}"
+    );
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
 /// One overload set used many times: the candidates are collected once per
 /// region and name, and described once.
 #[test]

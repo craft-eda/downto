@@ -103,6 +103,8 @@ impl Default for Database {
                 .ingredient::<resolve::resolve_name_query>()
                 .ingredient::<resolve::alias_members_query>()
                 .ingredient::<resolve::imported_query>()
+                .ingredient::<resolve::providers_index_query>()
+                .ingredient::<resolve::providers_query>()
                 .ingredient::<resolve::decl_kind_query>()
                 .ingredient::<resolve::spec_tokens_query>()
                 .ingredient::<resolve::instantiated_query>()

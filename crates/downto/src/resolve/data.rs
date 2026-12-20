@@ -73,8 +73,27 @@ pub(crate) fn exprs(db: &dyn Db, arena: Arena) -> Exprs {
     }
 }
 
-pub(crate) fn stub(db: &dyn Db, unit: UnitSource) -> Option<UnitStub> {
-    file_units(db, unit.file).get(unit.ast).cloned()
+/// A unit's summary, shared with its file's: cloning it per use would
+/// copy its whole context clause.
+pub(crate) struct Stub {
+    units: Arc<crate::index::FileUnits>,
+    ast: crate::index::FileAstId,
+}
+
+impl std::ops::Deref for Stub {
+    type Target = UnitStub;
+    fn deref(&self) -> &UnitStub {
+        self.units.get(self.ast).expect("the unit was found")
+    }
+}
+
+pub(crate) fn stub(db: &dyn Db, unit: UnitSource) -> Option<Stub> {
+    let units = file_units(db, unit.file);
+    units.get(unit.ast)?;
+    Some(Stub {
+        units,
+        ast: unit.ast,
+    })
 }
 
 pub(crate) fn unit_kind(db: &dyn Db, unit: UnitSource) -> Option<UnitKind> {
