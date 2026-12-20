@@ -1,0 +1,72 @@
+architecture a of e is
+begin
+  g: for i in 0 to n - 1 generate
+    y(i) <= a(i) and b(i);
+  end generate g;
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..107
+-- CHECK-NEXT: ForGenerate@31..107
+-- CHECK-NEXT: Label@31..33
+-- CHECK-NEXT: DefiningName@31..32
+-- CHECK-NEXT: Identifier@31..32 g
+-- CHECK-NEXT: Colon@32..33 :
+-- CHECK-NEXT: For@34..37 for
+-- CHECK-NEXT: ParameterSpecification@38..53
+-- CHECK-NEXT: DefiningName@38..39
+-- CHECK-NEXT: Identifier@38..39 i
+-- CHECK-NEXT: In@40..42 in
+-- CHECK-NEXT: RangeExpr@43..53
+-- CHECK-NEXT: Literal@43..44
+-- CHECK-NEXT: DecimalLiteral@43..44 0
+-- CHECK-NEXT: To@45..47 to
+-- CHECK-NEXT: BinaryExpr@48..53
+-- CHECK-NEXT: SimpleName@48..49
+-- CHECK-NEXT: Identifier@48..49 n
+-- CHECK-NEXT: Minus@50..51 -
+-- CHECK-NEXT: Literal@52..53
+-- CHECK-NEXT: DecimalLiteral@52..53 1
+-- CHECK-NEXT: Generate@54..62 generate
+-- CHECK-NEXT: GenerateStatementBody@67..89
+-- CHECK-NEXT: ConcurrentStatements@67..89
+-- CHECK-NEXT: ConcurrentSimpleSignalAssignment@67..89
+-- CHECK-NEXT: Application@67..71
+-- CHECK-NEXT: SimpleName@67..68
+-- CHECK-NEXT: Identifier@67..68 y
+-- CHECK-NEXT: AssociationList@68..71
+-- CHECK-NEXT: LeftParen@68..69 (
+-- CHECK-NEXT: AssociationElement@69..70
+-- CHECK-NEXT: SimpleName@69..70
+-- CHECK-NEXT: Identifier@69..70 i
+-- CHECK-NEXT: RightParen@70..71 )
+-- CHECK-NEXT: LessEqual@72..74 <=
+-- CHECK-NEXT: Waveform@75..88
+-- CHECK-NEXT: WaveformElement@75..88
+-- CHECK-NEXT: BinaryExpr@75..88
+-- CHECK-NEXT: Application@75..79
+-- CHECK-NEXT: SimpleName@75..76
+-- CHECK-NEXT: Identifier@75..76 a
+-- CHECK-NEXT: AssociationList@76..79
+-- CHECK-NEXT: LeftParen@76..77 (
+-- CHECK-NEXT: AssociationElement@77..78
+-- CHECK-NEXT: SimpleName@77..78
+-- CHECK-NEXT: Identifier@77..78 i
+-- CHECK-NEXT: RightParen@78..79 )
+-- CHECK-NEXT: And@80..83 and
+-- CHECK-NEXT: Application@84..88
+-- CHECK-NEXT: SimpleName@84..85
+-- CHECK-NEXT: Identifier@84..85 b
+-- CHECK-NEXT: AssociationList@85..88
+-- CHECK-NEXT: LeftParen@85..86 (
+-- CHECK-NEXT: AssociationElement@86..87
+-- CHECK-NEXT: SimpleName@86..87
+-- CHECK-NEXT: Identifier@86..87 i
+-- CHECK-NEXT: RightParen@87..88 )
+-- CHECK-NEXT: Semicolon@88..89 ;
+-- CHECK-NEXT: End@92..95 end
+-- CHECK-NEXT: Generate@96..104 generate
+-- CHECK-NEXT: ClosingName@105..106
+-- CHECK-NEXT: Identifier@105..106 g
+-- CHECK-NEXT: Semicolon@106..107 ;

@@ -1,0 +1,110 @@
+architecture a of e is
+begin
+  u1: adder port map (x, y, z);
+  u2: reg generic map (n => 4) port map (clk => clk, d => d, q => open);
+  u3: lib.pkg.cell port map (a);
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..166
+-- CHECK-NEXT: ComponentInstantiation@31..60
+-- CHECK-NEXT: Label@31..34
+-- CHECK-NEXT: DefiningName@31..33
+-- CHECK-NEXT: Identifier@31..33 u1
+-- CHECK-NEXT: Colon@33..34 :
+-- CHECK-NEXT: InstantiatedUnit@35..40
+-- CHECK-NEXT: SimpleName@35..40
+-- CHECK-NEXT: Identifier@35..40 adder
+-- CHECK-NEXT: PortMapAspect@41..59
+-- CHECK-NEXT: Port@41..45 port
+-- CHECK-NEXT: Map@46..49 map
+-- CHECK-NEXT: AssociationList@50..59
+-- CHECK-NEXT: LeftParen@50..51 (
+-- CHECK-NEXT: AssociationElement@51..52
+-- CHECK-NEXT: SimpleName@51..52
+-- CHECK-NEXT: Identifier@51..52 x
+-- CHECK-NEXT: Comma@52..53 ,
+-- CHECK-NEXT: AssociationElement@54..55
+-- CHECK-NEXT: SimpleName@54..55
+-- CHECK-NEXT: Identifier@54..55 y
+-- CHECK-NEXT: Comma@55..56 ,
+-- CHECK-NEXT: AssociationElement@57..58
+-- CHECK-NEXT: SimpleName@57..58
+-- CHECK-NEXT: Identifier@57..58 z
+-- CHECK-NEXT: RightParen@58..59 )
+-- CHECK-NEXT: Semicolon@59..60 ;
+-- CHECK-NEXT: ComponentInstantiation@63..133
+-- CHECK-NEXT: Label@63..66
+-- CHECK-NEXT: DefiningName@63..65
+-- CHECK-NEXT: Identifier@63..65 u2
+-- CHECK-NEXT: Colon@65..66 :
+-- CHECK-NEXT: InstantiatedUnit@67..70
+-- CHECK-NEXT: SimpleName@67..70
+-- CHECK-NEXT: Identifier@67..70 reg
+-- CHECK-NEXT: GenericMapAspect@71..91
+-- CHECK-NEXT: Generic@71..78 generic
+-- CHECK-NEXT: Map@79..82 map
+-- CHECK-NEXT: AssociationList@83..91
+-- CHECK-NEXT: LeftParen@83..84 (
+-- CHECK-NEXT: AssociationElement@84..90
+-- CHECK-NEXT: Formal@84..85
+-- CHECK-NEXT: SimpleName@84..85
+-- CHECK-NEXT: Identifier@84..85 n
+-- CHECK-NEXT: Arrow@86..88 =>
+-- CHECK-NEXT: Literal@89..90
+-- CHECK-NEXT: DecimalLiteral@89..90 4
+-- CHECK-NEXT: RightParen@90..91 )
+-- CHECK-NEXT: PortMapAspect@92..132
+-- CHECK-NEXT: Port@92..96 port
+-- CHECK-NEXT: Map@97..100 map
+-- CHECK-NEXT: AssociationList@101..132
+-- CHECK-NEXT: LeftParen@101..102 (
+-- CHECK-NEXT: AssociationElement@102..112
+-- CHECK-NEXT: Formal@102..105
+-- CHECK-NEXT: SimpleName@102..105
+-- CHECK-NEXT: Identifier@102..105 clk
+-- CHECK-NEXT: Arrow@106..108 =>
+-- CHECK-NEXT: SimpleName@109..112
+-- CHECK-NEXT: Identifier@109..112 clk
+-- CHECK-NEXT: Comma@112..113 ,
+-- CHECK-NEXT: AssociationElement@114..120
+-- CHECK-NEXT: Formal@114..115
+-- CHECK-NEXT: SimpleName@114..115
+-- CHECK-NEXT: Identifier@114..115 d
+-- CHECK-NEXT: Arrow@116..118 =>
+-- CHECK-NEXT: SimpleName@119..120
+-- CHECK-NEXT: Identifier@119..120 d
+-- CHECK-NEXT: Comma@120..121 ,
+-- CHECK-NEXT: AssociationElement@122..131
+-- CHECK-NEXT: Formal@122..123
+-- CHECK-NEXT: SimpleName@122..123
+-- CHECK-NEXT: Identifier@122..123 q
+-- CHECK-NEXT: Arrow@124..126 =>
+-- CHECK-NEXT: Open@127..131 open
+-- CHECK-NEXT: RightParen@131..132 )
+-- CHECK-NEXT: Semicolon@132..133 ;
+-- CHECK-NEXT: ComponentInstantiation@136..166
+-- CHECK-NEXT: Label@136..139
+-- CHECK-NEXT: DefiningName@136..138
+-- CHECK-NEXT: Identifier@136..138 u3
+-- CHECK-NEXT: Colon@138..139 :
+-- CHECK-NEXT: InstantiatedUnit@140..152
+-- CHECK-NEXT: SelectedName@140..152
+-- CHECK-NEXT: SelectedName@140..147
+-- CHECK-NEXT: SimpleName@140..143
+-- CHECK-NEXT: Identifier@140..143 lib
+-- CHECK-NEXT: Dot@143..144 .
+-- CHECK-NEXT: Identifier@144..147 pkg
+-- CHECK-NEXT: Dot@147..148 .
+-- CHECK-NEXT: Identifier@148..152 cell
+-- CHECK-NEXT: PortMapAspect@153..165
+-- CHECK-NEXT: Port@153..157 port
+-- CHECK-NEXT: Map@158..161 map
+-- CHECK-NEXT: AssociationList@162..165
+-- CHECK-NEXT: LeftParen@162..163 (
+-- CHECK-NEXT: AssociationElement@163..164
+-- CHECK-NEXT: SimpleName@163..164
+-- CHECK-NEXT: Identifier@163..164 a
+-- CHECK-NEXT: RightParen@164..165 )
+-- CHECK-NEXT: Semicolon@165..166 ;

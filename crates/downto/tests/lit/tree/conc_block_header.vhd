@@ -1,0 +1,129 @@
+architecture a of e is
+begin
+  inner: block is
+    generic (n : natural := 4);
+    generic map (n => 8);
+    port (i : in bit; o : out bit);
+    port map (i => x, o => y);
+    signal t : bit;
+  begin
+    o <= i;
+  end block inner;
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..230
+-- CHECK-NEXT: BlockStatement@31..230
+-- CHECK-NEXT: Label@31..37
+-- CHECK-NEXT: DefiningName@31..36
+-- CHECK-NEXT: Identifier@31..36 inner
+-- CHECK-NEXT: Colon@36..37 :
+-- CHECK-NEXT: Block@38..43 block
+-- CHECK-NEXT: Is@44..46 is
+-- CHECK-NEXT: BlockHeader@51..171
+-- CHECK-NEXT: GenericClause@51..78
+-- CHECK-NEXT: Generic@51..58 generic
+-- CHECK-NEXT: InterfaceList@59..77
+-- CHECK-NEXT: LeftParen@59..60 (
+-- CHECK-NEXT: InterfaceObjectDeclaration@60..76
+-- CHECK-NEXT: IdentifierList@60..61
+-- CHECK-NEXT: DefiningName@60..61
+-- CHECK-NEXT: Identifier@60..61 n
+-- CHECK-NEXT: Colon@62..63 :
+-- CHECK-NEXT: SubtypeIndication@64..71
+-- CHECK-NEXT: SimpleName@64..71
+-- CHECK-NEXT: Identifier@64..71 natural
+-- CHECK-NEXT: Assign@72..74 :=
+-- CHECK-NEXT: Literal@75..76
+-- CHECK-NEXT: DecimalLiteral@75..76 4
+-- CHECK-NEXT: RightParen@76..77 )
+-- CHECK-NEXT: Semicolon@77..78 ;
+-- CHECK-NEXT: GenericMapAspect@83..103
+-- CHECK-NEXT: Generic@83..90 generic
+-- CHECK-NEXT: Map@91..94 map
+-- CHECK-NEXT: AssociationList@95..103
+-- CHECK-NEXT: LeftParen@95..96 (
+-- CHECK-NEXT: AssociationElement@96..102
+-- CHECK-NEXT: Formal@96..97
+-- CHECK-NEXT: SimpleName@96..97
+-- CHECK-NEXT: Identifier@96..97 n
+-- CHECK-NEXT: Arrow@98..100 =>
+-- CHECK-NEXT: Literal@101..102
+-- CHECK-NEXT: DecimalLiteral@101..102 8
+-- CHECK-NEXT: RightParen@102..103 )
+-- CHECK-NEXT: Semicolon@103..104 ;
+-- CHECK-NEXT: PortClause@109..140
+-- CHECK-NEXT: Port@109..113 port
+-- CHECK-NEXT: InterfaceList@114..139
+-- CHECK-NEXT: LeftParen@114..115 (
+-- CHECK-NEXT: InterfaceObjectDeclaration@115..125
+-- CHECK-NEXT: IdentifierList@115..116
+-- CHECK-NEXT: DefiningName@115..116
+-- CHECK-NEXT: Identifier@115..116 i
+-- CHECK-NEXT: Colon@117..118 :
+-- CHECK-NEXT: In@119..121 in
+-- CHECK-NEXT: SubtypeIndication@122..125
+-- CHECK-NEXT: SimpleName@122..125
+-- CHECK-NEXT: Identifier@122..125 bit
+-- CHECK-NEXT: Semicolon@125..126 ;
+-- CHECK-NEXT: InterfaceObjectDeclaration@127..138
+-- CHECK-NEXT: IdentifierList@127..128
+-- CHECK-NEXT: DefiningName@127..128
+-- CHECK-NEXT: Identifier@127..128 o
+-- CHECK-NEXT: Colon@129..130 :
+-- CHECK-NEXT: Out@131..134 out
+-- CHECK-NEXT: SubtypeIndication@135..138
+-- CHECK-NEXT: SimpleName@135..138
+-- CHECK-NEXT: Identifier@135..138 bit
+-- CHECK-NEXT: RightParen@138..139 )
+-- CHECK-NEXT: Semicolon@139..140 ;
+-- CHECK-NEXT: PortMapAspect@145..170
+-- CHECK-NEXT: Port@145..149 port
+-- CHECK-NEXT: Map@150..153 map
+-- CHECK-NEXT: AssociationList@154..170
+-- CHECK-NEXT: LeftParen@154..155 (
+-- CHECK-NEXT: AssociationElement@155..161
+-- CHECK-NEXT: Formal@155..156
+-- CHECK-NEXT: SimpleName@155..156
+-- CHECK-NEXT: Identifier@155..156 i
+-- CHECK-NEXT: Arrow@157..159 =>
+-- CHECK-NEXT: SimpleName@160..161
+-- CHECK-NEXT: Identifier@160..161 x
+-- CHECK-NEXT: Comma@161..162 ,
+-- CHECK-NEXT: AssociationElement@163..169
+-- CHECK-NEXT: Formal@163..164
+-- CHECK-NEXT: SimpleName@163..164
+-- CHECK-NEXT: Identifier@163..164 o
+-- CHECK-NEXT: Arrow@165..167 =>
+-- CHECK-NEXT: SimpleName@168..169
+-- CHECK-NEXT: Identifier@168..169 y
+-- CHECK-NEXT: RightParen@169..170 )
+-- CHECK-NEXT: Semicolon@170..171 ;
+-- CHECK-NEXT: DeclarativePart@176..191
+-- CHECK-NEXT: SignalDeclaration@176..191
+-- CHECK-NEXT: Signal@176..182 signal
+-- CHECK-NEXT: IdentifierList@183..184
+-- CHECK-NEXT: DefiningName@183..184
+-- CHECK-NEXT: Identifier@183..184 t
+-- CHECK-NEXT: Colon@185..186 :
+-- CHECK-NEXT: SubtypeIndication@187..190
+-- CHECK-NEXT: SimpleName@187..190
+-- CHECK-NEXT: Identifier@187..190 bit
+-- CHECK-NEXT: Semicolon@190..191 ;
+-- CHECK-NEXT: Begin@194..199 begin
+-- CHECK-NEXT: ConcurrentStatements@204..211
+-- CHECK-NEXT: ConcurrentSimpleSignalAssignment@204..211
+-- CHECK-NEXT: SimpleName@204..205
+-- CHECK-NEXT: Identifier@204..205 o
+-- CHECK-NEXT: LessEqual@206..208 <=
+-- CHECK-NEXT: Waveform@209..210
+-- CHECK-NEXT: WaveformElement@209..210
+-- CHECK-NEXT: SimpleName@209..210
+-- CHECK-NEXT: Identifier@209..210 i
+-- CHECK-NEXT: Semicolon@210..211 ;
+-- CHECK-NEXT: End@214..217 end
+-- CHECK-NEXT: Block@218..223 block
+-- CHECK-NEXT: ClosingName@224..229
+-- CHECK-NEXT: Identifier@224..229 inner
+-- CHECK-NEXT: Semicolon@229..230 ;

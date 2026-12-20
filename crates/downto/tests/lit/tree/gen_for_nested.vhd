@@ -1,0 +1,97 @@
+architecture a of e is
+begin
+  rows: for r in 0 to 3 generate
+    cols: for c in 0 to 3 generate
+      cell: entity work.pe port map (x => m(r, c));
+    end generate cols;
+  end generate rows;
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..192
+-- CHECK-NEXT: ForGenerate@31..192
+-- CHECK-NEXT: Label@31..36
+-- CHECK-NEXT: DefiningName@31..35
+-- CHECK-NEXT: Identifier@31..35 rows
+-- CHECK-NEXT: Colon@35..36 :
+-- CHECK-NEXT: For@37..40 for
+-- CHECK-NEXT: ParameterSpecification@41..52
+-- CHECK-NEXT: DefiningName@41..42
+-- CHECK-NEXT: Identifier@41..42 r
+-- CHECK-NEXT: In@43..45 in
+-- CHECK-NEXT: RangeExpr@46..52
+-- CHECK-NEXT: Literal@46..47
+-- CHECK-NEXT: DecimalLiteral@46..47 0
+-- CHECK-NEXT: To@48..50 to
+-- CHECK-NEXT: Literal@51..52
+-- CHECK-NEXT: DecimalLiteral@51..52 3
+-- CHECK-NEXT: Generate@53..61 generate
+-- CHECK-NEXT: GenerateStatementBody@66..171
+-- CHECK-NEXT: ConcurrentStatements@66..171
+-- CHECK-NEXT: ForGenerate@66..171
+-- CHECK-NEXT: Label@66..71
+-- CHECK-NEXT: DefiningName@66..70
+-- CHECK-NEXT: Identifier@66..70 cols
+-- CHECK-NEXT: Colon@70..71 :
+-- CHECK-NEXT: For@72..75 for
+-- CHECK-NEXT: ParameterSpecification@76..87
+-- CHECK-NEXT: DefiningName@76..77
+-- CHECK-NEXT: Identifier@76..77 c
+-- CHECK-NEXT: In@78..80 in
+-- CHECK-NEXT: RangeExpr@81..87
+-- CHECK-NEXT: Literal@81..82
+-- CHECK-NEXT: DecimalLiteral@81..82 0
+-- CHECK-NEXT: To@83..85 to
+-- CHECK-NEXT: Literal@86..87
+-- CHECK-NEXT: DecimalLiteral@86..87 3
+-- CHECK-NEXT: Generate@88..96 generate
+-- CHECK-NEXT: GenerateStatementBody@103..148
+-- CHECK-NEXT: ConcurrentStatements@103..148
+-- CHECK-NEXT: ComponentInstantiation@103..148
+-- CHECK-NEXT: Label@103..108
+-- CHECK-NEXT: DefiningName@103..107
+-- CHECK-NEXT: Identifier@103..107 cell
+-- CHECK-NEXT: Colon@107..108 :
+-- CHECK-NEXT: InstantiatedUnit@109..123
+-- CHECK-NEXT: Entity@109..115 entity
+-- CHECK-NEXT: SelectedName@116..123
+-- CHECK-NEXT: SimpleName@116..120
+-- CHECK-NEXT: Identifier@116..120 work
+-- CHECK-NEXT: Dot@120..121 .
+-- CHECK-NEXT: Identifier@121..123 pe
+-- CHECK-NEXT: PortMapAspect@124..147
+-- CHECK-NEXT: Port@124..128 port
+-- CHECK-NEXT: Map@129..132 map
+-- CHECK-NEXT: AssociationList@133..147
+-- CHECK-NEXT: LeftParen@133..134 (
+-- CHECK-NEXT: AssociationElement@134..146
+-- CHECK-NEXT: Formal@134..135
+-- CHECK-NEXT: SimpleName@134..135
+-- CHECK-NEXT: Identifier@134..135 x
+-- CHECK-NEXT: Arrow@136..138 =>
+-- CHECK-NEXT: Application@139..146
+-- CHECK-NEXT: SimpleName@139..140
+-- CHECK-NEXT: Identifier@139..140 m
+-- CHECK-NEXT: AssociationList@140..146
+-- CHECK-NEXT: LeftParen@140..141 (
+-- CHECK-NEXT: AssociationElement@141..142
+-- CHECK-NEXT: SimpleName@141..142
+-- CHECK-NEXT: Identifier@141..142 r
+-- CHECK-NEXT: Comma@142..143 ,
+-- CHECK-NEXT: AssociationElement@144..145
+-- CHECK-NEXT: SimpleName@144..145
+-- CHECK-NEXT: Identifier@144..145 c
+-- CHECK-NEXT: RightParen@145..146 )
+-- CHECK-NEXT: RightParen@146..147 )
+-- CHECK-NEXT: Semicolon@147..148 ;
+-- CHECK-NEXT: End@153..156 end
+-- CHECK-NEXT: Generate@157..165 generate
+-- CHECK-NEXT: ClosingName@166..170
+-- CHECK-NEXT: Identifier@166..170 cols
+-- CHECK-NEXT: Semicolon@170..171 ;
+-- CHECK-NEXT: End@174..177 end
+-- CHECK-NEXT: Generate@178..186 generate
+-- CHECK-NEXT: ClosingName@187..191
+-- CHECK-NEXT: Identifier@187..191 rows
+-- CHECK-NEXT: Semicolon@191..192 ;

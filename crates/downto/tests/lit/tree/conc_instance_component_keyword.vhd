@@ -1,0 +1,79 @@
+architecture a of e is
+begin
+  u1: component adder
+    generic map (width => 8)
+    port map (a => x, b => y, s => z);
+  u2: component work.pkg.leaf;
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..149
+-- CHECK-NEXT: ComponentInstantiation@31..118
+-- CHECK-NEXT: Label@31..34
+-- CHECK-NEXT: DefiningName@31..33
+-- CHECK-NEXT: Identifier@31..33 u1
+-- CHECK-NEXT: Colon@33..34 :
+-- CHECK-NEXT: InstantiatedUnit@35..50
+-- CHECK-NEXT: Component@35..44 component
+-- CHECK-NEXT: SimpleName@45..50
+-- CHECK-NEXT: Identifier@45..50 adder
+-- CHECK-NEXT: GenericMapAspect@55..79
+-- CHECK-NEXT: Generic@55..62 generic
+-- CHECK-NEXT: Map@63..66 map
+-- CHECK-NEXT: AssociationList@67..79
+-- CHECK-NEXT: LeftParen@67..68 (
+-- CHECK-NEXT: AssociationElement@68..78
+-- CHECK-NEXT: Formal@68..73
+-- CHECK-NEXT: SimpleName@68..73
+-- CHECK-NEXT: Identifier@68..73 width
+-- CHECK-NEXT: Arrow@74..76 =>
+-- CHECK-NEXT: Literal@77..78
+-- CHECK-NEXT: DecimalLiteral@77..78 8
+-- CHECK-NEXT: RightParen@78..79 )
+-- CHECK-NEXT: PortMapAspect@84..117
+-- CHECK-NEXT: Port@84..88 port
+-- CHECK-NEXT: Map@89..92 map
+-- CHECK-NEXT: AssociationList@93..117
+-- CHECK-NEXT: LeftParen@93..94 (
+-- CHECK-NEXT: AssociationElement@94..100
+-- CHECK-NEXT: Formal@94..95
+-- CHECK-NEXT: SimpleName@94..95
+-- CHECK-NEXT: Identifier@94..95 a
+-- CHECK-NEXT: Arrow@96..98 =>
+-- CHECK-NEXT: SimpleName@99..100
+-- CHECK-NEXT: Identifier@99..100 x
+-- CHECK-NEXT: Comma@100..101 ,
+-- CHECK-NEXT: AssociationElement@102..108
+-- CHECK-NEXT: Formal@102..103
+-- CHECK-NEXT: SimpleName@102..103
+-- CHECK-NEXT: Identifier@102..103 b
+-- CHECK-NEXT: Arrow@104..106 =>
+-- CHECK-NEXT: SimpleName@107..108
+-- CHECK-NEXT: Identifier@107..108 y
+-- CHECK-NEXT: Comma@108..109 ,
+-- CHECK-NEXT: AssociationElement@110..116
+-- CHECK-NEXT: Formal@110..111
+-- CHECK-NEXT: SimpleName@110..111
+-- CHECK-NEXT: Identifier@110..111 s
+-- CHECK-NEXT: Arrow@112..114 =>
+-- CHECK-NEXT: SimpleName@115..116
+-- CHECK-NEXT: Identifier@115..116 z
+-- CHECK-NEXT: RightParen@116..117 )
+-- CHECK-NEXT: Semicolon@117..118 ;
+-- CHECK-NEXT: ComponentInstantiation@121..149
+-- CHECK-NEXT: Label@121..124
+-- CHECK-NEXT: DefiningName@121..123
+-- CHECK-NEXT: Identifier@121..123 u2
+-- CHECK-NEXT: Colon@123..124 :
+-- CHECK-NEXT: InstantiatedUnit@125..148
+-- CHECK-NEXT: Component@125..134 component
+-- CHECK-NEXT: SelectedName@135..148
+-- CHECK-NEXT: SelectedName@135..143
+-- CHECK-NEXT: SimpleName@135..139
+-- CHECK-NEXT: Identifier@135..139 work
+-- CHECK-NEXT: Dot@139..140 .
+-- CHECK-NEXT: Identifier@140..143 pkg
+-- CHECK-NEXT: Dot@143..144 .
+-- CHECK-NEXT: Identifier@144..148 leaf
+-- CHECK-NEXT: Semicolon@148..149 ;

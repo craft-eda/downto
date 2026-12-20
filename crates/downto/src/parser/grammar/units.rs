@@ -1,8 +1,9 @@
 //! Design files, context clauses and library units (LRM 3, 4.7 to 4.9, 13).
+use super::concurrent::{Part, concurrent_statements};
+use super::configurations::configuration_body;
 use super::declarations::{Region, declarative_part};
 use super::interfaces::{generic_clause, generic_map_aspect, port_clause};
 use super::names::type_mark;
-use super::opaque::{opaque_configuration, opaque_statements};
 use super::{at_hard_boundary, at_unit_start, code, defining_name, end_clause, is_identifier};
 use crate::Kind;
 use crate::parser::core::Parser;
@@ -140,15 +141,10 @@ fn entity_declaration(p: &mut Parser<'_>) {
         port_clause(p);
     }
     declarative_part(p, Region::Entity);
-    let mut closed = true;
     if p.eat(Kind::Begin) {
-        closed = opaque_statements(p);
+        concurrent_statements(p, Part::Entity, &[]);
     }
-    if !closed {
-        p.missing_token(Kind::End);
-    } else {
-        end_clause(p, &[Kind::Entity], false, name, UNIT_END);
-    }
+    end_clause(p, &[Kind::Entity], false, name, UNIT_END);
     m.complete(p, SyntaxKind::EntityDeclaration);
 }
 
@@ -164,16 +160,10 @@ fn architecture_body(p: &mut Parser<'_>) {
     }
     p.expect(Kind::Is, "expected 'is'");
     declarative_part(p, Region::Block);
-    let closed = if p.expect(Kind::Begin, "expected 'begin'") || !p.at(Kind::End) {
-        opaque_statements(p)
-    } else {
-        true
-    };
-    if closed {
-        end_clause(p, &[Kind::Architecture], false, name, UNIT_END);
-    } else {
-        p.missing_token(Kind::End);
+    if p.expect(Kind::Begin, "expected 'begin'") || !p.at(Kind::End) {
+        concurrent_statements(p, Part::Architecture, &[]);
     }
+    end_clause(p, &[Kind::Architecture], false, name, UNIT_END);
     m.complete(p, SyntaxKind::ArchitectureBody);
 }
 
@@ -240,11 +230,8 @@ fn configuration_declaration(p: &mut Parser<'_>) {
     p.expect(Kind::Of, "expected 'of'");
     name_or_missing(p);
     p.expect(Kind::Is, "expected 'is'");
-    if opaque_configuration(p) {
-        end_clause(p, &[Kind::Configuration], false, name, UNIT_END);
-    } else {
-        p.missing_token(Kind::End);
-    }
+    configuration_body(p);
+    end_clause(p, &[Kind::Configuration], false, name, UNIT_END);
     m.complete(p, SyntaxKind::ConfigurationDeclaration);
 }
 

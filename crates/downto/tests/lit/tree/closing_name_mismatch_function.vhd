@@ -7,7 +7,7 @@ end;
 -- CHECK: Is@42..44 is
 -- CHECK-NEXT: DeclarativePart@45..45
 -- CHECK-NEXT: Begin@45..50 begin
--- CHECK-NEXT: OpaqueStatements@51..62
+-- CHECK-NEXT: SequentialStatements@51..62
 -- CHECK: End@63..66 end
 -- CHECK-NEXT: Function@67..75 function
 -- CHECK-NEXT: ClosingName@76..77

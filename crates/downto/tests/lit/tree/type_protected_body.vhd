@@ -19,7 +19,7 @@ package body p is type q is protected body variable v : integer := 0; procedure 
 -- CHECK: Is@99..101 is
 -- CHECK-NEXT: DeclarativePart@102..102
 -- CHECK-NEXT: Begin@102..107 begin
--- CHECK-NEXT: OpaqueStatements@108..115
+-- CHECK-NEXT: SequentialStatements@108..115
 -- CHECK: End@116..119 end
 -- CHECK-NEXT: Semicolon@119..120 ;
 -- CHECK-NEXT: End@121..124 end

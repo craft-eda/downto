@@ -12,7 +12,7 @@ use crate::syntax::SyntaxKind;
 pub(super) fn generic_clause(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump();
-    interface_list(p);
+    interface_list(p, true);
     p.expect(Kind::Semicolon, "expected ';'");
     m.complete(p, SyntaxKind::GenericClause);
 }
@@ -21,7 +21,7 @@ pub(super) fn generic_clause(p: &mut Parser<'_>) {
 pub(super) fn generic_clause_without_semicolon(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump();
-    interface_list(p);
+    interface_list(p, true);
     m.complete(p, SyntaxKind::GenericClause);
 }
 
@@ -29,7 +29,7 @@ pub(super) fn generic_clause_without_semicolon(p: &mut Parser<'_>) {
 pub(super) fn port_clause(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump();
-    interface_list(p);
+    interface_list(p, false);
     p.expect(Kind::Semicolon, "expected ';'");
     m.complete(p, SyntaxKind::PortClause);
 }
@@ -38,7 +38,7 @@ pub(super) fn port_clause(p: &mut Parser<'_>) {
 pub(super) fn parameter_list(p: &mut Parser<'_>) {
     let m = p.start();
     p.eat(Kind::Parameter);
-    interface_list(p);
+    interface_list(p, false);
     m.complete(p, SyntaxKind::ParameterList);
 }
 
@@ -70,9 +70,20 @@ pub(super) fn port_map_aspect(p: &mut Parser<'_>) {
 }
 
 /// Tokens that cannot occur inside an interface list, so a missing `)` is
-/// reported there instead of swallowing what follows the list.
-fn at_list_exit(p: &Parser<'_>) -> bool {
-    p.at_end()
+/// reported there instead of swallowing what follows the list. Only generic
+/// lists hold type, subprogram and package interfaces, so elsewhere those
+/// reserved words start the next declaration.
+fn at_list_exit(p: &Parser<'_>, generic: bool) -> bool {
+    (!generic
+        && p.at_any(&[
+            Kind::Function,
+            Kind::Procedure,
+            Kind::Pure,
+            Kind::Impure,
+            Kind::Type,
+            Kind::Package,
+        ]))
+        || p.at_end()
         || p.at_any(&[
             Kind::End,
             Kind::Begin,
@@ -85,7 +96,7 @@ fn at_list_exit(p: &Parser<'_>) -> bool {
 }
 
 /// `( interface_element { ; interface_element } )`
-fn interface_list(p: &mut Parser<'_>) {
+fn interface_list(p: &mut Parser<'_>, generic: bool) {
     let m = p.start();
     if !p.expect(Kind::LeftParen, "expected '('") {
         m.complete(p, SyntaxKind::InterfaceList);
@@ -96,12 +107,18 @@ fn interface_list(p: &mut Parser<'_>) {
         return;
     }
     loop {
-        if p.at(Kind::RightParen) || at_list_exit(p) {
-            p.error(code::SYNTAX, "expected an interface declaration");
+        if p.at(Kind::RightParen) || at_list_exit(p, generic) {
+            // After `;`, a reserved word that starts the next declaration
+            // means the list itself was left open.
+            if at_list_exit(p, generic) && !at_list_exit(p, true) {
+                p.error(code::SYNTAX, "expected ')'");
+            } else {
+                p.error(code::SYNTAX, "expected an interface declaration");
+            }
             break;
         }
         interface_element(p);
-        if !p.at_any(&[Kind::Semicolon, Kind::RightParen]) && !at_list_exit(p) {
+        if !p.at_any(&[Kind::Semicolon, Kind::RightParen]) && !at_list_exit(p, generic) {
             p.error(code::SYNTAX, "expected ';' or ')'");
             let e = p.start();
             p.skip_balanced(&[Kind::Semicolon, Kind::RightParen]);

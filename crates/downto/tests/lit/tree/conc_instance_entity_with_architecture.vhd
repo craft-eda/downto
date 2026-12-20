@@ -1,0 +1,61 @@
+architecture a of e is
+begin
+  u1: entity work.counter(rtl)
+    generic map (width => 4)
+    port map (clk => clk, q => count);
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..127
+-- CHECK-NEXT: ComponentInstantiation@31..127
+-- CHECK-NEXT: Label@31..34
+-- CHECK-NEXT: DefiningName@31..33
+-- CHECK-NEXT: Identifier@31..33 u1
+-- CHECK-NEXT: Colon@33..34 :
+-- CHECK-NEXT: InstantiatedUnit@35..59
+-- CHECK-NEXT: Entity@35..41 entity
+-- CHECK-NEXT: SelectedName@42..54
+-- CHECK-NEXT: SimpleName@42..46
+-- CHECK-NEXT: Identifier@42..46 work
+-- CHECK-NEXT: Dot@46..47 .
+-- CHECK-NEXT: Identifier@47..54 counter
+-- CHECK-NEXT: LeftParen@54..55 (
+-- CHECK-NEXT: SimpleName@55..58
+-- CHECK-NEXT: Identifier@55..58 rtl
+-- CHECK-NEXT: RightParen@58..59 )
+-- CHECK-NEXT: GenericMapAspect@64..88
+-- CHECK-NEXT: Generic@64..71 generic
+-- CHECK-NEXT: Map@72..75 map
+-- CHECK-NEXT: AssociationList@76..88
+-- CHECK-NEXT: LeftParen@76..77 (
+-- CHECK-NEXT: AssociationElement@77..87
+-- CHECK-NEXT: Formal@77..82
+-- CHECK-NEXT: SimpleName@77..82
+-- CHECK-NEXT: Identifier@77..82 width
+-- CHECK-NEXT: Arrow@83..85 =>
+-- CHECK-NEXT: Literal@86..87
+-- CHECK-NEXT: DecimalLiteral@86..87 4
+-- CHECK-NEXT: RightParen@87..88 )
+-- CHECK-NEXT: PortMapAspect@93..126
+-- CHECK-NEXT: Port@93..97 port
+-- CHECK-NEXT: Map@98..101 map
+-- CHECK-NEXT: AssociationList@102..126
+-- CHECK-NEXT: LeftParen@102..103 (
+-- CHECK-NEXT: AssociationElement@103..113
+-- CHECK-NEXT: Formal@103..106
+-- CHECK-NEXT: SimpleName@103..106
+-- CHECK-NEXT: Identifier@103..106 clk
+-- CHECK-NEXT: Arrow@107..109 =>
+-- CHECK-NEXT: SimpleName@110..113
+-- CHECK-NEXT: Identifier@110..113 clk
+-- CHECK-NEXT: Comma@113..114 ,
+-- CHECK-NEXT: AssociationElement@115..125
+-- CHECK-NEXT: Formal@115..116
+-- CHECK-NEXT: SimpleName@115..116
+-- CHECK-NEXT: Identifier@115..116 q
+-- CHECK-NEXT: Arrow@117..119 =>
+-- CHECK-NEXT: SimpleName@120..125
+-- CHECK-NEXT: Identifier@120..125 count
+-- CHECK-NEXT: RightParen@125..126 )
+-- CHECK-NEXT: Semicolon@126..127 ;

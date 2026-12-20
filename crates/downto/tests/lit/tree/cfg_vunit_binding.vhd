@@ -1,0 +1,62 @@
+configuration c of top is
+  use vunit checks;
+  for rtl
+    for u1 : cell use entity work.cell; use vunit cell_checks; end for;
+  end for;
+end;
+-- RUN: not downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ConfigurationDeclaration@0..143
+-- CHECK-NEXT: Configuration@0..13 configuration
+-- CHECK-NEXT: DefiningName@14..15
+-- CHECK-NEXT: Identifier@14..15 c
+-- CHECK-NEXT: Of@16..18 of
+-- CHECK-NEXT: SimpleName@19..22
+-- CHECK-NEXT: Identifier@19..22 top
+-- CHECK-NEXT: Is@23..25 is
+-- CHECK-NEXT: DeclarativePart@28..28
+-- CHECK-NEXT: Error@28..45
+-- CHECK-NEXT: Use@28..31 use
+-- CHECK-NEXT: Vunit@32..37 vunit
+-- CHECK-NEXT: Identifier@38..44 checks
+-- CHECK-NEXT: Semicolon@44..45 ;
+-- CHECK-NEXT: BlockConfiguration@48..138
+-- CHECK-NEXT: For@48..51 for
+-- CHECK-NEXT: BlockSpecification@52..55
+-- CHECK-NEXT: SimpleName@52..55
+-- CHECK-NEXT: Identifier@52..55 rtl
+-- CHECK-NEXT: ComponentConfiguration@60..127
+-- CHECK-NEXT: For@60..63 for
+-- CHECK-NEXT: ComponentSpecification@64..73
+-- CHECK-NEXT: InstantiationList@64..66
+-- CHECK-NEXT: SimpleName@64..66
+-- CHECK-NEXT: Identifier@64..66 u1
+-- CHECK-NEXT: Colon@67..68 :
+-- CHECK-NEXT: SimpleName@69..73
+-- CHECK-NEXT: Identifier@69..73 cell
+-- CHECK-NEXT: BindingIndication@74..94
+-- CHECK-NEXT: Use@74..77 use
+-- CHECK-NEXT: EntityAspect@78..94
+-- CHECK-NEXT: Entity@78..84 entity
+-- CHECK-NEXT: SelectedName@85..94
+-- CHECK-NEXT: SimpleName@85..89
+-- CHECK-NEXT: Identifier@85..89 work
+-- CHECK-NEXT: Dot@89..90 .
+-- CHECK-NEXT: Identifier@90..94 cell
+-- CHECK-NEXT: Semicolon@94..95 ;
+-- CHECK-NEXT: Error@96..118
+-- CHECK-NEXT: Use@96..99 use
+-- CHECK-NEXT: Vunit@100..105 vunit
+-- CHECK-NEXT: Identifier@106..117 cell_checks
+-- CHECK-NEXT: Semicolon@117..118 ;
+-- CHECK-NEXT: End@119..122 end
+-- CHECK-NEXT: For@123..126 for
+-- CHECK-NEXT: Semicolon@126..127 ;
+-- CHECK-NEXT: End@130..133 end
+-- CHECK-NEXT: For@134..137 for
+-- CHECK-NEXT: Semicolon@137..138 ;
+-- CHECK-NEXT: End@139..142 end
+-- CHECK-NEXT: Semicolon@142..143 ;
+-- CHECK-NOT: error[
+-- CHECK: input.vhd:28..31: error[DT0108]: verification unit binding is not supported yet
+-- CHECK: input.vhd:96..99: error[DT0108]: verification unit binding is not supported yet
+-- CHECK-NOT: error[

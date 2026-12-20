@@ -1,0 +1,72 @@
+entity e is
+begin
+  u1: entity work.leaf port map (a => open);
+  g: for i in 0 to 1 generate end generate;
+  b: block begin end block;
+end entity;
+-- RUN: not downto tree %s 2>&1 | FileCheck %s
+-- CHECK: ConcurrentStatements@20..134
+-- CHECK-NEXT: ComponentInstantiation@20..62
+-- CHECK-NEXT: Label@20..23
+-- CHECK-NEXT: DefiningName@20..22
+-- CHECK-NEXT: Identifier@20..22 u1
+-- CHECK-NEXT: Colon@22..23 :
+-- CHECK-NEXT: InstantiatedUnit@24..40
+-- CHECK-NEXT: Entity@24..30 entity
+-- CHECK-NEXT: SelectedName@31..40
+-- CHECK-NEXT: SimpleName@31..35
+-- CHECK-NEXT: Identifier@31..35 work
+-- CHECK-NEXT: Dot@35..36 .
+-- CHECK-NEXT: Identifier@36..40 leaf
+-- CHECK-NEXT: PortMapAspect@41..61
+-- CHECK-NEXT: Port@41..45 port
+-- CHECK-NEXT: Map@46..49 map
+-- CHECK-NEXT: AssociationList@50..61
+-- CHECK-NEXT: LeftParen@50..51 (
+-- CHECK-NEXT: AssociationElement@51..60
+-- CHECK-NEXT: Formal@51..52
+-- CHECK-NEXT: SimpleName@51..52
+-- CHECK-NEXT: Identifier@51..52 a
+-- CHECK-NEXT: Arrow@53..55 =>
+-- CHECK-NEXT: Open@56..60 open
+-- CHECK-NEXT: RightParen@60..61 )
+-- CHECK-NEXT: Semicolon@61..62 ;
+-- CHECK-NEXT: ForGenerate@65..106
+-- CHECK-NEXT: Label@65..67
+-- CHECK-NEXT: DefiningName@65..66
+-- CHECK-NEXT: Identifier@65..66 g
+-- CHECK-NEXT: Colon@66..67 :
+-- CHECK-NEXT: For@68..71 for
+-- CHECK-NEXT: ParameterSpecification@72..83
+-- CHECK-NEXT: DefiningName@72..73
+-- CHECK-NEXT: Identifier@72..73 i
+-- CHECK-NEXT: In@74..76 in
+-- CHECK-NEXT: RangeExpr@77..83
+-- CHECK-NEXT: Literal@77..78
+-- CHECK-NEXT: DecimalLiteral@77..78 0
+-- CHECK-NEXT: To@79..81 to
+-- CHECK-NEXT: Literal@82..83
+-- CHECK-NEXT: DecimalLiteral@82..83 1
+-- CHECK-NEXT: Generate@84..92 generate
+-- CHECK-NEXT: GenerateStatementBody@93..93
+-- CHECK-NEXT: ConcurrentStatements@93..93
+-- CHECK-NEXT: End@93..96 end
+-- CHECK-NEXT: Generate@97..105 generate
+-- CHECK-NEXT: Semicolon@105..106 ;
+-- CHECK-NEXT: BlockStatement@109..134
+-- CHECK-NEXT: Label@109..111
+-- CHECK-NEXT: DefiningName@109..110
+-- CHECK-NEXT: Identifier@109..110 b
+-- CHECK-NEXT: Colon@110..111 :
+-- CHECK-NEXT: Block@112..117 block
+-- CHECK-NEXT: DeclarativePart@118..118
+-- CHECK-NEXT: Begin@118..123 begin
+-- CHECK-NEXT: ConcurrentStatements@124..124
+-- CHECK-NEXT: End@124..127 end
+-- CHECK-NEXT: Block@128..133 block
+-- CHECK-NEXT: Semicolon@133..134 ;
+-- CHECK-NOT: error[
+-- CHECK: input.vhd:24..30: error[DT0109]: statement is not allowed in an entity statement part
+-- CHECK: input.vhd:68..71: error[DT0109]: statement is not allowed in an entity statement part
+-- CHECK: input.vhd:112..117: error[DT0109]: statement is not allowed in an entity statement part
+-- CHECK-NOT: error[

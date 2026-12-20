@@ -1,0 +1,101 @@
+architecture a of e is
+begin
+  process begin
+    for i in 0 to 7 loop null; end loop;
+    for j in v'range loop null; end loop;
+    for k in natural range 3 downto 0 loop null; end loop;
+    for s in state_t loop null; end loop;
+    wait;
+  end process;
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: SequentialStatements@49..238
+-- CHECK-NEXT: LoopStatement@49..85
+-- CHECK-NEXT: IterationScheme@49..64
+-- CHECK-NEXT: For@49..52 for
+-- CHECK-NEXT: ParameterSpecification@53..64
+-- CHECK-NEXT: DefiningName@53..54
+-- CHECK-NEXT: Identifier@53..54 i
+-- CHECK-NEXT: In@55..57 in
+-- CHECK-NEXT: RangeExpr@58..64
+-- CHECK-NEXT: Literal@58..59
+-- CHECK-NEXT: DecimalLiteral@58..59 0
+-- CHECK-NEXT: To@60..62 to
+-- CHECK-NEXT: Literal@63..64
+-- CHECK-NEXT: DecimalLiteral@63..64 7
+-- CHECK-NEXT: Loop@65..69 loop
+-- CHECK-NEXT: SequentialStatements@70..75
+-- CHECK-NEXT: NullStatement@70..75
+-- CHECK-NEXT: Null@70..74 null
+-- CHECK-NEXT: Semicolon@74..75 ;
+-- CHECK-NEXT: End@76..79 end
+-- CHECK-NEXT: Loop@80..84 loop
+-- CHECK-NEXT: Semicolon@84..85 ;
+-- CHECK-NEXT: LoopStatement@90..127
+-- CHECK-NEXT: IterationScheme@90..106
+-- CHECK-NEXT: For@90..93 for
+-- CHECK-NEXT: ParameterSpecification@94..106
+-- CHECK-NEXT: DefiningName@94..95
+-- CHECK-NEXT: Identifier@94..95 j
+-- CHECK-NEXT: In@96..98 in
+-- CHECK-NEXT: AttributeName@99..106
+-- CHECK-NEXT: SimpleName@99..100
+-- CHECK-NEXT: Identifier@99..100 v
+-- CHECK-NEXT: Tick@100..101 '
+-- CHECK-NEXT: Range@101..106 range
+-- CHECK-NEXT: Loop@107..111 loop
+-- CHECK-NEXT: SequentialStatements@112..117
+-- CHECK-NEXT: NullStatement@112..117
+-- CHECK-NEXT: Null@112..116 null
+-- CHECK-NEXT: Semicolon@116..117 ;
+-- CHECK-NEXT: End@118..121 end
+-- CHECK-NEXT: Loop@122..126 loop
+-- CHECK-NEXT: Semicolon@126..127 ;
+-- CHECK-NEXT: LoopStatement@132..186
+-- CHECK-NEXT: IterationScheme@132..165
+-- CHECK-NEXT: For@132..135 for
+-- CHECK-NEXT: ParameterSpecification@136..165
+-- CHECK-NEXT: DefiningName@136..137
+-- CHECK-NEXT: Identifier@136..137 k
+-- CHECK-NEXT: In@138..140 in
+-- CHECK-NEXT: SubtypeIndication@141..165
+-- CHECK-NEXT: SimpleName@141..148
+-- CHECK-NEXT: Identifier@141..148 natural
+-- CHECK-NEXT: RangeConstraint@149..165
+-- CHECK-NEXT: Range@149..154 range
+-- CHECK-NEXT: RangeExpr@155..165
+-- CHECK-NEXT: Literal@155..156
+-- CHECK-NEXT: DecimalLiteral@155..156 3
+-- CHECK-NEXT: Downto@157..163 downto
+-- CHECK-NEXT: Literal@164..165
+-- CHECK-NEXT: DecimalLiteral@164..165 0
+-- CHECK-NEXT: Loop@166..170 loop
+-- CHECK-NEXT: SequentialStatements@171..176
+-- CHECK-NEXT: NullStatement@171..176
+-- CHECK-NEXT: Null@171..175 null
+-- CHECK-NEXT: Semicolon@175..176 ;
+-- CHECK-NEXT: End@177..180 end
+-- CHECK-NEXT: Loop@181..185 loop
+-- CHECK-NEXT: Semicolon@185..186 ;
+-- CHECK-NEXT: LoopStatement@191..228
+-- CHECK-NEXT: IterationScheme@191..207
+-- CHECK-NEXT: For@191..194 for
+-- CHECK-NEXT: ParameterSpecification@195..207
+-- CHECK-NEXT: DefiningName@195..196
+-- CHECK-NEXT: Identifier@195..196 s
+-- CHECK-NEXT: In@197..199 in
+-- CHECK-NEXT: SimpleName@200..207
+-- CHECK-NEXT: Identifier@200..207 state_t
+-- CHECK-NEXT: Loop@208..212 loop
+-- CHECK-NEXT: SequentialStatements@213..218
+-- CHECK-NEXT: NullStatement@213..218
+-- CHECK-NEXT: Null@213..217 null
+-- CHECK-NEXT: Semicolon@217..218 ;
+-- CHECK-NEXT: End@219..222 end
+-- CHECK-NEXT: Loop@223..227 loop
+-- CHECK-NEXT: Semicolon@227..228 ;
+-- CHECK-NEXT: WaitStatement@233..238
+-- CHECK-NEXT: Wait@233..237 wait
+-- CHECK-NEXT: Semicolon@237..238 ;

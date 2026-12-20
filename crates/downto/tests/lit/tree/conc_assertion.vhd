@@ -1,0 +1,76 @@
+architecture a of e is
+begin
+  assert a /= b report "conflict" severity error;
+  chk: postponed assert ready = '1' or busy = '1';
+  assert f(a)(1) report g(x);
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..159
+-- CHECK-NEXT: ConcurrentAssertion@31..78
+-- CHECK-NEXT: Assert@31..37 assert
+-- CHECK-NEXT: BinaryExpr@38..44
+-- CHECK-NEXT: SimpleName@38..39
+-- CHECK-NEXT: Identifier@38..39 a
+-- CHECK-NEXT: NotEqual@40..42 /=
+-- CHECK-NEXT: SimpleName@43..44
+-- CHECK-NEXT: Identifier@43..44 b
+-- CHECK-NEXT: Report@45..51 report
+-- CHECK-NEXT: Literal@52..62
+-- CHECK-NEXT: StringLiteral@52..62 "conflict"
+-- CHECK-NEXT: Severity@63..71 severity
+-- CHECK-NEXT: SimpleName@72..77
+-- CHECK-NEXT: Identifier@72..77 error
+-- CHECK-NEXT: Semicolon@77..78 ;
+-- CHECK-NEXT: ConcurrentAssertion@81..129
+-- CHECK-NEXT: Label@81..85
+-- CHECK-NEXT: DefiningName@81..84
+-- CHECK-NEXT: Identifier@81..84 chk
+-- CHECK-NEXT: Colon@84..85 :
+-- CHECK-NEXT: Postponed@86..95 postponed
+-- CHECK-NEXT: Assert@96..102 assert
+-- CHECK-NEXT: BinaryExpr@103..128
+-- CHECK-NEXT: BinaryExpr@103..114
+-- CHECK-NEXT: SimpleName@103..108
+-- CHECK-NEXT: Identifier@103..108 ready
+-- CHECK-NEXT: Equal@109..110 =
+-- CHECK-NEXT: Literal@111..114
+-- CHECK-NEXT: CharacterLiteral@111..114 '1'
+-- CHECK-NEXT: Or@115..117 or
+-- CHECK-NEXT: BinaryExpr@118..128
+-- CHECK-NEXT: SimpleName@118..122
+-- CHECK-NEXT: Identifier@118..122 busy
+-- CHECK-NEXT: Equal@123..124 =
+-- CHECK-NEXT: Literal@125..128
+-- CHECK-NEXT: CharacterLiteral@125..128 '1'
+-- CHECK-NEXT: Semicolon@128..129 ;
+-- CHECK-NEXT: ConcurrentAssertion@132..159
+-- CHECK-NEXT: Assert@132..138 assert
+-- CHECK-NEXT: Application@139..146
+-- CHECK-NEXT: Application@139..143
+-- CHECK-NEXT: SimpleName@139..140
+-- CHECK-NEXT: Identifier@139..140 f
+-- CHECK-NEXT: AssociationList@140..143
+-- CHECK-NEXT: LeftParen@140..141 (
+-- CHECK-NEXT: AssociationElement@141..142
+-- CHECK-NEXT: SimpleName@141..142
+-- CHECK-NEXT: Identifier@141..142 a
+-- CHECK-NEXT: RightParen@142..143 )
+-- CHECK-NEXT: AssociationList@143..146
+-- CHECK-NEXT: LeftParen@143..144 (
+-- CHECK-NEXT: AssociationElement@144..145
+-- CHECK-NEXT: Literal@144..145
+-- CHECK-NEXT: DecimalLiteral@144..145 1
+-- CHECK-NEXT: RightParen@145..146 )
+-- CHECK-NEXT: Report@147..153 report
+-- CHECK-NEXT: Application@154..158
+-- CHECK-NEXT: SimpleName@154..155
+-- CHECK-NEXT: Identifier@154..155 g
+-- CHECK-NEXT: AssociationList@155..158
+-- CHECK-NEXT: LeftParen@155..156 (
+-- CHECK-NEXT: AssociationElement@156..157
+-- CHECK-NEXT: SimpleName@156..157
+-- CHECK-NEXT: Identifier@156..157 x
+-- CHECK-NEXT: RightParen@157..158 )
+-- CHECK-NEXT: Semicolon@158..159 ;

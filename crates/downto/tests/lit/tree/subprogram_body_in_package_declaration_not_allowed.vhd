@@ -7,7 +7,7 @@ end;
 -- CHECK: Is@37..39 is
 -- CHECK-NEXT: DeclarativePart@40..40
 -- CHECK-NEXT: Begin@40..45 begin
--- CHECK-NEXT: OpaqueStatements@46..57
+-- CHECK-NEXT: SequentialStatements@46..57
 -- CHECK: End@58..61 end
 -- CHECK-NEXT: Semicolon@61..62 ;
 -- CHECK: input.vhd:15..23: error[DT0107]: declaration is not allowed in this declarative region

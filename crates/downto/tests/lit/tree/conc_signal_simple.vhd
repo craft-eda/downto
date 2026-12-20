@@ -1,0 +1,65 @@
+architecture a of e is
+begin
+  y <= a xor b;
+  l1: z <= '1', '0' after 5 ns;
+  v(3 downto 0) <= x"F";
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..101
+-- CHECK-NEXT: ConcurrentSimpleSignalAssignment@31..44
+-- CHECK-NEXT: SimpleName@31..32
+-- CHECK-NEXT: Identifier@31..32 y
+-- CHECK-NEXT: LessEqual@33..35 <=
+-- CHECK-NEXT: Waveform@36..43
+-- CHECK-NEXT: WaveformElement@36..43
+-- CHECK-NEXT: BinaryExpr@36..43
+-- CHECK-NEXT: SimpleName@36..37
+-- CHECK-NEXT: Identifier@36..37 a
+-- CHECK-NEXT: Xor@38..41 xor
+-- CHECK-NEXT: SimpleName@42..43
+-- CHECK-NEXT: Identifier@42..43 b
+-- CHECK-NEXT: Semicolon@43..44 ;
+-- CHECK-NEXT: ConcurrentSimpleSignalAssignment@47..76
+-- CHECK-NEXT: Label@47..50
+-- CHECK-NEXT: DefiningName@47..49
+-- CHECK-NEXT: Identifier@47..49 l1
+-- CHECK-NEXT: Colon@49..50 :
+-- CHECK-NEXT: SimpleName@51..52
+-- CHECK-NEXT: Identifier@51..52 z
+-- CHECK-NEXT: LessEqual@53..55 <=
+-- CHECK-NEXT: Waveform@56..75
+-- CHECK-NEXT: WaveformElement@56..59
+-- CHECK-NEXT: Literal@56..59
+-- CHECK-NEXT: CharacterLiteral@56..59 '1'
+-- CHECK-NEXT: Comma@59..60 ,
+-- CHECK-NEXT: WaveformElement@61..75
+-- CHECK-NEXT: Literal@61..64
+-- CHECK-NEXT: CharacterLiteral@61..64 '0'
+-- CHECK-NEXT: After@65..70 after
+-- CHECK-NEXT: PhysicalLiteral@71..75
+-- CHECK-NEXT: DecimalLiteral@71..72 5
+-- CHECK-NEXT: SimpleName@73..75
+-- CHECK-NEXT: Identifier@73..75 ns
+-- CHECK-NEXT: Semicolon@75..76 ;
+-- CHECK-NEXT: ConcurrentSimpleSignalAssignment@79..101
+-- CHECK-NEXT: Application@79..92
+-- CHECK-NEXT: SimpleName@79..80
+-- CHECK-NEXT: Identifier@79..80 v
+-- CHECK-NEXT: AssociationList@80..92
+-- CHECK-NEXT: LeftParen@80..81 (
+-- CHECK-NEXT: AssociationElement@81..91
+-- CHECK-NEXT: RangeExpr@81..91
+-- CHECK-NEXT: Literal@81..82
+-- CHECK-NEXT: DecimalLiteral@81..82 3
+-- CHECK-NEXT: Downto@83..89 downto
+-- CHECK-NEXT: Literal@90..91
+-- CHECK-NEXT: DecimalLiteral@90..91 0
+-- CHECK-NEXT: RightParen@91..92 )
+-- CHECK-NEXT: LessEqual@93..95 <=
+-- CHECK-NEXT: Waveform@96..100
+-- CHECK-NEXT: WaveformElement@96..100
+-- CHECK-NEXT: Literal@96..100
+-- CHECK-NEXT: BitStringLiteral@96..100 x"F"
+-- CHECK-NEXT: Semicolon@100..101 ;

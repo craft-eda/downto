@@ -8,6 +8,7 @@
 //! significant token and trailing trivia belongs to the enclosing node.
 use crate::syntax::{GreenBuilder, GreenNode, SyntaxKind};
 use crate::{Diagnostic, Kind, SourceId, Span, Token};
+use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -40,6 +41,14 @@ pub(crate) struct Parser<'t> {
     /// so that one root cause yields one diagnostic.
     quiet: bool,
     pub(crate) depth: usize,
+    /// Closing reserved words of the statements and configurations being
+    /// parsed, innermost last, so a misplaced `end` can be left to its owner.
+    pub(crate) open: Vec<Kind>,
+    /// The last stray-end lookahead: the open constructs it ran with, the
+    /// position of the token that decided it and the answer. The answer holds
+    /// for every earlier position with the same open constructs, which keeps
+    /// runs of stray `end`s linear.
+    pub(crate) stray_scan: RefCell<Option<(Vec<Kind>, usize, bool)>>,
 }
 
 pub(crate) struct Marker {
@@ -117,11 +126,17 @@ impl<'t> Parser<'t> {
             diagnostics: Vec::new(),
             quiet: false,
             depth: 0,
+            open: Vec::new(),
+            stray_scan: RefCell::new(None),
         }
     }
 
     // ---- Lookahead ----
 
+    /// Index of the cursor among the significant tokens.
+    pub(crate) fn position(&self) -> usize {
+        self.pos
+    }
     pub(crate) fn nth(&self, n: usize) -> Option<Kind> {
         self.significant
             .get(self.pos + n)

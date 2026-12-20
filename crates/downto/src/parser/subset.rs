@@ -112,7 +112,7 @@ pub(super) fn lower(
             SyntaxKind::GenericClause | SyntaxKind::PortClause | SyntaxKind::GenericMapAspect => {
                 unsupported(out, source, &child, "interface outside the checked subset");
             }
-            SyntaxKind::OpaqueStatements if child.first_significant_token().is_some() => {
+            SyntaxKind::ConcurrentStatements if child.first_significant_token().is_some() => {
                 unsupported(out, source, &child, "statement outside the checked subset");
             }
             _ => {}
@@ -135,7 +135,7 @@ fn report_rest(
                     unsupported(out, source, &decl, "declaration outside the checked subset");
                 }
             }
-            SyntaxKind::OpaqueStatements if child.first_significant_token().is_some() => {
+            SyntaxKind::ConcurrentStatements if child.first_significant_token().is_some() => {
                 unsupported(out, source, &child, "statement outside the checked subset");
             }
             _ => {}

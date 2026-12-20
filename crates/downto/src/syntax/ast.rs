@@ -74,6 +74,31 @@ ast_nodes!(
     PrefixExpr,
     BinaryExpr,
     RangeExpr,
+    Label,
+    ConcurrentStatements,
+    SequentialStatements,
+    SensitivityList,
+    Waveform,
+    WaitStatement,
+    IfStatement,
+    IfBranch,
+    CaseStatement,
+    CaseStatementAlternative,
+    LoopStatement,
+    ProcessStatement,
+    BlockStatement,
+    ComponentInstantiation,
+    InstantiatedUnit,
+    AmbiguousInstantiationOrCall,
+    ForGenerate,
+    IfGenerate,
+    IfGenerateBranch,
+    CaseGenerate,
+    CaseGenerateAlternative,
+    GenerateStatementBody,
+    BlockConfiguration,
+    BlockSpecification,
+    ComponentConfiguration,
 );
 
 fn child<N: AstNode>(node: &SyntaxNode) -> Option<N> {
@@ -499,5 +524,413 @@ impl InterfaceObjectDeclaration {
     }
     pub fn has_default(&self) -> bool {
         token(&self.0, Kind::Assign).is_some()
+    }
+}
+
+/// The node after `token` among the direct children.
+fn node_after(node: &SyntaxNode, kind: Kind) -> Option<SyntaxNode> {
+    let mut seen = false;
+    for e in node.children_with_tokens() {
+        match e {
+            super::SyntaxElement::Token(t) if t.kind() == kind && !t.is_missing() => seen = true,
+            super::SyntaxElement::Node(n) if seen => return Some(n),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The first child node that is not a label: the target, name or condition
+/// that follows a statement's label and leading reserved words.
+fn first_operand(node: &SyntaxNode) -> Option<SyntaxNode> {
+    node.children().find(|n| n.kind() != SyntaxKind::Label)
+}
+
+/// Statement kinds of statement parts and sequences of statements.
+pub fn is_statement(kind: SyntaxKind) -> bool {
+    use SyntaxKind::*;
+    matches!(
+        kind,
+        WaitStatement
+            | AssertionStatement
+            | ReportStatement
+            | SimpleSignalAssignment
+            | ConditionalSignalAssignment
+            | SelectedSignalAssignment
+            | SimpleForceAssignment
+            | ConditionalForceAssignment
+            | SelectedForceAssignment
+            | SimpleReleaseAssignment
+            | SimpleVariableAssignment
+            | ConditionalVariableAssignment
+            | SelectedVariableAssignment
+            | ProcedureCallStatement
+            | IfStatement
+            | CaseStatement
+            | LoopStatement
+            | NextStatement
+            | ExitStatement
+            | ReturnStatement
+            | NullStatement
+            | BlockStatement
+            | ProcessStatement
+            | ConcurrentProcedureCall
+            | ConcurrentAssertion
+            | ConcurrentSimpleSignalAssignment
+            | ConcurrentConditionalSignalAssignment
+            | ConcurrentSelectedSignalAssignment
+            | ComponentInstantiation
+            | AmbiguousInstantiationOrCall
+            | ForGenerate
+            | IfGenerate
+            | CaseGenerate
+            | PslDirective
+    )
+}
+
+/// The label of a statement node; None for any other node.
+pub fn statement_label(node: &SyntaxNode) -> Option<Label> {
+    if !is_statement(node.kind()) {
+        return None;
+    }
+    child(node)
+}
+
+/// The target of a signal or variable assignment, force or release: a name
+/// or an aggregate. None for any other node.
+pub fn assignment_target(node: &SyntaxNode) -> Option<SyntaxNode> {
+    use SyntaxKind::*;
+    match node.kind() {
+        SelectedSignalAssignment
+        | SelectedForceAssignment
+        | SelectedVariableAssignment
+        | ConcurrentSelectedSignalAssignment => {
+            node_after(node, Kind::Select).filter(|n| n.kind() != Missing)
+        }
+        SimpleSignalAssignment
+        | ConditionalSignalAssignment
+        | SimpleForceAssignment
+        | ConditionalForceAssignment
+        | SimpleReleaseAssignment
+        | SimpleVariableAssignment
+        | ConditionalVariableAssignment
+        | ConcurrentSimpleSignalAssignment
+        | ConcurrentConditionalSignalAssignment => first_operand(node),
+        _ => None,
+    }
+}
+
+impl Label {
+    pub fn name(&self) -> Option<SyntaxToken> {
+        child::<DefiningName>(&self.0)?.token()
+    }
+}
+
+impl ConcurrentStatements {
+    pub fn statements(&self) -> impl Iterator<Item = SyntaxNode> + '_ {
+        self.0.children()
+    }
+}
+
+impl SequentialStatements {
+    pub fn statements(&self) -> impl Iterator<Item = SyntaxNode> + '_ {
+        self.0.children()
+    }
+}
+
+impl SensitivityList {
+    /// Whether the list is the reserved word `all`.
+    pub fn is_all(&self) -> bool {
+        token(&self.0, Kind::All).is_some()
+    }
+    pub fn names(&self) -> impl Iterator<Item = SyntaxNode> + '_ {
+        self.0.children()
+    }
+}
+
+impl Waveform {
+    pub fn is_unaffected(&self) -> bool {
+        token(&self.0, Kind::Unaffected).is_some()
+    }
+    pub fn elements(&self) -> impl Iterator<Item = SyntaxNode> + '_ {
+        self.0
+            .children()
+            .filter(|n| n.kind() == SyntaxKind::WaveformElement)
+    }
+}
+
+impl WaitStatement {
+    pub fn sensitivity_list(&self) -> Option<SensitivityList> {
+        child(&self.0.first_child_of(SyntaxKind::SensitivityClause)?)
+    }
+    pub fn condition(&self) -> Option<SyntaxNode> {
+        self.0
+            .first_child_of(SyntaxKind::ConditionClause)?
+            .children()
+            .next()
+    }
+    pub fn timeout(&self) -> Option<SyntaxNode> {
+        self.0
+            .first_child_of(SyntaxKind::TimeoutClause)?
+            .children()
+            .next()
+    }
+}
+
+impl IfStatement {
+    pub fn label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    /// The `if`, `elsif` and `else` branches in order.
+    pub fn branches(&self) -> impl Iterator<Item = IfBranch> + '_ {
+        children(&self.0)
+    }
+}
+
+impl IfBranch {
+    /// None for the `else` branch.
+    pub fn condition(&self) -> Option<SyntaxNode> {
+        self.0
+            .children()
+            .find(|n| n.kind() != SyntaxKind::SequentialStatements)
+    }
+    pub fn statements(&self) -> Option<SequentialStatements> {
+        child(&self.0)
+    }
+}
+
+impl CaseStatement {
+    pub fn label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    /// `case?`
+    pub fn is_matching(&self) -> bool {
+        token(&self.0, Kind::Question).is_some()
+    }
+    pub fn selector(&self) -> Option<SyntaxNode> {
+        node_after(&self.0, Kind::Case)
+    }
+    pub fn alternatives(&self) -> impl Iterator<Item = CaseStatementAlternative> + '_ {
+        children(&self.0)
+    }
+}
+
+impl CaseStatementAlternative {
+    pub fn choices(&self) -> Option<SyntaxNode> {
+        self.0.first_child_of(SyntaxKind::Choices)
+    }
+    pub fn statements(&self) -> Option<SequentialStatements> {
+        child(&self.0)
+    }
+}
+
+impl LoopStatement {
+    pub fn label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    /// The `while` condition or `for` parameter specification, if any.
+    pub fn iteration_scheme(&self) -> Option<SyntaxNode> {
+        self.0.first_child_of(SyntaxKind::IterationScheme)
+    }
+    pub fn statements(&self) -> Option<SequentialStatements> {
+        child(&self.0)
+    }
+}
+
+impl ProcessStatement {
+    pub fn label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    pub fn is_postponed(&self) -> bool {
+        self.0
+            .child_tokens()
+            .take_while(|t| t.kind() != Kind::Process)
+            .any(|t| t.kind() == Kind::Postponed)
+    }
+    pub fn sensitivity_list(&self) -> Option<SensitivityList> {
+        child(&self.0)
+    }
+    pub fn declarative_part(&self) -> Option<DeclarativePart> {
+        child(&self.0)
+    }
+    pub fn statements(&self) -> Option<SequentialStatements> {
+        child(&self.0)
+    }
+}
+
+impl BlockStatement {
+    pub fn label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    /// The guard condition in parentheses after `block`.
+    pub fn guard(&self) -> Option<SyntaxNode> {
+        node_after(&self.0, Kind::LeftParen)
+    }
+    pub fn header(&self) -> Option<SyntaxNode> {
+        self.0.first_child_of(SyntaxKind::BlockHeader)
+    }
+    pub fn declarative_part(&self) -> Option<DeclarativePart> {
+        child(&self.0)
+    }
+    pub fn statements(&self) -> Option<ConcurrentStatements> {
+        child(&self.0)
+    }
+}
+
+impl ComponentInstantiation {
+    pub fn label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    pub fn unit(&self) -> Option<InstantiatedUnit> {
+        child(&self.0)
+    }
+    pub fn generic_map(&self) -> Option<SyntaxNode> {
+        self.0.first_child_of(SyntaxKind::GenericMapAspect)
+    }
+    pub fn port_map(&self) -> Option<SyntaxNode> {
+        self.0.first_child_of(SyntaxKind::PortMapAspect)
+    }
+}
+
+impl InstantiatedUnit {
+    /// `component`, `entity` or `configuration`, or None for a bare name.
+    pub fn keyword(&self) -> Option<Kind> {
+        first_token(&self.0)
+            .map(|t| t.kind())
+            .filter(|k| matches!(k, Kind::Component | Kind::Entity | Kind::Configuration))
+    }
+    /// The component, entity or configuration name.
+    pub fn name(&self) -> Option<SyntaxNode> {
+        self.0.children().next()
+    }
+    /// The architecture in `entity name(architecture)`.
+    pub fn architecture(&self) -> Option<SyntaxNode> {
+        node_after(&self.0, Kind::LeftParen)
+    }
+}
+
+impl AmbiguousInstantiationOrCall {
+    pub fn label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    /// The component or procedure name.
+    pub fn name(&self) -> Option<SyntaxNode> {
+        first_operand(&self.0)
+    }
+}
+
+impl ForGenerate {
+    pub fn label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    pub fn parameter(&self) -> Option<SyntaxNode> {
+        self.0.first_child_of(SyntaxKind::ParameterSpecification)
+    }
+    pub fn body(&self) -> Option<GenerateStatementBody> {
+        child(&self.0)
+    }
+}
+
+impl IfGenerate {
+    pub fn label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    pub fn branches(&self) -> impl Iterator<Item = IfGenerateBranch> + '_ {
+        children(&self.0)
+    }
+}
+
+impl IfGenerateBranch {
+    pub fn alternative_label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    /// None for the `else` alternative.
+    pub fn condition(&self) -> Option<SyntaxNode> {
+        self.0.children().find(|n| {
+            !matches!(
+                n.kind(),
+                SyntaxKind::Label | SyntaxKind::GenerateStatementBody
+            )
+        })
+    }
+    pub fn body(&self) -> Option<GenerateStatementBody> {
+        child(&self.0)
+    }
+}
+
+impl CaseGenerate {
+    pub fn label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    pub fn selector(&self) -> Option<SyntaxNode> {
+        node_after(&self.0, Kind::Case)
+    }
+    pub fn alternatives(&self) -> impl Iterator<Item = CaseGenerateAlternative> + '_ {
+        children(&self.0)
+    }
+}
+
+impl CaseGenerateAlternative {
+    pub fn alternative_label(&self) -> Option<Label> {
+        child(&self.0)
+    }
+    pub fn choices(&self) -> Option<SyntaxNode> {
+        self.0.first_child_of(SyntaxKind::Choices)
+    }
+    pub fn body(&self) -> Option<GenerateStatementBody> {
+        child(&self.0)
+    }
+}
+
+impl GenerateStatementBody {
+    pub fn declarative_part(&self) -> Option<DeclarativePart> {
+        child(&self.0)
+    }
+    pub fn statements(&self) -> Option<ConcurrentStatements> {
+        child(&self.0)
+    }
+}
+
+impl ConfigurationDeclaration {
+    pub fn block_configuration(&self) -> Option<BlockConfiguration> {
+        child(&self.0)
+    }
+}
+
+impl BlockConfiguration {
+    pub fn specification(&self) -> Option<BlockSpecification> {
+        child(&self.0)
+    }
+    /// Nested block and component configurations, in order.
+    pub fn items(&self) -> impl Iterator<Item = SyntaxNode> + '_ {
+        self.0.children().filter(|n| {
+            matches!(
+                n.kind(),
+                SyntaxKind::BlockConfiguration | SyntaxKind::ComponentConfiguration
+            )
+        })
+    }
+}
+
+impl BlockSpecification {
+    /// The architecture name, block label or generate label.
+    pub fn name(&self) -> Option<SyntaxNode> {
+        self.0.children().next()
+    }
+    /// The generate index, range or alternative label in parentheses.
+    pub fn generate_specification(&self) -> Option<SyntaxNode> {
+        node_after(&self.0, Kind::LeftParen)
+    }
+}
+
+impl ComponentConfiguration {
+    pub fn specification(&self) -> Option<SyntaxNode> {
+        self.0.first_child_of(SyntaxKind::ComponentSpecification)
+    }
+    pub fn binding(&self) -> Option<SyntaxNode> {
+        self.0.first_child_of(SyntaxKind::BindingIndication)
+    }
+    pub fn block_configuration(&self) -> Option<BlockConfiguration> {
+        child(&self.0)
     }
 }

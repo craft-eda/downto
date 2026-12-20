@@ -1,0 +1,74 @@
+architecture a of e is
+begin
+  postponed y <= a;
+  l: postponed with s select y <= a when '0', b when others;
+  postponed z <= a when c else b;
+end;
+-- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
+-- CHECK: ConcurrentStatements@31..143
+-- CHECK-NEXT: ConcurrentSimpleSignalAssignment@31..48
+-- CHECK-NEXT: Postponed@31..40 postponed
+-- CHECK-NEXT: SimpleName@41..42
+-- CHECK-NEXT: Identifier@41..42 y
+-- CHECK-NEXT: LessEqual@43..45 <=
+-- CHECK-NEXT: Waveform@46..47
+-- CHECK-NEXT: WaveformElement@46..47
+-- CHECK-NEXT: SimpleName@46..47
+-- CHECK-NEXT: Identifier@46..47 a
+-- CHECK-NEXT: Semicolon@47..48 ;
+-- CHECK-NEXT: ConcurrentSelectedSignalAssignment@51..109
+-- CHECK-NEXT: Label@51..53
+-- CHECK-NEXT: DefiningName@51..52
+-- CHECK-NEXT: Identifier@51..52 l
+-- CHECK-NEXT: Colon@52..53 :
+-- CHECK-NEXT: Postponed@54..63 postponed
+-- CHECK-NEXT: With@64..68 with
+-- CHECK-NEXT: SimpleName@69..70
+-- CHECK-NEXT: Identifier@69..70 s
+-- CHECK-NEXT: Select@71..77 select
+-- CHECK-NEXT: SimpleName@78..79
+-- CHECK-NEXT: Identifier@78..79 y
+-- CHECK-NEXT: LessEqual@80..82 <=
+-- CHECK-NEXT: SelectedWaveforms@83..108
+-- CHECK-NEXT: SelectedWaveform@83..93
+-- CHECK-NEXT: Waveform@83..84
+-- CHECK-NEXT: WaveformElement@83..84
+-- CHECK-NEXT: SimpleName@83..84
+-- CHECK-NEXT: Identifier@83..84 a
+-- CHECK-NEXT: When@85..89 when
+-- CHECK-NEXT: Choices@90..93
+-- CHECK-NEXT: Literal@90..93
+-- CHECK-NEXT: CharacterLiteral@90..93 '0'
+-- CHECK-NEXT: Comma@93..94 ,
+-- CHECK-NEXT: SelectedWaveform@95..108
+-- CHECK-NEXT: Waveform@95..96
+-- CHECK-NEXT: WaveformElement@95..96
+-- CHECK-NEXT: SimpleName@95..96
+-- CHECK-NEXT: Identifier@95..96 b
+-- CHECK-NEXT: When@97..101 when
+-- CHECK-NEXT: Choices@102..108
+-- CHECK-NEXT: Others@102..108 others
+-- CHECK-NEXT: Semicolon@108..109 ;
+-- CHECK-NEXT: ConcurrentConditionalSignalAssignment@112..143
+-- CHECK-NEXT: Postponed@112..121 postponed
+-- CHECK-NEXT: SimpleName@122..123
+-- CHECK-NEXT: Identifier@122..123 z
+-- CHECK-NEXT: LessEqual@124..126 <=
+-- CHECK-NEXT: ConditionalWaveforms@127..142
+-- CHECK-NEXT: ConditionalWaveform@127..135
+-- CHECK-NEXT: Waveform@127..128
+-- CHECK-NEXT: WaveformElement@127..128
+-- CHECK-NEXT: SimpleName@127..128
+-- CHECK-NEXT: Identifier@127..128 a
+-- CHECK-NEXT: When@129..133 when
+-- CHECK-NEXT: SimpleName@134..135
+-- CHECK-NEXT: Identifier@134..135 c
+-- CHECK-NEXT: Else@136..140 else
+-- CHECK-NEXT: ConditionalWaveform@141..142
+-- CHECK-NEXT: Waveform@141..142
+-- CHECK-NEXT: WaveformElement@141..142
+-- CHECK-NEXT: SimpleName@141..142
+-- CHECK-NEXT: Identifier@141..142 b
+-- CHECK-NEXT: Semicolon@142..143 ;
