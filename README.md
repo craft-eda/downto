@@ -129,6 +129,21 @@ Run `cargo run --quiet -- check crates/downto/tests/fixtures/expressions.vhd`. T
 
 For a uniquely resolved expression, each entry in `Expression::decisions` corresponds to the same index in `Initializer::nodes`. The root is last. A missing decision base denotes a universal integer. Use `Bindings::definition_at` on nested names to navigate to the selected declarations.
 
+## Standard library sources
+
+The `downto-stdlib` crate supplies VHDL-2008 standard library source text. It does not analyse that text. `downto_stdlib::std_2008()` returns STD.STANDARD, STD.TEXTIO and STD.ENV in analysis order. The project wrote these packages from IEEE 1076-2008 clauses 16.3 to 16.5. Implicit operations are not written out. Each subprogram carries a `FOREIGN` value of the form `"downto:intrinsic std.textio.read [line, bit, boolean]"`, which marks it for an intrinsic implementation. [PROVENANCE.md](crates/downto-stdlib/PROVENANCE.md) records the clauses and conventions.
+
+The repository does not contain IEEE packages. Fetch them into the git-ignored `target/ieee-2008`:
+
+```sh
+tools/fetch-ieee.sh
+DOWNTO_IEEE_DIR=$PWD/target/ieee-2008 cargo test --test stdlib -- --ignored
+```
+
+The script downloads the files from https://opensource.ieee.org/vasg/Packages at the commit pinned in [ieee-2008.sha256](crates/downto-stdlib/ieee-2008.sha256). It checks each file's SHA-256 and fails on any mismatch without changing the destination. The script prints the upstream licence (Apache-2.0) and writes it next to the files. The upstream repository tags only the 1076-2019 edition, which NVC analyses in VHDL-2008 mode. `downto_stdlib::load_ieee_2008(dir)` reads the files present in a directory in analysis order. A normal `cargo test` lists the IEEE check as ignored, not passed.
+
+Planned `--std` behaviour: analysis will use the STD sources by default. Selecting an IEEE source directory will make `library ieee` available. There will be no network access at analysis time. The CLI does not yet accept `--std`.
+
 ## Run the lit suites
 
 Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse`, `tree` and `check`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.

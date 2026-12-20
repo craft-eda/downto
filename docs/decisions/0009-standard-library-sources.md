@@ -1,0 +1,9 @@
+# 0009 • Standard library sources
+
+Context: analysis needs STD.STANDARD, STD.TEXTIO and STD.ENV, and most designs also need the IEEE packages. The reference tools ship their own copies, which are licensed for those tools. The IEEE packages are published under Apache-2.0, but bundling third-party text is an owner licensing decision that has not been made. Later stages need to know which declarations are trusted to run as intrinsics.
+
+Alternatives: copy a reference tool's STD sources, which brings that tool's licence and its own conventions for FOREIGN; vendor the IEEE packages now; or hard-code STD declarations in Rust instead of source text.
+
+Decision: add `crates/downto-stdlib`, a data-only crate with no dependencies. The project writes the STD packages as VHDL from the facts in LRM clauses 16.3 to 16.5 and embeds them with `include_str!`. Implicit operations stay implicit. Every STD subprogram is decorated with FOREIGN `"downto:intrinsic <library>.<package>.<designator> <signature>"`. TEXTIO and ENV get placeholder bodies that fail if executed, so each design file is complete VHDL. `content_hash` (64-bit FNV-1a) identifies a source revision. Do not vendor IEEE sources. `tools/fetch-ieee.sh` fetches them at a pinned upstream commit with a SHA-256 per file recorded in `ieee-2008.sha256`, into a git-ignored directory. `load_ieee_2008` reads a host directory in analysis order. The upstream repository publishes only the 1076-2019 tag. The pinned commit is that tag, and NVC analyses its packages in VHDL-2008 mode.
+
+Consequences: STD text is reviewable and licensed with the repository. GHDL rejects the FOREIGN values because they do not begin with `VHPIDIRECT`, so these STD files cannot be analysed as written by GHDL. Tests that need IEEE sources depend on the environment until the owner decides on vendoring. A change to any STD file changes its content hash and therefore its trusted identity. No previous decision is superseded.
