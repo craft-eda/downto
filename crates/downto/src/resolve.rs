@@ -25,8 +25,6 @@
 //! typing. Overloadable declarations accumulate as candidate sets: profiles
 //! decide between them in the types stage. Positions become byte ranges only
 //! in [`report`].
-mod conform;
-pub use conform::spec_tokens_query;
 pub use data::instantiated_query;
 mod data;
 mod imports;

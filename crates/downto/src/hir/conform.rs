@@ -7,34 +7,23 @@
 //! layout, the reserved word `pure`, an expanded name in place of a simple
 //! name and numeric literals of equal value written differently. An
 //! omitted mode or class is not the same as an explicit one.
-use super::DeclKey;
-use super::visible::decl_of;
 use crate::Kind;
 use crate::db::{Db, SourceFile, parse};
-use crate::hir::Src;
-use crate::index::ast_id_map;
+use crate::index::{FileAstId, ast_id_map};
 use crate::syntax::{SyntaxKind as K, SyntaxNode};
 use std::sync::Arc;
 
-/// The normalised lexical elements of a declaration's specification: of a
-/// subprogram, its specification; of a constant, its subtype indication.
-/// A query of its own, so that a completion in another unit depends on
-/// these elements alone.
+/// The normalised lexical elements of the specification of the declaration
+/// with AST id `ast`: of a subprogram, its specification; of a constant,
+/// its subtype indication. A fact of the HIR kept apart from the item tree,
+/// so that a completion in another unit depends on these elements alone and
+/// editing them does not change the item tree.
 #[salsa::tracked(returns(clone))]
-pub fn spec_tokens_query(db: &dyn Db, _file: SourceFile, key: DeclKey) -> Option<Arc<[String]>> {
-    let (items, d) = decl_of(db, &key)?;
-    let Src::Ast(ast) = items.tree().decl(d).src else {
-        return None;
-    };
-    let unit = key.arena.unit();
-    let tree = &parse(db, unit.file).tree;
-    let node = ast_id_map(db, unit.file).ptr(ast)?.to_node(tree)?;
+pub fn spec_tokens_query(db: &dyn Db, file: SourceFile, ast: FileAstId) -> Option<Arc<[String]>> {
+    let tree = &parse(db, file).tree;
+    let node = ast_id_map(db, file).ptr(ast)?.to_node(tree)?;
     let part = spec_part(&node)?;
     Some(normalise(&part).into())
-}
-
-pub(crate) fn spec_tokens(db: &dyn Db, key: &DeclKey) -> Option<Arc<[String]>> {
-    spec_tokens_query(db, key.arena.unit().file, key.clone())
 }
 
 fn spec_part(node: &SyntaxNode) -> Option<SyntaxNode> {

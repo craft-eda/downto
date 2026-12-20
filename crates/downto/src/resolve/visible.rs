@@ -1014,7 +1014,11 @@ fn select_depth(
             },
             Def::Unit(u) => match unit_kind(db, *u) {
                 Some(UnitKind::Package | UnitKind::PackageInstance) => {
-                    let e = exported(db, project, &Container::Unit(*u), suffix);
+                    let c = Container::Unit(*u);
+                    let e = exported(db, project, &c, suffix);
+                    if e.is_empty() && exports(db, project, c).broken {
+                        return Selected::Silent;
+                    }
                     found(e.to_vec(), what(db, def))
                 }
                 Some(UnitKind::Entity | UnitKind::Architecture | UnitKind::Configuration) => {
@@ -1042,7 +1046,11 @@ fn select_depth(
                     DeclKind::Package { .. }
                     | DeclKind::PackageInstance
                     | DeclKind::InterfacePackage { .. } => {
-                        let e = exported(db, project, &Container::Decl(k.clone()), suffix);
+                        let c = Container::Decl(k.clone());
+                        let e = exported(db, project, &c, suffix);
+                        if e.is_empty() && exports(db, project, c).broken {
+                            return Selected::Silent;
+                        }
                         found(e.to_vec(), what(db, def))
                     }
                     DeclKind::Label(_) => {
@@ -1158,6 +1166,31 @@ pub(crate) fn is_scalar_type(db: &dyn Db, project: Project, def: &Def) -> bool {
         }
     }
     false
+}
+
+/// The type a type mark denotes: a subtype's base type, found by following
+/// subtype marks and aliases without a signature.
+pub(crate) fn base_of(db: &dyn Db, project: Project, mut def: Def) -> Def {
+    for _ in 0..16 {
+        let Def::Decl(k) = &def else { break };
+        if k.instance.is_some() {
+            break;
+        }
+        let next = match decl_kind(db, &def) {
+            Some(DeclKind::Subtype) => {
+                subtype_mark_query(db, project, k.arena.unit().file, k.clone())
+            }
+            Some(DeclKind::Alias {
+                signature: false, ..
+            }) => alias_target(db, project, k),
+            _ => None,
+        };
+        match next {
+            Some(n) => def = n,
+            None => break,
+        }
+    }
+    def
 }
 
 fn subtype_mark_cycle(

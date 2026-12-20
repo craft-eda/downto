@@ -609,6 +609,7 @@ fn reject_session(files: &[common::corpus::File]) -> Session {
 fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
     let (mut at_line, mut elsewhere, mut accepted) = (Vec::new(), Vec::new(), Vec::new());
     let (mut clean, mut noisy) = (0, Vec::new());
+    let mut cascades = Vec::new();
     for case in cases_at(Stage::Bind) {
         let report = reject_session(&case.files).resolve(false);
         let line = case.defect_line;
@@ -626,6 +627,17 @@ fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
             .iter()
             .map(|(path, d)| format!("{path}:{:?}: {}: {}", d.span.range, d.code, d.message))
             .collect();
+        // Each root cause is reported once. These cases have two genuine
+        // errors: a use clause selecting a missing name and a use of the
+        // name it should have selected; two names used before their
+        // declarations.
+        const TWO_ERRORS: &[&str] = &[
+            "missing-selected-item-use-item",
+            "use-before-declaration-signal-type",
+        ];
+        if all.len() > 1 && !TWO_ERRORS.contains(&case.name.as_str()) {
+            cascades.push(format!("{}: {all:?}", case.name));
+        }
         if hit {
             at_line.push(case.name.clone());
         } else if all.is_empty() {
@@ -669,8 +681,12 @@ fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
     for n in &noisy {
         println!("twin {n}");
     }
+    println!("cases with more than one diagnostic: {}", cascades.len());
+    for c in &cascades {
+        println!("cascade {c}");
+    }
     assert!(
-        elsewhere.is_empty() && accepted.is_empty() && noisy.is_empty(),
+        elsewhere.is_empty() && accepted.is_empty() && noisy.is_empty() && cascades.is_empty(),
         "bind gate failures"
     );
 }

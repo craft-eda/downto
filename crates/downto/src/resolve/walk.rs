@@ -1,5 +1,4 @@
 //! Resolution of every name use of a unit's declarations and of each body.
-use super::conform::spec_tokens;
 use super::data::{Exprs, Items, exprs, items, name_path, stub, unit_kind};
 use super::imports::{conflict_message, region_imports};
 use super::scope::{
@@ -471,6 +470,7 @@ impl<'a> Walker<'a> {
                 _ => None,
             })
             .collect();
+        let mut used: std::collections::HashSet<DeclId> = std::collections::HashSet::new();
         for e in &st.region(spec_region).entries {
             let EntryKind::Decl(s) = e.kind else { continue };
             if arena == self.arena && self.duplicated.contains(&s) {
@@ -490,22 +490,64 @@ impl<'a> Walker<'a> {
                     ..
                 } => {
                     let wanted = shape(st, s);
-                    let body = bodies.iter().copied().filter(named).find(|&b| {
-                        matches!(tree.decl(b).kind, DeclKind::Subprogram {
+                    let kind = |b: &DeclId| {
+                        matches!(tree.decl(*b).kind, DeclKind::Subprogram {
                             function: f,
                             form: crate::hir::SubprogramForm::Body,
                             ..
                         } if f == function)
-                            && shape(tree, b) == wanted
-                    });
+                    };
+                    let same_shape: Vec<DeclId> = bodies
+                        .iter()
+                        .copied()
+                        .filter(named)
+                        .filter(kind)
+                        .filter(|&b| shape(tree, b) == wanted)
+                        .collect();
+                    // Prefer a body that conforms: of two specifications
+                    // with one shape, each takes its own body.
+                    let free: Vec<DeclId> = same_shape
+                        .iter()
+                        .copied()
+                        .filter(|b| !used.contains(b))
+                        .collect();
+                    let body = free
+                        .iter()
+                        .copied()
+                        .find(|&b| self.conforming(b, &spec_key))
+                        .or_else(|| free.first().copied())
+                        .or_else(|| {
+                            // A body whose marks are spelled differently but
+                            // denote the same base types is this
+                            // subprogram's body, written nonconformingly
+                            // (LRM 4.10, 12.3).
+                            if !same_shape.is_empty() {
+                                return None;
+                            }
+                            let ours = self.mark_bases(arena, s)?;
+                            bodies
+                                .iter()
+                                .copied()
+                                .filter(named)
+                                .filter(kind)
+                                .filter(|b| !used.contains(b))
+                                .find(|&b| self.mark_bases(self.arena, b).as_ref() == Some(&ours))
+                        });
                     match body {
+                        // Already the body of an earlier specification of
+                        // this shape: this one is a duplicate, reported as
+                        // such.
+                        None if !same_shape.is_empty() => {}
                         None => {
                             let what = if function { "function" } else { "procedure" };
                             self.missing(spec_key, format!("{what} {name} has no body"));
                         }
-                        Some(b) => self.conforms(b, &spec_key, || {
-                            format!("the body of {name} does not conform to its declaration")
-                        }),
+                        Some(b) => {
+                            used.insert(b);
+                            self.conforms(b, &spec_key, || {
+                                format!("the body of {name} does not conform to its declaration")
+                            });
+                        }
                     }
                 }
                 DeclKind::Constant { deferred: true } if !same => {
@@ -544,6 +586,44 @@ impl<'a> Walker<'a> {
             message,
             related: Vec::new(),
         });
+    }
+
+    /// Whether a completion `b` of this arena conforms to `spec`.
+    fn conforming(&self, b: DeclId, spec: &super::DeclKey) -> bool {
+        let key = self.key(b);
+        spec_tokens(self.db, &key) == spec_tokens(self.db, spec)
+    }
+
+    /// The base types the parameter and result type marks of subprogram
+    /// `d` of `arena` denote, following subtypes; None when one does not
+    /// resolve.
+    fn mark_bases(&self, arena: Arena, d: DeclId) -> Option<Vec<Def>> {
+        let it = items(self.db, arena);
+        let tree = it.tree();
+        let t = table(self.db, arena);
+        let base = |m: &Option<crate::hir::Mark>, at: DeclId| -> Option<Def> {
+            let path: Vec<Name> = m
+                .as_ref()?
+                .path
+                .as_ref()?
+                .iter()
+                .map(|s| match s {
+                    crate::hir::Seg::Name(n) => Some(n.clone()),
+                    crate::hir::Seg::All => None,
+                })
+                .collect::<Option<_>>()?;
+            let (region, pos) = t.at.get(at.0 as usize).copied()?;
+            let def = resolve_path(self.db, self.project, Frame::new(arena, region, pos), &path)?;
+            Some(super::visible::base_of(self.db, self.project, def))
+        };
+        let mut out = Vec::new();
+        for p in tree.parameters(d) {
+            out.push(base(&tree.decl(p).mark, p)?);
+        }
+        if tree.decl(d).mark.is_some() {
+            out.push(base(&tree.decl(d).mark, d)?);
+        }
+        Some(out)
     }
 
     /// Report a completion `b` of this arena that does not conform to the
@@ -2644,7 +2724,18 @@ impl<'a> Walker<'a> {
         let what = what(self.db, def);
         match def {
             Def::Unit(u) => match unit_kind(self.db, *u) {
-                Some(UnitKind::Entity | UnitKind::Package) => Formals::Known(
+                // A package has no ports, and one without generics no
+                // generic map: such a map names the wrong kind of unit,
+                // which is reported where the unit is named.
+                Some(UnitKind::Package) => {
+                    let formals = interface_of(self.db, Arena::Unit(*u), ItemTree::ROOT, list);
+                    if list == ListKind::Port || formals.is_empty() {
+                        Formals::Unknown
+                    } else {
+                        Formals::Known(formals, what)
+                    }
+                }
+                Some(UnitKind::Entity) => Formals::Known(
                     interface_of(self.db, Arena::Unit(*u), ItemTree::ROOT, list),
                     what,
                 ),
@@ -2809,4 +2900,13 @@ fn class_word(c: crate::hir::EntityClass) -> &'static str {
         C::Property => "property",
         C::Sequence => "sequence",
     }
+}
+
+/// The specification tokens the HIR records for a declaration.
+fn spec_tokens(db: &dyn Db, key: &super::DeclKey) -> Option<Arc<[String]>> {
+    let (items, d) = super::visible::decl_of(db, key)?;
+    let crate::hir::Src::Ast(ast) = items.tree().decl(d).src else {
+        return None;
+    };
+    crate::hir::spec_tokens_query(db, key.arena.unit().file, ast)
 }
