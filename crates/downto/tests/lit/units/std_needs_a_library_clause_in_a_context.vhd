@@ -1,5 +1,5 @@
 -- STD is not implicitly visible inside a context declaration (LRM 13.2).
--- RUN: not downto units --assume-lib std ctx.vhd 2>&1 | FileCheck %s
+-- RUN: not downto units ctx.vhd 2>&1 | FileCheck %s
 -- CHECK: work.bad context
 -- CHECK-NEXT: work.good context
 -- CHECK-NEXT: deps std.textio

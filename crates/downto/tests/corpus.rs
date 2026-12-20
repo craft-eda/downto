@@ -77,6 +77,25 @@ fn manifest_is_complete_and_consistent() {
                 file.path
             );
         }
+        if !report.external.is_empty() {
+            failures.push(format!("{}: external {:?}", design.name, report.external));
+        }
+        for unit in &report.units {
+            let standard = unit.implicit.as_ref().map(ToString::to_string);
+            if standard.as_deref() != Some("std.standard") {
+                failures.push(format!("{}: {} implies {standard:?}", design.name, unit.id));
+            }
+            for dep in unit.deps.iter().chain(&unit.implicit) {
+                let Dependency::Unit(id) = dep else {
+                    failures.push(format!("{}: {} needs {dep}", design.name, unit.id));
+                    continue;
+                };
+                let standard = matches!(id.library.as_str(), "std" | "ieee");
+                if standard && !report.bundled.contains(id) {
+                    failures.push(format!("{}: {id} is not bundled", design.name));
+                }
+            }
+        }
         for top in &design.tops {
             assert!(
                 design
@@ -164,10 +183,10 @@ fn corpus_parses_cleanly_and_reprints() {
     );
 }
 
-/// Index a design with its files in the given order, STD and IEEE external.
+/// Index a design with its files in the given order, against the bundled
+/// STD and IEEE.
 fn index(design: &Design, order: &[usize]) -> (Session, Arc<IndexReport>) {
     let mut session = Session::default();
-    session.set_external_libraries(&["std", "ieee"]);
     for (id, &i) in order.iter().enumerate() {
         let file = &design.files[i];
         session.set_file(
@@ -182,8 +201,9 @@ fn index(design: &Design, order: &[usize]) -> (Session, Arc<IndexReport>) {
 }
 
 /// Every design indexes without diagnostics, every top names an entity or a
-/// configuration, and the manifest's analysis order respects every
-/// dependency the index finds, as does the index's own order.
+/// configuration, every STD and IEEE reference resolves to a bundled unit,
+/// and the manifest's analysis order respects every dependency the index
+/// finds, as does the index's own order.
 #[test]
 fn corpus_units_index_cleanly() {
     let mut failures = Vec::new();
@@ -196,6 +216,25 @@ fn corpus_units_index_cleanly() {
                 "{}: {path}:{:?}: {} {}",
                 design.name, d.span.range, d.code, d.message
             ));
+        }
+        if !report.external.is_empty() {
+            failures.push(format!("{}: external {:?}", design.name, report.external));
+        }
+        for unit in &report.units {
+            let standard = unit.implicit.as_ref().map(ToString::to_string);
+            if standard.as_deref() != Some("std.standard") {
+                failures.push(format!("{}: {} implies {standard:?}", design.name, unit.id));
+            }
+            for dep in unit.deps.iter().chain(&unit.implicit) {
+                let Dependency::Unit(id) = dep else {
+                    failures.push(format!("{}: {} needs {dep}", design.name, unit.id));
+                    continue;
+                };
+                let standard = matches!(id.library.as_str(), "std" | "ieee");
+                if standard && !report.bundled.contains(id) {
+                    failures.push(format!("{}: {id} is not bundled", design.name));
+                }
+            }
         }
         for top in &design.tops {
             match session.lookup(&top.library, &top.unit) {
