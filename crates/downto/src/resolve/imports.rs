@@ -201,24 +201,27 @@ pub fn region_imports_query(db: &dyn Db, project: Project, scope: ScopeId) -> Ar
             });
         }
     }
-    let first_item = region
-        .entries
-        .iter()
-        .filter(|e| !matches!(e.kind, EntryKind::Library(_)))
-        .map(|e| e.ordinal)
-        .min()
-        .unwrap_or(u32::MAX);
-    let in_context_clause = |ordinal: u32| {
-        scope.region == ItemTree::ROOT
-            && matches!(scope.arena, Arena::Unit(_))
-            && ordinal < first_item
+    // The unit's context clause, or a context declaration's items: the
+    // first use clauses and context references of the root region, as many
+    // as the index lists. The index reports their library and unit names.
+    let context_items = match scope.arena {
+        Arena::Unit(u) if scope.region == ItemTree::ROOT => {
+            super::data::stub(db, u).map_or(0, |s| {
+                s.context
+                    .iter()
+                    .filter(|c| !matches!(c, crate::index::ContextItem::Library(_)))
+                    .count()
+            })
+        }
+        _ => 0,
     };
+    let in_context_clause = |index: u32| (index as usize) < context_items;
     let uses = t.region(scope.region).uses.clone();
     for (pos, index) in uses {
         let Some(clause) = region.uses.get(index as usize) else {
             continue;
         };
-        let context = in_context_clause(clause.ordinal);
+        let context = in_context_clause(index);
         let frames = chain(db, project, Frame { scope, pos });
         for (ni, segs) in clause.names.iter().enumerate() {
             let Some(segs) = segs else { continue };
@@ -310,7 +313,13 @@ impl UseClause<'_> {
         match defs.as_slice() {
             [] => {
                 self.record(site.clone(), name, Res::Unresolved);
-                if !self.context {
+                if v.later {
+                    self.issue(
+                        code::BEFORE_DECLARATION,
+                        site,
+                        format!("{name} is used before its declaration"),
+                    );
+                } else if !self.context {
                     self.issue(code::UNDECLARED, site, format!("{name} is not declared"));
                 }
                 None
@@ -345,9 +354,13 @@ impl UseClause<'_> {
                         Some(Def::Library(lib)) => self.push(ImportKind::LibraryAll(lib.clone())),
                         Some(def) => match container_of(self.db, self.project, def) {
                             Some(c) => {
-                                self.self_import(&c, site(0));
+                                if !self.self_import(&c, site(0)) {
+                                    self.uninstantiated(&c, site(k as u32 - 1));
+                                }
                                 self.push(ImportKind::All(c));
                             }
+                            // A context clause's unit is checked by the index.
+                            None if self.context && k == 2 => {}
                             None => {
                                 let message =
                                     format!("{} is not a package or library", what(self.db, def));
@@ -393,7 +406,9 @@ impl UseClause<'_> {
                                         }
                                     }
                                     (_, Some(c)) => {
-                                        self.self_import(c, site(0));
+                                        if !self.self_import(c, site(0)) {
+                                            self.uninstantiated(c, site(k as u32 - 1));
+                                        }
                                         self.push(ImportKind::Item(c.clone(), suffix.clone()));
                                     }
                                     _ => {}
@@ -438,13 +453,49 @@ impl UseClause<'_> {
         });
     }
 
+    /// A use clause naming an uninstantiated package from outside it
+    /// (LRM 12.4): only package instances may be used.
+    fn uninstantiated(&mut self, c: &Container, site: Site) {
+        let generic = match c {
+            Container::Unit(u) => {
+                unit_kind(self.db, *u) == Some(UnitKind::Package)
+                    && items(self.db, Arena::Unit(*u))
+                        .tree()
+                        .regions
+                        .first()
+                        .is_some_and(|root| {
+                            root.entries.iter().any(|e| {
+                                matches!(e.kind, EntryKind::Interface(l)
+                                    if items(self.db, Arena::Unit(*u)).tree().region(l).owner
+                                        == crate::hir::Owner::Interface(crate::hir::ListKind::Generic))
+                            })
+                        })
+            }
+            Container::Decl(k) => {
+                let t = table(self.db, k.arena);
+                let it = items(self.db, k.arena);
+                t.find(k).is_some_and(|d| {
+                    matches!(it.tree().decl(d).kind, DeclKind::Package { generic: true })
+                })
+            }
+        };
+        if generic {
+            self.issue(
+                code::NOT_SELECTABLE,
+                site,
+                "an uninstantiated package cannot be named in a use clause".to_owned(),
+            );
+        }
+    }
+
     /// A package naming itself in its own declarative part (DT0209).
-    fn self_import(&mut self, c: &Container, site: Site) {
+    /// Whether it does.
+    fn self_import(&mut self, c: &Container, site: Site) -> bool {
         let Arena::Unit(u) = self.scope.arena else {
-            return;
+            return false;
         };
         if self.context {
-            return;
+            return false;
         }
         let own = match c {
             Container::Unit(p) => *p == u,
@@ -465,6 +516,26 @@ impl UseClause<'_> {
                 site,
                 "a package cannot use itself".to_owned(),
             );
+        }
+        // Inside the package or its body, its own items are visible anyway.
+        own || self.within(c)
+    }
+
+    /// Whether the use clause is inside the package `c` or its body.
+    fn within(&self, c: &Container) -> bool {
+        match (c, self.scope.arena) {
+            (Container::Unit(p), Arena::Unit(u)) => {
+                *p == u
+                    || (unit_kind(self.db, u) == Some(UnitKind::PackageBody)
+                        && super::scope::extended_unit(
+                            self.db,
+                            self.project,
+                            u,
+                            UnitKind::PackageBody,
+                        ) == Some(*p))
+            }
+            (Container::Decl(k), arena) => k.arena == arena,
+            _ => false,
         }
     }
 

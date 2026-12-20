@@ -234,6 +234,22 @@ fn frame_items(db: &dyn Db, frame: &Frame, name: &Name) -> Vec<Item> {
         .unwrap_or_default()
 }
 
+/// Whether a declaration of `name` in the frame's region has begun but not
+/// ended at the frame's position.
+fn declaring(db: &dyn Db, frame: &Frame, name: &Name) -> bool {
+    let t = table(db, frame.scope.arena);
+    let lookup = t
+        .lookup
+        .get(frame.scope.region.0 as usize)
+        .copied()
+        .unwrap_or(frame.scope.region);
+    t.region(lookup).names.get(name).is_some_and(|items| {
+        items
+            .iter()
+            .any(|i| !i.overloadable && i.start <= frame.pos && i.pos >= frame.pos)
+    })
+}
+
 /// The core lookup over a chain of frames. `own` supplies the imports of
 /// one region while its use clauses are being resolved.
 pub(crate) fn lookup(
@@ -247,6 +263,12 @@ pub(crate) fn lookup(
     let mut stopped = false;
     let mut imported: Vec<Def> = Vec::new();
     for frame in frames {
+        // Inside the declaration of a non-overloadable homograph of this
+        // region: the name is hidden but not yet visible.
+        if declaring(db, frame, name) {
+            v.later = true;
+            return v;
+        }
         let items = frame_items(db, frame, name);
         let imports: Arc<[Import]> = match own {
             Some((s, list)) if s == frame.scope => list.into(),

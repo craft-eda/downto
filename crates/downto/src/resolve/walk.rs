@@ -1,5 +1,5 @@
 //! Resolution of every name use of a unit's declarations and of each body.
-use super::data::{Exprs, Items, exprs, items, stub, unit_kind};
+use super::data::{Exprs, Items, exprs, items, name_path, stub, unit_kind};
 use super::imports::region_imports;
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
@@ -12,8 +12,9 @@ use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
     self, Actual, Assoc, Binding, Body, BodyId, BodyKey, Choice, Constraint, DeclData, DeclId,
     DeclKind, Entities, EntityAspect, EntryKind, Expr, ExprId, Index, Instances, InstantiatedUnit,
-    ItemTree, ListKind, Literal, Owner, RegionData, RegionId, Resolution, Scheme, Signals,
-    Signature, StmtId, StmtKind, SubtypeIndication, TypeDef, TypeKind, Values, Waveform, Waveforms,
+    ItemTree, LabelClass, ListKind, Literal, Owner, RegionData, RegionId, Resolution, Scheme,
+    Signals, Signature, Src, StmtId, StmtKind, SubtypeIndication, TypeDef, TypeKind, Values,
+    Waveform, Waveforms,
 };
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource, context_of, lookup_unit};
 use std::sync::Arc;
@@ -150,6 +151,8 @@ struct Walker<'a> {
     /// The local ports and generics of a component, searched first for the
     /// actuals of a binding indication.
     overlay: Option<Frame>,
+    /// The loop statements enclosing the statement being walked.
+    loops: Vec<StmtId>,
     out: Resolved,
 }
 
@@ -164,6 +167,7 @@ impl<'a> Walker<'a> {
             table: table(db, arena),
             body: None,
             overlay: None,
+            loops: Vec::new(),
             out: Resolved::default(),
         }
     }
@@ -227,10 +231,10 @@ impl<'a> Walker<'a> {
                     })
                     .collect();
                 for (j, &later) in decls.iter().enumerate() {
-                    if let Some(&earlier) = decls[..j]
-                        .iter()
-                        .find(|&&e| clashes(&tree.decl(e).kind, &tree.decl(later).kind))
-                    {
+                    if let Some(&earlier) = decls[..j].iter().find(|&&e| {
+                        clashes(&tree.decl(e).kind, &tree.decl(later).kind)
+                            || self.same_profile(e, later)
+                    }) {
                         let kinds = (&tree.decl(earlier).kind, &tree.decl(later).kind);
                         self.duplicate(name, later, Site::Decl(self.key(earlier)), kinds);
                     }
@@ -272,6 +276,67 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+    }
+
+    /// Two subprogram declarations of one region that are homographs: the
+    /// same kind of declaration (two specifications or two bodies) with the
+    /// same parameter and result type marks as written (LRM 4.5.1, 12.3).
+    /// Type marks are compared by spelling; marks that differ in spelling
+    /// but denote the same base type are left to the types stage.
+    fn same_profile(&self, a: DeclId, b: DeclId) -> bool {
+        let (Some(pa), Some(pb)) = (self.profile(a), self.profile(b)) else {
+            return false;
+        };
+        pa == pb
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn profile(&self, d: DeclId) -> Option<(bool, bool, Vec<Vec<Name>>, Option<Vec<Name>>)> {
+        let tree = self.items.tree();
+        let decl = tree.decl(d);
+        let DeclKind::Subprogram { function, form, .. } = decl.kind else {
+            return None;
+        };
+        let DeclData::Subprogram {
+            result,
+            uninstantiated: None,
+            ..
+        } = self.exprs.decl(d)
+        else {
+            return None;
+        };
+        let mark = |e: ExprId| -> Option<Vec<Name>> {
+            match self.exprs.expr(e) {
+                Expr::Subtype(si) if si.constraint.is_none() && si.resolution.is_none() => {
+                    name_path(&self.exprs, si.mark)
+                }
+                _ => name_path(&self.exprs, e),
+            }
+        };
+        let mut params = Vec::new();
+        for e in &tree.region(decl.region?).entries {
+            let EntryKind::Interface(l) = e.kind else {
+                continue;
+            };
+            if tree.region(l).owner != Owner::Interface(ListKind::Parameter) {
+                continue;
+            }
+            for p in &tree.region(l).entries {
+                let EntryKind::Decl(p) = p.kind else {
+                    return None;
+                };
+                let DeclData::Object { subtype, .. } = self.exprs.decl(p) else {
+                    return None;
+                };
+                params.push(mark(*subtype)?);
+            }
+        }
+        let result = match result {
+            Some(r) => Some(mark(*r)?),
+            None => None,
+        };
+        let body = form == crate::hir::SubprogramForm::Body;
+        Some((function, body, params, result))
     }
 
     fn is_record(&self, r: RegionId) -> bool {
@@ -1069,12 +1134,32 @@ impl<'a> Walker<'a> {
                     Scheme::For { region, .. } => Frame::new(self.arena, *region, Pos::END),
                     Scheme::Forever => f,
                 };
+                self.loops.push(id);
                 self.statements(body, inner);
+                self.loops.pop();
             }
             StmtKind::Next { label, condition } | StmtKind::Exit { label, condition } => {
                 if let Some(label) = label {
                     let v = resolve_name(self.db, self.project, f, label);
-                    self.simple(Site::Label(body_id, id), label, &v, Want::Label);
+                    let site = Site::Label(body_id, id);
+                    self.simple(site.clone(), label, &v, Want::Label);
+                    // The label must denote an enclosing loop (LRM 10.11).
+                    let outside = match v.candidates().as_slice() {
+                        [def @ Def::Decl(k)] if k.arena == self.arena => {
+                            matches!(decl_kind(self.db, def), Some(DeclKind::Label(LabelClass::Loop)))
+                                && decl_of(self.db, k).is_some_and(|(it, d)| {
+                                    matches!(it.tree().decl(d).src, Src::Stmt(s) if !self.loops.contains(&s))
+                                })
+                        }
+                        _ => false,
+                    };
+                    if outside {
+                        self.issue(
+                            code::WRONG_KIND,
+                            site,
+                            format!("{label} denotes a loop that does not enclose this statement"),
+                        );
+                    }
                 }
                 if let Some(c) = condition {
                     self.expr(*c, f);
@@ -1341,8 +1426,29 @@ impl<'a> Walker<'a> {
         matches!(self.exprs.expr(e), Expr::Literal(Literal::Char(_)))
     }
 
-    /// Resolve a name and report it.
+    /// Resolve a name and report it. Prefix chains are folded from the
+    /// innermost prefix outward without recursion.
     fn name(&mut self, e: ExprId, f: Frame, want: Want) -> Den {
+        let mut chain = vec![e];
+        let mut cur = e;
+        while let Expr::Selected { prefix, .. }
+        | Expr::Attribute { prefix, .. }
+        | Expr::Apply { prefix, .. } = self.exprs.expr(cur)
+        {
+            cur = *prefix;
+            chain.push(cur);
+        }
+        let mut den: Option<Den> = None;
+        for &x in chain.iter().rev() {
+            let w = if x == e { want } else { Want::Value };
+            den = Some(self.name_one(x, f, w, den));
+        }
+        den.unwrap_or(Den::Silent)
+    }
+
+    /// Resolve one link of a name, given what its prefix denotes.
+    fn name_one(&mut self, e: ExprId, f: Frame, want: Want, prefix_den: Option<Den>) -> Den {
+        let mut prefix_den = prefix_den;
         match self.exprs.expr(e).clone() {
             Expr::Name(n) => {
                 let v = self.visible(f, &n);
@@ -1355,12 +1461,8 @@ impl<'a> Walker<'a> {
                 let v = resolve_name(self.db, self.project, f, &n);
                 self.simple(self.expr_site(e), &n, &v, Want::Value)
             }
-            Expr::Selected {
-                prefix,
-                suffix,
-                all,
-            } => {
-                let p = self.name(prefix, f, Want::Value);
+            Expr::Selected { suffix, all, .. } => {
+                let p = prefix_den.take().unwrap_or(Den::Silent);
                 let Some(s) = suffix.filter(|_| !all) else {
                     return match p {
                         Den::Silent => Den::Silent,
@@ -1370,11 +1472,11 @@ impl<'a> Walker<'a> {
                 self.selected(e, p, &s, f, want)
             }
             Expr::Attribute {
-                prefix,
                 signature,
                 designator,
+                ..
             } => {
-                let p = self.name(prefix, f, Want::Value);
+                let p = prefix_den.take().unwrap_or(Den::Silent);
                 if let Some(sig) = &signature {
                     self.signature(sig, f);
                 }
@@ -1383,8 +1485,8 @@ impl<'a> Walker<'a> {
                 }
                 Den::Value
             }
-            Expr::Apply { prefix, args } => {
-                let p = self.name(prefix, f, Want::Value);
+            Expr::Apply { args, .. } => {
+                let p = prefix_den.take().unwrap_or(Den::Silent);
                 let formals = match &p {
                     Den::Silent => Formals::Unknown,
                     _ => Formals::Deferred,

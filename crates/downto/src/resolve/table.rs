@@ -37,6 +37,10 @@ pub enum ItemDef {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Item {
     pub pos: Pos,
+    /// Where the declaration's scope begins: the start of the declaration,
+    /// or of the identifier list it belongs to. From there to `pos` the
+    /// name hides outer homographs without being visible (LRM 12.2, 12.3).
+    pub start: Pos,
     pub def: ItemDef,
     pub overloadable: bool,
 }
@@ -444,8 +448,17 @@ fn build(
                 if declares_nothing(&decl.kind) {
                     continue;
                 }
+                // An identifier list is a sequence of single declarations
+                // whose scopes all begin at the list.
+                let delta = u64::from(decl.ordinal - tree.list_ordinal(d));
+                let start = if pos.0 & 0xFFFF_FFFF == 0 {
+                    Pos(pos.0 - (delta << 32))
+                } else {
+                    Pos(pos.0 - delta)
+                };
                 t.regions[i].names.entry(name).or_default().push(Item {
                     pos,
+                    start,
                     def: ItemDef::Decl(d),
                     overloadable: overloadable(&decl.kind),
                 });
@@ -455,6 +468,7 @@ fn build(
                 for name in implicit_names(&decl.kind, decl.name.as_ref(), standard) {
                     t.regions[i].names.entry(name).or_default().push(Item {
                         pos,
+                        start: pos,
                         def: ItemDef::Implicit(d),
                         overloadable: true,
                     });
@@ -467,6 +481,7 @@ fn build(
                     .or_default()
                     .push(Item {
                         pos,
+                        start: pos,
                         def: ItemDef::Library(name),
                         overloadable: false,
                     });
@@ -486,6 +501,7 @@ fn build(
                 0,
                 Item {
                     pos: Pos::START,
+                    start: Pos::START,
                     def: ItemDef::Unit,
                     overloadable: false,
                 },
@@ -498,6 +514,7 @@ fn build(
                     0,
                     Item {
                         pos: Pos::START,
+                        start: Pos::START,
                         def: ItemDef::Library(name),
                         overloadable: false,
                     },

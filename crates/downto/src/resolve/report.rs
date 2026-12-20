@@ -8,9 +8,13 @@ use super::{Arena, DeclKey, Def, Defer, Issue, Res, Resolved, ScopeId, Site};
 use crate::Kind;
 use crate::base::{Diagnostic, FileId, Name, Span};
 use crate::db::{Db, Origin, Project, parse};
-use crate::hir::{self, BodyId, DeclKind, ItemTree, ListKind, Owner, RegionId, SourceMap, Src};
+use crate::hir::{
+    self, BodyId, DeclKind, ItemTree, ListKind, NodeKey, Owner, RegionId, SourceMap, Src,
+};
 use crate::index::{self, AstPtr, UnitId, UnitKind, UnitSource, ast_id_map, file_units};
 use crate::syntax::{SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -162,6 +166,7 @@ pub struct UnitReport {
 pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitReport {
     let file = unit.file;
     let mut out = UnitReport::default();
+    let nodes = Nodes::default();
     let mut results: Vec<Arc<Resolved>> =
         vec![resolve_unit_query(db, project, unit.file, unit.ast)];
     let (_, map) = hir::decl_exprs_with_source_map(db, unit);
@@ -182,11 +187,12 @@ pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitRepor
     }
     for r in &results {
         for u in &r.uses {
-            let range = locate(db, &u.site).map(|s| s.range).unwrap_or(0..0);
+            let range = locate(db, &nodes, &u.site).map(|s| s.range).unwrap_or(0..0);
             out.uses.push(resolved_use(db, range, &u.name, &u.res));
         }
         for issue in &r.issues {
-            out.resolution.push(diagnostic(db, file.id(db), issue));
+            out.resolution
+                .push(diagnostic(db, &nodes, file.id(db), issue));
         }
     }
     out.uses.sort_by(|a, b| {
@@ -255,8 +261,8 @@ fn resolved_use(db: &dyn Db, range: Range<usize>, name: &Name, res: &Res) -> Res
     }
 }
 
-fn diagnostic(db: &dyn Db, file: FileId, issue: &Issue) -> Diagnostic {
-    let span = locate(db, &issue.site).unwrap_or(Span {
+fn diagnostic(db: &dyn Db, nodes: &Nodes, file: FileId, issue: &Issue) -> Diagnostic {
+    let span = locate(db, nodes, &issue.site).unwrap_or(Span {
         source: file,
         range: 0..0,
     });
@@ -264,7 +270,7 @@ fn diagnostic(db: &dyn Db, file: FileId, issue: &Issue) -> Diagnostic {
     d.related = issue
         .related
         .iter()
-        .filter_map(|(s, note)| Some((locate(db, s)?, note.clone())))
+        .filter_map(|(s, note)| Some((locate(db, nodes, s)?, note.clone())))
         .collect();
     d
 }
@@ -520,7 +526,31 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
 
 // Spans.
 
-fn node_at(db: &dyn Db, unit: UnitSource, key: (usize, usize, K)) -> Option<SyntaxNode> {
+/// The expression and statement nodes of units, indexed once per unit so
+/// that locating many uses in deep expressions stays linear.
+#[derive(Default)]
+pub(crate) struct Nodes(
+    RefCell<BTreeMap<(FileId, index::FileAstId), BTreeMap<NodeKey, SyntaxNode>>>,
+);
+
+fn node_at(db: &dyn Db, nodes: &Nodes, unit: UnitSource, key: NodeKey) -> Option<SyntaxNode> {
+    let mut cache = nodes.0.borrow_mut();
+    let map = cache
+        .entry((unit.file.id(db), unit.ast))
+        .or_insert_with(|| {
+            let Some(root) = ast_node(db, unit, unit.ast) else {
+                return BTreeMap::new();
+            };
+            root.descendants()
+                .map(|n| {
+                    let r = n.text_range();
+                    ((r.start, r.end, n.kind()), n)
+                })
+                .collect()
+        });
+    if let Some(n) = map.get(&key) {
+        return Some(n.clone());
+    }
     let tree = &parse(db, unit.file).tree;
     AstPtr {
         kind: key.2,
@@ -588,17 +618,17 @@ fn span(db: &dyn Db, unit: UnitSource, range: Range<usize>) -> Span {
 }
 
 /// The byte range of a site in the current revision.
-pub(crate) fn locate(db: &dyn Db, site: &Site) -> Option<Span> {
+pub(crate) fn locate(db: &dyn Db, nodes: &Nodes, site: &Site) -> Option<Span> {
     match site {
         Site::Expr(arena, e) => {
             let unit = arena.unit();
-            let node = node_at(db, unit, map_of(db, *arena).expr_node(*e)?)?;
+            let node = node_at(db, nodes, unit, map_of(db, *arena).expr_node(*e)?)?;
             let t = designator_token(&node)?;
             Some(span(db, unit, t.text_range()))
         }
         Site::Path(arena, e, seg) => {
             let unit = arena.unit();
-            let node = node_at(db, unit, map_of(db, *arena).expr_node(*e)?)?;
+            let node = node_at(db, nodes, unit, map_of(db, *arena).expr_node(*e)?)?;
             let path = node.children().find(|n| n.kind() == K::ExternalPathname)?;
             let t = path
                 .child_tokens()
@@ -608,7 +638,7 @@ pub(crate) fn locate(db: &dyn Db, site: &Site) -> Option<Span> {
         }
         Site::Arch(arena, e) => {
             let unit = arena.unit();
-            let node = node_at(db, unit, map_of(db, *arena).expr_node(*e)?)?;
+            let node = node_at(db, nodes, unit, map_of(db, *arena).expr_node(*e)?)?;
             let parent = node.parent()?;
             let mut paren = false;
             for el in parent.children_with_tokens() {
@@ -647,12 +677,12 @@ pub(crate) fn locate(db: &dyn Db, site: &Site) -> Option<Span> {
         Site::Label(b, stmt) => {
             let unit = b.unit();
             let (_, map) = hir::body_with_source_map(db, *b);
-            let node = node_at(db, unit, map.stmt_node(*stmt)?)?;
+            let node = node_at(db, nodes, unit, map.stmt_node(*stmt)?)?;
             let name = node.children().find(|n| n.kind() == K::SimpleName)?;
             let t = significant(&name).into_iter().next()?;
             Some(span(db, unit, t.text_range()))
         }
-        Site::Decl(k) => decl_span(db, k),
+        Site::Decl(k) => decl_span_in(db, nodes, k),
         Site::Item(arena, d, index) => {
             let unit = arena.unit();
             let it = items(db, *arena);
@@ -770,6 +800,10 @@ fn use_nodes(node: &SyntaxNode, root: bool, arena: Arena) -> Vec<SyntaxNode> {
 
 /// The defining name of a declaration.
 pub fn decl_span(db: &dyn Db, key: &DeclKey) -> Option<Span> {
+    decl_span_in(db, &Nodes::default(), key)
+}
+
+fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
     let (it, d) = decl_of(db, key)?;
     let decl = it.tree().decl(d).clone();
     let unit = key.arena.unit();
@@ -780,7 +814,7 @@ pub fn decl_span(db: &dyn Db, key: &DeclKey) -> Option<Span> {
                 return None;
             };
             let (_, map) = hir::body_with_source_map(db, b);
-            node_at(db, unit, map.stmt_node(s)?)?
+            node_at(db, nodes, unit, map.stmt_node(s)?)?
         }
         Src::Label => {
             let region = it.tree().region_of_decl(d);
