@@ -232,7 +232,10 @@ The script prints one PASS, FAIL or SKIP line per tool and step. It exits non-ze
 nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c tools/reject.sh
 ```
 
-The script fails if either tool accepts a case, rejects it at another phase or rejects a twin. `tools/reject.sh --disputed` reports what each tool does with the cases in `disputed.txt`, where the tools disagree.
+The script fails if either tool accepts a case, crashes, rejects it at another phase or with a message that does not match the recorded one, or rejects a twin.
+- `tools/reject.sh --disputed` checks that each tool still does what `disputed.txt` records for the cases on which the tools disagree.
+- `tools/reject.sh --self-test` runs the script against fake tools.
+- `tools/reject_record.py` records seeded lines and expected messages from tool logs, for review.
 
 ## Design
 
