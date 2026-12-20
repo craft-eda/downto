@@ -293,6 +293,10 @@ impl Printer<'_> {
                 EntryKind::Decl(d) => {
                     let decl = self.tree.decl(*d);
                     self.decl(out, decl, d.0 as usize);
+                    let list = self.tree.list(*d);
+                    if list.len > 1 {
+                        let _ = write!(out, " [name {} of {}]", list.position + 1, list.len);
+                    }
                     out.push('\n');
                     if let Some(r) = decl.region {
                         self.region(out, r, depth + 1);

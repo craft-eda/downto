@@ -2231,7 +2231,7 @@ impl<'a> Lower<'a> {
         let resolution = child(node, K::ResolutionIndication).map(|r| self.resolution(&r));
         let mark = node
             .children()
-            .find(|n| is_name(n.kind()) || n.kind() == K::Missing);
+            .find(|n| is_name(n.kind()) || matches!(n.kind(), K::OperatorSymbol | K::Missing));
         let mark = self.expr_opt(mark.as_ref());
         let constraint = node
             .children()

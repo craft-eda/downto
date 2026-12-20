@@ -43,6 +43,8 @@ struct TreeIndex {
     children: Vec<Vec<RegionId>>,
     /// The region whose entries contain each declaration.
     decl_region: Vec<RegionId>,
+    /// For the first declaration of an identifier list, its length.
+    list_len: Vec<u32>,
     /// For an interface list region, the ordinal of its entry in the parent.
     interface_ordinal: Vec<Option<u32>>,
 }
@@ -81,6 +83,7 @@ impl ItemTree {
             children: vec![Vec::new(); self.regions.len()],
             interface_ordinal: vec![None; self.regions.len()],
             decl_region: vec![Self::ROOT; self.decls.len()],
+            list_len: vec![1; self.decls.len()],
             ..TreeIndex::default()
         };
         for (i, region) in self.regions.iter().enumerate() {
@@ -99,6 +102,11 @@ impl ItemTree {
                     EntryKind::Decl(d) => index.decl_region[d.0 as usize] = id,
                     _ => {}
                 }
+            }
+        }
+        for i in (1..self.decls.len()).rev() {
+            if self.continues(i as u32) {
+                index.list_len[i - 1] = index.list_len[i] + 1;
             }
         }
         for (i, decl) in self.decls.iter().enumerate() {
@@ -203,12 +211,19 @@ impl ItemTree {
             })
     }
 
-    /// The ordinal at which the shared expressions of `decl` are resolved.
-    /// The names of an identifier list (`signal a, b : t := e;`) are
-    /// separate declarations with consecutive ordinals that share one
-    /// subtype indication and initial value; those are resolved once, at the
-    /// ordinal of the first name, so no name of the list is visible in them.
-    /// For any other declaration this is its own ordinal.
+    /// The ordinal of the first name of the identifier list that declares
+    /// `decl`; its own ordinal for any other declaration.
+    ///
+    /// A declaration of several names (`variable a, b : t := e;`) is
+    /// equivalent to a sequence of single-name declarations, one per name in
+    /// order (LRM 2008 6.4.2.1, 6.5.2), each with its own copy of the shared
+    /// subtype indication and initial value. Resolve copy `k` at the ordinal
+    /// of name `k` ([`Decl::ordinal`]): names `1..k` of the list are visible
+    /// in it, name `k` is being declared, so a reference to it is an error
+    /// rather than a reference to an outer homograph, and later names are not
+    /// yet declared. Since every copy declares one of the names, a reference
+    /// to any name of the list in the shared expressions is an error for the
+    /// copy that declares it. [`ItemTree::list`] gives each name's position.
     pub fn list_ordinal(&self, decl: DeclId) -> u32 {
         let d = self.decl(decl);
         match d.kind {
@@ -221,6 +236,68 @@ impl ItemTree {
             _ => d.ordinal,
         }
     }
+
+    /// The identifier list that declares `decl`: its first declaration, the
+    /// position of `decl` in it from 0 and the number of names. A
+    /// declaration of one name, or of a kind without identifier lists, is a
+    /// list of one. The names of a list are consecutive declarations.
+    pub fn list(&self, decl: DeclId) -> IdentifierList {
+        let d = self.decl(decl);
+        let single = IdentifierList {
+            first: decl,
+            position: 0,
+            len: 1,
+        };
+        if !matches!(
+            d.kind,
+            DeclKind::Constant { .. }
+                | DeclKind::Signal(_)
+                | DeclKind::Variable { .. }
+                | DeclKind::File
+                | DeclKind::InterfaceObject { .. }
+                | DeclKind::Field
+        ) {
+            return single;
+        }
+        let first = DeclId(decl.0 - d.sub);
+        let len = match self.index.list_len.get(first.0 as usize) {
+            Some(&n) if self.index.built => n,
+            _ => {
+                let mut n = 1;
+                while self.continues(first.0 + n) {
+                    n += 1;
+                }
+                n
+            }
+        };
+        IdentifierList {
+            first,
+            position: d.sub,
+            len,
+        }
+    }
+
+    /// Whether declaration `i` continues the identifier list before it.
+    fn continues(&self, i: u32) -> bool {
+        let (Some(d), Some(prev)) = (
+            self.decls.get(i as usize),
+            i.checked_sub(1).and_then(|p| self.decls.get(p as usize)),
+        ) else {
+            return false;
+        };
+        d.sub > 0 && d.sub == prev.sub + 1 && d.src == prev.src && d.kind == prev.kind
+    }
+}
+
+/// The position of a declaration in the identifier list that declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IdentifierList {
+    /// The declaration of the first name.
+    pub first: DeclId,
+    /// The position of the declaration in the list, from 0.
+    pub position: u32,
+    /// The number of names in the list.
+    pub len: u32,
 }
 
 /// The name of a unit, package, subprogram or object that a declaration

@@ -47,9 +47,9 @@ pub use stmt::{
     Values, Waveform, Waveforms,
 };
 pub use tree::{
-    Decl, DeclId, DeclKind, Entities, EntityClass, Entry, EntryKind, Instances, ItemTree,
-    LabelClass, ListKind, Mode, ObjectClass, Owner, PackageActuals, Purity, Region, RegionId, Seg,
-    SignalKind, Src, SubprogramDefault, SubprogramForm, Target, TypeKind, UseClause,
+    Decl, DeclId, DeclKind, Entities, EntityClass, Entry, EntryKind, IdentifierList, Instances,
+    ItemTree, LabelClass, ListKind, Mode, ObjectClass, Owner, PackageActuals, Purity, Region,
+    RegionId, Seg, SignalKind, Src, SubprogramDefault, SubprogramForm, Target, TypeKind, UseClause,
 };
 
 use crate::base::{Diagnostic, FileId, Name};
