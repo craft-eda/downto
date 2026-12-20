@@ -260,6 +260,11 @@ check_case() { # index
   elif [ "$actual" != "$seeded" ]; then
     problems+=" line $defect_line is not the seeded text;"
   fi
+  if [ -n "$fix_line" ] && [ "$fix_line" != "$defect_line" ]; then
+    problems+=" fix replaces line $fix_line, not defect line $defect_line;"
+  elif [ -n "$fix_line" ] && [ "$fix_text" = "$seeded" ]; then
+    problems+=" fix equals the seeded text;"
+  fi
 
   mkdir -p "$cdir"
   for tool in nvc ghdl; do
