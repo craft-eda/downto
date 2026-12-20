@@ -12,20 +12,37 @@ fn location(out: &mut String, unit: &UnitInfo) {
 }
 
 fn deps(out: &mut String, unit: &UnitInfo, indent: &str) {
-    if unit.deps.is_empty() {
-        return;
+    let lines: [(&str, Vec<String>); 3] = [
+        ("deps", unit.deps.iter().map(ToString::to_string).collect()),
+        (
+            "binds",
+            unit.binds.iter().map(ToString::to_string).collect(),
+        ),
+        (
+            "unresolved",
+            unit.unresolved.iter().map(ToString::to_string).collect(),
+        ),
+    ];
+    for (word, items) in lines {
+        if items.is_empty() {
+            continue;
+        }
+        out.push_str(indent);
+        out.push_str(word);
+        for item in items {
+            let _ = write!(out, " {item}");
+        }
+        out.push('\n');
     }
-    out.push_str(indent);
-    out.push_str("deps");
-    for dep in &unit.deps {
-        let _ = write!(out, " {dep}");
-    }
-    out.push('\n');
 }
 
 /// The `units` dump: each primary unit with its kind, location and direct
 /// dependencies, its secondary units indented below it, then the referenced
 /// units of external libraries and an analysis order.
+///
+/// `binds` lists architectures named by entity aspects and direct
+/// instantiations, `unresolved` those that do not exist; neither orders
+/// analysis.
 ///
 /// ```text
 /// work.fifo entity fifo.vhd:12..340

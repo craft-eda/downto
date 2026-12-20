@@ -46,6 +46,11 @@ pub struct UnitInfo {
     pub target: Option<UnitId>,
     /// Direct dependencies, sorted.
     pub deps: Vec<Dependency>,
+    /// Architectures named by entity aspects and direct instantiations that
+    /// exist, sorted. They are bound at elaboration and impose no order.
+    pub binds: Vec<UnitId>,
+    /// Such architectures that do not exist, sorted.
+    pub unresolved: Vec<UnitId>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -125,6 +130,7 @@ struct Node {
     ordinal: u32,
     target: Option<UnitId>,
     deps: Vec<Dep>,
+    binds: Vec<(UnitId, bool)>,
 }
 
 impl Node {
@@ -212,6 +218,7 @@ pub fn report(db: &dyn Db, project: Project) -> Arc<IndexReport> {
                 ordinal: stub.ordinal,
                 target,
                 deps: context.deps.clone(),
+                binds: context.binds.clone(),
             });
         }
     }
@@ -283,6 +290,13 @@ pub fn report(db: &dyn Db, project: Project) -> Arc<IndexReport> {
                 });
             }
             let range = unit_at(db, node.source).map_or(0..0, |u| u.syntax().text_range());
+            let mut binds: Vec<UnitId> = Vec::new();
+            let mut unresolved: Vec<UnitId> = Vec::new();
+            for (id, found) in &node.binds {
+                if *found { &mut binds } else { &mut unresolved }.push(id.clone());
+            }
+            binds.sort();
+            unresolved.sort();
             UnitInfo {
                 id: node.id,
                 file: node.source.file.id(db),
@@ -294,6 +308,8 @@ pub fn report(db: &dyn Db, project: Project) -> Arc<IndexReport> {
                     deps.sort_by_key(dep_key);
                     deps
                 },
+                binds,
+                unresolved,
             }
         })
         .collect();

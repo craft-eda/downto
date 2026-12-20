@@ -25,6 +25,11 @@ pub struct Context {
     /// The entity a configuration configures or the package an instantiation
     /// instantiates, when it resolves.
     pub target: Option<UnitId>,
+    /// Architectures named by entity aspects and direct instantiations, with
+    /// whether each exists. They are bound at elaboration and impose no
+    /// analysis order (LRM 13.5), so they are neither dependencies nor
+    /// diagnosed here.
+    pub binds: Vec<(UnitId, bool)>,
     pub issues: Vec<Issue>,
 }
 
@@ -497,6 +502,7 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         }
         _ => {}
     }
+    let mut binds: Vec<(UnitId, bool)> = Vec::new();
     for (index, reference) in stub.refs.iter().enumerate() {
         let Some(reference) = reference else { continue };
         let index = index as u32;
@@ -510,13 +516,19 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
             r.named(&reference.path, expect, at),
             &reference.architecture,
         ) {
-            r.resolve(
-                &lib,
-                Expect::Architecture,
-                &id.primary,
-                Some(arch),
-                at(Loc::ARCH),
+            let bound = UnitId {
+                library: lib.clone(),
+                kind: UnitKind::Architecture,
+                primary: id.primary.clone(),
+                secondary: Some(arch.clone()),
+            };
+            let found = !matches!(
+                r.lookup(&lib, Expect::Architecture, &id.primary, Some(arch)),
+                UnitLookup::Missing
             );
+            if !binds.iter().any(|(b, _)| *b == bound) {
+                binds.push((bound, found));
+            }
         }
     }
     let mut libraries = r.libraries;
@@ -525,6 +537,7 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         libraries,
         deps: r.deps,
         target,
+        binds,
         issues: r.issues,
     })
 }
