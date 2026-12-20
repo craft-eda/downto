@@ -6,8 +6,10 @@
 For each case with logs, `seeded` becomes the current text of the defect line
 and each rejecting tool gets an `expect` line: its first error message as an
 extended regular expression, with paths removed. Existing lines are replaced.
+Defect paths are relative to REJECT_DIR (default: the repository's corpus).
 Review every recorded message: it must state the case's defect.
 """
+import os
 import pathlib
 import re
 import sys
@@ -55,7 +57,8 @@ def main():
     manifest = pathlib.Path(sys.argv[1])
     logs = pathlib.Path(sys.argv[2])
     only = set(sys.argv[3:])
-    base = manifest.parent
+    root = pathlib.Path(__file__).resolve().parent.parent
+    base = pathlib.Path(os.environ.get("REJECT_DIR", root / "crates/downto/tests/reject"))
     blocks, block = [], []
     for line in manifest.read_text().splitlines():
         if line.startswith("case ") and block:
