@@ -590,6 +590,7 @@ fn stray_end_ranges(fixture: &str) -> Vec<(usize, usize)> {
         .with_extension("vhd");
     let text = std::fs::read_to_string(&path).unwrap();
     let r = parsed(&text);
+    assert_eq!(r.tree.text(), text, "{fixture}: reprint differs");
     assert!(!r.diagnostics.is_empty(), "{fixture}");
     assert!(
         r.diagnostics
@@ -614,6 +615,84 @@ fn gen_extra_end_run_in_if_alternative() {
     assert_eq!(
         stray_end_ranges("gen_extra_end_run_in_if_alternative"),
         [(117, 120)]
+    );
+}
+
+/// Extra `end`s before the next generate alternative: one diagnostic for the
+/// run, and the alternative still parses as part of the generate.
+fn stray_end_before_alternative(fixture: &str, alternative: SyntaxKind) -> Vec<(usize, usize)> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/lit/tree")
+        .join(fixture)
+        .with_extension("vhd");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let r = parsed(&text);
+    let alternatives = r
+        .tree
+        .descendants()
+        .filter(|n| n.kind() == alternative)
+        .count();
+    assert_eq!(alternatives, 2, "{fixture}");
+    stray_end_ranges(fixture)
+}
+
+#[test]
+fn gen_extra_end_before_elsif() {
+    assert_eq!(
+        stray_end_before_alternative("gen_extra_end_before_elsif", SyntaxKind::IfGenerateBranch),
+        [(117, 120)]
+    );
+}
+
+#[test]
+fn gen_extra_end_run_before_elsif() {
+    assert_eq!(
+        stray_end_before_alternative(
+            "gen_extra_end_run_before_elsif",
+            SyntaxKind::IfGenerateBranch
+        ),
+        [(117, 120)]
+    );
+}
+
+#[test]
+fn gen_extra_end_before_else() {
+    assert_eq!(
+        stray_end_before_alternative("gen_extra_end_before_else", SyntaxKind::IfGenerateBranch),
+        [(117, 120)]
+    );
+}
+
+#[test]
+fn gen_extra_end_run_before_else() {
+    assert_eq!(
+        stray_end_before_alternative(
+            "gen_extra_end_run_before_else",
+            SyntaxKind::IfGenerateBranch
+        ),
+        [(117, 120)]
+    );
+}
+
+#[test]
+fn gen_extra_end_before_when() {
+    assert_eq!(
+        stray_end_before_alternative(
+            "gen_extra_end_before_when",
+            SyntaxKind::CaseGenerateAlternative
+        ),
+        [(136, 139)]
+    );
+}
+
+#[test]
+fn gen_extra_end_run_before_when() {
+    assert_eq!(
+        stray_end_before_alternative(
+            "gen_extra_end_run_before_when",
+            SyntaxKind::CaseGenerateAlternative
+        ),
+        [(136, 139)]
     );
 }
 
