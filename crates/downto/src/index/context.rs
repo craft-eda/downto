@@ -42,10 +42,12 @@ struct Resolver<'a> {
     work: Name,
     external: Vec<Name>,
     libraries: BTreeSet<Name>,
-    /// Units made visible by `use library.unit`, by name.
-    used: Vec<(Name, UnitId, UnitSource)>,
-    /// Libraries made visible by `use library.all`.
-    used_all: Vec<Name>,
+    /// Units made visible by `use library.unit`, by name, with the clause.
+    used: Vec<(Name, UnitId, UnitSource, Site)>,
+    /// Libraries made visible by `use library.all`, with the clause.
+    used_all: Vec<(Name, Site)>,
+    /// The unit whose context items are being applied.
+    current: UnitSource,
     deps: Vec<Dep>,
     issues: Vec<Issue>,
     /// Context declarations being expanded, outermost first.
@@ -68,6 +70,16 @@ enum Prefix {
 
 impl Resolver<'_> {
     fn issue(&mut self, code: &'static str, loc: Loc, message: String) {
+        self.issue_with(code, loc, message, Vec::new());
+    }
+
+    fn issue_with(
+        &mut self,
+        code: &'static str,
+        loc: Loc,
+        message: String,
+        related: Vec<(Site, String)>,
+    ) {
         if self.report {
             self.issues.push(Issue {
                 code,
@@ -76,8 +88,74 @@ impl Resolver<'_> {
                     loc,
                 },
                 message,
-                related: Vec::new(),
+                related,
             });
+        }
+    }
+
+    /// The distinct units a simple name may denote through use clauses, each
+    /// with the clause that first makes it visible.
+    fn candidates(&self, name: &Name, expect: Expect) -> Vec<(UnitId, UnitSource, Site)> {
+        let mut found: Vec<(UnitId, UnitSource, Site)> = Vec::new();
+        let mut add = |id: UnitId, source: UnitSource, site: Site| {
+            if !found.iter().any(|(_, s, _)| *s == source) {
+                found.push((id, source, site));
+            }
+        };
+        for (n, id, source, site) in &self.used {
+            if n == name && expect.accepts(id.kind) {
+                add(id.clone(), *source, *site);
+            }
+        }
+        for (lib, site) in &self.used_all {
+            if let UnitLookup::Found(id, source) = self.lookup(lib, expect, name, None) {
+                add(id, source, *site);
+            }
+        }
+        found
+    }
+
+    /// The unit a simple name denotes through use clauses. Two different
+    /// units hide each other (LRM 12.4): the name denotes neither and the
+    /// reference is diagnosed. `Err` reports that ambiguity.
+    fn use_visible(
+        &mut self,
+        name: &Name,
+        expect: Expect,
+        loc: Loc,
+    ) -> Result<Option<(UnitId, UnitSource)>, ()> {
+        let mut found = self.candidates(name, expect);
+        match found.len() {
+            0 => Ok(None),
+            1 => {
+                let (id, source, _) = found.remove(0);
+                self.dep(id.clone(), source, loc);
+                Ok(Some((id, source)))
+            }
+            _ => {
+                let units: Vec<String> = found.iter().map(|(id, _, _)| id.to_string()).collect();
+                let related = found
+                    .iter()
+                    .map(|(id, _, site)| (*site, format!("{id} is made visible here")))
+                    .collect();
+                self.issue_with(
+                    code::AMBIGUOUS_UNIT,
+                    loc,
+                    format!(
+                        "{name} is made visible by more than one use clause: {}",
+                        units.join(", ")
+                    ),
+                    related,
+                );
+                Err(())
+            }
+        }
+    }
+
+    fn here(&self, loc: Loc) -> Site {
+        Site {
+            unit: self.current,
+            loc,
         }
     }
 
@@ -196,22 +274,19 @@ impl Resolver<'_> {
         None
     }
 
-    /// What the first segment of a use clause or reference denotes.
-    fn prefix(&mut self, name: &Name, loc: Loc) -> Prefix {
+    /// What the first segment of a use clause denotes; `whole` locates the
+    /// entire selected name.
+    fn prefix(&mut self, name: &Name, loc: Loc, whole: Loc) -> Prefix {
         if name.as_str() == "work" || self.libraries.contains(name) {
             return match self.library(name, loc) {
                 Some(lib) => Prefix::Library(lib),
                 None => Prefix::Invisible,
             };
         }
-        if let Some((_, id, source)) = self.used.iter().rev().find(|(n, _, _)| n == name) {
-            return Prefix::Unit(id.clone(), *source);
-        }
-        for lib in self.used_all.clone() {
-            if let UnitLookup::Found(id, source) = self.lookup(&lib, Expect::Primary, name, None) {
-                self.dep(id.clone(), source, loc);
-                return Prefix::Unit(id, source);
-            }
+        match self.use_visible(name, Expect::Primary, whole) {
+            Ok(Some((id, source))) => return Prefix::Unit(id, source),
+            Ok(None) => {}
+            Err(()) => return Prefix::Invisible,
         }
         self.issue(
             code::LIBRARY_NOT_VISIBLE,
@@ -221,7 +296,13 @@ impl Resolver<'_> {
         Prefix::Invisible
     }
 
-    fn apply_items(&mut self, stub: &UnitStub) {
+    fn apply_items(&mut self, source: UnitSource, stub: &UnitStub) {
+        let saved = std::mem::replace(&mut self.current, source);
+        self.apply_context_items(stub);
+        self.current = saved;
+    }
+
+    fn apply_context_items(&mut self, stub: &UnitStub) {
         for (item_index, item) in stub.context.iter().enumerate() {
             let at = |name: usize, seg: u32| Loc::Context {
                 item: item_index as u32,
@@ -267,11 +348,12 @@ impl Resolver<'_> {
         let Some(Seg::Name(first)) = segs.first() else {
             return;
         };
-        match self.prefix(first, at(0)) {
+        match self.prefix(first, at(0), at(Loc::WHOLE)) {
             Prefix::Library(lib) => match segs.get(1) {
                 Some(Seg::All) => {
-                    if !self.used_all.contains(&lib) {
-                        self.used_all.push(lib);
+                    if !self.used_all.iter().any(|(l, _)| *l == lib) {
+                        let site = self.here(at(Loc::WHOLE));
+                        self.used_all.push((lib, site));
                     }
                 }
                 Some(Seg::Name(unit)) => {
@@ -281,13 +363,25 @@ impl Resolver<'_> {
                         Expect::Primary
                     };
                     if let Some((id, source)) = self.resolve(&lib, expect, unit, None, at(1)) {
-                        self.used.push((unit.clone(), id, source));
+                        let site = self.here(at(1));
+                        self.used.push((unit.clone(), id, source, site));
                     }
                 }
                 _ => {}
             },
             // Selecting from a visible unit: `use pkg.all` after `use lib.pkg`.
             Prefix::Unit(id, source) => {
+                if !matches!(id.kind, UnitKind::Package | UnitKind::PackageInstance) {
+                    self.issue(
+                        code::WRONG_KIND,
+                        at(Loc::WHOLE),
+                        format!(
+                            "{id} is {} {}, expected a package",
+                            article(id.kind),
+                            id.kind.word()
+                        ),
+                    );
+                }
                 self.dep(id, source, at(0));
             }
             Prefix::Invisible => {}
@@ -342,7 +436,7 @@ impl Resolver<'_> {
             self.cycle_site = Some(at(1));
         }
         self.stack.push(source);
-        self.apply_items(&stub);
+        self.apply_items(source, &stub);
         self.stack.pop();
         (
             self.work,
@@ -378,17 +472,8 @@ impl Resolver<'_> {
     /// A unit named without a library: units made visible by use clauses,
     /// then the libraries of `use library.all`, then the current library.
     fn simple(&mut self, name: &Name, expect: Expect, loc: Loc) -> Option<(UnitId, UnitSource)> {
-        if let Some((_, id, source)) = self.used.iter().rev().find(|(n, _, _)| n == name).cloned()
-            && expect.accepts(id.kind)
-        {
-            self.dep(id.clone(), source, loc);
-            return Some((id, source));
-        }
-        for lib in self.used_all.clone() {
-            if let UnitLookup::Found(id, source) = self.lookup(&lib, expect, name, None) {
-                self.dep(id.clone(), source, loc);
-                return Some((id, source));
-            }
+        if let Some(found) = self.use_visible(name, expect, loc).ok()? {
+            return Some(found);
         }
         let work = self.work.clone();
         self.resolve(&work, expect, name, None, loc)
@@ -443,6 +528,7 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         },
         used: Vec::new(),
         used_all: Vec::new(),
+        current: unit,
         deps: Vec::new(),
         issues: Vec::new(),
         stack: Vec::new(),
@@ -474,10 +560,10 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
         && let Some(primary_stub) = file_units(db, source.file).get(source.ast).cloned()
     {
         r.report = false;
-        r.apply_items(&primary_stub);
+        r.apply_items(source, &primary_stub);
         r.report = true;
     }
-    r.apply_items(&stub);
+    r.apply_items(unit, &stub);
     r.in_context_declaration = false;
     let target_path =
         |t: &super::Target| -> Vec<Name> { t.library.iter().chain([&t.name]).cloned().collect() };
@@ -505,7 +591,7 @@ pub fn context_of(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<Contex
                 );
                 for source in std::iter::once(entity).chain(arch.map(|(_, s)| s)) {
                     if let Some(s) = file_units(db, source.file).get(source.ast).cloned() {
-                        r.apply_items(&s);
+                        r.apply_items(source, &s);
                     }
                 }
                 (r.work, r.report) = saved;

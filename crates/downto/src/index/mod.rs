@@ -90,7 +90,8 @@ pub enum Loc {
     /// The entity of an architecture or configuration, or the uninstantiated
     /// package of an instantiation; `seg` counts the segments of the name.
     Target { seg: u32 },
-    /// Segment `seg` of name `name` in context item `item`.
+    /// Segment `seg` of name `name` in context item `item`; [`Loc::WHOLE`]
+    /// denotes the entire name.
     Context { item: u32, name: u32, seg: u32 },
     /// Segment `seg` of the `index`th entity aspect or instantiated unit;
     /// [`Loc::ARCH`] denotes its architecture name.
@@ -101,6 +102,7 @@ pub enum Loc {
 
 impl Loc {
     pub const ARCH: u32 = u32::MAX;
+    pub const WHOLE: u32 = u32::MAX;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

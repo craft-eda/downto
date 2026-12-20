@@ -92,6 +92,7 @@ fn locate(db: &dyn Db, site: Site) -> Span {
                     Some(simple) if node.parent()?.kind() == SyntaxKind::LibraryClause => {
                         simple.token().map(|t| t.text_range())
                     }
+                    _ if seg == Loc::WHOLE => Some(node.text_range()),
                     _ => seg_range(node, seg),
                 }
             }
