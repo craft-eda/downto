@@ -32,7 +32,7 @@ checksum = "36f64beae40a84da1b4b26ff2761a5b895c12adc41dc25aaee1c4f2bbfe97a6e"
 [[package]]
 name = "craft-filecheck"
 version = "0.0.0"
-source = "git+https://github.com/craft-eda/craft-lit?rev=f332728d55ca222eb1c82c4c77b0ddf38c778e73#f332728d55ca222eb1c82c4c77b0ddf38c778e73"
+source = "git+https://github.com/craft-eda/craft-lit?rev=50a7e3b00c8d4781c57a83825c275fca22a79466#50a7e3b00c8d4781c57a83825c275fca22a79466"
 dependencies = [
  "regex",
 ]
@@ -40,7 +40,7 @@ dependencies = [
 [[package]]
 name = "craft-lit"
 version = "0.0.0"
-source = "git+https://github.com/craft-eda/craft-lit?rev=f332728d55ca222eb1c82c4c77b0ddf38c778e73#f332728d55ca222eb1c82c4c77b0ddf38c778e73"
+source = "git+https://github.com/craft-eda/craft-lit?rev=50a7e3b00c8d4781c57a83825c275fca22a79466#50a7e3b00c8d4781c57a83825c275fca22a79466"
 dependencies = [
  "craft-filecheck",
 ]
