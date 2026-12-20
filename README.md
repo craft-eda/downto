@@ -72,6 +72,34 @@ Missing units, duplicates, wrong unit kinds, invisible libraries, context refere
 
 In Rust, `downto::api::Session` holds files and libraries and recomputes only what an edit affects. `Session::units` returns an immutable `IndexReport` that stays valid after edits; `downto::dump::units` prints it. Adding a missing package repairs earlier misses without reanalysing unrelated files, and an edit inside a unit body leaves the unit maps and lookups untouched.
 
+## Lower units to HIR
+
+```sh
+cargo run --quiet -- hir --bodies --unit work.debouncer \
+  ctx_lib=crates/downto/tests/corpus/context_lib/ctx_packages.vhd \
+  ctx_lib=crates/downto/tests/corpus/context_lib/contexts.vhd \
+  crates/downto/tests/corpus/context_lib/panel.vhd
+```
+
+`downto hir [--unit LIB.NAME] [--bodies] [--] [LIB=]PATH...` lowers every indexed design unit to its HIR and prints it, sorted by library and unit name. `--unit` keeps the units of one library and primary name, secondary units included. Paths, `--` and source decoding work as for `downto units`. Each unit lists its item tree: numbered entries for its library and use clauses, interface lists, statement labels and declarations, each with its declaration expressions as s-expressions, and the regions of processes, blocks, generates and configurations. `implicit T` marks where the predefined operations of type `T` are declared. `--bodies` adds the concurrent body of each entity and architecture and the bodies of processes and subprograms:
+
+```text
+work.debouncer(rtl) architecture crates/downto/tests/corpus/context_lib/panel.vhd
+  0 label filter process
+  1 use ctx_lib.units_pkg.cycles_for
+  2 constant hold : (subtype natural) := (apply cycles_for clk_freq settle)
+  ...
+  body process filter
+    sensitivity clk
+    if
+      when (apply rising_edge clk)
+        signal-assign sync <= [(& raw (apply sync 0))]
+```
+
+Names are not resolved: `(apply f x)` stands for a call, an index, a slice or a conversion alike. Literals are decoded, so `16#FF#` prints as `255` and `12SX"F-"` as `b"11111111----"`. Lexical, syntax and lowering diagnostics go to stderr and make the exit status 1; the lowering codes are listed in the [HIR boundary](docs/spec.md#dt05-hir-boundary).
+
+In Rust, `Session::hir` returns a `HirReport` with each unit's item tree, declaration expressions, bodies and source maps; `downto::dump::hir` prints it. The item tree holds no expressions or offsets, so an edit inside a body or an initial value leaves it equal and queries that read only the item tree do not rerun.
+
 ## Edit sources in memory
 
 The library's `Session` caches analysis per source ID. The host assigns stable IDs and supplies UTF-8 text. Unknown IDs return `None`.
@@ -170,7 +198,7 @@ The script checks every file's SHA-256 and prints the upstream licence. On any m
 
 ## Run the lit suites
 
-Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse`, `tree`, `check` and `units`. A fixture may hold several files, each starting at a `-- FILE: name.vhd` line; they are staged next to `input.vhd` and can be passed to the command by name, as in `-- RUN: downto units util=pkg.vhd top.vhd | FileCheck %s`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.
+Each stage has a directory of fixtures under `crates/downto/tests/lit/<stage>/`, matching the CLI subcommands `lex`, `parse`, `tree`, `check`, `units` and `hir`. A fixture may hold several files, each starting at a `-- FILE: name.vhd` line; they are staged next to `input.vhd` and can be passed to the command by name, as in `-- RUN: downto units util=pkg.vhd top.vhd | FileCheck %s`. A fixture is a VHDL file whose comments hold one `RUN` line, such as `-- RUN: not downto check %s 2>&1 | FileCheck %s`, and the `CHECK` lines for the output. [Craft Lit](https://github.com/craft-eda/craft-lit) runs every fixture against the built binary. Diagnostics name the file `input.vhd`.
 
 ```sh
 cargo test --test lit          # all stages

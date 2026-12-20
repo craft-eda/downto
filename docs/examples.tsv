@@ -122,3 +122,15 @@ DT-05	every_std_subprogram_is_marked_foreign
 DT-05	std_and_ieee_content_hashes_are_distinct
 DT-05	vendored_ieee_sources_parse_cleanly_and_reprint
 DT-05	vendored_files_match_the_manifest
+DT-03	hir
+DT-06	corpus_lowers_cleanly
+DT-06	corpus_hir_dump_ignores_file_order
+DT-03	source_maps_are_total_over_the_corpus
+DT-03	source_maps_are_total_over_lit_fixtures
+DT-03	item_trees_survive_body_and_trivia_edits
+DT-03	declaration_expression_edit_keeps_the_item_tree
+DT-03	moved_bodies_lower_equal
+DT-03	incremental_lowering_matches_fresh_sessions
+DT-06	mutated_inputs_lower_without_panicking
+DT-06	long_chains_lower_on_a_small_stack
+DT-03	lowering_is_deterministic_across_sessions
