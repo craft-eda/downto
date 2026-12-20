@@ -66,12 +66,20 @@ version = "0.0.0"
 dependencies = [
  "craft-lit",
  "downto-stdlib",
+ "downto-testdata",
  "salsa",
  "serde_json",
 ]
 
 [[package]]
 name = "downto-stdlib"
+version = "0.0.0"
+dependencies = [
+ "downto-testdata",
+]
+
+[[package]]
+name = "downto-testdata"
 version = "0.0.0"
 
 [[package]]
@@ -386,6 +394,14 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
+name = "xtask"
+version = "0.0.0"
+dependencies = [
+ "downto-testdata",
+ "regex",
+]
 
 [[package]]
 name = "zmij"

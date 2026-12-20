@@ -132,7 +132,7 @@ pub fn ieee_2008() -> &'static [StdSource] {
 /// Missing files are skipped, so the caller can tell from the result which
 /// packages are available. Any other I/O error is returned. The bytes are
 /// decoded as ISO 8859-1, like [`ieee_2008`]. This function does not verify
-/// content. `tools/fetch-ieee.sh` checks each file against
+/// content. `cargo xtask fetch-ieee` checks each file against
 /// `ieee-2008.sha256`.
 pub fn load_ieee_2008(dir: &Path) -> io::Result<Vec<OwnedSource>> {
     let mut sources = Vec::new();

@@ -24,8 +24,8 @@
 #
 # disputed.txt uses the same format for cases the tools disagree on. There a
 # tool may instead have `accept TOOL` or `crash TOOL`. Disputed cases are not
-# gated. tools/reject.sh revalidates every case and twin with NVC and GHDL;
-# tools/reject_record.py fills seeded and expect lines from tool logs.
+# gated. `cargo xtask reject` revalidates every case and twin with NVC and
+# GHDL; `cargo xtask reject-record` fills seeded and expect lines from tool logs.
 
 case undeclared-name-counter-next
 stage bind

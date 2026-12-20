@@ -44,6 +44,6 @@ The table lists the files in analysis order, followed by the licence and author 
 ## Refreshing
 
 1. Set the `# commit:` line and the hashes in `crates/downto-stdlib/ieee-2008.sha256` to the new upstream revision.
-2. Run `tools/fetch-ieee.sh`. It verifies every file into `target/ieee-2008`.
+2. Run `cargo xtask fetch-ieee`. It verifies every file into `target/ieee-2008`.
 3. Copy the files listed in the manifest from `target/ieee-2008` to this directory, and update this table and `NOTICE`.
-4. Run `tools/fetch-ieee.sh --check-vendored` and `cargo test --workspace`.
+4. Run `cargo xtask fetch-ieee --check-vendored` and `cargo test --workspace`.
