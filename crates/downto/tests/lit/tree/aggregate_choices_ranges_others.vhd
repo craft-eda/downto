@@ -1,5 +1,7 @@
 package p is constant c : t := (0 | 2 => '1', 3 to 5 => b, others => '0'); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: Aggregate@31..73
 -- CHECK-NEXT: LeftParen@31..32 (
 -- CHECK-NEXT: ElementAssociation@32..44

@@ -3,6 +3,8 @@ entity e is
   port (a : in bit; b : out bit; c : inout bit; d : buffer bit; l : linkage bit);
 end entity e;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: GenericClause@14..42
 -- CHECK-NEXT: Generic@14..21 generic
 -- CHECK-NEXT: InterfaceList@22..41

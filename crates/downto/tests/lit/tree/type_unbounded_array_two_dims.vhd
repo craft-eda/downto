@@ -1,5 +1,7 @@
 package p is type m is array (natural range <>, work.q.idx range <>) of bit; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ArrayTypeDefinition@23..75
 -- CHECK-NEXT: Array@23..28 array
 -- CHECK-NEXT: LeftParen@29..30 (

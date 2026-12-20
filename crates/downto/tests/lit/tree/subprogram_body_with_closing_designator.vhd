@@ -1,5 +1,7 @@
 package body p is function f (x : integer) return integer is variable r : integer; begin r := x; return r; end function f; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SubprogramBody@18..122
 -- CHECK-NEXT: SubprogramSpecification@18..57
 -- CHECK: Is@58..60 is

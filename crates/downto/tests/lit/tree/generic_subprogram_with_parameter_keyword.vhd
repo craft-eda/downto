@@ -1,5 +1,7 @@
 package p is function g generic (type t) parameter (x : t) return t; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SubprogramSpecification@13..67
 -- CHECK-NEXT: Function@13..21 function
 -- CHECK-NEXT: DefiningName@22..23

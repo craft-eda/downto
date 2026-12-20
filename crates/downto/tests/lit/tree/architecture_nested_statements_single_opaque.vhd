@@ -13,6 +13,8 @@ begin
 end architecture rtl;
 entity next_unit is end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ArchitectureBody@0..312
 -- CHECK-NEXT: Architecture@0..12 architecture
 -- CHECK-NEXT: DefiningName@13..16

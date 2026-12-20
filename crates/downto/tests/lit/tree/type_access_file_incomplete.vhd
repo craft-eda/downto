@@ -1,5 +1,7 @@
 package p is type n; type a is access n; type f is file of string; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: TypeDeclaration@13..20
 -- CHECK-NEXT: Type@13..17 type
 -- CHECK-NEXT: DefiningName@18..19

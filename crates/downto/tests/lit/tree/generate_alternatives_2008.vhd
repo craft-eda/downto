@@ -14,6 +14,8 @@ begin
   end generate;
 end rtl;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ArchitectureBody@0..265
 -- CHECK-NEXT: Architecture@0..12 architecture
 -- CHECK-NEXT: DefiningName@13..16

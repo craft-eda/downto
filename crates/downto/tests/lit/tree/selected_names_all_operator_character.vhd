@@ -1,6 +1,8 @@
 use work.pkg.all, work.pkg."+", work.pkg.'x';
 entity e is end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: UseClause@0..45
 -- CHECK-NEXT: Use@0..3 use
 -- CHECK-NEXT: SelectedName@4..16

@@ -1,5 +1,7 @@
 package p is constant c : t := 10 ns + 2.5 us; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: BinaryExpr@31..45
 -- CHECK-NEXT: PhysicalLiteral@31..36
 -- CHECK-NEXT: DecimalLiteral@31..33 10

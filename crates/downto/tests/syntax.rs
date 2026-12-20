@@ -92,6 +92,19 @@ fn tree_fixtures_parse_without_unexpected_diagnostics() {
                 path.display(),
                 r.diagnostics
             );
+            // A clean parse also leaves no recovery nodes or markers.
+            assert!(!r.tree.has_errors(), "{}", path.display());
+        }
+        // Fixtures that forbid recovery output in their dump must have none
+        // anywhere, not only around the lines they match.
+        let r = parsed(&text);
+        let dumped = dump(&r.tree);
+        if text.contains("-- CHECK-NOT: Error@") {
+            assert!(!dumped.contains("Error@"), "{}", path.display());
+        }
+        if text.contains("-- CHECK-NOT: missing") {
+            assert!(!dumped.contains(" missing\n"), "{}", path.display());
+            assert!(!dumped.contains("Missing@"), "{}", path.display());
         }
     }
 }

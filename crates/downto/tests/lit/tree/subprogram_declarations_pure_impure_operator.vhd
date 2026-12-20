@@ -1,5 +1,7 @@
 package p is pure function f (x : integer) return integer; impure function g return bit; function "+" (l, r : t) return t; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SubprogramSpecification@13..57
 -- CHECK-NEXT: Pure@13..17 pure
 -- CHECK-NEXT: Function@18..26 function

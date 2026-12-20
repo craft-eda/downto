@@ -1,5 +1,7 @@
 architecture a of e is for u1 : c use entity work.leaf(rtl) generic map (n => 4) port map (x => open); for all : c use configuration work.cfg; for others : c use open; begin end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ConfigurationSpecification@23..102
 -- CHECK-NEXT: For@23..26 for
 -- CHECK-NEXT: ComponentSpecification@27..33

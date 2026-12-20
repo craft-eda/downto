@@ -1,5 +1,7 @@
 package p is subtype r is rec(a(0 to 3), b(open)(1 downto 0)); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SubtypeIndication@26..61
 -- CHECK-NEXT: SimpleName@26..29
 -- CHECK-NEXT: Identifier@26..29 rec

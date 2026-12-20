@@ -1,5 +1,7 @@
 package p is alias a : bit_vector(3 downto 0) is v(7 downto 4); alias f is work.q.g [integer return bit]; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: AliasDeclaration@13..63
 -- CHECK-NEXT: Alias@13..18 alias
 -- CHECK-NEXT: DefiningName@19..20

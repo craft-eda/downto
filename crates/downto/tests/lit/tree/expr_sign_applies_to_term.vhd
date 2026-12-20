@@ -1,5 +1,7 @@
 package p is constant c : t := -a mod b; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: PrefixExpr@31..39
 -- CHECK-NEXT: Minus@31..32 -
 -- CHECK-NEXT: BinaryExpr@32..39

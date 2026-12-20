@@ -1,5 +1,7 @@
 package p is constant c : t := a + 1 sll 2 < b; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: BinaryExpr@31..46
 -- CHECK-NEXT: BinaryExpr@31..42
 -- CHECK-NEXT: BinaryExpr@31..36

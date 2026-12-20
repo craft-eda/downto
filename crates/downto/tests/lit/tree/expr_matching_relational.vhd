@@ -1,5 +1,7 @@
 package p is constant c : t := (a ?= b) and (c ?/= d) and (e ?< f); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: BinaryExpr@31..66
 -- CHECK-NEXT: BinaryExpr@31..53
 -- CHECK-NEXT: ParenExpr@31..39

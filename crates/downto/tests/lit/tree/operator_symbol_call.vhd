@@ -1,5 +1,7 @@
 package p is constant c : t := "+"(a, b); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: Application@31..40
 -- CHECK-NEXT: OperatorSymbol@31..34
 -- CHECK-NEXT: StringLiteral@31..34 "+"

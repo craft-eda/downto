@@ -9,6 +9,8 @@ configuration cfg of top is
 end configuration cfg;
 entity e is end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ConfigurationDeclaration@0..207
 -- CHECK-NEXT: Configuration@0..13 configuration
 -- CHECK-NEXT: DefiningName@14..17

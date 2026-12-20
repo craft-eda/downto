@@ -202,6 +202,8 @@ vunit v1 (top) {
   assert always (a -> next b);
 }
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ContextReference@
 -- CHECK: ContextDeclaration@
 -- CHECK: PackageDeclaration@

@@ -1,5 +1,7 @@
 package body p is type q is protected body variable v : integer := 0; procedure push (x : integer) is begin v := x; end; end protected body q; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ProtectedTypeBody@28..141
 -- CHECK-NEXT: Protected@28..37 protected
 -- CHECK-NEXT: Body@38..42 body

@@ -1,5 +1,7 @@
 package p is constant c : t := f(1, b => open, to_int(x) => y); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: Application@31..62
 -- CHECK-NEXT: SimpleName@31..32
 -- CHECK-NEXT: Identifier@31..32 f

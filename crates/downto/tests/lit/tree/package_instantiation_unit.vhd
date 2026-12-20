@@ -1,6 +1,8 @@
 package inst is new work.gen generic map (w => 8);
 entity e is end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: PackageInstantiation@0..50
 -- CHECK-NEXT: Package@0..7 package
 -- CHECK-NEXT: DefiningName@8..12

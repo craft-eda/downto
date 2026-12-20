@@ -1,5 +1,7 @@
 package p is component c is generic (n : natural); port (a : in bit; b : out bit); end component c; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ComponentDeclaration@13..99
 -- CHECK-NEXT: Component@13..22 component
 -- CHECK-NEXT: DefiningName@23..24

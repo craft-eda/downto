@@ -1,6 +1,8 @@
 entity \My Unit\ is end entity \My Unit\;
 entity Mixed is end mIXED;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: EntityDeclaration@0..41
 -- CHECK-NEXT: Entity@0..6 entity
 -- CHECK-NEXT: DefiningName@7..16

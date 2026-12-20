@@ -1,5 +1,7 @@
 package p is constant c : t := a(0 to 3) & a(natural range 0 to 3); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: BinaryExpr@31..66
 -- CHECK-NEXT: Application@31..40
 -- CHECK-NEXT: SimpleName@31..32

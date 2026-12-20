@@ -1,5 +1,7 @@
 package p is attribute foo of "and" [bit, bit return bit] : function is 3; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: AttributeSpecification@13..74
 -- CHECK-NEXT: Attribute@13..22 attribute
 -- CHECK-NEXT: SimpleName@23..26

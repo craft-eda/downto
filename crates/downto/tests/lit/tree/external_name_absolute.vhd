@@ -1,5 +1,7 @@
 package p is constant c : t := <<signal .top.u1.s : bit>>; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ExternalName@31..57
 -- CHECK-NEXT: DoubleLess@31..33 <<
 -- CHECK-NEXT: Signal@33..39 signal

@@ -1,5 +1,7 @@
 package p is subtype s is integer range 0 to 15; subtype v is bit_vector(7 downto 0); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SubtypeIndication@26..47
 -- CHECK-NEXT: SimpleName@26..33
 -- CHECK-NEXT: Identifier@26..33 integer

@@ -1,5 +1,7 @@
 package g is generic (type t; function f (x : t) return t is <>; function h return t is work.p.d; package q is new work.fp generic map (<>); package r is new work.fp generic map (default)); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: InterfaceTypeDeclaration@22..28
 -- CHECK-NEXT: Type@22..26 type
 -- CHECK-NEXT: DefiningName@27..28

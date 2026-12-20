@@ -1,5 +1,7 @@
 package p is constant c : t := t'(x) + t'x; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: BinaryExpr@31..42
 -- CHECK-NEXT: QualifiedExpr@31..36
 -- CHECK-NEXT: SimpleName@31..32

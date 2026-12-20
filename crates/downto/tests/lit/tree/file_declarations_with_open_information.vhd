@@ -1,5 +1,7 @@
 package p is file f : text open read_mode is "in.txt"; file g : text is name; file h : text; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: FileDeclaration@13..54
 -- CHECK-NEXT: File@13..17 file
 -- CHECK-NEXT: IdentifierList@18..19

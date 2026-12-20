@@ -1,5 +1,7 @@
 package p is type r is record a, b : integer; c : bit; end record r; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: RecordTypeDefinition@23..67
 -- CHECK-NEXT: Record@23..29 record
 -- CHECK-NEXT: ElementDeclaration@30..45

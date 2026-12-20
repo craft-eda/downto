@@ -1,5 +1,7 @@
 package p is type i is range -8 to 7; type f is range 0.0 to 1.0e3; type d is range 7 downto 0; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: RangeTypeDefinition@23..36
 -- CHECK-NEXT: Range@23..28 range
 -- CHECK-NEXT: RangeExpr@29..36

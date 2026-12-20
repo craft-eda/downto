@@ -1,5 +1,7 @@
 package p is disconnect s : t after 5 ns; disconnect all : t after 1 ns; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: DisconnectionSpecification@13..41
 -- CHECK-NEXT: Disconnect@13..23 disconnect
 -- CHECK-NEXT: SignalList@24..25

@@ -1,5 +1,7 @@
 package p is constant c : t := a and (b or c); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: BinaryExpr@31..45
 -- CHECK-NEXT: SimpleName@31..32
 -- CHECK-NEXT: Identifier@31..32 a

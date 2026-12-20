@@ -1,5 +1,7 @@
 package p is subtype r is (a resolved, b (sum)) rec; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SubtypeIndication@26..51
 -- CHECK-NEXT: ResolutionIndication@26..47
 -- CHECK-NEXT: LeftParen@26..27 (

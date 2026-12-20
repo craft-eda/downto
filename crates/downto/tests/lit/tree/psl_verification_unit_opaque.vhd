@@ -4,6 +4,8 @@ vunit v (top) {
 }
 entity e is end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: VerificationUnit@0..85
 -- CHECK-NEXT: Vunit@0..5 vunit
 -- CHECK-NEXT: Identifier@6..7 v

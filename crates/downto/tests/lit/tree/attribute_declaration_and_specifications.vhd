@@ -1,5 +1,7 @@
 package p is attribute keep : boolean; attribute keep of s, t : signal is true; attribute keep of others : constant is false; attribute keep of all : label is true; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: AttributeDeclaration@13..38
 -- CHECK-NEXT: Attribute@13..22 attribute
 -- CHECK-NEXT: DefiningName@23..27

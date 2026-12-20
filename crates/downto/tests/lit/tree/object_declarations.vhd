@@ -1,5 +1,7 @@
 package p is constant k : integer := 1; signal s, t : bit register := '0'; signal u : bit bus; shared variable v : q; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ConstantDeclaration@13..39
 -- CHECK-NEXT: Constant@13..21 constant
 -- CHECK-NEXT: IdentifierList@22..23

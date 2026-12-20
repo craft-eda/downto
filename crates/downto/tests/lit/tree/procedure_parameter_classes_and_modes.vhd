@@ -1,5 +1,7 @@
 package p is procedure q (signal s : out bit; variable v : inout integer; constant c : in integer := 0; file f : text; b : buffer bit); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: InterfaceList@25..134
 -- CHECK-NEXT: LeftParen@25..26 (
 -- CHECK-NEXT: InterfaceObjectDeclaration@26..44

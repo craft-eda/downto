@@ -1,5 +1,7 @@
 package p is constant c : t := f(1)(2); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: Application@31..38
 -- CHECK-NEXT: Application@31..35
 -- CHECK-NEXT: SimpleName@31..32

@@ -1,5 +1,7 @@
 package p is constant c : t := and v or b; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: BinaryExpr@31..41
 -- CHECK-NEXT: PrefixExpr@31..36
 -- CHECK-NEXT: And@31..34 and

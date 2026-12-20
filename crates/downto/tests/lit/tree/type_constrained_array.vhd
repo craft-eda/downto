@@ -1,5 +1,7 @@
 package p is type m is array (0 to 3, t'range, s) of bit_vector(1 downto 0); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ArrayTypeDefinition@23..75
 -- CHECK-NEXT: Array@23..28 array
 -- CHECK-NEXT: IndexConstraint@29..49

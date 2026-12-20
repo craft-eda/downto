@@ -1,5 +1,7 @@
 package p is subtype r is (resolved) std_ulogic_vector(3 downto 0); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SubtypeIndication@26..66
 -- CHECK-NEXT: ResolutionIndication@26..36
 -- CHECK-NEXT: LeftParen@26..27 (

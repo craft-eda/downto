@@ -1,5 +1,7 @@
 package p is constant a : r := new t; constant b : r := new t'(x); constant c : r := new t(0 to 3); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: Allocator@31..36
 -- CHECK-NEXT: New@31..34 new
 -- CHECK-NEXT: SubtypeIndication@35..36

@@ -1,5 +1,7 @@
 package p is constant c : t := f[integer, bit return bit]'path_name; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: AttributeName@31..67
 -- CHECK-NEXT: SimpleName@31..32
 -- CHECK-NEXT: Identifier@31..32 f

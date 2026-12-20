@@ -1,5 +1,7 @@
 package p is type tm is range 0 to 1e9 units fs; ps = 1000 fs; ns = ps; end units tm; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: PhysicalTypeDefinition@24..84
 -- CHECK-NEXT: Range@24..29 range
 -- CHECK-NEXT: RangeExpr@30..38

@@ -1,5 +1,7 @@
 package p is type s is (idle, 'x', \Busy\); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: EnumerationTypeDefinition@23..42
 -- CHECK-NEXT: LeftParen@23..24 (
 -- CHECK-NEXT: DefiningName@24..28

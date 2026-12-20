@@ -5,6 +5,8 @@ begin
   p : process is begin wait; end process;
 end e;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: DeclarativePart@14..40
 -- CHECK-NEXT: ConstantDeclaration@14..40
 -- CHECK: OpaqueStatements@49..117

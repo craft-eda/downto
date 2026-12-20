@@ -1,5 +1,7 @@
 package p is alias 'x' is std.standard.'X'; alias "and" is ieee.p."and" [bit, bit return bit]; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: AliasDeclaration@13..43
 -- CHECK-NEXT: Alias@13..18 alias
 -- CHECK-NEXT: DefiningName@19..22

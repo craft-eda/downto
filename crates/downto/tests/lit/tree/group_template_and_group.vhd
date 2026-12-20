@@ -1,5 +1,7 @@
 package p is group pair is (signal, signal); group many is (label <>); group g : pair (s1, s2); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: GroupTemplateDeclaration@13..44
 -- CHECK-NEXT: Group@13..18 group
 -- CHECK-NEXT: DefiningName@19..23

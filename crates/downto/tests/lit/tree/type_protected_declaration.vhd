@@ -1,5 +1,7 @@
 package p is type q is protected procedure push (x : integer); impure function pop return integer; end protected q; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ProtectedTypeDefinition@23..114
 -- CHECK-NEXT: Protected@23..32 protected
 -- CHECK-NEXT: DeclarativePart@33..98

@@ -1,5 +1,7 @@
 package p is constant c : t := a'range + b'subtype'high + t'image(x); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: BinaryExpr@31..68
 -- CHECK-NEXT: BinaryExpr@31..55
 -- CHECK-NEXT: AttributeName@31..38

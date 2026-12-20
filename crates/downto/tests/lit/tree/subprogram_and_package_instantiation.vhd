@@ -1,5 +1,7 @@
 package p is function inst is new g generic map (t => integer); procedure pinst is new q; package nested is new work.gen generic map (n => 3); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SubprogramInstantiation@13..63
 -- CHECK-NEXT: Function@13..21 function
 -- CHECK-NEXT: DefiningName@22..26

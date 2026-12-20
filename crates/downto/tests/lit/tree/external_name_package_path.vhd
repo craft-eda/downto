@@ -1,5 +1,7 @@
 package p is constant c : t := <<constant @lib.pkg.k : natural>>; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ExternalName@31..64
 -- CHECK-NEXT: DoubleLess@31..33 <<
 -- CHECK-NEXT: Constant@33..41 constant

@@ -1,5 +1,7 @@
 package p is subtype m is mem(0 to 3)(open)(7 downto 0); end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SubtypeIndication@26..55
 -- CHECK-NEXT: SimpleName@26..29
 -- CHECK-NEXT: Identifier@26..29 mem

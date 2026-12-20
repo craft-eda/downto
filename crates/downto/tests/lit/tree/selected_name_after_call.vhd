@@ -1,5 +1,7 @@
 package p is constant c : t := f(x).field; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SelectedName@31..41
 -- CHECK-NEXT: Application@31..35
 -- CHECK-NEXT: SimpleName@31..32

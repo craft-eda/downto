@@ -1,5 +1,7 @@
 package p is subtype r is ieee.pkg.resolved std_ulogic; end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: SubtypeIndication@26..54
 -- CHECK-NEXT: ResolutionIndication@26..43
 -- CHECK-NEXT: SelectedName@26..43

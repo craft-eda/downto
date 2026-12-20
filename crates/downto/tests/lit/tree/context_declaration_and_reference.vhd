@@ -6,6 +6,8 @@ end context ctx;
 context work.ctx;
 entity e is end;
 -- RUN: downto tree %s 2>&1 | FileCheck %s
+-- CHECK-NOT: Error@
+-- CHECK-NOT: missing
 -- CHECK: ContextDeclaration@0..99
 -- CHECK-NEXT: Context@0..7 context
 -- CHECK-NEXT: DefiningName@8..11
