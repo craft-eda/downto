@@ -18,7 +18,7 @@ Downto grows as a pipeline of stages. Each stage has a printer, a CLI action and
 
 Stages land in order. Later stages may start on the subset earlier stages already support. A stage keeps an explicit unsupported diagnostic for anything it does not yet handle. A silent acceptance is a defect.
 
-Standard library selection: analysis will use the `downto-stdlib` STD sources by default. A host-selected IEEE source directory will make `library ieee` available. A later `--std` CLI option will choose between them. Analysis will not access the network.
+Standard library selection: by default, analysis will use the `downto-stdlib` STD sources and the vendored IEEE packages. A host-selected IEEE source directory will be able to replace the vendored packages. A later `--std` CLI option will choose between them. Analysis will not access the network.
 
 ## Tests
 

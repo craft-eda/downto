@@ -133,14 +133,16 @@ For a uniquely resolved expression, each entry in `Expression::decisions` corres
 
 The `downto-stdlib` crate supplies VHDL-2008 standard library source text. It does not analyse that text. `downto_stdlib::std_2008()` returns STD.STANDARD, STD.TEXTIO and STD.ENV in analysis order. The project wrote these packages from IEEE 1076-2008 clauses 16.3 to 16.5. Implicit operations are not written out. Each subprogram carries a `FOREIGN` value of the form `"downto:intrinsic std.textio.read [line, bit, boolean]"`, which marks it for an intrinsic implementation. [PROVENANCE.md](crates/downto-stdlib/PROVENANCE.md) records the clauses and conventions.
 
-The repository does not contain IEEE packages. Fetch them into the git-ignored `target/ieee-2008`:
+`downto_stdlib::ieee_2008()` returns the IEEE packages, such as std_logic_1164, numeric_std, math_real and the fixed and float packages, in analysis order with library `ieee`. They are vendored unmodified in [crates/downto-stdlib/vendor/ieee](crates/downto-stdlib/vendor/ieee) under the Apache License 2.0. That directory holds the upstream LICENSE, a [NOTICE](crates/downto-stdlib/vendor/ieee/NOTICE) and a [PROVENANCE](crates/downto-stdlib/vendor/ieee/PROVENANCE.md) table with per-file SHA-256. They are the upstream 1076-2019 tag of https://opensource.ieee.org/vasg/Packages, used with the 2008 profile because upstream publishes no 2008 edition. `cargo test` lexes and parses every vendored file and checks its bytes against [ieee-2008.sha256](crates/downto-stdlib/ieee-2008.sha256). `downto_stdlib::load_ieee_2008(dir)` reads a host-supplied copy with the same order and decoding.
+
+To verify the vendored copy against upstream, or to fetch a copy elsewhere:
 
 ```sh
-tools/fetch-ieee.sh
-DOWNTO_IEEE_DIR=$PWD/target/ieee-2008 cargo test --test stdlib -- --ignored
+tools/fetch-ieee.sh --check-vendored   # fetch the pinned commit and compare with vendor/ieee
+tools/fetch-ieee.sh                    # fetch and verify into target/ieee-2008
 ```
 
-The script downloads the files from https://opensource.ieee.org/vasg/Packages at the commit pinned in [ieee-2008.sha256](crates/downto-stdlib/ieee-2008.sha256). It checks each file's SHA-256 and fails on any mismatch without changing the destination. The script prints the upstream licence (Apache-2.0) and writes it next to the files. The fetched packages are the upstream 1076-2019 tag (commit 16a012320947d378611cc7457f64ed76cb52bac4). Downto uses them with the 2008 profile because upstream publishes no 2008 edition. All 22 files analyse without errors or warnings under NVC 1.23.1 with `nvc --std=2008 --work=ieee:<scratch dir> -a`, in manifest order. Because the work library is named `ieee`, their `library ieee` references resolve to the fetched files themselves. `downto_stdlib::load_ieee_2008(dir)` reads the files present in a directory in analysis order. A normal `cargo test` lists the IEEE check as ignored, not passed.
+The script checks every file's SHA-256 and prints the upstream licence. On any mismatch it fails without changing the destination. To move to another upstream revision, update the commit and hashes in the manifest, fetch, copy the files into `vendor/ieee`, and update its PROVENANCE.md and NOTICE.
 
 ## VHDL corpus
 

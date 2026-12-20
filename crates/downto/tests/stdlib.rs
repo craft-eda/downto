@@ -1,7 +1,7 @@
 //! Standard library sources lex and parse without diagnostics and reprint
-//! exactly. IEEE sources are checked only when the host supplies them.
+//! exactly, for the authored STD packages and the vendored IEEE packages.
 use downto::{Kind, Source, SourceId, UnitKind, lex, parse};
-use downto_stdlib::{IEEE_2008_FILES, content_hash, load_ieee_2008, std_2008};
+use downto_stdlib::{IEEE_2008_FILES, content_hash, ieee_2008, std_2008};
 
 /// Parses `text` and panics with every diagnostic and its line if any is found.
 fn assert_clean(label: &str, text: &str) -> Vec<(UnitKind, String)> {
@@ -168,27 +168,27 @@ fn every_std_subprogram_is_marked_foreign() {
 }
 
 #[test]
-fn std_content_hashes_are_distinct() {
-    let mut hashes: Vec<_> = std_2008().iter().map(|s| content_hash(s.text)).collect();
+fn std_and_ieee_content_hashes_are_distinct() {
+    let all: Vec<_> = std_2008().iter().chain(ieee_2008()).collect();
+    let mut hashes: Vec<_> = all.iter().map(|s| content_hash(s.text)).collect();
     hashes.sort();
     hashes.dedup();
-    assert_eq!(hashes.len(), std_2008().len());
+    assert_eq!(hashes.len(), all.len());
 }
 
 #[test]
-#[ignore = "IEEE check not run: set DOWNTO_IEEE_DIR (see tools/fetch-ieee.sh) and pass --ignored"]
-fn ieee_sources_parse_cleanly_and_reprint() {
-    let Some(dir) = std::env::var_os("DOWNTO_IEEE_DIR") else {
-        panic!("IEEE check not run: DOWNTO_IEEE_DIR is not set");
-    };
-    let sources = load_ieee_2008(dir.as_ref()).expect("read DOWNTO_IEEE_DIR");
-    let names: Vec<_> = sources.iter().map(|s| s.name).collect();
-    assert_eq!(names, IEEE_2008_FILES, "incomplete IEEE directory");
-    for s in &sources {
-        let bytes = std::fs::read(&s.path).unwrap();
-        let encoded: Vec<u8> = s.text.chars().map(|c| c as u8).collect();
-        assert_eq!(encoded, bytes, "{}: decoding is not lossless", s.name);
-        assert_clean(s.name, &s.text);
+fn vendored_ieee_sources_parse_cleanly_and_reprint() {
+    let names: Vec<_> = ieee_2008().iter().map(|s| s.name).collect();
+    assert_eq!(names, IEEE_2008_FILES);
+    for s in ieee_2008() {
+        let units = assert_clean(s.path, s.text);
+        let expected = match s.name.strip_suffix("-body") {
+            Some(package) => (UnitKind::PackageBody, package.to_string()),
+            None if s.name == "fixed_pkg" || s.name == "float_pkg" => {
+                (UnitKind::PackageInstance, s.name.to_string())
+            }
+            None => (UnitKind::Package, s.name.to_string()),
+        };
+        assert_eq!(units, [expected], "{}", s.path);
     }
-    println!("checked {} IEEE files", sources.len());
 }
