@@ -78,6 +78,29 @@ impl SyntaxNode {
                 }
             })
     }
+    /// The child node whose range contains `range`, found without building
+    /// views of the children it skips.
+    pub fn child_containing(&self, range: &Range<usize>) -> Option<SyntaxNode> {
+        let mut offset = self.0.offset;
+        for child in self.0.green.children() {
+            let at = offset;
+            offset += child.text_len();
+            if let GreenElement::Node(green) = child
+                && at <= range.start
+                && range.end <= offset
+            {
+                return Some(SyntaxNode(Arc::new(NodeData {
+                    green: green.clone(),
+                    parent: Some(self.clone()),
+                    offset: at,
+                })));
+            }
+            if at > range.start {
+                return None;
+            }
+        }
+        None
+    }
     pub fn children(&self) -> impl Iterator<Item = SyntaxNode> + '_ {
         self.children_with_tokens()
             .filter_map(SyntaxElement::into_node)
