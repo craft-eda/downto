@@ -16,6 +16,7 @@
 -- CHECK-NEXT: 251..252 d -> unresolved
 -- CHECK-NEXT: e.vhd:206..207: error[DT0214]: d is not declared in package work.pkg
 -- CHECK-NEXT: e.vhd:251..252: error[DT0214]: d is not declared in package inner
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package pkg is
   constant c : integer := 1;

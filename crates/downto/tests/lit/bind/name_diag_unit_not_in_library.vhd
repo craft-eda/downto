@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 78..83 nopkg -> unresolved
 -- CHECK-NEXT: 84..85 c -> unresolved
 -- CHECK-NEXT: e.vhd:78..83: error[DT0202]: nopkg is not declared in library work
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

@@ -10,6 +10,7 @@
 -- CHECK-NEXT: 118..119 c -> work.e(a).c@constant
 -- CHECK-NEXT: e.vhd:89..90: error[DT0218]: c denotes constant c, not a type or subtype
 -- CHECK-NEXT: e.vhd:118..119: error[DT0218]: c denotes constant c, not a type or subtype
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

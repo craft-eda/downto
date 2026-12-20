@@ -10,6 +10,7 @@
 -- CHECK-NEXT: 130..131 z -> unresolved
 -- CHECK-NEXT: 135..136 x -> work.e(a).x@signal
 -- CHECK-NEXT: e.vhd:130..131: error[DT0219]: z is not a formal of the block
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

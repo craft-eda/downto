@@ -8,6 +8,7 @@
 -- CHECK-NEXT: 92..94 en -> work.e.en@port
 -- CHECK-NEXT: 115..122 boolean -> std.standard.boolean@type
 -- CHECK-NEXT: e.vhd:107..112: error[DT0208]: guard is already declared in this declarative region
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
   port (en : in boolean);

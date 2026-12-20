@@ -10,6 +10,7 @@
 -- CHECK-NEXT: 174..181 natural -> std.standard.natural@subtype
 -- CHECK-NEXT: 185..186 w -> unresolved
 -- CHECK-NEXT: e.vhd:185..186: error[DT0206]: w is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

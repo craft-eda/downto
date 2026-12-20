@@ -8,6 +8,7 @@
 -- CHECK: e.vhd:53..60: error[DT0206]: nothing is not declared
 -- CHECK: e.vhd:77..82: error[DT0202]: nopkg is not declared in library work
 -- CHECK: e.vhd:94..99: error[DT0213]: inner is used before its declaration
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

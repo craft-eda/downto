@@ -711,6 +711,7 @@ impl UseClause<'_> {
             _ => {
                 self.record(site(0), lib, Res::Unresolved);
                 self.record(site(1), name, Res::Unresolved);
+                self.push(ImportKind::Unknown(None));
                 return;
             }
         };
@@ -725,6 +726,7 @@ impl UseClause<'_> {
         );
         let UnitLookup::Found(_, source) = found else {
             self.record(site(1), name, Res::Unresolved);
+            self.push(ImportKind::Unknown(None));
             return;
         };
         self.record(site(1), name, Res::Def(Def::Unit(source)));

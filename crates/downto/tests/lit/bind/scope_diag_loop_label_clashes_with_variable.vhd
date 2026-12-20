@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 80..87 integer -> std.standard.integer@type
 -- CHECK-NEXT: e.vhd:76..77: error[DT0216]: l is already declared in this declarative region
 -- CHECK-NEXT: e.vhd:101..102: note: first declared here
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

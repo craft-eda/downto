@@ -7,6 +7,7 @@
 -- CHECK: 101..102 k -> unresolved
 -- CHECK: e.vhd:38..39: error[DT0213]: b is used before its declaration
 -- CHECK: e.vhd:101..102: error[DT0213]: k is used before its declaration
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
   generic (a : natural := b; b : natural := 1; c : natural := b);

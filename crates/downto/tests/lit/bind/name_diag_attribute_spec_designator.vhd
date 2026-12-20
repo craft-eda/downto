@@ -15,6 +15,7 @@
 -- CHECK-NEXT: 169..170 s -> unresolved
 -- CHECK-NEXT: e.vhd:104..111: error[DT0206]: nothing is not declared in this declarative part
 -- CHECK-NEXT: e.vhd:169..170: error[DT0206]: s is not declared in this declarative part
+-- CHECK-NOT: error
 -- FILE: attrs.vhd
 package attrs is
   attribute att : integer;

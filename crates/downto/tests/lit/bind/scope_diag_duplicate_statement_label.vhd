@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 82..85 '0' -> overloaded(2)
 -- CHECK-NEXT: e.vhd:89..90: error[DT0216]: l is already declared in this declarative region
 -- CHECK-NEXT: e.vhd:73..74: note: first declared here
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

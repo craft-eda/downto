@@ -13,6 +13,7 @@
 -- CHECK-NEXT: 175..176 k -> unresolved
 -- CHECK-NEXT: e.vhd:135..139: error[DT0215]: type state cannot be selected from
 -- CHECK-NEXT: e.vhd:175..176: error[DT0215]: type integer cannot be selected from
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

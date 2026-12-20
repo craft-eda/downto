@@ -3,6 +3,7 @@
 -- RUN: not downto bind e.vhd 2>&1 | FileCheck %s
 -- CHECK: 9..14 nopkg -> unresolved
 -- CHECK: e.vhd:9..14: error[DT0202]: no design unit work.nopkg
+-- CHECK-NOT: error
 -- FILE: e.vhd
 use work.nopkg.all;
 entity e is

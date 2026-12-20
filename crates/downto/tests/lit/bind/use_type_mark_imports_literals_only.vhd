@@ -5,6 +5,7 @@
 -- CHECK: 136..141 green -> work.p.green@literal
 -- CHECK: 156..157 k -> unresolved
 -- CHECK: e.vhd:156..157: error[DT0206]: k is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   type color is (red, green);

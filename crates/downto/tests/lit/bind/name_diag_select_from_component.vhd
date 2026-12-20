@@ -10,6 +10,7 @@
 -- CHECK-NEXT: 135..136 c -> work.e(a).c@component
 -- CHECK-NEXT: 137..138 p -> unresolved
 -- CHECK-NEXT: e.vhd:137..138: error[DT0215]: component c cannot be selected from
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

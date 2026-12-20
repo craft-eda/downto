@@ -5,6 +5,7 @@
 -- RUN: not downto bind e.vhd 2>&1 | FileCheck %s
 -- CHECK: 120..121 c -> unresolved
 -- CHECK: e.vhd:120..121: error[DT0213]: c is used before its declaration
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

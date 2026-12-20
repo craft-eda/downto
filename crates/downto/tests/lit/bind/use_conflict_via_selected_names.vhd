@@ -5,6 +5,7 @@
 -- CHECK: 127..128 c -> work.q.c@constant
 -- CHECK: 161..162 c -> unresolved
 -- CHECK: e.vhd:161..162: error[DT0207]: c is ambiguous: use clauses make constant work.p.c and constant work.q.c visible, which hide each other
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   constant c : bit := '1';

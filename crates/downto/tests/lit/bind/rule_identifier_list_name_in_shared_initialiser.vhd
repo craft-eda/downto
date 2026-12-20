@@ -6,6 +6,7 @@
 -- CHECK: 123..124 b -> unresolved
 -- CHECK: 154..155 b -> work.e(a).process#1.b@variable
 -- CHECK: e.vhd:123..124: error[DT0213]: b is used before its declaration
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 39..40 b -> unresolved
 -- CHECK-NEXT: 57..64 integer -> std.standard.integer@type
 -- CHECK-NEXT: e.vhd:39..40: error[DT0213]: b is used before its declaration
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   constant a : integer := b;

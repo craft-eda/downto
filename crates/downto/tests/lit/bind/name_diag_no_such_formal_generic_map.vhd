@@ -8,6 +8,7 @@
 -- CHECK-NEXT: 75..77 gp -> work.gp@package
 -- CHECK-NEXT: 91..92 m -> unresolved
 -- CHECK-NEXT: e.vhd:91..92: error[DT0219]: m is not a formal of package work.gp
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package gp is
   generic (n : natural);

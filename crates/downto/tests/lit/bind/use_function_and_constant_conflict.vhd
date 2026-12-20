@@ -4,6 +4,7 @@
 -- RUN: not downto bind --unit work.e e.vhd 2>&1 | FileCheck %s
 -- CHECK: 167..168 f -> unresolved
 -- CHECK: e.vhd:167..168: error[DT0207]: f is ambiguous: use clauses make constant work.q.f and function work.p.f visible, which hide each other
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   function f return bit;

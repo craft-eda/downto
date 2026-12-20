@@ -3,6 +3,7 @@
 -- RUN: not downto bind ctxs=ctx.vhd 2>&1 | FileCheck %s
 -- CHECK: 19..22 std -> unresolved
 -- CHECK: ctx.vhd:19..22: error[DT0200]: library std is not visible here
+-- CHECK-NOT: error
 -- FILE: ctx.vhd
 context c is
   use std.textio.all;

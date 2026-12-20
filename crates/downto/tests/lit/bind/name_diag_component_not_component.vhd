@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 60..63 bit -> std.standard.bit@type
 -- CHECK-NEXT: 87..88 s -> work.e(a).s@signal
 -- CHECK-NEXT: e.vhd:87..88: error[DT0218]: s denotes signal s, not a component
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

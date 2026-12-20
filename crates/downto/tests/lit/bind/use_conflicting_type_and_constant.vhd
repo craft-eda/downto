@@ -3,6 +3,7 @@
 -- RUN: not downto bind --unit work.e e.vhd 2>&1 | FileCheck %s
 -- CHECK: 158..159 c -> unresolved
 -- CHECK: e.vhd:158..159: error[DT0207]: c is ambiguous: use clauses make constant work.q.c and type work.p.c visible, which hide each other
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   type c is (u, v);

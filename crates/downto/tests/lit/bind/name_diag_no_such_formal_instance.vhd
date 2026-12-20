@@ -16,6 +16,7 @@
 -- CHECK-NEXT: 314..315 x -> work.top(a).x@signal
 -- CHECK-NEXT: e.vhd:267..268: error[DT0219]: b is not a formal of component sub
 -- CHECK-NEXT: e.vhd:309..310: error[DT0219]: c is not a formal of entity work.sub
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity sub is
   port (a : in bit := '0');

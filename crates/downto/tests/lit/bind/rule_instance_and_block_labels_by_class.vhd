@@ -12,6 +12,7 @@
 -- CHECK: e.vhd:237..238: note: first declared here
 -- CHECK: e.vhd:406..410: error[DT0218]: leaf denotes component leaf, not a design unit
 -- CHECK: e.vhd:436..437: error[DT0206]: no block or generate statement labelled p
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity leaf is
 end entity;

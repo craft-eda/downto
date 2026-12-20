@@ -19,6 +19,7 @@
 -- CHECK-NEXT: e.vhd:101..102: error[DT0214]: q is not declared in entity work.e
 -- CHECK-NEXT: e.vhd:113..115: error[DT0214]: zz is not declared in architecture work.e(a)
 -- CHECK-NEXT: e.vhd:177..178: error[DT0214]: w is not declared in label pr
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
   port (p : in bit);

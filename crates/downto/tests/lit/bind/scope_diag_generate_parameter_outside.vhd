@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 137..138 i -> unresolved
 -- CHECK-NEXT: 143..146 '0' -> overloaded(2)
 -- CHECK-NEXT: e.vhd:137..138: error[DT0206]: i is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

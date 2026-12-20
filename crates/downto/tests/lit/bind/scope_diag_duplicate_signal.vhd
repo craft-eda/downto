@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 78..81 bit -> std.standard.bit@type
 -- CHECK-NEXT: e.vhd:74..75: error[DT0208]: s is already declared in this declarative region
 -- CHECK-NEXT: e.vhd:56..57: note: first declared here
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

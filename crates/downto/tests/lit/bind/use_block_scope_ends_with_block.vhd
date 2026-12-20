@@ -3,6 +3,7 @@
 -- CHECK: 176..177 c -> work.p.c@constant
 -- CHECK: 199..200 c -> unresolved
 -- CHECK: e.vhd:199..200: error[DT0206]: c is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   constant c : bit := '1';

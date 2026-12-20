@@ -3,6 +3,7 @@
 -- RUN: not downto bind e.vhd 2>&1 | FileCheck %s
 -- CHECK: 64..68 nope -> unresolved
 -- CHECK: e.vhd:64..68: error[DT0214]: nope is not declared in package work.p
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   constant c : bit := '1';

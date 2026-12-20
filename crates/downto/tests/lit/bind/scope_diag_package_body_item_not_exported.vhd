@@ -11,6 +11,7 @@
 -- CHECK-NEXT: 169..170 p -> work.p@package
 -- CHECK-NEXT: 171..177 hidden -> unresolved
 -- CHECK-NEXT: e.vhd:171..177: error[DT0214]: hidden is not declared in package work.p
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   constant c : integer := 1;

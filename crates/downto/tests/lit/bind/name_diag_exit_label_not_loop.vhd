@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 100..104 true -> std.standard.true@literal
 -- CHECK-NEXT: 123..124 b -> work.e(a).process#1.b@label
 -- CHECK-NEXT: e.vhd:123..124: error[DT0218]: b denotes label b, not a loop label
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

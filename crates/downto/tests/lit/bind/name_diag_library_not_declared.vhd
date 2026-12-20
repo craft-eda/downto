@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 64..67 pkg -> unresolved
 -- CHECK-NEXT: 68..69 t -> unresolved
 -- CHECK-NEXT: e.vhd:60..63: error[DT0206]: foo is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

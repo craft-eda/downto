@@ -10,6 +10,7 @@
 -- CHECK-NEXT: 81..82 s -> deferred(external)
 -- CHECK-NEXT: 85..91 nosuch -> unresolved
 -- CHECK-NEXT: e.vhd:85..91: error[DT0206]: nosuch is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity tb is
 end entity;

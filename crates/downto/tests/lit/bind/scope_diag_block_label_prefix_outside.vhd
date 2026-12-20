@@ -10,6 +10,7 @@
 -- CHECK-NEXT: 133..136 blk -> work.e(a).blk@label
 -- CHECK-NEXT: 137..138 s -> unresolved
 -- CHECK-NEXT: e.vhd:137..138: error[DT0215]: label blk does not enclose this place
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

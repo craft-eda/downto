@@ -16,6 +16,7 @@
 -- CHECK-NEXT: 260..261 p -> unresolved
 -- CHECK-NEXT: e.vhd:241..242: error[DT0215]: label b does not enclose this place
 -- CHECK-NEXT: e.vhd:260..261: error[DT0215]: entity work.sub does not enclose this place
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity sub is
   port (p : in bit := '0');

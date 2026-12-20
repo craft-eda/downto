@@ -10,6 +10,7 @@
 -- CHECK-NEXT: 137..138 x -> work.e(a).f.x@variable
 -- CHECK-NEXT: e.vhd:105..106: error[DT0208]: x is already declared in this declarative region
 -- CHECK-NEXT: e.vhd:61..62: note: first declared here
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

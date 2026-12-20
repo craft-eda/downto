@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 42..43 e -> work.e@entity
 -- CHECK-NEXT: 111..112 p -> work.e(a).p@label
 -- CHECK-NEXT: e.vhd:111..112: error[DT0218]: p denotes label p, not a loop label
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

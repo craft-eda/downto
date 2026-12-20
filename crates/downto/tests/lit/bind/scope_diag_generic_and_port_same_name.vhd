@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 57..60 bit -> std.standard.bit@type
 -- CHECK-NEXT: e.vhd:50..51: error[DT0208]: w is already declared in this declarative region
 -- CHECK-NEXT: e.vhd:23..24: note: first declared here
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
   generic (w : natural := 1);

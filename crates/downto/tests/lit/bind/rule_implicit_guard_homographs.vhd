@@ -5,6 +5,7 @@
 -- CHECK: 261..266 guard -> work.e(a).b3.guard@guard
 -- CHECK: e.vhd:106..111: error[DT0216]: guard is already declared in this declarative region
 -- CHECK: e.vhd:179..184: error[DT0208]: guard is already declared in this declarative region
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

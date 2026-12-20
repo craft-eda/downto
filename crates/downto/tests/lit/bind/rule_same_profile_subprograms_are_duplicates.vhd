@@ -4,6 +4,7 @@
 -- RUN: not downto bind e.vhd 2>&1 | FileCheck %s
 -- CHECK: e.vhd:67..68: error[DT0208]: f is already declared in this declarative region
 -- CHECK: e.vhd:24..25: note: first declared here
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   function f (x : integer) return integer;

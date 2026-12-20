@@ -1,8 +1,10 @@
 -- A subprogram body completes only a specification of its own declarative
 -- region; a use-imported function of the same name is a different overload,
 -- so both are candidates (LRM 4.2, 12.4).
--- RUN: downto bind e.vhd | FileCheck %s
+-- RUN: downto bind --candidates e.vhd | FileCheck %s
 -- CHECK: 234..235 f -> overloaded(2)
+-- CHECK-NEXT:   work.e(a).f@function
+-- CHECK-NEXT:   work.p.f@function
 -- CHECK-NOT: unresolved
 -- FILE: e.vhd
 package p is

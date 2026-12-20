@@ -5,6 +5,7 @@
 -- CHECK-NEXT: 42..43 e -> work.e@entity
 -- CHECK-NEXT: 60..61 t -> unresolved
 -- CHECK-NEXT: e.vhd:60..61: error[DT0213]: t is used before its declaration
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

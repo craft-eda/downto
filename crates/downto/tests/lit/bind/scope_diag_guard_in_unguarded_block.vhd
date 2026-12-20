@@ -11,6 +11,7 @@
 -- CHECK-NEXT: 123..128 guard -> unresolved
 -- CHECK-NEXT: 134..137 '0' -> overloaded(2)
 -- CHECK-NEXT: e.vhd:123..128: error[DT0206]: guard is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
   port (d : in bit; q : out bit);

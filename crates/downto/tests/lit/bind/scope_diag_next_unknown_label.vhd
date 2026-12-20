@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 42..43 e -> work.e@entity
 -- CHECK-NEXT: 107..114 nowhere -> unresolved
 -- CHECK-NEXT: e.vhd:107..114: error[DT0206]: no loop labelled nowhere encloses this statement
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

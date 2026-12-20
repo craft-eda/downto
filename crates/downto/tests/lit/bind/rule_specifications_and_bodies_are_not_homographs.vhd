@@ -9,6 +9,7 @@
 -- CHECK: 425..429 pick -> work.e(a).pick@function
 -- CHECK: 481..482 c -> work.e(a).c@constant
 -- CHECK: e.vhd:481..482: error[DT0218]: c denotes constant c, not a resolution function
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

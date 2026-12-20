@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 43..44 b -> unresolved
 -- CHECK-NEXT: 54..61 natural -> std.standard.natural@subtype
 -- CHECK-NEXT: e.vhd:43..44: error[DT0213]: b is used before its declaration
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
   generic (

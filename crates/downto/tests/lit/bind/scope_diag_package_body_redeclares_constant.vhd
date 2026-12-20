@@ -7,6 +7,7 @@
 -- CHECK-NEXT: 88..95 integer -> std.standard.integer@type
 -- CHECK-NEXT: e.vhd:84..85: error[DT0208]: c is already declared in this declarative region
 -- CHECK-NEXT: e.vhd:24..25: note: first declared here
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   constant c : integer := 1;

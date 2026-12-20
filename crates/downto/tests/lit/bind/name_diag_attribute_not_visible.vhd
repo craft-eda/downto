@@ -15,6 +15,7 @@
 -- CHECK-NEXT: 156..157 c -> unresolved
 -- CHECK-NEXT: e.vhd:122..126: error[DT0206]: no attribute nope is visible
 -- CHECK-NEXT: e.vhd:156..157: error[DT0206]: no attribute c is visible
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

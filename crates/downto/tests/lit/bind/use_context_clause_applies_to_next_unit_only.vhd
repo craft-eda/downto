@@ -6,6 +6,7 @@
 -- CHECK: work.e entity e.vhd
 -- CHECK: 147..148 c -> unresolved
 -- CHECK: e.vhd:147..148: error[DT0206]: c is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   constant c : bit := '1';

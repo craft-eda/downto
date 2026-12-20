@@ -5,6 +5,7 @@
 -- CHECK: 161..162 c -> work.p.c@constant
 -- CHECK: 177..178 d -> unresolved
 -- CHECK: e.vhd:177..178: error[DT0206]: d is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   constant c : bit := '1';

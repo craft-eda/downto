@@ -6,6 +6,7 @@
 -- CHECK-NEXT: 78..85 integer -> std.standard.integer@type
 -- CHECK-NEXT: 89..90 f -> unresolved
 -- CHECK-NEXT: e.vhd:89..90: error[DT0206]: f is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   type r is record

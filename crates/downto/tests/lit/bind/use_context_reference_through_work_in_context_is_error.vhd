@@ -5,6 +5,7 @@
 -- CHECK-NEXT: 91..95 work -> unresolved
 -- CHECK-NEXT: 96..101 inner -> unresolved
 -- CHECK: ctx.vhd:91..95: error[DT0212]: a context declaration cannot refer to library WORK
+-- CHECK-NOT: error
 -- FILE: p.vhd
 package p is
   constant c : bit := '1';

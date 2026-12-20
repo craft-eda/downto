@@ -9,6 +9,7 @@
 -- CHECK-NEXT: 150..151 s -> work.e(a).s@signal
 -- CHECK-NEXT: 155..156 v -> unresolved
 -- CHECK-NEXT: e.vhd:155..156: error[DT0206]: v is not declared
+-- CHECK-NOT: error
 -- FILE: e.vhd
 entity e is
 end entity;

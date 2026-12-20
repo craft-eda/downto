@@ -5,6 +5,7 @@
 -- CHECK-NEXT: 57..60 bit -> std.standard.bit@type
 -- CHECK-NEXT: e.vhd:53..54: error[DT0208]: a is already declared in this declarative region
 -- CHECK-NEXT: e.vhd:36..37: note: first declared here
+-- CHECK-NOT: error
 -- FILE: e.vhd
 package p is
   type r is record
