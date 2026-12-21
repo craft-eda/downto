@@ -2,14 +2,14 @@
 //! position, and the stable key of every declaration.
 use super::data::{Items, items, stub};
 use super::{Arena, DeclKey, Homograph, Pos};
-use crate::base::Name;
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, SourceFile};
 use crate::hir::{
-    BodyId, BodyKey, DeclId, DeclKind, EntryKind, ItemTree, ListKind, Mark, Owner, RegionId, Seg,
-    Src, TypeKind,
+    BodyId, BodyKey, DeclId, DeclKind, Entities, EntryKind, ItemTree, ListKind, Mark, Owner,
+    RegionId, Seg, Src, TypeKind,
 };
 use crate::index::{FileAstId, UnitKind, UnitSource};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// A step of a region path: the named declaration that opens it with
@@ -79,7 +79,7 @@ pub struct Table {
     pub at: Vec<(RegionId, Pos)>,
     /// Per region: the region whose table holds its entries.
     pub lookup: Vec<RegionId>,
-    pub by_key: HashMap<(Arc<[RegionSeg]>, Name, Homograph), DeclId>,
+    pub by_key: FastMap<(Arc<[RegionSeg]>, Name, Homograph), DeclId>,
     /// Per declaration: its index among the declarations of its designator
     /// in its region, in order, to tell homographs apart in descriptions.
     pub ordinals: Vec<u32>,
@@ -91,7 +91,14 @@ pub struct Table {
     pub context_end: Pos,
     /// Per region path and designator: how many declarations declare it,
     /// without specifications and bodies, which declare nothing.
-    pub homographs: HashMap<(Arc<[RegionSeg]>, Name), usize>,
+    pub homographs: FastMap<(Arc<[RegionSeg]>, Name), usize>,
+    /// The attribute specifications listed in each region, by attribute
+    /// and by entity designator, or `None` for `others` and `all`: the
+    /// earliest position among them (LRM 7.2).
+    pub attribute_specs: FastMap<(RegionId, Name, Option<Name>), Pos>,
+    /// Per designator: the subprogram bodies that declare it, in
+    /// declaration order.
+    pub bodies: FastMap<Name, Vec<DeclId>>,
 }
 
 impl Table {
@@ -293,10 +300,55 @@ pub fn table_query(
             .count();
     }
     let mut t = build(arena, &items, stub_kind, unit_name, standard, context_items);
+    t.attribute_specs = attribute_specs(items.tree(), &t.at);
+    for (d, s) in &t.shapes {
+        if s.body
+            && let Some(k) = t.keys.get(d.0 as usize).and_then(Option::as_ref)
+        {
+            t.bodies.entry(k.name.clone()).or_default().push(*d);
+        }
+    }
     if key.is_some() {
         t.context_end = Pos::START;
     }
     Arc::new(t)
+}
+
+/// The earliest attribute specification of each attribute for each entity
+/// designator, and for `others` and `all`, in each region.
+fn attribute_specs(
+    tree: &ItemTree,
+    at: &[(RegionId, Pos)],
+) -> FastMap<(RegionId, Name, Option<Name>), Pos> {
+    let mut specs: FastMap<(RegionId, Name, Option<Name>), Pos> = FastMap::default();
+    for (r, region) in tree.regions.iter().enumerate() {
+        for e in &region.entries {
+            let EntryKind::Decl(s) = e.kind else { continue };
+            let sd = tree.decl(s);
+            let DeclKind::AttributeSpec { entities, .. } = &sd.kind else {
+                continue;
+            };
+            let Some(a) = &sd.name else { continue };
+            let Some(&(_, pos)) = at.get(s.0 as usize) else {
+                continue;
+            };
+            let mut note = |entity: Option<Name>| {
+                specs
+                    .entry((RegionId(r as u32), a.clone(), entity))
+                    .and_modify(|p| *p = (*p).min(pos))
+                    .or_insert(pos);
+            };
+            match entities {
+                Entities::Others | Entities::All => note(None),
+                Entities::List(list) => {
+                    for n in list.iter().filter_map(|(n, _)| n.as_ref()) {
+                        note(Some(n.clone()));
+                    }
+                }
+            }
+        }
+    }
+    specs
 }
 
 fn build(
@@ -315,11 +367,13 @@ fn build(
         keys: vec![None; n_decls],
         at: vec![(ItemTree::ROOT, Pos::START); n_decls],
         lookup: (0..n_regions as u32).map(RegionId).collect(),
-        by_key: HashMap::new(),
+        by_key: FastMap::default(),
         ordinals: Vec::new(),
         shapes: BTreeMap::new(),
         region_paths: Vec::new(),
-        homographs: HashMap::new(),
+        homographs: FastMap::default(),
+        attribute_specs: FastMap::default(),
+        bodies: FastMap::default(),
         context_end: Pos::START,
     };
     // Lookup regions: interface lists belong to their owner, transitively.
@@ -389,7 +443,7 @@ fn build(
         }
     }
     // Homograph identities, then keys.
-    let literal_types: HashMap<Src, Name> = tree
+    let literal_types: FastMap<Src, Name> = tree
         .decls
         .iter()
         .filter(|d| matches!(d.kind, DeclKind::Type(TypeKind::Enumeration)))
@@ -397,8 +451,8 @@ fn build(
         .collect();
     let mut nth: Vec<Homograph> = vec![Homograph::default(); n_decls];
     let mut ordinals: Vec<u32> = vec![0; n_decls];
-    let mut counts: HashMap<(RegionId, Name), u32> = HashMap::new();
-    let mut same: HashMap<(RegionId, Name, Arc<str>), u32> = HashMap::new();
+    let mut counts: FastMap<(RegionId, Name), u32> = FastMap::default();
+    let mut same: FastMap<(RegionId, Name, Arc<str>), u32> = FastMap::default();
     let mut home: Vec<RegionId> = vec![ItemTree::ROOT; n_decls];
     // An incomplete type declaration and the full declaration that
     // completes it declare one type (LRM 5.8): the full declaration is its
@@ -519,7 +573,7 @@ fn build(
     // A subprogram body completing a specification of its region is not
     // another homograph of it.
     type Spec = (Arc<[RegionSeg]>, Name, bool, Vec<Option<Name>>);
-    let specs: std::collections::HashSet<Spec> = t
+    let specs: FastSet<Spec> = t
         .shapes
         .iter()
         .filter(|(_, s)| !s.body)
@@ -695,7 +749,7 @@ fn collect_decls(tree: &ItemTree, r: RegionId, out: &mut Vec<DeclId>) {
 
 /// The profile of a declaration as written, which tells its homographs
 /// apart without depending on their order: see [`Homograph`].
-fn profile(tree: &ItemTree, d: DeclId, literal_types: &HashMap<Src, Name>) -> Arc<str> {
+fn profile(tree: &ItemTree, d: DeclId, literal_types: &FastMap<Src, Name>) -> Arc<str> {
     fn mark(out: &mut String, m: Option<&Mark>) {
         match m.and_then(|m| m.path.as_ref()?.last()) {
             Some(Seg::Name(n)) => out.push_str(n.as_str()),

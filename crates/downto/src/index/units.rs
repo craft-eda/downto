@@ -71,11 +71,20 @@ pub struct UnitStub {
 #[derive(Debug, Default, PartialEq, Eq, Hash)]
 pub struct FileUnits {
     pub units: Vec<UnitStub>,
+    /// Per AST id: the index of its unit in `units`.
+    by_ast: BTreeMap<FileAstId, usize>,
 }
 
 impl FileUnits {
+    pub fn new(units: Vec<UnitStub>) -> Self {
+        let mut by_ast = BTreeMap::new();
+        for (i, u) in units.iter().enumerate() {
+            by_ast.entry(u.ast).or_insert(i);
+        }
+        Self { units, by_ast }
+    }
     pub fn get(&self, ast: FileAstId) -> Option<&UnitStub> {
-        self.units.iter().find(|u| u.ast == ast)
+        self.units.get(*self.by_ast.get(&ast)?)
     }
 }
 
@@ -289,12 +298,12 @@ pub fn file_units(db: &dyn Db, file: SourceFile) -> Arc<FileUnits> {
     shared(&SHARED, db, file, || {
         let parse = parse(db, file);
         let map = ast_id_map(db, file);
-        Arc::new(FileUnits {
-            units: indexed_units(&parse.tree)
+        Arc::new(FileUnits::new(
+            indexed_units(&parse.tree)
                 .iter()
                 .filter_map(|(ordinal, unit)| stub(&map, *ordinal, unit))
                 .collect(),
-        })
+        ))
     })
 }
 

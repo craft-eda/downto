@@ -43,8 +43,8 @@ mod walk;
 pub use data::{instance_target, unit_id};
 pub(crate) use imports::imports_before;
 pub use imports::{
-    Container, Exports, Import, ImportKind, RegionImports, exported_query, exports_query,
-    region_imports_query,
+    Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,
+    exported_query, exports_query, generic_unit_query, region_imports_query,
 };
 pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,

@@ -81,6 +81,7 @@ pub type Executions = BTreeMap<&'static str, usize>;
 struct Database {
     storage: salsa::Storage<Self>,
     executions: Arc<Mutex<Executions>>,
+    steps: Arc<Mutex<Executions>>,
 }
 
 #[salsa::db]
@@ -91,6 +92,11 @@ impl Db for Database {
     fn note_execution(&self, query: &'static str) {
         if let Ok(mut counts) = self.executions.lock() {
             *counts.entry(query).or_default() += 1;
+        }
+    }
+    fn note_steps(&self, what: &'static str, steps: usize) {
+        if let Ok(mut counts) = self.steps.lock() {
+            *counts.entry(what).or_default() += steps;
         }
     }
 }
@@ -120,6 +126,8 @@ impl Default for Database {
                 .ingredient::<resolve::table_query>()
                 .ingredient::<resolve::exports_query>()
                 .ingredient::<resolve::exported_query>()
+                .ingredient::<resolve::generic_unit_query>()
+                .ingredient::<resolve::export_source_query>()
                 .ingredient::<resolve::region_imports_query>()
                 .ingredient::<resolve::resolve_name_at_query>()
                 .ingredient::<resolve::alias_members_query>()
@@ -154,6 +162,7 @@ impl Default for Database {
                 .ingredient::<crate::eval::real_literals_query>()
                 .build(),
             executions: Arc::default(),
+            steps: Arc::default(),
         }
     }
 }
@@ -309,6 +318,17 @@ impl Session {
     pub fn take_executions(&self) -> Executions {
         self.db
             .executions
+            .lock()
+            .map(|mut counts| std::mem::take(&mut *counts))
+            .unwrap_or_default()
+    }
+
+    /// Units of work counted since the previous call, by kind, such as the
+    /// candidates lookups examined. Lets tests observe how work grows with
+    /// the input.
+    pub fn take_steps(&self) -> Executions {
+        self.db
+            .steps
             .lock()
             .map(|mut counts| std::mem::take(&mut *counts))
             .unwrap_or_default()

@@ -6,7 +6,7 @@ use super::visible::{decl_kind, decl_of};
 use super::walk::{resolve_body_query, resolve_unit_query};
 use super::{Arena, DeclKey, Def, Defer, Issue, Res, Resolved, ScopeId, Site};
 use crate::Kind;
-use crate::base::{Diagnostic, FileId, Name, Span};
+use crate::base::{Diagnostic, FastMap, FileId, Name, Span};
 use crate::db::{Db, Origin, Project, SourceFile, parse};
 use crate::hir::{
     self, BodyId, DeclKind, ItemTree, ListKind, NodeKey, Owner, RegionId, SourceMap, Src,
@@ -255,8 +255,7 @@ fn dependency_cycles(
     graph: &[Node],
     reported: &[(Arc<str>, Diagnostic)],
 ) -> Vec<(Arc<str>, Diagnostic)> {
-    let at: std::collections::HashMap<UnitSource, usize> =
-        graph.iter().enumerate().map(|(i, n)| (n.1, i)).collect();
+    let at: FastMap<UnitSource, usize> = graph.iter().enumerate().map(|(i, n)| (n.1, i)).collect();
     let edges: Vec<Vec<(usize, Span)>> = graph
         .iter()
         .map(|n| {
@@ -424,10 +423,10 @@ pub fn unit_report_with(
 /// lists: an overload set used many times is described once.
 #[derive(Default)]
 struct Described {
-    defs: std::collections::HashMap<(Def, Name), String>,
-    sets: std::collections::HashMap<(Arc<[Def]>, Name), Vec<String>>,
+    defs: FastMap<(Def, Name), String>,
+    sets: FastMap<(Arc<[Def]>, Name), Vec<String>>,
     /// The defining name of each definition a use denotes.
-    targets: std::collections::HashMap<Def, Option<Span>>,
+    targets: FastMap<Def, Option<Span>>,
 }
 
 impl Described {
@@ -813,7 +812,7 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
 pub(crate) struct Nodes(
     RefCell<BTreeMap<(FileId, index::FileAstId), BTreeMap<NodeKey, SyntaxNode>>>,
     /// The use clause nodes of each region.
-    RefCell<std::collections::HashMap<ScopeId, Arc<Vec<SyntaxNode>>>>,
+    RefCell<FastMap<ScopeId, Arc<Vec<SyntaxNode>>>>,
 );
 
 fn node_at(db: &dyn Db, nodes: &Nodes, unit: UnitSource, key: NodeKey) -> Option<SyntaxNode> {

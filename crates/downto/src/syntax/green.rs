@@ -54,15 +54,30 @@ pub struct GreenNode {
     kind: SyntaxKind,
     len: usize,
     children: Box<[GreenElement]>,
+    /// For a node with many children, the end offset of each child relative
+    /// to the node, so that a child is found by binary search.
+    ends: Option<Box<[usize]>>,
 }
+
+/// Children above which a node keeps the end offsets of its children.
+const INDEXED_CHILDREN: usize = 16;
 
 impl GreenNode {
     pub fn new(kind: SyntaxKind, children: Vec<GreenElement>) -> Self {
-        let len = children.iter().map(GreenElement::text_len).sum();
+        let mut len = 0;
+        let mut ends = Vec::new();
+        let indexed = children.len() > INDEXED_CHILDREN;
+        for child in &children {
+            len += child.text_len();
+            if indexed {
+                ends.push(len);
+            }
+        }
         Self {
             kind,
             len,
             children: children.into_boxed_slice(),
+            ends: indexed.then(|| ends.into_boxed_slice()),
         }
     }
     pub fn kind(&self) -> SyntaxKind {
@@ -73,6 +88,30 @@ impl GreenNode {
     }
     pub fn children(&self) -> &[GreenElement] {
         &self.children
+    }
+    /// The indexes of the children that may contain `start..end`, given
+    /// relative to the node: those that start at or before `start` and end
+    /// at or after `end`, in order. Without an index, all children.
+    pub fn children_around(&self, start: usize, end: usize) -> std::ops::Range<usize> {
+        let Some(ends) = &self.ends else {
+            return 0..self.children.len();
+        };
+        // Ends are nondecreasing, and so are starts: child `i` starts at
+        // `ends[i - 1]`.
+        let first = ends.partition_point(|&e| e < end);
+        let last = match ends.split_last() {
+            Some((_, init)) => 1 + init.partition_point(|&e| e <= start),
+            None => 0,
+        };
+        first..last.max(first)
+    }
+    /// The offset of child `index` relative to the node.
+    pub fn child_start(&self, index: usize) -> usize {
+        match (&self.ends, index) {
+            (_, 0) => 0,
+            (Some(ends), i) => ends[i - 1],
+            (None, i) => self.children[..i].iter().map(GreenElement::text_len).sum(),
+        }
     }
 }
 
