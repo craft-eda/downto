@@ -189,6 +189,36 @@ pub fn check_versions(
     Ok(())
 }
 
+/// Runs reference tools: the real programs, or fakes for a `--self-test`.
+pub trait Tools {
+    /// First line of `tool --version`.
+    fn version(&self, tool: &str) -> String;
+    /// Runs `tool args` in `cwd`, appending its output to `log`.
+    fn run(&self, tool: &str, args: &[String], cwd: &Path, log: &Path, limit: Duration) -> Status;
+}
+
+/// The programs on `PATH`.
+pub struct Installed;
+
+impl Tools for Installed {
+    fn version(&self, tool: &str) -> String {
+        tool_version(tool)
+    }
+
+    fn run(&self, tool: &str, args: &[String], cwd: &Path, log: &Path, limit: Duration) -> Status {
+        run_logged(tool, args, cwd, log, true, Some(limit))
+    }
+}
+
+/// Crash reports of NVC and GHDL.
+pub fn crash_pattern() -> regex::bytes::Regex {
+    regex::bytes::Regex::new(
+        "Bug occurred|INTERNAL_ERROR|Please report this bug|please report|Caught signal|\
+         STORAGE_ERROR|raised [A-Z_.]+ :",
+    )
+    .unwrap()
+}
+
 /// How a child process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {

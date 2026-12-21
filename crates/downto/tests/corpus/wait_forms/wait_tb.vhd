@@ -55,6 +55,11 @@ begin
       req     <= '1';
       started := now;
       wait until ack = '1' for TIMING.timeout;
+      -- Exactly the slow transfers time out.
+      assert (ack /= '1') = (n mod SLOW_EVERY = SLOW_EVERY - 1)
+        report "transfer " & integer'image(n) & ": timed out " & boolean'image(ack /= '1')
+          & ", slave slow " & boolean'image(n mod SLOW_EVERY = SLOW_EVERY - 1)
+        severity failure;
       if ack /= '1' then
         timeouts := timeouts + 1;
         assert now - started = TIMING.timeout severity failure;

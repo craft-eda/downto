@@ -240,15 +240,15 @@ Each stage is a separate test. It discovers fixtures recursively in sorted order
 
 ## VHDL corpus
 
-[crates/downto/tests/corpus](crates/downto/tests/corpus) holds original VHDL-2008 designs that every pipeline stage is tested against. [manifest.txt](crates/downto/tests/corpus/manifest.txt) lists each design's sources in analysis order with their logical libraries and the units to elaborate, optionally with generic overrides. A design that only one reference tool accepts names that tool, with the reason in a comment. `cargo test --test corpus` checks the manifest and runs each stage's per-design assertions. Other integration tests and `cargo xtask corpus` load the manifest through the internal `downto-testdata` crate.
+[crates/downto/tests/corpus](crates/downto/tests/corpus) holds original VHDL-2008 designs that every pipeline stage is tested against. [manifest.txt](crates/downto/tests/corpus/manifest.txt) lists each design's sources in analysis order with their logical libraries and the units to elaborate, optionally with generic overrides. A `run` line marks a self-checking testbench, which is also simulated; the design's `pass` line gives the text its runs print on success, or `-` for testbenches checked by exit status only. A design that only one reference tool accepts names that tool, with the reason in a comment, and a `norun` line exempts one tool from simulating the design, with the reason. `cargo test --test corpus` checks the manifest and runs each stage's per-design assertions. Other integration tests and `cargo xtask corpus` load the manifest through the internal `downto-testdata` crate.
 
-Every design must analyse and elaborate with the pinned reference tools. CI does not install them. Run the check locally with Nix.
+Every design must analyse and elaborate with the pinned reference tools, and every testbench on a `run` line must run to its end in them. CI does not install them. Run the check locally with Nix.
 
 ```sh
 nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} -c cargo xtask corpus
 ```
 
-The command prints one PASS, FAIL or SKIP line per tool and step. It exits non-zero on any failure, a malformed manifest, an unknown design name or a tool version other than the pinned one. Set `ALLOW_UNPINNED=1` to run other versions. Pass design names to check a subset. Set `TOOLS=nvc` to use one tool.
+The command prints one PASS, FAIL or SKIP line per tool and step, then the totals. Each run has its own scratch directory under `target/`, since some testbenches write files. A run fails on a non-zero exit status (an assertion of severity error or failure), a crash, the wall-clock limit (`TIMEOUT`, 120 seconds by default), reaching GHDL's stop time (60 s of simulated time), or a missing pass line; NVC does not report reaching a stop time, so it runs without one and the wall-clock limit catches a testbench that never ends. The command exits non-zero on any failure, a malformed manifest, an unknown design name or a tool version other than the pinned one. Set `ALLOW_UNPINNED=1` to run other versions. Pass design names to check a subset. Set `TOOLS=nvc` to use one tool. `cargo xtask corpus --self-test` runs the check against fake tools; `cargo test` runs it too.
 
 ## Reject corpus
 
