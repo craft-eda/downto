@@ -266,7 +266,8 @@ impl<'a> Walker<'a> {
     }
 
     fn duplicates(&mut self) {
-        let tree = self.items.tree().clone();
+        let held = self.items.clone();
+        let tree = held.tree();
         let t = self.table.clone();
         for (r, rt) in t.regions.iter().enumerate() {
             if rt.transparent && !self.is_record(RegionId(r as u32)) {
@@ -389,7 +390,8 @@ impl<'a> Walker<'a> {
     /// to it (LRM 4.10). A package with no body in the project is not
     /// checked: its body may be analysed into the library later.
     fn completions(&mut self) {
-        let tree = self.items.tree().clone();
+        let held = self.items.clone();
+        let tree = held.tree();
         // An incomplete type is completed by a full type declaration later
         // in the same declarative part (LRM 5.4.2); a completed one shares
         // its key with the full declaration.
@@ -881,7 +883,8 @@ impl<'a> Walker<'a> {
     }
 
     fn declarations(&mut self) {
-        let tree = self.items.tree().clone();
+        let held = self.items.clone();
+        let tree = held.tree();
         for (i, decl) in tree.decls.iter().enumerate() {
             let d = DeclId(i as u32);
             let shared = decl.sub > 0
@@ -1109,7 +1112,8 @@ impl<'a> Walker<'a> {
     /// The attribute designator and entity designators of an attribute
     /// specification (LRM 7.2).
     fn attribute_spec(&mut self, d: DeclId, kind: &DeclKind, f: Frame) {
-        let tree = self.items.tree().clone();
+        let held = self.items.clone();
+        let tree = held.tree();
         let decl = tree.decl(d);
         if let Some(name) = &decl.name {
             let v = resolve_name(self.db, self.project, f, name);
@@ -1329,7 +1333,8 @@ impl<'a> Walker<'a> {
     // Regions of a unit: package instances, generic maps, configurations.
 
     fn unit_regions(&mut self, unit: UnitSource) {
-        let tree = self.items.tree().clone();
+        let held = self.items.clone();
+        let tree = held.tree();
         for (i, region) in tree.regions.iter().enumerate() {
             let r = RegionId(i as u32);
             let data = self.exprs.region(r).clone();
@@ -1425,7 +1430,8 @@ impl<'a> Walker<'a> {
             region: r,
         };
         let site = Site::BlockSpec(scope);
-        let tree = self.items.tree().clone();
+        let held = self.items.clone();
+        let tree = held.tree();
         let parent = tree.region(r).parent;
         let top = parent.is_some_and(|p| {
             matches!(
@@ -1486,7 +1492,8 @@ impl<'a> Walker<'a> {
     /// The index of a block configuration: an alternative label of an if
     /// or case generate, or an expression of generate parameter values.
     fn block_index(&mut self, r: RegionId, name: Option<&Name>, e: ExprId, f: Frame) {
-        let tree = self.items.tree().clone();
+        let held = self.items.clone();
+        let tree = held.tree();
         let outer = tree.region(r).parent.and_then(|p| {
             configured(
                 self.db,

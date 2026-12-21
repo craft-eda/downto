@@ -121,7 +121,7 @@ impl Default for Database {
                 .ingredient::<resolve::exports_query>()
                 .ingredient::<resolve::exported_query>()
                 .ingredient::<resolve::region_imports_query>()
-                .ingredient::<resolve::resolve_name_query>()
+                .ingredient::<resolve::resolve_name_at_query>()
                 .ingredient::<resolve::alias_members_query>()
                 .ingredient::<resolve::imported_query>()
                 .ingredient::<resolve::alias_index_query>()
@@ -133,12 +133,14 @@ impl Default for Database {
                 .ingredient::<resolve::subtype_mark_query>()
                 .ingredient::<resolve::resolve_unit_query>()
                 .ingredient::<resolve::resolve_body_query>()
+                .ingredient::<resolve::unit_report_query>()
                 .ingredient::<ty::lang_items_query>()
                 .ingredient::<ty::arena_types_query>()
                 .ingredient::<ty::decl_type_query>()
                 .ingredient::<ty::implicit_ops_query>()
                 .ingredient::<ty::hide_by_profile_query>()
                 .ingredient::<ty::narrowed_query>()
+                .ingredient::<ty::unit_bind_report_query>()
                 .build(),
             executions: Arc::default(),
         }
@@ -495,12 +497,12 @@ impl Session {
                 ast: stub.ast,
             };
             let report = ty::unit_bind_report(db, self.project, unit);
-            for u in report.uses {
+            for u in &report.uses {
                 if u.range.start <= byte
                     && byte < u.range.end
                     && best.as_ref().is_none_or(|b| u.range.len() < b.range.len())
                 {
-                    best = Some(u);
+                    best = Some(u.clone());
                 }
             }
         }

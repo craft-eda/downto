@@ -67,8 +67,79 @@ impl Visible {
 }
 
 /// Resolve a simple name at a position of a region.
-#[salsa::tracked(returns(clone), cycle_result = resolve_name_cycle)]
+///
+/// Every place of a region between two consecutive entries that can change
+/// what the name denotes there sees the same declarations, so the lookup is
+/// keyed by the first such place ([`canonical_pos`]): a name used at many
+/// places of a long declarative part is looked up once.
 pub fn resolve_name_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    pos: Pos,
+    name: Name,
+) -> Arc<Visible> {
+    let pos = canonical_pos(db, scope, pos, &name);
+    resolve_name_at_query(db, project, scope, pos, name)
+}
+
+/// The first position of `scope` from which a lookup of `name` gives the
+/// same result as at `pos`. A lookup depends on its place only through
+/// these comparisons with entries of the place's own region: an entry of
+/// the name, a use clause or an alias without a signature is visible when
+/// its position is below the place; a non-overloadable entry of the name
+/// is being declared when its start is at or below the place and its
+/// position is not below it. Each comparison changes value at one
+/// position, the entry's position plus one or its start, and the greatest
+/// such position not above `pos` begins the run of places that `pos`
+/// belongs to. The regions enclosing `scope` are entered at positions that
+/// depend on `scope` alone, except from an interface list, whose place is
+/// kept.
+fn canonical_pos(db: &dyn Db, scope: ScopeId, pos: Pos, name: &Name) -> Pos {
+    if pos == Pos::START {
+        return pos;
+    }
+    {
+        let held = items(db, scope.arena);
+        match held.tree().regions.get(scope.region.0 as usize) {
+            Some(r) if !matches!(r.owner, Owner::Interface(_)) => {}
+            _ => return pos,
+        }
+    }
+    let t = table(db, scope.arena);
+    let lookup = t
+        .lookup
+        .get(scope.region.0 as usize)
+        .copied()
+        .unwrap_or(scope.region);
+    let after = |p: Pos| Pos(p.0.saturating_add(1));
+    let mut start = Pos::START;
+    let mut see = |p: Pos| {
+        if p <= pos && p > start {
+            start = p;
+        }
+    };
+    let own = t.region(lookup);
+    if let Some(list) = own.names.get(name) {
+        for i in list {
+            see(after(i.pos));
+            see(i.start);
+        }
+    }
+    let uses = &t.region(scope.region).uses;
+    let n = uses.partition_point(|(p, _)| *p < pos);
+    if let Some((p, _)) = n.checked_sub(1).and_then(|k| uses.get(k)) {
+        see(after(*p));
+    }
+    let n = own.aliases.partition_point(|(p, _)| *p < pos);
+    if let Some((p, _)) = n.checked_sub(1).and_then(|k| own.aliases.get(k)) {
+        see(after(*p));
+    }
+    start
+}
+
+#[salsa::tracked(returns(clone), cycle_result = resolve_name_cycle)]
+pub fn resolve_name_at_query(
     db: &dyn Db,
     project: Project,
     scope: ScopeId,
@@ -652,7 +723,16 @@ pub(crate) fn lookup(
             }
             _ => {
                 let n = imports_before(db, frame.scope, frame.pos);
-                held = imported_query(db, project, frame.scope, n, name.clone());
+                // Only the root region of a unit imports without a use
+                // clause of its own: STANDARD and the context clause.
+                held = if n == 0
+                    && !(frame.scope.region == ItemTree::ROOT
+                        && matches!(frame.scope.arena, Arena::Unit(_)))
+                {
+                    Arc::default()
+                } else {
+                    imported_query(db, project, frame.scope, n, name.clone())
+                };
                 &held
             }
         };
