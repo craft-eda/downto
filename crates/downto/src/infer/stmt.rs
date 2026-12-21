@@ -1086,7 +1086,12 @@ impl Engine<'_> {
             _ => "file",
         };
         let message = match self.denotes(x) {
-            Denotes::Unknown | Denotes::Aggregate => return,
+            Denotes::Unknown => return,
+            // An aggregate is no name, even of objects of the formal's class
+            // (LRM 8.1, 4.2.2.1).
+            Denotes::Aggregate => format!(
+                "an aggregate is not a name: the actual for {class} parameter{formal} must be a name of {needed} (LRM 4.2.2.1)"
+            ),
             // An actual part of the form of a conversion function or a type
             // conversion whose operand is a variable name, for a variable
             // formal of mode in or inout: its actual designator is that
