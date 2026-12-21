@@ -61,6 +61,10 @@ pub struct Reference {
 pub struct Effects {
     /// The procedure whose body holds a wait statement, if any.
     pub waits: Option<Name>,
+    /// The procedure whose body holds a signal assignment, force or
+    /// release, if any: a process that is its parent is not passive (LRM
+    /// 11.3).
+    pub assigns: Option<Name>,
     /// In order of their first occurrence.
     pub references: Vec<Reference>,
 }
@@ -205,6 +209,14 @@ pub fn effects_query(
     {
         out.waits = Some(name.clone());
     }
+    if body.stmts.iter().any(|s| {
+        matches!(
+            s.kind,
+            StmtKind::SignalAssign { .. } | StmtKind::Force { .. } | StmtKind::Release { .. }
+        )
+    }) {
+        out.assigns = Some(name.clone());
+    }
     let inferred = super::infer_arena(db, project, arena);
     let res = resolution(db, project, arena);
     let fact = |e: ExprId| inferred.facts.get(e.0 as usize);
@@ -290,6 +302,9 @@ pub fn effects_query(
         let sub = effects_query(db, project, file, ast, key);
         if out.waits.is_none() {
             out.waits.clone_from(&sub.waits);
+        }
+        if out.assigns.is_none() {
+            out.assigns.clone_from(&sub.assigns);
         }
         for r in &sub.references {
             if !out.references.contains(r) {
@@ -406,7 +421,11 @@ pub fn call_rules_query(
     let body = hir::body(db, id);
     let owner = stmt::owner_of(db, id, &body);
     let why = owner.no_wait();
-    if !owner.sequential() || (why.is_none() && !owner.pure) {
+    // A process or concurrent procedure call in an entity statement part
+    // calls no procedure that contains a signal assignment (LRM 11.3,
+    // 11.4, 3.2.4).
+    let passive = owner.entity;
+    if !passive && (!owner.sequential() || (why.is_none() && !owner.pure)) {
         return Arc::from([]);
     }
     let inferred = super::infer_arena(db, project, arena);
@@ -445,6 +464,22 @@ pub fn call_rules_query(
                 message: format!(
                     "{} contains a wait statement, which cannot be executed {why}",
                     through(w)
+                ),
+            });
+            continue;
+        }
+        if passive && let Some(a) = &sub.assigns {
+            let what = if owner.sequential() {
+                "a process in an entity statement part"
+            } else {
+                "a concurrent procedure call in an entity statement part"
+            };
+            out.push(StmtIssue {
+                code: code::PASSIVE,
+                stmt: at,
+                message: format!(
+                    "{} contains a signal assignment, so {what}, which must be passive, cannot call it (LRM 11.3, 3.2.4)",
+                    through(a)
                 ),
             });
             continue;

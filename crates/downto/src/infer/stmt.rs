@@ -9,8 +9,9 @@
 //! The rules read the name resolution of the arena, the declarations it
 //! names and the facts expression typing committed; they never retype an
 //! expression. A name whose declaration or interpretation is not known
-//! here is never diagnosed. Concurrent statements are left to the slice
-//! that types them: the rules apply in process and subprogram bodies only.
+//! here is never diagnosed. The rules apply to concurrent statements too,
+//! as to their equivalent processes; the rules of the concurrent forms
+//! themselves are in [`super::conc`].
 use super::code;
 use super::engine::Engine;
 use super::model::{Fact, Issue, StmtIssue, Via};
@@ -50,6 +51,9 @@ pub(super) struct Owner {
     pub protected: bool,
     /// A subprogram declared within a process statement (LRM 10.5.2.2).
     pub in_process: bool,
+    /// Statements of the statement part of an entity declaration,
+    /// directly or in a process there, which must be passive (LRM 3.2.4).
+    pub entity: bool,
     /// The formal parameters of the subprogram.
     pub params: Vec<DeclKey>,
 }
@@ -80,11 +84,19 @@ impl Owner {
 /// The owner of a body's statements.
 pub(super) fn owner_of(db: &dyn Db, id: BodyId, body: &Body) -> Owner {
     let mut owner = Owner::default();
+    let entity = || {
+        crate::resolve::unit_id(db, id.unit()).map(|u| u.kind)
+            == Some(crate::index::UnitKind::Entity)
+    };
     match id {
-        BodyId::Concurrent(_) => return owner,
+        BodyId::Concurrent(_) => {
+            owner.entity = entity();
+            return owner;
+        }
         BodyId::Process(..) => {
             owner.kind = Kind::Process;
             owner.sensitized = body.sensitivity.is_some();
+            owner.entity = entity();
             return owner;
         }
         BodyId::Subprogram(..) => {}
@@ -217,6 +229,14 @@ pub struct Object {
     /// The declaration of the root object: of the object an alias denotes,
     /// not of the alias.
     pub key: Option<DeclKey>,
+}
+
+impl Object {
+    /// Whether this is the signal GUARD a guard condition declares (LRM
+    /// 11.2): the one implicit signal with a declaration.
+    pub fn implicit_guard(&self) -> bool {
+        self.origin == Origin::Implicit && self.key.is_some()
+    }
 }
 
 /// What a name or expression denotes, for the statement rules.
@@ -500,7 +520,7 @@ pub(super) fn what(o: &Object) -> &'static str {
     }
 }
 
-fn mode_word(m: Mode) -> &'static str {
+pub(super) fn mode_word(m: Mode) -> &'static str {
     match m {
         Mode::In => "in",
         Mode::Out => "out",
@@ -520,22 +540,26 @@ struct Formal {
 impl Engine<'_> {
     /// The rules of one statement, after its expressions are typed.
     pub(super) fn statement_rules(&mut self, owner: &Owner, id: StmtId, kind: &StmtKind) {
+        if !owner.sequential() {
+            self.conc_statement(id, kind);
+        }
         match kind {
             StmtKind::Wait { on, .. } => self.wait_statement(owner, id, on),
             StmtKind::SignalAssign { .. } | StmtKind::Force { .. } | StmtKind::Release { .. } => {
                 self.signal_target(owner, id, kind);
-                self.selected_assignment(owner, kind);
+                self.selected_assignment(kind);
             }
             StmtKind::VariableAssign { target, .. } => {
                 self.variable_target(owner, id, *target);
-                self.selected_assignment(owner, kind);
+                self.selected_assignment(kind);
             }
             StmtKind::Call(e) | StmtKind::InstanceOrCall(e) => {
                 self.procedure_statement(owner, id, *e)
             }
             StmtKind::Case {
                 matching, selector, ..
-            } => self.selector_type(owner, *selector, *matching),
+            } => self.selector_type(*selector, *matching, false),
+            StmtKind::CaseGenerate { selector, .. } => self.selector_type(*selector, false, true),
             StmtKind::Return(value) => self.return_statement(owner, id, *value),
             _ => {}
         }
@@ -546,19 +570,19 @@ impl Engine<'_> {
         owner_of(self.db, id, body)
     }
 
-    fn fact(&self, e: ExprId) -> &Fact {
+    pub(super) fn fact(&self, e: ExprId) -> &Fact {
         static NONE: Fact = Fact::None;
         self.out.facts.get(e.0 as usize).unwrap_or(&NONE)
     }
 
-    fn fact_type(&self, e: ExprId) -> Option<Ty> {
+    pub(super) fn fact_type(&self, e: ExprId) -> Option<Ty> {
         match self.fact(e) {
             Fact::Typed(t) => Some(t.ty.clone()),
             _ => None,
         }
     }
 
-    fn stmt_issue(&mut self, code: &'static str, stmt: StmtId, message: String) {
+    pub(super) fn stmt_issue(&mut self, code: &'static str, stmt: StmtId, message: String) {
         self.out.stmt_issues.push(StmtIssue {
             code,
             stmt,
@@ -567,7 +591,7 @@ impl Engine<'_> {
     }
 
     /// A diagnostic at an expression that keeps the expression's fact.
-    fn expr_issue(&mut self, code: &'static str, e: ExprId, message: String) {
+    pub(super) fn expr_issue(&mut self, code: &'static str, e: ExprId, message: String) {
         self.out.issues.push(Issue {
             code,
             expr: e,
@@ -576,7 +600,7 @@ impl Engine<'_> {
     }
 
     /// The designator of the root name of a name, for messages.
-    fn root_name(&self, e: ExprId) -> String {
+    pub(super) fn root_name(&self, e: ExprId) -> String {
         let mut e = e;
         for _ in 0..64 {
             match self.src.expr(e) {
@@ -713,15 +737,23 @@ impl Engine<'_> {
     /// update only where its mode allows (LRM 6.5.2) and, in a procedure
     /// outside a process, only through a parameter (LRM 10.5.2.2).
     pub(super) fn signal_target(&mut self, owner: &Owner, stmt: StmtId, kind: &StmtKind) {
-        if !owner.sequential() {
-            return;
-        }
         let (target, words) = match kind {
             StmtKind::SignalAssign { target, .. } => (*target, "a signal assignment"),
             StmtKind::Force { target, .. } => (*target, "a force assignment"),
             StmtKind::Release { target, .. } => (*target, "a release assignment"),
             _ => return,
         };
+        // A process in an entity statement part is passive: it contains no
+        // signal assignment, of which force and release are forms (LRM
+        // 11.3, 3.2.4, 10.5.2.1).
+        if owner.entity && owner.kind == Kind::Process {
+            self.stmt_issue(
+                code::PASSIVE,
+                stmt,
+                format!("a process in an entity statement part must be passive, so it cannot contain {words} (LRM 11.3, 3.2.4)"),
+            );
+            return;
+        }
         let o = match self.denotes(target) {
             // An aggregate target follows the rules of aggregate targets
             // (DT0321), checked where aggregates are typed.
@@ -746,6 +778,16 @@ impl Engine<'_> {
                     "{name} is {}: the target of {words} must be a signal (LRM 10.5.2.1)",
                     what(&o)
                 ),
+            );
+            return;
+        }
+        // Every signal assignment in a process, force and release
+        // included, defines a driver of its target (LRM 14.7.2, 10.5.2.1).
+        if o.implicit_guard() {
+            self.stmt_issue(
+                code::GUARD_SOURCE,
+                stmt,
+                format!("{name} is the implicit signal GUARD of a block, which has no source, so {words} cannot target it (LRM 11.2, 14.7.2)"),
             );
             return;
         }
@@ -777,7 +819,10 @@ impl Engine<'_> {
                     );
                     return;
                 }
-                if has_null(&self.src, value)
+                // In a concurrent assignment any null element is an error
+                // (DT0372).
+                if owner.sequential()
+                    && has_null(&self.src, value)
                     && !o.guarded
                     && matches!(o.origin, Origin::Declared | Origin::Port)
                 {
@@ -985,9 +1030,6 @@ impl Engine<'_> {
     /// does through its own calls is judged from its summary (see
     /// [`super::effects`]).
     pub(super) fn procedure_statement(&mut self, owner: &Owner, _stmt: StmtId, e: ExprId) {
-        if !owner.sequential() {
-            return;
-        }
         let Fact::Typed(t) = self.fact(e) else {
             return;
         };
@@ -1130,6 +1172,31 @@ impl Engine<'_> {
                     );
                     return;
                 }
+                if o.implicit_guard() && matches!(f.mode, Mode::Out | Mode::Inout) {
+                    let name = self.root_name(x);
+                    self.expr_issue(
+                        code::GUARD_SOURCE,
+                        x,
+                        format!("{name} is the implicit signal GUARD of a block, which has no source, so it cannot be the actual for signal parameter{formal} of mode {} (LRM 11.2, 14.7.2)", mode_word(f.mode)),
+                    );
+                    return;
+                }
+                // Association with a formal of mode out or inout updates
+                // the actual (LRM 6.5.2), which an object of mode in does
+                // not allow.
+                if matches!(f.mode, Mode::Out | Mode::Inout) && o.mode == Some(Mode::In) {
+                    let name = self.root_name(x);
+                    self.expr_issue(
+                        code::MODE,
+                        x,
+                        format!(
+                            "{name} is {} of mode in: it cannot be the actual for {class} parameter{formal} of mode {}, which updates it (LRM 6.5.2)",
+                            what(&o),
+                            mode_word(f.mode)
+                        ),
+                    );
+                    return;
+                }
                 // A signal passed to an out or inout signal parameter from a
                 // procedure outside a process (LRM 10.5.2.2).
                 if o.class == ObjClass::Signal
@@ -1159,10 +1226,10 @@ impl Engine<'_> {
     /// The type of a case selector: discrete or a one-dimensional array of
     /// a character type, and for a matching case BIT, STD_ULOGIC or a
     /// one-dimensional array of either (LRM 10.9).
-    pub(super) fn selector_type(&mut self, owner: &Owner, selector: ExprId, matching: bool) {
-        if !owner.sequential() {
-            return;
-        }
+    ///
+    /// The expression of a case generate statement follows the rule of a
+    /// case statement that is not matching (LRM 11.8).
+    pub(super) fn selector_type(&mut self, selector: ExprId, matching: bool, generate: bool) {
         let Some(t) = self.fact_type(selector) else {
             return;
         };
@@ -1203,11 +1270,16 @@ impl Engine<'_> {
             Class::Enumeration | Class::Integer | Class::UniversalInteger
         ) || self.char_array(&t).is_some();
         if !ok {
+            let (what, clause) = if generate {
+                ("case generate statement", "11.8")
+            } else {
+                ("case", "10.9")
+            };
             self.expr_issue(
                 code::SELECTOR,
                 selector,
                 format!(
-                    "the expression of a case is of type {name}: it must be of a discrete type or a one-dimensional array of a character type (LRM 10.9)"
+                    "the expression of a {what} is of type {name}: it must be discrete, or a one-dimensional array of elements of a character type (LRM {clause})"
                 ),
             );
         }
@@ -1215,7 +1287,7 @@ impl Engine<'_> {
 
     /// The selected forms of signal and variable assignments stand for
     /// case statements (LRM 10.5.4, 10.6.4).
-    pub(super) fn selected_assignment(&mut self, owner: &Owner, kind: &StmtKind) {
+    pub(super) fn selected_assignment(&mut self, kind: &StmtKind) {
         let selected = match kind {
             StmtKind::SignalAssign {
                 value:
@@ -1241,14 +1313,14 @@ impl Engine<'_> {
             _ => None,
         };
         if let Some((s, m)) = selected {
-            self.selector_type(owner, s, m);
+            self.selector_type(s, m, false);
         }
     }
 
     /// The rules of a whole body, after its statements.
     pub(super) fn body_rules(&mut self, owner: &Owner) {
         self.purity(owner);
-        self.reads(owner);
+        self.reads();
     }
 
     /// Why a signal name is not a static name (LRM 8.1), if it is
@@ -1259,7 +1331,7 @@ impl Engine<'_> {
     /// ('DELAYED, 'STABLE, 'QUIET, 'TRANSACTION) when its prefix is.
     /// Staticness that needs the static subtypes of constants and type
     /// marks is not judged here.
-    fn not_static(&mut self, e: ExprId) -> Option<String> {
+    pub(super) fn not_static(&mut self, e: ExprId) -> Option<String> {
         let mut e = e;
         loop {
             match self.src.expr(e).clone() {
@@ -1411,10 +1483,7 @@ impl Engine<'_> {
     /// sensitivity list (judged by its own rule), an alias declaration's
     /// name, a formal part, or the actual for a formal of mode out, nor
     /// where the formals of a call are not known.
-    fn reads(&mut self, owner: &Owner) {
-        if !owner.sequential() {
-            return;
-        }
+    fn reads(&mut self) {
         let super::engine::Src::Body(body) = self.src.clone() else {
             return;
         };
@@ -1447,6 +1516,18 @@ impl Engine<'_> {
                 | StmtKind::Release { target, .. }
                 | StmtKind::VariableAssign { target, .. } => roots.push(*target),
                 StmtKind::Wait { on, .. } => roots.extend(on.iter().copied()),
+                StmtKind::Instance { .. } => roots.extend(self.conc_unread(&s.kind)),
+                StmtKind::Block {
+                    region,
+                    port_map: Some(map),
+                    ..
+                } => {
+                    let unit = match self.arena {
+                        Arena::Body(b) => Arena::Unit(b.unit()),
+                        a => a,
+                    };
+                    roots.extend(self.conc_unread_block(unit, *region, map));
+                }
                 StmtKind::Call(e) | StmtKind::InstanceOrCall(e) => {
                     let (unread, updated) = self.unread_actuals(*e);
                     roots.extend(unread);
