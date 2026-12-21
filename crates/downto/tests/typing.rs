@@ -125,9 +125,9 @@ fn corpus_expressions_type_cleanly() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(total.errors, 0, "{total:?}");
     // Within about two percent of the counts at the last reviewed change
-    // (61248 typed, 18279 resolved): a loss beyond that fails.
+    // (63090 typed, 18929 resolved): a loss beyond that fails.
     assert!(
-        total.typed >= 60_000 && total.resolved >= 17_900,
+        total.typed >= 61_800 && total.resolved >= 18_500,
         "{total:?}"
     );
 }
