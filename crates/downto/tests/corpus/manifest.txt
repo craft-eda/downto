@@ -21,7 +21,8 @@
 # Every design is self-contained apart from the std and ieee libraries.
 # `cargo xtask corpus` analyses and elaborates each entry with NVC and GHDL
 # and simulates each run. A design with a run line has one pass line. A
-# generic override has a name and a value, each name at most once per line.
+# generic override is NAME=VALUE with one `=`, each name at most once per
+# line. N in run:N is written in decimal without a sign or a leading zero.
 
 design lfsr
 file work lfsr/lfsr_pkg.vhd
@@ -626,7 +627,7 @@ top work power_seq RAILS=3
 pass -
 # Whether VHDL-2008 allows an external variable name (here through an alias)
 # as the actual of an inout variable parameter of protected type is
-# undecided: the 2008 text on external names was not available to check.
+# undecided until it is checked against the 2008 text on external names.
 # The reference tools disagree on a minimal reproducer: NVC 1.23.1 accepts it
 # and reads 0 instead of 3, GHDL 6.1.0 rejects it at analysis ("variable
 # parameter must be a variable"); both read 3 when the shared variable is

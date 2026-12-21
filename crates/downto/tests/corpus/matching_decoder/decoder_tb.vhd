@@ -56,6 +56,13 @@ begin
       if ctrl.class = op_alu then
         assert ctrl.alu_fn = fn_sub and hazard = '1' severity error;
       end if;
+      assert (ctrl.mem_read = '1') = (ctrl.class = op_load)
+        report "instruction " & integer'image(pc) & " has mem_read "
+               & std_ulogic'image(ctrl.mem_read) severity error;
+      if ctrl.class = op_branch then
+        assert ctrl.alu_fn = fn_sub
+          report "branch compares with " & alu_fn_t'image(ctrl.alu_fn) severity error;
+      end if;
       if ctrl.class = op_jal then
         assert rd_is_zero and not ctrl.reg_write severity error;
       end if;

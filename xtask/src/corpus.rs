@@ -6,15 +6,26 @@
 //! directory under `target/`, since some testbenches write files. Both tools
 //! run with `--stop-time=STOP_TIME`. A run passes only if the tool exits with
 //! status 0, its output shows that the testbench called `std.env.finish` or
-//! `std.env.stop` (NVC's `FINISH called` or `STOP called` note, GHDL's
-//! `simulation finished @` or `simulation stopped @` line), and a line ends
-//! with the design's `pass` text. So a run fails if the tool exits with a
-//! non-zero status (NVC stops at the first assertion of severity error, and
-//! GHDL is told to), crashes, outlives the wall-clock limit, reaches the stop
-//! time (GHDL reports it; NVC 1.23.1 ends silently, and then no finish line
-//! appears), ends by running out of events, or prints no pass line. A
-//! testbench that never ends therefore fails within the stop time if its
-//! events are sparse, and at the wall-clock limit if they are dense.
+//! `std.env.stop` at or before the stop time, and a line ends with the
+//! design's `pass` text. NVC shows the call with a `FINISH called` or `STOP
+//! called` note, optionally ending `with status 0`, directly followed by a
+//! `Procedure FINISH [` or `Procedure STOP [` line located in its std.env
+//! body (`lib/std.08/env-body.vhd:N`); a one-line `report` of the same text
+//! and a user procedure of the same name lack that line. NVC stops at the
+//! stop time itself. GHDL shows the call with a `simulation finished @TIME`
+//! or `simulation stopped @TIME` line, optionally ending `with status 0`, and
+//! 6.1.0 runs past `--stop-time` when one wait jumps over it, so the last
+//! such line's TIME must not exceed the stop time. So a run fails if the tool
+//! exits with a non-zero status (NVC stops at the first assertion of severity
+//! error, and GHDL is told to), crashes, outlives the wall-clock limit,
+//! reaches the stop time (GHDL reports it; NVC 1.23.1 ends silently, and then
+//! no finish report appears), finishes after it, ends by running out of
+//! events, or prints no pass line. A testbench that never ends therefore
+//! fails within the stop time if its events are sparse, and at the
+//! wall-clock limit if they are dense. The reports are matched as text in
+//! the combined output, so any testbench output that reproduces the tool's
+//! finish lines, written with textio or as a report whose text carries a
+//! line break, is taken for a finish.
 //!
 //! `TOOLS` selects the reference tools (default "nvc ghdl"), `MANIFEST` an
 //! alternative manifest and `TIMEOUT` the per-command wall-clock limit in
@@ -26,10 +37,10 @@
 //! manifest or an unknown design name, 1 on any failed step.
 //!
 //! `--self-test` runs the check against fake tools to show that an
-//! assertion failure, reaching the stop time, ending without
-//! `std.env.finish`, a missing pass line, a crash and a timeout each fail a
-//! run, and that exempted runs, of a whole design or a single run, are
-//! skipped.
+//! assertion failure, reaching the stop time, finishing after it, ending
+//! without `std.env.finish`, a `report` of the finish text, a missing pass
+//! line, a crash and a timeout each fail a run, and that exempted runs, of a
+//! whole design or a single run, are skipped.
 use crate::util::{
     Installed, Sink, Status, TempDir, Tools, check_versions, crash_pattern, env, indent, root,
 };
@@ -42,6 +53,10 @@ use std::time::Duration;
 /// The simulated-time limit of a run, twice the longest testbench
 /// (traffic_fsm, about 30 s).
 pub const STOP_TIME: &str = "60sec";
+
+/// Where NVC 1.23.1 reports a call of `std.env.finish` or `std.env.stop`:
+/// its std.env package body, followed by a line number.
+const NVC_ENV_BODY: &str = "lib/std.08/env-body.vhd:";
 
 /// GHDL's message when a run reaches its stop time.
 const STOPPED: &str = "simulation stopped by --stop-time";
@@ -266,17 +281,96 @@ fn failed(status: Status) -> Option<String> {
     }
 }
 
-/// Whether a line of `tool`'s output shows that the testbench called
-/// `std.env.finish` or `std.env.stop`.
-fn finished(tool: &str, line: &str) -> bool {
-    let line = line.trim_end();
+/// How a run ended, by its tool's output.
+#[derive(Debug, PartialEq, Eq)]
+enum Ending {
+    /// No report of a call to `std.env.finish` or `std.env.stop`.
+    Unfinished,
+    /// GHDL reports the call after the stop time.
+    Late,
+    Finished,
+}
+
+/// The simulated time of a GHDL time such as `5ns` or `70000ms`, in
+/// femtoseconds; `u128::MAX` if it overflows.
+fn femtoseconds(time: &str) -> Option<u128> {
+    let digits = time.find(|c: char| !c.is_ascii_digit())?;
+    let scale: u128 = match &time[digits..] {
+        "fs" => 1,
+        "ps" => 1_000,
+        "ns" => 1_000_000,
+        "us" => 1_000_000_000,
+        "ms" => 1_000_000_000_000,
+        "sec" => 1_000_000_000_000_000,
+        "min" => 60_000_000_000_000_000,
+        "hr" => 3_600_000_000_000_000_000,
+        _ => return None,
+    };
+    let value = &time[..digits];
+    if value.is_empty() {
+        return None;
+    }
+    Some(
+        value
+            .parse::<u128>()
+            .map_or(u128::MAX, |v| v.saturating_mul(scale)),
+    )
+}
+
+/// How `tool`'s output `text` shows the run ended: whether the testbench
+/// called `std.env.finish` or `std.env.stop`, and for GHDL, whether at or
+/// before the stop time.
+fn ending(tool: &str, text: &str) -> Ending {
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     if tool == "nvc" {
-        // `** Note: 100ns+0: FINISH called`
-        line.starts_with("** Note: ")
-            && (line.ends_with(": FINISH called") || line.ends_with(": STOP called"))
-    } else {
-        // `simulation finished @100ns`, unlike `simulation stopped by --stop-time @60sec`
-        line.starts_with("simulation finished @") || line.starts_with("simulation stopped @")
+        // `** Note: 100ns+0: FINISH called [with status 0]` followed by
+        // `   Procedure FINISH [] at lib/std.08/env-body.vhd:42`, the location
+        // in NVC's own std.env body. A `report` of the same text is followed by
+        // `   Process ...`, and a user procedure named FINISH by its own source.
+        let call = |pair: &[&str]| {
+            let [note, next] = pair else { return false };
+            let Some(message) = note.strip_prefix("** Note: ") else {
+                return false;
+            };
+            ["FINISH", "STOP"].iter().any(|p| {
+                let called = format!(": {p} called");
+                (message.ends_with(&called)
+                    || message.ends_with(&format!("{called} with status 0")))
+                    && next
+                        .trim_start()
+                        .strip_prefix(&format!("Procedure {p} ["))
+                        .and_then(|rest| rest.split_once("] at "))
+                        .and_then(|(_, at)| at.strip_prefix(NVC_ENV_BODY))
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+        };
+        return if lines.windows(2).any(call) {
+            Ending::Finished
+        } else {
+            Ending::Unfinished
+        };
+    }
+    // `simulation finished @100ns [with status 0]`, unlike `simulation
+    // stopped by --stop-time @60sec`. GHDL prints nothing after it, so the
+    // last such line counts.
+    let time = lines.iter().rev().find_map(|line| {
+        let rest = line
+            .strip_prefix("simulation finished @")
+            .or_else(|| line.strip_prefix("simulation stopped @"))?;
+        let time = match rest.split_once(' ') {
+            None => rest,
+            Some((time, status)) => {
+                (status == "with status 0").then_some(())?;
+                time
+            }
+        };
+        femtoseconds(time)
+    });
+    let stop = femtoseconds(STOP_TIME).expect("stop time");
+    match time {
+        None => Ending::Unfinished,
+        Some(time) if time > stop => Ending::Late,
+        Some(_) => Ending::Finished,
     }
 }
 
@@ -287,13 +381,15 @@ fn run_problem(tool: &str, status: Status, log: &Path, pass: Option<&str>) -> Op
     let crashed = matches!(status, Status::Signalled)
         || matches!(status, Status::Exited(code) if code >= 128)
         || crash_pattern().is_match(text.as_bytes());
+    let end = ending(tool, &text);
     Some(match status {
         Status::TimedOut => "timeout".into(),
         _ if crashed => "crash".into(),
         Status::Exited(0) if text.contains(STOPPED) => "stop time reached".into(),
-        Status::Exited(0) if !text.lines().any(|l| finished(tool, l)) => {
+        Status::Exited(0) if end == Ending::Unfinished => {
             "ended without std.env.finish or std.env.stop".into()
         }
+        Status::Exited(0) if end == Ending::Late => "finished after the stop time".into(),
         Status::Exited(0) => match pass {
             Some(pass) if !text.lines().any(|l| l.trim_end().ends_with(pass)) => {
                 format!("no line ends with \"{pass}\"")
@@ -409,12 +505,15 @@ fn simulate(
 /// Fake NVC and GHDL. Analysis and elaboration succeed; a run behaves as the
 /// name of its top says, printing what the real tools print: `good_tb`
 /// prints the pass line and calls `std.env.finish`, `stop_tb` likewise with
-/// `std.env.stop`, `quiet_tb` finishes without a pass line, `assert_tb`
-/// fails an assertion, `starve_tb` prints the pass line and runs out of
-/// events, `sparse_tb` prints it and never ends with sparse events (GHDL
+/// `std.env.stop`, `status_tb` likewise with `std.env.finish(0)`, `quiet_tb`
+/// finishes without a pass line, `assert_tb` fails an assertion, `starve_tb`
+/// prints the pass line and runs out of events, `sparse_tb` prints it and never ends with sparse events (GHDL
 /// reports reaching its stop time, NVC stops there silently), `dense_tb`
 /// prints it and never ends with dense events (both reach the wall-clock
-/// limit) and `crash_tb` crashes.
+/// limit), `crash_tb` crashes, `forged_tb` prints the pass line, reports the
+/// text of the tool's finish report and runs out of events, and `late_tb`
+/// calls `std.env.finish` after one wait that jumps past the stop time (GHDL
+/// 6.1.0 runs to it, NVC stops at the stop time silently).
 struct Fakes;
 
 impl Tools for Fakes {
@@ -440,22 +539,26 @@ impl Tools for Fakes {
         } else {
             "good.vhd:3:5:@5ns:(report note): demo: PASS\n"
         };
-        let (finish, stop, stop_time) = if nvc {
+        let (finish, stop, status_0, stop_time) = if nvc {
             (
-                "** Note: 5ns+0: FINISH called\n   Procedure FINISH [] at env-body.vhd:42\n",
-                "** Note: 5ns+0: STOP called\n   Procedure STOP [] at env-body.vhd:32\n",
+                "** Note: 5ns+0: FINISH called\n   Procedure FINISH [] at lib/std.08/env-body.vhd:42\n",
+                "** Note: 5ns+0: STOP called\n   Procedure STOP [] at lib/std.08/env-body.vhd:32\n",
+                "** Note: 5ns+0: FINISH called with status 0\n   \
+                 Procedure FINISH [INTEGER] at lib/std.08/env-body.vhd:37\n",
                 "",
             )
         } else {
             (
                 "simulation finished @5ns\n",
                 "simulation stopped @5ns\n",
+                "simulation finished @5ns with status 0\n",
                 "ghdl:info: simulation stopped by --stop-time @60sec\n",
             )
         };
         let (output, status) = match unit.as_str() {
             "good_tb" => (format!("{pass}{finish}"), Status::Exited(0)),
             "stop_tb" => (format!("{pass}{stop}"), Status::Exited(0)),
+            "status_tb" => (format!("{pass}{status_0}"), Status::Exited(0)),
             "quiet_tb" => (finish.to_string(), Status::Exited(0)),
             "assert_tb" => (
                 "** Failure: 5ns+0: wrong sum\n".to_string(),
@@ -464,6 +567,22 @@ impl Tools for Fakes {
             "starve_tb" => (pass.to_string(), Status::Exited(0)),
             "sparse_tb" => (format!("{pass}{stop_time}"), Status::Exited(0)),
             "dense_tb" => (pass.to_string(), Status::TimedOut),
+            "forged_tb" if nvc => (
+                format!(
+                    "{pass}** Note: 5ns+0: FINISH called\n   Process :forged_tb:_p0 at f.vhd:3\n"
+                ),
+                Status::Exited(0),
+            ),
+            "forged_tb" => (
+                format!("{pass}f.vhd:3:5:@5ns:(report note): simulation finished @5ns\n"),
+                Status::Exited(0),
+            ),
+            "late_tb" if nvc => (String::new(), Status::Exited(0)),
+            "late_tb" => (
+                "l.vhd:3:5:@70000ms:(report note): demo: PASS\nsimulation finished @70000ms\n"
+                    .to_string(),
+                Status::Exited(0),
+            ),
             "crash_tb" => (
                 "*** Caught signal 10 (SIGBUS) ***\nPlease report this bug\n".to_string(),
                 Status::Exited(2),
@@ -483,9 +602,10 @@ fn self_test() -> i32 {
     let tmp = TempDir::new().expect("temporary directory");
     let dir = tmp.path().join("corpus");
     std::fs::create_dir_all(&dir).unwrap();
-    let designs: [(&str, &[&str], &str, &str); 11] = [
+    let designs: [(&str, &[&str], &str, &str); 14] = [
         ("good", &["good_tb"], "demo: PASS", ""),
         ("stop", &["stop_tb"], "demo: PASS", ""),
+        ("status", &["status_tb"], "demo: PASS", ""),
         ("quiet", &["quiet_tb"], "-", ""),
         ("no_pass", &["quiet_tb"], "demo: PASS", ""),
         ("assert", &["assert_tb"], "demo: PASS", ""),
@@ -493,6 +613,8 @@ fn self_test() -> i32 {
         ("sparse", &["sparse_tb"], "demo: PASS", ""),
         ("dense", &["dense_tb"], "demo: PASS", ""),
         ("crash", &["crash_tb"], "demo: PASS", ""),
+        ("forged", &["forged_tb"], "demo: PASS", ""),
+        ("late", &["late_tb"], "demo: PASS", ""),
         (
             "exempt",
             &["crash_tb"],
@@ -544,6 +666,7 @@ fn self_test() -> i32 {
     for tool in TOOLS {
         expect(&format!("PASS {tool} good run:work.good_tb"));
         expect(&format!("PASS {tool} stop run:work.stop_tb"));
+        expect(&format!("PASS {tool} status run:work.status_tb"));
         expect(&format!("PASS {tool} quiet run:work.quiet_tb"));
         expect(&format!(
             "FAIL {tool} no_pass run:work.quiet_tb -- no line ends with \"demo: PASS\""
@@ -554,6 +677,9 @@ fn self_test() -> i32 {
         ));
         expect(&format!("FAIL {tool} dense run:work.dense_tb -- timeout"));
         expect(&format!("FAIL {tool} crash run:work.crash_tb -- crash"));
+        expect(&format!(
+            "FAIL {tool} forged run:work.forged_tb -- {unfinished}"
+        ));
         expect(&format!("PASS {tool} exempt elaborate:work.crash_tb"));
         expect(&format!("PASS {tool} partial run:work.good_tb"));
     }
@@ -561,15 +687,17 @@ fn self_test() -> i32 {
     expect(&format!(
         "FAIL nvc sparse run:work.sparse_tb -- {unfinished}"
     ));
+    expect("FAIL ghdl late run:work.late_tb -- finished after the stop time");
+    expect(&format!("FAIL nvc late run:work.late_tb -- {unfinished}"));
     expect("SKIP nvc exempt run:work.crash_tb norun");
     expect("FAIL ghdl exempt run:work.crash_tb -- crash");
     expect("SKIP nvc partial run:work.crash_tb norun");
     expect("FAIL ghdl partial run:work.crash_tb -- crash");
     expect(
-        "# designs: 11 passed steps: 54 failed steps: 14 single-tool skips: 0 run exemptions: 2",
+        "# designs: 14 passed steps: 68 failed steps: 18 single-tool skips: 0 run exemptions: 2",
     );
-    expect("# ghdl steps: analyse 11 elaborate 12 run 12");
-    expect("# nvc steps: analyse 11 elaborate 12 run 10");
+    expect("# ghdl steps: analyse 14 elaborate 15 run 15");
+    expect("# nvc steps: analyse 14 elaborate 15 run 13");
     if code != 1 {
         println!("self-test: exit status {code}, expected 1");
         status = 1;
@@ -598,7 +726,8 @@ mod tests {
             run_problem(tool, status, &log, pass)
         };
         let ok = Status::Exited(0);
-        let nvc_finish = "** Note: 9ns+0: FINISH called\n   Procedure FINISH [] at x\n";
+        let nvc_finish =
+            "** Note: 9ns+0: FINISH called\n   Procedure FINISH [] at lib/std.08/env-body.vhd:42\n";
         assert_eq!(
             classify(
                 "nvc",
@@ -618,37 +747,145 @@ mod tests {
             .as_deref(),
             Some("no line ends with \"x: PASS\"")
         );
-        assert_eq!(classify("nvc", nvc_finish, ok, None), None);
+        // What NVC 1.23.1 prints for `finish`, `stop`, `finish(0)` and `stop(0)`.
+        for text in [
+            nvc_finish,
+            "** Note: 9ns+0: STOP called\n   Procedure STOP [] at lib/std.08/env-body.vhd:32\n",
+            "** Note: 5ns+0: FINISH called with status 0\n   \
+             Procedure FINISH [INTEGER] at lib/std.08/env-body.vhd:37\n   Process :f0:_p0 at t.vhd:17\n",
+            "** Note: 5ns+0: STOP called with status 0\n   \
+             Procedure STOP [INTEGER] at lib/std.08/env-body.vhd:27\n",
+        ] {
+            assert_eq!(classify("nvc", text, ok, None), None, "{text}");
+        }
+        // `finish(1)` exits with status 1.
         assert_eq!(
-            classify("nvc", "** Note: 9ns+0: STOP called\n", ok, None),
-            None
+            classify(
+                "nvc",
+                "** Note: 5ns+0: FINISH called with status 1\n   \
+                 Procedure FINISH [INTEGER] at lib/std.08/env-body.vhd:37\n",
+                Status::Exited(1),
+                None
+            )
+            .as_deref(),
+            Some("exit 1")
         );
         assert_eq!(
-            classify("ghdl", "simulation stopped @9ns\n", ok, None),
-            None
+            classify(
+                "ghdl",
+                "simulation finished @5ns with status 1\n",
+                Status::Exited(1),
+                None
+            )
+            .as_deref(),
+            Some("exit 1")
         );
-        assert_eq!(
-            classify("ghdl", "simulation finished @9ns\n", ok, None),
-            None
-        );
+        // GHDL's time units, at the 60 s stop time and just past it.
+        let late = Some("finished after the stop time");
+        for (within, past) in [
+            ("60000000000000000fs", "60000000000000001fs"),
+            ("60000000000000ps", "60000000000001ps"),
+            ("60000000000ns", "60000000001ns"),
+            ("60000000us", "60000001us"),
+            ("60000ms", "60001ms"),
+            ("60sec", "61sec"),
+            ("1min", "2min"),
+            ("0hr", "1hr"),
+        ] {
+            for status in ["", " with status 0"] {
+                let within = format!("simulation finished @{within}{status}\n");
+                assert_eq!(classify("ghdl", &within, ok, None), None, "{within}");
+                let past = format!("simulation stopped @{past}{status}\n");
+                assert_eq!(classify("ghdl", &past, ok, None).as_deref(), late, "{past}");
+            }
+        }
+        for text in [
+            "simulation stopped @9ns\n",
+            "simulation finished @9ns\n",
+            "simulation finished @1500001fs\n",
+            "simulation finished @0ms\n",
+        ] {
+            assert_eq!(classify("ghdl", text, ok, None), None, "{text}");
+        }
         let unfinished = Some("ended without std.env.finish or std.env.stop");
         // A report of the marker text, or the other tool's marker, is not a finish.
         for (tool, text) in [
             ("nvc", "x: PASS\n"),
             ("nvc", "** Note: 9ns+0: report FINISH called twice\n"),
             ("nvc", "simulation finished @9ns\n"),
+            // `report "FINISH called";` in NVC 1.23.1.
+            (
+                "nvc",
+                "** Note: 5ns+0: FINISH called\n   Process :rep_tb:_p0 at t.vhd:12\n",
+            ),
+            // A user procedure named FINISH that reports "FINISH called".
+            (
+                "nvc",
+                "** Note: 5ns+0: FINISH called\n   Procedure FINISH [] at t4.vhd:7\n\
+                 \x20  Process :rb:_p0 at t4.vhd:9\n",
+            ),
+            (
+                "nvc",
+                "** Note: 5ns+0: STOP called\n   Procedure STOP [] at lib/std.08/stop.vhd:27\n",
+            ),
+            (
+                "nvc",
+                "** Note: 5ns+0: STOP called\n   Procedure STOP [] at my/lib/std.08/env-body.vhd:27\n",
+            ),
+            (
+                "nvc",
+                "** Note: 5ns+0: STOP called\n   Procedure STOP [] at lib/std.08/env-body.vhd:\n",
+            ),
+            // The note line alone, written with textio.
+            ("nvc", "** Note: 5ns+0: FINISH called\n"),
+            ("nvc", "** Note: 5ns+0: FINISH called\n\n"),
+            // Without the `** Note: ` prefix of a note.
+            (
+                "nvc",
+                "x: FINISH called\n   Procedure FINISH [] at lib/std.08/env-body.vhd:42\n",
+            ),
+            // The note of one procedure, the location of the other.
+            (
+                "nvc",
+                "** Note: 9ns+0: STOP called\n   Procedure FINISH [] at lib/std.08/env-body.vhd:42\n",
+            ),
+            // Only status 0 ends a run that exits with status 0.
+            (
+                "nvc",
+                "** Note: 9ns+0: FINISH called with status 2\n   \
+                 Procedure FINISH [INTEGER] at lib/std.08/env-body.vhd:37\n",
+            ),
+            (
+                "nvc",
+                "** Note: 9ns+0: FINISH called with status\n   \
+                 Procedure FINISH [INTEGER] at lib/std.08/env-body.vhd:37\n",
+            ),
             ("ghdl", "x: PASS\n"),
             ("ghdl", nvc_finish),
             (
                 "ghdl",
                 "t.vhd:3:5:@9ns:(report note): simulation finished @9ns\n",
             ),
+            ("ghdl", "simulation finished @9 ns\n"),
+            ("ghdl", "simulation finished @ns\n"),
+            ("ghdl", "simulation finished @9ns twice\n"),
+            ("ghdl", "simulation finished @9ns with status 2\n"),
+            ("ghdl", "simulation finished @9ns with status zero\n"),
         ] {
             assert_eq!(
                 classify(tool, text, ok, None).as_deref(),
                 unfinished,
                 "{text}"
             );
+        }
+        // GHDL 6.1.0 runs past `--stop-time` when one wait jumps over it.
+        for text in [
+            "simulation finished @70000ms\n",
+            "simulation stopped @7200000ms\n",
+            "simulation finished @9ns\nsimulation finished @70000ms\n",
+            "simulation finished @99999999999999999999999999999999999999999hr\n",
+        ] {
+            assert_eq!(classify("ghdl", text, ok, None).as_deref(), late, "{text}");
         }
         assert_eq!(
             classify(
