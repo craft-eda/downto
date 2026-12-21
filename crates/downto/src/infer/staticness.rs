@@ -25,7 +25,7 @@ use crate::hir::{
     Literal, ObjectClass, Purity, TypeDef as HirTypeDef,
 };
 use crate::index::FileAstId;
-use crate::resolve::{Arena, DeclKey, Def, Res, Site};
+use crate::resolve::{Arena, DeclKey, Def, Defer, Res, Site};
 use crate::ty::{self, Class, DeclTy, Lang, Overload, Ty};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -269,6 +269,9 @@ pub(super) struct Stat<'a> {
     src: Src,
     facts: Option<&'a [Fact]>,
     lazy_facts: OnceCell<Arc<Inferred>>,
+    /// The simple names as array aggregate choices that typing resolved,
+    /// read with the facts.
+    lazy_choices: OnceCell<FastMap<ExprId, DeclKey>>,
     res: Option<&'a HashMap<ExprId, Res>>,
     lazy_res: OnceCell<Arc<StatRes>>,
     tree: Tree,
@@ -306,6 +309,7 @@ impl<'a> Stat<'a> {
             src,
             facts: None,
             lazy_facts: OnceCell::new(),
+            lazy_choices: OnceCell::new(),
             res: None,
             lazy_res: OnceCell::new(),
             tree,
@@ -371,6 +375,19 @@ impl<'a> Stat<'a> {
     fn res_decl(&self, e: ExprId) -> Option<DeclKey> {
         match self.res(e) {
             Some(Res::Def(Def::Decl(k))) => Some(k.clone()),
+            // A simple name as a choice of an array aggregate, which typing
+            // resolves.
+            Some(Res::Deferred(Defer::Choice)) if self.res.is_none() => self
+                .lazy_choices
+                .get_or_init(|| {
+                    let _ = self.fact(e);
+                    self.lazy_facts
+                        .get()
+                        .map(|i| i.choices.iter().cloned().collect())
+                        .unwrap_or_default()
+                })
+                .get(&e)
+                .cloned(),
             _ => None,
         }
     }
@@ -1412,7 +1429,7 @@ fn is_standard(db: &dyn Db, arena: Arena) -> bool {
 
 /// Whether `k` is declared in one of the IEEE packages whose operations
 /// LRM 9.4.2 e names.
-fn static_package(db: &dyn Db, k: &DeclKey) -> bool {
+pub(crate) fn static_package(db: &dyn Db, k: &DeclKey) -> bool {
     let Arena::Unit(u) = k.arena else {
         return false;
     };
