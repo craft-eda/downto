@@ -143,7 +143,8 @@ pub fn report(
                         out.types.diagnostics.push((path.clone(), d));
                     }
                 }
-                for issue in &inferred.stmt_issues {
+                let calls = super::effects::call_rules(db, project, arena);
+                for issue in inferred.stmt_issues.iter().chain(calls.iter()) {
                     let span = r.stmt_span(&map, issue.stmt);
                     let d = Diagnostic::error(issue.code, span, issue.message.clone());
                     if is_bundled {

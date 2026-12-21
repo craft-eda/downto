@@ -170,10 +170,7 @@ fn reject_corpus_types_cases_report() {
             .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
             .collect();
         let report = session(&files).types(false, &[]);
-        let range = case.defect_range();
-        let on_line = |path: &str, start: usize, end: usize| {
-            path == case.defect_path && start <= range.end && end >= range.start
-        };
+        let on_line = |path: &str, start: usize, end: usize| case.at_defect(path, start..end);
         let at_line = report
             .diagnostics
             .iter()
@@ -233,6 +230,7 @@ const TYPES_CAUGHT: &[&str] = &[
     "access-file-misuse-allocator-type",
     "access-file-misuse-deallocate-value",
     "access-file-misuse-file-of-access",
+    "access-file-misuse-impure-file",
     "access-file-misuse-null-scalar",
     "access-file-misuse-write-wrong-file",
     "alias-misuse-attribute-name",
@@ -451,12 +449,10 @@ fn types_stage_reject_cases_are_diagnosed_at_their_defect() {
             .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
             .collect();
         let report = session(&files).types(false, &[]);
-        let range = case.defect_range();
-        let at_line = report.diagnostics.iter().any(|(p, d)| {
-            p.as_ref() == case.defect_path
-                && d.span.range.start <= range.end
-                && d.span.range.end >= range.start
-        });
+        let at_line = report
+            .diagnostics
+            .iter()
+            .any(|(p, d)| case.at_defect(p, d.span.range.clone()));
         let all: Vec<String> = report
             .diagnostics
             .iter()

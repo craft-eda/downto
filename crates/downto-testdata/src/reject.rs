@@ -121,6 +121,22 @@ impl Case {
             .unwrap_or_else(|| panic!("{}: no line {}", self.name, self.defect_line))
     }
 
+    /// Whether a byte range of a file of the case meets the defect line or
+    /// one of the case's sites.
+    pub fn at_defect(&self, path: &str, range: std::ops::Range<usize>) -> bool {
+        let meets = |r: std::ops::Range<usize>| range.start <= r.end && range.end >= r.start;
+        (path == self.defect_path && meets(self.defect_range()))
+            || self.sites.iter().any(|(p, line)| {
+                p == path
+                    && self
+                        .files
+                        .iter()
+                        .find(|f| f.path == *p)
+                        .and_then(|f| line_range(&f.text, *line))
+                        .is_some_and(meets)
+            })
+    }
+
     /// Current text of the defect line.
     pub fn defect_text(&self) -> &str {
         &self.defect_file().text[self.defect_range()]

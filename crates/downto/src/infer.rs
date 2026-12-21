@@ -16,17 +16,19 @@
 //! generic and port maps, protected method calls and generic substitution
 //! are deferred, counted and never diagnosed.
 mod attr;
+mod effects;
 mod engine;
 mod model;
 mod report;
 mod stmt;
 mod walk;
 
+pub use effects::{call_rules_query, effects_query, procedure_body_query};
 #[cfg(test)]
 pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Inferred};
 pub use report::{ExprsReport, ExprsUnit, report};
-pub use stmt::{alias_query, waits_query};
+pub use stmt::alias_query;
 
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, ExprId};

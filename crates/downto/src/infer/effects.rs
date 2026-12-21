@@ -1,0 +1,425 @@
+//! What a procedure does through the procedures it calls, for the rules
+//! that hold for every subprogram a process or subprogram is a parent of
+//! (LRM 1076-2008 4.3): a wait statement (LRM 10.2, 11.3), and the
+//! references a pure function's procedures may not contain (LRM 4.3).
+//!
+//! Each procedure body has a summary computed from its own statements and
+//! expressions and from the summaries of the procedures it calls. Calls
+//! that recur, directly or through other procedures, form a cycle that
+//! salsa iterates to a fixed point from an empty summary; summaries only
+//! grow, so the iteration ends. A summary depends on the typing of its own
+//! body and on the summaries of its callees only, so an edit to one body
+//! recomputes the summaries of that body and of its callers, and a summary
+//! that comes out equal stops the recomputation there.
+//!
+//! The rules that read the summaries run per body in a query of their own,
+//! after the body is typed, so that typing a body never waits on the
+//! summaries of the procedures it calls.
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::code;
+use super::model::{Fact, StmtIssue, Via};
+use super::stmt::{self, Denotes, ObjClass, Origin};
+use crate::base::Name;
+use crate::db::{Db, Project, SourceFile};
+use crate::hir::{self, BodyId, BodyKey, DeclKind, Expr, ExprId, Purity, StmtKind, SubprogramForm};
+use crate::index::{Expect, FileAstId, UnitKind, UnitLookup};
+use crate::resolve::{Arena, DeclKey, Def, Res, Site};
+use crate::ty::Overload;
+
+/// What a procedure body references that a pure function, as a parent of
+/// the procedure, may not (LRM 4.3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Effect {
+    /// A signal or variable declared outside the procedure that
+    /// references it.
+    Outer,
+    /// An explicitly declared file object.
+    File,
+    /// A shared variable.
+    Shared,
+    /// A call of an impure function.
+    Impure,
+}
+
+/// One reference of a procedure body or of a procedure it calls.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Reference {
+    pub effect: Effect,
+    /// The object or impure function referenced.
+    pub target: DeclKey,
+    /// Words for the object, for messages.
+    pub what: &'static str,
+    /// The procedure whose body holds the reference.
+    pub by: Name,
+}
+
+/// The summary of a procedure body: whether it executes a wait statement,
+/// in its own body or in a procedure it calls, and what it references.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Effects {
+    /// The procedure whose body holds a wait statement, if any.
+    pub waits: Option<Name>,
+    /// In order of their first occurrence.
+    pub references: Vec<Reference>,
+}
+
+/// The body of the procedure a declaration denotes: the declaration
+/// itself when it has a body, else the body that completes it in the same
+/// declarative part or in the package body of its package (LRM 4.3, 4.8).
+/// None for a procedure of an instance or a protected type, and for one
+/// whose body is not found.
+#[salsa::tracked(returns(clone))]
+pub fn procedure_body_query(db: &dyn Db, project: Project, key: DeclKey) -> Option<BodyId> {
+    if key.instance.is_some() {
+        return None;
+    }
+    let Some(DeclKind::Subprogram {
+        function: false,
+        form,
+        ..
+    }) = stmt::kind_of(db, &key)
+    else {
+        return None;
+    };
+    let mut arenas = vec![key.arena];
+    if form == SubprogramForm::Declaration
+        && let Arena::Unit(u) = key.arena
+        && let Some(id) = crate::resolve::unit_id(db, u)
+        && id.kind == UnitKind::Package
+        && let UnitLookup::Found(_, body) = crate::index::lookup_unit(
+            db,
+            project,
+            id.library.clone(),
+            Expect::PackageBody,
+            id.primary.clone(),
+            None,
+        )
+    {
+        arenas.push(Arena::Unit(body));
+    }
+    for arena in arenas {
+        let tree = stmt::arena_tree(db, arena);
+        let (file, ast, k) = super::split(arena);
+        let table = crate::resolve::table_query(db, file, ast, k);
+        for (i, decl) in tree.decls.iter().enumerate() {
+            let d = hir::DeclId(i as u32);
+            let (
+                DeclKind::Subprogram {
+                    function: false,
+                    form: SubprogramForm::Body,
+                    ..
+                },
+                hir::Src::Ast(ast),
+            ) = (&decl.kind, &decl.src)
+            else {
+                continue;
+            };
+            if decl.name.as_ref() != Some(&key.name) {
+                continue;
+            }
+            let Some(found) = table.key(d) else {
+                continue;
+            };
+            if found.region != key.region || found.which.profile != key.which.profile {
+                continue;
+            }
+            let id = BodyId::Subprogram(arena.unit(), *ast);
+            let scope = hir::body_scope(db, id);
+            let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
+            if parent == arena && scope.decl == Some(d) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+/// The summary of a procedure body (see [`Effects`]).
+#[salsa::tracked(returns(ref), cycle_initial = effects_initial)]
+pub fn effects_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: BodyKey,
+) -> Effects {
+    db.note_execution("effects");
+    let arena = super::join(file, unit_ast, Some(key));
+    let Arena::Body(id) = arena else {
+        return Effects::default();
+    };
+    let body = hir::body(db, id);
+    let owner = stmt::owner_of(db, id, &body);
+    let name = procedure_name(db, id);
+    let mut out = Effects::default();
+    if body
+        .stmts
+        .iter()
+        .any(|s| matches!(s.kind, StmtKind::Wait { .. }))
+    {
+        out.waits = Some(name.clone());
+    }
+    let inferred = super::infer_arena(db, project, arena);
+    let res = resolution(db, project, arena);
+    let fact = |e: ExprId| inferred.facts.get(e.0 as usize);
+    // The prefix of an attribute name is not taken as a reference, as
+    // for the pure function itself (see `Engine::purity`).
+    let mut prefix = vec![false; body.exprs.len()];
+    for x in &body.exprs {
+        if let Expr::Attribute { prefix: p, .. } = x {
+            let mut p = *p;
+            loop {
+                if let Some(slot) = prefix.get_mut(p.0 as usize) {
+                    *slot = true;
+                }
+                match body.expr(p) {
+                    Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } => p = *prefix,
+                    _ => break,
+                }
+            }
+        }
+    }
+    for (i, x) in body.exprs.iter().enumerate() {
+        let e = ExprId(i as u32);
+        if prefix[i] {
+            continue;
+        }
+        if let Some(Fact::Typed(t)) = fact(e)
+            && let Via::Overload(Overload::Decl(f)) = &t.via
+            && let Some(DeclKind::Subprogram {
+                function: true,
+                purity: Some(Purity::Impure),
+                ..
+            }) = stmt::kind_of(db, f)
+        {
+            push(
+                &mut out,
+                Effect::Impure,
+                f.clone(),
+                "the impure function",
+                &name,
+            );
+            continue;
+        }
+        if !matches!(x, Expr::Name(_) | Expr::Selected { .. }) {
+            continue;
+        }
+        let Some(Res::Def(Def::Decl(k))) = res.get(&e) else {
+            continue;
+        };
+        let Denotes::Object(o) = stmt::decl_denotes(db, project, k) else {
+            continue;
+        };
+        let effect = match (o.class, o.origin) {
+            (ObjClass::File, Origin::Declared) => Effect::File,
+            (ObjClass::Variable, Origin::Shared) => Effect::Shared,
+            (ObjClass::Signal | ObjClass::Variable, Origin::Designated) => continue,
+            (ObjClass::Signal | ObjClass::Variable, _)
+                if !stmt::within(db, k, id, &owner.params) =>
+            {
+                Effect::Outer
+            }
+            _ => continue,
+        };
+        push(&mut out, effect, k.clone(), stmt::what(&o), &name);
+    }
+    for s in &body.stmts {
+        let (StmtKind::Call(e) | StmtKind::InstanceOrCall(e)) = &s.kind else {
+            continue;
+        };
+        let Some(callee) = called(db, project, fact(*e)) else {
+            continue;
+        };
+        let (file, ast, Some(key)) = super::split(Arena::Body(callee)) else {
+            continue;
+        };
+        let sub = effects_query(db, project, file, ast, key);
+        if out.waits.is_none() {
+            out.waits.clone_from(&sub.waits);
+        }
+        for r in &sub.references {
+            if !out.references.contains(r) {
+                out.references.push(r.clone());
+            }
+        }
+    }
+    out
+}
+
+fn effects_initial(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _last: Option<&Effects>,
+    _project: Project,
+    _file: SourceFile,
+    _unit_ast: FileAstId,
+    _key: BodyKey,
+) -> Effects {
+    Effects::default()
+}
+
+fn push(out: &mut Effects, effect: Effect, target: DeclKey, what: &'static str, by: &Name) {
+    let r = Reference {
+        effect,
+        target,
+        what,
+        by: by.clone(),
+    };
+    if !out.references.contains(&r) {
+        out.references.push(r);
+    }
+}
+
+/// The designator of the subprogram a body completes.
+fn procedure_name(db: &dyn Db, id: BodyId) -> Name {
+    let scope = hir::body_scope(db, id);
+    let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
+    scope
+        .decl
+        .and_then(|d| stmt::arena_tree(db, parent).decl(d).name.clone())
+        .unwrap_or_else(|| Name::new("subprogram"))
+}
+
+/// The resolution of the names of an arena, narrowed by profile, as
+/// expression typing reads it.
+fn resolution(db: &dyn Db, project: Project, arena: Arena) -> HashMap<ExprId, Res> {
+    let resolved = crate::ty::narrowed(db, project, arena);
+    let mut res = HashMap::new();
+    for u in &resolved.uses {
+        if let Site::Expr(a, e) = &u.site
+            && *a == arena
+        {
+            res.entry(*e).or_insert_with(|| u.res.clone());
+        }
+    }
+    res
+}
+
+/// The body of the procedure a call statement calls, as typing chose it.
+fn called(db: &dyn Db, project: Project, fact: Option<&Fact>) -> Option<BodyId> {
+    let Some(Fact::Typed(t)) = fact else {
+        return None;
+    };
+    let Via::Overload(Overload::Decl(k)) = &t.via else {
+        return None;
+    };
+    procedure_body_query(db, project, k.clone())
+}
+
+/// The rules of a body that follow its procedure calls: no wait statement
+/// where none may be executed, through any procedure the body is a parent
+/// of (LRM 10.2, 11.3), and in a pure function no procedure it is a parent
+/// of that references a signal or variable declared outside both of them,
+/// an explicitly declared file or a shared variable, or that calls an
+/// impure function (LRM 4.3). One diagnostic per call statement, at the
+/// call.
+#[salsa::tracked(returns(clone))]
+pub fn call_rules_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: BodyKey,
+) -> Arc<[StmtIssue]> {
+    let arena = super::join(file, unit_ast, Some(key));
+    let Arena::Body(id) = arena else {
+        return Arc::from([]);
+    };
+    let body = hir::body(db, id);
+    let owner = stmt::owner_of(db, id, &body);
+    let why = owner.no_wait();
+    if !owner.sequential() || (why.is_none() && !owner.pure) {
+        return Arc::from([]);
+    }
+    let inferred = super::infer_arena(db, project, arena);
+    let mut out = Vec::new();
+    let mut reported: Vec<DeclKey> = Vec::new();
+    for (i, s) in body.stmts.iter().enumerate() {
+        let (StmtKind::Call(e) | StmtKind::InstanceOrCall(e)) = &s.kind else {
+            continue;
+        };
+        let fact = inferred.facts.get(e.0 as usize);
+        let Some(Fact::Typed(t)) = fact else {
+            continue;
+        };
+        let Via::Overload(Overload::Decl(k)) = &t.via else {
+            continue;
+        };
+        let Some(callee) = called(db, project, fact) else {
+            continue;
+        };
+        let (file, ast, Some(key)) = super::split(Arena::Body(callee)) else {
+            continue;
+        };
+        let sub = effects_query(db, project, file, ast, key);
+        let at = hir::StmtId(i as u32);
+        let through = |by: &Name| {
+            if *by == k.name {
+                format!("procedure {}", k.name)
+            } else {
+                format!("procedure {}, through procedure {by},", k.name)
+            }
+        };
+        if let Some(why) = why
+            && let Some(w) = &sub.waits
+        {
+            out.push(StmtIssue {
+                code: code::WAIT,
+                stmt: at,
+                message: format!(
+                    "{} contains a wait statement, which cannot be executed {why}",
+                    through(w)
+                ),
+            });
+            continue;
+        }
+        if !owner.pure {
+            continue;
+        }
+        let bad = sub.references.iter().find(|r| match r.effect {
+            Effect::Outer => !stmt::within(db, &r.target, id, &owner.params),
+            _ => true,
+        });
+        let Some(r) = bad else { continue };
+        if reported.contains(&r.target) {
+            continue;
+        }
+        reported.push(r.target.clone());
+        let object = &r.target.name;
+        let message = match r.effect {
+            Effect::Outer => format!(
+                "{} references {object}, {} declared outside this pure function, which cannot call it (LRM 4.3)",
+                through(&r.by),
+                r.what
+            ),
+            Effect::File => format!(
+                "{} references the file {object}, so a pure function cannot call it (LRM 4.3)",
+                through(&r.by)
+            ),
+            Effect::Shared => format!(
+                "{} references the shared variable {object}, so a pure function cannot call it (LRM 4.3)",
+                through(&r.by)
+            ),
+            Effect::Impure => format!(
+                "{} calls the impure function {object}, so a pure function cannot call it (LRM 4.3)",
+                through(&r.by)
+            ),
+        };
+        out.push(StmtIssue {
+            code: code::PURITY,
+            stmt: at,
+            message,
+        });
+    }
+    Arc::from(out)
+}
+
+/// The issues of [`call_rules_query`] for an arena.
+pub fn call_rules(db: &dyn Db, project: Project, arena: Arena) -> Arc<[StmtIssue]> {
+    match super::split(arena) {
+        (file, ast, Some(key)) => call_rules_query(db, project, file, ast, key),
+        _ => Arc::from([]),
+    }
+}

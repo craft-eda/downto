@@ -19,9 +19,9 @@ use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
     self, Actual, Assoc, Body, BodyId, BodyKey, DeclData, DeclKind, Expr, ExprId, ForceMode,
     ItemTree, ListKind, Mode, ObjectClass, Owner as RegionOwner, Purity, RegionId, SignalKind,
-    StmtId, StmtKind, SubprogramForm, TypeKind as HirTypeKind, Waveform, Waveforms,
+    StmtId, StmtKind, TypeKind as HirTypeKind, Waveform, Waveforms,
 };
-use crate::index::{FileAstId, UnitKind};
+use crate::index::FileAstId;
 use crate::resolve::{Arena, DeclKey, Def, Defer, Res, Site};
 use crate::ty::{self, Class, DeclTy, Lang, Overload, Ty};
 
@@ -55,9 +55,122 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    fn sequential(&self) -> bool {
+    pub(super) fn sequential(&self) -> bool {
         self.kind != Kind::Concurrent
     }
+
+    /// Why no wait statement may be executed here, if none may: in a
+    /// function, in a subprogram of a protected type body (LRM 10.2) or in
+    /// a process with a sensitivity list (LRM 11.3), also through the
+    /// procedures they are parents of.
+    pub(super) fn no_wait(&self) -> Option<&'static str> {
+        match self.kind {
+            Kind::Function => Some("in a function (LRM 10.2)"),
+            _ if self.protected => {
+                Some("in a subprogram declared within a protected type body (LRM 10.2)")
+            }
+            Kind::Process if self.sensitized => {
+                Some("in a process with a sensitivity list (LRM 11.3)")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The owner of a body's statements.
+pub(super) fn owner_of(db: &dyn Db, id: BodyId, body: &Body) -> Owner {
+    let mut owner = Owner::default();
+    match id {
+        BodyId::Concurrent(_) => return owner,
+        BodyId::Process(..) => {
+            owner.kind = Kind::Process;
+            owner.sensitized = body.sensitivity.is_some();
+            return owner;
+        }
+        BodyId::Subprogram(..) => {}
+    }
+    let scope = hir::body_scope(db, id);
+    let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
+    let tree = arena_tree(db, parent);
+    let Some(d) = scope.decl else {
+        return owner;
+    };
+    let DeclKind::Subprogram {
+        function, purity, ..
+    } = &tree.decl(d).kind
+    else {
+        return owner;
+    };
+    owner.kind = if *function {
+        Kind::Function
+    } else {
+        Kind::Procedure
+    };
+    owner.pure = *function && *purity != Some(Purity::Impure);
+    let (file, ast, key) = super::split(parent);
+    let table = crate::resolve::table_query(db, file, ast, key);
+    owner.params = tree
+        .parameters(d)
+        .into_iter()
+        .filter_map(|p| table.key(p).cloned())
+        .collect();
+    // The bodies and regions around this one.
+    let (mut tree, mut region, mut up) = (tree, scope.region, scope.parent);
+    loop {
+        if in_protected_body(&tree, region) {
+            owner.protected = true;
+        }
+        let Some(b) = up else { break };
+        if matches!(b, BodyId::Process(..)) {
+            owner.in_process = true;
+        }
+        let s = hir::body_scope(db, b);
+        let parent = s.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
+        tree = arena_tree(db, parent);
+        region = s.region;
+        up = s.parent;
+    }
+    owner
+}
+
+/// Whether a declaration lies within the declarative region a subprogram
+/// body forms (LRM 12.1): in its body or a body nested in it, or one of
+/// its parameters.
+pub(super) fn within(db: &dyn Db, k: &DeclKey, id: BodyId, params: &[DeclKey]) -> bool {
+    if params.contains(k) {
+        return true;
+    }
+    let mut at = k.arena;
+    while let Arena::Body(b) = at {
+        if b == id {
+            return true;
+        }
+        match hir::body_scope(db, b).parent {
+            Some(p) => at = Arena::Body(p),
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Whether a declaration is elaborated anew at each execution (LRM
+/// 14.6): a parameter, a loop parameter, or a declaration within a
+/// subprogram body.
+pub(super) fn dynamically_elaborated(db: &dyn Db, k: &DeclKey, o: Option<&Object>) -> bool {
+    if o.is_some_and(|o| matches!(o.origin, Origin::Parameter | Origin::LoopParameter)) {
+        return true;
+    }
+    let mut at = k.arena;
+    while let Arena::Body(b) = at {
+        if matches!(b, BodyId::Subprogram(..)) {
+            return true;
+        }
+        match hir::body_scope(db, b).parent {
+            Some(p) => at = Arena::Body(p),
+            None => return false,
+        }
+    }
+    false
 }
 
 /// The class of an object (LRM 6.4.2), as the statement rules tell them
@@ -133,7 +246,7 @@ fn interface_class(c: ObjectClass) -> ObjClass {
     }
 }
 
-fn kind_of(db: &dyn Db, k: &DeclKey) -> Option<DeclKind> {
+pub(super) fn kind_of(db: &dyn Db, k: &DeclKey) -> Option<DeclKind> {
     let base = k.uninstantiated();
     crate::resolve::decl_kind_query(db, base.arena.unit().file, base)
 }
@@ -149,7 +262,7 @@ fn object(class: ObjClass, origin: Origin, k: &DeclKey) -> Denotes {
 }
 
 /// What a declaration denotes as an object.
-fn decl_denotes(db: &dyn Db, project: Project, k: &DeclKey) -> Denotes {
+pub(super) fn decl_denotes(db: &dyn Db, project: Project, k: &DeclKey) -> Denotes {
     let Some(kind) = kind_of(db, k) else {
         return Denotes::Unknown;
     };
@@ -347,21 +460,8 @@ fn external(class: crate::hir::ExternalClass) -> Denotes {
     })
 }
 
-/// Whether a subprogram body contains a wait statement, at any depth of
-/// its own statements (not of the subprograms it calls).
-#[salsa::tracked]
-pub fn waits_query(db: &dyn Db, file: SourceFile, unit_ast: FileAstId, key: BodyKey) -> bool {
-    let Arena::Body(b) = super::join(file, unit_ast, Some(key)) else {
-        return false;
-    };
-    hir::body(db, b)
-        .stmts
-        .iter()
-        .any(|s| matches!(s.kind, StmtKind::Wait { .. }))
-}
-
 /// Words for a class and origin, for messages.
-fn what(o: &Object) -> &'static str {
+pub(super) fn what(o: &Object) -> &'static str {
     match (o.origin, o.class) {
         (Origin::Generic, _) => "a generic",
         (Origin::Port, _) => "a port",
@@ -423,58 +523,7 @@ impl Engine<'_> {
 
     /// The owner of a body's statements.
     pub(super) fn owner(&mut self, id: BodyId, body: &Body) -> Owner {
-        let mut owner = Owner::default();
-        match id {
-            BodyId::Concurrent(_) => return owner,
-            BodyId::Process(..) => {
-                owner.kind = Kind::Process;
-                owner.sensitized = body.sensitivity.is_some();
-                return owner;
-            }
-            BodyId::Subprogram(..) => {}
-        }
-        let scope = hir::body_scope(self.db, id);
-        let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
-        let tree = arena_tree(self.db, parent);
-        let Some(d) = scope.decl else {
-            return owner;
-        };
-        let DeclKind::Subprogram {
-            function, purity, ..
-        } = &tree.decl(d).kind
-        else {
-            return owner;
-        };
-        owner.kind = if *function {
-            Kind::Function
-        } else {
-            Kind::Procedure
-        };
-        owner.pure = *function && *purity != Some(Purity::Impure);
-        let (file, ast, key) = super::split(parent);
-        let table = crate::resolve::table_query(self.db, file, ast, key);
-        owner.params = tree
-            .parameters(d)
-            .into_iter()
-            .filter_map(|p| table.key(p).cloned())
-            .collect();
-        // The bodies and regions around this one.
-        let (mut tree, mut region, mut up) = (tree, scope.region, scope.parent);
-        for _ in 0..256 {
-            if in_protected_body(&tree, region) {
-                owner.protected = true;
-            }
-            let Some(b) = up else { break };
-            if matches!(b, BodyId::Process(..)) {
-                owner.in_process = true;
-            }
-            let s = hir::body_scope(self.db, b);
-            let parent = s.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
-            tree = arena_tree(self.db, parent);
-            region = s.region;
-            up = s.parent;
-        }
-        owner
+        owner_of(self.db, id, body)
     }
 
     fn fact(&self, e: ExprId) -> &Fact {
@@ -552,6 +601,13 @@ impl Engine<'_> {
                 Some(_) => self.name_denotes(e),
                 None => Denotes::Unknown,
             },
+            // `s'DELAYED(T)`: the implicit signal the attribute names.
+            Expr::Apply { prefix, .. }
+                if matches!(self.src.expr(prefix), Expr::Attribute { designator: Some(n), .. }
+                    if SIGNAL_ATTRIBUTES.contains(&n.as_str())) =>
+            {
+                self.denotes(prefix)
+            }
             Expr::Apply { prefix, .. } => match self.fact(e) {
                 Fact::Typed(t) => match t.via {
                     Via::Index | Via::Slice => self.part_of(prefix),
@@ -792,28 +848,13 @@ impl Engine<'_> {
 
     // Wait and return.
 
-    /// Whether a wait statement may stand here (LRM 10.2, 11.3), and why
-    /// not.
-    fn no_wait(&self, owner: &Owner) -> Option<&'static str> {
-        match owner.kind {
-            Kind::Function => Some("in a function (LRM 10.2)"),
-            _ if owner.protected => {
-                Some("in a subprogram declared within a protected type body (LRM 10.2)")
-            }
-            Kind::Process if owner.sensitized => {
-                Some("in a process with a sensitivity list (LRM 11.3)")
-            }
-            _ => None,
-        }
-    }
-
     /// A wait statement: where it stands, and the signals of its
     /// sensitivity clause (LRM 10.2).
     pub(super) fn wait_statement(&mut self, owner: &Owner, stmt: StmtId, on: &[ExprId]) {
         if !owner.sequential() {
             return;
         }
-        if let Some(why) = self.no_wait(owner) {
+        if let Some(why) = owner.no_wait() {
             self.stmt_issue(
                 code::WAIT,
                 stmt,
@@ -918,10 +959,11 @@ impl Engine<'_> {
     // Procedure calls.
 
     /// A procedure call statement: the class of each actual (LRM
-    /// 4.2.2.1), the signals a procedure outside a process may pass to an
-    /// out or inout formal (LRM 10.5.2.2), and a call of a procedure that
-    /// waits where no wait statement may stand (LRM 10.2, 11.3).
-    pub(super) fn procedure_statement(&mut self, owner: &Owner, stmt: StmtId, e: ExprId) {
+    /// 4.2.2.1) and the signals a procedure outside a process may pass to
+    /// an out or inout formal (LRM 10.5.2.2). What the called procedure
+    /// does through its own calls is judged from its summary (see
+    /// [`super::effects`]).
+    pub(super) fn procedure_statement(&mut self, owner: &Owner, _stmt: StmtId, e: ExprId) {
         if !owner.sequential() {
             return;
         }
@@ -936,18 +978,6 @@ impl Engine<'_> {
             Expr::Apply { args, .. } => args.clone(),
             _ => Vec::new(),
         };
-        if let Some(why) = self.no_wait(owner)
-            && self.procedure_waits(&k)
-        {
-            self.stmt_issue(
-                code::WAIT,
-                stmt,
-                format!(
-                    "procedure {} contains a wait statement, which cannot be executed {why}",
-                    k.name
-                ),
-            );
-        }
         let formals = self.formals(&k);
         if formals.is_empty() {
             return;
@@ -1096,76 +1126,6 @@ impl Engine<'_> {
         self.expr_issue(code::ACTUAL, x, message);
     }
 
-    /// Whether the procedure a declaration denotes contains a wait
-    /// statement in its own body. Only a body found in this unit or in the
-    /// unit itself is read: the body of a procedure declared in a package
-    /// is found from that package's body.
-    fn procedure_waits(&mut self, k: &DeclKey) -> bool {
-        if k.instance.is_some() {
-            return false;
-        }
-        let Some(DeclKind::Subprogram {
-            function: false,
-            form,
-            ..
-        }) = kind_of(self.db, k)
-        else {
-            return false;
-        };
-        let here = self.arena.unit();
-        let (arena, d) = match form {
-            SubprogramForm::Body => {
-                let (file, ast, key) = super::split(k.arena);
-                let Some(d) = crate::resolve::table_query(self.db, file, ast, key).find(k) else {
-                    return false;
-                };
-                (k.arena, d)
-            }
-            SubprogramForm::Declaration => {
-                // A package body completes the declarations of its package.
-                let (Some(mine), Some(theirs)) = (
-                    crate::resolve::unit_id(self.db, here),
-                    crate::resolve::unit_id(self.db, k.arena.unit()),
-                ) else {
-                    return false;
-                };
-                let completes = mine.kind == UnitKind::PackageBody
-                    && theirs.kind == UnitKind::Package
-                    && mine.library == theirs.library
-                    && mine.primary == theirs.primary
-                    && matches!(k.arena, Arena::Unit(_));
-                if !completes {
-                    return false;
-                }
-                let table = crate::resolve::table_query(self.db, here.file, here.ast, None);
-                let Some(d) = table.find(k) else {
-                    return false;
-                };
-                (Arena::Unit(here), d)
-            }
-            SubprogramForm::Instance => return false,
-        };
-        let tree = arena_tree(self.db, arena);
-        let decl = tree.decl(d);
-        let (
-            DeclKind::Subprogram {
-                function: false,
-                form: SubprogramForm::Body,
-                ..
-            },
-            hir::Src::Ast(ast),
-        ) = (&decl.kind, &decl.src)
-        else {
-            return false;
-        };
-        let unit = arena.unit();
-        let id = BodyId::Subprogram(unit, *ast);
-        if hir::body_scope(self.db, id).decl != Some(d) {
-            return false;
-        }
-        *waits_query(self.db, unit.file, unit.ast, BodyKey::Subprogram(*ast))
-    }
-
     // Case statements.
 
     /// The type of a case selector: discrete or a one-dimensional array of
@@ -1263,30 +1223,42 @@ impl Engine<'_> {
         self.reads(owner);
     }
 
-    /// Why a signal name is not a static name (LRM 8.1): an index
-    /// expression or discrete range of it with a primary that is not
-    /// globally static (LRM 9.4.3), a variable, a signal or a loop
-    /// parameter outside the prefix of an attribute. None when the name may
-    /// be static; a primary whose staticness needs more, such as a constant
-    /// of a subprogram or a call of an impure function, is not judged.
+    /// Why a signal name is not a static name (LRM 8.1), if it is
+    /// certainly not one. A simple, selected or external name of a signal
+    /// is static; an indexed name is static when its prefix is and each
+    /// index expression is a static expression; a slice when its prefix is
+    /// and its discrete range is static; an attribute name of a signal
+    /// ('DELAYED, 'STABLE, 'QUIET, 'TRANSACTION) when its prefix is.
+    /// Staticness that needs the static subtypes of constants and type
+    /// marks is not judged here.
     fn not_static(&mut self, e: ExprId) -> Option<String> {
         let mut e = e;
-        for _ in 0..64 {
+        loop {
             match self.src.expr(e).clone() {
                 Expr::Apply { prefix, args } => {
+                    if let Expr::Attribute { .. } = self.src.expr(prefix) {
+                        // `s'DELAYED(T)`: the prefix alone decides.
+                        e = prefix;
+                        continue;
+                    }
                     if !matches!(self.fact(e), Fact::Typed(t) if matches!(t.via, Via::Index | Via::Slice))
                     {
                         return None;
                     }
                     for a in &args {
                         if let Actual::Expr(x) = a.actual
-                            && let Some(why) = self.dynamic_primary(x)
+                            && let Some(why) = self.not_static_expr(x)
                         {
                             return Some(why);
                         }
                     }
                     e = prefix;
                 }
+                Expr::Attribute {
+                    prefix,
+                    designator: Some(n),
+                    ..
+                } if SIGNAL_ATTRIBUTES.contains(&n.as_str()) => e = prefix,
                 Expr::Selected {
                     prefix,
                     suffix: Some(_),
@@ -1295,40 +1267,109 @@ impl Engine<'_> {
                 _ => return None,
             }
         }
+    }
+
+    /// Why an expression is certainly not static (LRM 9.4): it has a
+    /// primary or operator that is neither locally nor globally static. A
+    /// variable, a signal or a file, an object elaborated anew at each
+    /// execution (a parameter, a loop parameter or a declaration in a
+    /// subprogram body, LRM 14.6), a call of an impure function or of one
+    /// declared in a subprogram body, or one of the attributes 'EVENT,
+    /// 'ACTIVE, 'LAST_EVENT, 'LAST_ACTIVE, 'LAST_VALUE, 'DRIVING,
+    /// 'DRIVING_VALUE, or an attribute that is a signal (LRM 9.4.3). The
+    /// prefix of any other attribute is not a primary of the expression.
+    fn not_static_expr(&mut self, x: ExprId) -> Option<String> {
+        const DYNAMIC_ATTRIBUTES: [&str; 7] = [
+            "event",
+            "active",
+            "last_event",
+            "last_active",
+            "last_value",
+            "driving",
+            "driving_value",
+        ];
+        let mut stack = vec![x];
+        while let Some(e) = stack.pop() {
+            let expr = self.src.expr(e).clone();
+            // A call, by name or operator, of a function that is not
+            // globally static.
+            if let Fact::Typed(t) = self.fact(e)
+                && let Via::Overload(Overload::Decl(f)) = &t.via
+            {
+                let f = f.clone();
+                if let Some(DeclKind::Subprogram {
+                    function: true,
+                    purity,
+                    ..
+                }) = kind_of(self.db, &f)
+                {
+                    if purity == Some(Purity::Impure) {
+                        return Some(format!("{} is an impure function", f.name));
+                    }
+                    if dynamically_elaborated(self.db, &f, None) {
+                        return Some(format!(
+                            "{} is a function declared in a subprogram body",
+                            f.name
+                        ));
+                    }
+                }
+            }
+            match &expr {
+                Expr::Name(_) => {
+                    if let Some(why) = self.dynamic_object(e) {
+                        return Some(why);
+                    }
+                    continue;
+                }
+                Expr::Selected { prefix, .. } => {
+                    match self.res.get(&e) {
+                        Some(Res::Deferred(Defer::Field)) => stack.push(*prefix),
+                        _ => {
+                            if let Some(why) = self.dynamic_object(e) {
+                                return Some(why);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Expr::Attribute { designator, .. } => {
+                    if let Some(n) = designator
+                        && (DYNAMIC_ATTRIBUTES.contains(&n.as_str())
+                            || SIGNAL_ATTRIBUTES.contains(&n.as_str()))
+                    {
+                        return Some(format!("'{} is not a static attribute", n));
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            super::engine::children(&expr, &mut stack);
+        }
         None
     }
 
-    /// A primary of an expression that denotes a variable, a signal or a
-    /// loop parameter, none of them globally static (LRM 9.4.3), outside
-    /// the prefix of an attribute.
-    fn dynamic_primary(&mut self, x: ExprId) -> Option<String> {
-        let mut stack = vec![x];
-        let mut steps = 0;
-        while let Some(e) = stack.pop() {
-            steps += 1;
-            if steps > 4096 {
-                return None;
-            }
-            let expr = self.src.expr(e).clone();
-            let named = match &expr {
-                Expr::Name(_) => true,
-                Expr::Selected { .. } => matches!(self.res.get(&e), Some(Res::Def(_))),
-                _ => false,
-            };
-            if named {
-                if let Some(Res::Def(Def::Decl(k))) = self.res.get(&e).cloned()
-                    && let Denotes::Object(o) = decl_denotes(self.db, self.project, &k)
-                    && (matches!(o.class, ObjClass::Variable | ObjClass::Signal)
-                        || o.origin == Origin::LoopParameter)
-                {
-                    return Some(format!("{} is {}", k.name, what(&o)));
-                }
-                continue;
-            }
-            if matches!(expr, Expr::Attribute { .. }) {
-                continue;
-            }
-            super::engine::children(&expr, &mut stack);
+    /// Why the object a simple or expanded name denotes is not a static
+    /// primary (LRM 9.4.3, 14.6).
+    fn dynamic_object(&mut self, e: ExprId) -> Option<String> {
+        let Some(Res::Def(Def::Decl(k))) = self.res.get(&e).cloned() else {
+            return None;
+        };
+        let Denotes::Object(o) = decl_denotes(self.db, self.project, &k) else {
+            return None;
+        };
+        if matches!(
+            o.class,
+            ObjClass::Variable | ObjClass::Signal | ObjClass::File
+        ) || matches!(o.origin, Origin::LoopParameter | Origin::Designated)
+        {
+            return Some(format!("{} is {}", k.name, what(&o)));
+        }
+        if dynamically_elaborated(self.db, &k, Some(&o)) {
+            return Some(format!(
+                "{} is {} elaborated at each call of its subprogram",
+                k.name,
+                what(&o)
+            ));
         }
         None
     }
@@ -1629,7 +1670,7 @@ fn has_null(src: &super::engine::Src, w: &Waveforms) -> bool {
 
 /// The declarations of an arena: a unit's item tree, or a body's local
 /// declarations.
-enum Tree {
+pub(super) enum Tree {
     Unit(std::sync::Arc<ItemTree>),
     Body(std::sync::Arc<Body>),
 }
@@ -1644,7 +1685,7 @@ impl std::ops::Deref for Tree {
     }
 }
 
-fn arena_tree(db: &dyn Db, arena: Arena) -> Tree {
+pub(super) fn arena_tree(db: &dyn Db, arena: Arena) -> Tree {
     match arena {
         Arena::Unit(u) => Tree::Unit(hir::item_tree(db, u)),
         Arena::Body(b) => Tree::Body(hir::body(db, b)),
