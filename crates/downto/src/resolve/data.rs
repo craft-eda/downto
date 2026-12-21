@@ -211,6 +211,7 @@ pub fn instantiated_query(
     region: RegionId,
     label: Name,
 ) -> Instantiated {
+    db.note_execution("instantiated");
     let unit = UnitSource {
         file,
         ast: unit_ast,

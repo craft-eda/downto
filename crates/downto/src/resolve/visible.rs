@@ -466,6 +466,7 @@ pub fn decl_kind_query(
     _file: crate::db::SourceFile,
     key: DeclKey,
 ) -> Option<DeclKind> {
+    db.note_execution("decl_kind");
     let (items, d) = decl_of(db, &key)?;
     Some(items.tree().decl(d).kind.clone())
 }
@@ -1073,6 +1074,7 @@ pub fn providers_query(
     upto: u32,
     name: Name,
 ) -> Arc<[u32]> {
+    db.note_execution("providers");
     let index = providers_index_query(db, project, scope, upto);
     let mut out: Vec<u32> = index
         .by_name
@@ -1498,6 +1500,7 @@ pub fn subtype_mark_query(
     _file: crate::db::SourceFile,
     key: DeclKey,
 ) -> Option<Def> {
+    db.note_execution("subtype_mark");
     let (it, d) = decl_of(db, &key)?;
     if !matches!(it.tree().decl(d).kind, DeclKind::Subtype) {
         return None;
