@@ -48,7 +48,7 @@ pub use imports::{
 };
 pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,
-    report_with, resolved, unit_report, unit_report_with,
+    report_with, resolved, unit_report, unit_report_query, unit_report_with,
 };
 pub use scope::{
     Frame, arena_depth, body_parent, chain, decl_depth, enclosing, extends, region_path,
@@ -56,7 +56,8 @@ pub use scope::{
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
 pub use visible::{
     Imported, Visible, alias_index_query, alias_members_query, candidates_at, decl_kind_query,
-    imported_query, providers_index_query, providers_query, resolve_name_query, subtype_mark_query,
+    imported_query, providers_index_query, providers_query, resolve_name_at_query,
+    resolve_name_query, subtype_mark_query,
 };
 pub use walk::{resolve_body_query, resolve_unit_query};
 
