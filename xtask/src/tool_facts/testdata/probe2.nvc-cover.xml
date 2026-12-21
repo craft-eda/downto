@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<scope name="WORK">
+  <scope name="PROBE2_TOP" block_name="PROBE2_TOP-RTL" file="probe/probe2.vhd" line="19">
+    <scope name="\U1\" block_name="\Leaf\-\Arch\" line="22">
+    </scope>
+    <scope name="\u1\" block_name="\Leaf\-\Arch\" line="23">
+    </scope>
+    <scope name="\Blk\" block_name="\Blk\" line="24">
+    </scope>
+  </scope>
+</scope>

@@ -1,0 +1,204 @@
+$date
+	Mon Dec 21 19:29:06 2026
+
+$end
+$version
+	nvc 1.23.1
+$end
+$timescale
+	1fs
+$end
+$attrbegin misc 03 probe/probe3.vhd 1 $end
+$attrbegin misc 04 1 28 $end
+$scope vhdl_architecture top5 $end
+$attrbegin misc 02 BIT 1026 $end
+$var logic 1 ! x $end
+$attrbegin misc 04 1 16 $end
+$scope vhdl_architecture u1 $end
+$attrbegin misc 02 BIT 1026 $end
+$var logic 1 ! \d\ $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 3 " \sig\[2:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 4 # \sig\[3:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 5 $ sig[4:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 6 % \a"b\[5:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 7 & \a\b\[6:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 ' \x-y(1)\[1:0] $end
+$upscope $end
+$attrbegin misc 04 1 16 $end
+$scope vhdl_architecture u2 $end
+$attrbegin misc 02 BIT 1026 $end
+$var logic 1 ! \d\ $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 3 ( \sig\[2:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 4 ) \sig\[3:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 5 * sig[4:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 6 + \a"b\[5:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 7 , \a\b\[6:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 - \x-y(1)\[1:0] $end
+$upscope $end
+$attrbegin misc 04 1 16 $end
+$scope vhdl_architecture u3 $end
+$attrbegin misc 02 BIT 1026 $end
+$var logic 1 ! \d\ $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 3 . \sig\[2:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 4 / \sig\[3:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 5 0 sig[4:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 6 1 \a"b\[5:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 7 2 \a\b\[6:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 3 \x-y(1)\[1:0] $end
+$upscope $end
+$attrbegin misc 04 1 16 $end
+$scope vhdl_architecture u4 $end
+$attrbegin misc 02 BIT 1026 $end
+$var logic 1 ! \d\ $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 3 4 \sig\[2:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 4 5 \sig\[3:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 5 6 sig[4:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 6 7 \a"b\[5:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 7 8 \a\b\[6:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 9 \x-y(1)\[1:0] $end
+$upscope $end
+$attrbegin misc 04 1 16 $end
+$scope vhdl_architecture u5 $end
+$attrbegin misc 02 BIT 1026 $end
+$var logic 1 ! \d\ $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 3 : \sig\[2:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 4 ; \sig\[3:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 5 < sig[4:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 6 = \a"b\[5:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 7 > \a\b\[6:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 ? \x-y(1)\[1:0] $end
+$upscope $end
+$attrbegin misc 04 1 16 $end
+$scope vhdl_architecture u6 $end
+$attrbegin misc 02 BIT 1026 $end
+$var logic 1 ! \d\ $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 3 @ \sig\[2:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 4 A \sig\[3:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 5 B sig[4:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 6 C \a"b\[5:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 7 D \a\b\[6:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 E \x-y(1)\[1:0] $end
+$upscope $end
+$attrbegin misc 04 1 16 $end
+$scope vhdl_architecture u7 $end
+$attrbegin misc 02 BIT 1026 $end
+$var logic 1 ! \d\ $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 3 F \sig\[2:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 4 G \sig\[3:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 5 H sig[4:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 6 I \a"b\[5:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 7 J \a\b\[6:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 K \x-y(1)\[1:0] $end
+$upscope $end
+$attrbegin misc 04 1 16 $end
+$scope vhdl_architecture \g-x(1)\ $end
+$attrbegin misc 02 BIT 1026 $end
+$var logic 1 ! \d\ $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 3 L \sig\[2:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 4 M \sig\[3:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 5 N sig[4:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 6 O \a"b\[5:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 7 P \a\b\[6:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 Q \x-y(1)\[1:0] $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+b00 Q
+b0000000 P
+b000000 O
+b00000 N
+b0000 M
+b000 L
+b00 K
+b0000000 J
+b000000 I
+b00000 H
+b0000 G
+b000 F
+b00 E
+b0000000 D
+b000000 C
+b00000 B
+b0000 A
+b000 @
+b00 ?
+b0000000 >
+b000000 =
+b00000 <
+b0000 ;
+b000 :
+b00 9
+b0000000 8
+b000000 7
+b00000 6
+b0000 5
+b000 4
+b00 3
+b0000000 2
+b000000 1
+b00000 0
+b0000 /
+b000 .
+b00 -
+b0000000 ,
+b000000 +
+b00000 *
+b0000 )
+b000 (
+b00 '
+b0000000 &
+b000000 %
+b00000 $
+b0000 #
+b000 "
+0!

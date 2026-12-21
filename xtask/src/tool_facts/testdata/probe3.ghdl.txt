@@ -1,0 +1,289 @@
+top5 [entity]
+`-rtl [arch]
+  +-x [signal]
+  +-u1 [instance]
+  | `-\Leaf\ [entity]
+  |   +-\D\ [port in]
+  |   `-\Arch\ [arch]
+  |     +-\Sig\ [signal]
+  |     +-\sig\ [signal]
+  |     +-sig [signal]
+  |     +-\a"b\ [signal]
+  |     +-\a\\b\ [signal]
+  |     `-\x-y(1)\ [signal]
+  +-u2 [instance]
+  | `-\Leaf\ [entity]
+  |   +-\D\ [port in]
+  |   `-\Arch\ [arch]
+  |     +-\Sig\ [signal]
+  |     +-\sig\ [signal]
+  |     +-sig [signal]
+  |     +-\a"b\ [signal]
+  |     +-\a\\b\ [signal]
+  |     `-\x-y(1)\ [signal]
+  +-u3 [instance]
+  | `-\Leaf\ [entity]
+  |   +-\D\ [port in]
+  |   `-\Arch\ [arch]
+  |     +-\Sig\ [signal]
+  |     +-\sig\ [signal]
+  |     +-sig [signal]
+  |     +-\a"b\ [signal]
+  |     +-\a\\b\ [signal]
+  |     `-\x-y(1)\ [signal]
+  +-u4 [instance]
+  | `-\Leaf\ [entity]
+  |   +-\D\ [port in]
+  |   `-\Arch\ [arch]
+  |     +-\Sig\ [signal]
+  |     +-\sig\ [signal]
+  |     +-sig [signal]
+  |     +-\a"b\ [signal]
+  |     +-\a\\b\ [signal]
+  |     `-\x-y(1)\ [signal]
+  +-u5 [instance]
+  | `-\Leaf\ [entity]
+  |   +-\D\ [port in]
+  |   `-\Arch\ [arch]
+  |     +-\Sig\ [signal]
+  |     +-\sig\ [signal]
+  |     +-sig [signal]
+  |     +-\a"b\ [signal]
+  |     +-\a\\b\ [signal]
+  |     `-\x-y(1)\ [signal]
+  +-u6 [instance]
+  | `-\Leaf\ [entity]
+  |   +-\D\ [port in]
+  |   `-\Arch\ [arch]
+  |     +-\Sig\ [signal]
+  |     +-\sig\ [signal]
+  |     +-sig [signal]
+  |     +-\a"b\ [signal]
+  |     +-\a\\b\ [signal]
+  |     `-\x-y(1)\ [signal]
+  +-u7 [instance]
+  | `-\Leaf\ [entity]
+  |   +-\D\ [port in]
+  |   `-\Arch\ [arch]
+  |     +-\Sig\ [signal]
+  |     +-\sig\ [signal]
+  |     +-sig [signal]
+  |     +-\a"b\ [signal]
+  |     +-\a\\b\ [signal]
+  |     `-\x-y(1)\ [signal]
+  `-\g-x(1)\ [instance]
+    `-\Leaf\ [entity]
+      +-\D\ [port in]
+      `-\Arch\ [arch]
+        +-\Sig\ [signal]
+        +-\sig\ [signal]
+        +-sig [signal]
+        +-\a"b\ [signal]
+        +-\a\\b\ [signal]
+        `-\x-y(1)\ [signal]
+std.standard [package]
+work.p5_pkg [package]
+DISP_RTI.Disp_All: ghdl_rtik_top
+ghdl_rtik_package, D=1, sloc=1:1: standard
+ filename: *std_standard*
+ ghdl_rtik_type_b1: boolean is (false, true)
+ ghdl_rtik_type_b1: bit is ('0', '1')
+ ghdl_rtik_type_e8: character is (nul, soh, stx, etx, eot, enq, ack, bel, bs, ht, lf, vt, ff, cr, so, si, dle, dc1, dc2, dc3, dc4, nak, syn, etb, can, em, sub, esc, fsp, gsp, rsp, usp, ' ', '!', '"', '#', '$', '%', '&', ''', '(', ')', '*', '+', ',', '-', '.', '/', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', ';', '<', '=', '>', '?', '@', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '[', '\', ']', '^', '_', '`', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', '{', '|', '}', '~', del, c128, c129, c130, c131, c132, c133, c134, c135, c136, c137, c138, c139, c140, c141, c142, c143, c144, c145, c146, c147, c148, c149, c150, c151, c152, c153, c154, c155, c156, c157, c158, c159, '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '')
+ ghdl_rtik_type_e8: severity_level is (note, warning, error, failure)
+ ghdl_rtik_subtype_scalar, D=0: UNIVERSAL_INTEGER is UNIVERSAL_INTEGER
+ ghdl_rtik_subtype_scalar, D=0: UNIVERSAL_REAL is -1.79769e+308 to 1.79769e+308
+ ghdl_rtik_subtype_scalar, D=0: integer is -2147483648 to 2147483647
+ ghdl_rtik_subtype_scalar, D=0: real is -1.79769e+308 to 1.79769e+308
+ ghdl_rtik_subtype_scalar, D=0: time is -9223372036854775808 to 9223372036854775807
+  ghdl_rtik_unit64: fs = 1
+  ghdl_rtik_unit64: ps = 1000
+  ghdl_rtik_unit64: ns = 1000000
+  ghdl_rtik_unit64: us = 1000000000
+  ghdl_rtik_unit64: ms = 1000000000000
+  ghdl_rtik_unit64: sec = 1000000000000000
+  ghdl_rtik_unit64: min = 60000000000000000
+  ghdl_rtik_unit64: hr = 3600000000000000000
+ ghdl_rtik_subtype_scalar, D=0: delay_length is time range 0 to 9223372036854775807
+ ghdl_rtik_subtype_scalar, D=0: natural is integer range 0 to 2147483647
+ ghdl_rtik_subtype_scalar, D=0: positive is integer range 1 to 2147483647
+ ghdl_rtik_type_array: string is array (positive range <>) of character
+ ghdl_rtik_type_array: boolean_vector is array (natural range <>) of boolean
+ ghdl_rtik_type_array: bit_vector is array (natural range <>) of bit
+ ghdl_rtik_type_array: integer_vector is array (natural range <>) of integer
+ ghdl_rtik_type_array: real_vector is array (natural range <>) of real
+ ghdl_rtik_type_array: time_vector is array (natural range <>) of time
+ ghdl_rtik_type_e8: file_open_kind is (read_mode, write_mode, append_mode)
+ ghdl_rtik_type_e8: file_open_status is (open_ok, status_error, name_error, mode_error)
+ ghdl_rtik_attribute, D=1; foreign: string
+ghdl_rtik_package, D=1, sloc=1:9: p5_pkg
+ filename: probe/probe3.vhd
+ ghdl_rtik_type_e8: mode_t is (plain, \Ext\, \ext\, \q"x\, \a\\b\)
+ ghdl_rtik_subtype_scalar, D=0: temp is -100 to 100
+  ghdl_rtik_unit64: kel = 1
+  ghdl_rtik_unit64: dkel = 10
+ ghdl_rtik_subtype_scalar, D=0: small is integer range -20 to 20
+ghdl_rtik_architecture, D=1, sloc=28:14: rtl
+ filename: probe/probe3.vhd
+ ghdl_rtik_entity, D=1, sloc=27:8: top5
+  filename: probe/probe3.vhd
+ ghdl_rtik_signal, D=1, sloc=29:10; x: bit := '0'
+ ghdl_rtik_instance, sloc=31:3: u1
+  ghdl_rtik_architecture, D=1, sloc=16:14: \Arch\
+   filename: probe/probe3.vhd
+   ghdl_rtik_entity, D=1, sloc=11:8: \Leaf\
+    filename: probe/probe3.vhd
+    ghdl_rtik_generic, D=1, sloc=12:12; s: string (1 to 4) := "a" b"
+    ghdl_rtik_generic, D=1, sloc=12:31; n: integer := 3
+    ghdl_rtik_generic, D=1, sloc=12:49; t: time := -2000000 fs
+    ghdl_rtik_generic, D=1, sloc=12:67; c: character := '"'
+    ghdl_rtik_generic, D=1, sloc=13:12; m: mode_t := \Ext\
+    ghdl_rtik_generic, D=1, sloc=13:33; k: small := -4
+    ghdl_rtik_generic, D=1, sloc=13:49; p: temp := -3 kel
+    ghdl_rtik_generic, D=1, sloc=13:68; z: integer := 9
+    ghdl_rtik_port, D=1, sloc=14:9; \D\: bit := '0'
+   ghdl_rtik_signal, D=1, sloc=17:10; \Sig\: bit_vector (2 downto 0) := "000"
+   ghdl_rtik_signal, D=1, sloc=18:10; \sig\: bit_vector (3 downto 0) := "0000"
+   ghdl_rtik_signal, D=1, sloc=19:10; sig: bit_vector (4 downto 0) := "00000"
+   ghdl_rtik_signal, D=1, sloc=20:10; \a"b\: bit_vector (5 downto 0) := "000000"
+   ghdl_rtik_signal, D=1, sloc=21:10; \a\\b\: bit_vector (6 downto 0) := "0000000"
+   ghdl_rtik_signal, D=1, sloc=22:10; \x-y(1)\: bit_vector (1 downto 0) := "00"
+ ghdl_rtik_instance, sloc=32:3: u2
+  ghdl_rtik_architecture, D=1, sloc=16:14: \Arch\
+   filename: probe/probe3.vhd
+   ghdl_rtik_entity, D=1, sloc=11:8: \Leaf\
+    filename: probe/probe3.vhd
+    ghdl_rtik_generic, D=1, sloc=12:12; s: string (1 to 4) := "a",b"
+    ghdl_rtik_generic, D=1, sloc=12:31; n: integer := 4
+    ghdl_rtik_generic, D=1, sloc=12:49; t: time := 1000000 fs
+    ghdl_rtik_generic, D=1, sloc=12:67; c: character := '\'
+    ghdl_rtik_generic, D=1, sloc=13:12; m: mode_t := \ext\
+    ghdl_rtik_generic, D=1, sloc=13:33; k: small := 0
+    ghdl_rtik_generic, D=1, sloc=13:49; p: temp := 0 kel
+    ghdl_rtik_generic, D=1, sloc=13:68; z: integer := 8
+    ghdl_rtik_port, D=1, sloc=14:9; \D\: bit := '0'
+   ghdl_rtik_signal, D=1, sloc=17:10; \Sig\: bit_vector (2 downto 0) := "000"
+   ghdl_rtik_signal, D=1, sloc=18:10; \sig\: bit_vector (3 downto 0) := "0000"
+   ghdl_rtik_signal, D=1, sloc=19:10; sig: bit_vector (4 downto 0) := "00000"
+   ghdl_rtik_signal, D=1, sloc=20:10; \a"b\: bit_vector (5 downto 0) := "000000"
+   ghdl_rtik_signal, D=1, sloc=21:10; \a\\b\: bit_vector (6 downto 0) := "0000000"
+   ghdl_rtik_signal, D=1, sloc=22:10; \x-y(1)\: bit_vector (1 downto 0) := "00"
+ ghdl_rtik_instance, sloc=33:3: u3
+  ghdl_rtik_architecture, D=1, sloc=16:14: \Arch\
+   filename: probe/probe3.vhd
+   ghdl_rtik_entity, D=1, sloc=11:8: \Leaf\
+    filename: probe/probe3.vhd
+    ghdl_rtik_generic, D=1, sloc=12:12; s: string (1 to 0) := 
+    ghdl_rtik_generic, D=1, sloc=12:31; n: integer := 5
+    ghdl_rtik_generic, D=1, sloc=12:49; t: time := 1000000 fs
+    ghdl_rtik_generic, D=1, sloc=12:67; c: character := 'a'
+    ghdl_rtik_generic, D=1, sloc=13:12; m: mode_t := \q"x\
+    ghdl_rtik_generic, D=1, sloc=13:33; k: small := 0
+    ghdl_rtik_generic, D=1, sloc=13:49; p: temp := 0 kel
+    ghdl_rtik_generic, D=1, sloc=13:68; z: integer := 7
+    ghdl_rtik_port, D=1, sloc=14:9; \D\: bit := '0'
+   ghdl_rtik_signal, D=1, sloc=17:10; \Sig\: bit_vector (2 downto 0) := "000"
+   ghdl_rtik_signal, D=1, sloc=18:10; \sig\: bit_vector (3 downto 0) := "0000"
+   ghdl_rtik_signal, D=1, sloc=19:10; sig: bit_vector (4 downto 0) := "00000"
+   ghdl_rtik_signal, D=1, sloc=20:10; \a"b\: bit_vector (5 downto 0) := "000000"
+   ghdl_rtik_signal, D=1, sloc=21:10; \a\\b\: bit_vector (6 downto 0) := "0000000"
+   ghdl_rtik_signal, D=1, sloc=22:10; \x-y(1)\: bit_vector (1 downto 0) := "00"
+ ghdl_rtik_instance, sloc=34:3: u4
+  ghdl_rtik_architecture, D=1, sloc=16:14: \Arch\
+   filename: probe/probe3.vhd
+   ghdl_rtik_entity, D=1, sloc=11:8: \Leaf\
+    filename: probe/probe3.vhd
+    ghdl_rtik_generic, D=1, sloc=12:12; s: string (1 to 1) := """
+    ghdl_rtik_generic, D=1, sloc=12:31; n: integer := 6
+    ghdl_rtik_generic, D=1, sloc=12:49; t: time := 1000000 fs
+    ghdl_rtik_generic, D=1, sloc=12:67; c: character := 'a'
+    ghdl_rtik_generic, D=1, sloc=13:12; m: mode_t := \a\\b\
+    ghdl_rtik_generic, D=1, sloc=13:33; k: small := 0
+    ghdl_rtik_generic, D=1, sloc=13:49; p: temp := 0 kel
+    ghdl_rtik_generic, D=1, sloc=13:68; z: integer := 6
+    ghdl_rtik_port, D=1, sloc=14:9; \D\: bit := '0'
+   ghdl_rtik_signal, D=1, sloc=17:10; \Sig\: bit_vector (2 downto 0) := "000"
+   ghdl_rtik_signal, D=1, sloc=18:10; \sig\: bit_vector (3 downto 0) := "0000"
+   ghdl_rtik_signal, D=1, sloc=19:10; sig: bit_vector (4 downto 0) := "00000"
+   ghdl_rtik_signal, D=1, sloc=20:10; \a"b\: bit_vector (5 downto 0) := "000000"
+   ghdl_rtik_signal, D=1, sloc=21:10; \a\\b\: bit_vector (6 downto 0) := "0000000"
+   ghdl_rtik_signal, D=1, sloc=22:10; \x-y(1)\: bit_vector (1 downto 0) := "00"
+ ghdl_rtik_instance, sloc=35:3: u5
+  ghdl_rtik_architecture, D=1, sloc=16:14: \Arch\
+   filename: probe/probe3.vhd
+   ghdl_rtik_entity, D=1, sloc=11:8: \Leaf\
+    filename: probe/probe3.vhd
+    ghdl_rtik_generic, D=1, sloc=12:12; s: string (1 to 3) := "a\b"
+    ghdl_rtik_generic, D=1, sloc=12:31; n: integer := 7
+    ghdl_rtik_generic, D=1, sloc=12:49; t: time := 1000000 fs
+    ghdl_rtik_generic, D=1, sloc=12:67; c: character := 'a'
+    ghdl_rtik_generic, D=1, sloc=13:12; m: mode_t := plain
+    ghdl_rtik_generic, D=1, sloc=13:33; k: small := 0
+    ghdl_rtik_generic, D=1, sloc=13:49; p: temp := 0 kel
+    ghdl_rtik_generic, D=1, sloc=13:68; z: integer := 5
+    ghdl_rtik_port, D=1, sloc=14:9; \D\: bit := '0'
+   ghdl_rtik_signal, D=1, sloc=17:10; \Sig\: bit_vector (2 downto 0) := "000"
+   ghdl_rtik_signal, D=1, sloc=18:10; \sig\: bit_vector (3 downto 0) := "0000"
+   ghdl_rtik_signal, D=1, sloc=19:10; sig: bit_vector (4 downto 0) := "00000"
+   ghdl_rtik_signal, D=1, sloc=20:10; \a"b\: bit_vector (5 downto 0) := "000000"
+   ghdl_rtik_signal, D=1, sloc=21:10; \a\\b\: bit_vector (6 downto 0) := "0000000"
+   ghdl_rtik_signal, D=1, sloc=22:10; \x-y(1)\: bit_vector (1 downto 0) := "00"
+ ghdl_rtik_instance, sloc=36:3: u6
+  ghdl_rtik_architecture, D=1, sloc=16:14: \Arch\
+   filename: probe/probe3.vhd
+   ghdl_rtik_entity, D=1, sloc=11:8: \Leaf\
+    filename: probe/probe3.vhd
+    ghdl_rtik_generic, D=1, sloc=12:12; s: string (1 to 7) := "it's(,)"
+    ghdl_rtik_generic, D=1, sloc=12:31; n: integer := 8
+    ghdl_rtik_generic, D=1, sloc=12:49; t: time := 1000000 fs
+    ghdl_rtik_generic, D=1, sloc=12:67; c: character := 'a'
+    ghdl_rtik_generic, D=1, sloc=13:12; m: mode_t := plain
+    ghdl_rtik_generic, D=1, sloc=13:33; k: small := 0
+    ghdl_rtik_generic, D=1, sloc=13:49; p: temp := 0 kel
+    ghdl_rtik_generic, D=1, sloc=13:68; z: integer := 4
+    ghdl_rtik_port, D=1, sloc=14:9; \D\: bit := '0'
+   ghdl_rtik_signal, D=1, sloc=17:10; \Sig\: bit_vector (2 downto 0) := "000"
+   ghdl_rtik_signal, D=1, sloc=18:10; \sig\: bit_vector (3 downto 0) := "0000"
+   ghdl_rtik_signal, D=1, sloc=19:10; sig: bit_vector (4 downto 0) := "00000"
+   ghdl_rtik_signal, D=1, sloc=20:10; \a"b\: bit_vector (5 downto 0) := "000000"
+   ghdl_rtik_signal, D=1, sloc=21:10; \a\\b\: bit_vector (6 downto 0) := "0000000"
+   ghdl_rtik_signal, D=1, sloc=22:10; \x-y(1)\: bit_vector (1 downto 0) := "00"
+ ghdl_rtik_instance, sloc=37:3: u7
+  ghdl_rtik_architecture, D=1, sloc=16:14: \Arch\
+   filename: probe/probe3.vhd
+   ghdl_rtik_entity, D=1, sloc=11:8: \Leaf\
+    filename: probe/probe3.vhd
+    ghdl_rtik_generic, D=1, sloc=12:12; s: string (1 to 5) := "a") b"
+    ghdl_rtik_generic, D=1, sloc=12:31; n: integer := 9
+    ghdl_rtik_generic, D=1, sloc=12:49; t: time := 1000000 fs
+    ghdl_rtik_generic, D=1, sloc=12:67; c: character := 'a'
+    ghdl_rtik_generic, D=1, sloc=13:12; m: mode_t := plain
+    ghdl_rtik_generic, D=1, sloc=13:33; k: small := 0
+    ghdl_rtik_generic, D=1, sloc=13:49; p: temp := 0 kel
+    ghdl_rtik_generic, D=1, sloc=13:68; z: integer := 3
+    ghdl_rtik_port, D=1, sloc=14:9; \D\: bit := '0'
+   ghdl_rtik_signal, D=1, sloc=17:10; \Sig\: bit_vector (2 downto 0) := "000"
+   ghdl_rtik_signal, D=1, sloc=18:10; \sig\: bit_vector (3 downto 0) := "0000"
+   ghdl_rtik_signal, D=1, sloc=19:10; sig: bit_vector (4 downto 0) := "00000"
+   ghdl_rtik_signal, D=1, sloc=20:10; \a"b\: bit_vector (5 downto 0) := "000000"
+   ghdl_rtik_signal, D=1, sloc=21:10; \a\\b\: bit_vector (6 downto 0) := "0000000"
+   ghdl_rtik_signal, D=1, sloc=22:10; \x-y(1)\: bit_vector (1 downto 0) := "00"
+ ghdl_rtik_instance, sloc=38:3: \g-x(1)\
+  ghdl_rtik_architecture, D=1, sloc=16:14: \Arch\
+   filename: probe/probe3.vhd
+   ghdl_rtik_entity, D=1, sloc=11:8: \Leaf\
+    filename: probe/probe3.vhd
+    ghdl_rtik_generic, D=1, sloc=12:12; s: string (1 to 1) := "x"
+    ghdl_rtik_generic, D=1, sloc=12:31; n: integer := 10
+    ghdl_rtik_generic, D=1, sloc=12:49; t: time := 1000000 fs
+    ghdl_rtik_generic, D=1, sloc=12:67; c: character := 'a'
+    ghdl_rtik_generic, D=1, sloc=13:12; m: mode_t := plain
+    ghdl_rtik_generic, D=1, sloc=13:33; k: small := 0
+    ghdl_rtik_generic, D=1, sloc=13:49; p: temp := 0 kel
+    ghdl_rtik_generic, D=1, sloc=13:68; z: integer := 2
+    ghdl_rtik_port, D=1, sloc=14:9; \D\: bit := '0'
+   ghdl_rtik_signal, D=1, sloc=17:10; \Sig\: bit_vector (2 downto 0) := "000"
+   ghdl_rtik_signal, D=1, sloc=18:10; \sig\: bit_vector (3 downto 0) := "0000"
+   ghdl_rtik_signal, D=1, sloc=19:10; sig: bit_vector (4 downto 0) := "00000"
+   ghdl_rtik_signal, D=1, sloc=20:10; \a"b\: bit_vector (5 downto 0) := "000000"
+   ghdl_rtik_signal, D=1, sloc=21:10; \a\\b\: bit_vector (6 downto 0) := "0000000"
+   ghdl_rtik_signal, D=1, sloc=22:10; \x-y(1)\: bit_vector (1 downto 0) := "00"

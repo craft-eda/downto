@@ -1,0 +1,232 @@
+<?xml version="1.0"?>
+<scope name="WORK">
+  <scope name="CHECKSUM" block_name="CHECKSUM-STRUCTURAL" file="corpus/config_zoo/checksum.vhd" line="23">
+    <scope name="SALT" line="74">
+      <scope name="_S0" line="76">
+        <statement hier="WORK.CHECKSUM.SALT._S0" data="4"/>
+      </scope>
+    </scope>
+    <scope name="COUNT_OF" line="79">
+      <scope name="_S0" line="81">
+        <statement hier="WORK.CHECKSUM.COUNT_OF._S0" data="1"/>
+      </scope>
+    </scope>
+    <scope name="_P0" line="89">
+      <scope name="_S0">
+        <statement hier="WORK.CHECKSUM._P0._S0" data="1"/>
+      </scope>
+    </scope>
+    <scope name="_P1" line="103">
+      <scope name="_S0">
+        <statement hier="WORK.CHECKSUM._P1._S0" data="2"/>
+      </scope>
+    </scope>
+    <scope name="_P2" line="122">
+      <scope name="_S0">
+        <statement hier="WORK.CHECKSUM._P2._S0" data="1"/>
+      </scope>
+    </scope>
+    <scope name="_P3" line="123">
+      <scope name="_S0">
+        <statement hier="WORK.CHECKSUM._P3._S0" data="1"/>
+      </scope>
+    </scope>
+    <scope name="STAGE(1)" block_name="STAGE" line="91">
+      <scope name="ADD" block_name="ADDER-LOOKAHEAD" line="94">
+        <scope name="_P0" file="corpus/config_zoo/parts.vhd" line="32">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(1).ADD._P0._S0" data="1"/>
+          </scope>
+        </scope>
+        <scope name="_P1" file="corpus/config_zoo/parts.vhd" line="33">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(1).ADD._P1._S0" data="2"/>
+          </scope>
+        </scope>
+        <scope name="_P2" file="corpus/config_zoo/parts.vhd" line="34">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(1).ADD._P2._S0" data="2"/>
+          </scope>
+        </scope>
+      </scope>
+      <scope name="REG" block_name="PIPE_REG-RTL" line="98">
+        <scope name="_P0" file="corpus/config_zoo/parts.vhd" line="82">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(1).REG._P0._S0" data="0"/>
+            <scope name="_B0">
+              <scope name="_S0">
+                <statement hier="WORK.CHECKSUM.STAGE(1).REG._P0._S0._B0._S0" data="0"/>
+              </scope>
+            </scope>
+            <scope name="_B1">
+              <scope name="_S0">
+                <statement hier="WORK.CHECKSUM.STAGE(1).REG._P0._S0._B1._S0" data="0"/>
+              </scope>
+            </scope>
+          </scope>
+        </scope>
+      </scope>
+    </scope>
+    <scope name="STAGE(2)" block_name="STAGE" line="91">
+      <scope name="ADD" block_name="ADDER-LOOKAHEAD" line="94">
+        <scope name="_P0" file="corpus/config_zoo/parts.vhd" line="32">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(2).ADD._P0._S0" data="1"/>
+          </scope>
+        </scope>
+        <scope name="_P1" file="corpus/config_zoo/parts.vhd" line="33">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(2).ADD._P1._S0" data="2"/>
+          </scope>
+        </scope>
+        <scope name="_P2" file="corpus/config_zoo/parts.vhd" line="34">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(2).ADD._P2._S0" data="2"/>
+          </scope>
+        </scope>
+      </scope>
+      <scope name="REG" block_name="PIPE_REG-RTL" line="98">
+        <scope name="_P0" file="corpus/config_zoo/parts.vhd" line="82">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(2).REG._P0._S0" data="0"/>
+            <scope name="_B0">
+              <scope name="_S0">
+                <statement hier="WORK.CHECKSUM.STAGE(2).REG._P0._S0._B0._S0" data="0"/>
+              </scope>
+            </scope>
+            <scope name="_B1">
+              <scope name="_S0">
+                <statement hier="WORK.CHECKSUM.STAGE(2).REG._P0._S0._B1._S0" data="0"/>
+              </scope>
+            </scope>
+          </scope>
+        </scope>
+      </scope>
+    </scope>
+    <scope name="STAGE(3)" block_name="STAGE" line="91">
+      <scope name="ADD" block_name="ADDER-LOOKAHEAD" line="94">
+        <scope name="_P0" file="corpus/config_zoo/parts.vhd" line="32">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(3).ADD._P0._S0" data="1"/>
+          </scope>
+        </scope>
+        <scope name="_P1" file="corpus/config_zoo/parts.vhd" line="33">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(3).ADD._P1._S0" data="2"/>
+          </scope>
+        </scope>
+        <scope name="_P2" file="corpus/config_zoo/parts.vhd" line="34">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(3).ADD._P2._S0" data="2"/>
+          </scope>
+        </scope>
+      </scope>
+      <scope name="REG" block_name="PIPE_REG-RTL" line="98">
+        <scope name="_P0" file="corpus/config_zoo/parts.vhd" line="82">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(3).REG._P0._S0" data="0"/>
+            <scope name="_B0">
+              <scope name="_S0">
+                <statement hier="WORK.CHECKSUM.STAGE(3).REG._P0._S0._B0._S0" data="0"/>
+              </scope>
+            </scope>
+            <scope name="_B1">
+              <scope name="_S0">
+                <statement hier="WORK.CHECKSUM.STAGE(3).REG._P0._S0._B1._S0" data="0"/>
+              </scope>
+            </scope>
+          </scope>
+        </scope>
+      </scope>
+    </scope>
+    <scope name="STAGE(4)" block_name="STAGE" line="91">
+      <scope name="ADD" block_name="ADDER-LOOKAHEAD" line="94">
+        <scope name="_P0" file="corpus/config_zoo/parts.vhd" line="32">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(4).ADD._P0._S0" data="1"/>
+          </scope>
+        </scope>
+        <scope name="_P1" file="corpus/config_zoo/parts.vhd" line="33">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(4).ADD._P1._S0" data="2"/>
+          </scope>
+        </scope>
+        <scope name="_P2" file="corpus/config_zoo/parts.vhd" line="34">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(4).ADD._P2._S0" data="2"/>
+          </scope>
+        </scope>
+      </scope>
+      <scope name="REG" block_name="PIPE_REG-RTL" line="98">
+        <scope name="_P0" file="corpus/config_zoo/parts.vhd" line="82">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.STAGE(4).REG._P0._S0" data="0"/>
+            <scope name="_B0">
+              <scope name="_S0">
+                <statement hier="WORK.CHECKSUM.STAGE(4).REG._P0._S0._B0._S0" data="0"/>
+              </scope>
+            </scope>
+            <scope name="_B1">
+              <scope name="_S0">
+                <statement hier="WORK.CHECKSUM.STAGE(4).REG._P0._S0._B1._S0" data="0"/>
+              </scope>
+            </scope>
+          </scope>
+        </scope>
+      </scope>
+    </scope>
+    <scope name="PAR" block_name="PARITY_GEN-EVEN" line="105">
+      <scope name="_P0" file="corpus/config_zoo/parts.vhd" line="102">
+        <scope name="_S0">
+          <statement hier="WORK.CHECKSUM.PAR._P0._S0" data="1"/>
+        </scope>
+      </scope>
+    </scope>
+    <scope name="POST" block_name="POST" line="107">
+      <scope name="FLAGGER" block_name="STATUS_FLAGS-RTL" line="109">
+        <scope name="_P0" file="corpus/config_zoo/parts.vhd" line="124">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.POST.FLAGGER._P0._S0" data="1"/>
+          </scope>
+        </scope>
+        <scope name="_P1" file="corpus/config_zoo/parts.vhd" line="125">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.POST.FLAGGER._P1._S0" data="1"/>
+          </scope>
+        </scope>
+        <scope name="_P2" file="corpus/config_zoo/parts.vhd" line="126">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.POST.FLAGGER._P2._S0" data="1"/>
+          </scope>
+        </scope>
+      </scope>
+      <scope name="COUNTER" block_name="CARRY_COUNTER-RTL" line="117">
+        <scope name="_P0" line="142">
+          <scope name="_S0" line="144">
+            <statement hier="WORK.CHECKSUM.POST.COUNTER._P0._S0" data="0"/>
+            <scope name="_B0">
+              <scope name="_S0" line="145">
+                <statement hier="WORK.CHECKSUM.POST.COUNTER._P0._S0._B0._S0" data="0"/>
+                <scope name="_B0">
+                  <scope name="_S0" line="146">
+                    <statement hier="WORK.CHECKSUM.POST.COUNTER._P0._S0._B0._S0._B0._S0" data="0"/>
+                  </scope>
+                </scope>
+                <scope name="_B1">
+                  <scope name="_S0" line="148">
+                    <statement hier="WORK.CHECKSUM.POST.COUNTER._P0._S0._B0._S0._B1._S0" data="0"/>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+          </scope>
+        </scope>
+        <scope name="_P1" line="152">
+          <scope name="_S0">
+            <statement hier="WORK.CHECKSUM.POST.COUNTER._P1._S0" data="1"/>
+          </scope>
+        </scope>
+      </scope>
+    </scope>
+  </scope>
+</scope>
