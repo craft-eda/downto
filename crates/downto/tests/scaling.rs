@@ -1,0 +1,228 @@
+//! How analysis work grows with the input, measured with the execution and
+//! step counters of a session rather than with time. Each test builds one
+//! shape at two sizes and checks that the work per declaration or per use
+//! does not grow with the number of declarations.
+use downto::api::Session;
+use downto::syntax::GreenElement;
+use downto::{Source, SourceId, SyntaxKind, parse};
+
+fn session(files: &[(&str, &str, &str)]) -> Session {
+    let mut s = Session::default();
+    s.count_steps();
+    for (i, (path, library, text)) in files.iter().enumerate() {
+        s.set_file(SourceId(i as u32), path, library, *text);
+    }
+    s
+}
+
+/// A package of `n` constants and signals, each with an alias and an
+/// attribute specification, and an architecture that reads every alias
+/// and attribute by expanded name.
+fn attributes(n: usize) -> String {
+    let mut src = String::from("package p is\n  attribute att : integer;\n");
+    for i in 0..n {
+        let class = if i % 2 == 0 { "constant" } else { "signal" };
+        if i % 2 == 0 {
+            src.push_str(&format!("  constant k{i} : integer := {i};\n"));
+        } else {
+            src.push_str(&format!("  signal k{i} : integer;\n"));
+        }
+        src.push_str(&format!("  alias a{i} : integer is k{i};\n"));
+        src.push_str(&format!("  attribute att of k{i} : {class} is {i};\n"));
+    }
+    src.push_str(
+        "end package;\nuse work.p.att;\nentity e is end entity;\n\
+         architecture a of e is\n  signal x : integer;\nbegin\n",
+    );
+    for i in 0..n {
+        src.push_str(&format!(
+            "  x <= work.p.a{i} + work.p.k{i}'att + work.p.a{i}'att;\n"
+        ));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// An attribute name looks up the specifications of its own entity
+/// instead of reading every specification of the region (LRM 7.2).
+#[test]
+fn an_attribute_name_examines_only_its_own_specifications() {
+    let steps = |n: usize| {
+        let src = attributes(n);
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.types(false, &[]);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let runs = s.take_steps();
+        runs.get("attribute specification").copied().unwrap_or(0)
+    };
+    let (small, large) = (steps(10), steps(200));
+    // One specification per attribute name of an object: `k'att`, and
+    // `a'att`, whose attribute is that of the aliased object.
+    assert_eq!(small, 10, "{small} specifications examined for 10 names");
+    assert_eq!(large, 200, "{large} specifications examined for 200 names");
+}
+
+/// A package of `n` procedures whose bodies call the previous one.
+fn chain(n: usize) -> String {
+    let mut src = String::from("package p is\n");
+    for i in 0..n {
+        src.push_str(&format!("  procedure p{i}(x : inout integer);\n"));
+    }
+    src.push_str("end package;\npackage body p is\n");
+    for i in 0..n {
+        if i == 0 {
+            src.push_str("  procedure p0(x : inout integer) is begin x := x + 1; end procedure;\n");
+        } else {
+            src.push_str(&format!(
+                "  procedure p{i}(x : inout integer) is begin p{}(x); x := x + {i}; end procedure;\n",
+                i - 1
+            ));
+        }
+    }
+    src.push_str("end package body;\n");
+    src
+}
+
+/// A subprogram specification is paired with the bodies of its own name,
+/// and a call looks for bodies without a specification among the bodies of
+/// the called name only (LRM 4.10, 12.3).
+#[test]
+fn subprogram_bodies_are_found_by_name() {
+    let steps = |n: usize| {
+        let src = chain(n);
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.types(false, &[]);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let runs = s.take_steps();
+        (
+            runs.get("completion candidate").copied().unwrap_or(0),
+            runs.get("restored body candidate").copied().unwrap_or(0),
+        )
+    };
+    let ((pair_small, call_small), (pair_large, call_large)) = (steps(10), steps(200));
+    // Each specification sees one body, its own, on each pass over the
+    // package body.
+    assert!(pair_small > 0, "no body examined for a specification");
+    assert_eq!(
+        pair_small / 10,
+        pair_large / 200,
+        "{pair_small} for 10, {pair_large} for 200"
+    );
+    assert_eq!((pair_small % 10, pair_large % 200), (0, 0));
+    // Each of the n - 1 calls sees the bodies of the called name in the
+    // regions around it, a number that does not depend on n.
+    assert!(call_small > 0, "no body examined for a call");
+    assert_eq!(
+        call_small / 9,
+        call_large / 199,
+        "{call_small} bodies examined for 9 calls, {call_large} for 199"
+    );
+    assert_eq!(call_small % 9, 0);
+    assert_eq!(call_large % 199, 0);
+}
+
+/// A generic package of 50 constants, `n` instances of it, and an
+/// architecture that selects one constant from each instance.
+fn instances(n: usize) -> String {
+    let mut src = String::from("package g is\n  generic (k : integer);\n");
+    for i in 0..50 {
+        src.push_str(&format!("  constant c{i} : integer := k + {i};\n"));
+    }
+    src.push_str("end package;\n");
+    for j in 0..n {
+        src.push_str(&format!(
+            "package i{j} is new work.g generic map (k => {j});\n"
+        ));
+    }
+    src.push_str("entity e is end entity;\narchitecture a of e is\n  signal x : integer;\nbegin\n");
+    for j in 0..n {
+        src.push_str(&format!("  x <= work.i{j}.c{};\n", j % 50));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// A name selected from a package instance is found in the exports of the
+/// uninstantiated package, marked as seen through the instance: the
+/// exports of each instance, a copy of all its declarations, are not
+/// built (LRM 4.9).
+#[test]
+fn names_selected_from_instances_do_not_copy_the_package() {
+    let runs = |n: usize| {
+        let src = instances(n);
+        let s = session(&[("g.vhd", "work", &src)]);
+        let report = s.types(false, &[]);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let bind = s.resolve(false);
+        let through = bind
+            .units
+            .iter()
+            .flat_map(|u| &u.uses)
+            .filter(|u| u.text.starts_with("work.i") && u.text.ends_with("@constant"))
+            .count();
+        assert_eq!(through, n, "uses seen through an instance");
+        s.take_executions()
+    };
+    let (small, large) = (runs(10), runs(100));
+    let count = |r: &downto::api::Executions, q: &str| r.get(q).copied().unwrap_or(0);
+    assert_eq!(
+        count(&small, "exports"),
+        count(&large, "exports"),
+        "exports built for 10 instances: {}, for 100: {}",
+        count(&small, "exports"),
+        count(&large, "exports")
+    );
+    // Whether the package is generic is decided once, not per selection.
+    assert!(count(&small, "generic unit") > 0, "{small:?}");
+    assert_eq!(count(&large, "generic unit"), count(&small, "generic unit"));
+}
+
+/// A node with many children finds the child containing a range by binary
+/// search: only the children around the range are candidates, and the
+/// child found is the one a scan of all children finds.
+#[test]
+fn a_wide_node_finds_its_child_by_search() {
+    let mut src = String::from("package p is\n");
+    for i in 0..500 {
+        src.push_str(&format!("  constant c{i} : integer := {i};\n"));
+    }
+    src.push_str("end package;\n");
+    let parsed = parse(Source {
+        id: SourceId(0),
+        text: &src,
+    });
+    let list = parsed
+        .tree
+        .descendants()
+        .filter(|n| n.children().count() >= 500)
+        .last()
+        .expect("a node with a child per declaration");
+    let base = list.text_range().start;
+    let mut offset = base;
+    let mut declarations = 0;
+    for child in list.green().children() {
+        let range = offset..offset + child.text_len();
+        offset = range.end;
+        let GreenElement::Node(green) = child else {
+            continue;
+        };
+        if green.kind() != SyntaxKind::ConstantDeclaration {
+            continue;
+        }
+        declarations += 1;
+        let around = list
+            .green()
+            .children_around(range.start - base, range.end - base);
+        assert!(around.len() <= 2, "{around:?} around {range:?}");
+        let found = list.child_containing(&range).expect("the declaration");
+        assert_eq!(found.text_range(), range);
+        assert_eq!(found.kind(), SyntaxKind::ConstantDeclaration);
+        // A range inside the declaration finds it too.
+        let inner = range.start + 2..range.end - 1;
+        assert_eq!(
+            list.child_containing(&inner).map(|n| n.text_range()),
+            Some(range)
+        );
+    }
+    assert_eq!(declarations, 500);
+}

@@ -127,7 +127,7 @@ pub(crate) fn check(db: &dyn Db, project: Project, problems: &mut Vec<String>) -
         if matches!(file.origin(db), Origin::Bundled(_)) {
             continue;
         }
-        for stub in &file_units(db, file).units {
+        for stub in file_units(db, file).units().iter() {
             let unit = UnitSource {
                 file,
                 ast: stub.ast,

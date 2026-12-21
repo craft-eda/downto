@@ -13,6 +13,7 @@ use crate::resolve;
 use crate::ty;
 use salsa::{Durability, Setter};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use crate::base::{Diagnostic, Severity};
@@ -81,6 +82,10 @@ pub type Executions = BTreeMap<&'static str, usize>;
 struct Database {
     storage: salsa::Storage<Self>,
     executions: Arc<Mutex<Executions>>,
+    steps: Arc<Mutex<Executions>>,
+    /// Whether steps are counted: off unless a test asks, so that counting
+    /// costs one relaxed load otherwise.
+    counting: Arc<AtomicBool>,
 }
 
 #[salsa::db]
@@ -91,6 +96,14 @@ impl Db for Database {
     fn note_execution(&self, query: &'static str) {
         if let Ok(mut counts) = self.executions.lock() {
             *counts.entry(query).or_default() += 1;
+        }
+    }
+    fn note_steps(&self, what: &'static str, steps: usize) {
+        if !self.counting.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Ok(mut counts) = self.steps.lock() {
+            *counts.entry(what).or_default() += steps;
         }
     }
 }
@@ -120,6 +133,8 @@ impl Default for Database {
                 .ingredient::<resolve::table_query>()
                 .ingredient::<resolve::exports_query>()
                 .ingredient::<resolve::exported_query>()
+                .ingredient::<resolve::generic_unit_query>()
+                .ingredient::<resolve::export_source_query>()
                 .ingredient::<resolve::region_imports_query>()
                 .ingredient::<resolve::resolve_name_at_query>()
                 .ingredient::<resolve::alias_members_query>()
@@ -157,6 +172,8 @@ impl Default for Database {
                 .ingredient::<crate::eval::real_literals_query>()
                 .build(),
             executions: Arc::default(),
+            steps: Arc::default(),
+            counting: Arc::default(),
         }
     }
 }
@@ -316,6 +333,23 @@ impl Session {
             .map(|mut counts| std::mem::take(&mut *counts))
             .unwrap_or_default()
     }
+
+    /// Start counting units of work for [`Session::take_steps`]. Counting
+    /// is off by default.
+    pub fn count_steps(&self) {
+        self.db.counting.store(true, Ordering::Relaxed);
+    }
+
+    /// Units of work counted since the previous call, by kind, such as the
+    /// candidates lookups examined, while counting is on. Lets tests observe
+    /// how work grows with the input.
+    pub fn take_steps(&self) -> Executions {
+        self.db
+            .steps
+            .lock()
+            .map(|mut counts| std::mem::take(&mut *counts))
+            .unwrap_or_default()
+    }
 }
 
 /// The answer to a unit lookup, without Salsa handles.
@@ -366,7 +400,7 @@ impl Session {
             for d in &parse(db, file).diagnostics {
                 report.diagnostics.push((path.clone(), Diagnostic::from(d)));
             }
-            for stub in &index::file_units(db, file).units {
+            for stub in index::file_units(db, file).units().iter() {
                 let unit = index::UnitSource {
                     file,
                     ast: stub.ast,
@@ -505,7 +539,7 @@ impl Session {
         let db = &self.db;
         let source = *self.files.get(&file)?;
         let mut best: Option<ResolvedUse> = None;
-        for stub in &index::file_units(db, source).units {
+        for stub in index::file_units(db, source).units().iter() {
             let unit = index::UnitSource {
                 file: source,
                 ast: stub.ast,
