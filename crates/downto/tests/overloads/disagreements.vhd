@@ -498,7 +498,7 @@ end;
 
 -- CASE: lr2 a declared binary "-" returning a user integer type, applied to INTEGER constants, in a relation
 -- TOOLS: nvc=accept ghdl=reject
--- LRM: 9.3.6, 12.3, 12.4, 12.5
+-- LRM: 9.2.3, 9.3.6, 12.3, 12.4, 12.5
 -- RUN: lr2 nvc=b=true ghdl=(rejected)
 -- ERROR: DT0305 ci - ci < 1
 entity lr2 is end;
@@ -518,7 +518,7 @@ end;
 
 -- CASE: lr3 a declared "abs" returning a user integer type, applied to an INTEGER constant, in a relation
 -- TOOLS: nvc=accept ghdl=reject
--- LRM: 9.3.6, 12.3, 12.4, 12.5
+-- LRM: 9.2.3, 9.3.6, 12.3, 12.4, 12.5
 -- RUN: lr3 nvc=b=false ghdl=(rejected)
 -- ERROR: DT0305 abs ci < 1
 entity lr3 is end;
