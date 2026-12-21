@@ -13,8 +13,7 @@
 -- CHECK-NEXT: 959..962 1.5 : std.standard.real (from universal_real)
 -- CHECK-NEXT: 966..969 1.0 : std.standard.real (from universal_real)
 -- CHECK-NEXT: 997..1012 (at_index => 3) : work.u.w.win_t
--- CHECK-NEXT: 998..1006 at_index : deferred (aggregate)
--- CHECK-NEXT: 1010..1011 3 : deferred (aggregate)
+-- CHECK-NEXT: 1010..1011 3 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 1040..1054 s.at_index + 1 : std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- CHECK-NEXT: 1040..1050 s.at_index : std.standard.integer element at_index
 -- CHECK-NEXT: 1040..1041 s : work.u.w.win_t

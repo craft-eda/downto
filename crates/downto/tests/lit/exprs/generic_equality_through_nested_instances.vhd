@@ -7,11 +7,9 @@
 -- RUN: downto exprs --unit work.u t.vhd | FileCheck %s
 -- CHECK: work.u package t.vhd
 -- CHECK-NEXT: 463..471 (f => 1) : work.a.rec_t
--- CHECK-NEXT: 464..465 f : deferred (aggregate)
--- CHECK-NEXT: 469..470 1 : deferred (aggregate)
+-- CHECK-NEXT: 469..470 1 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 505..513 (f => 2) : work.a.rec_t
--- CHECK-NEXT: 506..507 f : deferred (aggregate)
--- CHECK-NEXT: 511..512 2 : deferred (aggregate)
+-- CHECK-NEXT: 511..512 2 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 542..569 work.i1.inner."="(1.0, 2.0) : std.standard.boolean via implicit "=" [std.standard.real, std.standard.real] of std.standard.real
 -- CHECK-NEXT: 560..563 1.0 : std.standard.real (from universal_real)
 -- CHECK-NEXT: 565..568 2.0 : std.standard.real (from universal_real)

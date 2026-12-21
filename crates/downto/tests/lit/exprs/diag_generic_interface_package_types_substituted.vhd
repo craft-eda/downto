@@ -3,7 +3,7 @@
 -- RUN: not downto exprs --unit work.u t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.u package t.vhd
 -- CHECK-NEXT: 502..515 (others => 0) : work.g4.vec
--- CHECK-NEXT: 513..514 0 : deferred (aggregate)
+-- CHECK-NEXT: 513..514 0 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 540..554 work.u4.at0(v) : error
 -- CHECK-NEXT: 552..553 v : work.g4.vec
 -- CHECK-NEXT: t.vhd:540..554: error[DT0302]: expression of type integer where type real is required

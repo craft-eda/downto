@@ -8,11 +8,9 @@
 -- CHECK-NEXT: 242..243 1 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 271..272 2 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 297..305 (f => 1) : work.i1.rec
--- CHECK-NEXT: 298..299 f : deferred (aggregate)
--- CHECK-NEXT: 303..304 1 : deferred (aggregate)
+-- CHECK-NEXT: 303..304 1 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 330..338 (f => 2) : work.i1.rec
--- CHECK-NEXT: 331..332 f : deferred (aggregate)
--- CHECK-NEXT: 336..337 2 : deferred (aggregate)
+-- CHECK-NEXT: 336..337 2 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 367..373 a /= b : std.standard.boolean via implicit "/=" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- CHECK-NEXT: 367..368 a : std.standard.integer
 -- CHECK-NEXT: 372..373 b : std.standard.integer

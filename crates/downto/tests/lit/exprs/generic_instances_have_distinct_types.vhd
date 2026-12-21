@@ -8,10 +8,10 @@
 -- CHECK-NEXT: 407..408 4 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 490..491 4 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 523..536 (others => 0) : work.u.p1.ring_t
--- CHECK-NEXT: 534..535 0 : deferred (aggregate)
+-- CHECK-NEXT: 534..535 0 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 567..569 r1 : work.u.p1.ring_t
 -- CHECK-NEXT: 600..613 (others => 1) : work.u.p2.ring_t
--- CHECK-NEXT: 611..612 1 : deferred (aggregate)
+-- CHECK-NEXT: 611..612 1 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 641..668 p1.first(r1) + p2.first(r2) : std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- CHECK-NEXT: 641..653 p1.first(r1) : std.standard.integer via work.u.p1.first
 -- CHECK-NEXT: 650..652 r1 : work.u.p1.ring_t

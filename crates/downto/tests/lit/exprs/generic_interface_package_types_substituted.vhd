@@ -4,7 +4,7 @@
 -- RUN: downto exprs --unit work.u t.vhd | FileCheck %s
 -- CHECK: work.u package t.vhd
 -- CHECK-NEXT: 502..515 (others => 0) : work.g4.vec
--- CHECK-NEXT: 513..514 0 : deferred (aggregate)
+-- CHECK-NEXT: 513..514 0 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 543..561 work.u4.at0(v) + 1 : std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- CHECK-NEXT: 543..557 work.u4.at0(v) : std.standard.integer via work.u4.at0
 -- CHECK-NEXT: 555..556 v : work.g4.vec

@@ -4,10 +4,8 @@
 -- RUN: downto exprs --unit work.u t.vhd | FileCheck %s
 -- CHECK: work.u package t.vhd
 -- CHECK-NEXT: 261..276 (f => (f => 1)) : work.b.rec_t
--- CHECK-NEXT: 262..263 f : deferred (aggregate)
--- CHECK-NEXT: 267..275 (f => 1) : deferred (aggregate)
--- CHECK-NEXT: 268..269 f : deferred (aggregate)
--- CHECK-NEXT: 273..274 1 : deferred (aggregate)
+-- CHECK-NEXT: 267..275 (f => 1) : work.a.rec_t
+-- CHECK-NEXT: 273..274 1 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 305..323 work.b."="(r1, r1) : std.standard.boolean via implicit "=" [work.b.rec_t, work.b.rec_t] of work.b.rec_t
 -- CHECK-NEXT: 316..318 r1 : work.b.rec_t
 -- CHECK-NEXT: 320..322 r1 : work.b.rec_t
