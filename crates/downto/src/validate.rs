@@ -1,1 +1,452 @@
-//! Discharge of static obligations using evaluation. Not yet implemented.
+//! Static obligations discharged by evaluation, and the report of the eval
+//! stage.
+//!
+//! [`crate::eval::arena_values`] evaluates the constants, types, subtypes
+//! and physical units of every arena and checks what their values must
+//! satisfy: the compatibility of range and index constraints with their
+//! type marks (LRM 5.2.1, 5.3.2.2, 14.4.2.4) and the conversion of each
+//! initial value to the constant's subtype (LRM 5.3.2.2, 9.3.6). Here the
+//! initial values of explicitly declared signals and variables are checked
+//! the same way when they and their subtypes are static, since a value
+//! that does not belong to its subtype fails whenever the declaration is
+//! elaborated (LRM 14.4.2.5 b). Declarations elaborated only in some
+//! circumstances, in generate statement bodies, subprograms and protected
+//! type bodies, are left to elaboration. The default expression of a
+//! generic, port or parameter is not checked: 14.4.2.5 does not apply to
+//! interface declarations, and a default is evaluated only where the
+//! interface object is left unassociated (LRM 6.5.6.2, 6.5.6.3, 14.3.3.1,
+//! 14.6), which elaboration and calls decide.
+use crate::base::{Diagnostic, Span};
+use crate::db::{Db, Origin, Project};
+use crate::eval::{
+    self, ArenaValues, Const, DeclVal, Ev, Kind, Stop, Sub, Value, Why, arena_values,
+};
+use crate::hir::{self, BodyId, DeclData, DeclId, DeclKind, SourceMap};
+use crate::index::{UnitId, UnitKind, UnitSource, file_units};
+use crate::infer::ExprsReport;
+use crate::resolve::{self, Arena, Def};
+use crate::ty::{self, Ty, TypeKind};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Counts of static evaluation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvalMetrics {
+    /// Constants with an initial value, and object aliases.
+    pub constants: usize,
+    /// Constants evaluated to a locally static value.
+    pub local: usize,
+    /// Constants evaluated to a globally static value, such as one of
+    /// type TIME (LRM 9.4.2 a).
+    pub global: usize,
+    /// Constants not evaluated in static mode, by reason.
+    pub deferred: BTreeMap<&'static str, usize>,
+    /// Constants whose evaluation failed with a diagnostic.
+    pub failed: usize,
+    /// Initial values of other objects checked against their subtypes.
+    pub checked: usize,
+    pub diagnostics: usize,
+}
+
+impl EvalMetrics {
+    pub fn add(&mut self, other: &Self) {
+        self.constants += other.constants;
+        self.local += other.local;
+        self.global += other.global;
+        self.failed += other.failed;
+        self.checked += other.checked;
+        self.diagnostics += other.diagnostics;
+        for (k, v) in &other.deferred {
+            *self.deferred.entry(k).or_default() += v;
+        }
+    }
+
+    pub fn deferred_total(&self) -> usize {
+        self.deferred.values().sum()
+    }
+}
+
+/// The evaluated declarations of one design unit and its bodies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalUnit {
+    pub id: UnitId,
+    pub path: Arc<str>,
+    pub lines: Vec<String>,
+    pub metrics: EvalMetrics,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvalReport {
+    /// The expressions of the type stage; its diagnostics include those
+    /// of evaluation.
+    pub exprs: ExprsReport,
+    /// Sorted like the units of the type stage.
+    pub units: Vec<EvalUnit>,
+    pub metrics: EvalMetrics,
+    pub bundled_metrics: EvalMetrics,
+}
+
+/// The unit's arena, then every body, nested bodies after their parent.
+fn arenas(db: &dyn Db, unit: UnitSource) -> Vec<Arena> {
+    let mut out = vec![Arena::Unit(unit)];
+    fn walk(db: &dyn Db, unit: UnitSource, b: BodyId, out: &mut Vec<Arena>, depth: u32) {
+        out.push(Arena::Body(b));
+        if depth > 256 {
+            return;
+        }
+        let body = hir::body(db, b);
+        for n in hir::nested_bodies(&body, unit) {
+            walk(db, unit, n, out, depth + 1);
+        }
+    }
+    for &b in hir::bodies(db, unit).iter() {
+        walk(db, unit, b, &mut out, 0);
+    }
+    out
+}
+
+fn source_map(db: &dyn Db, arena: Arena) -> Arc<SourceMap> {
+    match arena {
+        Arena::Unit(u) => hir::decl_exprs_with_source_map(db, u).1,
+        Arena::Body(b) => hir::body_with_source_map(db, b).1,
+    }
+}
+
+/// The obligations of one arena that no value depends on: the initial
+/// values of explicitly declared signals and variables.
+fn obligations(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    values: &Arc<ArenaValues>,
+    metrics: &mut EvalMetrics,
+) -> Vec<eval::Issue> {
+    let mut ev = Ev::reading(db, project, arena, values.clone());
+    for (i, v) in values.decls.iter().enumerate() {
+        let DeclVal::Object(Ok(sub)) = v else {
+            continue;
+        };
+        let d = DeclId(i as u32);
+        let object = matches!(
+            ev.tree_decl(d).kind,
+            DeclKind::Signal(_) | DeclKind::Variable { .. }
+        );
+        let Some(DeclData::Object {
+            init: Some(init), ..
+        }) = ev.decl_data(d)
+        else {
+            continue;
+        };
+        if !object {
+            continue;
+        }
+        ev.global = false;
+        if let Ok(value) = ev.expr_in(init, Some(sub)) {
+            metrics.checked += 1;
+            let _ = ev.convert_to(init, value, sub);
+        }
+    }
+    std::mem::take(&mut ev.issues)
+}
+
+/// Evaluate every declaration of the host's units, and with `bundled` of
+/// the bundled units too.
+pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
+    let mut out = EvalReport {
+        exprs: crate::infer::report(db, project, bundled, &[]),
+        ..EvalReport::default()
+    };
+    let mut keyed = Vec::new();
+    for &file in project.files(db).iter() {
+        let path = file.path(db);
+        let is_bundled = matches!(file.origin(db), Origin::Bundled(_));
+        if is_bundled && !bundled {
+            continue;
+        }
+        let file_id = file.id(db);
+        for s in &file_units(db, file).units {
+            let unit = UnitSource { file, ast: s.ast };
+            let Some(id) = resolve::unit_id(db, unit) else {
+                continue;
+            };
+            let rank = match s.kind {
+                UnitKind::Architecture => 1,
+                UnitKind::PackageBody => 2,
+                _ => 0,
+            };
+            let key = (
+                id.library.clone(),
+                id.primary.clone(),
+                rank,
+                id.secondary.clone(),
+                path.clone(),
+                s.ordinal,
+            );
+            let mut metrics = EvalMetrics::default();
+            let mut lines = Vec::new();
+            let printer = Printer { db, project };
+            for arena in arenas(db, unit) {
+                let values = arena_values(db, project, arena);
+                let mut issues = values.issues.clone();
+                issues.extend(obligations(db, project, arena, &values, &mut metrics));
+                let map = source_map(db, arena);
+                for issue in issues {
+                    let range = map.expr_node(issue.expr).map_or(0..0, |(s, e, _)| s..e);
+                    let d = Diagnostic::error(
+                        issue.code,
+                        Span {
+                            source: file_id,
+                            range,
+                        },
+                        issue.message,
+                    );
+                    metrics.diagnostics += 1;
+                    if is_bundled {
+                        out.exprs.types.bundled.push((path.clone(), d));
+                    } else {
+                        out.exprs.types.diagnostics.push((path.clone(), d));
+                    }
+                }
+                let (file, ast, key) = crate::infer::split(arena);
+                let table = resolve::table_query(db, file, ast, key);
+                for (i, v) in values.decls.iter().enumerate() {
+                    let Some(k) = table.key(DeclId(i as u32)) else {
+                        continue;
+                    };
+                    let line = match v {
+                        DeclVal::Constant(c) => {
+                            count(&mut metrics, c);
+                            let p = printer.path(k);
+                            match c {
+                                Ok(c) => {
+                                    format!("constant {p} = {}", printer.value(&c.value, &c.sub))
+                                }
+                                Err(Stop::NotStatic(w)) => {
+                                    format!("constant {p} : deferred ({})", w.word())
+                                }
+                                Err(Stop::Failed) => format!("constant {p} : error"),
+                            }
+                        }
+                        DeclVal::Deferred(Why::DeferredConstant) => {
+                            metrics.constants += 1;
+                            *metrics
+                                .deferred
+                                .entry(Why::DeferredConstant.word())
+                                .or_default() += 1;
+                            format!(
+                                "constant {} : deferred (deferred-constant)",
+                                printer.path(k)
+                            )
+                        }
+                        DeclVal::Subtype(s) => {
+                            let p = printer.path(k);
+                            let kind = match &ty::decl_type(db, project, k) {
+                                ty::DeclTy::Type(_) => "type",
+                                _ => "subtype",
+                            };
+                            match s {
+                                Ok(s) => match printer.sub(s) {
+                                    Some(text) => format!("{kind} {p} = {text}"),
+                                    None => continue,
+                                },
+                                Err(Stop::NotStatic(w)) => {
+                                    format!("{kind} {p} : deferred ({})", w.word())
+                                }
+                                Err(Stop::Failed) => format!("{kind} {p} : error"),
+                            }
+                        }
+                        DeclVal::Unit(Ok(u)) => {
+                            let p = printer.path(k);
+                            match ty::decl_type(db, project, k) {
+                                ty::DeclTy::Unit(t) => {
+                                    format!(
+                                        "unit {p} = {}",
+                                        printer.scalar(&Value::Int(*u), &t, Kind::Phys)
+                                    )
+                                }
+                                _ => continue,
+                            }
+                        }
+                        _ => continue,
+                    };
+                    if !is_bundled {
+                        lines.push(line);
+                    }
+                }
+            }
+            if is_bundled {
+                out.bundled_metrics.add(&metrics);
+            } else {
+                out.metrics.add(&metrics);
+            }
+            keyed.push((
+                key,
+                EvalUnit {
+                    id,
+                    path: path.clone(),
+                    lines,
+                    metrics,
+                },
+            ));
+        }
+    }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    out.units = keyed.into_iter().map(|(_, u)| u).collect();
+    for list in [
+        &mut out.exprs.types.diagnostics,
+        &mut out.exprs.types.bundled,
+    ] {
+        list.sort_by(|(pa, a), (pb, b)| {
+            (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
+                pb,
+                b.span.range.start,
+                b.span.range.end,
+                b.code,
+                &b.message,
+            ))
+        });
+        list.dedup();
+    }
+    out
+}
+
+fn count(m: &mut EvalMetrics, c: &Result<Const, Stop>) {
+    m.constants += 1;
+    match c {
+        Ok(c) if c.global => m.global += 1,
+        Ok(_) => m.local += 1,
+        Err(Stop::NotStatic(w)) => *m.deferred.entry(w.word()).or_default() += 1,
+        Err(Stop::Failed) => m.failed += 1,
+    }
+}
+
+/// Prints values with the names of their types.
+struct Printer<'a> {
+    db: &'a dyn Db,
+    project: Project,
+}
+
+impl Printer<'_> {
+    fn path(&self, k: &resolve::DeclKey) -> String {
+        let text = resolve::describe(self.db, &Def::Decl(k.clone()), &k.name);
+        text.rsplit_once('@')
+            .map_or(text.clone(), |(p, _)| p.to_owned())
+    }
+
+    fn literals(&self, ty: &Ty) -> Vec<crate::base::Name> {
+        match ty::type_def(self.db, self.project, ty).map(|d| d.kind) {
+            Some(TypeKind::Enumeration { literals }) => literals,
+            _ => Vec::new(),
+        }
+    }
+
+    fn primary(&self, ty: &Ty) -> String {
+        match ty::type_def(self.db, self.project, ty).map(|d| d.kind) {
+            Some(TypeKind::Physical { units }) => {
+                units.first().map(ToString::to_string).unwrap_or_default()
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn scalar(&self, v: &Value, ty: &Ty, kind: Kind) -> String {
+        match (kind, v) {
+            (Kind::Enum(_), Value::Int(i)) => self
+                .literals(ty)
+                .get(*i as usize)
+                .map_or_else(|| i.to_string(), ToString::to_string),
+            (Kind::Phys, Value::Int(i)) => format!("{i} {}", self.primary(ty)),
+            (_, Value::Int(i)) => i.to_string(),
+            (_, Value::Real(r)) => format!("{:?}", r.get()),
+            _ => "?".into(),
+        }
+    }
+
+    /// A value: a scalar as a literal, an array of a character type as a
+    /// string, other arrays as a parenthesized list, followed by the index
+    /// ranges.
+    fn value(&self, v: &Value, sub: &Sub) -> String {
+        match (sub, v) {
+            (Sub::Scalar(s), _) => self.scalar(v, &s.ty, s.kind),
+            (Sub::Array(a), Value::Array(x)) => {
+                let el = a.element.ty();
+                let lits = self.literals(el);
+                // A string when every element is a character literal.
+                let chars = !lits.is_empty()
+                    && x.data.iter().all(|i| {
+                        i.int()
+                            .and_then(|i| lits.get(i as usize))
+                            .is_some_and(|l| l.as_str().starts_with('\''))
+                    });
+                let mut text = if chars {
+                    let mut s = String::from("\"");
+                    for item in x.data.iter() {
+                        let c = item
+                            .int()
+                            .and_then(|i| lits.get(i as usize))
+                            .and_then(|l| {
+                                l.as_str()
+                                    .strip_prefix('\'')?
+                                    .strip_suffix('\'')
+                                    .map(str::to_owned)
+                            })
+                            .unwrap_or_default();
+                        s.push_str(&c);
+                    }
+                    s.push('"');
+                    s
+                } else {
+                    let items: Vec<String> =
+                        x.data.iter().map(|i| self.value(&i, &a.element)).collect();
+                    format!("({})", items.join(", "))
+                };
+                for (d, b) in x.dims.iter().enumerate() {
+                    let idx = a.index.get(d);
+                    let show = |p: i64| match idx {
+                        Some(s) => self.scalar(&Value::Int(p), &s.ty, s.kind),
+                        None => p.to_string(),
+                    };
+                    text.push_str(&format!(
+                        " ({} {} {})",
+                        show(b.left),
+                        b.dir.word(),
+                        show(b.right)
+                    ));
+                }
+                text
+            }
+            _ => "?".into(),
+        }
+    }
+
+    /// A subtype: the range of a scalar subtype, the index ranges of an
+    /// array subtype; None for other subtypes.
+    fn sub(&self, s: &Sub) -> Option<String> {
+        match s {
+            Sub::Scalar(s) => {
+                let show = |n: eval::Num| self.scalar(&n.value(), &s.ty, s.kind);
+                Some(format!(
+                    "range {} {} {}",
+                    show(s.range.left),
+                    s.range.dir.word(),
+                    show(s.range.right)
+                ))
+            }
+            Sub::Array(a) => {
+                let dims: Vec<String> = match &a.bounds {
+                    Some(b) => b
+                        .iter()
+                        .zip(&a.index)
+                        .map(|(b, i)| {
+                            let show = |p: i64| self.scalar(&Value::Int(p), &i.ty, i.kind);
+                            format!("{} {} {}", show(b.left), b.dir.word(), show(b.right))
+                        })
+                        .collect(),
+                    None => a.index.iter().map(|_| "<>".to_owned()).collect(),
+                };
+                Some(format!("array ({})", dims.join(", ")))
+            }
+            Sub::Other(_) => None,
+        }
+    }
+}

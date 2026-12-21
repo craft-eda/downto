@@ -4763,6 +4763,7 @@ class static-evaluation-error
 file work static-evaluation-error/divide_zero.vhd
 top work tick_gen
 defect static-evaluation-error/divide_zero.vhd 6
+site static-evaluation-error/divide_zero.vhd 7
 seeded   constant PRESCALE    : natural  := 0;
 fix 6   constant PRESCALE    : natural  := 1_000;
 reject nvc elaborate
@@ -4776,6 +4777,7 @@ class static-evaluation-error
 file work static-evaluation-error/power_overflow.vhd
 top work space_top
 defect static-evaluation-error/power_overflow.vhd 12
+site static-evaluation-error/power_overflow.vhd 13
 seeded   constant ADDR_BITS : natural := 34;
 fix 12   constant ADDR_BITS : natural := 24;
 reject nvc analyse
@@ -4789,6 +4791,7 @@ class static-evaluation-error
 file work static-evaluation-error/mod_zero.vhd
 top work ring_ptr
 defect static-evaluation-error/mod_zero.vhd 2
+site static-evaluation-error/mod_zero.vhd 3
 seeded   constant ENTRIES : natural := 0;
 fix 2   constant ENTRIES : natural := 8;
 reject nvc elaborate

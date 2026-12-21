@@ -26,7 +26,7 @@ mod walk;
 pub use effects::{call_rules_query, effects_query, procedure_bodies_query, procedure_body_query};
 #[cfg(test)]
 pub(crate) use engine::contagion;
-pub use model::{ExprMetrics, Inferred};
+pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
 pub use report::{ExprsReport, ExprsUnit, report};
 pub use stmt::alias_query;
 

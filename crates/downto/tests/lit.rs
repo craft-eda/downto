@@ -73,4 +73,6 @@ macro_rules! stages {
     )*};
 }
 
-stages!(lex, parse, tree, check, units, hir, bind, types, exprs);
+stages!(
+    lex, parse, tree, check, units, hir, bind, types, exprs, eval
+);
