@@ -125,9 +125,9 @@ fn corpus_expressions_type_cleanly() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(total.errors, 0, "{total:?}");
     // Within about two percent of the counts at the last reviewed change
-    // (63090 typed, 18929 resolved): a loss beyond that fails.
+    // (70550 typed, 21806 resolved): a loss beyond that fails.
     assert!(
-        total.typed >= 61_800 && total.resolved >= 18_500,
+        total.typed >= 69_100 && total.resolved >= 21_350,
         "{total:?}"
     );
 }
@@ -147,8 +147,8 @@ fn bundled_expressions_type_cleanly() {
     );
     assert_eq!(m.errors, 0, "{m:?}");
     // Within about two percent of the counts at the last reviewed change
-    // (43098 typed, 11520 resolved): a loss beyond that fails.
-    assert!(m.typed >= 42_200 && m.resolved >= 11_300, "{m:?}");
+    // (45158 typed, 12520 resolved): a loss beyond that fails.
+    assert!(m.typed >= 44_200 && m.resolved >= 12_250, "{m:?}");
 }
 
 /// The types-stage cases of the reject corpus. Reports how many are
@@ -234,6 +234,7 @@ const TYPES_CAUGHT: &[&str] = &[
     "access-file-misuse-deallocate-value",
     "access-file-misuse-file-of-access",
     "access-file-misuse-null-scalar",
+    "access-file-misuse-unconstrained-new",
     "access-file-misuse-write-wrong-file",
     "alias-misuse-attribute-name",
     "alias-misuse-element-type",
@@ -250,7 +251,12 @@ const TYPES_CAUGHT: &[&str] = &[
     "attribute-specification-misuse-design-unit-class",
     "attribute-specification-misuse-value-type",
     "attribute-specification-misuse-wrong-class",
+    "bad-aggregate-dynamic-choice-with-others",
+    "bad-aggregate-missing-element",
     "bad-aggregate-others-not-last",
+    "bad-aggregate-others-unconstrained",
+    "bad-aggregate-positional-then-named",
+    "bad-aggregate-unknown-element-choice",
     "bad-constraint-element-already-constrained",
     "bad-constraint-enum-index-constraint",
     "bad-constraint-index-on-scalar",
@@ -281,6 +287,7 @@ const TYPES_CAUGHT: &[&str] = &[
     "literal-not-in-type-bit-pattern-with-z",
     "literal-not-in-type-char-for-named-enum",
     "literal-not-in-type-command-string",
+    "literal-not-in-type-dont-care-in-bit-string",
     "literal-not-in-type-lowercase-weak-high",
     "literal-not-in-type-release-level",
     "matching-op-misuse-condition-boolean",
@@ -919,4 +926,43 @@ fn language_items_are_found_by_declaration() {
         dump.contains("\"**\" [work.p.integer, ? return work.p.integer]"),
         "{dump}"
     );
+}
+
+/// A record aggregate naming thousands of elements and an array aggregate
+/// of thousands of values type in one pass on a small stack: every value
+/// is typed, and nothing is deferred or diagnosed.
+#[test]
+fn wide_aggregates_type_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let n = 4_000;
+            let mut src = String::from("package p is\n  type r is record\n");
+            for i in 0..n {
+                src.push_str(&format!("    f{i} : integer;\n"));
+            }
+            src.push_str("  end record;\n  constant c : r := (");
+            let named: Vec<String> = (0..n).rev().map(|i| format!("f{i} => {i}")).collect();
+            src.push_str(&named.join(", "));
+            src.push_str(&format!(
+                ");\n  constant v : integer_vector(0 to {}) := ({});\nend package;\n",
+                n - 1,
+                vec!["1"; n].join(", ")
+            ));
+            let report = session(&[("p.vhd", "work", &src)]).exprs(false, &[]);
+            assert!(
+                report.types.diagnostics.is_empty(),
+                "{:?}",
+                report.types.diagnostics
+            );
+            let m = &report.metrics;
+            assert_eq!(m.deferred_total(), 0, "{m:?}");
+            assert_eq!(m.errors, 0, "{m:?}");
+            // Two aggregates, their 2n values, and the index range with
+            // its bounds.
+            assert_eq!(m.typed, 2 * n + 5, "{m:?}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

@@ -55,6 +55,7 @@ impl Engine<'_> {
                 if let Some(e) = init {
                     let w = self.want_of(t);
                     self.check(*e, &w);
+                    self.object_aggregate(d, *e, t);
                 }
             }
             DeclData::File {
@@ -318,10 +319,12 @@ impl Engine<'_> {
                     self.check(*r, &t);
                 }
                 self.waveforms(value, &want);
+                self.aggregate_target(*target, &Self::waveform_values(value));
             }
             StmtKind::Force { target, value, .. } | StmtKind::VariableAssign { target, value } => {
                 let want = self.target(*target);
                 self.values(value, &want);
+                self.aggregate_target(*target, &Self::assigned_values(value));
             }
             StmtKind::Release { target, .. } => {
                 self.target(*target);

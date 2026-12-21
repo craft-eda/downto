@@ -1,0 +1,27 @@
+# 0020 • Typing aggregates, their context rules and allocated subtypes
+
+Context: expression typing ([0016](0016-expression-typing.md)) gives an aggregate the composite type its context requires, and leaves every element deferred. The type of an aggregate comes from its context alone, using only the fact that it is composite (LRM 9.3.3.1, 12.5 d), so the elements cannot change the interpretation of anything around them. What remains is to type the parts from that type and to apply the rules of the associations: record aggregates (LRM 9.3.3.2), array aggregates with choices of the index type, values of the element type or, in VHDL-2008, of the type of the aggregate, and subaggregates of multidimensional arrays (LRM 9.3.3.3); the contexts in which an aggregate with `others` has a determinable index range (LRM 9.3.3.3 a to k); assignment targets in the form of an aggregate (LRM 10.5.2.1, 10.6.2.1); and the subtype of an allocator (LRM 9.3.7).
+
+Alternatives:
+
+- Type an aggregate bottom-up, from its elements. It contradicts LRM 12.5 d and would let elements choose among overloads outside the aggregate.
+- Treat an element whose type is unknown as unknown for the whole complete context. The aggregate's type does not depend on it, so deferring the context would lose typing for no reason.
+- Carry the subtype a context requires down with the required type, to check every `others` context in the list of LRM 9.3.3.3. Typing works with base types; most contexts in the list need the subtype of a formal, a target or a function result.
+- Report `others` only where the subtype of the context is known and is not constrained.
+
+Decision:
+
+- An aggregate is typed after its context chose its type. A record aggregate gives each element, by position, by name or by `others`, a value of the element's type; an element given twice, not at all, a positional value beyond the last element, `others` standing for no element, one association naming elements of different types, and a choice that is not an element name are DT0319; a name that is no element is DT0316.
+- An array aggregate types its choices with the index type: values, discrete ranges, range attributes and type marks. A simple name as a choice, which name resolution leaves to typing, is looked up at the place. A value is of the element type; for a one-dimensional aggregate a positional value, or one whose single choice is a discrete range, may be of the type of the aggregate. A value that fits both only as an aggregate is typed as an element, as NVC 1.23.1 and GHDL 6.1.0 type it: the text allows either type, and LRM 12.5 d gives it none. A value that fits both through its own types is deferred (`context`). The associations of a multidimensional aggregate are subaggregates of the next index, or a string literal for the last index of an array of a character type, whose characters follow the rules of string literals (LRM 9.3.2). Associations that are both positional and named apart from a final `others`, and a choice that is certainly not locally static in an aggregate with more than one association or choice, are DT0319. A choice is certainly not locally static when it names a signal, variable, file, port, subprogram parameter or loop or generate parameter outside the prefix of an attribute (LRM 9.4.2); other choices are taken as static.
+- An aggregate with `others` is DT0319 where its context leaves the index range open: the value of a constant, variable, signal, generic or port declared with an array subtype that has no index constraint (LRM 9.3.3.3 b, c, f, g), and the operand of a qualified expression whose mark has none (LRM 9.3.3.3 i). The aggregate or its first subaggregate with `others` is reported. Other contexts are not checked.
+- An element whose type typing does not know is deferred alone, by the same rule that defers a complete context; a disputed interpretation inside an aggregate still defers the whole context.
+- An assignment target in the form of an aggregate takes the type of the values assigned, typed without it, when they all have one composite type; otherwise it stays deferred.
+- An allocator whose subtype indication denotes an array subtype without an index constraint is DT0320 (LRM 9.3.7).
+- `downto exprs` prints a subaggregate, or a string literal in its place, as ` subaggregate` of the type of the whole aggregate. The names of a record aggregate's choices have no fact, like formals.
+
+Consequences:
+
+- Aggregates are no longer a reason to defer: on the corpus the `aggregate` count falls from 6343 to 0 and on the bundled sources from 2101 to 0. `aggregate` now counts only the parts of an aggregate of a type typing does not know and subaggregates that are neither aggregates nor string literals.
+- Not checked: the constraint of elements and records in an allocator, range constraints and resolution indications in an allocator, `others` in the remaining contexts of LRM 9.3.3.3 (actuals, function results, assignment targets, case choices, attribute values), locally static choices beyond names of objects, the coverage and overlap of array choices, the direction rules for discrete range choices of the aggregate's type, the rules of aggregate targets on their names and choices, and null string literals of an index type with one value. Each needs a value, a subtype or a later slice.
+- New diagnostics: DT0319 and DT0320. DT0316 also covers a record aggregate choice that names no element.
+- This record extends 0016 and supersedes its deferral of aggregate elements.
