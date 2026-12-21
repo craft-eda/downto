@@ -8,7 +8,7 @@ mod lowered;
 mod types;
 pub use bind::{BindCounts, bind};
 pub use lowered::{hir, hir_with_digest};
-pub use types::types;
+pub use types::{exprs, types};
 
 fn location(out: &mut String, unit: &UnitInfo) {
     let _ = writeln!(

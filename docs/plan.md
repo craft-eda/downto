@@ -10,7 +10,7 @@ Downto grows as a pipeline of stages. Each stage has a printer, a CLI action and
 | parse | `downto parse` | Lossless syntax tree for the full VHDL-2008 grammar: design units, declarations, types, expressions and names, sequential and concurrent statements, generates, configurations, contexts, generic packages, protected types, PSL kept opaque | Every corpus file parses cleanly and reprints exactly. Recovery resumes at the next declaration or statement |
 | index | `downto units` | Unit index across libraries, context clauses, duplicate and missing unit diagnostics, deterministic analysis order | Permuting the source order of every corpus design leaves the dump unchanged |
 | bind | `downto bind` | Scopes and visibility: declarative regions, use clauses, selected and expanded names, homographs, overloadable declarations, labels, component and library lookup | Every name in the corpus links to a declaration or carries a diagnostic. Navigation agrees with the dump |
-| types | `downto types`, `downto check` | Nominal types, subtypes and constraints, overload resolution in both directions, aggregates, attributes, conversions, staticness, implicit operators, STD and IEEE packages compiled from source | The corpus checks cleanly. Each rejection class has a negative fixture with both sites |
+| types | `downto types`, `downto exprs`, `downto check` | Nominal types, subtypes and constraints, overload resolution in both directions, aggregates, attributes, conversions, staticness, implicit operators, STD and IEEE packages compiled from source | The corpus checks cleanly. Each rejection class has a negative fixture with both sites |
 | eval | `downto eval` | Static and elaboration-time evaluation: expressions, constrained subtypes, sequential IR, interpreter for functions and procedures, limits | A loop-based clog2 computes a 10-bit address for depth 1024. Limits and failures have source-linked diagnostics |
 | elab | `downto elab` | Binding, generics, port associations, hierarchy, generates, configurations, blocks, processes and drivers | Every corpus top elaborates. Two identical children have separate identities. Fresh and incremental dumps agree |
 | conform | – | Differential conformance and performance | Hierarchy, generic values and port bounds for every corpus top agree with pinned NVC and GHDL. Disagreements are recorded for standards review. Benchmarks report throughput and memory |
@@ -33,6 +33,7 @@ The reject corpus in `crates/downto/tests/reject/` holds small, realistic design
 - **Downto gates:**
   - Every case and twin parses cleanly and reprints exactly.
   - Each semantic stage adds one gate: downto rejects every case of that stage on the recorded line, and accepts its twin without a diagnostic.
+  - The types gate lists the cases that declaration and expression typing reject on their line, with no cascade. The list grows as typing takes on aggregates, associations, attributes and statement checks, until it holds every types-stage case.
 
 Edit sequences compare incremental results with a fresh run at every stage that has a printer. Fuzzing targets the lexer and parser for losslessness and termination.
 

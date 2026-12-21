@@ -141,6 +141,7 @@ impl Default for Database {
                 .ingredient::<ty::hide_by_profile_query>()
                 .ingredient::<ty::narrowed_query>()
                 .ingredient::<ty::unit_bind_report_query>()
+                .ingredient::<crate::infer::infer_arena_query>()
                 .build(),
             executions: Arc::default(),
         }
@@ -516,16 +517,23 @@ impl Session {
     }
 }
 
+pub use crate::infer::{ExprMetrics, ExprsReport, ExprsUnit};
 pub use crate::ty::{TypeMetrics, TypesReport, TypesUnit};
 
 impl Session {
-    /// Type every declaration of the host's design units. With `bundled`,
-    /// the units of the bundled standard libraries are typed too; their
-    /// diagnostics go to [`TypesReport::bundled`]. For each name of
-    /// `probe`, each host unit lists the overload set of that name at the
+    /// Type every declaration and expression of the host's design units.
+    /// With `bundled`, the units of the bundled standard libraries are typed
+    /// too; their diagnostics go to [`TypesReport::bundled`]. For each name
+    /// of `probe`, each host unit lists the overload set of that name at the
     /// end of its declarative region after hiding by profile.
     pub fn types(&self, bundled: bool, probe: &[&str]) -> TypesReport {
+        self.exprs(bundled, probe).types
+    }
+
+    /// [`Session::types`] with every typed expression, the overload chosen
+    /// for it and the counts of typed and deferred expressions.
+    pub fn exprs(&self, bundled: bool, probe: &[&str]) -> ExprsReport {
         let probe: Vec<Name> = probe.iter().map(|n| Name::new(n)).collect();
-        ty::report(&self.db, self.project, bundled, &probe)
+        crate::infer::report(&self.db, self.project, bundled, &probe)
     }
 }

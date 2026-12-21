@@ -189,8 +189,10 @@ pub(crate) fn implicit_names(kind: &DeclKind, name: Option<&Name>, standard: boo
                 out.extend(LOGICAL);
                 out.extend(["rising_edge", "falling_edge"]);
             }
+            // BIT and STD_ULOGIC of IEEE.STD_LOGIC_1164 declare the matching
+            // relations; typing keeps them for those types only.
+            out.extend(MATCHING);
             if named("bit") {
-                out.extend(MATCHING);
                 out.push("\"??\"");
             }
         }
