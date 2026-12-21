@@ -57,6 +57,8 @@ pub mod code {
     /// A range choice whose direction differs from the direction of the
     /// aggregate's index range.
     pub const DIRECTION: &str = "DT0416";
+    /// A null range choice beside another choice or association.
+    pub const NULL_CHOICE: &str = "DT0417";
 }
 
 impl Fault {

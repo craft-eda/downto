@@ -263,6 +263,18 @@ impl Ev<'_> {
                             return Err(Stop::NotStatic(Why::Typing));
                         };
                         let cv = self.choice(*x)?;
+                        // A null range choice only as the one choice of the
+                        // one association (LRM 9.3.3.3).
+                        if let ChoiceVal::Range(r) = &cv
+                            && r.bounds().is_some_and(|b| b.is_null())
+                            && (list.len() != 1 || choices.len() != 1)
+                        {
+                            let msg = format!(
+                                "null range choice {} is allowed only as the single choice of an aggregate with one element association",
+                                self.show_range(r, &idx.ty)?
+                            );
+                            return self.fail(*x, Fault::new(code::NULL_CHOICE, msg));
+                        }
                         if let (ChoiceVal::Range(r), true) = (&cv, whole) {
                             run_dir = Some(r.dir);
                             let len = r.bounds().map_or(0, |b| b.len());
@@ -332,11 +344,8 @@ impl Ev<'_> {
                             return Err(Stop::NotStatic(Why::Typing));
                         };
                         if b.is_null() {
-                            // A null range is allowed only as the single
-                            // choice; the aggregate is a null array.
-                            if named.len() != 1 || !positional.is_empty() {
-                                return Err(Stop::NotStatic(Why::Aggregate));
-                            }
+                            // The single choice, checked above: the
+                            // aggregate is a null array.
                             let inner_dims = self.inner_dims(&inner, inner_ctx, n - dim - 1)?;
                             let mut dims = vec![b];
                             dims.extend(inner_dims);
