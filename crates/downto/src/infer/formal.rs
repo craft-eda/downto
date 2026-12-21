@@ -22,7 +22,7 @@ use super::model::{Deferral, Fact, Issue};
 use super::stmt::mode_word;
 use crate::base::Name;
 use crate::hir::{Actual, Assoc, Expr, ExprId, Mode, ObjectClass};
-use crate::ty::{self, AliasTy, DeclTy, Overload, Profile, Ty};
+use crate::ty::{self, DeclTy, Overload, Profile, Ty};
 use std::rc::Rc;
 
 /// Why a conversion in the formal part is not allowed for one candidate.
@@ -80,9 +80,9 @@ impl Engine<'_> {
         }
     }
 
-    /// The subprograms the name of a call may denote, aliases and
-    /// instances included; None when the name denotes anything else or a
-    /// candidate could not be typed.
+    /// The subprograms the name of a call may denote, an alias standing
+    /// for the subprogram it denotes, and instances included; None when
+    /// the name denotes anything else or a candidate could not be typed.
     fn formal_candidates(&mut self, prefix: ExprId) -> Option<Vec<Profile>> {
         let list: Vec<Rc<Callee>> = match &*self.meaning(prefix) {
             Meaning::Callees {
@@ -94,8 +94,7 @@ impl Engine<'_> {
         list.iter()
             .map(|c| match &c.ov {
                 Overload::Decl(k) => match ty::decl_type(self.db, self.project, k) {
-                    DeclTy::Subprogram(p)
-                    | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => Some(p),
+                    DeclTy::Subprogram(p) => Some(p),
                     _ => None,
                 },
                 Overload::Implicit(..) => None,
