@@ -362,7 +362,7 @@ pub fn alias_query(
     alias: DeclKey,
 ) -> Denotes {
     let (k, through) = match alias_name(db, project, file, unit_ast, key, &alias) {
-        Ok(found) => found,
+        Ok((k, steps)) => (k, !steps.is_empty()),
         Err(d) => return d,
     };
     let root = decl_denotes(db, project, &k);
@@ -382,27 +382,36 @@ pub fn alias_query(
     root
 }
 
-/// Whether an object alias denotes the whole of an object declaration,
-/// through any aliases of aliases, rather than a part of one (LRM 6.6.2).
-pub(super) fn alias_whole(db: &dyn Db, project: Project, alias: &DeclKey) -> bool {
+/// The path from the object an object alias denotes to the part it names,
+/// through any aliases of aliases (LRM 6.6.2): empty for the whole object.
+/// None when the alias does not lead to a declared object.
+pub(super) fn alias_path(db: &dyn Db, project: Project, alias: &DeclKey) -> Option<Vec<AliasStep>> {
     let mut k = alias.uninstantiated();
+    let mut path = Vec::new();
     for _ in 0..16 {
         let (file, ast, key) = super::split(k.arena);
-        match alias_name(db, project, file, ast, key, &k) {
-            Ok((root, false)) => match kind_of(db, &root) {
-                Some(DeclKind::Alias { .. }) => k = root.uninstantiated(),
-                Some(_) => return true,
-                None => return false,
-            },
-            _ => return false,
+        let (root, mut steps) = alias_name(db, project, file, ast, key, &k).ok()?;
+        steps.extend(path);
+        path = steps;
+        match kind_of(db, &root)? {
+            DeclKind::Alias { .. } => k = root.uninstantiated(),
+            _ => return Some(path),
         }
     }
-    false
+    None
+}
+
+/// One step of the name an object alias aliases, from its root: a record
+/// element, or an index or slice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AliasStep {
+    Element(Name),
+    Index,
 }
 
 /// The declaration at the root of the name an object alias aliases, and
-/// whether the name goes through an element, index, slice or dereference
-/// on the way; or what the alias denotes when the name has no such root.
+/// the elements, indexes, slices and dereferences on the way from it; or
+/// what the alias denotes when the name has no such root.
 fn alias_name(
     db: &dyn Db,
     project: Project,
@@ -410,7 +419,7 @@ fn alias_name(
     unit_ast: FileAstId,
     key: Option<BodyKey>,
     alias: &DeclKey,
-) -> Result<(DeclKey, bool), Denotes> {
+) -> Result<(DeclKey, Vec<AliasStep>), Denotes> {
     let arena = super::join(file, unit_ast, key);
     let table = crate::resolve::table_query(db, file, unit_ast, key);
     let Some(d) = table.find(alias) else {
@@ -441,20 +450,20 @@ fn alias_name(
     };
     // The prefix chain of the aliased name down to its root.
     let mut e = target;
-    let mut through = false;
+    let mut steps = Vec::new();
     for _ in 0..64 {
         match exprs.get(e.0 as usize) {
             Some(Expr::Name(_)) => break,
             Some(Expr::Selected { all: true, .. }) => return Err(designated()),
-            Some(Expr::Selected { prefix, .. }) => match res(e) {
+            Some(Expr::Selected { prefix, suffix, .. }) => match res(e) {
                 Some(Res::Deferred(Defer::Field)) => {
-                    through = true;
+                    steps.push(suffix.clone().map_or(AliasStep::Index, AliasStep::Element));
                     e = *prefix;
                 }
                 _ => break,
             },
             Some(Expr::Apply { prefix, .. }) => {
-                through = true;
+                steps.push(AliasStep::Index);
                 e = *prefix;
             }
             Some(Expr::Attribute { designator, .. }) => {
@@ -476,7 +485,8 @@ fn alias_name(
     let Some(Res::Def(Def::Decl(k))) = res(e) else {
         return Err(Denotes::Unknown);
     };
-    Ok((k, through))
+    steps.reverse();
+    Ok((k, steps))
 }
 
 fn alias_cycle(

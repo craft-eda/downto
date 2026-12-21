@@ -21,3 +21,16 @@ architecture a of st is
   end procedure;
 begin
 end architecture;
+package gp is
+  generic (type t);
+  procedure pg(signal s : in t);
+end package;
+package body gp is
+  procedure pg(signal s : in t) is
+    variable b : boolean;
+    variable v : t;
+  begin
+    b := s'event;
+    v := s'last_value;
+  end procedure;
+end package body;

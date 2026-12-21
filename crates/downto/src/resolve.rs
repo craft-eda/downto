@@ -40,6 +40,7 @@ mod table;
 mod visible;
 mod walk;
 
+pub(crate) use data::items as arena_items;
 pub use data::{instance_target, unit_id};
 pub(crate) use imports::imports_before;
 pub use imports::{

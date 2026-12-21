@@ -215,27 +215,49 @@ impl Engine<'_> {
         let both_ways = matches!(mode, Mode::Inout | Mode::Linkage);
         let actual = self.actual_types(x, both_ways);
         if let Some(t) = &actual.designator {
-            let fits = match &*self.meaning(converter) {
-                Meaning::Type(m) => Some(m == t),
-                Meaning::Callees { list, partial } => {
+            let meaning = self.meaning(converter);
+            let gives = |r: &Ty| -> String {
+                format!(
+                    "the conversion in the formal part of {designator} gives type {}, not the actual's type {} (LRM 6.5.7.1)",
+                    self.ty_name(r),
+                    self.ty_name(t)
+                )
+            };
+            match &*meaning {
+                Meaning::Type(m) if m != t => return Some(gives(m)),
+                Meaning::Callees {
+                    list,
+                    partial: false,
+                } => {
                     let functions: Vec<_> = list
                         .iter()
                         .filter(|f| f.params.len() == 1 && f.result.is_some())
                         .collect();
-                    (!*partial && !functions.is_empty()).then(|| {
-                        functions
-                            .iter()
-                            .any(|f| f.params[0].ty == *formal && f.result.as_ref() == Some(t))
-                    })
+                    let taking: Vec<_> = functions
+                        .iter()
+                        .filter(|f| f.params[0].ty == *formal)
+                        .collect();
+                    if !functions.is_empty() && taking.is_empty() {
+                        return Some(format!(
+                            "the conversion in the formal part of {designator} does not take its type {} (LRM 6.5.7.1)",
+                            self.ty_name(formal)
+                        ));
+                    } else if !taking.is_empty()
+                        && !taking.iter().any(|f| f.result.as_ref() == Some(t))
+                    {
+                        let results: Vec<&Ty> =
+                            taking.iter().filter_map(|f| f.result.as_ref()).collect();
+                        return Some(match results.as_slice() {
+                            [one, rest @ ..] if rest.iter().all(|r| r == one) => gives(one),
+                            _ => format!(
+                                "the conversion in the formal part of {designator} does not convert its type {} to the actual's type {} (LRM 6.5.7.1)",
+                                self.ty_name(formal),
+                                self.ty_name(t)
+                            ),
+                        });
+                    }
                 }
-                _ => None,
-            };
-            if fits == Some(false) {
-                return Some(format!(
-                    "the conversion in the formal part of {designator} does not convert its type {} to the actual's type {} (LRM 6.5.7.1)",
-                    self.ty_name(formal),
-                    self.ty_name(t)
-                ));
+                _ => {}
             }
         }
         if both_ways

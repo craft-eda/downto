@@ -1299,8 +1299,7 @@ impl Engine<'_> {
                         "an element of an aggregate target must be a {class} name, and {n} is a {c}"
                     ))),
                     // An object alias stands for the object it denotes
-                    // (LRM 6.6.2): all of it, or a part that is taken to
-                    // be disjoint from every other part.
+                    // (LRM 6.6.2): all of it, or the part its name selects.
                     None if matches!(self.decl_kind(&k), Some(DeclKind::Alias { .. })) => {
                         let want = if signal {
                             super::stmt::ObjClass::Signal
@@ -1310,8 +1309,22 @@ impl Engine<'_> {
                         match super::stmt::decl_denotes(self.db, self.project, &k) {
                             super::stmt::Denotes::Object(o) if o.class == want => match o.key {
                                 Some(root) => {
-                                    let whole = super::stmt::alias_whole(self.db, self.project, &k);
-                                    Ok((root, if whole { Vec::new() } else { vec![Part::Index] }))
+                                    let path = super::stmt::alias_path(self.db, self.project, &k)
+                                        .map_or_else(
+                                            || vec![Part::Index],
+                                            |steps| {
+                                                steps
+                                                    .into_iter()
+                                                    .map(|s| match s {
+                                                        super::stmt::AliasStep::Element(n) => {
+                                                            Part::Element(n)
+                                                        }
+                                                        super::stmt::AliasStep::Index => Part::Index,
+                                                    })
+                                                    .collect()
+                                            },
+                                        );
+                                    Ok((root, path))
                                 }
                                 None => Err(None),
                             },

@@ -29,7 +29,7 @@ use super::model::{DeclIssue, Deferral, Fact, Via};
 use crate::base::Name;
 use crate::hir::{
     Actual, Assoc, DeclData, DeclId, DeclKind, Entities, EntityClass, Expr, ExprId, ExternalClass,
-    ItemTree, ListKind, Mode, ObjectClass, RegionId,
+    ItemTree, ListKind, Mode, ObjectClass, Owner, RegionId,
 };
 use crate::index::UnitKind;
 use crate::resolve::{Def, Res, Site};
@@ -614,6 +614,16 @@ impl Engine<'_> {
                 }
             ));
         };
+        // A signal parameter is visible only in its subprogram, where its
+        // implicit signals are not read (LRM 4.2.2.3), whatever its type.
+        if matches!(word, "delayed" | "stable" | "quiet" | "transaction")
+            && !matches!(p, Prefix::Type { .. })
+            && let Signal::Yes(Some((ListKind::Parameter, _))) = self.signal_of(prefix)
+        {
+            return Info::error(format!(
+                "attribute '{word} of a signal parameter cannot be read in its subprogram (LRM 4.2.2.3)"
+            ));
+        }
         if !known {
             return self.generic_info(word, &p, &t, args, defer);
         }
@@ -748,15 +758,6 @@ impl Engine<'_> {
                     && let Some(m) = self.driving_place(word, &signal)
                 {
                     return Info::error(m);
-                }
-                // A signal parameter is visible only in its subprogram,
-                // where its implicit signals are not read (LRM 4.2.2.3).
-                if matches!(w, "delayed" | "stable" | "quiet" | "transaction")
-                    && let Signal::Yes(Some((ListKind::Parameter, _))) = signal
-                {
-                    return Info::error(format!(
-                        "attribute '{word} of a signal parameter cannot be read in its subprogram (LRM 4.2.2.3)"
-                    ));
                 }
                 if matches!(w, "driving" | "driving_value")
                     && let Signal::Yes(Some((list, mode))) = signal
@@ -1762,8 +1763,7 @@ impl Engine<'_> {
                     }
                     // The named entity is the object, so the specification
                     // stands where the object is declared (LRM 7.2).
-                    AliasOf::Whole(o) if matches!(&o, Def::Decl(k) if k.arena.unit() != self.arena.unit()) =>
-                    {
+                    AliasOf::Whole(o) if self.declared_elsewhere(d, &o) => {
                         let what = format!("{} {}", kind_word(self.db, &o), defs_name(&o));
                         self.decl_issue(
                             code::SPECIFICATION,
@@ -1789,6 +1789,46 @@ impl Engine<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the object `o` is declared outside the declarative part of
+    /// the attribute specification `d`: in another design unit, or in
+    /// another declarative part of this one (LRM 7.2). A port or generic
+    /// of a design unit belongs to its root declarative part; a parameter,
+    /// or a port or generic of a block, is not decided.
+    fn declared_elsewhere(&self, d: DeclId, o: &Def) -> bool {
+        let Def::Decl(k) = o else { return false };
+        if k.arena.unit() != self.arena.unit() {
+            return true;
+        }
+        if k.instance.is_some() {
+            return false;
+        }
+        let Some(&(here, _)) = self.table.at.get(d.0 as usize) else {
+            return false;
+        };
+        if k.arena != self.arena {
+            return true;
+        }
+        let Some(id) = self.table.find(k) else {
+            return false;
+        };
+        let Some(&(mut region, _)) = self.table.at.get(id.0 as usize) else {
+            return false;
+        };
+        let items = crate::resolve::arena_items(self.db, self.arena);
+        let tree = items.tree();
+        match tree.region(region).owner {
+            Owner::Interface(ListKind::Generic | ListKind::Port) => {
+                match tree.region(region).parent {
+                    Some(p) if p == ItemTree::ROOT => region = p,
+                    _ => return false,
+                }
+            }
+            Owner::Interface(_) => return false,
+            _ => {}
+        }
+        region != here
     }
 
     /// Whether a predefined operation of a type the signature mentions has

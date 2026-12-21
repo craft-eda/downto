@@ -18,12 +18,13 @@
 -- CHECK-NEXT: t.vhd:1665..1681: error[DT0341]: a conversion in the formal part needs a formal of mode out, inout, buffer or linkage, and x is of mode in (LRM 6.5.7.1)
 -- CHECK-NEXT: t.vhd:1704..1711: error[DT0341]: a conversion in the formal part needs a formal of mode out, inout, buffer or linkage, and x is of mode in (LRM 6.5.7.1)
 -- CHECK-NEXT: t.vhd:1735..1742: error[DT0341]: x is of mode inout, so its actual must be of its type integer after any conversion in the actual part, not of type real (LRM 6.5.7.1)
--- CHECK-NEXT: t.vhd:1758..1765: error[DT0341]: the conversion in the formal part of x does not convert its type integer to the actual's type bit (LRM 6.5.7.1)
--- CHECK-NEXT: t.vhd:1782..1798: error[DT0341]: the conversion in the formal part of x does not convert its type integer to the actual's type integer (LRM 6.5.7.1)
--- CHECK-NEXT: t.vhd:1815..1822: error[DT0341]: the conversion in the formal part of x does not convert its type integer to the actual's type integer (LRM 6.5.7.1)
--- CHECK-NEXT: t.vhd:1837..1844: error[DT0341]: the conversion in the formal part of x does not convert its type integer to the actual's type integer (LRM 6.5.7.1)
--- CHECK-NEXT: t.vhd:1859..1866: error[DT0341]: signal parameter x takes no conversion in its formal part (LRM 4.2.2.3)
--- CHECK-NEXT: t.vhd:1882..1887: error[DT0341]: file parameter f takes no conversion in its formal part (LRM 4.2.2.4)
+-- CHECK-NEXT: t.vhd:1758..1765: error[DT0341]: the conversion in the formal part of x does not take its type integer (LRM 6.5.7.1)
+-- CHECK-NEXT: t.vhd:1782..1798: error[DT0341]: the conversion in the formal part of x gives type real, not the actual's type integer (LRM 6.5.7.1)
+-- CHECK-NEXT: t.vhd:1815..1822: error[DT0341]: the conversion in the formal part of x gives type real, not the actual's type integer (LRM 6.5.7.1)
+-- CHECK-NEXT: t.vhd:1837..1844: error[DT0341]: the conversion in the formal part of x gives type real, not the actual's type integer (LRM 6.5.7.1)
+-- CHECK-NEXT: t.vhd:1861..1868: error[DT0341]: the conversion in the formal part of x does not take its type integer (LRM 6.5.7.1)
+-- CHECK-NEXT: t.vhd:1883..1890: error[DT0341]: signal parameter x takes no conversion in its formal part (LRM 4.2.2.3)
+-- CHECK-NEXT: t.vhd:1906..1911: error[DT0341]: file parameter f takes no conversion in its formal part (LRM 4.2.2.4)
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package cvt is
@@ -108,6 +109,7 @@ begin
     pout(work.cvt.to_r(x) => i);
     pout(real(x) => i);
     pi(real(x) => i);
+    pout(to_i(x) => i);
     ps(real(x) => sr);
     pf(ft(f) => tf);
     wait;

@@ -1217,15 +1217,15 @@ impl<'a> Walker<'a> {
                         continue;
                     }
                     // A specification follows the declaration of the
-                    // entity it names (LRM 7.2); labels, which statements
-                    // declare after the declarative part, excepted.
+                    // entity it names (LRM 7.2). Statement labels are
+                    // declared at the start of the declarative part, so they
+                    // precede every specification.
                     let Some(def) = item_def(self.db, arena, item) else {
                         continue;
                     };
                     if arena == self.arena
                         && item.pos > f.pos
                         && matches!(item.def, ItemDef::Decl(_))
-                        && !matches!(decl_kind(self.db, &def), Some(DeclKind::Label(_)))
                     {
                         continue;
                     }

@@ -18,11 +18,13 @@ architecture a of al is
   alias v1 is v(1);
   signal r : rec;
   alias ra is r.a;
+  alias rra is ra;
 begin
   process is
   begin
     (v(0), v1) <= bit_vector'("01");
     (r.b, ra) <= bit_vector'("011");
+    (rra, r.b) <= bit_vector'("011");
     wait;
   end process;
 end architecture;
