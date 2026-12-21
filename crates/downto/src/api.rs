@@ -141,6 +141,8 @@ impl Default for Database {
                 .ingredient::<ty::narrowed_query>()
                 .ingredient::<crate::infer::infer_arena_query>()
                 .ingredient::<crate::infer::alias_targets_query>()
+                .ingredient::<crate::eval::arena_values_query>()
+                .ingredient::<crate::eval::real_literals_query>()
                 .build(),
             executions: Arc::default(),
         }
@@ -534,5 +536,18 @@ impl Session {
     pub fn exprs(&self, bundled: bool, probe: &[&str]) -> ExprsReport {
         let probe: Vec<Name> = probe.iter().map(|n| Name::new(n)).collect();
         crate::infer::report(&self.db, self.project, bundled, &probe)
+    }
+}
+
+pub use crate::validate::{EvalMetrics, EvalReport, EvalUnit};
+
+impl Session {
+    /// Evaluate the static declarations of the host's design units: the
+    /// value of every constant, the ranges of types and subtypes and the
+    /// position numbers of physical units, with the diagnostics of every
+    /// stage up to evaluation. With `bundled`, the bundled units are
+    /// evaluated too; their diagnostics go to the `bundled` list.
+    pub fn eval(&self, bundled: bool) -> EvalReport {
+        crate::validate::report(&self.db, self.project, bundled)
     }
 }
