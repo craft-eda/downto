@@ -226,3 +226,58 @@ fn a_wide_node_finds_its_child_by_search() {
     }
     assert_eq!(declarations, 500);
 }
+
+/// A package of `n` constants, each one more than the one before, and an
+/// architecture with a case choice naming each of them and one that adds
+/// a generic to the last.
+fn constant_chain(n: usize) -> String {
+    let mut src = String::from("package p is\n  constant c0 : integer := 0;\n");
+    for i in 1..n {
+        src.push_str(&format!("  constant c{i} : integer := c{} + 1;\n", i - 1));
+    }
+    src.push_str(
+        "end package;\nentity e is\n  generic (g : integer := 1);\nend entity;\n\
+         architecture a of e is\nbegin\n  process\n    variable v : integer := 0;\n  begin\n    case v is\n",
+    );
+    for i in 0..n {
+        src.push_str(&format!("      when work.p.c{i} => null;\n"));
+    }
+    src.push_str("      when others => null;\n    end case;\n");
+    src.push_str(&format!(
+        "    case v is\n      when work.p.c{} + g => null;\n      when others => null;\n    end case;\n",
+        n - 1
+    ));
+    src.push_str("    wait;\n  end process;\nend architecture;\n");
+    src
+}
+
+/// The static class of a constant at the end of a chain is decided
+/// however long the chain is, each declaration is classified once, and
+/// the classifier's memory grows with the arena, not with its uses (LRM
+/// 9.4.2 b).
+#[test]
+fn a_chain_of_constants_is_classified_once_per_declaration() {
+    let steps = |n: usize| {
+        let src = constant_chain(n);
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.exprs(false, &[]);
+        let codes: Vec<&str> = report.types.diagnostics.iter().map(|d| d.1.code).collect();
+        // Only the choice that adds the generic is not locally static.
+        assert_eq!(codes, ["DT0386"], "{:?}", report.types.diagnostics);
+        let runs = s.take_steps();
+        (
+            runs.get("static declaration").copied().unwrap_or(0),
+            runs.get("static slot").copied().unwrap_or(0),
+        )
+    };
+    let ((decls_small, slots_small), (decls_large, slots_large)) = (steps(50), steps(1000));
+    assert_eq!(
+        decls_large - decls_small,
+        950,
+        "{decls_small} declarations classified for 50, {decls_large} for 1000"
+    );
+    assert!(
+        slots_large * 50 <= slots_small * 1000 * 2,
+        "{slots_small} slots for 50 constants, {slots_large} for 1000"
+    );
+}

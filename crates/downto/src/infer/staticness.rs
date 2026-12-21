@@ -133,7 +133,39 @@ pub fn stat_decl_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStati
     let Some(d) = crate::resolve::table_query(db, file, ast, body).find(&key) else {
         return DeclStatic::default();
     };
-    Stat::lazy(db, project, key.arena).own(d)
+    stat_arena_query(db, project, file, ast, body)
+        .get(d.0 as usize)
+        .copied()
+        .unwrap_or_default()
+}
+
+/// The classes of all declarations of an arena, classified once and in
+/// order, so that a chain of declarations costs linear work and no deep
+/// recursion. Users read one declaration through [`stat_decl_query`], which
+/// keeps them from depending on the rest.
+#[salsa::tracked(returns(clone), cycle_result = stat_arena_cycle)]
+pub fn stat_arena_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> Arc<Vec<DeclStatic>> {
+    let arena = super::join(file, unit_ast, key);
+    let mut s = Stat::lazy(db, project, arena);
+    let n = s.tree.decls.len();
+    Arc::new((0..n).map(|i| s.own(DeclId(i as u32))).collect())
+}
+
+fn stat_arena_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _file: SourceFile,
+    _unit_ast: FileAstId,
+    _key: Option<BodyKey>,
+) -> Arc<Vec<DeclStatic>> {
+    Arc::new(Vec::new())
 }
 
 fn stat_decl_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> DeclStatic {
@@ -227,6 +259,8 @@ pub(super) struct Stat<'a> {
     /// whose declarations are elaborated at each call (LRM 14.6).
     dynamic: bool,
     depth: u32,
+    /// The declarations before this one are classified.
+    next: u32,
 }
 
 fn src_clone(src: &Src) -> Src {
@@ -243,6 +277,7 @@ impl<'a> Stat<'a> {
         let (file, ast, key) = super::split(arena);
         let lang = ty::lang_items(db, project);
         let len = src.len();
+        db.note_steps("static slot", len + n);
         Self {
             db,
             project,
@@ -259,6 +294,7 @@ impl<'a> Stat<'a> {
             decls: vec![Slot::Todo; n],
             dynamic: dynamic(db, arena),
             depth: 0,
+            next: 0,
         }
     }
 
@@ -661,12 +697,25 @@ impl<'a> Stat<'a> {
 
     /// The class of declaration `d` of this arena.
     pub(super) fn own(&mut self, d: DeclId) -> DeclStatic {
+        // Classify the declarations before `d` first, in order: a
+        // declaration names earlier ones, which are then classified
+        // already, so a chain of declarations does not recurse.
+        while self.next < d.0 {
+            let i = DeclId(self.next);
+            self.next += 1;
+            self.own_one(i);
+        }
+        self.own_one(d)
+    }
+
+    fn own_one(&mut self, d: DeclId) -> DeclStatic {
         let i = d.0 as usize;
         match self.decls.get(i) {
             Some(Slot::Done(s)) => return *s,
             Some(Slot::Busy) | None => return DeclStatic::default(),
             Some(Slot::Todo) => self.decls[i] = Slot::Busy,
         }
+        self.db.note_steps("static declaration", 1);
         let s = self.compute_decl(d);
         self.decls[i] = Slot::Done(s);
         s
@@ -901,12 +950,19 @@ impl<'a> Stat<'a> {
                     if !object_alias {
                         return DeclStatic::default();
                     }
+                    // The subtype of the aliased object, which also gives
+                    // the index ranges a subtype indication leaves open
+                    // (LRM 6.6.2).
+                    let own = match self.res_decl(*target) {
+                        Some(k) => self.decl(&k).subtype,
+                        None => unknown,
+                    };
                     let seen = match subtype {
-                        Some(s) => self.subtype(*s),
-                        None => match self.res_decl(*target) {
-                            Some(k) => self.decl(&k).subtype,
-                            None => unknown,
+                        Some(s) => match self.subtype_full(*s) {
+                            (c, Open::Closed) => c,
+                            (c, _) => c.min(own),
                         },
+                        None => own,
                     };
                     let target = self.expr(*target);
                     let value = if target < Static::Global || seen == Static::Local {
@@ -1030,6 +1086,18 @@ impl<'a> Stat<'a> {
     pub(super) fn why(&mut self, e: ExprId, want: Static) -> Option<String> {
         let mut at = e;
         for _ in 0..200 {
+            // A call of a function that lowers the class by itself, as an
+            // impure method, is the reason, not its prefix.
+            let via = match self.fact(at) {
+                Fact::Typed(t) => Some(t.via.clone()),
+                _ => None,
+            };
+            if let Some(Via::Overload(ov)) = via {
+                let c = self.call(&ov);
+                if c < want && c != Static::Unknown {
+                    break;
+                }
+            }
             let next = stat_children(&self.src, at)
                 .into_iter()
                 .find(|&c| self.expr(c) < want && self.expr(c) != Static::Unknown);
@@ -1072,9 +1140,17 @@ impl<'a> Stat<'a> {
                     _ => None,
                 };
             }
-            Expr::Attribute { prefix, .. } => {
-                return match self.src.expr(*prefix) {
-                    Expr::Name(n) => Some(format!("the subtype of {n} is not locally static")),
+            Expr::Attribute {
+                prefix, designator, ..
+            } => {
+                let named = designator.as_ref().is_some_and(|d| {
+                    matches!(d.as_str(), "simple_name" | "instance_name" | "path_name")
+                });
+                return match (self.src.expr(*prefix), designator) {
+                    (Expr::Name(n), Some(d)) if named => Some(format!(
+                        "{n} is not an object of a locally static subtype, so {n}'{d} is not locally static"
+                    )),
+                    (Expr::Name(n), _) => Some(format!("the subtype of {n} is not locally static")),
                     _ => None,
                 };
             }

@@ -45,7 +45,7 @@ pub(crate) use report::arenas;
 pub use report::{ExprsReport, ExprsUnit, report};
 #[cfg(test)]
 pub(crate) use staticness::{Static, arena_static};
-pub use staticness::{report as static_report, stat_decl_query, stat_res_query};
+pub use staticness::{report as static_report, stat_arena_query, stat_decl_query, stat_res_query};
 pub use stmt::alias_query;
 
 use crate::db::{Db, Project, SourceFile};

@@ -178,7 +178,11 @@ impl Engine<'_> {
                     || (*list == ListKind::Parameter
                         && (*class == ObjectClass::Signal
                             || (*class == ObjectClass::Variable && *mode != Mode::In)));
-                if forbidden || *class == ObjectClass::File || self.stat_protected(d) {
+                if forbidden
+                    || *class == ObjectClass::File
+                    || self.stat_protected(d)
+                    || self.stat_completes(d)
+                {
                     return;
                 }
                 needs.push(Need {
@@ -219,6 +223,26 @@ impl Engine<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Whether interface object `d` is a parameter of a subprogram body
+    /// that completes a declaration, whose own copy of the default is
+    /// checked there (LRM 4.10).
+    fn stat_completes(&self, d: DeclId) -> bool {
+        let tree = super::stmt::arena_tree(self.db, self.arena);
+        let mut region = Some(tree.region_of_decl(d));
+        for _ in 0..2 {
+            let Some(r) = region else { break };
+            if let crate::hir::Owner::Decl(sub) = tree.region(r).owner {
+                let Some(k) = self.table.key(sub) else {
+                    return false;
+                };
+                let narrowed = ty::narrowed(self.db, self.project, self.arena);
+                return narrowed.specs.iter().any(|(body, _)| body == k);
+            }
+            region = tree.region(r).parent;
+        }
+        false
     }
 
     /// Whether interface object `d` is of a protected type, whose default
