@@ -13,8 +13,8 @@
 -- CHECK-NEXT: 130..131 7 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 139..140 0 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 198..225 (others => (others => '0')) : work.p.matrix
--- CHECK-NEXT: 209..224 (others => '0') : deferred (aggregate)
--- CHECK-NEXT: 220..223 '0' : deferred (aggregate)
+-- CHECK-NEXT: 209..224 (others => '0') : work.p.matrix subaggregate
+-- CHECK-NEXT: 220..223 '0' : std.standard.bit via std.standard.'0'[1]
 -- CHECK-NEXT: 254..265 m'length(2) : std.standard.integer (from universal_integer) attribute length
 -- CHECK-NEXT: 254..255 m : work.p.matrix
 -- CHECK-NEXT: 263..264 2 : universal_integer

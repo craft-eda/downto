@@ -7,10 +7,10 @@
 -- CHECK-NEXT: 64..65 0 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 69..70 3 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 163..175 (1, 2, 3, 4) : work.e(a).pins_t
--- CHECK-NEXT: 164..165 1 : deferred (aggregate)
--- CHECK-NEXT: 167..168 2 : deferred (aggregate)
--- CHECK-NEXT: 170..171 3 : deferred (aggregate)
--- CHECK-NEXT: 173..174 4 : deferred (aggregate)
+-- CHECK-NEXT: 164..165 1 : std.standard.integer (from universal_integer)
+-- CHECK-NEXT: 167..168 2 : std.standard.integer (from universal_integer)
+-- CHECK-NEXT: 170..171 3 : std.standard.integer (from universal_integer)
+-- CHECK-NEXT: 173..174 4 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 203..212 s'pins(2) : std.standard.integer attribute pins
 -- CHECK-NEXT: 210..211 2 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 239..245 s'pins : work.e(a).pins_t attribute pins

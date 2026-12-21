@@ -13,7 +13,7 @@
 -- CHECK-NEXT: 137..138 0 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 142..143 3 : std.standard.integer (from universal_integer)
 -- CHECK-NEXT: 148..165 (others => x"00") : work.p.vec
--- CHECK-NEXT: 159..164 x"00" : deferred (aggregate)
+-- CHECK-NEXT: 159..164 x"00" : std.standard.bit_vector
 -- CHECK-NEXT: 194..207 idx'base'high : std.standard.integer attribute high
 -- CHECK-NEXT: 236..252 v'element'length : std.standard.integer (from universal_integer) attribute length
 -- CHECK-NEXT: 281..297 vec'element'high : std.standard.integer attribute high
