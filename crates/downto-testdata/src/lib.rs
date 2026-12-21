@@ -107,6 +107,9 @@ fn generics(words: &[&str]) -> Result<Vec<(String, String)>, String> {
         if value.is_empty() {
             return Err(format!("malformed generic {word}: no value"));
         }
+        if value.contains('=') {
+            return Err(format!("malformed generic {word}: expected NAME=VALUE"));
+        }
         if result.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
             return Err(format!("duplicate generic {name}"));
         }
