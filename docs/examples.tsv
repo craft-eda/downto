@@ -229,6 +229,7 @@ DT-06	long_expressions_type_on_a_small_stack
 DT-04	overload_table
 DT-04	api::tests::an_unknown_operand_defers_its_whole_context
 DT-06	chosen_overloads_match_the_baseline
+DT-06	self_test_reports_the_fake_stage_as_table_and_json
 DT-05	eval
 DT-05	eval_stage_reject_cases_are_diagnosed_at_their_defect
 DT-06	corpus_evaluates_cleanly

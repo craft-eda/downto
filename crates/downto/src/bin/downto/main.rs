@@ -402,9 +402,6 @@ fn designator(text: &str) -> String {
     }
 }
 
-/// `downto types [--std=bundled|none] [--unit LIB.NAME] [--overloads NAME]...
-/// [--] [LIB=]PATH...`, and with `exprs` `downto exprs` with the same
-/// options, which prints the typed expressions instead of the declarations.
 /// What `types` prints: the declarations, the typed expressions or the
 /// evaluated declarations.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -414,6 +411,10 @@ enum Dump {
     Eval,
 }
 
+/// `downto types [--std=bundled|none] [--unit LIB.NAME] [--overloads NAME]...
+/// [--] [LIB=]PATH...`, and `downto exprs` and `downto eval` with the same
+/// options, which print the typed expressions or the evaluated declarations
+/// instead of the declarations.
 fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     let mut std = api::StdLibraries::Bundled;
     let mut filter = None;

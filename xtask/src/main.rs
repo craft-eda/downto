@@ -8,6 +8,7 @@
 //! nix shell github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#{nvc,ghdl} \
 //!   -c cargo xtask reject
 //! ```
+mod bench;
 mod bind_crosscheck;
 mod corpus;
 mod fetch_ieee;
@@ -43,6 +44,16 @@ commands:
                                       fetch the pinned IEEE sources and
                                       verify their SHA-256
   bind-crosscheck [FIXTURE ...]       compare bind fixtures with NVC and GHDL
+  bench [--runs N] [--json PATH] [STAGE ...]
+                                      build in release mode and report wall
+                                      time, lines per second and peak memory
+                                      of each stage over the bundled
+                                      libraries and the corpus (min, median
+                                      and max of N runs, default 5), and
+                                      re-analysis after a one-line edit;
+                                      --json also writes the results to PATH
+  bench --self-test [--json PATH]     measure a fake stage and check the
+                                      report shape
 
 Commands that run NVC or GHDL expect them on PATH at the pinned versions,
 for example:
@@ -64,6 +75,8 @@ fn main() {
         "reject-record" => reject_record::main(&args),
         "fetch-ieee" => fetch_ieee::main(&args),
         "bind-crosscheck" => bind_crosscheck::main(&args),
+        "bench" => bench::main(&args),
+        "bench-child" => bench::child(&args),
         "help" | "-h" | "--help" => {
             print!("{USAGE}");
             0
