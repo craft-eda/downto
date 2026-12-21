@@ -443,10 +443,10 @@ end;
 -- RUN: h2 nvc=v=100 ghdl=(rejected)
 -- UNDECIDED: 0 => std.standard.integer (from universal_integer)
 -- UNDECIDED: 3 => std.standard.integer (from universal_integer)
--- DEFERRED: 5
--- DEFERRED: 6
--- DEFERRED: 7
--- DEFERRED: 8
+-- UNDECIDED: 5 => std.standard.integer (from universal_integer)
+-- UNDECIDED: 6 => std.standard.integer (from universal_integer)
+-- UNDECIDED: 7 => std.standard.integer (from universal_integer)
+-- UNDECIDED: 8 => std.standard.integer (from universal_integer)
 -- UNDECIDED: 100 => std.standard.integer (from universal_integer)
 -- UNDECIDED: h(2) => std.standard.integer index
 -- UNDECIDED: 2 => std.standard.integer (from universal_integer)

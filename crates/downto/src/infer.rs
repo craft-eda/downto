@@ -12,12 +12,12 @@
 //!
 //! Each expression gets a [`Fact`]: its type in context with the overload
 //! or interpretation chosen, a [`Deferral`] naming the later slice that
-//! types it, or an error. Aggregates, most attributes, the actuals of
-//! port maps and of the generic maps of components, entities and blocks,
-//! protected method calls and generic types without an actual are
-//! deferred, counted and never diagnosed. The generic maps of package and
-//! subprogram instantiations are checked against their generic lists
-//! (`generic`).
+//! types it, or an error. Most attributes, the actuals of port maps and of
+//! the generic maps of components, entities and blocks, protected method
+//! calls and generic types without an actual are deferred, counted and
+//! never diagnosed. The generic maps of package and subprogram
+//! instantiations are checked against their generic lists (`generic`).
+mod aggregate;
 mod attr;
 mod engine;
 mod generic;
@@ -73,6 +73,13 @@ pub mod code {
     /// An instantiation naming a package or subprogram that is not
     /// uninstantiated.
     pub const NOT_UNINSTANTIATED: &str = "DT0354";
+    /// An aggregate that breaks the rules of its associations or choices.
+    pub const AGGREGATE: &str = "DT0319";
+    /// An allocator whose subtype indication breaks the rules of allocators.
+    pub const ALLOCATOR: &str = "DT0320";
+    /// An assignment whose target is an aggregate that breaks the rules of
+    /// aggregate targets.
+    pub const TARGET: &str = "DT0321";
 }
 
 pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {

@@ -27,12 +27,12 @@
 -- ROW: 3 @4 => std.standard.integer (from universal_integer)
 -- ROW: -4 @2 => std.standard.integer via implicit "-" [std.standard.integer] of std.standard.integer
 -- ROW: 4 @2 => std.standard.integer (from universal_integer)
--- DEFERRED: (1, 2)
--- DEFERRED: 1 @6
--- DEFERRED: 2 @2
--- DEFERRED: (3, 4)
--- DEFERRED: 3 @5
--- DEFERRED: 4 @3
+-- ROW: (1, 2) => work.e1(t).mat subaggregate
+-- ROW: 1 @6 => std.standard.integer (from universal_integer)
+-- ROW: 2 @2 => std.standard.integer (from universal_integer)
+-- ROW: (3, 4) => work.e1(t).mat subaggregate
+-- ROW: 3 @5 => std.standard.integer (from universal_integer)
+-- ROW: 4 @3 => std.standard.integer (from universal_integer)
 -- ROW: 7 @2 => std.standard.integer (from universal_integer)
 -- ROW: 0 @6 => std.standard.integer (from universal_integer)
 -- ROW: 0 @7 => std.standard.integer (from universal_integer)
@@ -379,7 +379,7 @@ end;
 -- ROW: '1' @2 => ieee.std_logic_1164.std_ulogic via ieee.std_logic_1164.'1'
 -- ROW: 0 @1 => std.standard.integer (from universal_integer)
 -- ROW: 3 @1 => std.standard.integer (from universal_integer)
--- DEFERRED: 0 @2
+-- ROW: 0 @2 => std.standard.integer (from universal_integer)
 -- ROW: 1 @1 => std.standard.integer (from universal_integer)
 -- ROW: 2 @1 => std.standard.integer (from universal_integer)
 -- ROW: a + b => std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
@@ -479,7 +479,7 @@ end;
 -- ROW: resize(a, 8) => ieee.numeric_std.unresolved_unsigned via ieee.numeric_std.resize[2]
 -- ROW: 8 @3 => std.standard.integer (from universal_integer)
 -- ROW: 1 @7 => std.standard.integer (from universal_integer)
--- DEFERRED: '0' @2
+-- ROW: '0' @2 => ieee.std_logic_1164.std_ulogic via ieee.std_logic_1164.'0'
 -- ROW: u(3 downto 0) => ieee.numeric_std.unresolved_unsigned slice
 -- ROW: 3 @7 => std.standard.integer (from universal_integer)
 -- ROW: 0 @9 => std.standard.integer (from universal_integer)
@@ -589,7 +589,7 @@ end;
 -- ROW: 3 @3 => std.standard.integer (from universal_integer)
 -- ROW: W = 8 => std.standard.boolean via implicit "=" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- ROW: 8 @2 => std.standard.integer (from universal_integer)
--- DEFERRED: '0' @1
+-- ROW: '0' @1 => ieee.std_logic_1164.std_ulogic via ieee.std_logic_1164.'0'
 -- ROW: W > 4 => std.standard.boolean via implicit ">" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- ROW: 4 @1 => std.standard.integer (from universal_integer)
 -- ROW: d(4) => ieee.std_logic_1164.std_ulogic index
@@ -698,16 +698,16 @@ end;
 -- ROW: "w=" & integer'image(W) => std.standard.string via implicit "&" [std.standard.string, std.standard.string] of std.standard.string
 -- ROW: integer'image(W) => std.standard.string attribute image
 -- ROW: note => std.standard.severity_level via std.standard.note
--- DEFERRED: l.re + r.re
--- DEFERRED: l.re @1
--- DEFERRED: l @1
--- DEFERRED: r.re @1
--- DEFERRED: r @1
--- DEFERRED: l.im + r.im
--- DEFERRED: l.im
--- DEFERRED: l @2
--- DEFERRED: r.im
--- DEFERRED: r @2
+-- ROW: l.re + r.re => std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: l.re @1 => std.standard.integer element re
+-- ROW: l @1 => work.ops.cplx
+-- ROW: r.re @1 => std.standard.integer element re
+-- ROW: r @1 => work.ops.cplx
+-- ROW: l.im + r.im => std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: l.im => std.standard.integer element im
+-- ROW: l @2 => work.ops.cplx
+-- ROW: r.im => std.standard.integer element im
+-- ROW: r @2 => work.ops.cplx
 -- ROW: l.re = r.re => std.standard.boolean via implicit "=" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- ROW: l.re @2 => std.standard.integer element re
 -- ROW: r.re @2 => std.standard.integer element re
@@ -870,8 +870,8 @@ end architecture;
 -- ROW: 0 @7 => std.standard.integer (from universal_integer)
 -- ROW: 1 @1 => std.standard.integer (from universal_integer)
 -- ROW: 4 @2 => std.standard.integer (from universal_integer)
--- DEFERRED: 0 @8
--- DEFERRED: x @1
+-- ROW: 0 @8 => std.standard.integer (from universal_integer)
+-- ROW: x @1 => std.standard.integer
 -- ROW: 8 @2 => std.standard.integer (from universal_integer)
 -- ROW: 0 @9 => std.standard.integer (from universal_integer)
 -- ROW: 0 @10 => std.standard.integer (from universal_integer)
@@ -1127,10 +1127,10 @@ end architecture;
 -- ROW: 2 @2 => std.standard.integer (from universal_integer)
 -- ROW: red @1 => work.a2(t).light via work.a2(t).red[2]
 -- ROW: red @2 => work.a2(t).color via work.a2(t).red[1]
--- DEFERRED: 1 @2
--- DEFERRED: 2 @3
--- DEFERRED: 3 @4
--- DEFERRED: 4 @1
+-- ROW: 1 @2 => std.standard.integer (from universal_integer)
+-- ROW: 2 @3 => std.standard.integer (from universal_integer)
+-- ROW: 3 @4 => std.standard.integer (from universal_integer)
+-- ROW: 4 @1 => std.standard.integer (from universal_integer)
 -- ROW: real_arr(ia) => work.a2(t).real_arr conversion
 -- ROW: word'(x"AB") => std.standard.bit_vector qualified
 -- ROW: '1' @1 => std.standard.bit via std.standard.'1'[1]
@@ -1164,10 +1164,8 @@ end architecture;
 -- ROW: true => std.standard.boolean via std.standard.true
 -- ROW: false => std.standard.boolean via std.standard.false
 -- ROW: rec'(x => 1, c => red) => work.a2(t).rec qualified
--- DEFERRED: x
--- DEFERRED: 1 @8
--- DEFERRED: c
--- DEFERRED: red @5
+-- ROW: 1 @8 => std.standard.integer (from universal_integer)
+-- ROW: red @5 => work.a2(t).color via work.a2(t).red[1]
 -- ROW: rp.all.x @1 => std.standard.integer element x
 -- ROW: rp.all @1 => work.a2(t).rec dereference
 -- ROW: 1 @9 => std.standard.integer (from universal_integer)

@@ -56,6 +56,7 @@ impl Engine<'_> {
                 if let Some(e) = init {
                     let w = self.want_of(t);
                     self.check(*e, &w);
+                    self.object_aggregate(d, *e, t);
                 }
             }
             DeclData::File {
@@ -100,6 +101,7 @@ impl Engine<'_> {
             DeclData::AttributeSpec { value, .. } => {
                 let w = self.attribute_type(d);
                 self.check(*value, &w);
+                self.attribute_aggregate(d, *value);
             }
             DeclData::Subprogram {
                 generic_map,
@@ -333,13 +335,16 @@ impl Engine<'_> {
                     self.check(*r, &t);
                 }
                 self.waveforms(value, &want);
+                self.assignment_aggregates(&stmt.kind);
             }
             StmtKind::Force { target, value, .. } | StmtKind::VariableAssign { target, value } => {
                 let want = self.target(*target);
                 self.values(value, &want);
+                self.assignment_aggregates(&stmt.kind);
             }
             StmtKind::Release { target, .. } => {
                 self.target(*target);
+                self.assignment_aggregates(&stmt.kind);
             }
             StmtKind::Call(e) => self.procedure_call(*e),
             StmtKind::InstanceOrCall(e) => {
@@ -401,6 +406,7 @@ impl Engine<'_> {
                 if let Some(e) = e {
                     let want = w.result.clone().unwrap_or(Want::Unknown);
                     self.check(*e, &want);
+                    self.return_aggregate(*e);
                 }
             }
             StmtKind::Null | StmtKind::Psl | StmtKind::Process { .. } => {}
@@ -519,6 +525,7 @@ impl Engine<'_> {
                     }
                     Some(t) => {
                         self.check(*x, &Want::Ty(t));
+                        self.choice_aggregate(*x, sel);
                     }
                 },
                 _ if self.is_range(*x) => {
