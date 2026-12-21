@@ -293,6 +293,9 @@ pub(super) struct Engine<'a> {
     meanings: HashMap<ExprId, Rc<Meaning>>,
     overloads: HashMap<(ScopeId, Pos, Name), Arc<Overloads>>,
     defaults: HashMap<DeclKey, Rc<Vec<bool>>>,
+    /// What each type is in the rules of protected types and pure
+    /// functions, decided once per type.
+    pub(super) forbidden: HashMap<Ty, Option<super::protected::Forbidden>>,
     pub out: Inferred,
     /// The scope and position of the expression being typed.
     pub place: (ScopeId, Pos),
@@ -345,6 +348,7 @@ impl<'a> Engine<'a> {
             lang: ty::lang_items(db, project),
             table,
             defs: HashMap::new(),
+            forbidden: HashMap::new(),
             elements_by_name: HashMap::new(),
             sets: vec![None; n],
             interps: HashMap::new(),

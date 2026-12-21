@@ -16,7 +16,7 @@ impl Engine<'_> {
         let Some(DeclTy::Subprogram(profile)) = types.get(d.0 as usize) else {
             return;
         };
-        let Some(r) = profile.result.clone() else {
+        let Some(r) = profile.result.as_ref() else {
             return;
         };
         let what = match self.prot_forbidden(&r.base) {

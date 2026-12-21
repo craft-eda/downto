@@ -283,3 +283,41 @@ fn a_chain_of_constants_is_classified_once_per_declaration() {
         "{reads_small} reads for 50 constants, {reads_large} for 1000"
     );
 }
+
+/// A package of `n` pure functions that each return a record of many
+/// elements, none of an access type.
+fn record_functions(n: usize) -> String {
+    let mut src = String::from("package p is\n  type r is record\n");
+    for i in 0..40 {
+        src.push_str(&format!("    f{i} : integer;\n"));
+    }
+    src.push_str("  end record;\n");
+    for j in 0..n {
+        src.push_str(&format!("  function g{j} return r;\n"));
+    }
+    src.push_str("end package;\n");
+    src
+}
+
+/// Whether a pure function returns a value with an access subelement (LRM
+/// 4.2.1) is decided once per result type, without copying the type's
+/// definition for each function.
+#[test]
+fn the_result_of_a_pure_function_is_checked_once_per_type() {
+    let runs = |n: usize| {
+        let src = record_functions(n);
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.types(false, &[]);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        s.take_executions()
+    };
+    let (small, large) = (runs(10), runs(200));
+    let count = |r: &downto::api::Executions| r.get("record_def_copy").copied().unwrap_or(0);
+    assert_eq!(
+        count(&small),
+        count(&large),
+        "record definitions copied for 10 functions: {}, for 200: {}",
+        count(&small),
+        count(&large)
+    );
+}

@@ -124,6 +124,7 @@ impl Engine<'_> {
 
 /// What a type is in the rules of protected types: of an access or file
 /// type, or a composite with an access subelement.
+#[derive(Clone, Copy)]
 pub(super) enum Forbidden {
     Access,
     File,
@@ -249,13 +250,19 @@ impl Engine<'_> {
 
     /// Whether `t` is of a kind a method may not take (LRM 5.6.2).
     pub(super) fn prot_forbidden(&mut self, t: &Ty) -> Option<Forbidden> {
-        match self.class(t)? {
-            Class::Access => Some(Forbidden::Access),
-            Class::File => Some(Forbidden::File),
-            _ => self
+        if let Some(f) = self.forbidden.get(t) {
+            return *f;
+        }
+        let f = match self.class(t) {
+            None => None,
+            Some(Class::Access) => Some(Forbidden::Access),
+            Some(Class::File) => Some(Forbidden::File),
+            Some(_) => self
                 .prot_has_access(t, 0)
                 .then_some(Forbidden::AccessElement),
-        }
+        };
+        self.forbidden.insert(t.clone(), f);
+        f
     }
 
     /// Whether a composite type has a subelement of an access type.
@@ -263,12 +270,12 @@ impl Engine<'_> {
         if depth > 32 {
             return false;
         }
-        let Some(def) = self.def(t) else {
+        let Some(def) = self.shared_def(t) else {
             return false;
         };
-        let parts: Vec<Ty> = match def.kind {
-            TypeKind::Array { element, .. } => vec![element.base],
-            TypeKind::Record { fields } => fields.into_iter().map(|(_, s)| s.base).collect(),
+        let parts: Vec<&Ty> = match &def.kind {
+            TypeKind::Array { element, .. } => vec![&element.base],
+            TypeKind::Record { fields } => fields.iter().map(|(_, s)| &s.base).collect(),
             _ => return false,
         };
         parts
