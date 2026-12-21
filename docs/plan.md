@@ -12,7 +12,7 @@ Downto grows as a pipeline of stages. Each stage has a printer, a CLI action and
 | bind | `downto bind` | Scopes and visibility: declarative regions, use clauses, selected and expanded names, homographs, overloadable declarations, labels, component and library lookup | Every name in the corpus links to a declaration or carries a diagnostic. Navigation agrees with the dump |
 | types | `downto types`, `downto exprs`, `downto check` | Nominal types, subtypes and constraints, overload resolution in both directions, aggregates, attributes, conversions, staticness, implicit operators, STD and IEEE packages compiled from source | The corpus checks cleanly. Each rejection class has a negative fixture with both sites |
 | eval | `downto eval` | Static and elaboration-time evaluation: expressions, constrained subtypes, sequential IR, interpreter for functions and procedures, limits | A loop-based clog2 computes a 10-bit address for depth 1024. Limits and failures have source-linked diagnostics |
-| elab | `downto elab` | Binding, generics, port associations, hierarchy, generates, configurations, blocks, processes and drivers | Every corpus top elaborates. Two identical children have separate identities. Fresh and incremental dumps agree |
+| elab | `downto elab` | Binding, generics, port associations, hierarchy, generates, configurations, blocks, processes and drivers | Every corpus top elaborates. Two identical children have separate identities. Fresh and incremental dumps agree. Initial values in generated blocks, subprograms and protected objects, and the defaults of unassociated generics, ports and parameters, are checked where they are elaborated or used |
 | conform | – | Differential conformance and performance | Hierarchy, generic values and port bounds for every corpus top agree with pinned NVC and GHDL. Disagreements are recorded for standards review. Benchmarks report throughput and memory |
 | serve | `downto lsp` | Language server over the same queries | Diagnostics, definition, references and hover agree with batch output after every edit |
 
@@ -34,6 +34,7 @@ The reject corpus in `crates/downto/tests/reject/` holds small, realistic design
   - Every case and twin parses cleanly and reprints exactly.
   - Each semantic stage adds one gate: downto rejects every case of that stage on the recorded line, and accepts its twin without a diagnostic.
   - The types gate lists the cases that declaration and expression typing reject on their line, with no cascade. The list grows as typing takes on aggregates, associations, attributes and statement checks, until it holds every types-stage case.
+  - The eval gate lists the cases that static evaluation rejects on their line or a recorded site. It holds the cases that need only operators, conversions and attributes; it grows with aggregate values, case choice checks, staticness rules and function calls, until it holds every eval-stage case.
 
 Edit sequences compare incremental results with a fresh run at every stage that has a printer. Fuzzing targets the lexer and parser for losslessness and termination.
 
