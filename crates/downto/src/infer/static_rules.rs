@@ -20,8 +20,8 @@ use super::engine::{Engine, Src};
 use super::model::Issue;
 use super::staticness::{Stat, Static};
 use crate::hir::{
-    Choice, DeclData, DeclId, DeclKind, Expr, ExprId, StmtKind, TypeDef as HirTypeDef, Values,
-    Waveforms,
+    Choice, Decl, DeclData, DeclId, DeclKind, Entities, EntityClass, Expr, ExprId, ListKind, Mode,
+    ObjectClass, StmtKind, TypeDef as HirTypeDef, Values, Waveforms,
 };
 use crate::resolve::{Def, Res};
 use crate::ty::{self, Class, DeclTy};
@@ -43,8 +43,9 @@ impl Engine<'_> {
         let tree = super::stmt::arena_tree(self.db, self.arena);
         for (i, decl) in tree.decls.iter().enumerate() {
             let d = DeclId(i as u32);
-            self.stat_decl(d, &decl.kind, &mut needs);
+            self.stat_decl(d, decl, &mut needs);
         }
+        self.stat_exprs(&mut needs);
         if let Src::Body(body) = &self.src {
             let body = body.clone();
             for s in &body.stmts {
@@ -100,8 +101,8 @@ impl Engine<'_> {
         self.out.issues.extend(issues);
     }
 
-    fn stat_decl(&mut self, d: DeclId, kind: &DeclKind, needs: &mut Vec<Need>) {
-        match (kind, self.src.decl(d).clone()) {
+    fn stat_decl(&mut self, d: DeclId, decl: &Decl, needs: &mut Vec<Need>) {
+        match (&decl.kind, self.src.decl(d).clone()) {
             (DeclKind::Type(_), DeclData::Type(HirTypeDef::Range(e) | HirTypeDef::Physical(e))) => {
                 let class = self.table.key(d).cloned().and_then(|k| {
                     match ty::decl_type(self.db, self.project, &k) {
@@ -156,7 +157,154 @@ impl Engine<'_> {
                 what: "the time of a disconnection specification",
                 clause: "7.4, 9.4",
             }),
+            // The default of an interface object is a static expression
+            // (LRM 6.5.2, 9.4); a default the declaration cannot have at all
+            // is reported as such (DT0387, DT0389).
+            (
+                DeclKind::InterfaceObject {
+                    list, class, mode, ..
+                },
+                DeclData::Object { init: Some(x), .. },
+            ) => {
+                let forbidden = *mode == Mode::Linkage
+                    || (*list == ListKind::Parameter
+                        && (*class == ObjectClass::Signal
+                            || (*class == ObjectClass::Variable && *mode != Mode::In)));
+                if forbidden || *class == ObjectClass::File || self.stat_protected(d) {
+                    return;
+                }
+                needs.push(Need {
+                    e: x,
+                    want: Static::Global,
+                    range: false,
+                    what: "the default expression of an interface object",
+                    clause: "6.5.2, 9.4",
+                });
+            }
+            // The value of an attribute of a design unit, and of 'FOREIGN of
+            // a subprogram, is locally static (LRM 7.2).
+            (
+                DeclKind::AttributeSpec { class, entities },
+                DeclData::AttributeSpec { value, .. },
+            ) => {
+                let name = decl.name.clone();
+                let unit = matches!(
+                    class,
+                    Some(
+                        EntityClass::Entity
+                            | EntityClass::Architecture
+                            | EntityClass::Configuration
+                    )
+                ) || (*class == Some(EntityClass::Package)
+                    && self.stat_package_unit(d, entities));
+                let foreign = name.as_ref().is_some_and(|n| n.as_str() == "foreign")
+                    && matches!(class, Some(EntityClass::Function | EntityClass::Procedure));
+                if unit || foreign {
+                    needs.push(Need {
+                        e: value,
+                        want: Static::Local,
+                        range: false,
+                        what: "the value of this attribute specification",
+                        clause: "7.2, 9.4.2",
+                    });
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Whether interface object `d` is of a protected type, whose default
+    /// is reported as such (DT0387).
+    fn stat_protected(&self, d: DeclId) -> bool {
+        let Some(k) = self.table.key(d) else {
+            return false;
+        };
+        ty::decl_type(self.db, self.project, k)
+            .subtype()
+            .and_then(|s| ty::type_def(self.db, self.project, &s.base))
+            .is_some_and(|t| t.class() == Class::Protected)
+    }
+
+    /// Whether attribute specification `d` of class package decorates the
+    /// package declared as the design unit it appears in (LRM 7.2).
+    fn stat_package_unit(&self, d: DeclId, entities: &Entities) -> bool {
+        let crate::resolve::Arena::Unit(u) = self.arena else {
+            return false;
+        };
+        let tree = super::stmt::arena_tree(self.db, self.arena);
+        if tree.region(tree.region_of_decl(d)).parent.is_some() {
+            return false;
+        }
+        let Some(id) = crate::resolve::unit_id(self.db, u) else {
+            return false;
+        };
+        if id.kind != crate::index::UnitKind::Package {
+            return false;
+        }
+        match entities {
+            Entities::List(list) => list
+                .iter()
+                .any(|(n, _)| n.as_ref().is_some_and(|n| *n == id.primary)),
+            _ => true,
+        }
+    }
+
+    /// The parameters of the predefined attributes that LRM 16.2 requires
+    /// to be static, and the generate indexes of external names (LRM 8.7).
+    fn stat_exprs(&mut self, needs: &mut Vec<Need>) {
+        for i in 0..self.src.len() {
+            let e = ExprId(i as u32);
+            match self.src.expr(e) {
+                Expr::Apply { prefix, args } => {
+                    let Expr::Attribute {
+                        designator: Some(n),
+                        ..
+                    } = self.src.expr(*prefix)
+                    else {
+                        continue;
+                    };
+                    if !matches!(self.res.get(prefix), Some(Res::PredefinedAttribute)) {
+                        continue;
+                    }
+                    let (want, what, clause) = match n.as_str() {
+                        "left" | "right" | "high" | "low" | "range" | "reverse_range"
+                        | "length" | "ascending" => (
+                            Static::Local,
+                            "the dimension of an array attribute",
+                            "16.2.3, 9.4.2",
+                        ),
+                        "stable" | "quiet" | "delayed" => (
+                            Static::Global,
+                            "the time of a signal attribute",
+                            "16.2.4, 9.4",
+                        ),
+                        _ => continue,
+                    };
+                    for a in args.iter() {
+                        if let crate::hir::Actual::Expr(x) = a.actual {
+                            needs.push(Need {
+                                e: x,
+                                want,
+                                range: false,
+                                what,
+                                clause,
+                            });
+                        }
+                    }
+                }
+                Expr::External { path, .. } => {
+                    for x in path.segments.iter().filter_map(|s| s.index) {
+                        needs.push(Need {
+                            e: x,
+                            want: Static::Global,
+                            range: false,
+                            what: "the generate index of an external name",
+                            clause: "8.7, 9.4",
+                        });
+                    }
+                }
+                _ => {}
+            }
         }
     }
 

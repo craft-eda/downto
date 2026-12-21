@@ -113,6 +113,11 @@ pub(crate) struct Ev<'a> {
     /// Per declaration, why its elaboration depends on more than the
     /// elaboration of its design unit; see [`conditional`].
     conditional: Vec<Option<Why>>,
+    /// Per declaration of this arena, whether it is a type or subtype
+    /// whose evaluation met a globally static part, as a bound of type
+    /// TIME: such a subtype is not locally static (LRM 9.4.2), and neither
+    /// is a primary that reads it.
+    pub(super) global_subtypes: Vec<bool>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -150,13 +155,16 @@ impl<'a> Ev<'a> {
             issues: Vec::new(),
             global: false,
             conditional,
+            global_subtypes: Vec::new(),
         }
     }
 
     /// An evaluator that computes the arena's declarations on demand.
     pub(super) fn lazy(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
         let n = arena_parts(db, arena).tree().decls.len();
-        Self::base(db, project, arena, Own::Lazy(vec![Slot::Todo; n]))
+        let mut ev = Self::base(db, project, arena, Own::Lazy(vec![Slot::Todo; n]));
+        ev.global_subtypes = vec![false; n];
+        ev
     }
 
     /// An evaluator over an arena whose declarations are evaluated.
@@ -234,17 +242,30 @@ impl<'a> Ev<'a> {
             let Some(d) = self.table.find(key) else {
                 return DeclVal::Deferred(Why::Typing);
             };
-            return self.own_decl(d);
+            let v = self.own_decl(d);
+            let global = match &self.own {
+                Own::Done(values) => values.global_subtypes.get(d.0 as usize),
+                Own::Lazy(_) => self.global_subtypes.get(d.0 as usize),
+            };
+            if global == Some(&true) {
+                self.global = true;
+            }
+            return v;
         }
         let values = super::arena_values(self.db, self.project, key.arena);
         let (file, ast, k) = crate::infer::split(key.arena);
         let table = table_query(self.db, file, ast, k);
         match table.find(key) {
-            Some(d) => values
-                .decls
-                .get(d.0 as usize)
-                .cloned()
-                .unwrap_or(DeclVal::Deferred(Why::Typing)),
+            Some(d) => {
+                if values.global_subtypes.get(d.0 as usize) == Some(&true) {
+                    self.global = true;
+                }
+                values
+                    .decls
+                    .get(d.0 as usize)
+                    .cloned()
+                    .unwrap_or(DeclVal::Deferred(Why::Typing))
+            }
             None => DeclVal::Deferred(Why::Typing),
         }
     }
@@ -263,6 +284,12 @@ impl<'a> Ev<'a> {
         }
         let outer = std::mem::replace(&mut self.global, false);
         let v = self.compute_decl(d);
+        if self.global
+            && matches!(v, DeclVal::Subtype(Ok(_)))
+            && let Some(g) = self.global_subtypes.get_mut(i)
+        {
+            *g = true;
+        }
         self.global = outer;
         if let Own::Lazy(slots) = &mut self.own {
             slots[i] = Slot::Done(v.clone());

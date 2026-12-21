@@ -12,7 +12,7 @@ use super::engine::{Engine, Meaning, Want};
 use super::model::{DeclIssue, Fact};
 use super::stmt::Tree;
 use crate::hir::{
-    DeclId, DeclKind, Expr, ExprId, ItemTree, ObjectClass, Owner as RegionOwner, RegionId,
+    DeclId, DeclKind, Expr, ExprId, ItemTree, ObjectClass, Owner as RegionOwner, Purity, RegionId,
     TypeKind as HirTypeKind,
 };
 use crate::resolve::{Container, Def, Res};
@@ -124,7 +124,7 @@ impl Engine<'_> {
 
 /// What a type is in the rules of protected types: of an access or file
 /// type, or a composite with an access subelement.
-enum Forbidden {
+pub(super) enum Forbidden {
     Access,
     File,
     AccessElement,
@@ -138,8 +138,23 @@ impl Engine<'_> {
         for (i, decl) in tree.decls.iter().enumerate() {
             let d = DeclId(i as u32);
             match &decl.kind {
-                DeclKind::Subprogram { function, .. } => {
+                DeclKind::Subprogram {
+                    function, purity, ..
+                } => {
                     let region = tree.region_of_decl(d);
+                    let method = matches!(
+                        tree.region(region).owner,
+                        RegionOwner::Decl(owner) if matches!(
+                            tree.decl(owner).kind,
+                            DeclKind::Type(HirTypeKind::Protected)
+                        )
+                    );
+                    if !method {
+                        if *function && *purity != Some(Purity::Impure) {
+                            self.acc_pure_result(types, d);
+                        }
+                        continue;
+                    }
                     let RegionOwner::Decl(owner) = tree.region(region).owner else {
                         continue;
                     };
@@ -233,7 +248,7 @@ impl Engine<'_> {
     }
 
     /// Whether `t` is of a kind a method may not take (LRM 5.6.2).
-    fn prot_forbidden(&mut self, t: &Ty) -> Option<Forbidden> {
+    pub(super) fn prot_forbidden(&mut self, t: &Ty) -> Option<Forbidden> {
         match self.class(t)? {
             Class::Access => Some(Forbidden::Access),
             Class::File => Some(Forbidden::File),

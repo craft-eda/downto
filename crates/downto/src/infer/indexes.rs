@@ -3,8 +3,9 @@
 //! with a record element in a bound (LRM 5.3.2.2): the type stage leaves
 //! them open, typing the declaration finds their type, and indexed names
 //! and slices of the array type then use it.
+use super::code;
 use super::engine::Engine;
-use crate::hir::DeclId;
+use crate::hir::{DeclId, ExprId};
 use crate::ty::{Subtype, Ty, TypeDef, TypeKind};
 
 impl Engine<'_> {
@@ -56,5 +57,34 @@ impl Engine<'_> {
             self.idx_local.entry(k.clone()).or_default().push((n, ty));
             self.forget_def(&Ty::Decl(k));
         }
+    }
+}
+
+impl Engine<'_> {
+    /// Report range `e` when its bounds fit more than one type and nothing
+    /// else gives it one (LRM 5.3.2.2, 12.5).
+    pub(super) fn idx_ambiguous(&mut self, e: ExprId, left: ExprId, right: ExprId) {
+        let (l, r) = (self.cands(left), self.cands(right));
+        if l.any || r.any {
+            return;
+        }
+        let mut options: Vec<Ty> = Vec::new();
+        for t in l.tys.iter().chain(&r.tys).cloned().collect::<Vec<_>>() {
+            if !options.contains(&t) && self.accepts(&l, &t) && self.accepts(&r, &t) {
+                options.push(t);
+            }
+        }
+        if options.len() < 2 {
+            return;
+        }
+        let names: Vec<String> = options.iter().map(|t| self.ty_name(t)).collect();
+        self.issue(
+            code::AMBIGUOUS,
+            e,
+            format!(
+                "the bounds of this range fit more than one type ({}): a discrete range must have one (LRM 5.3.2.2)",
+                names.join(", ")
+            ),
+        );
     }
 }

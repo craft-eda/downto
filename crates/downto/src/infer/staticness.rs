@@ -3,31 +3,30 @@
 //! rules of the language and independently of whether evaluation can
 //! compute a value.
 //!
-//! [`arena_static`] classifies every expression and every declaration of an
-//! arena: for a declaration the class of its name as a primary (a constant,
-//! a generic, an alias, a literal) and the class of its subtype. It reads
-//! the facts expression typing committed and name resolution, and reads
-//! other arenas only through their own classification, so an edit inside a
-//! body reclassifies that body alone. Where typing deferred an expression,
-//! or a rule depends on something this stage does not follow (an instance's
-//! actuals, a user-defined attribute's specification, an external name),
-//! the class is [`Static::Unknown`], which no rule ever reports.
+//! Classification is demand-driven. [`Stat`] classifies the expressions of
+//! one arena as a rule asks for them, and reads a declaration of another
+//! arena through [`stat_decl_query`], keyed by the declaration, so an edit
+//! of a package that leaves the class of a constant unchanged retypes none
+//! of its users. Where typing deferred an expression, or a rule depends on
+//! something this stage does not follow (an instance's actuals, a
+//! user-defined attribute's specification, an external name), the class
+//! is [`Static::Unknown`], which no rule ever reports.
 //!
-//! Static evaluation reads [`arena_static`] to tell a locally static
-//! constant from a globally static one, so the two stages agree by
-//! construction; a test checks that evaluation computes no value for a
-//! constant whose name this classification calls not static.
+//! Static evaluation keeps its own rule for counting a value as globally
+//! static and does not read this classification; a test checks that the
+//! two agree on every constant evaluation computes.
 use super::engine::Src;
-use super::model::{Fact, Via};
+use super::model::{Fact, Inferred, Via};
 use super::stmt::{Tree, arena_tree, kind_of};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
     self, BodyId, BodyKey, Constraint, DeclData, DeclId, DeclKind, Expr, ExprId, Index, ListKind,
-    Literal, Purity, TypeDef as HirTypeDef,
+    Literal, ObjectClass, Purity, TypeDef as HirTypeDef,
 };
 use crate::index::FileAstId;
 use crate::resolve::{Arena, DeclKey, Def, Res, Site};
-use crate::ty::{self, DeclTy, Lang, Overload, Ty};
+use crate::ty::{self, Class, DeclTy, Lang, Overload, Ty};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -58,65 +57,103 @@ impl Static {
             Self::Local => "local",
         }
     }
+
+    /// The class `required` names in a message.
+    pub(super) fn required(self) -> &'static str {
+        match self {
+            Self::Local => "locally static",
+            _ => "static",
+        }
+    }
 }
 
-/// The static class of a declaration: of its name as a primary, and of its
-/// subtype or, for a type or subtype declaration, of the subtype it
-/// declares.
+/// How far a subtype is from fully constrained (LRM 5.1). A subtype that
+/// is not fully constrained is neither a locally nor a globally static
+/// subtype (LRM 9.4.2, 9.4.3); an object of one takes its constraints from
+/// elsewhere.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Open {
+    #[default]
+    Closed,
+    /// An array type whose index ranges are not given.
+    Index,
+    /// A composite type with an element that is not fully constrained.
+    Deep,
+}
+
+/// The static class of a declaration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct DeclStatic {
+    /// Of its name as a primary: a constant, generic, alias, literal or
+    /// unit, or of a call of the function it declares.
     pub value: Static,
+    /// Of its subtype: for an object the subtype it has, its constraints
+    /// taken from its initial value where its declared subtype leaves them
+    /// open; for a type or subtype declaration the subtype it declares.
     pub subtype: Static,
+    /// Whether the subtype a type or subtype declaration declares is fully
+    /// constrained.
+    pub open: Open,
+    /// As the prefix of a predefined attribute: `Local` for a locally
+    /// static subtype or an object of one (LRM 9.4.2 f, g), `Global` for
+    /// another prefix appropriate for a globally static attribute (LRM
+    /// 9.4.3), `Unknown` otherwise.
+    pub prefix: Static,
 }
 
-/// The static classes of every expression and declaration of an arena.
+/// The static classes of every expression and declaration of an arena,
+/// for `downto static` and the tests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ArenaStatic {
     pub exprs: Vec<Static>,
     pub decls: Vec<DeclStatic>,
 }
 
-/// Classify the expressions and declarations of an arena.
-pub fn arena_static(db: &dyn Db, project: Project, arena: Arena) -> Arc<ArenaStatic> {
-    let (file, ast, key) = super::split(arena);
-    arena_static_query(db, project, file, ast, key)
+/// Classify every expression and declaration of an arena.
+pub fn arena_static(db: &dyn Db, project: Project, arena: Arena) -> ArenaStatic {
+    let mut s = Stat::lazy(db, project, arena);
+    let exprs = (0..s.src.len()).map(|i| s.expr(ExprId(i as u32))).collect();
+    let decls = (0..s.tree.decls.len())
+        .map(|i| s.own(DeclId(i as u32)))
+        .collect();
+    ArenaStatic { exprs, decls }
 }
 
-#[salsa::tracked(returns(clone), cycle_result = arena_static_cycle)]
-pub fn arena_static_query(
+/// The class of one declaration of any arena. Its users depend on this
+/// value alone, not on the rest of its arena.
+#[salsa::tracked(returns(clone), cycle_result = stat_decl_cycle)]
+pub fn stat_decl_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
+    db.note_execution("stat_decl");
+    // A generic of an instance has the class of its actual (LRM 9.4.2 c),
+    // which is not followed here.
+    if key.instance.is_some() {
+        return DeclStatic::default();
+    }
+    let (file, ast, body) = super::split(key.arena);
+    let Some(d) = crate::resolve::table_query(db, file, ast, body).find(&key) else {
+        return DeclStatic::default();
+    };
+    Stat::lazy(db, project, key.arena).own(d)
+}
+
+fn stat_decl_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> DeclStatic {
+    DeclStatic::default()
+}
+
+/// The resolution of each name expression of an arena, narrowed by
+/// profile, as expression typing reads it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StatRes(HashMap<ExprId, Res>);
+
+#[salsa::tracked(returns(clone))]
+pub fn stat_res_query(
     db: &dyn Db,
     project: Project,
     file: SourceFile,
     unit_ast: FileAstId,
     key: Option<BodyKey>,
-) -> Arc<ArenaStatic> {
-    db.note_execution("arena_static");
+) -> Arc<StatRes> {
     let arena = super::join(file, unit_ast, key);
-    let inferred = super::infer_arena(db, project, arena);
-    let res = resolution(db, project, arena);
-    let src = source(db, arena);
-    let mut s = Stat::new(db, project, arena, &src, &inferred.facts, &res);
-    let exprs = (0..src.len()).map(|i| s.expr(ExprId(i as u32))).collect();
-    let decls = (0..s.tree.decls.len())
-        .map(|i| s.own(DeclId(i as u32)))
-        .collect();
-    Arc::new(ArenaStatic { exprs, decls })
-}
-
-fn arena_static_cycle(
-    _db: &dyn Db,
-    _id: salsa::Id,
-    _project: Project,
-    _file: SourceFile,
-    _unit_ast: FileAstId,
-    _key: Option<BodyKey>,
-) -> Arc<ArenaStatic> {
-    Arc::default()
-}
-
-/// The resolution of each name expression of an arena, narrowed by
-/// profile, as expression typing reads it.
-pub(super) fn resolution(db: &dyn Db, project: Project, arena: Arena) -> HashMap<ExprId, Res> {
     let resolved = ty::narrowed(db, project, arena);
     let mut res = HashMap::new();
     for u in &resolved.uses {
@@ -126,10 +163,10 @@ pub(super) fn resolution(db: &dyn Db, project: Project, arena: Arena) -> HashMap
             res.entry(*e).or_insert_with(|| u.res.clone());
         }
     }
-    res
+    Arc::new(StatRes(res))
 }
 
-pub(super) fn source(db: &dyn Db, arena: Arena) -> Src {
+fn stat_source(db: &dyn Db, arena: Arena) -> Src {
     match arena {
         Arena::Unit(u) => Src::Unit(hir::decl_exprs(db, u)),
         Arena::Body(b) => Src::Body(hir::body(db, b)),
@@ -169,14 +206,18 @@ const STATIC_PACKAGES: &[&str] = &[
     "numeric_std_unsigned",
 ];
 
-/// The classifier of one arena, on the facts of its expression typing.
+/// The classifier of one arena. Expression typing hands it its facts and
+/// resolution; for another arena they are read only once a rule needs
+/// them.
 pub(super) struct Stat<'a> {
     db: &'a dyn Db,
     project: Project,
     arena: Arena,
-    src: &'a Src,
-    facts: &'a [Fact],
-    res: &'a HashMap<ExprId, Res>,
+    src: Src,
+    facts: Option<&'a [Fact]>,
+    lazy_facts: OnceCell<Arc<Inferred>>,
+    res: Option<&'a HashMap<ExprId, Res>>,
+    lazy_res: OnceCell<Arc<StatRes>>,
     tree: Tree,
     table: Arc<crate::resolve::Table>,
     time: Option<Ty>,
@@ -188,39 +229,92 @@ pub(super) struct Stat<'a> {
     depth: u32,
 }
 
+fn src_clone(src: &Src) -> Src {
+    match src {
+        Src::Unit(u) => Src::Unit(u.clone()),
+        Src::Body(b) => Src::Body(b.clone()),
+    }
+}
+
 impl<'a> Stat<'a> {
-    pub(super) fn new(
-        db: &'a dyn Db,
-        project: Project,
-        arena: Arena,
-        src: &'a Src,
-        facts: &'a [Fact],
-        res: &'a HashMap<ExprId, Res>,
-    ) -> Self {
+    fn base(db: &'a dyn Db, project: Project, arena: Arena, src: Src) -> Self {
         let tree = arena_tree(db, arena);
         let n = tree.decls.len();
         let (file, ast, key) = super::split(arena);
         let lang = ty::lang_items(db, project);
+        let len = src.len();
         Self {
             db,
             project,
             arena,
             src,
-            facts,
-            res,
+            facts: None,
+            lazy_facts: OnceCell::new(),
+            res: None,
+            lazy_res: OnceCell::new(),
             tree,
             table: crate::resolve::table_query(db, file, ast, key),
             time: lang.key(Lang::Time).map(|k| Ty::Decl(k.clone())),
-            exprs: vec![None; src.len()],
+            exprs: vec![None; len],
             decls: vec![Slot::Todo; n],
             dynamic: dynamic(db, arena),
             depth: 0,
         }
     }
 
+    /// A classifier over the facts expression typing is committing.
+    pub(super) fn new(
+        db: &'a dyn Db,
+        project: Project,
+        arena: Arena,
+        src: &Src,
+        facts: &'a [Fact],
+        res: &'a HashMap<ExprId, Res>,
+    ) -> Self {
+        let mut s = Self::base(db, project, arena, src_clone(src));
+        s.facts = Some(facts);
+        s.res = Some(res);
+        s
+    }
+
+    /// A classifier that reads the typing of its arena when it needs it.
+    fn lazy(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+        Self::base(db, project, arena, stat_source(db, arena))
+    }
+
     fn fact(&self, e: ExprId) -> &Fact {
         static NONE: Fact = Fact::None;
-        self.facts.get(e.0 as usize).unwrap_or(&NONE)
+        let facts = match self.facts {
+            Some(f) => f,
+            None => {
+                &self
+                    .lazy_facts
+                    .get_or_init(|| super::infer_arena(self.db, self.project, self.arena))
+                    .facts
+            }
+        };
+        facts.get(e.0 as usize).unwrap_or(&NONE)
+    }
+
+    fn res(&self, e: ExprId) -> Option<&Res> {
+        let map = match self.res {
+            Some(r) => r,
+            None => {
+                let (file, ast, key) = super::split(self.arena);
+                &self
+                    .lazy_res
+                    .get_or_init(|| stat_res_query(self.db, self.project, file, ast, key))
+                    .0
+            }
+        };
+        map.get(&e)
+    }
+
+    fn res_decl(&self, e: ExprId) -> Option<DeclKey> {
+        match self.res(e) {
+            Some(Res::Def(Def::Decl(k))) => Some(k.clone()),
+            _ => None,
+        }
     }
 
     /// The static class of expression `e` of this arena.
@@ -283,9 +377,8 @@ impl<'a> Stat<'a> {
             }
             Expr::Attribute { .. } => self.attribute(e, &[]),
             Expr::Apply { prefix, args } => {
+                let params: Vec<ExprId> = args.iter().filter_map(|a| actual(&a.actual)).collect();
                 if let Expr::Attribute { .. } = self.src.expr(prefix) {
-                    let params: Vec<ExprId> =
-                        args.iter().filter_map(|a| actual(&a.actual)).collect();
                     let s = self.attribute(prefix, &params);
                     // 'VALUE of TIME, whose result is of type TIME, is not
                     // locally static (LRM 9.4.2 g).
@@ -301,12 +394,10 @@ impl<'a> Stat<'a> {
                     }
                     return s;
                 }
-                let params: Vec<ExprId> = args.iter().filter_map(|a| actual(&a.actual)).collect();
                 match via {
+                    // A function call, a method call included (LRM 9.4.2
+                    // e, 9.4.3 i).
                     Some(Via::Overload(ov)) => {
-                        if self.method(prefix) {
-                            return Static::None;
-                        }
                         let s = self.call(&ov);
                         self.all(params, s)
                     }
@@ -318,7 +409,7 @@ impl<'a> Stat<'a> {
                     }
                     // A type conversion (LRM 9.4.2 j, 9.4.3 o).
                     Some(Via::Conversion) => {
-                        let s = self.mark(prefix);
+                        let s = self.operand_mark(prefix);
                         self.all(params, s)
                     }
                     _ => Static::Unknown,
@@ -327,7 +418,7 @@ impl<'a> Stat<'a> {
             Expr::External { .. } => Static::Unknown,
             // A qualified expression (LRM 9.4.2 i, 9.4.3 n).
             Expr::Qualified { mark, operand } => {
-                let s = self.mark(mark);
+                let s = self.operand_mark(mark);
                 self.all([operand], s)
             }
             // An allocator is at best globally static (LRM 9.4.3 p, q).
@@ -382,60 +473,18 @@ impl<'a> Stat<'a> {
         }
     }
 
-    /// Whether the applied name `prefix` is a method of a protected type,
-    /// whose call reads the object it is selected from.
-    fn method(&self, prefix: ExprId) -> bool {
-        matches!(
-            self.res.get(&prefix),
-            Some(Res::Deferred(crate::resolve::Defer::Field))
-        )
-    }
-
-    /// A call of a function or an operator, or an enumeration literal: an
-    /// implicitly defined operation or one of the IEEE packages of LRM
-    /// 9.4.2 e is locally static, a pure function globally static (LRM
-    /// 9.4.3 i), an impure function not static.
+    /// A call of a function or an operator, or an enumeration literal or
+    /// unit: the class of the declaration it names.
     fn call(&mut self, ov: &Overload) -> Static {
-        let k = match ov {
-            Overload::Implicit(..) => return Static::Local,
-            Overload::Decl(k) => k,
-        };
-        match kind_of(self.db, k) {
-            Some(DeclKind::EnumLiteral) => Static::Local,
-            Some(DeclKind::PhysicalUnit { .. }) => match ty::decl_type(self.db, self.project, k) {
-                DeclTy::Unit(t) if Some(&t) == self.time.as_ref() => Static::Global,
-                DeclTy::Unit(_) => Static::Local,
-                _ => Static::Unknown,
-            },
-            Some(DeclKind::Subprogram {
-                function: true,
-                purity,
-                ..
-            }) => {
-                if static_package(self.db, k) {
-                    Static::Local
-                } else if purity == Some(Purity::Impure) {
-                    Static::None
-                } else if dynamic(self.db, k.arena) || k.instance.is_some() {
-                    // Declared in a subprogram, so elaborated dynamically
-                    // (LRM 9.4.3, 14.6), or through an instance.
-                    Static::Unknown
-                } else {
-                    Static::Global
-                }
-            }
-            _ => Static::Unknown,
+        match ov {
+            Overload::Implicit(..) => Static::Local,
+            Overload::Decl(k) => self.decl(&k.clone()).value,
         }
     }
 
     /// A name: of an object, literal, unit or parameterless function call.
     fn name(&mut self, e: ExprId, via: Option<Via>) -> Static {
         if let Some(Via::Overload(ov)) = &via {
-            if let Expr::Selected { .. } = self.src.expr(e)
-                && self.method(e)
-            {
-                return Static::None;
-            }
             return self.call(ov);
         }
         // A type mark as a discrete range: the range of its subtype (LRM
@@ -443,41 +492,65 @@ impl<'a> Stat<'a> {
         if let Some(Via::Range) = via {
             return self.mark(e);
         }
-        match self.res.get(&e) {
-            Some(Res::Def(Def::Decl(k))) => {
-                let k = k.clone();
-                self.decl(&k).value
-            }
-            _ => Static::Unknown,
+        match self.res_decl(e) {
+            Some(k) => self.decl(&k).value,
+            None => Static::Unknown,
         }
     }
 
-    /// The static class of the subtype a type mark denotes.
+    /// The class of the subtype a type mark denotes, and how far it is from
+    /// fully constrained.
+    fn mark_full(&mut self, e: ExprId) -> (Static, Open) {
+        match self.res_decl(e) {
+            Some(k) => {
+                let d = self.decl(&k);
+                (d.subtype, d.open)
+            }
+            None => (Static::Unknown, Open::Closed),
+        }
+    }
+
+    /// The class of the subtype a type mark denotes: one that is not fully
+    /// constrained is not a static subtype (LRM 9.4.2, 9.4.3).
     fn mark(&mut self, e: ExprId) -> Static {
-        match self.res.get(&e) {
-            Some(Res::Def(Def::Decl(k))) => {
-                let k = k.clone();
-                self.decl(&k).subtype
-            }
-            _ => Static::Unknown,
+        match self.mark_full(e) {
+            (s, Open::Closed) => s,
+            (_, _) => Static::None,
         }
     }
 
-    /// A subtype indication, a type mark or a discrete range written as a
-    /// subtype (LRM 9.4.2, 9.4.3).
-    pub(super) fn subtype(&mut self, e: ExprId) -> Static {
+    /// The type mark of a qualified expression or conversion. One that is
+    /// not fully constrained takes its constraints from the operand, and
+    /// the operand decides (a deliberate deviation from LRM 9.4.2 i, j,
+    /// which ask for a static subtype, as NVC 1.23.1 does; see decision
+    /// 0027).
+    fn operand_mark(&mut self, e: ExprId) -> Static {
+        self.mark_full(e).0
+    }
+
+    /// A subtype indication, type mark or discrete range written as a
+    /// subtype, with how far it is from fully constrained.
+    fn subtype_full(&mut self, e: ExprId) -> (Static, Open) {
         match self.src.expr(e).clone() {
-            Expr::Name(_) | Expr::Selected { .. } => self.mark(e),
+            Expr::Name(_) | Expr::Selected { .. } => self.mark_full(e),
             Expr::Subtype(si) => {
-                let s = self.mark(si.mark);
+                let (s, open) = self.mark_full(si.mark);
                 match &si.constraint {
-                    Some(c) => self.constraint(c, s),
-                    None => s,
+                    Some(c) => (self.constraint(c, s), closes(c, open)),
+                    None => (s, open),
                 }
             }
-            Expr::Range { .. } => self.expr(e),
-            Expr::Attribute { .. } => self.range_attribute(e),
-            _ => Static::Unknown,
+            Expr::Range { .. } => (self.expr(e), Open::Closed),
+            Expr::Attribute { .. } => (self.attribute(e, &[]), Open::Closed),
+            _ => (Static::Unknown, Open::Closed),
+        }
+    }
+
+    /// The class of a subtype indication as a subtype (LRM 9.4.2, 9.4.3).
+    pub(super) fn subtype(&mut self, e: ExprId) -> Static {
+        match self.subtype_full(e) {
+            (s, Open::Closed) => s,
+            _ => Static::None,
         }
     }
 
@@ -512,7 +585,7 @@ impl<'a> Stat<'a> {
     pub(super) fn range(&mut self, e: ExprId) -> Static {
         match self.src.expr(e) {
             Expr::Range { .. } => self.expr(e),
-            Expr::Attribute { .. } => self.range_attribute(e),
+            Expr::Attribute { .. } => self.attribute(e, &[]),
             Expr::Apply { prefix, .. }
                 if matches!(self.src.expr(*prefix), Expr::Attribute { .. }) =>
             {
@@ -520,11 +593,6 @@ impl<'a> Stat<'a> {
             }
             _ => self.subtype(e),
         }
-    }
-
-    /// `'RANGE` or `'REVERSE_RANGE` of a prefix, as a range.
-    fn range_attribute(&mut self, e: ExprId) -> Static {
-        self.attribute(e, &[])
     }
 
     /// A predefined attribute with its parameters (LRM 9.4.2 f to h, 9.4.3
@@ -536,7 +604,7 @@ impl<'a> Stat<'a> {
         else {
             return Static::Unknown;
         };
-        if !matches!(self.res.get(&a), Some(Res::PredefinedAttribute)) {
+        if !matches!(self.res(a), Some(Res::PredefinedAttribute)) {
             // A user-defined attribute: its specification's value decides
             // (LRM 9.4.2 h, 9.4.3 m), which is not followed here.
             return Static::Unknown;
@@ -548,38 +616,37 @@ impl<'a> Stat<'a> {
         if SIGNAL_ATTRIBUTES.contains(&word) {
             return Static::None;
         }
-        if matches!(word, "simple_name" | "instance_name" | "path_name") {
-            return Static::Global;
+        let p = self.prefix(prefix);
+        match word {
+            // Globally static whatever the prefix (LRM 9.4.3 j).
+            "instance_name" | "path_name" => Static::Global,
+            // A value attribute: locally static of a locally static prefix
+            // (LRM 9.4.2 f), otherwise globally static (LRM 9.4.3 j).
+            "simple_name" => {
+                if p == Static::Local {
+                    Static::Local
+                } else {
+                    Static::Global
+                }
+            }
+            // Locally static of a locally static prefix (LRM 9.4.2 f, g),
+            // globally static of another appropriate prefix (LRM 9.4.3 k,
+            // l), with parameters of the same class.
+            _ => self.all(params.iter().copied(), p),
         }
-        let prefix_static = self.prefix(prefix);
-        self.all(params.iter().copied(), prefix_static)
     }
 
-    /// The prefix of a predefined attribute: a type mark by its subtype, an
-    /// object name by the subtype of the object (LRM 9.4.2 f, g; 9.4.3 k).
+    /// The prefix of a predefined attribute, as [`DeclStatic::prefix`]
+    /// says.
     fn prefix(&mut self, p: ExprId) -> Static {
-        let k = match (self.src.expr(p), self.res.get(&p)) {
-            (Expr::Name(_) | Expr::Selected { .. }, Some(Res::Def(Def::Decl(k)))) => k.clone(),
-            _ => return Static::Unknown,
-        };
-        match kind_of(self.db, &k) {
-            Some(
-                DeclKind::Type(_)
-                | DeclKind::Subtype
-                | DeclKind::Constant { .. }
-                | DeclKind::Signal(_)
-                | DeclKind::Variable { .. }
-                | DeclKind::InterfaceObject { .. }
-                | DeclKind::Alias { .. },
-            ) => self.decl(&k).subtype,
+        match (self.src.expr(p), self.res_decl(p)) {
+            (Expr::Name(_) | Expr::Selected { .. }, Some(k)) => self.decl(&k).prefix,
             _ => Static::Unknown,
         }
     }
 
     /// The class of declaration `k`, of this arena or another.
     fn decl(&mut self, k: &DeclKey) -> DeclStatic {
-        // A generic of an instance has the class of its actual (LRM 9.4.2
-        // c), which is not followed here.
         if k.instance.is_some() {
             return DeclStatic::default();
         }
@@ -589,15 +656,7 @@ impl<'a> Stat<'a> {
                 None => DeclStatic::default(),
             };
         }
-        let (file, ast, key) = super::split(k.arena);
-        let Some(d) = crate::resolve::table_query(self.db, file, ast, key).find(k) else {
-            return DeclStatic::default();
-        };
-        arena_static(self.db, self.project, k.arena)
-            .decls
-            .get(d.0 as usize)
-            .copied()
-            .unwrap_or_default()
+        stat_decl_query(self.db, self.project, k.clone())
     }
 
     /// The class of declaration `d` of this arena.
@@ -613,84 +672,183 @@ impl<'a> Stat<'a> {
         s
     }
 
+    /// The subtype a declaration of this arena declares, as `DeclTy`.
+    fn decl_ty(&self, d: DeclId) -> Option<DeclTy> {
+        self.table
+            .key(d)
+            .map(|k| ty::decl_type(self.db, self.project, k))
+    }
+
+    /// Whether generic `d` belongs to a package or subprogram whose header
+    /// maps its generics (LRM 4.2.1, 4.7).
+    fn mapped(&self, d: DeclId) -> bool {
+        let list = self.tree.region_of_decl(d);
+        self.tree.has_generic_map(list)
+            || self
+                .tree
+                .region(list)
+                .parent
+                .is_some_and(|p| self.tree.has_generic_map(p))
+    }
+
+    /// Whether an object declaration of this arena is of an access type.
+    fn access(&self, d: DeclId) -> bool {
+        let Some(t) = self.decl_ty(d) else {
+            return false;
+        };
+        t.subtype()
+            .and_then(|s| ty::type_def(self.db, self.project, &s.base))
+            .is_some_and(|t| t.class() == Class::Access)
+    }
+
     fn compute_decl(&mut self, d: DeclId) -> DeclStatic {
         let decl = self.tree.decl(d).clone();
         let data = self.src.decl(d).clone();
-        let object_subtype = |s: &mut Self| match &data {
-            DeclData::Object { subtype, .. } | DeclData::File { subtype, .. } => {
-                s.subtype(*subtype)
+        let (sub, open, init) = match &data {
+            DeclData::Object { subtype, init } => {
+                let (s, o) = self.subtype_full(*subtype);
+                (s, o, *init)
             }
-            _ => Static::Unknown,
+            DeclData::File { subtype, .. } => {
+                let (s, o) = self.subtype_full(*subtype);
+                (s, o, None)
+            }
+            _ => (Static::Unknown, Open::Closed, None),
         };
         let unknown = Static::Unknown;
+        // The prefix class of an object of subtype class `s`.
+        let object = |s: Static| {
+            if s == Static::Local {
+                s
+            } else {
+                Static::Global
+            }
+        };
         match &decl.kind {
-            // A constant explicitly declared (LRM 9.4.2 b, 9.4.3 e): locally
-            // static with a locally static subtype and initial value,
-            // otherwise globally static with a globally static subtype. A
-            // deferred constant is at best globally static. A constant of
-            // a subprogram is elaborated dynamically (LRM 14.6).
+            // A constant explicitly declared (LRM 9.4.2 b, 9.4.3 e).
             DeclKind::Constant { deferred } => {
-                let sub = object_subtype(self);
-                let init = match &data {
-                    DeclData::Object { init: Some(x), .. } if !deferred => self.expr(*x),
+                let init = match init {
+                    Some(x) if !deferred => self.expr(x),
                     _ => Static::None,
                 };
-                let value = if sub == Static::Local && init == Static::Local {
+                // The subtype the constant has: the declared one, or for a
+                // declared subtype that is not fully constrained, the
+                // constraints of its initial value too (LRM 6.4.2.2).
+                let have = match (open, deferred) {
+                    (Open::Closed, _) => sub,
+                    (_, true) => unknown,
+                    (_, false) => sub.min(init),
+                };
+                let value = if *deferred {
+                    // At best globally static, with a globally static
+                    // subtype (LRM 9.4.3 e).
+                    if have >= Static::Global {
+                        Static::Global
+                    } else {
+                        have
+                    }
+                } else if have == Static::Local && init == Static::Local {
                     Static::Local
-                } else if sub >= Static::Global {
-                    // An initial value of unknown class leaves open whether
-                    // the constant is locally static.
-                    if self.dynamic || init == Static::Unknown {
+                } else if self.dynamic {
+                    // A constant of a subprogram is elaborated dynamically
+                    // (LRM 14.6), so it is not globally static (LRM 9.4.3).
+                    if have == Static::Unknown || init == Static::Unknown {
                         unknown
                     } else {
-                        Static::Global
+                        Static::None
                     }
+                } else if have == Static::Local && init == Static::Unknown {
+                    // Locally static or not, as the initial value is.
+                    unknown
+                } else if have >= Static::Global {
+                    Static::Global
                 } else {
-                    sub
+                    have
                 };
                 DeclStatic {
                     value,
-                    subtype: sub,
+                    subtype: have,
+                    open: Open::Closed,
+                    prefix: object(have),
                 }
             }
             DeclKind::InterfaceObject { list, class, .. } => {
-                let sub = object_subtype(self);
-                let value =
-                    if *list == ListKind::Generic && *class == crate::hir::ObjectClass::Constant {
-                        // A generic constant (LRM 9.4.3 c).
-                        if self.dynamic {
-                            unknown
-                        } else {
-                            sub.min(Static::Global)
-                        }
-                    } else {
-                        Static::None
-                    };
+                // The subtype of an interface object that is not fully
+                // constrained comes from its actual, not followed here.
+                let have = if open == Open::Closed { sub } else { unknown };
+                let generic = *list == ListKind::Generic && *class == ObjectClass::Constant;
+                let value = if !generic {
+                    Static::None
+                } else if self.dynamic || self.mapped(d) || open != Open::Closed {
+                    // A generic of a subprogram, or of a package or
+                    // subprogram whose header maps it, has the class of its
+                    // actual (LRM 9.4.2 c); one whose declared subtype is
+                    // not fully constrained has its subtype from its
+                    // actual. Neither is followed here.
+                    unknown
+                } else {
+                    // A generic constant (LRM 9.4.3 c).
+                    have.min(Static::Global)
+                };
+                let prefix = if *class == ObjectClass::File
+                    || (*class == ObjectClass::Variable && self.access(d))
+                {
+                    unknown
+                } else {
+                    object(have)
+                };
                 DeclStatic {
                     value,
-                    subtype: sub,
+                    subtype: have,
+                    open: Open::Closed,
+                    prefix,
                 }
             }
-            DeclKind::Signal(_) | DeclKind::Variable { .. } | DeclKind::File => DeclStatic {
+            DeclKind::Signal(_) | DeclKind::Variable { .. } => {
+                let have = match (open, init) {
+                    (Open::Closed, _) => sub,
+                    (_, Some(x)) => sub.min(self.expr(x)),
+                    (_, None) => unknown,
+                };
+                let prefix = if matches!(decl.kind, DeclKind::Variable { .. }) && self.access(d) {
+                    unknown
+                } else {
+                    object(have)
+                };
+                DeclStatic {
+                    value: Static::None,
+                    subtype: have,
+                    open: Open::Closed,
+                    prefix,
+                }
+            }
+            DeclKind::File => DeclStatic {
                 value: Static::None,
-                subtype: object_subtype(self),
+                subtype: sub,
+                open: Open::Closed,
+                prefix: unknown,
             },
             DeclKind::Guard | DeclKind::LoopParameter => DeclStatic {
                 value: Static::None,
                 subtype: unknown,
+                open: Open::Closed,
+                prefix: Static::Global,
             },
             // A generate parameter (LRM 9.4.3 d).
             DeclKind::GenerateParameter => DeclStatic {
                 value: Static::Global,
                 subtype: unknown,
+                open: Open::Closed,
+                prefix: Static::Global,
             },
             DeclKind::EnumLiteral => DeclStatic {
                 value: Static::Local,
                 subtype: Static::Local,
+                open: Open::Closed,
+                prefix: unknown,
             },
             DeclKind::PhysicalUnit { .. } => {
-                let key = self.table.key(d).cloned();
-                let value = match key.map(|k| ty::decl_type(self.db, self.project, &k)) {
+                let value = match self.decl_ty(d) {
                     Some(DeclTy::Unit(t)) if Some(&t) == self.time.as_ref() => Static::Global,
                     Some(DeclTy::Unit(_)) => Static::Local,
                     _ => unknown,
@@ -698,75 +856,144 @@ impl<'a> Stat<'a> {
                 DeclStatic {
                     value,
                     subtype: Static::Local,
+                    open: Open::Closed,
+                    prefix: unknown,
                 }
             }
-            // An alias of an object: its aliased name, seen through its
-            // subtype (LRM 9.4.2 d, 9.4.3 f).
+            // A function: an implicitly defined operation or one of the
+            // IEEE packages of LRM 9.4.2 e is locally static, a pure
+            // function globally static (LRM 9.4.3 i), an impure function
+            // not static. A method is a function like any other.
+            DeclKind::Subprogram {
+                function: true,
+                purity,
+                ..
+            } => {
+                let value = if self
+                    .table
+                    .key(d)
+                    .is_some_and(|k| static_package(self.db, k))
+                {
+                    Static::Local
+                } else if *purity == Some(Purity::Impure) {
+                    Static::None
+                } else if self.dynamic {
+                    // Declared in a subprogram, so elaborated dynamically
+                    // (LRM 9.4.3, 14.6).
+                    unknown
+                } else {
+                    Static::Global
+                };
+                DeclStatic {
+                    value,
+                    ..DeclStatic::default()
+                }
+            }
+            // An alias of an object (LRM 9.4.2 d, 9.4.3 f): locally static
+            // when the aliased name is and the subtype it is seen with is;
+            // globally static when the aliased name is.
             DeclKind::Alias { .. } => match &data {
                 DeclData::Alias {
                     subtype, target, ..
                 } => {
-                    let object = self.table.key(d).is_some_and(|k| {
-                        matches!(
-                            ty::decl_type(self.db, self.project, k),
-                            DeclTy::Alias(ty::AliasTy::Object(_))
-                        )
-                    });
-                    if !object {
+                    let object_alias =
+                        matches!(self.decl_ty(d), Some(DeclTy::Alias(ty::AliasTy::Object(_))));
+                    if !object_alias {
                         return DeclStatic::default();
                     }
                     let seen = match subtype {
                         Some(s) => self.subtype(*s),
-                        None => Static::Local,
+                        None => match self.res_decl(*target) {
+                            Some(k) => self.decl(&k).subtype,
+                            None => unknown,
+                        },
                     };
-                    let target_value = self.expr(*target);
+                    let target = self.expr(*target);
+                    let value = if target < Static::Global || seen == Static::Local {
+                        target
+                    } else if seen == Static::Unknown && target == Static::Local {
+                        unknown
+                    } else {
+                        Static::Global
+                    };
                     DeclStatic {
-                        value: target_value.min(seen),
+                        value,
                         subtype: seen,
+                        open: Open::Closed,
+                        prefix: object(seen),
                     }
                 }
                 _ => DeclStatic::default(),
             },
-            DeclKind::Subtype => DeclStatic {
-                value: unknown,
-                subtype: match &data {
-                    DeclData::Subtype(e) => self.subtype(*e),
-                    _ => unknown,
-                },
-            },
-            DeclKind::Type(_) => DeclStatic {
-                value: unknown,
-                subtype: match &data {
+            DeclKind::Subtype => {
+                let (s, o) = match &data {
+                    DeclData::Subtype(e) => self.subtype_full(*e),
+                    _ => (unknown, Open::Closed),
+                };
+                DeclStatic {
+                    value: unknown,
+                    subtype: s,
+                    open: o,
+                    prefix: if o == Open::Closed {
+                        object(s)
+                    } else {
+                        Static::Global
+                    },
+                }
+            }
+            DeclKind::Type(_) => {
+                let (s, o) = match &data {
                     DeclData::Type(def) => self.type_def(&decl, def),
-                    _ => unknown,
-                },
-            },
+                    _ => (unknown, Open::Closed),
+                };
+                DeclStatic {
+                    value: unknown,
+                    subtype: s,
+                    open: o,
+                    prefix: if o == Open::Closed {
+                        object(s)
+                    } else {
+                        Static::Global
+                    },
+                }
+            }
             _ => DeclStatic::default(),
         }
     }
 
-    /// The class of the subtype a type declaration declares: a scalar
-    /// type by its range, an array type by its index ranges and element
-    /// subtype, a record type by its element subtypes; access and file
-    /// types are static subtypes (LRM 9.4.2, 9.4.3).
-    fn type_def(&mut self, decl: &hir::Decl, def: &HirTypeDef) -> Static {
+    /// The class of the subtype a type declaration declares, and how far
+    /// it is from fully constrained: a scalar type by its range, an array
+    /// type by its index ranges and element subtype, a record type by its
+    /// element subtypes; access and file types are static subtypes (LRM
+    /// 9.4.2, 9.4.3).
+    fn type_def(&mut self, decl: &hir::Decl, def: &HirTypeDef) -> (Static, Open) {
         match def {
-            HirTypeDef::Enumeration => Static::Local,
-            HirTypeDef::Range(e) | HirTypeDef::Physical(e) => self.range(*e),
+            HirTypeDef::Enumeration => (Static::Local, Open::Closed),
+            HirTypeDef::Range(e) | HirTypeDef::Physical(e) => (self.range(*e), Open::Closed),
             HirTypeDef::Array { indices, element } => {
-                let mut s = self.subtype(*element);
+                let (mut s, el) = self.subtype_full(*element);
+                let mut open = if el == Open::Closed {
+                    Open::Closed
+                } else {
+                    Open::Deep
+                };
                 for i in indices {
                     let r = match i {
-                        Index::Unbounded(m) => self.mark(*m),
+                        Index::Unbounded(m) => {
+                            if open == Open::Closed {
+                                open = Open::Index;
+                            }
+                            self.mark_full(*m).0
+                        }
                         Index::Constrained(r) => self.range(*r),
                     };
                     s = s.min(r);
                 }
-                s
+                (s, open)
             }
             HirTypeDef::Record => {
                 let Some(r) = decl.region else {
-                    return Static::Unknown;
+                    return (Static::Unknown, Open::Closed);
                 };
                 let fields: Vec<DeclId> = self
                     .tree
@@ -779,16 +1006,21 @@ impl<'a> Stat<'a> {
                     })
                     .collect();
                 let mut s = Static::Local;
+                let mut open = Open::Closed;
                 for f in fields {
                     if let DeclData::Object { subtype, .. } = self.src.decl(f).clone() {
-                        s = s.min(self.subtype(subtype));
+                        let (fs, fo) = self.subtype_full(subtype);
+                        s = s.min(fs);
+                        if fo != Open::Closed {
+                            open = Open::Deep;
+                        }
                     }
                 }
-                s
+                (s, open)
             }
-            HirTypeDef::Access(_) | HirTypeDef::File(_) => Static::Local,
-            HirTypeDef::Protected => Static::None,
-            _ => Static::Unknown,
+            HirTypeDef::Access(_) | HirTypeDef::File(_) => (Static::Local, Open::Closed),
+            HirTypeDef::Protected => (Static::None, Open::Closed),
+            _ => (Static::Unknown, Open::Closed),
         }
     }
 
@@ -798,7 +1030,7 @@ impl<'a> Stat<'a> {
     pub(super) fn why(&mut self, e: ExprId, want: Static) -> Option<String> {
         let mut at = e;
         for _ in 0..200 {
-            let next = children(self.src, at)
+            let next = stat_children(&self.src, at)
                 .into_iter()
                 .find(|&c| self.expr(c) < want && self.expr(c) != Static::Unknown);
             match next {
@@ -822,9 +1054,10 @@ impl<'a> Stat<'a> {
                 } => {
                     let n = n.clone();
                     return Some(match self.fact(e) {
-                        Fact::Typed(t) if matches!(t.via, Via::Overload(_)) => {
-                            format!("{n} is not a predefined or static IEEE function")
-                        }
+                        Fact::Typed(t) if matches!(t.via, Via::Overload(_)) => match self.expr(e) {
+                            Static::None => format!("{n} is an impure function"),
+                            _ => format!("{n} is not a predefined or static IEEE function"),
+                        },
                         _ => format!("{n} is not static"),
                     });
                 }
@@ -832,6 +1065,18 @@ impl<'a> Stat<'a> {
             },
             Expr::Physical { .. } => {
                 return Some("a literal of type TIME is only globally static".into());
+            }
+            Expr::Qualified { mark, .. } => {
+                return match self.src.expr(*mark) {
+                    Expr::Name(n) => Some(format!("{n} is not a static subtype")),
+                    _ => None,
+                };
+            }
+            Expr::Attribute { prefix, .. } => {
+                return match self.src.expr(*prefix) {
+                    Expr::Name(n) => Some(format!("the subtype of {n} is not locally static")),
+                    _ => None,
+                };
             }
             _ => return None,
         };
@@ -843,9 +1088,7 @@ impl<'a> Stat<'a> {
                 _ => format!("{name} is not a predefined or static IEEE function"),
             });
         }
-        let Some(Res::Def(Def::Decl(k))) = self.res.get(&e).cloned() else {
-            return None;
-        };
+        let k = self.res_decl(e)?;
         let what = match kind_of(self.db, &k)? {
             DeclKind::Constant { deferred: true } => "a deferred constant",
             DeclKind::Constant { .. } => "a constant that is not locally static",
@@ -868,6 +1111,17 @@ impl<'a> Stat<'a> {
     }
 }
 
+/// How far a subtype is from fully constrained once constraint `c` is
+/// imposed on a type mark that is `open`.
+fn closes(c: &Constraint, open: Open) -> Open {
+    match (c, open) {
+        (_, Open::Closed) => Open::Closed,
+        (Constraint::Array { index: None, .. }, _) => open,
+        (Constraint::Array { element: None, .. }, Open::Deep) => Open::Deep,
+        _ => Open::Closed,
+    }
+}
+
 /// The value expression of an actual.
 fn actual(a: &crate::hir::Actual) -> Option<ExprId> {
     match a {
@@ -878,9 +1132,12 @@ fn actual(a: &crate::hir::Actual) -> Option<ExprId> {
 
 /// The operands and parts of an expression whose class combines into its
 /// own.
-fn children(src: &Src, e: ExprId) -> Vec<ExprId> {
+fn stat_children(src: &Src, e: ExprId) -> Vec<ExprId> {
     match src.expr(e) {
-        Expr::Selected { prefix, .. } | Expr::Attribute { prefix, .. } => vec![*prefix],
+        // The class of an attribute is not that of its prefix: its
+        // parameters are its parts.
+        Expr::Attribute { .. } => Vec::new(),
+        Expr::Selected { prefix, .. } => vec![*prefix],
         Expr::Apply { prefix, args } => {
             let mut v = vec![*prefix];
             v.extend(args.iter().filter_map(|a| actual(&a.actual)));
@@ -939,20 +1196,11 @@ fn static_package(db: &dyn Db, k: &DeclKey) -> bool {
         && k.region.is_empty()
 }
 
-impl Static {
-    /// The class `required` names in a message.
-    pub(super) fn required(self) -> &'static str {
-        match self {
-            Self::Local => "locally static",
-            _ => "static",
-        }
-    }
-}
-
 /// The report of `downto static`: the report of expression typing with
-/// each unit's lines replaced by the static class of every typed
-/// expression, `START..END TEXT : CLASS`, and of every constant, generic
-/// and object alias, `constant NAME : CLASS`, in source order.
+/// each unit's lines replaced by `START..END TEXT : CLASS` for every typed
+/// expression, `KIND NAME : CLASS subtype CLASS` for every constant,
+/// generic and object alias, and `KIND NAME : subtype CLASS` for every
+/// type and subtype, in source order.
 pub fn report(db: &dyn Db, project: Project) -> super::ExprsReport {
     use crate::db::Origin;
     use crate::index::{UnitSource, file_units};
@@ -996,26 +1244,40 @@ pub fn report(db: &dyn Db, project: Project) -> super::ExprsReport {
                 let (file, ast, key) = super::split(arena);
                 let table = crate::resolve::table_query(db, file, ast, key);
                 for (i, decl) in tree.decls.iter().enumerate() {
+                    let Some(k) = table.key(DeclId(i as u32)) else {
+                        continue;
+                    };
                     let what = match decl.kind {
                         DeclKind::Constant { .. } => "constant",
                         DeclKind::InterfaceObject {
                             list: ListKind::Generic,
                             ..
                         } => "generic",
-                        DeclKind::Alias { .. } => "alias",
+                        DeclKind::Alias { .. }
+                            if matches!(
+                                ty::decl_type(db, project, k),
+                                DeclTy::Alias(ty::AliasTy::Object(_))
+                            ) =>
+                        {
+                            "alias"
+                        }
                         DeclKind::Subtype => "subtype",
                         DeclKind::Type(_) => "type",
                         _ => continue,
-                    };
-                    let Some(k) = table.key(DeclId(i as u32)) else {
-                        continue;
                     };
                     let Some(span) = crate::resolve::decl_span(db, k) else {
                         continue;
                     };
                     let c = classes.decls.get(i).copied().unwrap_or_default();
                     let class = if matches!(what, "type" | "subtype") {
-                        format!("subtype {}", c.subtype.word())
+                        // A subtype that is not fully constrained is not a
+                        // static subtype (LRM 9.4.2, 9.4.3).
+                        let s = if c.open == Open::Closed {
+                            c.subtype
+                        } else {
+                            Static::None
+                        };
+                        format!("subtype {}", s.word())
                     } else {
                         format!("{} subtype {}", c.value.word(), c.subtype.word())
                     };

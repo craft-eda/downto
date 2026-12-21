@@ -146,6 +146,9 @@ pub struct Issue {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ArenaValues {
     pub decls: Vec<DeclVal>,
+    /// Per declaration, whether it is a type or subtype that is not
+    /// locally static because evaluating it met a globally static part.
+    pub global_subtypes: Vec<bool>,
     pub issues: Vec<Issue>,
 }
 
@@ -171,6 +174,7 @@ pub fn arena_values_query(
         .collect();
     Arc::new(ArenaValues {
         decls,
+        global_subtypes: std::mem::take(&mut ev.global_subtypes),
         issues: std::mem::take(&mut ev.issues),
     })
 }

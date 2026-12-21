@@ -17,6 +17,7 @@
 //! calls and generic types without an actual are deferred, counted and
 //! never diagnosed. The generic maps of package and subprogram
 //! instantiations are checked against their generic lists (`generic`).
+mod access;
 mod aggregate;
 mod attr;
 mod defaults;
@@ -41,7 +42,7 @@ pub(crate) use report::arenas;
 pub use report::{ExprsReport, ExprsUnit, report};
 #[cfg(test)]
 pub(crate) use staticness::{Static, arena_static};
-pub use staticness::{arena_static_query, report as static_report};
+pub use staticness::{report as static_report, stat_decl_query, stat_res_query};
 pub use stmt::alias_query;
 
 use crate::db::{Db, Project, SourceFile};
@@ -163,6 +164,9 @@ pub mod code {
     /// signal parameter or of a variable parameter of mode out or inout
     /// (LRM 6.5.2).
     pub const DEFAULT: &str = "DT0389";
+    /// A pure function whose result subtype is of an access type or has a
+    /// subelement of one (LRM 4.2.1).
+    pub const PURE_ACCESS: &str = "DT0390";
 }
 
 pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {

@@ -1244,3 +1244,74 @@ fn wide_aggregates_type_on_a_small_stack() {
         .join()
         .unwrap();
 }
+
+const STATIC_PKG: &str = "package sp is
+  constant c1 : integer := 1;
+  constant c2 : integer := 2;
+end;
+";
+
+const STATIC_USER: &str = "use work.sp.all;
+entity su is
+end;
+architecture a of su is
+begin
+  process
+    variable n : integer := 0;
+  begin
+    case n is
+      when c1 => null;
+      when others => null;
+    end case;
+    wait;
+  end process;
+end;
+";
+
+const STATIC_READER: &str = "use work.sp.all;
+entity sr is
+end;
+architecture a of sr is
+  constant k : integer := c2;
+begin
+end;
+";
+
+/// The static class of a package constant is read declaration by
+/// declaration: a structural edit of the package that leaves the classes
+/// of the constants its users read unchanged types the package again and
+/// none of its users.
+#[test]
+fn a_package_edit_keeps_the_users_of_its_unchanged_constants() {
+    let edits = [
+        STATIC_PKG.replace("end;", "  constant zz : integer := 5;\nend;"),
+        STATIC_PKG.replace(
+            "package sp is\n",
+            "package sp is\n  constant z0 : integer := 0;\n",
+        ),
+        STATIC_PKG.replace("end;", "  impure function f return integer;\nend;"),
+    ];
+    for edit in edits {
+        let mut s = session(&[
+            ("p.vhd", "work", STATIC_PKG),
+            ("u.vhd", "work", STATIC_USER),
+            ("r.vhd", "work", STATIC_READER),
+        ]);
+        let first = s.exprs(false, &[]);
+        assert!(
+            first.types.diagnostics.is_empty(),
+            "{:?}",
+            first.types.diagnostics
+        );
+        s.take_executions();
+        s.set_file(SourceId(0), "p.vhd", "work", edit.as_str());
+        let edited = s.exprs(false, &[]);
+        assert!(
+            edited.types.diagnostics.is_empty(),
+            "{:?}",
+            edited.types.diagnostics
+        );
+        let runs = s.take_executions();
+        assert_eq!(runs.get("infer_arena"), Some(&1), "{edit}\n{runs:?}");
+    }
+}

@@ -1747,7 +1747,12 @@ impl<'a> Engine<'a> {
         match self.expr(e) {
             Expr::Selected {
                 prefix, all: true, ..
-            } => out.push(prefix),
+            } => {
+                // A type mark is not an operand: `.all` of it is an error.
+                if self.acc_mark_prefix(prefix).is_none() {
+                    out.push(prefix);
+                }
+            }
             Expr::Selected {
                 prefix, all: false, ..
             } => {
@@ -2632,6 +2637,14 @@ impl<'a> Engine<'a> {
 
     /// `prefix.all`.
     fn dereference(&mut self, e: ExprId, prefix: ExprId, want: &Want) -> Option<Ty> {
+        if let Some(name) = self.acc_mark_prefix(prefix) {
+            self.issue(
+                code::DEREFERENCE,
+                e,
+                format!("{name} is a type, not an object of an access type: .all selects the object an access value designates (LRM 8.3)"),
+            );
+            return None;
+        }
         let p = self.cands(prefix);
         let mut found: Vec<(Ty, Ty)> = Vec::new();
         for t in p.tys.clone() {
@@ -3210,7 +3223,8 @@ impl<'a> Engine<'a> {
         }
         match self.expr(e) {
             Expr::Range { left, right, .. } => {
-                let universal = want.is_none() && self.universal_range(left, right);
+                let open = want.is_none();
+                let universal = open && self.universal_range(left, right);
                 let t = match want {
                     Some(t) => Some(t),
                     None => self.bounds(left, right),
@@ -3226,6 +3240,9 @@ impl<'a> Engine<'a> {
                         Some(t)
                     }
                     None => {
+                        if open {
+                            self.idx_ambiguous(e, left, right);
+                        }
                         self.check(left, &Want::Unknown);
                         self.check(right, &Want::Unknown);
                         None
