@@ -18,10 +18,14 @@
 //!   expression is deferred, or has the fact 0016 documents;
 //! - `-- DEFERRED: <expression>`: the expression is deferred;
 //! - `-- ERROR: <code> <expression>`: a diagnostic with this code at the
-//!   expression.
+//!   expression;
+//! - `-- LIMITATION: <words>`: both tools reject the case, but it is in the
+//!   disputed family of decision 0016, so typing defers it instead of
+//!   diagnosing it. The case has DEFERRED rows and no diagnostic.
 //!
 //! A case whose tools accept it has no diagnostic. A case they reject has
-//! one at least, and the diagnostics are exactly its `ERROR` rows. A case
+//! one at least, unless it is a recorded limitation, and the diagnostics
+//! are exactly its `ERROR` rows. A case
 //! they disagree on, in accepting it or in the value they print, has no
 //! diagnostic and no `ROW` row.
 use downto::SourceId;
@@ -35,6 +39,8 @@ pub struct Case {
     pub tools: String,
     /// The tools print different values.
     pub disputed: bool,
+    /// Rejected by both tools, deferred by typing: a known limitation.
+    pub limitation: bool,
     pub rows: Vec<Row>,
     pub text: String,
 }
@@ -86,6 +92,7 @@ pub fn cases() -> Vec<Case> {
                 match key {
                     "TOOLS" => c.tools = value.trim().to_owned(),
                     "RUN" => c.disputed = value.contains(" nvc="),
+                    "LIMITATION" => c.limitation = true,
                     "ROW" => {
                         let (x, f) = pair(value);
                         c.rows.push(Row::Is(x, f));
@@ -223,9 +230,19 @@ fn check(case: &Case) -> Vec<String> {
     if disputed && (errors > 0 || decided > 0) {
         problems.push("the tools disagree: only UNDECIDED and DEFERRED rows".into());
     }
+    let deferred = case
+        .rows
+        .iter()
+        .filter(|r| matches!(r, Row::Deferred(_)))
+        .count();
+    if case.limitation && (case.tools != "reject" || errors > 0 || deferred == 0) {
+        problems.push("a LIMITATION is rejected by both tools, with DEFERRED rows and no ERROR row".into());
+    }
     match case.tools.as_str() {
         "accept" if errors > 0 => problems.push("accepted by both tools, but an ERROR row".into()),
-        "reject" if errors == 0 => problems.push("rejected by both tools, but no ERROR row".into()),
+        "reject" if errors == 0 && !case.limitation => {
+            problems.push("rejected by both tools, but no ERROR row".into())
+        }
         "accept" | "reject" => {}
         t if t.starts_with("nvc=") && t.contains(" ghdl=") => {}
         t => problems.push(format!("bad TOOLS line `{t}`")),
@@ -264,8 +281,9 @@ fn overload_table() {
             failures.push(format!("{} {}:\n  {}", case.file, case.id, p.join("\n  ")));
         }
     }
+    let limitations = cases.iter().filter(|c| c.limitation).count();
     println!(
-        "{} cases, {} rows: {is} decided, {undecided} undecided, {deferred} deferred, {errors} errors",
+        "{} cases, {} rows: {is} decided, {undecided} undecided, {deferred} deferred, {errors} errors; {limitations} limitations",
         cases.len(),
         is + undecided + deferred + errors
     );

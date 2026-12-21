@@ -1339,9 +1339,11 @@ begin
   end process;
 end;
 
--- CASE: ra1 candidates that convert the same operands as the call they tie with: ambiguous
+-- CASE: ra1 candidates that convert the same operands as the call they tie with, through a user "=": both tools reject, typing defers
 -- TOOLS: reject
--- ERROR: DT0305 f((1 + 2 = 3), 4)
+-- LIMITATION: in the disputed family, deferred instead of diagnosed
+-- DEFERRED: f((1 + 2 = 3), 4)
+-- DEFERRED: 1 + 2 = 3
 entity ra1 is end;
 architecture t of ra1 is
   type my_int is range 0 to 100;
@@ -1358,9 +1360,11 @@ begin
   end process;
 end;
 
--- CASE: ra2 a candidate that leaves the relation universal against two that convert the same operands: ambiguous
+-- CASE: ra2 a candidate that leaves the relation universal against two that convert the same operands: both tools reject, typing defers
 -- TOOLS: reject
--- ERROR: DT0305 f(4, (1 + 2 = 3))
+-- LIMITATION: in the disputed family, deferred instead of diagnosed
+-- DEFERRED: f(4, (1 + 2 = 3))
+-- DEFERRED: 1 + 2 = 3
 entity ra2 is end;
 architecture t of ra2 is
   type my_int is range 0 to 100;
@@ -1431,4 +1435,83 @@ architecture t of rv4 is
   signal b : boolean;
 begin
   b <= a = "0101";
+end;
+
+-- CASE: rv5 a character visible as a literal of a user type and of CHARACTER, but not of the element type
+-- TOOLS: reject
+-- ERROR: DT0318 "ab"
+package rv5p is
+  type e is ('a', 'b');
+  type ea is array (natural range <>) of e;
+end;
+package rv5u is
+  type t is ('a', 'q');
+end;
+use work.rv5u.all;
+entity rv5 is end;
+architecture t of rv5 is
+  constant c : work.rv5p.ea := "ab";
+begin
+end;
+
+-- CASE: rm1 a user "+" returning my_int against the predefined INTEGER "+", both fitting the call: both tools reject, typing defers
+-- TOOLS: reject
+-- LIMITATION: in the disputed family, deferred instead of diagnosed
+-- DEFERRED: f(1 + 2)
+-- DEFERRED: 1 + 2
+entity rm1 is end;
+architecture t of rm1 is
+  type my_int is range 0 to 100;
+  function "+" (l, r : integer) return my_int is begin return 8; end;
+  function f (a : my_int) return integer is begin return 1; end;
+  function f (a : integer) return integer is begin return 2; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f(1 + 2);
+    wait;
+  end process;
+end;
+
+-- CASE: rm2 a user "+" returning my_int with three candidates: both tools reject, typing defers
+-- TOOLS: reject
+-- LIMITATION: in the disputed family, deferred instead of diagnosed
+-- DEFERRED: f((1 + 2), (1 < 2))
+-- DEFERRED: 1 + 2
+entity rm2 is end;
+architecture t of rm2 is
+  type my_int is range 0 to 100;
+  function "+" (l, r : integer) return my_int is begin return 8; end;
+  function f (a : my_int; b : boolean) return integer is begin return 1; end;
+  function f (a : integer; b : integer) return integer is begin return 2; end;
+  function f (a : integer; b : boolean) return integer is begin return 3; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f((1 + 2), (1 < 2));
+    wait;
+  end process;
+end;
+
+-- CASE: rm3 a user "<" returning INTEGER and an attribute argument: both tools reject, typing defers
+-- TOOLS: reject
+-- LIMITATION: in the disputed family, deferred instead of diagnosed
+-- DEFERRED: f((1 < 2), s'length)
+-- DEFERRED: s'length
+entity rm3 is end;
+architecture t of rm3 is
+  type my_int is range 0 to 100;
+  constant s : bit_vector(0 to 3) := "0000";
+  function "<" (l, r : integer) return integer is begin return 7; end;
+  function f (a : boolean; b : my_int) return integer is begin return 1; end;
+  function f (a : integer; b : my_int) return integer is begin return 2; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f((1 < 2), s'length);
+    wait;
+  end process;
 end;

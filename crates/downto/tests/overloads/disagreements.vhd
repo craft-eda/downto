@@ -293,3 +293,72 @@ begin
     wait;
   end process;
 end;
+
+-- CASE: d13 a user "+" returning INTEGER makes the first argument fit two candidates, converted to different types
+-- TOOLS: nvc=accept ghdl=reject
+-- RUN: d13 nvc=i=2 ghdl=(rejected)
+-- DEFERRED: f((1 + 2), (1 < 2))
+-- DEFERRED: 1 + 2
+-- DEFERRED: 1 < 2
+entity d13 is end;
+architecture t of d13 is
+  type my_int is range 0 to 100;
+  function "+" (l, r : integer) return integer is begin return 8; end;
+  function f (a : integer; b : boolean) return integer is begin return 2; end;
+  function f (a : my_int; b : boolean) return integer is begin return 3; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f((1 + 2), (1 < 2));
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: d14 the one call that converts nothing is not what NVC takes: it resolves the relations through the user "<"
+-- TOOLS: nvc=accept ghdl=reject
+-- RUN: d14 nvc=i=3 ghdl=(rejected)
+-- DEFERRED: f((1 < 2), (1 + 2 < 4), true)
+-- DEFERRED: 1 < 2
+-- DEFERRED: 1 + 2 < 4
+entity d14 is end;
+architecture t of d14 is
+  type my_int is range 0 to 100;
+  function "<" (l, r : integer) return my_int is begin return 7; end;
+  function f (a : integer; b : boolean; c : boolean) return integer is begin return 1; end;
+  function f (a : boolean; b : boolean; c : boolean) return integer is begin return 2; end;
+  function f (a : my_int; b : my_int; c : boolean) return integer is begin return 3; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f((1 < 2), (1 + 2 < 4), true);
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: d15 the characters of a string literal are not visible as literals of its element type, and only as CHARACTER literals otherwise
+-- TOOLS: nvc=accept ghdl=reject
+-- UNDECIDED: "ab" => work.d15p.ea
+package d15p is
+  type e is ('a', 'b');
+  type ea is array (natural range <>) of e;
+end;
+use work.d15p.ea;
+entity d15 is end;
+architecture t of d15 is
+  constant c : ea := "ab";
+begin
+end;
+
+-- CASE: d16 std_logic_vector characters that are only CHARACTER literals otherwise, with std_logic_1164 not used
+-- TOOLS: nvc=accept ghdl=reject
+-- UNDECIDED: "ZX" => ieee.std_logic_1164.std_ulogic_vector
+library ieee;
+entity d16 is end;
+architecture t of d16 is
+  constant c : ieee.std_logic_1164.std_logic_vector(1 downto 0) := "ZX";
+begin
+end;
