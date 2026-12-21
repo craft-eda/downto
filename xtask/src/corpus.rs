@@ -408,12 +408,12 @@ fn run_problem(tool: &str, status: Status, log: &Path, pass: Option<&str>) -> Op
     })
 }
 
-fn libs(dir: &Path, tool: &str) -> String {
+pub(crate) fn libs(dir: &Path, tool: &str) -> String {
     dir.join(tool).display().to_string()
 }
 
 /// The library options of `tool` for work library `lib`.
-fn library_args(tool: &str, libs: &str, lib: &str) -> Vec<String> {
+pub(crate) fn library_args(tool: &str, libs: &str, lib: &str) -> Vec<String> {
     match tool {
         "nvc" => vec![
             "--std=2008".into(),
@@ -450,7 +450,7 @@ fn analyse(
     tools.run(tool, &args, dir, log, options.limit)
 }
 
-fn generic_args(top: &Top) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn generic_args(top: &Top) -> impl Iterator<Item = String> + '_ {
     top.generics.iter().map(|(n, v)| format!("-g{n}={v}"))
 }
 

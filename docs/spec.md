@@ -323,3 +323,27 @@ Use native Rust tests, shared Craft Lit fixtures and selected UI snapshots. Pres
 For edit sequences compare normalized results with fresh compilation after every edit. Repeat with different worker counts, source permutations in unordered mode, specialization sharing off and intrinsics off. Fuzz malformed inputs and minimize regressions. Test a browser-compatible build and each supported native platform.
 
 Track single-core throughput, peak memory, allocations, incremental latency, cold and warm timings and parallel efficiency. Report tool revisions, corpus hash, hardware, thread budget and library preparation costs. Start with small synthetic cases and two available real designs once identified. Optimize 8–16 cores first and measure scaling to larger machines. Set regression thresholds only after baseline variance is known.
+
+### Conformance boundary
+
+Following the [hierarchy facts decision](decisions/0030-tool-hierarchy-facts.md), the conform stage compares elaborated designs as sorted lines of facts. Each line is one of the following:
+
+- `scope PATH`
+- `instance PATH ENTITY(ARCH)`, or `unbound`
+- `alternative PATH LABEL`
+- `generic PATH NAME VALUE`
+- `port PATH NAME MODE`
+- `signal PATH NAME`
+- `bounds PATH NAME BOUNDS`
+
+PATH is built from the labels and the generate parameter values as LRM 14.5.3 and 16.2.5 define it: `:root:label:gen(value)`, in lower case, with the generate statement label for an if or case generate block. BOUNDS is `-` for a scalar, `record` for a record, or a parenthesised group of index ranges per array level. A field a source does not give is `?`.
+
+`cargo xtask tool-facts DESIGN [N]` extracts these facts for the Nth top of a corpus design from pinned NVC and GHDL. It compares them line by line (`=` same, `?` unknown on one side, `!` different, `<` and `>` one-sided) and writes the raw tool outputs to `target/tool-facts/`. Unit tests check the normaliser on recorded output of both tools. downto's elaboration dump will print the same form and be compared with both tools. Each disagreement goes to standards review with the clause, and agreement with one tool is never taken as a ruling.
+
+Known limits:
+
+- Process and driver facts, library names, and generic values of composite, physical, real and bit string types are not compared.
+- NVC gives generic values only for literals and the top's overrides.
+- NVC's export relies on an undocumented dump and a coverage schema it may change.
+- Both tools run each design to time 0.
+- The pinned tools deviate from the standard in ways that show up as one-sided facts: NVC on per-value generate configurations (LRM 3.4.2), if and case generate paths and enumeration generate indices (LRM 14.5.3, 16.2.5), and unbound instances; GHDL on bounds of ports of unconstrained types and base types of resolved subtypes.
