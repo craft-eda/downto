@@ -329,21 +329,46 @@ Track single-core throughput, peak memory, allocations, incremental latency, col
 Following the [hierarchy facts decision](decisions/0030-tool-hierarchy-facts.md), the conform stage compares elaborated designs as sorted lines of facts. Each line is one of the following:
 
 - `scope PATH`
-- `instance PATH ENTITY(ARCH)`, or `unbound`
+- `instance PATH ENTITY(ARCH)`, or `instance PATH unbound`
 - `alternative PATH LABEL`
 - `generic PATH NAME VALUE`
 - `port PATH NAME MODE`
 - `signal PATH NAME`
 - `bounds PATH NAME BOUNDS`
 
-PATH is built from the labels and the generate parameter values as LRM 14.5.3 and 16.2.5 define it: `:root:label:gen(value)`, in lower case, with the generate statement label for an if or case generate block. BOUNDS is `-` for a scalar, `record` for a record, or a parenthesised group of index ranges per array level. A field a source does not give is `?`.
+PATH is built from the labels and generate parameter values, as LRM 14.5.3 and 16.2.5 define it: `:root:label:gen(value)`, in lower case, with the generate statement label for an if or case generate block. An unbound component instance creates no block (LRM 14.5.4). It has no `scope` line and no ports, only the `unbound` line, which is downto's own convention. When one side lacks that line, the comparison counts it as unknown, not as a disagreement.
 
-`cargo xtask tool-facts DESIGN [N]` extracts these facts for the Nth top of a corpus design from pinned NVC and GHDL. It compares them line by line (`=` same, `?` unknown on one side, `!` different, `<` and `>` one-sided) and writes the raw tool outputs to `target/tool-facts/`. Unit tests check the normaliser on recorded output of both tools. downto's elaboration dump will print the same form and be compared with both tools. Each disagreement goes to standards review with the clause, and agreement with one tool is never taken as a ruling.
+VALUE is one of the following:
+
+- an integer, enumeration literal, character literal or string literal;
+- a physical value as `N unit` in the primary unit;
+- `?` for a real, which neither tool prints exactly, and for any other composite value.
+
+BOUNDS is one of the following:
+
+- `-` for a scalar;
+- `record` for a record;
+- one parenthesised group of index ranges per array level, followed by `record` when the elements are records, as in `(0 to 1)record`.
+
+A field a source does not give is `?`.
+
+`cargo xtask tool-facts DESIGN [N]` extracts these facts for the Nth top of a corpus design from pinned NVC and GHDL. It compares them line by line (`=` same, `?` unknown on one side, `!` different, `<` and `>` one-sided). It writes the raw tool outputs to `target/tool-facts/DESIGN-N/`, which it empties first. Unit tests check the normaliser on recorded output of both tools. downto's elaboration dump will print the same form and be compared with both tools. Each disagreement goes to standards review with the clause, and agreement with one tool is never taken as a ruling.
+
+NVC gives generic values only for literal actuals, literal defaults and the top's overrides. The next step reads NVC's other generic values through a generated wrapper, in two elaborations of each top:
+
+- The first elaboration gives the hierarchy.
+- The second elaborates a wrapper that instantiates the top and reports each generic through an external name (LRM 8.7) of the generic's declared subtype.
+
+Both tools support this. It uses no foreign interface and does not modify the design. A generic whose type is declared inside an architecture cannot be named from the wrapper and stays unknown.
 
 Known limits:
 
-- Process and driver facts, library names, and generic values of composite, physical, real and bit string types are not compared.
-- NVC gives generic values only for literals and the top's overrides.
-- NVC's export relies on an undocumented dump and a coverage schema it may change.
-- Both tools run each design to time 0.
-- The pinned tools deviate from the standard in ways that show up as one-sided facts: NVC on per-value generate configurations (LRM 3.4.2), if and case generate paths and enumeration generate indices (LRM 14.5.3, 16.2.5), and unbound instances; GHDL on bounds of ports of unconstrained types and base types of resolved subtypes.
+- Processes, drivers, library names, the generics and ports of block statement headers, and the ranges of integer and enumeration signals are not compared.
+- NVC gives no bounds for arrays of records.
+- NVC's export relies on a dump documented nowhere and on a coverage schema it may change.
+- Both tools run each design to time 0 and must exit with status 0.
+- Some NVC deviations from the standard show up as one-sided or different facts:
+  - per-value generate configurations, and configurations of later if generate alternatives (LRM 3.4.2);
+  - if and case generate blocks named or dropped against LRM 14.5.3;
+  - enumeration generate indices given as positions (LRM 16.2.5).
+- GHDL's RTI dump has export limits rather than deviations: it gives no bounds for ports of unconstrained types, which are then unknown, and it shows the base type of a resolved subtype.

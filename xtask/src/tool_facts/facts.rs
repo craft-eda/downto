@@ -6,7 +6,8 @@
 //! ```text
 //! scope PATH                    a block of the elaborated hierarchy
 //! instance PATH ENTITY(ARCH)    the design entity bound at PATH, or
-//!                               `unbound` for an unbound component instance
+//!                               `unbound` for an unbound component instance,
+//!                               which has no scope (LRM 14.5.4)
 //! alternative PATH LABEL        the labelled alternative an if or case
 //!                               generate statement at PATH generated
 //! generic PATH NAME VALUE       the value of a generic constant
@@ -21,8 +22,9 @@
 //! an if or case generate statement (LRM 14.5.3, 16.2.5). Names and
 //! identifiers are in lower case. BOUNDS is `-` for a scalar, `record` for a
 //! record, and otherwise one parenthesised group per array level, the index
-//! ranges of one level separated by `, `: `(0 to 2)(3 downto 0)`. Any field a
-//! tool does not give is `?`.
+//! ranges of one level separated by `, `, followed by `record` when the
+//! elements are records: `(0 to 2)(3 downto 0)`, `(0 to 1)record`. VALUE is
+//! in the form of [`value`]. Any field a tool does not give is `?`.
 use std::collections::BTreeMap;
 
 /// What a fact is about.
@@ -53,6 +55,9 @@ impl Kind {
 
 /// The unknown value.
 pub const UNKNOWN: &str = "?";
+
+/// The value of the `instance` fact of an unbound component instance.
+pub const UNBOUND: &str = "unbound";
 
 /// A set of facts keyed by kind, path and name; the value is the rest of the
 /// line (empty for `scope` and `signal`).
@@ -115,12 +120,23 @@ pub struct Comparison {
 }
 
 /// Compares `a` and `b`. A value that contains `?` on either side counts as
-/// unknown, not as a difference.
+/// unknown, not as a difference. So does an `instance PATH unbound` fact
+/// that one side lacks: an unbound component instance elaborates to nothing
+/// (LRM 14.5.4), so a tool that omits it agrees with one that reports it.
 pub fn compare(a: &Facts, b: &Facts) -> Comparison {
     let mut out = Comparison::default();
     let keys: std::collections::BTreeSet<_> = a.0.keys().chain(b.0.keys()).collect();
     for key in keys {
+        let unbound = |v: &String| key.0 == Kind::Instance && v == UNBOUND;
         match (a.0.get(key), b.0.get(key)) {
+            (Some(x), None) if unbound(x) => {
+                out.unknown += 1;
+                out.lines.push(format!("? {} | -", line(key, x)));
+            }
+            (None, Some(y)) if unbound(y) => {
+                out.unknown += 1;
+                out.lines.push(format!("? {} | {y}", line(key, "-")));
+            }
             (Some(x), Some(y)) if x == y => {
                 out.same += 1;
                 out.lines.push(format!("= {}", line(key, x)));
@@ -151,6 +167,33 @@ pub fn compare(a: &Facts, b: &Facts) -> Comparison {
 /// A range written `L to R` or `L downto R`, with each bound normalised.
 pub fn range(left: &str, dir: &str, right: &str) -> String {
     format!("{} {dir} {}", literal(left), literal(right))
+}
+
+/// A generic value printed by a tool, in normal form, or `?`:
+///
+/// - a real number is `?`: GHDL 6.1.0 prints six significant digits and
+///   NVC 1.23.1 six decimal places, so neither printed value is exact;
+/// - a physical value, an integer and a unit name, is `N unit` in lower
+///   case, as both tools print it in the primary unit;
+/// - an integer, an identifier, a character literal or a string literal is
+///   in the form of [`literal`].
+pub fn value(text: &str) -> String {
+    let text = text.trim();
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let number = digits.split(' ').next().unwrap_or("");
+    let numeric = number.starts_with(|c: char| c.is_ascii_digit());
+    if numeric && !number.contains('#') && number.contains(['.', 'e', 'E']) {
+        return UNKNOWN.to_string();
+    }
+    if numeric && let Some((n, unit)) = text.split_once(' ') {
+        let unit = unit.trim();
+        return if unit.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            format!("{} {}", literal(n), unit.to_ascii_lowercase())
+        } else {
+            UNKNOWN.to_string()
+        };
+    }
+    literal(text)
 }
 
 /// A literal or identifier in normal form: identifiers in lower case,
@@ -272,6 +315,63 @@ mod tests {
             (c.same, c.unknown, c.differ, c.first_only, c.second_only),
             (1, 1, 1, 1, 1)
         );
+    }
+
+    #[test]
+    fn unknown_counts_every_value_holding_a_question_mark() {
+        let mut f = Facts::default();
+        f.add(Kind::Instance, ":t", "", "?(rtl)");
+        f.add(Kind::Bounds, ":t", "s", "(0 to 1)?");
+        f.add(Kind::Generic, ":t", "n", UNKNOWN);
+        f.add(Kind::Generic, ":t", "m", "3");
+        assert_eq!(f.unknown(), 3);
+    }
+
+    /// An unbound instance that one side omits is not a disagreement; an
+    /// unbound instance against a bound one is.
+    #[test]
+    fn a_one_sided_unbound_instance_is_unknown() {
+        let mut a = Facts::default();
+        let mut b = Facts::default();
+        b.add(Kind::Instance, ":t:u", "", UNBOUND);
+        a.add(Kind::Instance, ":t:v", "", UNBOUND);
+        a.add(Kind::Instance, ":t:w", "", UNBOUND);
+        b.add(Kind::Instance, ":t:w", "", "leaf(a)");
+        b.add(Kind::Instance, ":t:x", "", "leaf(a)");
+        let c = compare(&a, &b);
+        assert_eq!(
+            c.lines,
+            [
+                "? instance :t:u - | unbound",
+                "? instance :t:v unbound | -",
+                "! instance :t:w unbound | leaf(a)",
+                "> instance :t:x leaf(a)"
+            ]
+        );
+        assert_eq!((c.unknown, c.differ, c.second_only), (2, 1, 1));
+    }
+
+    #[test]
+    fn values_in_normal_form() {
+        // Reals are never exact in either tool's output.
+        for real in [
+            "1.500000",
+            "1.5",
+            "1e+10",
+            "-0.123457",
+            "10000000000.000000",
+        ] {
+            assert_eq!(value(real), UNKNOWN, "{real}");
+        }
+        assert_eq!(value("5000000 FS"), "5000000 fs");
+        assert_eq!(value("5000000 fs"), "5000000 fs");
+        assert_eq!(value("-2 ns"), "-2 ns");
+        assert_eq!(value("16#FF#"), "16#ff#");
+        assert_eq!(value("+7"), "7");
+        assert_eq!(value("\"xy\""), "\"xy\"");
+        assert_eq!(value("'1'"), "'1'");
+        assert_eq!(value("FWFT"), "fwft");
+        assert_eq!(value("3 + 4"), UNKNOWN);
     }
 
     #[test]

@@ -20,7 +20,7 @@
 //!
 //! NVC paths name a generated if or case block by its alternative label;
 //! the coverage database maps each back to the generate statement label.
-use super::facts::{Facts, Kind, UNKNOWN, literal, parenthesised, range, split_top};
+use super::facts::{self, Facts, Kind, UNKNOWN, parenthesised, range, split_top};
 use std::collections::BTreeMap;
 
 /// The facts in the coverage XML `cover`, the `--dump --elab` output `dump`
@@ -152,7 +152,8 @@ struct DumpBlock {
     raw: String,
     /// A `-- Instance` block: a design entity.
     instance: bool,
-    generics: Vec<String>,
+    /// Each generic and its default expression.
+    generics: Vec<(String, Option<String>)>,
     generic_map: Vec<String>,
     ports: Vec<(String, String)>,
     signals: Vec<String>,
@@ -234,9 +235,12 @@ fn header_item(item: &str, block: &mut DumpBlock) {
         if let Some((inner, _)) = parenthesised(rest, 0) {
             for decl in split_top(inner, ';') {
                 let decl = decl.strip_prefix("constant ").unwrap_or(decl);
-                if let Some((names, _)) = decl.split_once(" : ") {
+                if let Some((names, rest)) = decl.split_once(" : ") {
+                    let default = rest.split_once(" := ").map(|(_, d)| d.trim().to_string());
                     for n in names.split(',') {
-                        block.generics.push(n.trim().to_ascii_lowercase());
+                        block
+                            .generics
+                            .push((n.trim().to_ascii_lowercase(), default.clone()));
                     }
                 }
             }
@@ -271,10 +275,16 @@ fn header_item(item: &str, block: &mut DumpBlock) {
 /// expressions of the source, so an actual is a value only when it is a
 /// literal, or when it is the root's actual for a generic in `overridden`,
 /// which NVC prints as the value given on the command line: an enumeration
-/// literal there cannot be told from a constant name elsewhere.
-fn generics(names: &[String], actuals: &[String], overridden: &[String]) -> Vec<(String, String)> {
+/// literal there cannot be told from a constant name elsewhere. An `open`
+/// or missing actual takes the default when that is a literal. Values are
+/// in the form of [`facts::value`], so reals are unknown.
+fn generics(
+    declared: &[(String, Option<String>)],
+    actuals: &[String],
+    overridden: &[String],
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for (i, name) in names.iter().enumerate() {
+    for (i, (name, default)) in declared.iter().enumerate() {
         let actual = actuals
             .iter()
             .find_map(|a| {
@@ -287,9 +297,13 @@ fn generics(names: &[String], actuals: &[String], overridden: &[String]) -> Vec<
                     .filter(|a| !a.contains(" => "))
                     .map(String::as_str)
             });
+        let actual = match actual {
+            Some(a) if !a.trim().eq_ignore_ascii_case("open") => Some(a),
+            _ => default.as_deref().filter(|d| is_literal(d)),
+        };
         let value = match actual {
             Some(a) if is_literal(a) || overridden.iter().any(|o| o.eq_ignore_ascii_case(name)) => {
-                literal(a)
+                facts::value(a)
             }
             _ => UNKNOWN.to_string(),
         };
@@ -298,13 +312,18 @@ fn generics(names: &[String], actuals: &[String], overridden: &[String]) -> Vec<
     out
 }
 
+/// A numeric literal, a physical literal `N UNIT`, a character or string
+/// literal, or a boolean literal.
 fn is_literal(text: &str) -> bool {
     let t = text.trim();
     let digits = t.strip_prefix('-').unwrap_or(t);
-    (digits.starts_with(|c: char| c.is_ascii_digit())
-        && digits
+    let (number, unit) = digits.split_once(' ').unwrap_or((digits, "a"));
+    (number.starts_with(|c: char| c.is_ascii_digit())
+        && number
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._#+-".contains(&b)))
+            .all(|b| b.is_ascii_alphanumeric() || b"._#+-".contains(&b))
+        && unit.starts_with(|c: char| c.is_ascii_alphabetic())
+        && unit.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
         || (t.len() == 3 && t.starts_with('\'') && t.ends_with('\''))
         || (t.len() >= 2
             && t.starts_with('"')
@@ -314,12 +333,14 @@ fn is_literal(text: &str) -> bool {
         || t.eq_ignore_ascii_case("false")
 }
 
-/// `(raw scope path, object) -> bounds` from the VCD header. A `vhdl_record`
-/// scope is a record object of the enclosing scope. An object dumped as
-/// several variables (`levels[0][3:0]`, `levels[1][3:0]`...) has one range
-/// per bracket position: the first and last index for an indexed position,
-/// the range for a `[l:r]` position. A one-element range is ambiguous in
-/// direction and gives `?`.
+/// `(raw scope path, object) -> bounds` from the VCD. A `vhdl_record` scope
+/// is a record object of the enclosing scope. An object dumped as several
+/// variables (`levels[0][3:0]`, `levels[1][3:0]`...) has one range per
+/// bracket position: the first and last index for an indexed position, the
+/// range for a `[l:r]` position. A one-element range is ambiguous in
+/// direction and gives `?`. The size of a `logic` variable tells a null
+/// range; that of a `string` variable is always 0, so the length of its
+/// value at time 0 does.
 fn vcd_bounds(vcd: &str) -> BTreeMap<(String, String), String> {
     // (scope, base) -> the variables of the object, in order.
     let mut scopes: Vec<(String, bool)> = Vec::new();
@@ -332,10 +353,15 @@ fn vcd_bounds(vcd: &str) -> BTreeMap<(String, String), String> {
     };
     while i < tokens.len() {
         match tokens[i] {
-            "$enddefinitions" => break,
+            "$enddefinitions" => {
+                i += 1;
+                break;
+            }
             "$scope" if i + 2 < tokens.len() => {
                 let record = tokens[i + 1] == "vhdl_record";
-                if record && !scopes.iter().any(|(_, r)| *r) {
+                // `pa[0]` is an element of an array of records, whose bounds
+                // stay unknown.
+                if record && !scopes.iter().any(|(_, r)| *r) && !tokens[i + 2].contains('[') {
                     out.insert(
                         (raw(&scopes), tokens[i + 2].to_string()),
                         "record".to_string(),
@@ -365,43 +391,104 @@ fn vcd_bounds(vcd: &str) -> BTreeMap<(String, String), String> {
                         ),
                         None => (reference.clone(), Vec::new()),
                     };
-                    vars.entry((raw(&scopes), base))
-                        .or_default()
-                        .push((tokens[i + 2].to_string(), groups));
+                    vars.entry((raw(&scopes), base)).or_default().push(VcdVar {
+                        kind: tokens[i + 1].to_string(),
+                        size: tokens[i + 2].to_string(),
+                        id: tokens[i + 3].to_string(),
+                        groups,
+                    });
                 }
                 i += 5;
             }
             _ => i += 1,
         }
     }
+    // The length of each string variable's first value: `sVALUE ID`.
+    let strings: Vec<&str> = vars
+        .values()
+        .flatten()
+        .filter(|v| v.kind == "string")
+        .map(|v| v.id.as_str())
+        .collect();
+    let mut lengths: BTreeMap<&str, usize> = BTreeMap::new();
+    while i + 1 < tokens.len() {
+        if let Some(text) = tokens[i].strip_prefix('s')
+            && strings.contains(&tokens[i + 1])
+        {
+            lengths
+                .entry(tokens[i + 1])
+                .or_insert_with(|| string_length(text));
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
     for (key, all) in vars {
-        out.insert(key, groups_bounds(&all));
+        out.insert(key, groups_bounds(&all, &lengths));
     }
     out
 }
 
-/// The size and the bracket groups of one `$var`.
-type VcdVar = (String, Vec<String>);
+/// One `$var`: its type, size, identifier code and bracket groups.
+struct VcdVar {
+    kind: String,
+    size: String,
+    id: String,
+    groups: Vec<String>,
+}
 
-fn groups_bounds(all: &[VcdVar]) -> String {
-    let Some((size, first)) = all.first() else {
+/// The number of characters in a VCD string value, with `\ooo` one
+/// character.
+fn string_length(text: &str) -> usize {
+    let b = text.as_bytes();
+    let (mut n, mut i) = (0, 0);
+    while i < b.len() {
+        let octal = b[i] == b'\\'
+            && b.len() >= i + 4
+            && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c));
+        i += if octal { 4 } else { 1 };
+        n += 1;
+    }
+    n
+}
+
+fn groups_bounds(all: &[VcdVar], lengths: &BTreeMap<&str, usize>) -> String {
+    let Some(var) = all.first() else {
         return UNKNOWN.to_string();
     };
+    let first = &var.groups;
     if first.is_empty() {
         return "-".to_string();
     }
-    if all.iter().any(|(_, g)| g.len() != first.len()) {
+    if all.iter().any(|v| v.groups.len() != first.len()) {
         return UNKNOWN.to_string();
     }
-    // A `$var` of size 0 is a null range. Its size says nothing else: NVC
-    // gives a port collapsed into its actual the size of the actual.
-    let null = size == "0";
+    // Whether the `[l:r]` range of the variable is null. A `logic` variable
+    // of size 0 is null; any other size says nothing more, as NVC gives a
+    // port collapsed into its actual the size of the actual. A `string`
+    // variable is null when its value is empty, not null when its value has
+    // the length of the range, and unknown otherwise; so is a variable of
+    // any other type.
+    let null = match var.kind.as_str() {
+        "logic" => Some(var.size == "0"),
+        "string" if all.len() == 1 && first.len() == 1 => {
+            let span = first[0].split_once(':').and_then(|(l, r)| {
+                Some((l.parse::<i64>().ok()? - r.parse::<i64>().ok()?).unsigned_abs() + 1)
+            });
+            match (lengths.get(var.id.as_str()), span) {
+                (Some(0), _) => Some(true),
+                (Some(&n), Some(s)) if n as u64 == s => Some(false),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
     let mut out = String::new();
     for (pos, group) in first.iter().enumerate() {
         let part = if let Some((l, r)) = group.split_once(':') {
-            direction(l, r, null)
+            null.and_then(|null| direction(l, r, null))
         } else {
-            let last = &all[all.len() - 1].1[pos];
+            let last = &all[all.len() - 1].groups[pos];
             direction(group, last, false)
         };
         match part {
@@ -554,6 +641,74 @@ mod tests {
         );
     }
 
+    /// NVC 1.23.1's outputs for `testdata/probe.vhd`.
+    #[test]
+    fn probe_values_and_bounds() {
+        let f = facts(
+            include_str!("testdata/probe.nvc-cover.xml"),
+            include_str!("testdata/probe.nvc-dump.txt"),
+            include_str!("testdata/probe.nvc.vcd"),
+            &[],
+        )
+        .unwrap();
+        let get = |kind, path: &str, name: &str| f.get(kind, path, name).map(str::to_string);
+        let g = |path: &str, name: &str| get(Kind::Generic, path, name);
+        let b = |path: &str, name: &str| get(Kind::Bounds, path, name);
+        // `1.500000` and `0.000000` are rounded: reals are unknown.
+        for name in ["r", "r2", "r3"] {
+            assert_eq!(g(":probe_top:de", name).as_deref(), Some("?"));
+            assert_eq!(g(":probe_top:df", name).as_deref(), Some("?"));
+        }
+        assert_eq!(g(":probe_top:de", "t").as_deref(), Some("2000000000 fs"));
+        assert_eq!(g(":probe_top:df", "t").as_deref(), Some("5000000 fs"));
+        // `open` takes the literal default.
+        assert_eq!(g(":probe_top:de", "s").as_deref(), Some("\"xy\""));
+        assert_eq!(g(":probe_top:de", "n").as_deref(), Some("1"));
+        // `$var string 0` for every string: the value gives the length.
+        assert_eq!(b(":probe_top:de", "str").as_deref(), Some("(1 to 3)"));
+        assert_eq!(b(":probe_top:de", "rts").as_deref(), Some("(3 downto 1)"));
+        assert_eq!(b(":probe_top:df", "str").as_deref(), Some("(1 to 3)"));
+        assert_eq!(b(":probe_top:de", "sc").as_deref(), Some("-"));
+        assert_eq!(b(":probe_top:de", "o").as_deref(), Some("record"));
+        assert_eq!(b(":probe_top:de", "pa").as_deref(), Some("?"));
+        // NVC drops the unbound instance and the case generate block whose
+        // alternative has declarations but no statements.
+        assert!(get(Kind::Instance, ":probe_top:um", "").is_none());
+        assert!(get(Kind::Scope, ":probe_top:cg", "").is_none());
+        assert!(get(Kind::Scope, ":probe_top:blk", "").is_some());
+        assert!(g(":probe_top:blk", "bg").is_none());
+        assert!(!f.lines().iter().any(|l| l.contains("pa[")));
+    }
+
+    #[test]
+    fn string_and_nested_record_variables() {
+        let vcd = "$scope vhdl_architecture t $end\n\
+            $var string 0 ! up[1:3] $end\n$var string 0 \" dn[3:1] $end\n\
+            $var string 0 # nl[1:0] $end\n$var string 0 $ odd[1:4] $end\n\
+            $var string 0 % one[2:2] $end\n$var string 0 & novalue[1:2] $end\n\
+            $scope vhdl_record o $end\n$scope vhdl_record p $end\n\
+            $var logic 1 ' b $end\n$upscope $end\n$var logic 1 ( c $end\n$upscope $end\n\
+            $var integer 32 ) ints[0:3] $end\n\
+            $upscope $end\n$enddefinitions $end\n#0\n$dumpvars\n\
+            s\\000ab ! sxyz \" s # sab $ sq % b0 ) $end\n";
+        let b = vcd_bounds(vcd);
+        let get = |n: &str| {
+            b.get(&(":t".to_string(), n.to_string()))
+                .map(String::as_str)
+        };
+        assert_eq!(get("up"), Some("(1 to 3)"));
+        assert_eq!(get("dn"), Some("(3 downto 1)"));
+        assert_eq!(get("nl"), Some("(1 to 0)"));
+        assert_eq!(get("odd"), Some("?"));
+        assert_eq!(get("one"), Some("?"));
+        assert_eq!(get("novalue"), Some("?"));
+        assert_eq!(get("ints"), Some("?"));
+        assert_eq!(get("o"), Some("record"));
+        // The record inside a record is part of it, not an object.
+        assert!(!b.keys().any(|(scope, n)| n == "p" || scope.contains(":o")));
+        assert_eq!(string_length("\\000a\\"), 3);
+    }
+
     #[test]
     fn vcd_ranges_and_literals() {
         let vcd = "$scope vhdl_architecture t $end\n$var logic 4 ! v[3:0] $end\n\
@@ -579,6 +734,7 @@ mod tests {
         assert_eq!(get("u"), Some("(3 to 2)"));
         assert_eq!(get("c"), Some("(1 downto 0)"));
         assert!(is_literal("16#FF#") && is_literal("-3") && is_literal("'1'"));
+        assert!(is_literal("5000000 FS") && !is_literal("5 + 3") && !is_literal("W FS"));
         assert!(is_literal("\"a\"\"b\""));
         assert!(!is_literal("W") && !is_literal("KIND_FOR(I)") && !is_literal("\"mod\"(I, 3)"));
         assert!(!is_literal("\"a\" & \"b\""));

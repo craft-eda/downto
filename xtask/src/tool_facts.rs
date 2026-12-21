@@ -8,14 +8,17 @@
 //! elaborates the top with its generic overrides, then runs it to time 0,
 //! since neither tool reports the elaborated design otherwise:
 //!
-//! - NVC: `-e --cover=statement --jit TOP -r --stop-time=0fs --format=vcd
-//!   --wave=nvc.vcd --dump-arrays`, then `--dump --elab TOP` and
-//!   `--cover-export --format=xml`;
+//! - NVC: `-e --cover=statement --jit TOP -r --exit-severity=failure
+//!   --stop-time=0fs --format=vcd --wave=nvc.vcd --dump-arrays`, then
+//!   `--dump --elab TOP` and `--cover-export --format=xml`;
 //! - GHDL: `--elab-run TOP --disp-tree=port --dump-rti --stop-time=0fs
 //!   --assert-level=none`.
 //!
-//! The raw outputs and each tool's facts (`nvc.facts`, `ghdl.facts`) are
-//! written to `target/tool-facts/DESIGN-N/`. The comparison prints one line
+//! Every command must exit with status 0: an assertion of severity failure
+//! at time 0 stops NVC's extraction, while GHDL ignores assertions. The
+//! output directory `target/tool-facts/DESIGN-N/` is emptied first, then
+//! receives the raw outputs and each tool's facts (`nvc.facts`,
+//! `ghdl.facts`). The comparison prints one line
 //! per fact: `=` the same in both, `?` unknown to one tool, `!` different,
 //! `<` NVC only, `>` GHDL only, then totals. Differences are reported, not
 //! judged: the standard decides, and the comparison does not fail on them.
@@ -87,6 +90,11 @@ pub fn main(args: &[String]) -> i32 {
     let out_dir = root()
         .join("target/tool-facts")
         .join(format!("{}-{n}", design.name));
+    // No output of an earlier run may be read as this run's.
+    if out_dir.exists() && std::fs::remove_dir_all(&out_dir).is_err() {
+        eprintln!("tool-facts: cannot clear {}", out_dir.display());
+        return 1;
+    }
     if std::fs::create_dir_all(&out_dir).is_err() {
         eprintln!("tool-facts: cannot create {}", out_dir.display());
         return 1;
@@ -186,14 +194,17 @@ fn extract(
         args.extend([
             top.unit.clone(),
             "-r".into(),
+            "--exit-severity=failure".into(),
             "--stop-time=0fs".into(),
             "--format=vcd".into(),
             format!("--wave={}", vcd.display()),
             "--dump-arrays".into(),
         ]);
         let status = run(args, &out.join("nvc-run.log"));
-        let ncdb = find_ncdb(work.path())
-            .ok_or_else(|| format!("no coverage database after elaboration ({status:?})"))?;
+        if status != Status::Exited(0) {
+            return Err(format!("nvc elaboration or run failed ({status:?})"));
+        }
+        let ncdb = find_ncdb(work.path()).ok_or("no coverage database after elaboration")?;
         let mut args = base;
         args.extend(["--dump".into(), "--elab".into(), top.unit.clone()]);
         let dump = out.join("nvc-dump.txt");

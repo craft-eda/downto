@@ -12,7 +12,7 @@
 //! one generated body, named by its alternative label, or `B<n>` when the
 //! alternative has none. Objects read `KIND, D=n, sloc=l:c; name: subtype :=
 //! value`, and subtypes and types `KIND: name is definition`.
-use super::facts::{Facts, Kind, UNKNOWN, literal, parenthesised, range, split_top};
+use super::facts::{self, Facts, Kind, UNBOUND, UNKNOWN, literal, parenthesised, range, split_top};
 
 /// The facts in `output`, or why there are none.
 pub fn facts(output: &str) -> Result<Facts, String> {
@@ -156,7 +156,15 @@ impl Walker<'_> {
         for &c in &e.children {
             let n = &self.nodes[c];
             match n.kind.as_str() {
-                "generic" => out.add(Kind::Generic, path, &n.name, &value(&n.value)),
+                "generic" => {
+                    // GHDL prints a real of integral value without a point.
+                    let v = if self.is_float(&n.ty, c, 0) {
+                        UNKNOWN.to_string()
+                    } else {
+                        value(&n.value)
+                    };
+                    out.add(Kind::Generic, path, &n.name, &v);
+                }
                 "port" => {
                     out.add(Kind::Port, path, &n.name, UNKNOWN);
                     out.add(Kind::Bounds, path, &n.name, &self.bounds(&n.ty, c));
@@ -224,9 +232,9 @@ impl Walker<'_> {
                     match arch {
                         Some(arch) => return self.design_entity(arch, path, out),
                         None => {
-                            // An unbound component: GHDL elaborates it empty.
-                            out.add(Kind::Scope, path, "", "");
-                            out.add(Kind::Instance, path, "", "unbound");
+                            // An unbound component instance has no block
+                            // (LRM 14.5.4); GHDL keeps the component's ports.
+                            out.add(Kind::Instance, path, "", UNBOUND);
                             return;
                         }
                     }
@@ -251,6 +259,36 @@ impl Walker<'_> {
         let first = found.next()?;
         // Two packages declaring the name differently leave it unknown.
         found.all(|n| n.ty == first.ty).then_some(first)
+    }
+
+    /// Whether the subtype indication `ty` of the object `from` denotes a
+    /// floating-point subtype: a scalar subtype whose bounds GHDL prints
+    /// with a point or an exponent, as for REAL. A user floating type with
+    /// integral bounds is not recognised; its values with a fractional part
+    /// are unknown by [`value`] all the same.
+    fn is_float(&self, ty: &str, from: usize, depth: usize) -> bool {
+        let ty = ty.trim();
+        if depth > 16 || ty.contains('(') {
+            return false;
+        }
+        let mark = ty.split(' ').next().unwrap_or(ty);
+        let Some(def) = self.definition(mark, from) else {
+            return false;
+        };
+        if def.kind.starts_with("type_f") {
+            return true;
+        }
+        if def.kind != "subtype_scalar" {
+            return false;
+        }
+        match def.ty.split_once(" range ") {
+            Some((base, _)) if base.trim() != mark => self.is_float(base, from, depth + 1),
+            _ => def
+                .ty
+                .split(" to ")
+                .next()
+                .is_some_and(|l| l.contains('.') || l.contains("e+") || l.contains("e-")),
+        }
     }
 
     /// The normalised bounds of subtype indication `ty` of the object `from`.
@@ -377,14 +415,15 @@ fn alternative_label(name: &str) -> Option<&str> {
 
 /// A generic value in normal form. GHDL prints an array of characters as a
 /// string literal, other composite values as an aggregate or a chain of `&`;
-/// those have no normal form yet and are unknown.
+/// those have no normal form yet and are unknown. Scalars are in the form of
+/// [`facts::value`](super::facts::value).
 fn value(text: &str) -> String {
     let text = text.trim();
     let string = text.starts_with('"') && text.ends_with('"');
     if text.is_empty() || (!string && (text.starts_with('(') || text.contains(" & "))) {
         return UNKNOWN.to_string();
     }
-    literal(text)
+    facts::value(text)
 }
 
 /// `(path, port, mode)` for every port of a design entity in the
@@ -583,7 +622,73 @@ mod tests {
             f.get(Kind::Instance, ":soc_top:u_trace", ""),
             Some("unbound")
         );
+        assert!(f.get(Kind::Scope, ":soc_top:u_trace", "").is_none());
         assert!(f.get(Kind::Port, ":soc_top:u_trace", "clk").is_none());
+    }
+
+    /// GHDL 6.1.0's output for `testdata/probe.vhd`: generics of every kind,
+    /// string, record and array-of-record signals, an unbound instance, a
+    /// case generate block without statements and a block with a header.
+    #[test]
+    fn probe_values_and_bounds() {
+        let f = facts(include_str!("testdata/probe.ghdl.txt")).unwrap();
+        let get = |kind, path: &str, name: &str| f.get(kind, path, name).map(str::to_string);
+        let g = |path: &str, name: &str| get(Kind::Generic, path, name);
+        let b = |path: &str, name: &str| get(Kind::Bounds, path, name);
+        // Reals, also those printed without a point, are unknown.
+        for name in ["r", "r2", "r3"] {
+            assert_eq!(g(":probe_top:de", name).as_deref(), Some("?"));
+            assert_eq!(g(":probe_top:df", name).as_deref(), Some("?"));
+        }
+        assert_eq!(g(":probe_top:de", "t").as_deref(), Some("2000000000 fs"));
+        assert_eq!(g(":probe_top:df", "t").as_deref(), Some("5000000 fs"));
+        assert_eq!(g(":probe_top:de", "s").as_deref(), Some("\"xy\""));
+        assert_eq!(g(":probe_top:de", "n").as_deref(), Some("1"));
+        assert_eq!(b(":probe_top:de", "str").as_deref(), Some("(1 to 3)"));
+        assert_eq!(b(":probe_top:de", "rts").as_deref(), Some("(3 downto 1)"));
+        assert_eq!(b(":probe_top:de", "sc").as_deref(), Some("-"));
+        assert_eq!(b(":probe_top:de", "o").as_deref(), Some("record"));
+        assert_eq!(b(":probe_top:de", "pa").as_deref(), Some("(0 to 1)record"));
+        assert_eq!(
+            get(Kind::Instance, ":probe_top:um", "").as_deref(),
+            Some("unbound")
+        );
+        assert!(get(Kind::Scope, ":probe_top:um", "").is_none());
+        assert_eq!(
+            get(Kind::Alternative, ":probe_top:cg", "").as_deref(),
+            Some("c_one")
+        );
+        assert!(get(Kind::Scope, ":probe_top:blk", "").is_some());
+        // The generics and ports of a block header are not extracted.
+        assert!(g(":probe_top:blk", "bg").is_none());
+        assert!(get(Kind::Port, ":probe_top:blk", "bp").is_none());
+    }
+
+    /// Scalar subtypes with a range constraint are scalars; a type that two
+    /// packages declare differently has unknown bounds.
+    #[test]
+    fn scalar_ranges_and_conflicting_package_types() {
+        let output = "t [entity]\n`-rtl [arch]\n\
+            DISP_RTI.Disp_All: ghdl_rtik_top\n\
+            ghdl_rtik_package, D=1, sloc=1:1: standard\n \
+            ghdl_rtik_subtype_scalar, D=0: integer is -2147483648 to 2147483647\n \
+            ghdl_rtik_type_e8: bit is ('0', '1')\n \
+            ghdl_rtik_type_array: bit_vector is array (natural range <>) of bit\n\
+            ghdl_rtik_package, D=1, sloc=1:1: p1\n \
+            ghdl_rtik_subtype_array: word is bit_vector (7 downto 0)\n\
+            ghdl_rtik_package, D=1, sloc=1:1: p2\n \
+            ghdl_rtik_subtype_array: word is bit_vector (3 downto 0)\n\
+            ghdl_rtik_package, D=1, sloc=1:1: p3\n \
+            ghdl_rtik_subtype_array: half is bit_vector (1 downto 0)\n\
+            ghdl_rtik_architecture, D=1, sloc=5:14: rtl\n \
+            ghdl_rtik_entity, D=1, sloc=4:8: t\n \
+            ghdl_rtik_signal, D=1, sloc=6:10; sc: integer range 0 to 9 := 0\n \
+            ghdl_rtik_signal, D=1, sloc=7:10; w: word := \"00000000\"\n \
+            ghdl_rtik_signal, D=1, sloc=8:10; h: half := \"00\"\n";
+        let f = facts(output).unwrap();
+        assert_eq!(f.get(Kind::Bounds, ":t", "sc"), Some("-"));
+        assert_eq!(f.get(Kind::Bounds, ":t", "w"), Some("?"));
+        assert_eq!(f.get(Kind::Bounds, ":t", "h"), Some("(1 downto 0)"));
     }
 
     /// The start of GHDL 6.1.0's output for corpus top `soc_config` 2: a
@@ -593,8 +698,10 @@ mod tests {
         let tree = "periph_bus.vhd:93:5:warning: instance \"u_mon\" of component \
             \"monitor_c\" is not bound [-Wbinding]\n    u_mon : component monitor_c;\n    ^\n\
             soc_top [entity]\n+-clk [port in]\n+-rdata [port out]\n`-rtl [arch]\n  \
-            +-u_main [instance]\n  | `-timer [entity]\n  |   +-tick [port out]\n  \
-            |   `-rtl [arch]\nstd.standard [package]\n";
+            +-u_main [instance]\n  | +-tock [port in]\n  | +-tick [port in]\n  \
+            | `-timer [entity]\n  |   +-tick [port out]\n  \
+            |   `-rtl [arch]\n  `-u_off [instance]\n    +-x [port in]\n\
+            std.standard [package]\n";
         assert_eq!(
             port_modes(tree),
             [
