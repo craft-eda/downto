@@ -1,5 +1,5 @@
--- The legal programs of the reviews of the expression typing change, each
--- analysed whole: every chosen overload, conversion and deferral is a row.
+-- Whole legal programs, each analysed at once: every chosen overload,
+-- conversion and deferral is a row.
 
 -- CASE: e1 literal overloading, access values, records, numeric_std, fixed_pkg, float_pkg, math_real and textio
 -- TOOLS: accept
@@ -1440,9 +1440,9 @@ end;
 -- ROW: sv2(i) => ieee.std_logic_1164.std_ulogic index
 -- ROW: '0' => ieee.std_logic_1164.std_ulogic via ieee.std_logic_1164.'0'
 -- ROW: 0 @6 => std.standard.integer (from universal_integer)
--- ROW: 2 * 3 @5 => std.standard.integer via implicit "*" [std.standard.integer, std.standard.integer] of std.standard.integer
--- ROW: 2 @14 => std.standard.integer (from universal_integer)
--- ROW: 3 @10 => std.standard.integer (from universal_integer)
+-- ROW: 2 * 3 @5 => std.standard.integer (from universal_integer) via implicit "*" [universal_integer, universal_integer] of universal_integer
+-- ROW: 2 @14 => universal_integer
+-- ROW: 3 @10 => universal_integer
 -- ROW: sv(i) => ieee.std_logic_1164.std_ulogic index
 -- ROW: '1' => ieee.std_logic_1164.std_ulogic via ieee.std_logic_1164.'1'
 -- ROW: 7 @5 => std.standard.integer (from universal_integer)
@@ -1505,11 +1505,11 @@ end;
 -- ROW: n - 1 @3 => std.standard.integer via implicit "-" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- ROW: 1 @20 => std.standard.integer (from universal_integer)
 -- ROW: 1 @21 => std.standard.integer (from universal_integer)
--- ROW: 2 * 3 @9 => std.standard.integer via implicit "*" [std.standard.integer, std.standard.integer] of std.standard.integer
--- ROW: 2 @23 => std.standard.integer (from universal_integer)
--- ROW: 3 @14 => std.standard.integer (from universal_integer)
--- ROW: -1 @1 => std.standard.integer via implicit "-" [std.standard.integer] of std.standard.integer
--- ROW: 1 @22 => std.standard.integer (from universal_integer)
+-- ROW: 2 * 3 @9 => std.standard.integer (from universal_integer) via implicit "*" [universal_integer, universal_integer] of universal_integer
+-- ROW: 2 @23 => universal_integer
+-- ROW: 3 @14 => universal_integer
+-- ROW: -1 @1 => std.standard.integer (from universal_integer) via implicit "-" [universal_integer] of universal_integer
+-- ROW: 1 @22 => universal_integer
 -- ROW: 1 @23 => std.standard.integer (from universal_integer)
 -- ROW: 1 + 1 @2 => std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- ROW: 1 @24 => std.standard.integer (from universal_integer)

@@ -124,7 +124,12 @@ fn corpus_expressions_type_cleanly() {
     println!("{table}TOTAL {}", expr_line(&total));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(total.errors, 0, "{total:?}");
-    assert!(total.typed > 20_000 && total.resolved > 5_000, "{total:?}");
+    // Within about two percent of the counts at the last reviewed change
+    // (61248 typed, 18279 resolved): a loss beyond that fails.
+    assert!(
+        total.typed >= 60_000 && total.resolved >= 17_900,
+        "{total:?}"
+    );
 }
 
 /// Every expression in the bodies and declarations of the bundled STD and
@@ -141,7 +146,9 @@ fn bundled_expressions_type_cleanly() {
         report.types.bundled
     );
     assert_eq!(m.errors, 0, "{m:?}");
-    assert!(m.typed > 30_000 && m.resolved > 5_000, "{m:?}");
+    // Within about two percent of the counts at the last reviewed change
+    // (43098 typed, 11520 resolved): a loss beyond that fails.
+    assert!(m.typed >= 42_200 && m.resolved >= 11_300, "{m:?}");
 }
 
 /// The types-stage cases of the reject corpus. Reports how many are

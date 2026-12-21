@@ -40,7 +40,7 @@ use crate::resolve::{Arena, DeclKey, Def, Defer, Pos, Res, ScopeId, Table};
 use crate::ty::{
     self, AliasTy, Class, DeclTy, Lang, LangItems, Overload, Overloads, Ty, TypeDef, TypeKind,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -272,6 +272,10 @@ enum Fail {
     /// Interpretations, none of the required type.
     Mismatch,
     Ambiguous(Vec<usize>),
+    /// Interpretations the reference tools resolve differently: none is
+    /// legal, and they convert different operands, so that one leaves
+    /// universal an operand another converts (decision 0016).
+    Disputed,
 }
 
 pub(super) struct Engine<'a> {
@@ -299,6 +303,9 @@ pub(super) struct Engine<'a> {
     ctx: u32,
     opaques: HashMap<ExprId, Option<Deferral>>,
     sums: HashMap<(ExprId, Ty), Option<Sum>>,
+    /// The bounds of discrete ranges that are INTEGER because both bounds
+    /// are universal (LRM 5.3.2.2): a universal result fits them as it is.
+    universal_bounds: HashSet<ExprId>,
     /// Expressions taken as unknown, for the test of contagion.
     #[cfg(test)]
     pub poison: Vec<ExprId>,
@@ -348,6 +355,7 @@ impl<'a> Engine<'a> {
             ctx: 0,
             opaques: HashMap::new(),
             sums: HashMap::new(),
+            universal_bounds: HashSet::new(),
             #[cfg(test)]
             poison: Vec::new(),
             #[cfg(test)]
@@ -1942,12 +1950,17 @@ impl<'a> Engine<'a> {
         'next: for (index, i) in list.iter().enumerate() {
             let mut conv: Vec<Conv> = Vec::new();
             if let Some(r) = i.result() {
-                if !self.result_fits(i, &r, want) {
+                // A universal bound of a range whose bounds are both
+                // universal: the range converts as a whole, and the bound
+                // keeps its type (LRM 5.3.2.2).
+                let bound = r == Ty::UniversalInteger && self.universal_bounds.contains(&e);
+                if !bound && !self.result_fits(i, &r, want) {
                     continue;
                 }
                 // A convertible universal result converts to the type the
                 // context requires.
-                if let Want::Ty(t) = want
+                if !bound
+                    && let Want::Ty(t) = want
                     && r != *t
                     && universal_ty(&r)
                     && !self.unknown(t)
@@ -2007,6 +2020,7 @@ impl<'a> Engine<'a> {
             // One legal interpretation here; an operand reports any
             // ambiguity of its own.
             (_, [one]) | ([Ranked { index: one, .. }], []) => Ok(*one),
+            ([], _) if converts_different_operands(&ranked) => Err(Fail::Disputed),
             ([], _) => Err(Fail::Ambiguous(ranked.iter().map(|r| r.index).collect())),
             (_, []) => Err(Fail::Ambiguous(legal.iter().map(|r| r.index).collect())),
             (_, many) => Err(Fail::Ambiguous(many.to_vec())),
@@ -2108,6 +2122,10 @@ impl<'a> Engine<'a> {
                 }
                 self.mismatch(e, &s, want);
             }
+            Fail::Disputed => {
+                self.defer_tree(e, Deferral::Disputed);
+                return true;
+            }
             Fail::Ambiguous(which) => {
                 // A call with arguments against the indexed result of a call
                 // without: NVC 1.23.1 takes the call, GHDL 6.1.0 reports the
@@ -2117,7 +2135,7 @@ impl<'a> Engine<'a> {
                     .iter()
                     .any(|&i| matches!(list[i], Interp::ResultIndex { .. }));
                 if call && indexed {
-                    self.defer_tree(e, Deferral::Context);
+                    self.defer_tree(e, Deferral::Disputed);
                     return true;
                 }
                 if *want == Want::Unknown {
@@ -2998,18 +3016,38 @@ impl<'a> Engine<'a> {
     /// type, from `want` or, for a range on its own, from its bounds (LRM
     /// 5.3.2.2: universal bounds of a discrete range are INTEGER).
     pub(super) fn range(&mut self, e: ExprId, want: Option<Ty>) -> Option<Ty> {
+        // A type mark as a discrete range: the range of its subtype.
+        if matches!(self.expr(e), Expr::Name(_) | Expr::Selected { .. })
+            && matches!(&*self.meaning(e), Meaning::Type(_))
+        {
+            let t = self.mark(e).filter(|t| !self.unknown(t));
+            return match t {
+                Some(t) if want.as_ref().is_none_or(|w| *w == t) => {
+                    self.set_fact(e, Fact::typed(t.clone(), None, Via::Range));
+                    Some(t)
+                }
+                _ => {
+                    self.defer_tree(e, Deferral::Context);
+                    None
+                }
+            };
+        }
         // A subtype indication's ranges are contexts of their own.
         if self.ctx == 0 && !matches!(self.expr(e), Expr::Subtype(_)) {
             return self.complete(&[e], |s| s.range(e, want)).flatten();
         }
         match self.expr(e) {
             Expr::Range { left, right, .. } => {
+                let universal = want.is_none() && self.universal_range(left, right);
                 let t = match want {
                     Some(t) => Some(t),
                     None => self.bounds(left, right),
                 };
                 match t {
                     Some(t) => {
+                        if universal {
+                            self.universal_bounds.extend([left, right]);
+                        }
                         self.check(left, &Want::Ty(t.clone()));
                         self.check(right, &Want::Ty(t.clone()));
                         self.set_fact(e, Fact::typed(t.clone(), None, Via::Range));
@@ -3042,6 +3080,21 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Whether `e` is a range whose bounds can both be universal_integer.
+    pub(super) fn universal_discrete(&mut self, e: ExprId) -> bool {
+        match self.expr(e) {
+            Expr::Range { left, right, .. } => self.universal_range(left, right),
+            _ => false,
+        }
+    }
+
+    /// Whether both bounds of a range can be of type universal_integer.
+    fn universal_range(&mut self, left: ExprId, right: ExprId) -> bool {
+        let (l, r) = (self.cands(left), self.cands(right));
+        let u = Ty::UniversalInteger;
+        self.universal(&l, &u) && self.universal(&r, &u)
+    }
+
     /// The type of a range from its bounds alone.
     fn bounds(&mut self, left: ExprId, right: ExprId) -> Option<Ty> {
         let (l, r) = (self.cands(left), self.cands(right));
@@ -3049,7 +3102,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         // Both bounds universal without a conversion (LRM 5.3.2.2).
-        if self.universal(&l, &Ty::UniversalInteger) && self.universal(&r, &Ty::UniversalInteger) {
+        if self.universal_range(left, right) {
             let t = self.lang_ty(Lang::Integer);
             return (!self.unknown(&t)).then_some(t);
         }
@@ -3242,6 +3295,23 @@ fn explicit_over_implicit(list: Vec<Rc<Callee>>) -> Vec<Rc<Callee>> {
             Overload::Implicit(..) => !explicit.contains(&sig(c)),
         })
         .collect()
+}
+
+/// Whether some interpretations convert an operand that others leave
+/// universal: the operands converted differ, not only the types they
+/// convert to.
+fn converts_different_operands(ranked: &[Ranked]) -> bool {
+    let operands = |r: &Ranked| {
+        let mut v: Vec<ExprId> = r.conv.iter().map(|(x, _)| *x).collect();
+        v.sort_unstable_by_key(|x| x.0);
+        v.dedup();
+        v
+    };
+    let mut all = ranked.iter().map(operands);
+    let Some(first) = all.next() else {
+        return false;
+    };
+    all.any(|o| o != first)
 }
 
 /// The interpretations of a node: the conversions all of `ranked` apply,

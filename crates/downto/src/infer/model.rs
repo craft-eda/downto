@@ -38,6 +38,9 @@ pub enum Deferral {
     /// A name of a declaration the type stage left untyped, such as an
     /// object whose subtype is an attribute.
     Untyped,
+    /// Interpretations NVC 1.23.1 and GHDL 6.1.0 resolve differently, left
+    /// undecided (decision 0016).
+    Disputed,
 }
 
 impl Deferral {
@@ -54,6 +57,7 @@ impl Deferral {
             Self::Depth => "depth",
             Self::Budget => "budget",
             Self::Untyped => "untyped-declaration",
+            Self::Disputed => "disputed",
         }
     }
 }

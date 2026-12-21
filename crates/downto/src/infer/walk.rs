@@ -125,6 +125,13 @@ impl Engine<'_> {
             }
             DeclData::Parameter(e) => {
                 let found = match t {
+                    // Universal bounds make the parameter INTEGER (LRM
+                    // 5.3.2.2), as the range alone tells.
+                    DeclTy::Object(s)
+                        if s.base == self.lang_ty(Lang::Integer) && self.universal_discrete(*e) =>
+                    {
+                        self.range(*e, None)
+                    }
                     DeclTy::Object(s) if !self.unknown(&s.base) => {
                         self.range(*e, Some(s.base.clone()))
                     }

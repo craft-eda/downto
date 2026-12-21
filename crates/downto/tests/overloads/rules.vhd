@@ -1,6 +1,6 @@
--- The reproducers and legal programs of the reviews of the expression
--- typing change: hiding, visibility, matching relations, universal
--- operands, user operators and unknown operands.
+-- One rule per case, each in the smallest program that shows it: hiding,
+-- visibility, matching relations, universal operands, user operators,
+-- discrete ranges and unknown operands.
 
 -- CASE: b1 an imported INTEGER "+" called for literal operands
 -- TOOLS: accept
@@ -440,7 +440,7 @@ end;
 
 -- CASE: h2 an indexed call without arguments against a call with one
 -- TOOLS: nvc=accept ghdl=reject
--- RUN: h2 ?
+-- RUN: h2 nvc=v=100 ghdl=(rejected)
 -- UNDECIDED: 0 => std.standard.integer (from universal_integer)
 -- UNDECIDED: 3 => std.standard.integer (from universal_integer)
 -- DEFERRED: 5
@@ -1244,6 +1244,97 @@ begin
     b := s(s'high - 1) = '1'; report "b=" & boolean'image(b);
     s <= std_logic_vector(to_unsigned(2 ** N - 1, s'length));
     a <= a + (2 * 3);
+    wait;
+  end process;
+end;
+
+-- CASE: rb1 the bounds of a discrete range are universal when both can be, and evaluate without INTEGER overflow
+-- TOOLS: accept
+-- RUN: rb1 high=2147483647 k=2147483647
+-- ROW: 0 to 2 ** n - 1 => std.standard.integer range
+-- ROW: 2 ** n - 1 @1 => std.standard.integer (from universal_integer) via implicit "-" [universal_integer, universal_integer] of universal_integer
+-- ROW: 2 ** n @1 => universal_integer via implicit "**" [universal_integer, std.standard.integer] of universal_integer
+-- ROW: 2 ** n - 2 to 2 ** n - 1 => std.standard.integer range
+-- ROW: 2 ** n - 2 => std.standard.integer (from universal_integer) via implicit "-" [universal_integer, universal_integer] of universal_integer
+-- ROW: 2 ** n - 1 @2 => std.standard.integer (from universal_integer) via implicit "-" [universal_integer, universal_integer] of universal_integer
+-- ROW: 2 ** n @3 => universal_integer via implicit "**" [universal_integer, std.standard.integer] of universal_integer
+entity rb1 is end;
+architecture t of rb1 is
+  constant n : integer := 31;
+  type arr is array (0 to 2 ** n - 1) of bit;
+begin
+  process
+    variable k : integer;
+  begin
+    report "high=" & integer'image(arr'high);
+    for i in 2 ** n - 2 to 2 ** n - 1 loop k := i; end loop;
+    report "k=" & integer'image(k);
+    wait;
+  end process;
+end;
+
+-- CASE: rb2 type marks as discrete ranges of arrays, loops, generates and case choices
+-- TOOLS: accept
+-- RUN: rb2 v=3 len=3 hi=7
+-- ROW: rail_t @1 => work.rb2(t).rail_t range
+-- ROW: small @1 => std.standard.integer range
+-- ROW: work.rb2_p.st => std.standard.integer range
+-- ROW: rail_t @2 => work.rb2(t).rail_t range
+-- ROW: rail_t @3 => work.rb2(t).rail_t range
+-- ROW: i => work.rb2(t).rail_t
+-- ROW: small @2 => std.standard.integer range
+-- ROW: boolean => std.standard.boolean range
+-- ROW: small @3 => std.standard.integer range
+package rb2_p is
+  subtype st is natural range 0 to 7;
+end package;
+entity rb2 is end;
+architecture t of rb2 is
+  type rail_t is (a, b, c);
+  subtype small is integer range 0 to 3;
+  type arr is array (rail_t) of bit;
+  type arr2 is array (small) of bit;
+  type arr3 is array (small range 1 to 2) of bit;
+  type arr4 is array (work.rb2_p.st) of bit;
+  signal s : arr;
+begin
+  g: for k in rail_t generate
+  end generate;
+  process
+    variable v : integer;
+  begin
+    for i in rail_t loop
+      s(i) <= '1';
+    end loop;
+    for j in small loop v := j; end loop;
+    report "v=" & integer'image(v) & " len=" & integer'image(arr'length) & " hi=" & integer'image(arr4'high);
+    for j in boolean loop end loop;
+    case v is
+      when small => null;
+      when others => null;
+    end case;
+    wait;
+  end process;
+end;
+
+-- CASE: rh1 an explicit MAXIMUM of numeric_std hides the predefined one of the array type
+-- TOOLS: accept
+-- RUN: rh1 m=4
+-- ROW: maximum(a, b) => ieee.numeric_std.unresolved_unsigned via ieee.numeric_std.maximum[1]
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity rh1 is end;
+architecture t of rh1 is
+  signal a : unsigned(3 downto 0) := "0011";
+  signal b : unsigned(4 downto 0) := "00100";
+begin
+  process
+    variable m : unsigned(4 downto 0);
+  begin
+    wait for 1 ns;
+    m := maximum(a, b);
+    report "m=" & integer'image(to_integer(m));
     wait;
   end process;
 end;

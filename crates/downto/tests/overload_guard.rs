@@ -1,7 +1,9 @@
 //! The differential guard of overload resolution: every expression of the
 //! corpus and of the bundled STD and IEEE sources that a recorded baseline
-//! typed through an overload keeps that fact, is deferred, or is listed in
-//! `tests/fixtures/overload_changes.txt` with the reason for the change.
+//! typed through an overload keeps that fact, or is listed in
+//! `tests/fixtures/overload_changes.txt` with the reason for the change. A
+//! fact that became deferred is a change like any other. Every design that
+//! has an expression typed through an overload must be in the baseline.
 //!
 //! The baseline `tests/fixtures/overload_baseline.txt` holds one line per
 //! such expression: a 40-bit FNV-1a hash of the design, file, byte range and
@@ -28,6 +30,7 @@ fn fnv(text: &str) -> u64 {
 
 /// One typed expression.
 struct Fact {
+    design: String,
     /// The design, file and byte range.
     key: String,
     text: String,
@@ -41,6 +44,7 @@ fn facts(design: &str, s: &Session, out: &mut Vec<Fact>) {
             let (range, rest) = line.split_once(' ').unwrap_or_default();
             let (text, fact) = rest.rsplit_once(" : ").unwrap_or_default();
             out.push(Fact {
+                design: design.to_owned(),
                 key: format!("{design} {} {range}", unit.path),
                 text: text.to_owned(),
                 fact: fact.to_owned(),
@@ -122,17 +126,22 @@ fn chosen_overloads_match_the_baseline() {
     let mut deferred = 0usize;
     let mut changed = Vec::new();
     let mut used = vec![false; listed.len()];
+    // Per design: whether it has an expression typed through an overload,
+    // and whether any of its expressions is in the baseline.
+    let mut designs: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
     for f in &facts {
+        let d = designs.entry(f.design.as_str()).or_default();
+        d.0 |= chosen(&f.fact);
         let Some(&old) = baseline.get(&key(f)) else {
             continue;
         };
+        d.1 = true;
         seen += 1;
         if fnv(&f.fact) & 0xffff_ffff == old {
             continue;
         }
         if f.fact.starts_with("deferred") {
             deferred += 1;
-            continue;
         }
         let line = format!("{} {} => {}", f.key, f.text, f.fact);
         match listed.iter().position(|l| *l == line) {
@@ -146,10 +155,20 @@ fn chosen_overloads_match_the_baseline() {
         .filter(|(_, u)| !**u)
         .map(|(l, _)| l)
         .collect();
+    let missing: Vec<&str> = designs
+        .iter()
+        .filter(|(_, (chosen, known))| *chosen && !*known)
+        .map(|(d, _)| *d)
+        .collect();
     println!(
-        "baseline {} expressions, {seen} found, {deferred} now deferred, {} listed changes",
+        "baseline {} expressions of {} designs, {seen} found, {deferred} now deferred, {} listed changes",
         baseline.len(),
+        designs.len() - missing.len(),
         listed.len()
+    );
+    assert!(
+        missing.is_empty(),
+        "designs not in the baseline: {missing:?}"
     );
     assert!(
         changed.is_empty(),
