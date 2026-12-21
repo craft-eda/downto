@@ -36,8 +36,8 @@
 //! `--self-test` runs the check against fake tools to show that an
 //! assertion failure, reaching the stop time, finishing after it, ending
 //! without `std.env.finish`, a `report` of the finish text, a missing pass
-//! line, a crash and a timeout each fail a run, and that exempted runs, of a whole design or a single run, are
-//! skipped.
+//! line, a crash and a timeout each fail a run, and that exempted runs, of a
+//! whole design or a single run, are skipped.
 use crate::util::{
     Installed, Sink, Status, TempDir, Tools, check_versions, crash_pattern, env, indent, root,
 };
