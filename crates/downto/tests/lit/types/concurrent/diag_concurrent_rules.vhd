@@ -10,7 +10,7 @@
 -- CHECK-NEXT: t.vhd:225..232: error[DT0335]: c is a constant: the target of a signal assignment must be a signal (LRM 10.5.2.1)
 -- CHECK-NEXT: t.vhd:238..245: error[DT0341]: the actual for signal parameter x must be a name of a signal (LRM 4.2.2.1)
 -- CHECK-NEXT: t.vhd:255..256: error[DT0345]: l is a port of mode linkage, which can be read only as the actual for a formal of mode linkage (LRM 6.5.2)
--- CHECK-NEXT: t.vhd:271..272: error[DT0343]: the expression of a case generate statement is of type real: it must be discrete, or a one-dimensional array whose element type is a character type (LRM 11.8)
+-- CHECK-NEXT: t.vhd:271..272: error[DT0343]: the expression of a case generate statement is of type real: it must be discrete, or a one-dimensional array of elements of a character type (LRM 11.8)
 -- CHECK-NOT: error
 -- FILE: t.vhd
 entity e is

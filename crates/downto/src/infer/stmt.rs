@@ -1214,7 +1214,7 @@ impl Engine<'_> {
                 code::SELECTOR,
                 selector,
                 format!(
-                    "the expression of a {what} is of type {name}: it must be discrete, or a one-dimensional array whose element type is a character type (LRM {clause})"
+                    "the expression of a {what} is of type {name}: it must be discrete, or a one-dimensional array of elements of a character type (LRM {clause})"
                 ),
             );
         }
