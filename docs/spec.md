@@ -381,10 +381,10 @@ Elaboration reports:
 | DT0430 | An instantiated entity without the named architecture, or without any architecture body (LRM 11.7.1, 7.3.3, 14.5.4) |
 | DT0431 | An entity instantiated without an architecture that has several, with no host policy to choose one (7.3.3, DT-02) |
 | DT0432 | A generic of the root without a default and without a host value (6.5.6.2, 14.2) |
-| DT0433 | A signal actual without a matching element for each element of the port (14.3.5), or with elements the port lacks, which fails the first update of their values (14.7.3.4); not for a port of mode linkage |
+| DT0433 | A signal actual that lacks elements of the port (14.3.5), or has elements the port lacks, which fails the first update of their values (14.7.3.4); not for a port of mode linkage |
 | DT0434 | An instance deeper than the depth limit |
 | DT0435 | The first instance beyond the limit of instances; no further one is elaborated |
-| DT0436 | A scalar signal actual whose subtype is not compatible with a port of mode in or inout, or a port of mode out, inout or buffer whose subtype is not compatible with the actual (14.3.5, 5.2.1) |
+| DT0436 | A scalar signal actual whose subtype is incompatible with an in or inout port, or an out, inout or buffer port whose subtype is incompatible with the actual (14.3.5, 5.2.1) |
 
 `downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|facts] [--arch=sole|last] [--max-depth N] [--max-instances N] [--] [LIB=]PATH...` prints each instance as `LABEL: LIB.ENTITY(ARCH)` with its generics (`generic NAME : SUBTYPE = VALUE`, or `: ?` when unknown), ports (`port NAME : MODE SUBTYPE`), signals and constants indented below it, then its children in source order, `LABEL: pending KIND` for a pending construct, `LABEL: not elaborated` for an instance with a fault, and `processes: N pending`. `--format=facts` prints the facts of the conformance boundary below, sorted, with `pending PATH KIND` for each pending construct. Diagnostics of every stage go to stderr. Every corpus top elaborates with no diagnostic, down to its pending constructs (`corpus_tops_elaborate_cleanly`). The elab-stage reject cases this slice covers are rejected on their defect line, or, when the defect is a generic value that belongs to its subtype, where the instance uses it, with the line of that report recorded in the test; no positive twin has a diagnostic (`elab_stage_reject_cases_are_diagnosed_at_their_defect`).
 

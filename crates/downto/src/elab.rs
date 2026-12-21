@@ -60,7 +60,7 @@ pub mod code {
     /// A port whose signal actual has no matching element for some element
     /// of the port (LRM 14.3.5), or the reverse (14.7.3.4).
     pub const PORT_SHAPE: &str = "DT0433";
-    /// A scalar signal actual whose subtype is not compatible with the
+    /// A scalar signal actual whose subtype is incompatible with the
     /// port's subtype, or the reverse, by the mode of the port (LRM 14.3.5,
     /// 5.2.1).
     pub const PORT_SUBTYPE: &str = "DT0436";

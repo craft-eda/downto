@@ -7,8 +7,8 @@
 //! associated with `open` (6.5.6.2). The value is converted to the subtype
 //! of the formal and must belong to it (14.3.3.2). Then each port: its
 //! subtype indication, with the index ranges of an unconstrained array port
-//! taken from its actual (5.3.2.2 e 3); a signal actual must have a
-//! matching element for each element of the formal, and the value of an
+//! taken from its actual (5.3.2.2 e 3); a signal actual must have an
+//! element matching each element of the formal, and the value of an
 //! expression actual, or of the default of an unassociated port of mode in,
 //! must belong to the formal's subtype (14.3.5).
 //!
@@ -505,7 +505,7 @@ fn port_actual(
                 // for each element of the formal.
                 Some((m, true)) => error(
                     format!(
-                        "the actual of port {name} has no matching element for each element of the port: {m} (LRM 14.3.5)"
+                        "the actual of port {name} lacks elements of the port: {m} (LRM 14.3.5)"
                     ),
                     code::PORT_SHAPE,
                 ),
@@ -515,7 +515,7 @@ fn port_actual(
                 // port has no value to update.
                 Some((m, false)) if mode != Mode::Linkage => error(
                     format!(
-                        "port {name} has no matching element for each element of its actual: {m}, so the first update of their values fails (LRM 14.7.3.4)"
+                        "port {name} lacks elements of its actual: {m}, so the first update of their values fails (LRM 14.7.3.4)"
                     ),
                     code::PORT_SHAPE,
                 ),
@@ -530,7 +530,7 @@ fn port_actual(
                 if reads && !compatible(a, f) {
                     error(
                         format!(
-                            "the subtype {} of the actual is not compatible with the subtype {} of port {name} of mode {} (LRM 14.3.5, 5.2.1)",
+                            "the actual's subtype {} is incompatible with the subtype {} of {} port {name} (LRM 14.3.5, 5.2.1)",
                             show.sub(&actual),
                             show.sub(formal),
                             mode_word(mode)
@@ -540,7 +540,7 @@ fn port_actual(
                 } else if drives && !compatible(f, a) {
                     error(
                         format!(
-                            "the subtype {} of port {name} of mode {} is not compatible with the subtype {} of the actual (LRM 14.3.5, 5.2.1)",
+                            "the subtype {} of {} port {name} is incompatible with the actual's subtype {} (LRM 14.3.5, 5.2.1)",
                             show.sub(formal),
                             mode_word(mode),
                             show.sub(&actual)

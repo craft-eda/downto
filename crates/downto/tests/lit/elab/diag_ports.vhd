@@ -1,5 +1,5 @@
--- Port associations (LRM 14.3.5): a signal actual must have a matching
--- element for each element of the port (DT0433), and an actual with more
+-- Port associations (LRM 14.3.5): every element of the port needs a
+-- matching element in a signal actual (DT0433), and an actual with more
 -- elements fails the first update of the port (14.7.3.4, DT0433); an
 -- expression actual, or the default of an unassociated port of mode in,
 -- must belong to the port's subtype (DT0401). An unconstrained port takes
@@ -62,9 +62,9 @@
 -- CHECK-NEXT:     port e : in bit_vector(2 downto 0)
 -- CHECK-NEXT:     port r : in bit_vector(1 to 2)
 -- CHECK-NEXT: t.vhd:175..181: error[DT0401]: value of length 4 does not match the length 3 of bit_vector (in instance :top:bad_default)
--- CHECK-NEXT: t.vhd:549..551: error[DT0433]: the actual of port d has no matching element for each element of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_in)
--- CHECK-NEXT: t.vhd:625..627: error[DT0433]: the actual of port q has no matching element for each element of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_out)
--- CHECK-NEXT: t.vhd:818..820: error[DT0433]: port d has no matching element for each element of its actual: 3 elements in the port and 4 in its actual, so the first update of their values fails (LRM 14.7.3.4) (in instance :top:bad_slice)
+-- CHECK-NEXT: t.vhd:549..551: error[DT0433]: the actual of port d lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_in)
+-- CHECK-NEXT: t.vhd:625..627: error[DT0433]: the actual of port q lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_out)
+-- CHECK-NEXT: t.vhd:818..820: error[DT0433]: port d lacks elements of its actual: 3 elements in the port and 4 in its actual, so the first update of their values fails (LRM 14.7.3.4) (in instance :top:bad_slice)
 -- CHECK-NEXT: t.vhd:969..976: error[DT0401]: value of length 5 does not match the length 4 of bit_vector (in instance :top:bad_expr)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd

@@ -1,10 +1,10 @@
--- A scalar signal actual of a port of mode in or inout must have a subtype
--- compatible with the port's, and a port of mode out, inout or buffer a
--- subtype compatible with the actual's (LRM 14.3.5): each bound of a
--- non-null range belongs to the other subtype (5.2.1); the direction does
--- not matter. DT0436 marks each failing association. GHDL 6.1.0 rejects
--- each bad_ instance kept alone and accepts the file without them; NVC
--- 1.23.1 accepts every instance, which the text does not allow.
+-- For a scalar signal actual, an in or inout port needs the actual's
+-- subtype to be compatible with its own, and an out, inout or buffer port
+-- its own subtype to be compatible with the actual's (LRM 14.3.5): each
+-- bound of a non-null range belongs to the other subtype (5.2.1); the
+-- direction does not matter. DT0436 marks each failing association. GHDL
+-- 6.1.0 rejects each bad_ instance kept alone and accepts the file without
+-- them; NVC 1.23.1 accepts every instance, which the text does not allow.
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal s07 : integer range 0 to 7
@@ -52,10 +52,10 @@
 -- CHECK-NEXT:     port i : in integer range 0 to 7
 -- CHECK-NEXT:     port o : out integer range 0 to 3
 -- CHECK-NEXT:     port b : inout integer range 0 to 7
--- CHECK-NEXT: t.vhd:801..805: error[DT0436]: the subtype integer of the actual is not compatible with the subtype integer range 0 to 7 of port i of mode in (LRM 14.3.5, 5.2.1) (in instance :top:bad_in)
--- CHECK-NEXT: t.vhd:880..883: error[DT0436]: the subtype integer range 0 to 3 of port o of mode out is not compatible with the subtype integer range 1 to 2 of the actual (LRM 14.3.5, 5.2.1) (in instance :top:bad_out)
--- CHECK-NEXT: t.vhd:965..967: error[DT0436]: the subtype integer range 0 to 15 of the actual is not compatible with the subtype integer range 0 to 7 of port b of mode inout (LRM 14.3.5, 5.2.1) (in instance :top:bad_inout_wide)
--- CHECK-NEXT: t.vhd:1042..1044: error[DT0436]: the subtype integer range 0 to 7 of port b of mode inout is not compatible with the subtype integer range 0 to 3 of the actual (LRM 14.3.5, 5.2.1) (in instance :top:bad_inout_narrow)
+-- CHECK-NEXT: t.vhd:801..805: error[DT0436]: the actual's subtype integer is incompatible with the subtype integer range 0 to 7 of in port i (LRM 14.3.5, 5.2.1) (in instance :top:bad_in)
+-- CHECK-NEXT: t.vhd:880..883: error[DT0436]: the subtype integer range 0 to 3 of out port o is incompatible with the actual's subtype integer range 1 to 2 (LRM 14.3.5, 5.2.1) (in instance :top:bad_out)
+-- CHECK-NEXT: t.vhd:965..967: error[DT0436]: the actual's subtype integer range 0 to 15 is incompatible with the subtype integer range 0 to 7 of inout port b (LRM 14.3.5, 5.2.1) (in instance :top:bad_inout_wide)
+-- CHECK-NEXT: t.vhd:1042..1044: error[DT0436]: the subtype integer range 0 to 7 of inout port b is incompatible with the actual's subtype integer range 0 to 3 (LRM 14.3.5, 5.2.1) (in instance :top:bad_inout_narrow)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is
