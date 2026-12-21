@@ -12,9 +12,10 @@
 //!
 //! Each expression gets a [`Fact`]: its type in context with the overload
 //! or interpretation chosen, a [`Deferral`] naming the later slice that
-//! types it, or an error. Aggregates, most attributes, the actuals of
-//! generic and port maps, protected method calls and generic substitution
-//! are deferred, counted and never diagnosed.
+//! types it, or an error. Most attributes, the actuals of generic and port
+//! maps, protected method calls and generic substitution are deferred,
+//! counted and never diagnosed.
+mod aggregate;
 mod attr;
 mod engine;
 mod model;
@@ -53,6 +54,13 @@ pub mod code {
     /// A character or string literal with a character that is not a
     /// literal of the required type.
     pub const LITERAL: &str = "DT0318";
+    /// An aggregate that breaks the rules of its associations or choices.
+    pub const AGGREGATE: &str = "DT0319";
+    /// An allocator whose subtype indication breaks the rules of allocators.
+    pub const ALLOCATOR: &str = "DT0320";
+    /// An assignment whose target is an aggregate that breaks the rules of
+    /// aggregate targets.
+    pub const TARGET: &str = "DT0321";
 }
 
 pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {
