@@ -382,15 +382,9 @@ impl Engine<'_> {
             };
             let (f, named, at) = match a.formal {
                 None => {
-                    // Positional associations come first (LRM 6.5.7.1).
-                    if let Some(after) = map[..i].iter().find_map(|x| x.formal) {
-                        let at = actual.unwrap_or(after);
-                        self.conc_issue(
-                            code::ASSOCIATION_FORM,
-                            at,
-                            "a positional association cannot follow a named association (LRM 6.5.7.1)"
-                                .into(),
-                        );
+                    // Positional associations come first (LRM 6.5.7.1): the
+                    // parser reports one after a named association.
+                    if map[..i].iter().any(|x| x.formal.is_some()) {
                         faulty = true;
                         if let Some(x) = actual {
                             self.defer_tree(x, Deferral::Context);
@@ -1201,12 +1195,11 @@ impl Engine<'_> {
             let read = match f.map(|f| &f.kind) {
                 Some(DeclKind::InterfaceObject { mode, .. }) => match mode {
                     Mode::Out | Mode::Linkage => false,
-                    // A linkage port as the actual of a port of mode in is
-                    // reported by the mode rule.
-                    Mode::In => {
+                    // A linkage port as the actual of a port of another mode
+                    // is reported by the mode rule.
+                    _ => {
                         !matches!(self.denotes(x), Denotes::Object(o) if o.mode == Some(Mode::Linkage) && o.origin == Origin::Port)
                     }
-                    _ => true,
                 },
                 _ => false,
             };

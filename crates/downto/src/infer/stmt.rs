@@ -538,8 +538,8 @@ impl Engine<'_> {
             }
             StmtKind::Case {
                 matching, selector, ..
-            } => self.selector_type(*selector, *matching),
-            StmtKind::CaseGenerate { selector, .. } => self.selector_type(*selector, false),
+            } => self.selector_type(*selector, *matching, false),
+            StmtKind::CaseGenerate { selector, .. } => self.selector_type(*selector, false, true),
             StmtKind::Return(value) => self.return_statement(owner, id, *value),
             _ => {}
         }
@@ -1160,7 +1160,10 @@ impl Engine<'_> {
     /// The type of a case selector: discrete or a one-dimensional array of
     /// a character type, and for a matching case BIT, STD_ULOGIC or a
     /// one-dimensional array of either (LRM 10.9).
-    pub(super) fn selector_type(&mut self, selector: ExprId, matching: bool) {
+    ///
+    /// The expression of a case generate statement follows the rule of a
+    /// case statement that is not matching (LRM 11.8).
+    pub(super) fn selector_type(&mut self, selector: ExprId, matching: bool, generate: bool) {
         let Some(t) = self.fact_type(selector) else {
             return;
         };
@@ -1201,11 +1204,16 @@ impl Engine<'_> {
             Class::Enumeration | Class::Integer | Class::UniversalInteger
         ) || self.char_array(&t).is_some();
         if !ok {
+            let (what, clause) = if generate {
+                ("case generate statement", "11.8")
+            } else {
+                ("case", "10.9")
+            };
             self.expr_issue(
                 code::SELECTOR,
                 selector,
                 format!(
-                    "the expression of a case is of type {name}: it must be of a discrete type or a one-dimensional array of a character type (LRM 10.9)"
+                    "the expression of a {what} is of type {name}: it must be of a discrete type or a one-dimensional array of a character type (LRM {clause})"
                 ),
             );
         }
@@ -1239,7 +1247,7 @@ impl Engine<'_> {
             _ => None,
         };
         if let Some((s, m)) = selected {
-            self.selector_type(s, m);
+            self.selector_type(s, m, false);
         }
     }
 
