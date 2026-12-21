@@ -8,10 +8,13 @@
 -- limit of nested calls, steps or array elements is a warning (DT0408)
 -- and leaves the constant deferred (`limit`). A constant of a package that
 -- calls a function of the package's own body is left to elaboration
--- (`order`, 14.4.2.1). The ok_ constants are the clean twins. NVC 1.23.1
+-- (`order`, 14.4.2.1), as is a constant of an architecture that calls a
+-- function whose body is declared after it (`early`; `late` follows the
+-- body). The ok_ constants are the clean twins. NVC 1.23.1
 -- and GHDL 6.1.0 reject each bad_ constant alone; for `error_continues`, NVC
 -- reports the error and continues, GHDL stops, as the note of 10.3
--- permits; for `too_early`, NVC reports an error and GHDL a warning.
+-- permits; for `too_early` and `early`, NVC reports an error and GHDL a
+-- warning.
 -- RUN: not downto eval t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.c package t.vhd
 -- CHECK-NEXT:   constant work.c.ok_checked = 1
@@ -33,6 +36,10 @@
 -- CHECK-NEXT:   constant work.f.too_early : deferred (order)
 -- CHECK-NEXT: work.f package body t.vhd
 -- CHECK-NEXT:   subtype work.f(body).byte.b : deferred (subprogram)
+-- CHECK-NEXT: work.order_e entity t.vhd
+-- CHECK-NEXT: work.order_e(a) architecture t.vhd
+-- CHECK-NEXT:   constant work.order_e(a).early : deferred (order)
+-- CHECK-NEXT:   constant work.order_e(a).late = 2
 -- CHECK-NEXT: t.vhd:1923..1933: error[DT0407]: assertion violation of severity failure: "n must be positive", in the call of checked
 -- CHECK-NEXT: t.vhd:583..641: note: evaluation stopped here
 -- CHECK-NEXT: t.vhd:2063..2071: error[DT0407]: report of severity failure: "zero is unusual", in the call of noted
@@ -131,3 +138,14 @@ package c is
   constant big : natural := huge(2 ** 24);
   constant ok_big : natural := huge(1000);
 end package;
+entity order_e is end entity;
+architecture a of order_e is
+  function h(n : natural) return natural;
+  constant early : natural := h(1);
+  function h(n : natural) return natural is
+  begin
+    return n + 1;
+  end function;
+  constant late : natural := h(1);
+begin
+end architecture;

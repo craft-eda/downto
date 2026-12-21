@@ -376,9 +376,6 @@ impl<'a> Ev<'a> {
             let Some(d) = self.root_cx.table.find(key) else {
                 return DeclVal::Deferred(Why::Typing);
             };
-            if let Some(w) = self.out_of_order(d) {
-                return DeclVal::Deferred(w);
-            }
             return self.own_decl(d);
         }
         let values = super::arena_values(self.db, self.project, key.arena);

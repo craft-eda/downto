@@ -236,13 +236,6 @@ impl Ev<'_> {
         f.holes.get(&e).cloned()
     }
 
-    /// Whether reading root declaration `d` from an interpreted call reads
-    /// it before it is elaborated (LRM 14.4.1).
-    pub(super) fn out_of_order(&self, d: DeclId) -> Option<Why> {
-        self.run.site.as_ref()?;
-        let cur = *self.run.decls.last()?;
-        (d > cur).then_some(Why::Order)
-    }
 
     /// The body that executes a call of `key`. A body declared after the
     /// declaration being evaluated, or in the body of the package being
