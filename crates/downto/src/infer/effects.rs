@@ -279,7 +279,8 @@ pub fn effects_query(
         let (StmtKind::Call(e) | StmtKind::InstanceOrCall(e)) = &s.kind else {
             continue;
         };
-        let Some(callee) = callee(fact(*e)).and_then(|k| procedure_body_query(db, project, k))
+        let Some(callee) = callee(db, fact(*e), &res, &body, *e)
+            .and_then(|k| procedure_body_query(db, project, k))
         else {
             continue;
         };
@@ -348,15 +349,38 @@ fn resolution(db: &dyn Db, project: Project, arena: Arena) -> HashMap<ExprId, Re
     res
 }
 
-/// The procedure a call statement calls, as typing chose it. A call of a
-/// procedure instance is typed like any other (LRM 4.4); a call typing
-/// deferred or rejected is not followed.
-fn callee(fact: Option<&Fact>) -> Option<DeclKey> {
-    match fact {
-        Some(Fact::Typed(t)) => match &t.via {
-            Via::Overload(Overload::Decl(k)) => Some(k.clone()),
-            _ => None,
-        },
+/// The procedure a call statement calls: as typing chose it, or, when
+/// typing did not settle the call, the one procedure name resolution found.
+/// A procedure instance is followed so whatever its call's fact; an
+/// ordinary procedure only when typing deferred the call, as a call typing
+/// rejected may name another.
+fn callee(
+    db: &dyn Db,
+    fact: Option<&Fact>,
+    res: &HashMap<ExprId, Res>,
+    body: &hir::Body,
+    e: ExprId,
+) -> Option<DeclKey> {
+    if let Some(Fact::Typed(t)) = fact
+        && let Via::Overload(Overload::Decl(k)) = &t.via
+    {
+        return Some(k.clone());
+    }
+    let name = match body.expr(e) {
+        Expr::Apply { prefix, .. } => *prefix,
+        _ => e,
+    };
+    let Some(Res::Def(Def::Decl(k))) = res.get(&name) else {
+        return None;
+    };
+    match stmt::kind_of(db, k) {
+        Some(DeclKind::Subprogram {
+            function: false,
+            form,
+            ..
+        }) if form == SubprogramForm::Instance || matches!(fact, Some(Fact::Deferred(_))) => {
+            Some(k.clone())
+        }
         _ => None,
     }
 }
@@ -386,6 +410,7 @@ pub fn call_rules_query(
         return Arc::from([]);
     }
     let inferred = super::infer_arena(db, project, arena);
+    let res = resolution(db, project, arena);
     let mut out = Vec::new();
     let mut reported: Vec<DeclKey> = Vec::new();
     for (i, s) in body.stmts.iter().enumerate() {
@@ -393,7 +418,7 @@ pub fn call_rules_query(
             continue;
         };
         let fact = inferred.facts.get(e.0 as usize);
-        let Some(k) = callee(fact) else {
+        let Some(k) = callee(db, fact, &res, &body, *e) else {
             continue;
         };
         let Some(callee) = procedure_body_query(db, project, k.clone()) else {
