@@ -7,7 +7,7 @@ use super::walk::{resolve_body_query, resolve_unit_query};
 use super::{Arena, DeclKey, Def, Defer, Issue, Res, Resolved, ScopeId, Site};
 use crate::Kind;
 use crate::base::{Diagnostic, FileId, Name, Span};
-use crate::db::{Db, Origin, Project, parse};
+use crate::db::{Db, Origin, Project, SourceFile, parse};
 use crate::hir::{
     self, BodyId, DeclKind, ItemTree, ListKind, NodeKey, Owner, RegionId, SourceMap, Src,
 };
@@ -89,7 +89,9 @@ fn sort(list: &mut Vec<(Arc<str>, Diagnostic)>) {
 /// Resolve every unit of the host's files, and with `bundled` also the
 /// units of bundled standard library files.
 pub fn report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
-    report_with(db, project, bundled, &|a| resolved(db, project, a))
+    report_with(db, project, bundled, &|u| {
+        unit_report_query(db, project, u.file, u.ast)
+    })
 }
 
 /// The resolution of one arena, as name resolution gives it.
@@ -103,13 +105,13 @@ pub fn resolved(db: &dyn Db, project: Project, arena: Arena) -> Arc<Resolved> {
     }
 }
 
-/// [`report`] with the resolution of each arena taken from `results`, such
-/// as resolution narrowed by profile.
+/// [`report`] with the report of each unit taken from `units`, such as
+/// resolution narrowed by profile.
 pub fn report_with(
     db: &dyn Db,
     project: Project,
     bundled: bool,
-    results: &dyn Fn(Arena) -> Arc<Resolved>,
+    units: &dyn Fn(UnitSource) -> Arc<UnitReport>,
 ) -> BindReport {
     let mut out = BindReport::default();
     let index = index::report(db, project, index::Listing::Host);
@@ -140,16 +142,16 @@ pub fn report_with(
                 path.clone(),
                 s.ordinal,
             );
-            let one = unit_report_with(db, unit, results);
+            let one = units(unit);
             if is_bundled {
-                for d in one.lowering.into_iter().chain(one.resolution) {
+                for d in one.lowering.iter().chain(&one.resolution).cloned() {
                     out.bundled.push((path.clone(), d));
                 }
             } else {
-                for d in one.lowering {
+                for d in one.lowering.iter().cloned() {
                     out.diagnostics.push((path.clone(), d));
                 }
-                for d in one.resolution {
+                for d in one.resolution.iter().cloned() {
                     out.resolution.push((path.clone(), d.clone()));
                     out.diagnostics.push((path.clone(), d));
                 }
@@ -162,7 +164,7 @@ pub fn report_with(
                     dependencies(db, unit, &one.uses),
                 ));
             }
-            let uses = one.uses;
+            let uses = one.uses.clone();
             keyed.push((
                 key,
                 BindUnit {
@@ -345,8 +347,22 @@ pub struct UnitReport {
 }
 
 /// Resolve one design unit and its bodies.
-pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitReport {
-    unit_report_with(db, unit, &|a| resolved(db, project, a))
+pub fn unit_report(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<UnitReport> {
+    unit_report_query(db, project, unit.file, unit.ast)
+}
+
+/// The report of one unit, kept so that analysing again without an edit
+/// only collects the reports of the units.
+#[salsa::tracked(returns(clone))]
+pub fn unit_report_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    ast: index::FileAstId,
+) -> Arc<UnitReport> {
+    db.note_execution("unit report");
+    let unit = UnitSource { file, ast };
+    Arc::new(unit_report_with(db, unit, &|a| resolved(db, project, a)))
 }
 
 /// [`unit_report`] with the resolution of each arena taken from `results`.
@@ -378,8 +394,14 @@ pub fn unit_report_with(
     for r in &arenas {
         for u in &r.uses {
             let range = locate(db, &nodes, &u.site).map(|s| s.range).unwrap_or(0..0);
-            out.uses
-                .push(resolved_use(db, &mut described, range, &u.name, &u.res));
+            out.uses.push(resolved_use(
+                db,
+                &nodes,
+                &mut described,
+                range,
+                &u.name,
+                &u.res,
+            ));
         }
         for issue in &r.issues {
             out.resolution
@@ -404,9 +426,27 @@ pub fn unit_report_with(
 struct Described {
     defs: std::collections::HashMap<(Def, Name), String>,
     sets: std::collections::HashMap<(Arc<[Def]>, Name), Vec<String>>,
+    /// The defining name of each definition a use denotes.
+    targets: std::collections::HashMap<Def, Option<Span>>,
 }
 
 impl Described {
+    fn describe(&mut self, db: &dyn Db, def: &Def, name: &Name) -> String {
+        self.defs
+            .entry((def.clone(), name.clone()))
+            .or_insert_with(|| describe(db, def, name))
+            .clone()
+    }
+
+    fn target(&mut self, db: &dyn Db, nodes: &Nodes, def: &Def) -> Option<Span> {
+        if let Some(t) = self.targets.get(def) {
+            return t.clone();
+        }
+        let t = def_span_in(db, nodes, def);
+        self.targets.insert(def.clone(), t.clone());
+        t
+    }
+
     fn candidates(&mut self, db: &dyn Db, defs: &Arc<[Def]>, name: &Name) -> Vec<String> {
         let key = (defs.clone(), name.clone());
         if let Some(list) = self.sets.get(&key) {
@@ -429,6 +469,7 @@ impl Described {
 
 fn resolved_use(
     db: &dyn Db,
+    nodes: &Nodes,
     described: &mut Described,
     range: Range<usize>,
     name: &Name,
@@ -438,7 +479,7 @@ fn resolved_use(
     let mut target = None;
     let (category, text) = match res {
         Res::Def(def) => {
-            target = def_span(db, def);
+            target = described.target(db, nodes, def);
             let label = matches!(def, Def::Alternative(..))
                 || matches!(decl_kind(db, def), Some(DeclKind::Label(_)));
             let category = if label {
@@ -446,7 +487,7 @@ fn resolved_use(
             } else {
                 Category::Declaration
             };
-            (category, describe(db, def, name))
+            (category, described.describe(db, def, name))
         }
         Res::Overloaded(defs) => {
             candidates = described.candidates(db, defs, name);
@@ -463,10 +504,10 @@ fn resolved_use(
         ),
         Res::Formal(None) => (Category::Formal, "formal".to_owned()),
         Res::Formal(Some(def)) => {
-            target = def_span(db, def);
+            target = described.target(db, nodes, def);
             (
                 Category::Formal,
-                format!("formal {}", describe(db, def, name)),
+                format!("formal {}", described.describe(db, def, name)),
             )
         }
         Res::PredefinedAttribute => (
@@ -1191,9 +1232,9 @@ fn defining_names(node: &SyntaxNode) -> Vec<SyntaxNode> {
 }
 
 /// The defining name a definition navigates to.
-pub(crate) fn def_span(db: &dyn Db, def: &Def) -> Option<Span> {
+fn def_span_in(db: &dyn Db, nodes: &Nodes, def: &Def) -> Option<Span> {
     match def {
-        Def::Decl(k) => decl_span(db, k),
+        Def::Decl(k) => decl_span_in(db, nodes, k),
         Def::Unit(u) => {
             let node = ast_node(db, *u, u.ast)?;
             let unit = crate::syntax::ast::LibraryUnit::cast(node)?;
