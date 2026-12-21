@@ -210,19 +210,23 @@ impl Engine<'_> {
             _ => (self.arena, Arena::Unit(id.unit())),
         };
         let result = self.result_type(id);
+        let owner = self.owner(id, body);
         let mut w = Walk {
             arena,
             unit,
             result,
+            owner,
         };
         self.at(arena, ItemTree::ROOT, Pos::END);
         if let Some(crate::hir::Sensitivity::List(list)) = &body.sensitivity {
             for &e in list {
                 self.check(e, &Want::Unknown);
             }
+            self.process_sensitivity(&w.owner, list);
         }
         let place = self.place;
         self.statements(&mut w, body, &body.top, place);
+        self.body_rules(&w.owner);
     }
 
     /// The result type of a function body, for its return statements.
@@ -474,6 +478,7 @@ impl Engine<'_> {
                 }
             }
         }
+        self.statement_rules(&w.owner, id, &stmt.kind);
         let _ = w.arena;
     }
 
@@ -602,4 +607,6 @@ struct Walk {
     unit: Arena,
     /// The result type of a function, for return statements.
     result: Option<Want>,
+    /// What runs the statements, for the statement rules.
+    owner: super::stmt::Owner,
 }
