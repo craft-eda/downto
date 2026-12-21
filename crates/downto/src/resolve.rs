@@ -51,8 +51,7 @@ pub use report::{
     report_with, resolved, unit_report, unit_report_query, unit_report_with,
 };
 pub use scope::{
-    Frame, arena_depth, body_parent, chain, decl_depth, enclosing, extends, in_statement_part,
-    region_path, within_part,
+    Frame, arena_depth, body_parent, chain, decl_depth, enclosing, extends, region_path, same_part,
 };
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
 pub(crate) use visible::container_of;

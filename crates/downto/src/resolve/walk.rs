@@ -1252,60 +1252,7 @@ impl<'a> Walker<'a> {
         } else {
             out.retain(|d| !matches!(d, Def::Unit(_)));
         }
-        if out.is_empty() && matches!(class, Some(C::Constant | C::Signal | C::Variable | C::File))
-        {
-            out = self.designated_around(f, name);
-        }
         out
-    }
-
-    /// Objects an entity designator can denote in the declarative parts of
-    /// the same design unit that the specification lies within, nearest
-    /// first: those around a subprogram or package declared in them, but
-    /// not those around a process, block or generate (LRM 7.2). A
-    /// specification of an interface object stands immediately within the
-    /// declarative part of its owner, so interface objects are not found.
-    fn designated_around(&self, f: Frame, name: &Name) -> Vec<Def> {
-        let unit = self.arena.unit();
-        for (i, fr) in chain(self.db, self.project, f).into_iter().enumerate() {
-            let arena = fr.scope.arena;
-            if arena.unit() != unit {
-                break;
-            }
-            if i > 0 {
-                let t = table(self.db, arena);
-                let region = t
-                    .lookup
-                    .get(fr.scope.region.0 as usize)
-                    .copied()
-                    .unwrap_or(fr.scope.region);
-                if let Some(list) = t.region(region).names.get(name)
-                    && !list.is_empty()
-                {
-                    return list
-                        .iter()
-                        .filter(|item| item.pos < fr.pos && matches!(item.def, ItemDef::Decl(_)))
-                        .filter_map(|item| item_def(self.db, arena, item))
-                        .filter(|def| {
-                            matches!(
-                                decl_kind(self.db, def),
-                                Some(
-                                    DeclKind::Signal(_)
-                                        | DeclKind::Constant { .. }
-                                        | DeclKind::Variable { .. }
-                                        | DeclKind::File
-                                        | DeclKind::Alias { .. }
-                                )
-                            )
-                        })
-                        .collect();
-                }
-            }
-            if super::scope::in_statement_part(self.db, fr) {
-                break;
-            }
-        }
-        Vec::new()
     }
 
     /// Whether a named entity belongs to an entity class (LRM 7.2). Aliases

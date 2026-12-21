@@ -496,52 +496,26 @@ pub(crate) fn label_region(
         .map(|r| Frame::new(arena, r, Pos::END))
 }
 
-/// Whether the declarative part at `from` lies within the declarative part
-/// of `region` in `arena`: it is that part, or a subprogram, package or
-/// other declaration nested in it, without passing through a statement
-/// part on the way out (LRM 7.2).
-pub fn within_part(
+/// Whether a specification at `from` stands immediately within the
+/// declarative part of `region` in `arena`, where the name table places a
+/// declaration (LRM 7.1, 7.2). The declarative part of a subprogram body
+/// is that of the subprogram, where the table places its parameters.
+pub fn same_part(
     db: &dyn Db,
     project: Project,
     from: Frame,
     arena: Arena,
     region: RegionId,
 ) -> bool {
-    for f in chain(db, project, from) {
-        if f.scope.arena == arena && f.scope.region == region {
-            return true;
-        }
-        if in_statement_part(db, f) {
-            return false;
-        }
-    }
-    false
-}
-
-/// Whether a frame is the declarative part of a process, block, generate
-/// or loop, or lies in a statement part otherwise: nothing around it is
-/// within the declarative part that encloses the statement.
-pub fn in_statement_part(db: &dyn Db, f: Frame) -> bool {
-    if f.scope.region == ItemTree::ROOT
-        && matches!(
-            f.scope.arena,
-            Arena::Body(BodyId::Process(..) | BodyId::Concurrent(_))
-        )
-    {
+    if from.scope.arena == arena && from.scope.region == region {
         return true;
     }
-    let held = items(db, f.scope.arena);
-    matches!(
-        held.tree()
-            .regions
-            .get(f.scope.region.0 as usize)
-            .map(|r| &r.owner),
-        Some(
-            Owner::Process { .. }
-                | Owner::Block { .. }
-                | Owner::ForGenerate { .. }
-                | Owner::Alternative { .. }
-                | Owner::Loop { .. }
-        ) | None
-    )
+    if from.scope.region != ItemTree::ROOT
+        || !matches!(from.scope.arena, Arena::Body(BodyId::Subprogram(..)))
+    {
+        return false;
+    }
+    chain(db, project, from)
+        .get(1)
+        .is_some_and(|f| f.scope.arena == arena && f.scope.region == region)
 }

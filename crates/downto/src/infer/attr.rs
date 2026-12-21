@@ -1791,11 +1791,11 @@ impl Engine<'_> {
         }
     }
 
-    /// Whether the object `o` is declared outside the declarative parts the
-    /// attribute specification `d` lies within: in another design unit, or
-    /// in a declarative part the specification reaches only through a
-    /// statement part, such as an architecture's signal seen from a block
-    /// or a process (LRM 7.2).
+    /// Whether the object `o` is declared outside the declarative part of
+    /// the attribute specification `d`: in another design unit, or in
+    /// another declarative part of this one, nested ones included; an
+    /// interface object belongs to the declarative part of its owner (LRM
+    /// 7.1, 7.2).
     fn declared_elsewhere(&self, d: DeclId, o: &Def) -> bool {
         let Def::Decl(k) = o else { return false };
         if k.arena.unit() != self.arena.unit() {
@@ -1818,7 +1818,7 @@ impl Engine<'_> {
             return false;
         };
         let from = crate::resolve::Frame::new(self.arena, here, pos);
-        !crate::resolve::within_part(self.db, self.project, from, k.arena, region)
+        !crate::resolve::same_part(self.db, self.project, from, k.arena, region)
     }
 
     /// Whether a predefined operation of a type the signature mentions has
