@@ -228,8 +228,8 @@ fn a_wide_node_finds_its_child_by_search() {
 }
 
 /// A package of `n` constants, each one more than the one before, and an
-/// architecture with a case choice naming each of them and one that adds
-/// a generic to the last.
+/// architecture whose first choice adds a generic to the last constant and
+/// whose other choices name each constant.
 fn constant_chain(n: usize) -> String {
     let mut src = String::from("package p is\n  constant c0 : integer := 0;\n");
     for i in 1..n {
@@ -237,16 +237,17 @@ fn constant_chain(n: usize) -> String {
     }
     src.push_str(
         "end package;\nentity e is\n  generic (g : integer := 1);\nend entity;\n\
-         architecture a of e is\nbegin\n  process\n    variable v : integer := 0;\n  begin\n    case v is\n",
+         architecture a of e is\nbegin\n  process\n    variable v : integer := 0;\n  begin\n",
     );
-    for i in 0..n {
-        src.push_str(&format!("      when work.p.c{i} => null;\n"));
-    }
-    src.push_str("      when others => null;\n    end case;\n");
     src.push_str(&format!(
         "    case v is\n      when work.p.c{} + g => null;\n      when others => null;\n    end case;\n",
         n - 1
     ));
+    src.push_str("    case v is\n");
+    for i in 0..n {
+        src.push_str(&format!("      when work.p.c{i} => null;\n"));
+    }
+    src.push_str("      when others => null;\n    end case;\n");
     src.push_str("    wait;\n  end process;\nend architecture;\n");
     src
 }
