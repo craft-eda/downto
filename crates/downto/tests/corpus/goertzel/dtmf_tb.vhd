@@ -6,6 +6,7 @@ use ieee.numeric_std.all;
 use ieee.math_real.all;
 library tone_lib;
 use tone_lib.dtmf_pkg.all;
+use std.env.finish;
 
 entity dtmf_tb is
   generic (
@@ -128,6 +129,7 @@ begin
     report "decoded " & heard & " (" & integer'image(count) & " keys)";
     report "goertzel: PASS";
     finished <= true;
-    wait;
+    wait for PERIOD;
+    finish;
   end process sink;
 end architecture sim;

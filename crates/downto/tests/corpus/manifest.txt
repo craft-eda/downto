@@ -5,20 +5,23 @@
 #   top LIBRARY UNIT [G=VALUE ...]  entity or configuration to elaborate,
 #                                   with optional top-level generic overrides
 #   run LIBRARY UNIT [G=VALUE ...]  as top, for a self-checking testbench
-#                                   that is then simulated to its end
+#                                   that is then simulated until it calls
+#                                   std.env.finish or std.env.stop
 #   pass TEXT                       text that ends a line of the output of
 #                                   every run of the design; `pass -` when the
-#                                   testbench prints no pass line and its runs
-#                                   are checked by exit status only
+#                                   testbench prints no pass line
 #   norun TOOL REASON               TOOL elaborates the design but does not
 #                                   simulate it, for REASON
+#   norun TOOL run:N REASON         TOOL does not simulate the Nth run line
+#                                   of the design (from 1), for REASON
 #   tools TOOL ...                  reference tools that validate the design
 #                                   (default: nvc ghdl); a comment above the
 #                                   line gives the reason for the restriction
 #
 # Every design is self-contained apart from the std and ieee libraries.
 # `cargo xtask corpus` analyses and elaborates each entry with NVC and GHDL
-# and simulates each run. A design with a run line has one pass line.
+# and simulates each run. A design with a run line has one pass line. A
+# generic override has a name and a value, each name at most once per line.
 
 design lfsr
 file work lfsr/lfsr_pkg.vhd
@@ -56,7 +59,7 @@ top crc_lib crc_bank
 run work crc_tb
 run work crc_tb WORD_BYTES=2
 run work crc_tb WORD_BYTES=1
-pass -
+pass crc_gen: PASS
 
 design hamming_ecc
 file ecc_lib hamming_ecc/secded_pkg.vhd
@@ -76,7 +79,7 @@ run work tree_adder_tb
 run work tree_adder_tb COUNT=1
 run work tree_adder_tb COUNT=16 WIDTH=3
 top work popcount_sum
-pass -
+pass tree_adder: PASS
 
 design pipelined_mult
 file work pipelined_mult/booth_pkg.vhd
@@ -126,7 +129,7 @@ run work prio_tb WIDTH=4
 run work prio_tb WIDTH=33
 top work prio_enc WIDTH=1
 top work prio_enc_flat WIDTH=64
-pass -
+pass prio_encoder: PASS
 
 design gray_counter
 file work gray_counter/gray_generic_pkg.vhd
@@ -152,65 +155,71 @@ design fifo_sync
 file work fifo_sync/fifo_pkg.vhd
 file work fifo_sync/fifo_sync.vhd
 file work fifo_sync/fifo_sync_tb.vhd
-top work fifo_sync_tb
-top work fifo_sync_tb DEPTH=5
+run work fifo_sync_tb
+run work fifo_sync_tb DEPTH=5
 top work fifo_sync DEPTH=64 MODE=FWFT
-# The testbench never ends: a clock runs freely, so it is elaborated only.
+pass fifo_sync: PASS
 
 design fifo_async
 file work fifo_async/gray_pkg.vhd
 file work fifo_async/sync_bits.vhd
 file work fifo_async/fifo_async.vhd
 file work fifo_async/fifo_async_tb.vhd
-top work fifo_async_tb
-top work fifo_async_tb DEPTH=4
+run work fifo_async_tb
+run work fifo_async_tb DEPTH=4
 top work fifo_async WIDTH=64 DEPTH=512
-# The testbench checks nothing, so it is elaborated only.
+pass fifo_async: PASS
 
 design axi_lite_regs
 file bus_lib axi_lite_regs/axi_lite_pkg.vhd
 file work axi_lite_regs/axi_lite_regs.vhd
 file work axi_lite_regs/axi_lite_regs_tb.vhd
-top work axi_lite_regs_tb
+run work axi_lite_regs_tb
 top work axi_lite_regs NUM_IRQS=32
-# The testbench never ends: a clock runs freely, so it is elaborated only.
+pass axi_lite_regs: PASS
 
 design axis_width_conv
 file work axis_width_conv/axis_pkg.vhd
 file work axis_width_conv/axis_width_conv.vhd
 file work axis_width_conv/axis_loopback.vhd
+file work axis_width_conv/axis_tb.vhd
+run work axis_tb
+run work axis_tb WIDE_BYTES=16 NARROW_BYTES=4
+run work axis_tb WIDE_BYTES=3 NARROW_BYTES=3 PACKETS=4
 top work axis_loopback
 top work axis_loopback WIDE_BYTES=16 NARROW_BYTES=4
 top work axis_width_conv IN_BYTES=3 OUT_BYTES=12
+pass axis_width_conv: PASS
 
 design arbiter
 file work arbiter/arbiter.vhd
 file work arbiter/prio4.vhd
 file work arbiter/arbiter_tb.vhd
-top work arbiter_tb
-top work arbiter_tb N=4
+run work arbiter_tb
+run work arbiter_tb N=4
 top work arbiter N=16 ROUND_ROBIN=false
-# The testbench never ends: a clock runs freely, so it is elaborated only.
+pass arbiter: PASS
 
 design spi_master
 file work spi_master/spi_master.vhd
 file work spi_master/spi_slave_model.vhd
 file work spi_master/spi_tb.vhd
 file work spi_master/spi_configs.vhd
-top work spi_tb
-top work spi_tb_counter
-top work spi_tb_fsm
-top work spi_tb_counter MODE=3
+run work spi_tb
+run work spi_tb_counter
+run work spi_tb_fsm
+run work spi_tb_fsm MODE=3
+run work spi_tb_counter MODE=3
 top work spi_pair_mixed
-# The testbench checks nothing, so it is elaborated only.
+pass spi_master: PASS
 
 design dp_ram
 file work dp_ram/dp_ram.vhd
 file work dp_ram/ram_words_pkg.vhd
 file work dp_ram/dp_ram_tb.vhd
-top work dp_ram_tb
-top work dp_ram_tb DEPTH=256
-# The testbench never ends: a clock runs freely, so it is elaborated only.
+run work dp_ram_tb
+run work dp_ram_tb DEPTH=256
+pass dp_ram: PASS
 
 design scoreboard_tb
 file work scoreboard_tb/scoreboard_pkg.vhd
@@ -219,24 +228,24 @@ file work scoreboard_tb/mac_pipe_tb.vhd
 run work mac_pipe_tb
 run work mac_pipe_tb STAGES=1 SAMPLES=10
 top work mac_pipe IN_WIDTH=12 OUT_WIDTH=20 STAGES=5
-pass -
+pass scoreboard_tb: PASS
 
 design packet_parser
 file net_lib packet_parser/net_pkg.vhd
 file work packet_parser/packet_parser.vhd
 file work packet_parser/packet_parser_tb.vhd
-top work packet_parser_tb
+run work packet_parser_tb
 top work packet_parser MAX_HEADER=128
-# The testbench never ends: a clock runs freely, so it is elaborated only.
+pass packet_parser: PASS
 
 design cache_dm
 file work cache_dm/cache_pkg.vhd
 file work cache_dm/cache_dm.vhd
 file work cache_dm/cache_dm_tb.vhd
-top work cache_dm_tb
-top work cache_dm_tb LINE_WORDS=8 CAPACITY_BYTES=2048
+run work cache_dm_tb
+run work cache_dm_tb LINE_WORDS=8 CAPACITY_BYTES=2048
 top work cache_dm
-# The testbench never ends: a clock runs freely, so it is elaborated only.
+pass cache_dm: PASS
 
 design risc_cpu
 file cpu_lib risc_cpu/isa_pkg.vhd
@@ -263,11 +272,11 @@ design config_zoo
 file work config_zoo/parts.vhd
 file work config_zoo/checksum.vhd
 file work config_zoo/configs.vhd
-top work checksum_tb_cfg
+run work checksum_tb_cfg
 top work checksum_small STAGES=6
 top work checksum_fast WIDTH=12
 top work checksum
-# The testbench never ends: a clock runs freely, so it is elaborated only.
+pass config_zoo: PASS
 
 design generate_zoo
 file work generate_zoo/gen_pkg.vhd
@@ -295,7 +304,8 @@ run work bus_fabric_tb
 run work bus_fabric_tb NODES=7 WIDTH=12
 run work bus_fabric_tb NODES=1
 pass -
-norun nvc NVC 1.23.1 crashes (SIGSEGV in jit_interp, called from call_resolution) updating the user-resolved bus
+norun nvc run:1 NVC 1.23.1 crashes (SIGSEGV in jit_interp, called from call_resolution) updating the user-resolved bus
+norun nvc run:2 NVC 1.23.1 crashes (SIGSEGV in jit_interp, called from call_resolution) updating the user-resolved bus
 
 design external_names_tb
 file work external_names_tb/watchdog.vhd
@@ -348,7 +358,7 @@ run work moving_average_tb
 run work moving_average_tb TAPS=5
 run work moving_average_tb SAMPLE_BITS=16 TAPS=16
 top work moving_average TAPS=3
-pass -
+pass generic_pkgs: PASS
 
 design protected_mem_model
 file vip protected_mem_model/mem_model_pkg.vhd
@@ -357,7 +367,7 @@ file work protected_mem_model/byte_ram_tb.vhd
 run work byte_ram_tb
 run work byte_ram_tb ADDR_BITS=12 DATA_BITS=64
 top work byte_ram DATA_BITS=16
-pass -
+pass protected_mem_model: PASS
 
 design textio_report
 file work textio_report/stats_pkg.vhd
@@ -375,7 +385,7 @@ file work type_zoo/regfile_tb.vhd
 run work regfile_tb
 run work regfile_tb REGS=4 WIDTH=32
 top work regfile REGS=32 READ_PORTS=4
-pass -
+pass type_zoo: PASS
 
 design aggregates_slices
 file work aggregates_slices/header_pkg.vhd
@@ -394,7 +404,7 @@ file work matching_decoder/decoder_tb.vhd
 run work decoder_tb
 run work decoder_tb XLEN=64
 top work decoder XLEN=40
-pass -
+pass matching_decoder: PASS
 
 design seq_assign_2008
 file work seq_assign_2008/irq_pkg.vhd
@@ -403,7 +413,7 @@ file work seq_assign_2008/vic_ctrl_tb.vhd
 run work vic_ctrl_tb
 run work vic_ctrl_tb N_SOURCES=7
 top work vic_ctrl
-pass -
+pass seq_assign_2008: PASS
 
 design attribute_zoo
 file work attribute_zoo/cdc_attrs_pkg.vhd
@@ -422,7 +432,7 @@ file work lexical_zoo/periph_tb.vhd
 run work periph_tb
 run work periph_tb GPIO_BITS=32
 top work periph GPIO_BITS=1 PRESCALE_HI=7
-pass -
+pass lexical_zoo: PASS
 
 design overloaded_ops
 file math overloaded_ops/cplx_pkg.vhd
@@ -431,7 +441,7 @@ file work overloaded_ops/cmac_tb.vhd
 run work cmac_tb
 run work cmac_tb WIDTH=16 CONJUGATE=true
 top work cmac WIDTH=8 GUARD=0
-pass -
+pass overloaded_ops: PASS
 
 design bcd_display
 file work bcd_display/display_pkg.vhd
@@ -440,7 +450,7 @@ file work bcd_display/display_ctrl_tb.vhd
 run work display_ctrl_tb
 run work display_ctrl_tb WIDTH=17
 top work display_ctrl WIDTH=6 REFRESH_HZ=50000
-pass -
+pass bcd_display: PASS
 
 design fft_twiddle
 file work fft_twiddle/fft_pkg.vhd
@@ -533,7 +543,7 @@ file work local_pkg_stats/latency_histogram_tb.vhd
 run work latency_histogram_tb
 run work latency_histogram_tb BUCKETS=4 PROBE_SKEW=7ns
 top work latency_histogram BUCKETS=8 MAX_LATENCY=500
-pass -
+pass local_pkg_stats: PASS
 
 design crc_link
 file work crc_link/crc_profile_pkg.vhd
@@ -542,7 +552,7 @@ file work crc_link/frame_link_tb.vhd
 run work frame_link_tb
 run work frame_link_tb MESSAGE=HELLO
 top work scrambler
-pass -
+pass crc_link: PASS
 
 design framer_default
 # GHDL 6.1.0 cannot parse the interface package aspect `generic map (default)`
@@ -554,16 +564,16 @@ file work framer_default/framer.vhd
 file work framer_default/framer_tb.vhd
 run work framer_tb
 run work framer_tb BYTES=7
-pass -
+pass framer_default: PASS
 
 design power_meter
 file work power_meter/power_units_pkg.vhd
 file work power_meter/rail_monitor.vhd
 file work power_meter/power_meter_tb.vhd
-top work power_meter_tb
-top work power_meter_tb AMBIENT=97.25 LIMIT_MW=250
+run work power_meter_tb
+run work power_meter_tb AMBIENT=97.25 LIMIT_MW=250
 top work rail_monitor
-# The testbench never ends: a clock runs freely, so it is elaborated only.
+pass power_meter: PASS
 
 design bus_matrix_guarded
 file work bus_matrix_guarded/bus_types.vhd
@@ -575,7 +585,7 @@ top work matrix_fast_cfg
 top work matrix_slow_cfg
 top work bus_matrix PIPELINE=1
 top work bus_matrix PIPELINE=0
-pass -
+pass bus_matrix_guarded: PASS
 
 design probe_harness
 file work probe_harness/throttle.vhd
@@ -583,7 +593,7 @@ file work probe_harness/probe_tb.vhd
 run work probe_tb
 run work probe_tb DWELL=9
 top work throttle DWELL=2
-pass -
+pass probe_harness: PASS
 
 design credit_probe
 # NVC 1.23.1 rejects method calls through an alias of an external variable
@@ -592,7 +602,7 @@ tools ghdl
 file work credit_probe/credit_flow.vhd
 run work credit_probe_tb
 run work credit_probe_tb CREDITS=1
-pass -
+pass credit_probe: PASS
 
 design irq_ctrl
 file work irq_ctrl/irq_pkg.vhd
@@ -614,6 +624,13 @@ run work power_seq_tb
 run work power_seq_tb RAILS=2
 top work power_seq RAILS=3
 pass -
+# Whether VHDL-2008 allows an external variable name (here through an alias)
+# as the actual of an inout variable parameter of protected type is
+# undecided: the 2008 text on external names was not available to check.
+# The reference tools disagree on a minimal reproducer: NVC 1.23.1 accepts it
+# and reads 0 instead of 3, GHDL 6.1.0 rejects it at analysis ("variable
+# parameter must be a variable"); both read 3 when the shared variable is
+# passed directly. So the design is elaborated but not simulated.
 norun nvc NVC 1.23.1 reads a wrong count through an external variable alias of a protected shared variable passed as an inout parameter (power_seq_tb.vhd:46)
 
 design perf_counters

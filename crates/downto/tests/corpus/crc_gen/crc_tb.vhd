@@ -54,7 +54,21 @@ begin
       crc32 => narrow_crc, crc16 => crc16, crc8 => crc8
     );
 
+  -- Catalogue check values over "123456789" (CRC-32, CRC-16/CCITT-FALSE,
+  -- CRC-8/SMBUS) and, for the whole message, values from an independent
+  -- bitwise implementation (CRC-32 also from `cksum -o 3`).
   stimulus : process is
+    variable failures : natural := 0;
+
+    procedure expect(name : string; got, wanted : std_ulogic_vector) is
+    begin
+      if got /= wanted then
+        failures := failures + 1;
+      end if;
+      assert got = wanted
+        report name & " is " & to_hstring(got) & ", expected " & to_hstring(wanted)
+        severity error;
+    end procedure expect;
   begin
     wait until falling_edge(clk);
     start <= '0';
@@ -65,14 +79,23 @@ begin
         valid_byte <= '1';
         valid_word <= '1' when b = 0 else '0';
         wait until falling_edge(clk);
+        if w * WORD_BYTES + b = 8 then
+          expect("CRC-32 of 123456789", narrow_crc, x"CBF43926");
+          expect("CRC-16 of 123456789", crc16, x"29B1");
+          expect("CRC-8 of 123456789", crc8, x"F4");
+        end if;
       end loop;
     end loop;
     valid_byte <= '0';
     valid_word <= '0';
     wait until falling_edge(clk);
-    assert wide_crc = narrow_crc
-      report "word-wide CRC " & to_hstring(wide_crc) & " /= bytewise " & to_hstring(narrow_crc)
-      severity error;
+    expect("word-wide CRC-32", wide_crc, x"92D7373D");
+    expect("bytewise CRC-32", narrow_crc, x"92D7373D");
+    expect("CRC-16", crc16, x"48E9");
+    expect("CRC-8", crc8, x"1A");
+    if failures = 0 then
+      report "crc_gen: PASS";
+    end if;
     finish;
   end process stimulus;
 end architecture sim;

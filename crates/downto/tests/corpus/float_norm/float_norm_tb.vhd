@@ -9,6 +9,7 @@ use ieee.fixed_float_types.all;
 use ieee.float_pkg.all;
 library fp_lib;
 use fp_lib.fp_fields_pkg.all;
+use std.env.finish;
 
 entity float_norm_tb is
   generic (
@@ -29,6 +30,7 @@ architecture sim of float_norm_tb is
   signal out_valid : std_ulogic;
   signal word      : word_t;
   signal done      : boolean := false;
+  signal compared  : boolean := false;
 
   signal s_rst, s_valid, s_out_valid : std_ulogic := '0';
   signal s_x, s_gain, s_offset, s_y, s_energy : float32;
@@ -123,6 +125,7 @@ begin
       n := n + 1;
     end loop;
     report integer'image(n) & " conversions, " & integer'image(exact) & " exact";
+    compared <= true;
     wait;
   end process compare;
 
@@ -157,6 +160,8 @@ begin
     wait for 4 * PERIOD;
     report "float_norm: PASS";
     done <= true;
-    wait;
+    wait for PERIOD;
+    assert compared report "compare did not finish" severity error;
+    finish;
   end process scaling;
 end architecture sim;

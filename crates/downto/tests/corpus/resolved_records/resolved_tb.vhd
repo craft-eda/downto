@@ -116,6 +116,7 @@ begin
     report "collisions " & integer'image(collisions);
     report "resolved_records: PASS";
     running <= false;
-    wait;
+    wait for 10 ns;
+    std.env.finish;
   end process check;
 end architecture sim;

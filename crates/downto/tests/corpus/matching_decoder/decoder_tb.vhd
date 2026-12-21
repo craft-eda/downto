@@ -2,6 +2,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 library isa;
 use isa.isa_pkg.all;
+use std.env.finish;
 
 entity decoder_tb is
   generic (XLEN : positive := 32);
@@ -65,6 +66,8 @@ begin
       end if;
       wait until rising_edge(clk);
     end loop;
-    wait;
+    wait for 10 ns;
+    report "matching_decoder: PASS";
+    finish;
   end process drive;
 end architecture sim;

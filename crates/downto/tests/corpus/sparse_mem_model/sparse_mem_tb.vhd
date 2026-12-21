@@ -157,6 +157,7 @@ begin
     assert mapped = 0 report "pages left mapped: " & integer'image(mapped) severity failure;
     report "sparse_mem_model: PASS";
     stop <= true;
-    wait;
+    wait for 10 ns;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

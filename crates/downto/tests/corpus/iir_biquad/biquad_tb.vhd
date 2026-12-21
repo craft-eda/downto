@@ -7,6 +7,7 @@ use ieee.numeric_std.all;
 use ieee.math_real.all;
 library audio_lib;
 use audio_lib.biquad_pkg.all;
+use std.env.finish;
 
 entity biquad_tb is
   generic (
@@ -98,7 +99,8 @@ begin
     assert out_data = last_output report "hold mode" severity failure;
     report "iir_biquad: PASS";
     stop_clk <= true;
-    wait;
+    wait for PERIOD;
+    finish;
   end process stimulus;
 
   collect : process is

@@ -143,6 +143,6 @@ begin
     end loop;
     assert stalls > 0 severity failure;
     report "regfile_bypass: PASS";
-    wait;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

@@ -73,7 +73,9 @@ begin
     assert acc = EXPECTED
       report "accumulated " & to_string(acc) & ", expected " & to_string(EXPECTED)
       severity error;
+    report "overloaded_ops: PASS";
     stop <= true;
-    wait;
+    wait for 10 ns;
+    std.env.finish;
   end process drive;
 end architecture sim;

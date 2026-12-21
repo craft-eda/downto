@@ -130,6 +130,8 @@ begin
     end loop;
     report "booth_multiplier: PASS";
     finished <= true;
-    wait;
+    -- The clock stops after its pending edge.
+    wait for PERIOD;
+    std.env.finish;
   end process drive;
 end architecture sim;

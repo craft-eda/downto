@@ -9,6 +9,7 @@ use ieee.fixed_float_types.all;
 use ieee.fixed_pkg.all;
 library cond_lib;
 use cond_lib.fixed_types_pkg.all;
+use std.env.finish;
 
 entity fixed_filter_tb is
   generic (
@@ -36,6 +37,7 @@ architecture sim of fixed_filter_tb is
   signal int_x      : std_ulogic_vector(15 downto 0) := (others => '0');
   signal int_total  : std_ulogic_vector(15 downto 0);
   signal done       : boolean := false;
+  signal chain_done : boolean := false;
 
   function input(n : natural) return real is
   begin
@@ -125,6 +127,7 @@ begin
     end loop;
     report integer'image(n) & " samples, " & integer'image(clips) & " clipped, worst "
            & real'image(worst / SAMPLE_LSB) & " lsb";
+    chain_done <= true;
     wait;
   end process check_chain;
 
@@ -149,6 +152,8 @@ begin
     wait for 10 * PERIOD;
     report "fixed_filter: PASS";
     done <= true;
-    wait;
+    wait for PERIOD;
+    assert chain_done report "check_chain did not finish" severity error;
+    finish;
   end process check_integrator;
 end architecture sim;

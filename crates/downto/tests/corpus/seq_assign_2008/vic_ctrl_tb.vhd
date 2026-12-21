@@ -71,6 +71,8 @@ begin
     ack <= '0';
     assert served > 0 report "timer never fired" severity error;
     finished <= true;
-    wait;
+    report "seq_assign_2008: PASS";
+    wait for 10 ns;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

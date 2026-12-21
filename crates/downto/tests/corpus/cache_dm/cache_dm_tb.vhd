@@ -52,21 +52,74 @@ begin
     end if;
   end process memory;
 
+  -- Each access names its address, whether it writes, and whether a
+  -- direct-mapped cache of this geometry hits: a line holds 0x10 and 0x14,
+  -- and 0x100 and 0x104, while an address one capacity away maps to the
+  -- same line under another tag and evicts it.
   stimulus : process is
     constant STRIDE : positive := CAPACITY_BYTES;
-    type address_list is array (positive range <>) of natural;
-    constant TRACE : address_list := (16#0010#, 16#0014#, 16#0010# + STRIDE, 16#0010#, 16#0100#, 16#0104#);
+    type access_t is record
+      address : natural;
+      write   : boolean;
+      hits    : boolean;
+    end record;
+    type access_list is array (positive range <>) of access_t;
+    constant TRACE : access_list := (
+      (16#0010#, false, false),
+      (16#0014#, false, true),
+      (16#0010# + STRIDE, false, false),
+      (16#0010#, false, false),
+      (16#0100#, false, false),
+      (16#0104#, true, true),
+      (16#0104#, false, true),
+      (16#0100#, false, true),
+      (16#0014# + STRIDE, false, false),
+      (16#0104#, false, true));
+    constant STORED : std_ulogic_vector(31 downto 0) := x"C0FFEE42";
+    variable written : boolean := false;
+    variable hit_first : boolean;
+    variable failures : natural := 0;
+    variable expected : unsigned(31 downto 0);
   begin
     wait until rst = '0';
     for t in TRACE'range loop
-      addr <= to_unsigned(TRACE(t), ADDR_BITS);
+      addr <= to_unsigned(TRACE(t).address, ADDR_BITS);
       req  <= '1';
+      we   <= '1' when TRACE(t).write else '0';
+      wdata <= STORED;
+      wait for 1 ns;
+      hit_first := hit = '1';
+      if hit_first /= TRACE(t).hits then
+        failures := failures + 1;
+      end if;
+      assert hit_first = TRACE(t).hits
+        report "access " & integer'image(t) & " at " & integer'image(TRACE(t).address)
+             & " hit " & boolean'image(hit_first) severity error;
       wait until rising_edge(clk) and hit = '1';
-      assert unsigned(rdata) = TRACE(t) / WORD_BYTES
-        report "read " & to_hstring(rdata) & " at " & integer'image(TRACE(t)) severity error;
+      if TRACE(t).write then
+        written := true;
+      else
+        -- Backing memory holds the word address; the written word stays
+        -- cached since its line is never evicted.
+        if written and TRACE(t).address = 16#0104# then
+          expected := unsigned(STORED);
+        else
+          expected := to_unsigned(TRACE(t).address / WORD_BYTES, 32);
+        end if;
+        if unsigned(rdata) /= expected then
+          failures := failures + 1;
+        end if;
+        assert unsigned(rdata) = expected
+          report "read " & to_hstring(rdata) & " at " & integer'image(TRACE(t).address)
+               & ", expected " & to_hstring(expected) severity error;
+      end if;
       req <= '0';
+      we  <= '0';
       wait until rising_edge(clk);
     end loop;
-    wait;
+    if failures = 0 then
+      report "cache_dm: PASS";
+    end if;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

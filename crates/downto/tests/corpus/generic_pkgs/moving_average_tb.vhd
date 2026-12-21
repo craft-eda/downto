@@ -2,6 +2,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 library dsp;
+use std.env.finish;
 
 entity moving_average_tb is
   generic (
@@ -63,6 +64,8 @@ begin
       end if;
     end loop;
     done <= true;
-    wait;
+    wait for 10 ns;
+    report "generic_pkgs: PASS";
+    finish;
   end process stimulus;
 end architecture sim;

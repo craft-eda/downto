@@ -133,6 +133,8 @@ begin
       severity failure;
     report "accum_cpu: PASS";
     running <= false;
-    wait;
+    -- The clock stops after its pending edge.
+    wait for 10 ns;
+    std.env.finish;
   end process check;
 end architecture sim;

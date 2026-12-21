@@ -93,7 +93,9 @@ begin
            integer'image(errors) & " errors";
     model.clear;
     assert model.population = 0 severity failure;
+    report "protected_mem_model: PASS";
     running <= false;
-    wait;
+    wait for 8 ns;
+    std.env.finish;
   end process driver;
 end architecture bfm;
