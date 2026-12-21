@@ -20,8 +20,8 @@ use super::engine::{Engine, Src};
 use super::model::Issue;
 use super::staticness::{Stat, Static};
 use crate::hir::{
-    Choice, DeclData, DeclId, DeclKind, Expr, ExprId, StmtKind, TypeDef as HirTypeDef,
-    Values, Waveforms,
+    Choice, DeclData, DeclId, DeclKind, Expr, ExprId, StmtKind, TypeDef as HirTypeDef, Values,
+    Waveforms,
 };
 use crate::resolve::{Def, Res};
 use crate::ty::{self, Class, DeclTy};
@@ -103,18 +103,22 @@ impl Engine<'_> {
     fn stat_decl(&mut self, d: DeclId, kind: &DeclKind, needs: &mut Vec<Need>) {
         match (kind, self.src.decl(d).clone()) {
             (DeclKind::Type(_), DeclData::Type(HirTypeDef::Range(e) | HirTypeDef::Physical(e))) => {
-                let class = self
-                    .table
-                    .key(d)
-                    .cloned()
-                    .and_then(|k| match ty::decl_type(self.db, self.project, &k) {
+                let class = self.table.key(d).cloned().and_then(|k| {
+                    match ty::decl_type(self.db, self.project, &k) {
                         DeclTy::Type(t) => Some(t.class()),
                         _ => None,
-                    });
+                    }
+                });
                 let (what, clause) = match class {
-                    Some(Class::Integer) => ("a bound of an integer type definition", "5.2.3.1, 9.4.2"),
-                    Some(Class::Physical) => ("a bound of a physical type definition", "5.2.4.1, 9.4.2"),
-                    Some(Class::Floating) => ("a bound of a floating type definition", "5.2.5.1, 9.4.2"),
+                    Some(Class::Integer) => {
+                        ("a bound of an integer type definition", "5.2.3.1, 9.4.2")
+                    }
+                    Some(Class::Physical) => {
+                        ("a bound of a physical type definition", "5.2.4.1, 9.4.2")
+                    }
+                    Some(Class::Floating) => {
+                        ("a bound of a floating type definition", "5.2.5.1, 9.4.2")
+                    }
                     _ => return,
                 };
                 match self.src.expr(e).clone() {
@@ -177,7 +181,13 @@ impl Engine<'_> {
     }
 }
 
-fn choices(list: &[Choice], want: Static, what: &'static str, clause: &'static str, needs: &mut Vec<Need>) {
+fn choices(
+    list: &[Choice],
+    want: Static,
+    what: &'static str,
+    clause: &'static str,
+    needs: &mut Vec<Need>,
+) {
     for c in list {
         if let Choice::Expr(x) = c {
             needs.push(Need {
@@ -203,7 +213,13 @@ fn stat_stmt(kind: &StmtKind, needs: &mut Vec<Need>) {
             ..
         } => {
             for (_, list) in alternatives {
-                choices(list, Static::Local, "this choice", "9.4.2, 10.5.4, 10.9", needs);
+                choices(
+                    list,
+                    Static::Local,
+                    "this choice",
+                    "9.4.2, 10.5.4, 10.9",
+                    needs,
+                );
             }
         }
         StmtKind::VariableAssign {
@@ -211,7 +227,13 @@ fn stat_stmt(kind: &StmtKind, needs: &mut Vec<Need>) {
             ..
         } => {
             for (_, list) in alternatives {
-                choices(list, Static::Local, "this choice", "9.4.2, 10.6.4, 10.9", needs);
+                choices(
+                    list,
+                    Static::Local,
+                    "this choice",
+                    "9.4.2, 10.6.4, 10.9",
+                    needs,
+                );
             }
         }
         StmtKind::Force {
@@ -219,7 +241,13 @@ fn stat_stmt(kind: &StmtKind, needs: &mut Vec<Need>) {
             ..
         } => {
             for (_, list) in alternatives {
-                choices(list, Static::Local, "this choice", "9.4.2, 10.5.4, 10.9", needs);
+                choices(
+                    list,
+                    Static::Local,
+                    "this choice",
+                    "9.4.2, 10.5.4, 10.9",
+                    needs,
+                );
             }
         }
         StmtKind::IfGenerate { alternatives } => {

@@ -927,7 +927,9 @@ impl<'a> Engine<'a> {
         let m = match (self.res.get(&e).cloned(), name) {
             (Some(Res::Def(d)), Some(name)) => self.def_meaning(&d, &name),
             (Some(Res::Overloaded(defs)), Some(name)) => self.overloaded(&defs, &name),
-            (Some(Res::Deferred(Defer::Field)), _) => self.prot_meaning(e).unwrap_or(Meaning::Field),
+            (Some(Res::Deferred(Defer::Field)), _) => {
+                self.prot_meaning(e).unwrap_or(Meaning::Field)
+            }
             (Some(Res::Deferred(Defer::External)), _) => Meaning::Unknown(Some(Deferral::External)),
             _ => Meaning::Unknown(None),
         };
@@ -2641,6 +2643,7 @@ impl<'a> Engine<'a> {
                 found.push((t, designated.base));
             }
         }
+        let none = found.is_empty();
         let fitting: Vec<(Ty, Ty)> = found
             .into_iter()
             .filter(|(_, d)| self.fits(&d.clone(), want))
@@ -2655,6 +2658,15 @@ impl<'a> Engine<'a> {
                 self.check(prefix, &Want::Unknown);
                 if p.any {
                     self.set_fact(e, Fact::Deferred(Deferral::Context));
+                } else if none && !p.tys.is_empty() {
+                    let types = self.set_words(&p);
+                    self.issue(
+                        code::DEREFERENCE,
+                        e,
+                        format!(
+                            "{types} is not an access type: .all selects the object an access value designates (LRM 8.3)"
+                        ),
+                    );
                 } else {
                     let s = self.cands(e);
                     self.mismatch(e, &s, want);

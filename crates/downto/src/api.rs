@@ -547,6 +547,13 @@ impl Session {
         let probe: Vec<Name> = probe.iter().map(|n| Name::new(n)).collect();
         crate::infer::report(&self.db, self.project, bundled, &probe)
     }
+
+    /// The static class (LRM 9.4) of every typed expression and of every
+    /// constant, generic, alias, type and subtype of the host's units, as
+    /// the lines of an expressions report.
+    pub fn statics(&self) -> ExprsReport {
+        crate::infer::static_report(&self.db, self.project)
+    }
 }
 
 pub use crate::validate::{EvalMetrics, EvalReport, EvalUnit};

@@ -96,9 +96,7 @@ pub fn arena_static_query(
     let res = resolution(db, project, arena);
     let src = source(db, arena);
     let mut s = Stat::new(db, project, arena, &src, &inferred.facts, &res);
-    let exprs = (0..src.len())
-        .map(|i| s.expr(ExprId(i as u32)))
-        .collect();
+    let exprs = (0..src.len()).map(|i| s.expr(ExprId(i as u32))).collect();
     let decls = (0..s.tree.decls.len())
         .map(|i| s.own(DeclId(i as u32)))
         .collect();
@@ -286,8 +284,22 @@ impl<'a> Stat<'a> {
             Expr::Attribute { .. } => self.attribute(e, &[]),
             Expr::Apply { prefix, args } => {
                 if let Expr::Attribute { .. } = self.src.expr(prefix) {
-                    let params: Vec<ExprId> = args.iter().filter_map(|a| actual(&a.actual)).collect();
-                    return self.attribute(prefix, &params);
+                    let params: Vec<ExprId> =
+                        args.iter().filter_map(|a| actual(&a.actual)).collect();
+                    let s = self.attribute(prefix, &params);
+                    // 'VALUE of TIME, whose result is of type TIME, is not
+                    // locally static (LRM 9.4.2 g).
+                    if let Expr::Attribute {
+                        designator: Some(n),
+                        ..
+                    } = self.src.expr(prefix)
+                        && n.as_str() == "value"
+                        && let Fact::Typed(t) = self.fact(e)
+                        && Some(&t.ty) == self.time.as_ref()
+                    {
+                        return s.min(Static::Global);
+                    }
+                    return s;
                 }
                 let params: Vec<ExprId> = args.iter().filter_map(|a| actual(&a.actual)).collect();
                 match via {
@@ -373,7 +385,10 @@ impl<'a> Stat<'a> {
     /// Whether the applied name `prefix` is a method of a protected type,
     /// whose call reads the object it is selected from.
     fn method(&self, prefix: ExprId) -> bool {
-        matches!(self.res.get(&prefix), Some(Res::Deferred(crate::resolve::Defer::Field)))
+        matches!(
+            self.res.get(&prefix),
+            Some(Res::Deferred(crate::resolve::Defer::Field))
+        )
     }
 
     /// A call of a function or an operator, or an enumeration literal: an
@@ -422,6 +437,11 @@ impl<'a> Stat<'a> {
                 return Static::None;
             }
             return self.call(ov);
+        }
+        // A type mark as a discrete range: the range of its subtype (LRM
+        // 9.4.2, 9.4.3).
+        if let Some(Via::Range) = via {
+            return self.mark(e);
         }
         match self.res.get(&e) {
             Some(Res::Def(Def::Decl(k))) => {
@@ -493,7 +513,9 @@ impl<'a> Stat<'a> {
         match self.src.expr(e) {
             Expr::Range { .. } => self.expr(e),
             Expr::Attribute { .. } => self.range_attribute(e),
-            Expr::Apply { prefix, .. } if matches!(self.src.expr(*prefix), Expr::Attribute { .. }) => {
+            Expr::Apply { prefix, .. }
+                if matches!(self.src.expr(*prefix), Expr::Attribute { .. }) =>
+            {
                 self.expr(e)
             }
             _ => self.subtype(e),
@@ -530,15 +552,7 @@ impl<'a> Stat<'a> {
             return Static::Global;
         }
         let prefix_static = self.prefix(prefix);
-        let mut s = self.all(params.iter().copied(), prefix_static);
-        // 'VALUE of TIME is not locally static (LRM 9.4.2 g).
-        if word == "value"
-            && let Fact::Typed(t) = self.fact(prefix_of_value(self.src, a))
-            && Some(&t.ty) == self.time.as_ref()
-        {
-            s = s.min(Static::Global);
-        }
-        s
+        self.all(params.iter().copied(), prefix_static)
     }
 
     /// The prefix of a predefined attribute: a type mark by its subtype, an
@@ -603,7 +617,9 @@ impl<'a> Stat<'a> {
         let decl = self.tree.decl(d).clone();
         let data = self.src.decl(d).clone();
         let object_subtype = |s: &mut Self| match &data {
-            DeclData::Object { subtype, .. } | DeclData::File { subtype, .. } => s.subtype(*subtype),
+            DeclData::Object { subtype, .. } | DeclData::File { subtype, .. } => {
+                s.subtype(*subtype)
+            }
             _ => Static::Unknown,
         };
         let unknown = Static::Unknown;
@@ -622,7 +638,13 @@ impl<'a> Stat<'a> {
                 let value = if sub == Static::Local && init == Static::Local {
                     Static::Local
                 } else if sub >= Static::Global {
-                    if self.dynamic { unknown } else { Static::Global }
+                    // An initial value of unknown class leaves open whether
+                    // the constant is locally static.
+                    if self.dynamic || init == Static::Unknown {
+                        unknown
+                    } else {
+                        Static::Global
+                    }
                 } else {
                     sub
                 };
@@ -633,14 +655,17 @@ impl<'a> Stat<'a> {
             }
             DeclKind::InterfaceObject { list, class, .. } => {
                 let sub = object_subtype(self);
-                let value = if *list == ListKind::Generic
-                    && *class == crate::hir::ObjectClass::Constant
-                {
-                    // A generic constant (LRM 9.4.3 c).
-                    if self.dynamic { unknown } else { sub.min(Static::Global) }
-                } else {
-                    Static::None
-                };
+                let value =
+                    if *list == ListKind::Generic && *class == crate::hir::ObjectClass::Constant {
+                        // A generic constant (LRM 9.4.3 c).
+                        if self.dynamic {
+                            unknown
+                        } else {
+                            sub.min(Static::Global)
+                        }
+                    } else {
+                        Static::None
+                    };
                 DeclStatic {
                     value,
                     subtype: sub,
@@ -805,7 +830,9 @@ impl<'a> Stat<'a> {
                 }
                 _ => return None,
             },
-            Expr::Physical { .. } => return Some("a literal of type TIME is only globally static".into()),
+            Expr::Physical { .. } => {
+                return Some("a literal of type TIME is only globally static".into());
+            }
             _ => return None,
         };
         if let Fact::Typed(t) = self.fact(e)
@@ -846,14 +873,6 @@ fn actual(a: &crate::hir::Actual) -> Option<ExprId> {
     match a {
         crate::hir::Actual::Expr(x) | crate::hir::Actual::Inertial(x) => Some(*x),
         _ => None,
-    }
-}
-
-/// The prefix of attribute `a`, whose type 'VALUE takes.
-fn prefix_of_value(src: &Src, a: ExprId) -> ExprId {
-    match src.expr(a) {
-        Expr::Attribute { prefix, .. } => *prefix,
-        _ => a,
     }
 }
 
@@ -928,4 +947,114 @@ impl Static {
             _ => "static",
         }
     }
+}
+
+/// The report of `downto static`: the report of expression typing with
+/// each unit's lines replaced by the static class of every typed
+/// expression, `START..END TEXT : CLASS`, and of every constant, generic
+/// and object alias, `constant NAME : CLASS`, in source order.
+pub fn report(db: &dyn Db, project: Project) -> super::ExprsReport {
+    use crate::db::Origin;
+    use crate::index::{UnitSource, file_units};
+    use std::cmp::Reverse;
+    let mut out = super::report(db, project, false, &[]);
+    let mut lines_of: HashMap<(crate::index::UnitId, Arc<str>), Vec<String>> = HashMap::new();
+    for &file in project.files(db).iter() {
+        if matches!(file.origin(db), Origin::Bundled(_)) {
+            continue;
+        }
+        let text = file.text(db);
+        for s in &file_units(db, file).units {
+            let unit = UnitSource { file, ast: s.ast };
+            let Some(id) = crate::resolve::unit_id(db, unit) else {
+                continue;
+            };
+            let mut lines: Vec<(usize, Reverse<usize>, String)> = Vec::new();
+            for arena in super::arenas(db, unit) {
+                let classes = arena_static(db, project, arena);
+                let inferred = super::infer_arena(db, project, arena);
+                let map = match arena {
+                    Arena::Unit(u) => hir::decl_exprs_with_source_map(db, u).1,
+                    Arena::Body(b) => hir::body_with_source_map(db, b).1,
+                };
+                for (i, f) in inferred.facts.iter().enumerate() {
+                    if !matches!(f, Fact::Typed(_)) {
+                        continue;
+                    }
+                    let Some((start, end, _)) = map.expr_node(ExprId(i as u32)) else {
+                        continue;
+                    };
+                    let class = classes.exprs.get(i).copied().unwrap_or_default();
+                    let src = words(text.get(start..end).unwrap_or(""));
+                    lines.push((
+                        start,
+                        Reverse(end),
+                        format!("{start}..{end} {src} : {}", class.word()),
+                    ));
+                }
+                let tree = arena_tree(db, arena);
+                let (file, ast, key) = super::split(arena);
+                let table = crate::resolve::table_query(db, file, ast, key);
+                for (i, decl) in tree.decls.iter().enumerate() {
+                    let what = match decl.kind {
+                        DeclKind::Constant { .. } => "constant",
+                        DeclKind::InterfaceObject {
+                            list: ListKind::Generic,
+                            ..
+                        } => "generic",
+                        DeclKind::Alias { .. } => "alias",
+                        DeclKind::Subtype => "subtype",
+                        DeclKind::Type(_) => "type",
+                        _ => continue,
+                    };
+                    let Some(k) = table.key(DeclId(i as u32)) else {
+                        continue;
+                    };
+                    let Some(span) = crate::resolve::decl_span(db, k) else {
+                        continue;
+                    };
+                    let c = classes.decls.get(i).copied().unwrap_or_default();
+                    let class = if matches!(what, "type" | "subtype") {
+                        format!("subtype {}", c.subtype.word())
+                    } else {
+                        format!("{} subtype {}", c.value.word(), c.subtype.word())
+                    };
+                    lines.push((
+                        span.range.start,
+                        Reverse(span.range.end),
+                        format!("{what} {} : {class}", k.name),
+                    ));
+                }
+            }
+            lines.sort();
+            lines_of
+                .entry((id, file.path(db)))
+                .or_default()
+                .extend(lines.into_iter().map(|(_, _, l)| l));
+        }
+    }
+    for u in &mut out.units {
+        u.lines = lines_of
+            .remove(&(u.id.clone(), u.path.clone()))
+            .unwrap_or_default();
+    }
+    out
+}
+
+/// Source text on one line, comments dropped.
+fn words(raw: &str) -> String {
+    let mut out = String::new();
+    for line in raw.lines() {
+        let line = match line.find("--") {
+            Some(i) if !line[..i].contains('"') => &line[..i],
+            _ => line,
+        };
+        for word in line.split_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+    }
+    out
 }

@@ -40,6 +40,7 @@ impl Engine<'_> {
             self.declaration(d, &data, &t);
         }
         self.declaration_rules(tree);
+        self.prot_rules(tree, types);
     }
 
     fn want_of(&mut self, t: &DeclTy) -> Want {
@@ -54,7 +55,9 @@ impl Engine<'_> {
             DeclData::None | DeclData::Mark(_) | DeclData::Group { .. } => {}
             DeclData::Object { subtype, init } => {
                 self.subtype(*subtype);
-                if let Some(e) = init {
+                if let Some(e) = init
+                    && !self.prot_init(d, *e, t)
+                {
                     let w = self.want_of(t);
                     self.check(*e, &w);
                     self.object_aggregate(d, *e, t);

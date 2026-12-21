@@ -111,7 +111,9 @@ fn bundled_libraries_evaluate_cleanly() {
 /// The eval-stage reject cases this slice diagnoses: static range,
 /// length and evaluation errors of constants and initial values that
 /// literals, constants, predefined operators and the static attributes of
-/// scalar subtypes decide. static-length-mismatch-generic-default-vector
+/// scalar subtypes decide, and expressions that are not static, or not
+/// locally static, where the language requires it, which typing reports
+/// (LRM 9.4). static-length-mismatch-generic-default-vector
 /// is not among them: a generic's default is evaluated only when the
 /// generic is left unassociated (LRM 6.5.6.2, 14.3.3.1), which elaboration
 /// decides.
@@ -128,6 +130,20 @@ const EVAL_CAUGHT: &[&str] = &[
     "static-evaluation-error-succ-last",
     "static-evaluation-error-integer-value",
     "static-evaluation-error-time-overflow",
+    "non-static-choice-signal-choice",
+    "non-static-choice-generic-choice",
+    "non-static-choice-variable-choice",
+    "non-static-choice-function-choice",
+    "non-static-choice-port-range",
+    "non-static-choice-deferred-choice",
+    "non-static-choice-record-field",
+    "non-static-required-generate-if-condition",
+    "non-static-required-generate-range-signal",
+    "non-static-required-if-generate-signal",
+    "non-static-required-physical-bound",
+    "non-static-required-integer-type-bound",
+    "non-static-required-disconnect-time",
+    "non-static-required-element-range-signal",
 ];
 
 /// The eval stage gate on the reject corpus: every listed case is rejected

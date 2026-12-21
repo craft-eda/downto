@@ -36,9 +36,10 @@ pub use effects::{call_rules_query, effects_query, procedure_bodies_query, proce
 #[cfg(test)]
 pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
+pub(crate) use report::arenas;
 pub use report::{ExprsReport, ExprsUnit, report};
+pub use staticness::{Static, arena_static, arena_static_query, report as static_report};
 pub use stmt::alias_query;
-pub use staticness::{ArenaStatic, DeclStatic, Static, arena_static, arena_static_query};
 
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, ExprId};
@@ -144,9 +145,17 @@ pub mod code {
     /// An expression, range or subtype that is not static, or not locally
     /// static, where the language requires it (LRM 9.4).
     pub const NOT_STATIC: &str = "DT0386";
+    /// A declaration that breaks a rule of protected types: a method
+    /// parameter or result of an access or file type, an initial value or
+    /// default of a protected type, a variable of a protected type inside
+    /// its own body (LRM 5.6.2, 6.4.2.4, 6.5.2).
+    pub const PROTECTED: &str = "DT0387";
     /// A suffix selected from an object of a protected type that names no
     /// method of the type (LRM 8.3).
     pub const METHOD: &str = "DT0385";
+    /// `.all` selected from a prefix that is not of an access type
+    /// (LRM 8.3).
+    pub const DEREFERENCE: &str = "DT0388";
 }
 
 pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {

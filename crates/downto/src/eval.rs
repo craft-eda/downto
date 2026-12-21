@@ -14,6 +14,8 @@
 //! Static mode is pure: generics, signals, variables, deferred constants,
 //! function calls and aggregates are not evaluated, and whatever depends on
 //! them is deferred with a reason ([`Why`]), never diagnosed.
+#[cfg(test)]
+pub(crate) mod agree;
 mod direct;
 mod literal;
 pub mod ops;

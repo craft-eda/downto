@@ -276,3 +276,35 @@ fn an_unknown_operand_defers_its_whole_context() {
         problems[..problems.len().min(40)].join("\n")
     );
 }
+
+/// Static evaluation and the static classification of typing agree (LRM
+/// 9.4): every constant evaluation computes is classified as static, and
+/// as globally static exactly when evaluation calls it so, over the corpus
+/// and the bundled libraries.
+#[test]
+fn evaluated_constants_are_classified_static() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut problems = Vec::new();
+    let s = Session::default();
+    let (mut local, mut global) = crate::eval::agree::check(&s.db, s.project, true, &mut problems);
+    let dir = root.join("corpus");
+    let designs = downto_testdata::corpus::load(&dir.join("manifest.txt"), &dir)
+        .unwrap_or_else(|e| panic!("{e}"));
+    for d in &designs {
+        let mut s = Session::default();
+        for (i, f) in d.files.iter().enumerate() {
+            s.set_file(FileId(i as u32), &f.path, &f.library, f.text.as_str());
+        }
+        let (l, g) = crate::eval::agree::check(&s.db, s.project, false, &mut problems);
+        local += l;
+        global += g;
+    }
+    println!("{local} locally and {global} globally static constants agree");
+    assert!(local > 300 && global > 40, "{local} {global}");
+    assert!(
+        problems.is_empty(),
+        "{} problems:\n{}",
+        problems.len(),
+        problems[..problems.len().min(40)].join("\n")
+    );
+}
