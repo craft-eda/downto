@@ -16,7 +16,7 @@
 //! steps (operations executed), nested calls, and array elements created.
 //! Each is deterministic; reaching one is a warning (DT0408) and leaves the
 //! declaration unevaluated.
-use super::direct::Ev;
+use super::direct::{Cx, Ev};
 use super::ops::{Fault, code};
 use super::subtype::{Scalar, Sub};
 use super::value::{ArrayData, ArrayVal, Bounds, Dir, Value};
@@ -35,6 +35,9 @@ type R<T> = Result<T, Stop>;
 /// arena that encloses it, if any, and whether the body is in the body of
 /// the package being elaborated.
 type Callee = (BodyId, Option<DeclId>, bool);
+/// A lowered body, per expression of it the slot of its own frame the
+/// expression names, and the context of its arena.
+type Lowered = (Arc<IrBody>, Rc<[u32]>, Rc<Cx>);
 
 /// Operations one call evaluated from a declaration may execute.
 pub const STEPS: u64 = 10_000_000;
@@ -71,10 +74,12 @@ pub(super) struct Frame {
     /// Per expression of the body, the slot of this frame it names, or
     /// `u32::MAX`.
     names: Rc<[u32]>,
+    /// The context of the body's arena.
+    cx: Rc<Cx>,
     pc: usize,
     pub slots: Vec<Slot>,
-    pub holes: FastMap<ExprId, Value>,
-    conds: FastMap<ExprId, Value>,
+    pub holes: Holes,
+    conds: Holes,
     /// The frame of the body that encloses this body.
     link: Option<usize>,
     /// The result subtype of a function.
@@ -117,16 +122,18 @@ pub(crate) struct Run {
     host: u32,
     /// The declarations of the root arena being evaluated, innermost last.
     pub(super) decls: Vec<DeclId>,
-    irs: FastMap<BodyId, Arc<IrBody>>,
-    names: FastMap<BodyId, Rc<[u32]>>,
+    /// Each lowered body, with the slot each of its expressions names.
+    irs: FastMap<BodyId, Lowered>,
     /// The body each called subprogram resolves to, with the declaration
     /// that encloses it when that is a declaration of the root arena, and
     /// whether it is in the body of the package being elaborated.
     callees: FastMap<DeclKey, Result<Callee, Stop>>,
-    /// The subtypes of the parameters (by position) and results (`None`)
+    /// The same, per call in a lowered body.
+    sites: FastMap<(Arena, ExprId), Result<Callee, Stop>>,
+    /// The subtypes of the parameters and results
     /// of bodies declared in a design unit: they cannot depend on the
     /// frame of an enclosing call.
-    formals: FastMap<(Arena, Option<usize>), Sub>,
+    formals: FastMap<Arena, Rc<Formals>>,
 }
 
 /// What [`Run::enter_decl`] set aside.
@@ -173,19 +180,16 @@ fn why(g: Gap) -> Why {
 
 impl Ev<'_> {
     fn ir(&mut self, b: BodyId) -> Arc<IrBody> {
-        if let Some(ir) = self.run.irs.get(&b) {
-            return ir.clone();
-        }
-        let ir = ir::ir_body(self.db, self.project, b);
-        self.run.irs.insert(b, ir.clone());
-        ir
+        self.body(b).0
     }
 
-    /// Per expression of body `b`, the slot of its own frame it names.
-    fn body_names(&mut self, b: BodyId, ir: &IrBody) -> Rc<[u32]> {
-        if let Some(n) = self.run.names.get(&b) {
-            return n.clone();
+    /// The lowered body `b`, and per expression of it the slot of its own
+    /// frame that the expression names.
+    fn body(&mut self, b: BodyId) -> Lowered {
+        if let Some(x) = self.run.irs.get(&b) {
+            return x.clone();
         }
+        let ir = ir::ir_body(self.db, self.project, b);
         let cx = self.cx_of(Arena::Body(b));
         let mut names = vec![u32::MAX; cx.expr_count()];
         for (e, k) in cx.decl_uses() {
@@ -194,8 +198,10 @@ impl Ev<'_> {
             }
         }
         let names: Rc<[u32]> = names.into();
-        self.run.names.insert(b, names.clone());
-        names
+        self.run
+            .irs
+            .insert(b, (ir.clone(), names.clone(), cx.clone()));
+        (ir, names, cx)
     }
 
     /// The value of the object of the innermost frame that `e` names.
@@ -232,13 +238,21 @@ impl Ev<'_> {
         }
     }
 
-    /// The value a hoisted call or operand left for `e`.
-    pub(super) fn hole(&self, e: ExprId) -> Option<Value> {
+    /// The value a hoisted call left for `e`, or of the object of the
+    /// innermost frame that `e` names: what needs no evaluation.
+    pub(super) fn ready(&self, e: ExprId) -> Option<Value> {
         let f = self.run.frames.last()?;
-        if f.holes.is_empty() || f.ir.arena != self.cx.arena {
+        if f.ir.arena != self.cx.arena {
             return None;
         }
-        f.holes.get(&e).cloned()
+        if let Some(v) = f.holes.get(&e) {
+            return Some(v.clone());
+        }
+        let s = *f.names.get(e.0 as usize)?;
+        match f.slots.get(s as usize)? {
+            Slot::Object { value, .. } => Some(value.clone()),
+            _ => None,
+        }
     }
 
     /// The body that executes a call of `key` at `at`. Calling a body that
@@ -257,6 +271,25 @@ impl Ev<'_> {
                 r
             }
         };
+        self.elaborated(at, key, found)
+    }
+
+    /// [`Self::callee_body`] for the call at `at` in a lowered body of
+    /// `arena`, kept per call site.
+    fn site_body(&mut self, arena: Arena, at: ExprId, key: &DeclKey) -> R<BodyId> {
+        let found = match self.run.sites.get(&(arena, at)) {
+            Some(r) => *r,
+            None => {
+                let r = self.find_callee(key);
+                self.run.sites.insert((arena, at), r);
+                r
+            }
+        };
+        self.elaborated(at, key, found)
+    }
+
+    /// The body `found` if it is elaborated when the call at `at` runs.
+    fn elaborated(&mut self, at: ExprId, key: &DeclKey, found: R<Callee>) -> R<BodyId> {
         let (b, decl, in_own_body) = found?;
         let later = matches!(
             (self.run.decls.last(), decl),
@@ -403,9 +436,10 @@ impl Ev<'_> {
             slots: Vec::new(),
             ir,
             names: Rc::from(Vec::new()),
+            cx: self.cx.clone(),
             pc: 0,
-            holes: FastMap::default(),
-            conds: FastMap::default(),
+            holes: Holes::default(),
+            conds: Holes::default(),
             link: None,
             result: hint,
             call: ExprId(u32::MAX),
@@ -436,8 +470,8 @@ impl Ev<'_> {
         if self.run.frames.len() >= DEPTH {
             return self.limit(e, format!("more than {DEPTH} nested calls"));
         }
-        let ir = self.ir(body);
-        let names = self.body_names(body, &ir);
+        let (ir, names, cx) = self.body(body);
+        let formals = self.formals(&ir)?;
         let caller = self.cx.arena;
         let mut slots = vec![Slot::Empty; ir.slots.len()];
         let mut outs = Vec::new();
@@ -449,10 +483,7 @@ impl Ev<'_> {
         let mut shared: Vec<Place> = Vec::new();
         for (i, p) in ir.params.iter().enumerate() {
             let actual = actuals.get(i).copied().unwrap_or(Actual::Default);
-            let fsub = self.formal(&ir, Some(i), |ev| match ev.decl_data(p.decl) {
-                Some(DeclData::Object { subtype, .. }) => ev.indication(subtype),
-                _ => Err(Stop::NotStatic(Why::Typing)),
-            })?;
+            let fsub = formals.params[i].clone();
             let (value, at) = match actual {
                 Actual::Value(x) => {
                     if !matches!(fsub, Sub::Scalar(_))
@@ -485,7 +516,7 @@ impl Ev<'_> {
                 let sub = shape_of(&fsub, &value);
                 (self.default_value(&sub)?, sub)
             } else {
-                self.within(caller, |ev| ev.bind(at, value, &fsub))?
+                self.within(caller, |ev| ev.bind(at, value, fsub))?
             };
             slots[i] = Slot::Object {
                 value,
@@ -493,15 +524,7 @@ impl Ev<'_> {
                 writable: matches!(p.mode, hir::Mode::Out | hir::Mode::Inout),
             };
         }
-        let result = match (ir.function, ir.spec) {
-            (true, Some(spec)) => Some(self.formal(&ir, None, |ev| match ev.decl_data(spec) {
-                Some(DeclData::Subprogram {
-                    result: Some(m), ..
-                }) => ev.indication(m),
-                _ => Err(Stop::NotStatic(Why::Typing)),
-            })?),
-            _ => None,
-        };
+        let result = formals.result.clone();
         let link = ir.enclosing.and_then(|b| {
             self.run
                 .frames
@@ -531,10 +554,11 @@ impl Ev<'_> {
         Ok(Frame {
             ir,
             names,
+            cx,
             pc: 0,
             slots,
-            holes: FastMap::default(),
-            conds: FastMap::default(),
+            holes: Holes::default(),
+            conds: Holes::default(),
             link,
             result,
             call: e,
@@ -543,23 +567,33 @@ impl Ev<'_> {
         })
     }
 
-    /// The subtype of parameter `i` of `ir`, or of its result if `i` is
-    /// `None`, which `f` evaluates where the body is declared.
-    fn formal(
-        &mut self,
-        ir: &IrBody,
-        i: Option<usize>,
-        f: impl FnOnce(&mut Self) -> R<Sub>,
-    ) -> R<Sub> {
-        let key = (ir.arena, i);
-        if let Some(s) = self.run.formals.get(&key) {
-            return Ok(s.clone());
+    /// The subtypes of the parameters and the result of `ir`, evaluated
+    /// where the body is declared.
+    fn formals(&mut self, ir: &IrBody) -> R<Rc<Formals>> {
+        if let Some(f) = self.run.formals.get(&ir.arena) {
+            return Ok(f.clone());
         }
-        let s = self.within(ir.parent, f)?;
+        let mut params = Vec::with_capacity(ir.params.len());
+        for p in &ir.params {
+            params.push(self.within(ir.parent, |ev| match ev.decl_data(p.decl) {
+                Some(DeclData::Object { subtype, .. }) => ev.indication(subtype),
+                _ => Err(Stop::NotStatic(Why::Typing)),
+            })?);
+        }
+        let result = match (ir.function, ir.spec) {
+            (true, Some(spec)) => Some(self.within(ir.parent, |ev| match ev.decl_data(spec) {
+                Some(DeclData::Subprogram {
+                    result: Some(m), ..
+                }) => ev.indication(m),
+                _ => Err(Stop::NotStatic(Why::Typing)),
+            })?),
+            _ => None,
+        };
+        let f = Rc::new(Formals { params, result });
         if matches!(ir.parent, Arena::Unit(_)) {
-            self.run.formals.insert(key, s.clone());
+            self.run.formals.insert(ir.arena, f.clone());
         }
-        Ok(s)
+        Ok(f)
     }
 
     /// The default expression of parameter `i` of the subprogram `key`
@@ -583,22 +617,32 @@ impl Ev<'_> {
     /// The value of an actual converted to the subtype of its formal: a
     /// constrained formal takes its own index ranges, an unconstrained one
     /// those of the actual.
-    fn bind(&mut self, at: ExprId, value: Value, formal: &Sub) -> R<(Value, Sub)> {
-        self.convert_to(at, value, formal)
+    fn bind(&mut self, at: ExprId, value: Value, formal: Sub) -> R<(Value, Sub)> {
+        if let Sub::Scalar(_) = formal {
+            let v = self.conform(at, value, &formal)?;
+            return Ok((v, formal));
+        }
+        self.convert_to(at, value, &formal)
     }
 
     /// Run frames above `base` until the frame at `base` returns.
     fn exec(&mut self, base: usize) -> R<Option<Value>> {
+        // The body of the innermost frame, fetched again only when a call
+        // or a return changes that frame.
+        let mut fi = self.run.frames.len() - 1;
+        let mut ir = self.run.frames[fi].ir.clone();
         loop {
-            let fi = self.run.frames.len() - 1;
-            let ir = self.run.frames[fi].ir.clone();
+            if self.run.frames.len() - 1 != fi {
+                fi = self.run.frames.len() - 1;
+                ir = self.run.frames[fi].ir.clone();
+            }
             let pc = self.run.frames[fi].pc;
             self.run.steps += 1;
             if self.run.steps > STEPS {
                 return self.limit(self.run.frames[fi].call, format!("more than {STEPS} steps"));
             }
             if self.cx.arena != ir.arena {
-                self.cx = self.cx_of(ir.arena);
+                self.cx = self.run.frames[fi].cx.clone();
             }
             let Some(op) = ir.code.get(pc) else {
                 return Err(Stop::NotStatic(Why::Unsupported));
@@ -619,9 +663,9 @@ impl Ev<'_> {
                     }
                 }
                 Op::Call(c) => {
-                    let actuals = c.actuals.clone().map_err(|g| Stop::NotStatic(why(g)))?;
-                    let body = self.callee_body(c.e, &c.callee)?;
-                    let frame = self.enter(c.e, &c.callee, body, &actuals, c.dest)?;
+                    let actuals = c.actuals.as_ref().map_err(|g| Stop::NotStatic(why(*g)))?;
+                    let body = self.site_body(ir.arena, c.e, &c.callee)?;
+                    let frame = self.enter(c.e, &c.callee, body, actuals, c.dest)?;
                     self.run.frames.push(frame);
                 }
                 Op::Store { target, value } => self.store(*target, *value)?,
@@ -653,7 +697,7 @@ impl Ev<'_> {
                     } else {
                         self.run.frames[fi].slots[*slot as usize] = Slot::Object {
                             value: r.left.value(),
-                            sub: Sub::Scalar(Scalar {
+                            sub: Sub::of_scalar(Scalar {
                                 name: None,
                                 ty,
                                 kind,
@@ -690,12 +734,12 @@ impl Ev<'_> {
                 Op::Return { value, .. } => {
                     let v = match value {
                         Some(x) => {
-                            let result = self.run.frames[fi].result.clone();
+                            let result = self.run.frames[fi].result.take();
                             let v = self.expr_in(*x, result.as_ref())?;
                             // The value is converted to the result subtype
                             // (LRM 10.13).
                             Some(match result {
-                                Some(s) => self.convert_to(*x, v, &s)?.0,
+                                Some(s) => self.conform(*x, v, &s)?,
                                 None => v,
                             })
                         }
@@ -705,8 +749,7 @@ impl Ev<'_> {
                         return Err(Stop::NotStatic(Why::Unsupported));
                     };
                     if let Some(caller) = self.run.frames.last() {
-                        let arena = caller.ir.arena;
-                        self.cx = self.cx_of(arena);
+                        self.cx = caller.cx.clone();
                     }
                     self.copy_back(&frame)?;
                     if self.run.frames.len() == base {
@@ -758,7 +801,7 @@ impl Ev<'_> {
             let Some(Slot::Object { value, .. }) = frame.slots.get(*slot as usize) else {
                 continue;
             };
-            let (v, _) = self.convert_to(*at, value.clone(), &place.sub)?;
+            let v = self.conform(*at, value.clone(), &place.sub)?;
             self.write(place, v);
         }
         Ok(())
@@ -1018,20 +1061,62 @@ impl Ev<'_> {
     /// A variable assignment (LRM 10.6.2.1): the value is converted to the
     /// subtype of the target, then replaces the target.
     fn store(&mut self, target: ExprId, value: ExprId) -> R<()> {
+        // A scalar variable of the innermost frame, the common case, is
+        // assigned in place, without building its place.
+        let fi = self.run.frames.len() - 1;
+        let own = {
+            let f = &self.run.frames[fi];
+            f.names
+                .get(target.0 as usize)
+                .copied()
+                .filter(|&s| s != u32::MAX && f.ir.arena == self.cx.arena)
+                .filter(|&s| {
+                    matches!(
+                        f.slots.get(s as usize),
+                        Some(Slot::Object {
+                            sub: Sub::Scalar(_),
+                            writable: true,
+                            ..
+                        })
+                    )
+                })
+        };
+        if let Some(s) = own {
+            let v = self.expr_in(value, None)?;
+            if let Some(Slot::Object {
+                value: cur,
+                sub: Sub::Scalar(sc),
+                ..
+            }) = self.run.frames[fi].slots.get_mut(s as usize)
+                && sc.range.contains(&v)
+            {
+                *cur = v;
+                return Ok(());
+            }
+            let place = self.place(target)?;
+            let v = self.conform(value, v, &place.sub)?;
+            self.write(&place, v);
+            return Ok(());
+        }
         let place = self.place(target)?;
         let v = self.expr_in(value, Some(&place.sub))?;
-        let (v, _) = self.convert_to(value, v, &place.sub)?;
+        let v = self.conform(value, v, &place.sub)?;
         self.write(&place, v);
         Ok(())
     }
 
     /// The variable, element, slice or record element a target names.
     pub(super) fn place(&mut self, e: ExprId) -> R<Place> {
-        match self.expr(e) {
-            Expr::Paren(x) => self.place(x),
+        let cx = self.cx.clone();
+        match cx.expr_ref(e) {
+            Expr::Paren(x) => self.place(*x),
             Expr::Apply { prefix, args } => {
-                let via = self.fact(e).map(|t| t.via.clone());
-                let p = self.place(prefix)?;
+                let via = match self.fact(e).map(|t| &t.via) {
+                    Some(Via::Index) => Some(true),
+                    Some(Via::Slice) => Some(false),
+                    _ => None,
+                };
+                let p = self.place(*prefix)?;
                 let cur = self.read(&p);
                 let Value::Array(a) = cur else {
                     return Err(Stop::NotStatic(Why::Typing));
@@ -1041,16 +1126,16 @@ impl Ev<'_> {
                 };
                 let asub = asub.clone();
                 match via {
-                    Some(Via::Index) => {
+                    Some(true) => {
                         let mut idx = Vec::new();
-                        for arg in &args {
+                        for arg in args {
                             let hir::Actual::Expr(x) = arg.actual else {
                                 return Err(Stop::NotStatic(Why::Typing));
                             };
                             let v = self.expr_in(x, None)?;
                             idx.push((x, v));
                         }
-                        let offset = self.offset(prefix, &a, &idx)?;
+                        let offset = self.offset(*prefix, &a, &idx)?;
                         let mut path = p.path.clone();
                         match path.last().copied() {
                             Some(Step::Slice { from, .. }) => {
@@ -1068,7 +1153,7 @@ impl Ev<'_> {
                             sub,
                         })
                     }
-                    Some(Via::Slice) => {
+                    Some(false) => {
                         let [
                             hir::Assoc {
                                 actual: hir::Actual::Expr(r),
@@ -1106,12 +1191,12 @@ impl Ev<'_> {
             Expr::Selected { prefix, suffix, .. }
                 if matches!(self.fact(e).map(|t| &t.via), Some(Via::Element(_))) =>
             {
-                let p = self.place(prefix)?;
+                let p = self.place(*prefix)?;
                 let Sub::Record(r) = &p.sub else {
                     return Err(Stop::NotStatic(Why::Typing));
                 };
-                let name = suffix.ok_or(Stop::NotStatic(Why::Typing))?;
-                let i = r.field(&name).ok_or(Stop::NotStatic(Why::Typing))?;
+                let name = suffix.as_ref().ok_or(Stop::NotStatic(Why::Typing))?;
+                let i = r.field(name).ok_or(Stop::NotStatic(Why::Typing))?;
                 let fsub = r.fields[i].1.clone();
                 let mut path = p.path.clone();
                 path.push(Step::Field(i));
@@ -1350,4 +1435,34 @@ fn cx_table_key(cx: &super::direct::Cx, d: DeclId) -> Option<DeclKey> {
 
 fn cx_tree(cx: &super::direct::Cx) -> &hir::ItemTree {
     cx.tree()
+}
+
+/// The values hoisted calls and operands left in a frame, by expression.
+/// A body has few, so a list is cheaper than a map.
+#[derive(Default)]
+pub(super) struct Holes(Vec<(ExprId, Value)>);
+
+impl Holes {
+    pub(super) fn get(&self, e: &ExprId) -> Option<&Value> {
+        self.0.iter().find(|(x, _)| x == e).map(|(_, v)| v)
+    }
+
+    pub(super) fn insert(&mut self, e: ExprId, v: Value) {
+        match self.0.iter_mut().find(|(x, _)| *x == e) {
+            Some((_, old)) => *old = v,
+            None => self.0.push((e, v)),
+        }
+    }
+
+    pub(super) fn remove(&mut self, e: &ExprId) -> Option<Value> {
+        let i = self.0.iter().position(|(x, _)| x == e)?;
+        Some(self.0.swap_remove(i).1)
+    }
+}
+
+/// The subtypes of the parameters, by position, and of the result of a
+/// body.
+pub(super) struct Formals {
+    params: Vec<Sub>,
+    result: Option<Sub>,
 }

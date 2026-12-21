@@ -31,8 +31,19 @@ use std::sync::Arc;
 
 type R<T> = Result<T, Stop>;
 
+/// An arithmetic operator, the kinds of its parameter types and the range
+/// of the base type of its result.
+type ArithSig = (Arith, (Option<Kind>, Option<Kind>), (i64, i64));
+
 /// A predefined operation: its name, parameter types and result type.
-type OpSig = (Name, Vec<Ty>, Ty);
+struct OpSig {
+    name: Name,
+    params: Vec<Ty>,
+    result: Ty,
+    /// For an arithmetic operator: the operator, the kinds of the
+    /// parameter types and the range of the result's base type.
+    arith: Option<ArithSig>,
+}
 
 /// The expressions and declarations of the arena being evaluated.
 enum Src {
@@ -156,6 +167,10 @@ impl Cx {
 
     pub(crate) fn expr_at(&self, e: ExprId) -> Expr {
         self.src.expr(e).clone()
+    }
+
+    pub(crate) fn expr_ref(&self, e: ExprId) -> &Expr {
+        self.src.expr(e)
     }
 
     pub(crate) fn table_find(&self, key: &DeclKey) -> Option<DeclId> {
@@ -592,7 +607,7 @@ impl<'a> Ev<'a> {
         match (&td.kind, def) {
             (TypeKind::Enumeration { literals }, _) => {
                 let n = literals.len() as u32;
-                Ok(Sub::Scalar(Scalar {
+                Ok(Sub::of_scalar(Scalar {
                     name: None,
                     ty,
                     kind: Kind::Enum(n),
@@ -618,7 +633,7 @@ impl<'a> Ev<'a> {
                     (Kind::Int | Kind::Phys, Num::I(_), Num::I(_)) => range,
                     _ => return Err(Stop::NotStatic(Why::Typing)),
                 };
-                Ok(Sub::Scalar(Scalar {
+                Ok(Sub::of_scalar(Scalar {
                     name: None,
                     ty,
                     kind,
@@ -634,7 +649,7 @@ impl<'a> Ev<'a> {
                         hir::Index::Unbounded(m) => {
                             constrained = false;
                             match self.mark(*m)? {
-                                Sub::Scalar(s) => index.push(s),
+                                Sub::Scalar(s) => index.push(Arc::unwrap_or_clone(s)),
                                 _ => return Err(Stop::NotStatic(Why::Typing)),
                             }
                         }
@@ -690,7 +705,7 @@ impl<'a> Ev<'a> {
                     fields,
                 })))
             }
-            _ => Ok(Sub::Other(ty)),
+            _ => Ok(Sub::Other(Arc::new(ty))),
         }
     }
 
@@ -700,7 +715,12 @@ impl<'a> Ev<'a> {
     pub(super) fn info(&mut self, ty: &Ty) -> R<Arc<TypeInfo>> {
         // Types repeat in a loop: comparing with the few seen last is
         // cheaper than hashing the declaration key.
-        if let Some((_, i)) = self.recent.iter().find(|(t, _)| t == ty) {
+        // Names tell most types apart before their regions are compared.
+        let same = |t: &Ty| match (t, ty) {
+            (Ty::Decl(a), Ty::Decl(b)) => a.name == b.name && a == b,
+            _ => t == ty,
+        };
+        if let Some((_, i)) = self.recent.iter().find(|(t, _)| same(t)) {
             return i.clone();
         }
         let i = match self.types.get(ty) {
@@ -731,7 +751,7 @@ impl<'a> Ev<'a> {
             Ty::UniversalInteger => Ok(blank(
                 Kind::Int,
                 ops::I64,
-                Some(Sub::Scalar(Scalar {
+                Some(Sub::of_scalar(Scalar {
                     name: None,
                     ty: Ty::UniversalInteger,
                     kind: Kind::Int,
@@ -741,7 +761,7 @@ impl<'a> Ev<'a> {
             Ty::UniversalReal => Ok(blank(
                 Kind::Real,
                 ops::I64,
-                Some(Sub::Scalar(Scalar {
+                Some(Sub::of_scalar(Scalar {
                     name: None,
                     ty: Ty::UniversalReal,
                     kind: Kind::Real,
@@ -800,13 +820,13 @@ impl<'a> Ev<'a> {
     fn base_sub(&mut self, ty: &Ty) -> R<Sub> {
         let info = self.info(ty)?;
         match (info.kind, &info.first) {
-            (Some(Kind::Real), _) => Ok(Sub::Scalar(Scalar {
+            (Some(Kind::Real), _) => Ok(Sub::of_scalar(Scalar {
                 name: None,
                 ty: ty.clone(),
                 kind: Kind::Real,
                 range: real_range(),
             })),
-            (Some(k), _) => Ok(Sub::Scalar(Scalar {
+            (Some(k), _) => Ok(Sub::of_scalar(Scalar {
                 name: None,
                 ty: ty.clone(),
                 kind: k,
@@ -883,9 +903,9 @@ impl<'a> Ev<'a> {
             (Sub::Scalar(s), Constraint::Range(r)) => {
                 let (range, _) = self.range(*r)?;
                 self.compatible(*r, &range, &s)?;
-                Ok(Sub::Scalar(Scalar {
+                Ok(Sub::of_scalar(Scalar {
                     name: None,
-                    ty: s.ty,
+                    ty: s.ty.clone(),
                     kind: s.kind,
                     range,
                 }))
@@ -1000,7 +1020,7 @@ impl<'a> Ev<'a> {
             _ => {
                 let s = self.indication(e)?;
                 match s {
-                    Sub::Scalar(s) => Ok((s.range, s.ty)),
+                    Sub::Scalar(s) => Ok((s.range, s.ty.clone())),
                     _ => Err(Stop::NotStatic(Why::Typing)),
                 }
             }
@@ -1065,7 +1085,7 @@ impl<'a> Ev<'a> {
     /// context gives a subtype.
     pub(crate) fn expr_in(&mut self, e: ExprId, hint: Option<&Sub>) -> R<Value> {
         if !self.run.frames.is_empty()
-            && let Some(v) = self.hole(e)
+            && let Some(v) = self.ready(e)
         {
             return Ok(v);
         }
@@ -1110,7 +1130,7 @@ impl<'a> Ev<'a> {
                 let v = self.expr_in(*operand, Some(&sub))?;
                 // A qualified expression converts its operand to the
                 // subtype of its type mark (LRM 9.3.5).
-                Ok(self.convert_to(*operand, v, &sub)?.0)
+                self.conform(*operand, v, &sub)
             }
             Expr::Aggregate(list) => self.aggregate(e, list, &t.ty, hint),
             Expr::Allocator(_) => Err(Stop::NotStatic(Why::Access)),
@@ -1324,9 +1344,22 @@ impl<'a> Ev<'a> {
             Via::Overload(Overload::Implicit(ty, i)) => {
                 let ops = ty::implicit_ops(self.db, self.project, ty);
                 let op = ops.get(*i as usize).ok_or(Stop::NotStatic(Why::Typing))?;
-                let params = op.params.iter().map(|p| p.ty.clone()).collect();
+                let params: Vec<Ty> = op.params.iter().map(|p| p.ty.clone()).collect();
                 let result = op.result.clone().ok_or(Stop::NotStatic(Why::Call))?;
-                Rc::new((op.name.clone(), params, result))
+                let arith = match (arith_op(op.name.as_str()), params.as_slice()) {
+                    (Some(a), [p0, p1]) => {
+                        let rbase = self.info(&result)?.base;
+                        let kinds = (self.info(p0)?.kind, self.info(p1)?.kind);
+                        Some((a, kinds, rbase))
+                    }
+                    _ => None,
+                };
+                Rc::new(OpSig {
+                    name: op.name.clone(),
+                    params,
+                    result,
+                    arith,
+                })
             }
             Via::Overload(Overload::Decl(_)) => return Err(Stop::NotStatic(Why::Call)),
             _ => return Err(Stop::NotStatic(Why::Typing)),
@@ -1349,7 +1382,7 @@ impl<'a> Ev<'a> {
             return self.call_decl(e, k);
         }
         let sig = self.implicit_op(e, t)?;
-        let (name, params, result) = (&sig.0, &sig.1, &sig.2);
+        let (name, params, result) = (&sig.name, &sig.params, &sig.result);
         let _ = op;
         let v = self.expr_in(operand, None)?;
         self.apply_unary(e, name.as_str(), &params[0], result, v)
@@ -1360,9 +1393,8 @@ impl<'a> Ev<'a> {
             return self.call_decl(e, k);
         }
         let sig = self.implicit_op(e, t)?;
-        let (name, params, result) = (&sig.0, &sig.1, &sig.2);
         let _ = op;
-        self.apply_binary(e, name.as_str(), params, result, lhs, rhs)
+        self.apply_binary(e, &sig, lhs, rhs)
     }
 
     fn apply_unary(&mut self, e: ExprId, name: &str, p: &Ty, result: &Ty, v: Value) -> R<Value> {
@@ -1424,15 +1456,8 @@ impl<'a> Ev<'a> {
         }
     }
 
-    fn apply_binary(
-        &mut self,
-        e: ExprId,
-        name: &str,
-        params: &[Ty],
-        result: &Ty,
-        lhs: ExprId,
-        rhs: ExprId,
-    ) -> R<Value> {
+    fn apply_binary(&mut self, e: ExprId, sig: &OpSig, lhs: ExprId, rhs: ExprId) -> R<Value> {
+        let name = sig.name.as_str();
         let l = self.expr_in(lhs, None)?;
         // The short-circuit operations of BIT and BOOLEAN (LRM 9.2.1).
         if let (Some(op), Value::Int(a)) = (logic_op(name), &l)
@@ -1441,36 +1466,16 @@ impl<'a> Ev<'a> {
             return Ok(Value::boolean(r));
         }
         let r = self.expr_in(rhs, None)?;
-        self.binary_values(e, name, params, result, l, r)
+        self.binary_values(e, sig, l, r)
     }
 
-    fn binary_values(
-        &mut self,
-        e: ExprId,
-        name: &str,
-        params: &[Ty],
-        result: &Ty,
-        l: Value,
-        r: Value,
-    ) -> R<Value> {
-        let [p0, p1] = params else {
+    fn binary_values(&mut self, e: ExprId, sig: &OpSig, l: Value, r: Value) -> R<Value> {
+        let (name, params, result) = (sig.name.as_str(), &sig.params, &sig.result);
+        let [p0, p1] = params.as_slice() else {
             return Err(Stop::NotStatic(Why::Typing));
         };
-        let k0 = self.info(p0)?.kind;
-        let k1 = self.info(p1)?.kind;
-        let rbase = self.info(result)?.base;
-        let arith = match name {
-            "\"+\"" => Some(Arith::Add),
-            "\"-\"" => Some(Arith::Sub),
-            "\"*\"" => Some(Arith::Mul),
-            "\"/\"" => Some(Arith::Div),
-            "\"mod\"" => Some(Arith::Mod),
-            "\"rem\"" => Some(Arith::Rem),
-            "\"**\"" => Some(Arith::Pow),
-            _ => None,
-        };
-        if let Some(op) = arith {
-            return self.arith(e, op, (k0, k1), rbase, l, r);
+        if let Some((op, kinds, rbase)) = sig.arith {
+            return self.arith(e, op, kinds, rbase, l, r);
         }
         match name {
             "\"=\"" => return Ok(Value::boolean(ops::equal(&l, &r))),
@@ -1748,7 +1753,7 @@ impl<'a> Ev<'a> {
             Via::Attribute(_) => self.attribute(e, prefix, args, t),
             Via::Overload(Overload::Implicit(..)) => {
                 let sig = self.implicit_op(e, t)?;
-                let (name, params, result) = (&sig.0, &sig.1, &sig.2);
+                let (name, params, result) = (&sig.name, &sig.params, &sig.result);
                 let mut xs = Vec::new();
                 for a in args {
                     match a {
@@ -1768,7 +1773,7 @@ impl<'a> Ev<'a> {
                         let v = self.expr_in(*x, None)?;
                         self.apply_unary(e, name.as_str(), p, result, v)
                     }
-                    ([l, r], [_, _]) => self.apply_binary(e, name.as_str(), params, result, *l, *r),
+                    ([l, r], [_, _]) => self.apply_binary(e, &sig, *l, *r),
                     _ => Err(Stop::NotStatic(Why::Unsupported)),
                 }
             }
@@ -1919,7 +1924,7 @@ impl<'a> Ev<'a> {
                     let r = ops::fit(i128::from(i), info.base, "the conversion");
                     self.at(e, r)?;
                 }
-                Ok(self.convert_to(e, converted, sub)?.0)
+                self.conform(e, converted, sub)
             }
             (Sub::Array(a), Value::Array(x)) => {
                 let from_info = self.info(from)?;
@@ -1971,7 +1976,7 @@ impl<'a> Ev<'a> {
                     }
                 };
                 let v = ops::array(ArrayVal { dims, data });
-                Ok(self.convert_to(e, v, sub)?.0)
+                self.conform(e, v, sub)
             }
             _ => Err(Stop::NotStatic(Why::Unsupported)),
         }
@@ -1982,6 +1987,17 @@ impl<'a> Ev<'a> {
     /// constrained subtype must have the same length in each dimension and
     /// takes the subtype's index ranges, and each element must belong to
     /// the element subtype. Returns the value and the subtype it now has.
+    /// [`Self::convert_to`] for a caller that needs only the value: a
+    /// scalar value in range is kept without copying its subtype.
+    pub(crate) fn conform(&mut self, e: ExprId, v: Value, sub: &Sub) -> R<Value> {
+        if let Sub::Scalar(s) = sub
+            && s.range.contains(&v)
+        {
+            return Ok(v);
+        }
+        Ok(self.convert_to(e, v, sub)?.0)
+    }
+
     pub(crate) fn convert_to(&mut self, e: ExprId, v: Value, sub: &Sub) -> R<(Value, Sub)> {
         match (sub, &v) {
             (Sub::Scalar(s), _) => {
@@ -2066,7 +2082,7 @@ impl<'a> Ev<'a> {
                     Sub::Array(_) | Sub::Record(_) => {
                         let mut items = Vec::with_capacity(x.data.len());
                         for item in x.data.iter() {
-                            items.push(self.convert_to(e, item, &a.element)?.0);
+                            items.push(self.conform(e, item, &a.element)?);
                         }
                         data = Some(ArrayData::pack(a.element.packing(), items));
                     }
@@ -2547,7 +2563,7 @@ struct ArrayFacts {
 pub(super) fn named(s: Sub, name: Option<Name>) -> Sub {
     match s {
         Sub::Scalar(mut x) => {
-            x.name = name;
+            Arc::make_mut(&mut x).name = name;
             Sub::Scalar(x)
         }
         Sub::Array(a) => {
@@ -2748,6 +2764,20 @@ fn parse_real(s: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite())
+}
+
+/// The arithmetic operator a predefined operator name denotes.
+fn arith_op(name: &str) -> Option<Arith> {
+    match name {
+        "\"+\"" => Some(Arith::Add),
+        "\"-\"" => Some(Arith::Sub),
+        "\"*\"" => Some(Arith::Mul),
+        "\"/\"" => Some(Arith::Div),
+        "\"mod\"" => Some(Arith::Mod),
+        "\"rem\"" => Some(Arith::Rem),
+        "\"**\"" => Some(Arith::Pow),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

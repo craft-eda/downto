@@ -139,15 +139,20 @@ impl RecordSub {
 /// An evaluated subtype.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Sub {
-    Scalar(Scalar),
+    Scalar(Arc<Scalar>),
     Array(Arc<ArraySub>),
     Record(Arc<RecordSub>),
     /// An access, file or protected subtype: static evaluation produces
     /// no values of these types.
-    Other(Ty),
+    Other(Arc<Ty>),
 }
 
 impl Sub {
+    /// A scalar subtype.
+    pub fn of_scalar(s: Scalar) -> Self {
+        Sub::Scalar(Arc::new(s))
+    }
+
     pub fn ty(&self) -> &Ty {
         match self {
             Sub::Scalar(s) => &s.ty,
@@ -174,13 +179,8 @@ impl Sub {
     /// How arrays of elements of this subtype are stored.
     pub fn packing(&self) -> Packing {
         match self {
-            Sub::Scalar(Scalar {
-                kind: Kind::Enum(n),
-                ..
-            }) if *n <= 256 => Packing::Bytes,
-            Sub::Scalar(Scalar {
-                kind: Kind::Real, ..
-            }) => Packing::Reals,
+            Sub::Scalar(s) if matches!(s.kind, Kind::Enum(n) if n <= 256) => Packing::Bytes,
+            Sub::Scalar(s) if s.kind == Kind::Real => Packing::Reals,
             Sub::Scalar(_) => Packing::Ints,
             _ => Packing::Boxed,
         }

@@ -177,7 +177,7 @@ impl Ev<'_> {
                 let sub = sub.clone();
                 let v = self.expr_in(a.value, Some(&sub))?;
                 // Each element belongs to the subtype of its element.
-                let (v, _) = self.convert_to(a.value, v, &sub)?;
+                let v = self.conform(a.value, v, &sub)?;
                 values[i] = Some(v);
             }
         }
@@ -660,7 +660,7 @@ impl Ev<'_> {
     /// An element converted to the element subtype, which it must belong
     /// to (LRM 9.3.3.3).
     fn element(&mut self, x: ExprId, v: Value, sub: &Sub) -> R<Value> {
-        Ok(self.convert_to(x, v, sub)?.0)
+        self.conform(x, v, sub)
     }
 
     fn index_text(&mut self, idx: &super::subtype::Scalar) -> String {
