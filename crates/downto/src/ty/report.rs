@@ -5,7 +5,7 @@ use super::arena::{ArenaTypes, At, arena_types};
 use super::hiding::{Entry, Hidden, overloads_at};
 use super::implicit::implicit_ops;
 use super::model::*;
-use crate::base::{Diagnostic, Name, Span};
+use crate::base::{Diagnostic, FastMap, Name, Span};
 use crate::db::{Db, Origin, Project};
 use crate::hir::{
     self, BodyId, Constraint, DeclData, DeclExprs, DeclId, Expr, ExprId, ItemTree, SourceMap,
@@ -13,7 +13,7 @@ use crate::hir::{
 };
 use crate::index::{UnitId, UnitKind, UnitSource, file_units};
 use crate::resolve::{self, Arena, DeclKey, Def, Pos, ScopeId};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Counts of a typing report.
@@ -106,7 +106,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool, probe: &[Name]) -> T
         if is_bundled && !bundled {
             continue;
         }
-        for s in &file_units(db, file).units {
+        for s in file_units(db, file).units().iter() {
             let unit = UnitSource { file, ast: s.ast };
             let Some(id) = resolve::unit_id(db, unit) else {
                 continue;
@@ -202,7 +202,7 @@ struct Render<'a> {
     project: Project,
     unit: UnitSource,
     text: Arc<str>,
-    names: HashMap<DeclKey, (String, String)>,
+    names: FastMap<DeclKey, (String, String)>,
     metrics: TypeMetrics,
 }
 
@@ -220,7 +220,7 @@ impl<'a> Render<'a> {
             project,
             unit,
             text: unit.file.text(db),
-            names: HashMap::new(),
+            names: FastMap::default(),
             metrics: TypeMetrics::default(),
         }
     }

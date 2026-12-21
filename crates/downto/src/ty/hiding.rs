@@ -22,10 +22,9 @@
 use super::arena::decl_type;
 use super::implicit::implicit_ops;
 use super::model::*;
-use crate::base::Name;
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
 use crate::resolve::{Def, Pos, ScopeId, candidates_at};
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// One overloadable candidate after expanding predefined operations.
@@ -75,8 +74,8 @@ pub fn hide_by_profile_query(
     db.note_execution("hide_by_profile");
     let mut out = Overloads::default();
     let mut entries: Vec<Entry> = Vec::new();
-    let mut seen: HashMap<Overload, usize> = HashMap::new();
-    let mut others: HashSet<Def> = HashSet::new();
+    let mut seen: FastMap<Overload, usize> = FastMap::default();
+    let mut others: FastSet<Def> = FastSet::default();
     let mut push = |e: Entry, entries: &mut Vec<Entry>| {
         // The same declaration seen twice keeps its strongest visibility.
         if let Some(&i) = seen.get(&e.overload) {
@@ -146,7 +145,7 @@ pub fn hide_by_profile_query(
     // direct and the first explicit imported declaration. Each candidate
     // then looks up its hider in constant time, so the work is linear in
     // the candidates however many homographs a group holds.
-    let mut groups: HashMap<&Signature, Group> = HashMap::new();
+    let mut groups: FastMap<&Signature, Group> = FastMap::default();
     for (i, e) in entries.iter().enumerate() {
         if let Some(sig) = &e.signature {
             groups.entry(sig).or_default().add(i, e);
@@ -184,7 +183,7 @@ struct Group {
     /// The first direct declaration of the deepest region, with its depth.
     deepest: Option<(u32, usize)>,
     /// The first explicit direct declaration of each depth.
-    explicit_at: HashMap<u32, usize>,
+    explicit_at: FastMap<u32, usize>,
     /// The first direct declaration.
     direct: Option<usize>,
     /// The first explicit imported declaration.

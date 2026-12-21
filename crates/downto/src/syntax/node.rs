@@ -81,8 +81,16 @@ impl SyntaxNode {
     /// The child node whose range contains `range`, found without building
     /// views of the children it skips.
     pub fn child_containing(&self, range: &Range<usize>) -> Option<SyntaxNode> {
-        let mut offset = self.0.offset;
-        for child in self.0.green.children() {
+        let green = &self.0.green;
+        let base = self.0.offset;
+        if range.start < base {
+            return None;
+        }
+        // Only the children around the range can contain it; a node with
+        // many children finds them by binary search.
+        let around = green.children_around(range.start - base, range.end.saturating_sub(base));
+        let mut offset = base + green.child_start(around.start);
+        for child in &green.children()[around] {
             let at = offset;
             offset += child.text_len();
             if let GreenElement::Node(green) = child
