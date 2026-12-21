@@ -160,6 +160,17 @@ pub struct Inferred {
     /// Diagnostics of the statement rules that belong to a whole
     /// statement rather than one of its expressions.
     pub stmt_issues: Vec<StmtIssue>,
+    /// Diagnostics at a declaration of another arena: a formal of a block
+    /// header whose block statement has no map for it.
+    pub key_issues: Vec<KeyIssue>,
+}
+
+/// An offset-free diagnostic at a declaration named by its key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeyIssue {
+    pub code: &'static str,
+    pub decl: crate::resolve::DeclKey,
+    pub message: String,
 }
 
 /// An offset-free diagnostic of a declaration.

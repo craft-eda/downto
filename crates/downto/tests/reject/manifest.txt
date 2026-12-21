@@ -4131,6 +4131,7 @@ stage types
 class guard-misuse
 file work guard-misuse/unguarded_block.vhd
 defect guard-misuse/unguarded_block.vhd 15
+site guard-misuse/unguarded_block.vhd 17
 seeded   capture : block is
 fix 15   capture : block (ale = '1') is
 reject nvc analyse
