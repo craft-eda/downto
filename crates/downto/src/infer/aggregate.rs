@@ -16,13 +16,13 @@
 //!   itself; the associations of a multidimensional aggregate are
 //!   subaggregates of the next dimension, or string literals for the last.
 //!
-//! Two forms the text rejects and both reference tools accept are typed as
-//! the tools type them and not diagnosed until the owner decides (decision
-//! 0020): a positional value that is itself an aggregate, which fits both
-//! the element type of an array of composites and the type of the
-//! aggregate, is typed as an element; and an aggregate with others as the
-//! element of another aggregate, a context 9.3.3.3 does not list, is not
-//! reported.
+//! Three forms both reference tools accept and the text rejects, or may
+//! reject, are accepted as deliberate deviations (decision 0020): an
+//! aggregate given as a positional element of an array of composites, which
+//! fits both the element type and the type of the aggregate, is typed as an
+//! element; an aggregate with others as the element of another aggregate,
+//! a context 9.3.3.3 does not list, is not reported; nor is one as the
+//! default of a subprogram parameter of a fully constrained subtype.
 use super::code;
 use super::engine::{Engine, Want};
 use super::model::{Deferral, Fact, Via};
@@ -694,11 +694,11 @@ impl Engine<'_> {
 
     /// The actual `x` of parameter `p` of the call of `ov`: an aggregate
     /// with others needs a formal of a fully constrained array subtype, or a
-    /// formal written as a slice (LRM 9.3.3.3 a). The parameters of a
-    /// predefined operator have the type it is declared for, whose base type
-    /// has no index constraint (LRM 5.1, 5.3.2.1, 16.3); the VALUE parameter
-    /// of READ and WRITE has the subtype of the file type's type mark (LRM
-    /// 5.5.2). Other predefined operations are not checked.
+    /// formal written as a slice (LRM 9.3.3.3 a). An array parameter of a
+    /// predefined operation has the type it is declared for, whose base type
+    /// has no index constraint, or STRING (LRM 5.1, 5.3.2.1, 5.3.2.4,
+    /// 5.5.2, 16.3); only the VALUE parameter of READ and WRITE has the
+    /// subtype of the file type's type mark (LRM 5.5.2).
     pub(super) fn actual_aggregate(
         &mut self,
         ov: &Overload,
@@ -745,13 +745,10 @@ impl Engine<'_> {
                     {
                         self.array_bound(&of)
                     }
-                    Some((name, _, pt))
-                        if name.as_str().starts_with('"')
-                            && self.class(&pt) == Some(Class::Array) =>
-                    {
+                    Some((name, _, pt)) if self.class(&pt) == Some(Class::Array) => {
                         let tn = self.ty_name(&pt);
                         Bound::Open(format!(
-                            "the parameters of the predefined operator {name} have the base type of {tn}, which has no index constraint"
+                            "the parameters of the predefined {name} have the base type of {tn}, which has no index constraint"
                         ))
                     }
                     _ => Bound::Unknown,
