@@ -12,7 +12,7 @@
 -- CHECK-NEXT: 175..176 v : work.p.word
 -- CHECK-NEXT: 179..194 (others => '0') : error
 -- CHECK-NEXT: 190..193 '0' : std.standard.bit via std.standard.'0'[1]
--- CHECK-NEXT: t.vhd:179..194: error[DT0319]: the index range of an aggregate with others is not determined here: the parameters of the predefined "=" have the base type of word, which has no index constraint
+-- CHECK-NEXT: t.vhd:179..194: error[DT0319]: the index range of an aggregate with others is not determined here: the parameters of the predefined operator "=" have the base type of word, which has no index constraint
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is

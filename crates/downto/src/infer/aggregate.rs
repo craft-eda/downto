@@ -1,6 +1,6 @@
 //! Aggregates (LRM 2008 9.3.3), with the contexts that give an aggregate
-//! with others its index range (9.3.3.3 a to k), the rules of assignment
-//! targets in the form of an aggregate (10.5.2.1, 10.6.2.1), and the
+//! with others its index range (9.3.3.3 a to k), the rules of aggregate
+//! targets (10.5.2.1, 10.6.2.1), and the
 //! subtype of an allocator (9.3.7).
 //!
 //! The type of an aggregate comes from its context alone, using only the
@@ -693,10 +693,12 @@ impl Engine<'_> {
     }
 
     /// The actual `x` of parameter `p` of the call of `ov`: an aggregate
-    /// with others needs a formal of a constrained array subtype, or a
+    /// with others needs a formal of a fully constrained array subtype, or a
     /// formal written as a slice (LRM 9.3.3.3 a). The parameters of a
-    /// predefined operation have the base type of their type, which has no
-    /// index constraint (LRM 5.3.2.1).
+    /// predefined operator have the type it is declared for, whose base type
+    /// has no index constraint (LRM 5.1, 5.3.2.1, 16.3); the VALUE parameter
+    /// of READ and WRITE has the subtype of the file type's type mark (LRM
+    /// 5.5.2). Other predefined operations are not checked.
     pub(super) fn actual_aggregate(
         &mut self,
         ov: &Overload,
@@ -727,11 +729,29 @@ impl Engine<'_> {
                 let op = ty::implicit_ops(self.db, self.project, t)
                     .get(*i as usize)
                     .cloned();
-                match op.and_then(|op| op.params.get(p).map(|q| (op.name.clone(), q.ty.clone()))) {
-                    Some((name, pt)) if self.class(&pt) == Some(Class::Array) => {
+                let param = op.and_then(|op| {
+                    op.params
+                        .get(p)
+                        .map(|q| (op.name.clone(), q.name, q.ty.clone()))
+                });
+                match param {
+                    // READ and WRITE declare VALUE with the type mark of
+                    // the file type (LRM 5.5.2).
+                    Some((_, "value", _))
+                        if let Some(TypeDef {
+                            kind: TypeKind::File { of, .. },
+                            ..
+                        }) = self.def(t) =>
+                    {
+                        self.array_bound(&of)
+                    }
+                    Some((name, _, pt))
+                        if name.as_str().starts_with('"')
+                            && self.class(&pt) == Some(Class::Array) =>
+                    {
                         let tn = self.ty_name(&pt);
                         Bound::Open(format!(
-                            "the parameters of the predefined {name} have the base type of {tn}, which has no index constraint"
+                            "the parameters of the predefined operator {name} have the base type of {tn}, which has no index constraint"
                         ))
                     }
                     _ => Bound::Unknown,

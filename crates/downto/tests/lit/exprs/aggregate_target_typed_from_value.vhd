@@ -1,5 +1,4 @@
--- An assignment target in the form of an aggregate takes the type of the
--- value assigned (LRM 10.5.2.1, 10.6.2.1). Both reference tools accept it.
+-- An aggregate target takes the type of the value assigned (LRM 10.5.2.1, 10.6.2.1). Both reference tools accept it.
 -- RUN: downto exprs t.vhd | FileCheck %s
 -- CHECK: work.e entity t.vhd
 -- CHECK-NEXT: work.e(a) architecture t.vhd
