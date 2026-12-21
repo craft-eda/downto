@@ -344,7 +344,8 @@ VALUE is one of the following:
 - a physical value as `N unit` in the primary unit;
 - `?` for a real, which neither tool prints exactly;
 - `?` for a string with a quotation mark inside, which both tools print undoubled;
-- `?` for a negative number without a unit from NVC, unless the generic is of type INTEGER, NATURAL or POSITIVE, because NVC prints negative physical values without their unit;
+- `?` for a negative number without a unit from NVC, unless the generic is of type INTEGER, because NVC prints negative physical values without their unit;
+- `?` for every generic of an NVC instance whose printed generic map does not split in only one way, because NVC prints doubled quotation marks in strings and doubled backslashes in extended identifiers undoubled;
 - `?` for any other composite value.
 
 BOUNDS is one of the following:
@@ -355,7 +356,7 @@ BOUNDS is one of the following:
 
 A field a source does not give is `?`. A fact that is `?` on either side, or on both, counts as unknown and never as agreement.
 
-`cargo xtask tool-facts DESIGN [N]` extracts these facts for the Nth top of a corpus design from pinned NVC and GHDL. It compares them line by line (`=` same, `?` unknown on one side, `!` different, `<` and `>` one-sided). It writes the raw tool outputs to `target/tool-facts/DESIGN-N/`, which it empties first. Unit tests check the normaliser on recorded output of both tools. downto's elaboration dump will print the same form and be compared with both tools. Each disagreement goes to standards review with the clause, and agreement with one tool is never taken as a ruling.
+`cargo xtask tool-facts DESIGN [N]` extracts these facts for the Nth top of a corpus design from pinned NVC and GHDL. It compares them line by line (`=` same, `?` unknown on one side, `!` different, `<` and `>` one-sided). It writes the raw tool outputs to `target/tool-facts/DESIGN-N/`, which it empties first. Unit tests check the normaliser on recorded output of both tools. downto's elaboration dump will print the same form and be compared with both tools. Each disagreement goes to standards review with the clause, and agreement with one tool is never taken as a ruling. NVC 1.23.1 cannot write the VCD of a design that has no signals, so `tool-facts` fails for such a top. NVC prints a signal `\a\\b\` as `\a\b\`, so the facts of such a name are one-sided.
 
 NVC gives generic values only for literal actuals, literal defaults and the top's overrides. The next step reads NVC's other generic values through a generated wrapper, in two elaborations of each top:
 

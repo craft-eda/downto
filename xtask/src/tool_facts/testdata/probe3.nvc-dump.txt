@@ -1,0 +1,195 @@
+entity WORK.TOP5.elab is
+end entity;
+
+architecture elab of WORK.TOP5.elab is
+begin
+  TOP5: block is
+    -- Instance WORK.TOP5
+    signal X : BIT;
+  begin
+    U1: block is
+      generic (
+        constant S : in STRING := "x";
+        constant N : in INTEGER := 1;
+        constant T : in TIME := 1000000 FS;
+        constant C : in CHARACTER := 'a';
+        constant M : in MODE_T := PLAIN;
+        constant K : in SMALL := 0;
+        constant P : in TEMP := 0 KEL;
+        constant Z : in INTEGER := 0 );
+      generic map ("a" b", 3, -2000000, '"', \Ext\, -4, -3, 9);
+      port ( signal \D\ : in BIT );
+      port map (X);
+      -- Instance WORK.TOP5.U1
+      signal \Sig\ : BIT_VECTOR(2 downto 0);
+      signal \sig\ : BIT_VECTOR(3 downto 0);
+      signal SIG : BIT_VECTOR(4 downto 0);
+      signal \a"b\ : BIT_VECTOR(5 downto 0);
+      signal \a\b\ : BIT_VECTOR(6 downto 0);
+      signal \x-y(1)\ : BIT_VECTOR(1 downto 0);
+    begin
+    end block;
+
+    U2: block is
+      generic (
+        constant S : in STRING := "x";
+        constant N : in INTEGER := 1;
+        constant T : in TIME := 1000000 FS;
+        constant C : in CHARACTER := 'a';
+        constant M : in MODE_T := PLAIN;
+        constant K : in SMALL := 0;
+        constant P : in TEMP := 0 KEL;
+        constant Z : in INTEGER := 0 );
+      generic map ("a",b", 4, 1000000 FS, '\', \ext\, 0, 0 KEL, 8);
+      port ( signal \D\ : in BIT );
+      port map (X);
+      -- Instance WORK.TOP5.U2
+      signal \Sig\ : BIT_VECTOR(2 downto 0);
+      signal \sig\ : BIT_VECTOR(3 downto 0);
+      signal SIG : BIT_VECTOR(4 downto 0);
+      signal \a"b\ : BIT_VECTOR(5 downto 0);
+      signal \a\b\ : BIT_VECTOR(6 downto 0);
+      signal \x-y(1)\ : BIT_VECTOR(1 downto 0);
+    begin
+    end block;
+
+    U3: block is
+      generic (
+        constant S : in STRING := "x";
+        constant N : in INTEGER := 1;
+        constant T : in TIME := 1000000 FS;
+        constant C : in CHARACTER := 'a';
+        constant M : in MODE_T := PLAIN;
+        constant K : in SMALL := 0;
+        constant P : in TEMP := 0 KEL;
+        constant Z : in INTEGER := 0 );
+      generic map ("", 5, 1000000 FS, 'a', \q"x\, 0, 0 KEL, 7);
+      port ( signal \D\ : in BIT );
+      port map (X);
+      -- Instance WORK.TOP5.U3
+      signal \Sig\ : BIT_VECTOR(2 downto 0);
+      signal \sig\ : BIT_VECTOR(3 downto 0);
+      signal SIG : BIT_VECTOR(4 downto 0);
+      signal \a"b\ : BIT_VECTOR(5 downto 0);
+      signal \a\b\ : BIT_VECTOR(6 downto 0);
+      signal \x-y(1)\ : BIT_VECTOR(1 downto 0);
+    begin
+    end block;
+
+    U4: block is
+      generic (
+        constant S : in STRING := "x";
+        constant N : in INTEGER := 1;
+        constant T : in TIME := 1000000 FS;
+        constant C : in CHARACTER := 'a';
+        constant M : in MODE_T := PLAIN;
+        constant K : in SMALL := 0;
+        constant P : in TEMP := 0 KEL;
+        constant Z : in INTEGER := 0 );
+      generic map (""", 6, 1000000 FS, 'a', \a\b\, 0, 0 KEL, 6);
+      port ( signal \D\ : in BIT );
+      port map (X);
+      -- Instance WORK.TOP5.U4
+      signal \Sig\ : BIT_VECTOR(2 downto 0);
+      signal \sig\ : BIT_VECTOR(3 downto 0);
+      signal SIG : BIT_VECTOR(4 downto 0);
+      signal \a"b\ : BIT_VECTOR(5 downto 0);
+      signal \a\b\ : BIT_VECTOR(6 downto 0);
+      signal \x-y(1)\ : BIT_VECTOR(1 downto 0);
+    begin
+    end block;
+
+    U5: block is
+      generic (
+        constant S : in STRING := "x";
+        constant N : in INTEGER := 1;
+        constant T : in TIME := 1000000 FS;
+        constant C : in CHARACTER := 'a';
+        constant M : in MODE_T := PLAIN;
+        constant K : in SMALL := 0;
+        constant P : in TEMP := 0 KEL;
+        constant Z : in INTEGER := 0 );
+      generic map ("a\b", 7, 1000000 FS, 'a', PLAIN, 0, 0 KEL, 5);
+      port ( signal \D\ : in BIT );
+      port map (X);
+      -- Instance WORK.TOP5.U5
+      signal \Sig\ : BIT_VECTOR(2 downto 0);
+      signal \sig\ : BIT_VECTOR(3 downto 0);
+      signal SIG : BIT_VECTOR(4 downto 0);
+      signal \a"b\ : BIT_VECTOR(5 downto 0);
+      signal \a\b\ : BIT_VECTOR(6 downto 0);
+      signal \x-y(1)\ : BIT_VECTOR(1 downto 0);
+    begin
+    end block;
+
+    U6: block is
+      generic (
+        constant S : in STRING := "x";
+        constant N : in INTEGER := 1;
+        constant T : in TIME := 1000000 FS;
+        constant C : in CHARACTER := 'a';
+        constant M : in MODE_T := PLAIN;
+        constant K : in SMALL := 0;
+        constant P : in TEMP := 0 KEL;
+        constant Z : in INTEGER := 0 );
+      generic map ("it's(,)", 8, 1000000 FS, 'a', PLAIN, 0, 0 KEL, 4);
+      port ( signal \D\ : in BIT );
+      port map (X);
+      -- Instance WORK.TOP5.U6
+      signal \Sig\ : BIT_VECTOR(2 downto 0);
+      signal \sig\ : BIT_VECTOR(3 downto 0);
+      signal SIG : BIT_VECTOR(4 downto 0);
+      signal \a"b\ : BIT_VECTOR(5 downto 0);
+      signal \a\b\ : BIT_VECTOR(6 downto 0);
+      signal \x-y(1)\ : BIT_VECTOR(1 downto 0);
+    begin
+    end block;
+
+    U7: block is
+      generic (
+        constant S : in STRING := "x";
+        constant N : in INTEGER := 1;
+        constant T : in TIME := 1000000 FS;
+        constant C : in CHARACTER := 'a';
+        constant M : in MODE_T := PLAIN;
+        constant K : in SMALL := 0;
+        constant P : in TEMP := 0 KEL;
+        constant Z : in INTEGER := 0 );
+      generic map ("a") b", 9, 1000000 FS, 'a', PLAIN, 0, 0 KEL, 3);
+      port ( signal \D\ : in BIT );
+      port map (X);
+      -- Instance WORK.TOP5.U7
+      signal \Sig\ : BIT_VECTOR(2 downto 0);
+      signal \sig\ : BIT_VECTOR(3 downto 0);
+      signal SIG : BIT_VECTOR(4 downto 0);
+      signal \a"b\ : BIT_VECTOR(5 downto 0);
+      signal \a\b\ : BIT_VECTOR(6 downto 0);
+      signal \x-y(1)\ : BIT_VECTOR(1 downto 0);
+    begin
+    end block;
+
+    \g-x(1)\: block is
+      generic (
+        constant S : in STRING := "x";
+        constant N : in INTEGER := 1;
+        constant T : in TIME := 1000000 FS;
+        constant C : in CHARACTER := 'a';
+        constant M : in MODE_T := PLAIN;
+        constant K : in SMALL := 0;
+        constant P : in TEMP := 0 KEL;
+        constant Z : in INTEGER := 0 );
+      generic map (open, 10, 1000000 FS, 'a', PLAIN, 0, 0 KEL, 2);
+      port ( signal \D\ : in BIT );
+      port map (X);
+      -- Instance WORK.TOP5.\g-x(1)\
+      signal \Sig\ : BIT_VECTOR(2 downto 0);
+      signal \sig\ : BIT_VECTOR(3 downto 0);
+      signal SIG : BIT_VECTOR(4 downto 0);
+      signal \a"b\ : BIT_VECTOR(5 downto 0);
+      signal \a\b\ : BIT_VECTOR(6 downto 0);
+      signal \x-y(1)\ : BIT_VECTOR(1 downto 0);
+    begin
+    end block;
+  end block;
+end architecture;
+

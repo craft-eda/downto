@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<scope name="WORK">
+  <scope name="TOP5" block_name="TOP5-RTL" file="probe/probe3.vhd" line="28">
+    <scope name="U1" block_name="\Leaf\-\Arch\" line="31">
+    </scope>
+    <scope name="U2" block_name="\Leaf\-\Arch\" line="32">
+    </scope>
+    <scope name="U3" block_name="\Leaf\-\Arch\" line="33">
+    </scope>
+    <scope name="U4" block_name="\Leaf\-\Arch\" line="34">
+    </scope>
+    <scope name="U5" block_name="\Leaf\-\Arch\" line="35">
+    </scope>
+    <scope name="U6" block_name="\Leaf\-\Arch\" line="36">
+    </scope>
+    <scope name="U7" block_name="\Leaf\-\Arch\" line="37">
+    </scope>
+    <scope name="\g-x(1)\" block_name="\Leaf\-\Arch\" line="38">
+    </scope>
+  </scope>
+</scope>

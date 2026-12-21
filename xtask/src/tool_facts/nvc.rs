@@ -20,9 +20,7 @@
 //!
 //! NVC paths name a generated if or case block by its alternative label;
 //! the coverage database maps each back to the generate statement label.
-use super::facts::{
-    self, Facts, Kind, UNKNOWN, find_outside, fold, parenthesised, range, split_top,
-};
+use super::facts::{self, Facts, Kind, UNKNOWN, find_outside, fold, range, split_top};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The facts in the coverage XML `cover`, the `--dump --elab` output `dump`
@@ -92,7 +90,8 @@ pub fn facts(cover: &str, dump: &str, vcd: &str, overridden: &[String]) -> Resul
         let path = map(&b.raw);
         if b.instance {
             let known = if i == 0 { overridden } else { &[] };
-            for (name, value) in generics(&b.generics, &b.generic_map, known) {
+            let raw = b.map_raw.as_deref();
+            for (name, value) in generics(&b.generics, &b.generic_map, raw, known) {
                 out.add(Kind::Generic, &path, &name, &value);
             }
             for (name, mode) in &b.ports {
@@ -178,6 +177,8 @@ struct DumpBlock {
     /// Each generic and its default expression.
     generics: Vec<Generic>,
     generic_map: Vec<String>,
+    /// The text of the generic map, when the block has one.
+    map_raw: Option<String>,
     ports: Vec<(String, String)>,
     signals: Vec<String>,
 }
@@ -244,20 +245,38 @@ fn dump_blocks(dump: &str, is_entity: &dyn Fn(&str) -> bool) -> Vec<DumpBlock> {
     out
 }
 
+/// The text between the outer parentheses of a header clause printed on its
+/// own, `( ... );`, without matching the parentheses inside.
+fn clause(rest: &str) -> Option<&str> {
+    let rest = rest.trim();
+    let rest = rest.strip_suffix(';').unwrap_or(rest).trim_end();
+    rest.strip_prefix('(')?.strip_suffix(')')
+}
+
 fn header_item(item: &str, block: &mut DumpBlock) {
     if item.starts_with("-- Instance ") {
         block.instance = true;
     } else if let Some(rest) = item.strip_prefix("generic map ") {
-        if let Some((inner, _)) = parenthesised(rest, 0) {
-            block.generic_map = split_top(inner, ',')
-                .into_iter()
-                .map(str::to_string)
-                .collect();
+        // NVC prints quotation marks inside strings and backslashes inside
+        // extended identifiers undoubled, so the split of a map holding
+        // either may be wrong; `generics` then trusts none of its values.
+        match clause(rest) {
+            Some(inner) => {
+                block.generic_map = split_top(inner, ',')
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+                block.map_raw = Some(inner.to_string());
+            }
+            None => block.map_raw = Some(rest.to_string()),
         }
     } else if let Some(rest) = item.strip_prefix("generic ") {
-        if let Some((inner, _)) = parenthesised(rest, 0) {
-            for decl in split_top(inner, ';') {
-                let decl = decl.strip_prefix("constant ").unwrap_or(decl);
+        // Each declaration starts with `constant `, which no default of the
+        // declarations before it can end a split at.
+        if let Some(inner) = clause(rest) {
+            let inner = inner.trim();
+            let inner = inner.strip_prefix("constant ").unwrap_or(inner);
+            for decl in inner.split("; constant ") {
                 if let Some((names, rest)) = decl.split_once(" : ") {
                     let (subtype, default) = match rest.split_once(" := ") {
                         Some((s, d)) => (s, Some(d.trim().to_string())),
@@ -279,9 +298,10 @@ fn header_item(item: &str, block: &mut DumpBlock) {
         if rest.starts_with("map ") {
             return;
         }
-        if let Some((inner, _)) = parenthesised(rest, 0) {
-            for decl in split_top(inner, ';') {
-                let decl = decl.strip_prefix("signal ").unwrap_or(decl);
+        if let Some(inner) = clause(rest) {
+            let inner = inner.trim();
+            let inner = inner.strip_prefix("signal ").unwrap_or(inner);
+            for decl in inner.split("; signal ") {
                 if let Some((names, rest)) = decl.split_once(" : ") {
                     let mode = rest.split_whitespace().next().unwrap_or(UNKNOWN);
                     for n in names.split(',') {
@@ -309,13 +329,27 @@ fn header_item(item: &str, block: &mut DumpBlock) {
 /// or missing actual takes the default when that is a literal. Values are
 /// in the form of [`facts::value`], so reals are unknown. NVC prints a
 /// negative physical value without its unit (`-1000000` for `-1 ns`), so a
-/// negative number without a unit is a value only for INTEGER, NATURAL and
-/// POSITIVE.
+/// negative number without a unit is a value only for INTEGER.
+///
+/// Every value is unknown when the split of the generic map `raw` into
+/// `actuals` is not certain: when the number of positional actuals is not
+/// the number of generics, when a named actual names no generic, or when the
+/// map holds a quotation mark or a backslash and some actual is not of a
+/// known shape, or more than one string or extended identifier, or one of
+/// these marks elsewhere. NVC prints `"a"" b"` as `"a" b"` and `\a\\b\` as
+/// `\a\b\`, which can split in more than one way.
 fn generics(
     declared: &[Generic],
     actuals: &[String],
+    raw: Option<&str>,
     overridden: &[String],
 ) -> Vec<(String, String)> {
+    if !map_is_certain(declared, actuals, raw) {
+        return declared
+            .iter()
+            .map(|g| (g.name.clone(), UNKNOWN.to_string()))
+            .collect();
+    }
     let mut out = Vec::new();
     for (
         i,
@@ -346,7 +380,8 @@ fn generics(
             let a = a.trim();
             a.starts_with('-') && !a.contains(' ')
         };
-        let integer = ["integer", "natural", "positive"].contains(&mark.as_str());
+        // NATURAL and POSITIVE values are never negative.
+        let integer = mark == "integer";
         let value = match actual {
             Some(a) if unitless_negative(a) && !integer => UNKNOWN.to_string(),
             Some(a) if is_literal(a) || overridden.iter().any(|o| o.eq_ignore_ascii_case(name)) => {
@@ -357,6 +392,74 @@ fn generics(
         out.push((name.clone(), value));
     }
     out
+}
+
+/// Whether the generic map `raw`, split into `actuals`, certainly gives one
+/// actual per generic of `declared`; see [`generics`].
+fn map_is_certain(declared: &[Generic], actuals: &[String], raw: Option<&str>) -> bool {
+    let Some(raw) = raw else {
+        return actuals.is_empty();
+    };
+    let named: Vec<&str> = actuals
+        .iter()
+        .filter_map(|a| a.split_once(" => ").map(|(f, _)| f.trim()))
+        .collect();
+    let counted = if named.is_empty() {
+        actuals.len() == declared.len()
+    } else {
+        named.len() == actuals.len()
+            && named.len() <= declared.len()
+            && named
+                .iter()
+                .all(|f| declared.iter().any(|g| g.name == fold(f)))
+    };
+    if !counted {
+        return false;
+    }
+    if !raw.contains(['"', '\\']) {
+        return true;
+    }
+    let values: Vec<&str> = actuals
+        .iter()
+        .map(|a| a.split_once(" => ").map_or(a.as_str(), |(_, v)| v).trim())
+        .collect();
+    if !values.iter().all(|v| known_shape(v)) {
+        return false;
+    }
+    // Two strings `"a", "b"` also print from the one string `"a"", ""b"`,
+    // and two extended identifiers `\a\, \b\` from `\a\\, \\b\`, so the map
+    // is certain only when every quotation mark delimits its one string and
+    // every backslash outside it delimits its one extended identifier.
+    let strings: Vec<&str> = values
+        .iter()
+        .copied()
+        .filter(|v| v.starts_with('"'))
+        .collect();
+    let extended = values.iter().filter(|v| v.starts_with('\\')).count();
+    let in_strings: usize = strings.iter().map(|s| s.matches('\\').count()).sum();
+    strings.len() <= 1
+        && extended <= 1
+        && raw.matches('"').count() == 2 * strings.len()
+        && raw.matches('\\').count() == 2 * extended + in_strings
+}
+
+/// An actual whose extent is certain: a string literal without a quotation
+/// mark inside, a character literal, an extended identifier without a
+/// backslash inside, a number, a physical literal, a basic identifier or
+/// `open`.
+fn known_shape(text: &str) -> bool {
+    let inner = |t: &str, d: char| {
+        t.len() >= 2 && t.starts_with(d) && t.ends_with(d) && !t[1..t.len() - 1].contains(d)
+    };
+    let basic = |t: &str| {
+        t.starts_with(|c: char| c.is_ascii_alphabetic())
+            && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    inner(text, '"')
+        || (text.len() == 3 && text.starts_with('\'') && text.ends_with('\''))
+        || inner(text, '\\')
+        || basic(text)
+        || (is_literal(text) && !text.contains(['"', '\\']))
 }
 
 /// A generic declared in the header of a dumped block.
@@ -779,6 +882,107 @@ mod tests {
             get(Kind::Bounds, ":probe2_top", "v").as_deref(),
             Some("(1 downto 0)")
         );
+    }
+
+    /// NVC 1.23.1's outputs for `testdata/probe3.vhd`: generic maps whose
+    /// strings hold doubled quotation marks and whose extended identifiers
+    /// hold doubled backslashes, which NVC prints undoubled.
+    #[test]
+    fn probe3_uncertain_generic_maps_are_unknown() {
+        let nvc = facts(
+            include_str!("testdata/probe3.nvc-cover.xml"),
+            include_str!("testdata/probe3.nvc-dump.txt"),
+            include_str!("testdata/probe3.nvc.vcd"),
+            &[],
+        )
+        .unwrap();
+        let get = |path: &str, name: &str| nvc.get(Kind::Generic, path, name).map(str::to_string);
+        let names = ["s", "n", "t", "c", "m", "k", "p", "z"];
+        // `"a"" b"`, `"a"",b"`, `""""` with `\a\\b\`, and `"a"") b"`; `""`
+        // with `\q"x\` has three quotation marks.
+        for inst in ["u1", "u2", "u3", "u4", "u7"] {
+            let p = format!(":top5:{inst}");
+            for n in names {
+                assert_eq!(get(&p, n).as_deref(), Some("?"), "{inst} {n}");
+            }
+        }
+        // One string without a quotation mark inside stays known.
+        assert_eq!(get(":top5:u5", "s").as_deref(), Some("\"a\\b\""));
+        assert_eq!(get(":top5:u5", "n").as_deref(), Some("7"));
+        assert_eq!(get(":top5:u6", "s").as_deref(), Some("\"it's(,)\""));
+        assert_eq!(get(":top5:u6", "z").as_deref(), Some("4"));
+        assert_eq!(get(":top5:\\g-x(1)\\", "n").as_deref(), Some("10"));
+        assert_eq!(get(":top5:\\g-x(1)\\", "z").as_deref(), Some("2"));
+        // No fact differs from GHDL's.
+        let ghdl = super::super::ghdl::facts(include_str!("testdata/probe3.ghdl.txt")).unwrap();
+        let c = facts::compare(&nvc, &ghdl);
+        assert_eq!(c.differ, 0, "{:#?}", c.lines);
+        // NVC prints the signal `\a\\b\` as `\a\b\`.
+        assert!(nvc.get(Kind::Signal, ":top5:u1", "\\a\\b\\").is_some());
+        assert!(ghdl.get(Kind::Signal, ":top5:u1", "\\a\\\\b\\").is_some());
+    }
+
+    fn declared(marks: &[(&str, &str)]) -> Vec<Generic> {
+        marks
+            .iter()
+            .map(|(name, mark)| Generic {
+                name: name.to_string(),
+                mark: mark.to_string(),
+                default: None,
+            })
+            .collect()
+    }
+
+    fn map(raw: &str) -> Vec<String> {
+        split_top(raw, ',')
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn generic_maps_split_only_one_way_are_certain() {
+        let two = declared(&[("s", "string"), ("n", "integer")]);
+        let certain = |raw: &str| map_is_certain(&two, &map(raw), Some(raw));
+        assert!(certain("\"ab\", 3"));
+        assert!(certain("\"a\\b\", 3"));
+        assert!(certain("s => \"it's(,)\", n => 3"));
+        // The number of positional actuals is not the number of generics.
+        assert!(!certain("\"ab\""));
+        assert!(!certain("\"ab\", 3, 4"));
+        assert!(!certain("s => \"ab\", q => 3"));
+        // A quotation mark inside a string, or more than one string.
+        assert!(!certain("\"a\" b\", 3"));
+        assert!(!certain("\"\"\", 3"));
+        assert!(!certain("\"a\", \"b\""));
+        assert!(!certain("'\"', 3"));
+        // A backslash inside an extended identifier, or more than one.
+        assert!(!certain("\\a\\b\\, 3"));
+        assert!(!certain("\\a\\, \\b\\"));
+        assert!(!certain("'\\', 3"));
+        assert!(certain("\\a\\, 3"));
+        // No map and no actuals.
+        assert!(map_is_certain(&two, &[], None));
+        assert!(!map_is_certain(&two, &map("1, 2"), None));
+    }
+
+    #[test]
+    fn a_negative_number_without_a_unit_is_a_value_only_for_integer() {
+        let d = declared(&[("i", "integer"), ("k", "small"), ("t", "time")]);
+        let raw = "-5, -4, -2000000";
+        let got = generics(&d, &map(raw), Some(raw), &[]);
+        assert_eq!(
+            got,
+            [
+                ("i".to_string(), "-5".to_string()),
+                ("k".to_string(), "?".to_string()),
+                ("t".to_string(), "?".to_string()),
+            ]
+        );
+        let raw = "5, 4, 2 ns";
+        let got = generics(&d, &map(raw), Some(raw), &[]);
+        assert_eq!(got[1], ("k".to_string(), "4".to_string()));
+        assert_eq!(got[2], ("t".to_string(), "2 ns".to_string()));
     }
 
     #[test]

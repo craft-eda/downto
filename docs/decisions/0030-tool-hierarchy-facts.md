@@ -34,7 +34,8 @@ Tool defects found, each with a probe design outside the repository:
   - A component configuration for an instance that only a later alternative declares is rejected at analysis ("instance V not found").
   - When the first condition is locally static and false (`ig : if alt1: false generate elsif alt2: true generate u : leaf_c; end generate;`), `for ig(alt2)` is rejected at analysis ("no visible declaration for IG").
   - A configuration with `for all` binds nothing. In soc_config this leaves the timers of the `elsif` alternative `g_timer` unbound, which the corpus manifest already exempts from simulation.
-- NVC's `--dump --elab` prints a negative physical value without its unit (`-1000000` for a TIME of `-1 ns`), while it prints a positive one with it (`2000000000 FS`). It prints a string with a quotation mark inside undoubled (`"a"b"` for `"a""b"`), and so does GHDL's RTI dump. The VCD writes every name in lower case, extended identifiers included, so `\Sig\` and `\sig\` share one name.
+- NVC's `--dump --elab` prints a negative physical value without its unit (`-1000000` for a TIME of `-1 ns`), while it prints a positive one with it (`2000000000 FS`). Both tools print a doubled quotation mark undoubled: NVC's dump prints `"a" b"` for `"a"" b"`, and GHDL's RTI dump prints the same. NVC's dump and VCD also print a doubled backslash in an extended identifier undoubled, `\a\b\` for `\a\\b\`, which GHDL keeps. So a signal named `\a\\b\` gives one-sided facts. In a generic map such as `("a" b", 3)` the printed text can be split in more than one way. The VCD writes every name in lower case, extended identifiers included, so `\Sig\` and `\sig\` share one name.
+- NVC 1.23.1 with `--format=vcd --wave=FILE` stops with "fstReaderOpen failed for temporary FST file" and exit status 1 on a design that has no signals, such as `entity t is end entity; architecture a of t is begin end architecture;`. It writes VCD by converting a temporary FST file. Without `--wave` the same run succeeds. `tool-facts` therefore fails for such a top.
 - NVC names the block of an if or case generate statement after the alternative label in `'PATH_NAME`, `'INSTANCE_NAME`, VCD scopes, coverage and its dump. LRM 14.5.3 gives the block the label of the generate statement, and LRM 16.2.5 builds paths from that label. Usually the coverage database still gives the generate statement label as `block_name` (`LOG_IMPL` with `IMPL` in lane_array). The extractor uses it, so those paths agree with GHDL and only the `alternative` fact records the label. In other blocks NVC loses the generate statement label entirely, and `block_name` is the alternative label too. This happens at the root of generate_zoo top 4, whose generics are set on the command line, in instances inside scrambler_bank, tree_adder, xbar_cfgs and axis_width_conv, and in a probe whose condition is static. Those blocks' facts are one-sided. What decides between the two cases is not pinned down.
 - NVC drops the block of a case generate statement whose chosen alternative has declarations and no concurrent statements: no scope appears in the VCD, the dump or the coverage database. LRM 14.5.3 generates one block for the chosen alternative. An if generate in the same situation is kept.
 - NVC writes the index of a for generate statement over an enumeration type as a position number, `g(0)`. LRM 16.2.5 requires a literal that denotes the value of the generate parameter.
@@ -66,7 +67,8 @@ The fact set compared is the following:
 - `generic PATH NAME VALUE`. VALUE is one of the following:
   - an integer, enumeration literal, character literal or string literal as the tool prints it (GHDL prints every array of characters, `bit_vector` included, as a string literal);
   - a physical value as `N unit` in the primary unit;
-  - `?` for a real, which neither tool prints exactly, for a string with a quotation mark inside, which both tools print undoubled, for a negative number without a unit from NVC unless the generic is of type INTEGER, NATURAL or POSITIVE, and for any other composite value.
+  - `?` for a real, which neither tool prints exactly, for a string with a quotation mark inside, which both tools print undoubled, for a negative number without a unit from NVC unless the generic is of type INTEGER, and for any other composite value;
+  - `?` for every generic of an NVC instance whose generic map cannot be split in only one way. This applies when the number of positional actuals is not the number of generics, or a named actual names no generic. It also applies when the map has a quotation mark or backslash that does not delimit its only string or its only extended identifier. A wrong value is never given in place of `?`.
 
   Basic identifiers are in lower case. Extended identifiers keep their case in paths, names and values, because they are distinct by case (LRM 15.4.3, 16.2.5). NVC bounds are `?` for objects whose paths differ only in the case of an extended identifier, because its VCD cannot tell them apart. A fact that is `?` on either side, or on both, counts as unknown and never as agreement.
 - `port PATH NAME MODE`.
@@ -95,7 +97,7 @@ The pinned tools on the corpus give the results below. For each design and top, 
 | risc_cpu 4 | 110 (0) | 110 (0) | 110 | 0 | 0 | 0 | 0 | |
 | hamming_ecc 4 | 23 (0) | 23 (0) | 23 | 0 | 0 | 0 | 0 | |
 | backplane_arb 3 | 172 (0) | 172 (0) | 172 | 0 | 0 | 0 | 0 | |
-| crc_gen 1 | 144 (5) | 144 (0) | 139 | 5 | 0 | 0 | 0 | |
+| crc_gen 1 | 144 (13) | 144 (0) | 131 | 13 | 0 | 0 | 0 | |
 | cache_dm 3 | 40 (1) | 40 (0) | 39 | 1 | 0 | 0 | 0 | |
 | uart 3 | 25 (1) | 25 (0) | 24 | 1 | 0 | 0 | 0 | |
 | generate_zoo 3 | 48 (4) | 48 (0) | 44 | 4 | 0 | 0 | 0 | |
@@ -106,7 +108,7 @@ The pinned tools on the corpus give the results below. For each design and top, 
 | generate_zoo 2 | 319 (24) | 322 (0) | 208 | 21 | 1 | 89 | 92 | Same as generate_zoo 1 |
 | generate_zoo 4 | 24 (6) | 26 (0) | 12 | 5 | 0 | 7 | 9 | If generate label lost |
 | axis_width_conv 4 | 135 (1) | 138 (0) | 111 | 1 | 0 | 23 | 26 | If generate label lost |
-| scrambler_bank 4 | 176 (16) | 184 (0) | 152 | 16 | 0 | 8 | 16 | If generate label lost |
+| scrambler_bank 4 | 176 (32) | 184 (0) | 136 | 32 | 0 | 8 | 16 | If generate label lost |
 | tree_adder 4 | 189 (15) | 204 (0) | 33 | 1 | 0 | 155 | 170 | If generate label lost, in a recursive design |
 | xbar_cfgs 3 | 284 (19) | 289 (4) | 181 | 16 | 0 | 88 | 92 | If generate label lost |
 | xbar_cfgs 5 | 114 (7) | 117 (0) | 105 | 8 | 0 | 2 | 4 | If generate label lost |
