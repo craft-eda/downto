@@ -9,3 +9,9 @@ unsafe_code = "forbid"
 # fast in debug builds, which the tests use.
 [profile.dev.package.downto-stdlib]
 opt-level = 3
+
+# The tests type the whole corpus many times over in debug builds. Basic
+# optimisation halves their time; debug assertions and overflow checks stay
+# on, as they do not depend on the optimisation level.
+[profile.dev.package.downto]
+opt-level = 1
