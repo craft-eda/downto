@@ -236,7 +236,6 @@ impl Ev<'_> {
         f.holes.get(&e).cloned()
     }
 
-
     /// The body that executes a call of `key`. A body declared after the
     /// declaration being evaluated, or in the body of the package being
     /// evaluated, is not elaborated yet, and calling it is an error (LRM
