@@ -76,3 +76,9 @@ macro_rules! stages {
 stages!(
     lex, parse, tree, check, units, hir, bind, types, exprs, eval
 );
+
+// `static` is a keyword, so its stage is spelled out.
+#[test]
+fn static_classes() {
+    run_stage("static");
+}

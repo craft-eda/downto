@@ -387,16 +387,16 @@ begin
   end process;
 end;
 
--- CASE: w5 a protected method operand defers the context
+-- CASE: w5 a protected method call as an operand
 -- TOOLS: accept
 -- RUN: w5 b=true
 -- ROW: 42 => std.standard.integer (from universal_integer)
 -- ROW: 2 => std.standard.integer (from universal_integer)
 -- ROW: "b=" & boolean'image(b) => std.standard.string via implicit "&" [std.standard.string, std.standard.string] of std.standard.string
 -- ROW: boolean'image(b) => std.standard.string attribute image
--- DEFERRED: c.get < 1 + 1
--- DEFERRED: c.get
--- DEFERRED: 1 + 1
+-- ROW: c.get < 1 + 1 => std.standard.boolean via implicit "<" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: c.get => std.standard.integer via work.plus5.counter.get
+-- ROW: 1 + 1 => std.standard.integer via work.plus5."+"
 package plus5 is
   function "+" (l, r : integer) return integer;
   type counter is protected

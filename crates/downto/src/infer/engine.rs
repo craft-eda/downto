@@ -293,6 +293,9 @@ pub(super) struct Engine<'a> {
     meanings: HashMap<ExprId, Rc<Meaning>>,
     overloads: HashMap<(ScopeId, Pos, Name), Arc<Overloads>>,
     defaults: HashMap<DeclKey, Rc<Vec<bool>>>,
+    /// What each type is in the rules of protected types and pure
+    /// functions, decided once per type.
+    pub(super) forbidden: HashMap<Ty, Option<super::protected::Forbidden>>,
     pub out: Inferred,
     /// The scope and position of the expression being typed.
     pub place: (ScopeId, Pos),
@@ -304,6 +307,11 @@ pub(super) struct Engine<'a> {
     ctx: u32,
     opaques: HashMap<ExprId, Option<Deferral>>,
     sums: HashMap<(ExprId, Ty), Option<Sum>>,
+    /// Each selected name of a protected method with the object it is
+    /// selected from and the protected type of that object.
+    pub prot_prefixes: HashMap<ExprId, (ExprId, Ty)>,
+    /// The index types of this arena's array types that typing found.
+    pub idx_local: HashMap<DeclKey, Vec<(u32, Ty)>>,
     /// The bounds of discrete ranges that are INTEGER because both bounds
     /// are universal (LRM 5.3.2.2): a universal result fits them as it is.
     universal_bounds: HashSet<ExprId>,
@@ -340,6 +348,7 @@ impl<'a> Engine<'a> {
             lang: ty::lang_items(db, project),
             table,
             defs: HashMap::new(),
+            forbidden: HashMap::new(),
             elements_by_name: HashMap::new(),
             sets: vec![None; n],
             interps: HashMap::new(),
@@ -363,6 +372,8 @@ impl<'a> Engine<'a> {
             ctx: 0,
             opaques: HashMap::new(),
             sums: HashMap::new(),
+            prot_prefixes: HashMap::new(),
+            idx_local: HashMap::new(),
             universal_bounds: HashSet::new(),
             disputed: false,
             #[cfg(test)]
@@ -404,9 +415,14 @@ impl<'a> Engine<'a> {
         if let Some(d) = self.defs.get(t) {
             return d.clone();
         }
-        let d = ty::type_def(self.db, self.project, t).map(Arc::new);
+        let d = ty::type_def(self.db, self.project, t).map(|d| Arc::new(self.idx_fill(t, d)));
         self.defs.insert(t.clone(), d.clone());
         d
+    }
+
+    /// Drop the cached definition of `t`, which typing has just completed.
+    pub(super) fn forget_def(&mut self, t: &Ty) {
+        self.defs.remove(t);
     }
 
     pub(super) fn class(&mut self, t: &Ty) -> Option<Class> {
@@ -589,8 +605,12 @@ impl<'a> Engine<'a> {
     // Facts and diagnostics.
 
     pub(super) fn set_fact(&mut self, e: ExprId, f: Fact) {
+        let method = !self.prot_prefixes.is_empty() && matches!(f, Fact::Typed(_));
         if let Some(slot) = self.out.facts.get_mut(e.0 as usize) {
             *slot = f;
+        }
+        if method {
+            self.prot_prefix(e);
         }
     }
 
@@ -779,7 +799,7 @@ impl<'a> Engine<'a> {
 
     /// Callees from overload entries, an alias and the subprogram it
     /// denotes counting once.
-    fn callees(&mut self, list: &[Overload]) -> (Vec<Rc<Callee>>, bool) {
+    pub(super) fn callees(&mut self, list: &[Overload]) -> (Vec<Rc<Callee>>, bool) {
         let mut out: Vec<Rc<Callee>> = Vec::new();
         let mut partial = false;
         for ov in list {
@@ -813,7 +833,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Expand definitions to overloads, without hiding.
-    fn expand(&mut self, defs: &[Def], name: &Name) -> (Vec<Overload>, bool) {
+    pub(super) fn expand(&mut self, defs: &[Def], name: &Name) -> (Vec<Overload>, bool) {
         let mut out = Vec::new();
         let mut other = false;
         for d in defs {
@@ -933,7 +953,9 @@ impl<'a> Engine<'a> {
         let m = match (self.res.get(&e).cloned(), name) {
             (Some(Res::Def(d)), Some(name)) => self.def_meaning(&d, &name),
             (Some(Res::Overloaded(defs)), Some(name)) => self.overloaded(&defs, &name),
-            (Some(Res::Deferred(Defer::Field)), _) => Meaning::Field,
+            (Some(Res::Deferred(Defer::Field)), _) => {
+                self.prot_meaning(e).unwrap_or(Meaning::Field)
+            }
             (Some(Res::Deferred(Defer::External)), _) => Meaning::Unknown(Some(Deferral::External)),
             _ => Meaning::Unknown(None),
         };
@@ -1768,7 +1790,12 @@ impl<'a> Engine<'a> {
         match self.expr(e) {
             Expr::Selected {
                 prefix, all: true, ..
-            } => out.push(prefix),
+            } => {
+                // A type mark is not an operand: `.all` of it is an error.
+                if self.acc_mark_prefix(prefix).is_none() {
+                    out.push(prefix);
+                }
+            }
             Expr::Selected {
                 prefix, all: false, ..
             } => {
@@ -2653,6 +2680,14 @@ impl<'a> Engine<'a> {
 
     /// `prefix.all`.
     fn dereference(&mut self, e: ExprId, prefix: ExprId, want: &Want) -> Option<Ty> {
+        if let Some(name) = self.acc_mark_prefix(prefix) {
+            self.issue(
+                code::DEREFERENCE,
+                e,
+                format!("{name} is a type, not an object of an access type: .all selects the object an access value designates (LRM 8.3)"),
+            );
+            return None;
+        }
         let p = self.cands(prefix);
         let mut found: Vec<(Ty, Ty)> = Vec::new();
         for t in p.tys.clone() {
@@ -2664,6 +2699,7 @@ impl<'a> Engine<'a> {
                 found.push((t, designated.base));
             }
         }
+        let none = found.is_empty();
         let fitting: Vec<(Ty, Ty)> = found
             .into_iter()
             .filter(|(_, d)| self.fits(&d.clone(), want))
@@ -2678,6 +2714,15 @@ impl<'a> Engine<'a> {
                 self.check(prefix, &Want::Unknown);
                 if p.any {
                     self.set_fact(e, Fact::Deferred(Deferral::Context));
+                } else if none && !p.tys.is_empty() {
+                    let types = self.set_words(&p);
+                    self.issue(
+                        code::DEREFERENCE,
+                        e,
+                        format!(
+                            "{types} is not an access type: .all selects the object an access value designates (LRM 8.3)"
+                        ),
+                    );
                 } else {
                     let s = self.cands(e);
                     self.mismatch(e, &s, want);
@@ -3250,7 +3295,8 @@ impl<'a> Engine<'a> {
         }
         match self.expr(e) {
             Expr::Range { left, right, .. } => {
-                let universal = want.is_none() && self.universal_range(left, right);
+                let open = want.is_none();
+                let universal = open && self.universal_range(left, right);
                 let t = match want {
                     Some(t) => Some(t),
                     None => self.bounds(left, right),
@@ -3266,6 +3312,9 @@ impl<'a> Engine<'a> {
                         Some(t)
                     }
                     None => {
+                        if open {
+                            self.idx_ambiguous(e, left, right);
+                        }
                         self.check(left, &Want::Unknown);
                         self.check(right, &Want::Unknown);
                         None

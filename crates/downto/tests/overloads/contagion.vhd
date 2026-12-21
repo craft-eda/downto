@@ -1,8 +1,10 @@
--- Unknown operands: a call of a protected type's method has a type this
--- stage does not know, and the innermost complete context around it is
--- deferred whole, never typed and never diagnosed.
+-- Calls of a protected type's method in every kind of complete context:
+-- the method takes part in overload resolution like any function, and its
+-- result types the context around it (LRM 8.3, 12.5). That an unknown
+-- operand defers its whole context is tested on every context by
+-- an_unknown_operand_defers_its_whole_context.
 
--- CASE: w6 protected method operands defer their contexts: operands, actuals, ranges, targets and case selectors
+-- CASE: w6 protected method calls as operands, actuals, ranges, targets and case selectors
 -- TOOLS: accept
 -- RUN: w6 i=42 b=true g=2 i=1 k=0 k=1 v=42 two
 -- ROW: 42 => std.standard.integer (from universal_integer)
@@ -11,19 +13,19 @@
 -- ROW: "i=" & integer'image(i) @2 => std.standard.string via implicit "&" [std.standard.string, std.standard.string] of std.standard.string
 -- ROW: "v=" & integer'image(v(2)) => std.standard.string via implicit "&" [std.standard.string, std.standard.string] of std.standard.string
 -- ROW: v(2) => std.standard.integer index
--- DEFERRED: c.get + 1
--- DEFERRED: 1 @2
--- DEFERRED: c.get = c.get
--- DEFERRED: "g=" & integer'image(c.get)
--- DEFERRED: integer'image(c.get)
--- DEFERRED: f(c.get)
--- DEFERRED: c.get - 1
--- DEFERRED: "k=" & integer'image(k)
--- DEFERRED: k
--- DEFERRED: v(c.get)
--- DEFERRED: 1 + 2
--- DEFERRED: c.get @8
--- DEFERRED: 2 @5
+-- ROW: c.get + 1 => std.standard.integer via work.plus6."+"
+-- ROW: 1 @2 => std.standard.integer (from universal_integer)
+-- ROW: c.get = c.get => std.standard.boolean via implicit "=" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: "g=" & integer'image(c.get) => std.standard.string via implicit "&" [std.standard.string, std.standard.string] of std.standard.string
+-- ROW: integer'image(c.get) => std.standard.string attribute image
+-- ROW: f(c.get) => std.standard.integer via work.plus6.f[1]
+-- ROW: c.get - 1 => std.standard.integer via implicit "-" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: "k=" & integer'image(k) => std.standard.string via implicit "&" [std.standard.string, std.standard.string] of std.standard.string
+-- ROW: k => std.standard.integer
+-- ROW: v(c.get) => std.standard.integer index
+-- ROW: 1 + 2 => std.standard.integer via work.plus6."+"
+-- ROW: c.get @8 => std.standard.integer via work.plus6.counter.get
+-- ROW: 2 @5 => std.standard.integer (from universal_integer)
 package plus6 is
   function "+" (l, r : integer) return integer;
   function f (x : integer) return integer;
