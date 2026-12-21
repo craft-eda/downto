@@ -362,6 +362,9 @@ impl Engine<'_> {
                     super::engine::Meaning::Callees { .. }
                 ) {
                     self.procedure_call(*e);
+                } else if callee == *e {
+                    // `label : name ;` naming a component.
+                    self.conc_bare_instance(*e);
                 }
             }
             StmtKind::If { branches } => {
@@ -433,20 +436,17 @@ impl Engine<'_> {
                     self.place = inner;
                     self.condition(*g);
                 }
-                for map in [generic_map, port_map].into_iter().flatten() {
-                    self.defer_map(map);
-                }
+                // The actuals are evaluated in the enclosing region (LRM
+                // 11.2).
+                self.place = place;
+                self.conc_block(w.unit, *region, generic_map.as_deref(), port_map.as_deref());
                 self.statements(w, body, b, inner);
             }
             StmtKind::Instance {
+                unit,
                 generic_map,
                 port_map,
-                ..
-            } => {
-                for map in [generic_map, port_map].into_iter().flatten() {
-                    self.defer_map(map);
-                }
-            }
+            } => self.conc_instance(unit, generic_map.as_deref(), port_map.as_deref()),
             StmtKind::ForGenerate {
                 region, body: b, ..
             } => {
