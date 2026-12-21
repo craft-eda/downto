@@ -2861,13 +2861,23 @@ impl<'a> Walker<'a> {
                 let is_formal = prefix_name.as_ref().is_some_and(|n| match formals {
                     Formals::Known(list, _) => list.iter().any(|(x, _)| x == n),
                     // A member of a formal, as `o.v(1)`, unless its root
-                    // names a library or a unit, as an expanded name of a
-                    // conversion function does.
+                    // names what an expanded name of a conversion function
+                    // is written through: a library, a design unit, a
+                    // package, a package instance or a label (LRM 8.3).
                     Formals::Deferred | Formals::Unknown if !simple => {
                         let v = resolve_name(self.db, self.project, f, n);
-                        !v.candidates()
-                            .iter()
-                            .any(|d| matches!(d, Def::Library(_) | Def::Unit(_)))
+                        !v.candidates().iter().any(|d| {
+                            matches!(d, Def::Library(_) | Def::Unit(_))
+                                || matches!(
+                                    decl_kind(self.db, d),
+                                    Some(
+                                        DeclKind::Package { .. }
+                                            | DeclKind::PackageInstance
+                                            | DeclKind::InterfacePackage { .. }
+                                            | DeclKind::Label(_)
+                                    )
+                                )
+                        })
                     }
                     Formals::Deferred | Formals::Unknown => {
                         // A conversion names a visible function or type;

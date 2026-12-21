@@ -1349,6 +1349,11 @@ impl Engine<'_> {
             };
             let read = match f.map(|f| &f.kind) {
                 Some(DeclKind::InterfaceObject { mode, .. }) => match mode {
+                    // Association with a formal of mode linkage is the one
+                    // reading a linkage object allows (LRM 6.5.2); naming
+                    // the mode here states that, though the arm below would
+                    // also skip a linkage port, the only actual whose read
+                    // a map can report.
                     Mode::Out | Mode::Linkage => false,
                     // A linkage port as the actual of a port of another mode
                     // is reported by the mode rule.

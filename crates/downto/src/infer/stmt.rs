@@ -781,16 +781,18 @@ impl Engine<'_> {
             );
             return;
         }
+        // Every signal assignment in a process, force and release
+        // included, defines a driver of its target (LRM 14.7.2, 10.5.2.1).
+        if o.implicit_guard() {
+            self.stmt_issue(
+                code::GUARD_SOURCE,
+                stmt,
+                format!("{name} is the implicit signal GUARD of a block, which has no source, so {words} cannot target it (LRM 11.2, 14.7.2)"),
+            );
+            return;
+        }
         match kind {
             StmtKind::SignalAssign { value, .. } => {
-                if o.implicit_guard() {
-                    self.stmt_issue(
-                        code::GUARD_SOURCE,
-                        stmt,
-                        format!("{name} is the implicit signal GUARD of a block, which has no source, so no signal assignment may drive it (LRM 11.2, 14.7.2)"),
-                    );
-                    return;
-                }
                 if let Some(m @ (Mode::In | Mode::Linkage)) = o.mode {
                     self.stmt_issue(
                         code::MODE,

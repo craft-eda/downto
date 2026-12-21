@@ -282,7 +282,7 @@ The generic and port maps of entity instances, component instances and block sta
 | DT0370 | A guarded signal assignment with no signal GUARD visible, or with a GUARD that is not a BOOLEAN signal (LRM 11.6) |
 | DT0371 | A target that names both guarded and unguarded signals, or a guarded target of an assignment that is not guarded (LRM 11.6) |
 | DT0372 | A null waveform element in a concurrent signal assignment (LRM 11.6) |
-| DT0373 | A source of the implicit GUARD: a signal assignment to it, or the GUARD as the actual of an out or inout signal parameter, or of a port whose mode is out, inout, buffer or linkage (LRM 11.2, 6.4.2.3, 14.7.2) |
+| DT0373 | A source of the implicit GUARD: a signal assignment to it, force or release included, or the GUARD as the actual of an out or inout signal parameter, or of a port whose mode is out, inout, buffer or linkage (LRM 11.2, 6.4.2.3, 14.7.2) |
 | DT0374 | An entity statement that is not passive: a process containing a signal assignment, force or release, or a process or concurrent procedure call calling a procedure that contains one, directly or through other procedures (LRM 3.2.4, 11.3, 11.4) |
 
 ### DT3.1 implementation boundary

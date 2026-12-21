@@ -388,6 +388,7 @@ const TYPES_CAUGHT: &[&str] = &[
     "port-map-mismatch-whole-and-partial",
     "port-mode-violation-generate-writes-in-port",
     "port-mode-violation-in-port-signal-parameter",
+    "port-mode-violation-in-port-variable-update",
     "port-mode-violation-inout-formal-to-in-port",
     "port-mode-violation-linkage-read",
     "port-mode-violation-out-formal-to-in-port",
