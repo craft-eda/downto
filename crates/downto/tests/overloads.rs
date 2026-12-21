@@ -22,7 +22,10 @@
 //! - `-- LIMITATION: <words>`: both tools reject the case, but it is in the
 //!   disputed family of decision 0016, so typing defers it instead of
 //!   diagnosing it. The case has DEFERRED rows, each deferred as
-//!   `disputed`, and no diagnostic.
+//!   `disputed`, and no diagnostic;
+//! - `-- LRM: <clauses>`: the tools disagree on the case, and the clauses
+//!   of IEEE 1076-2008 named require an error, so typing diagnoses it. The
+//!   case has its ERROR rows and no ROW row.
 //!
 //! A case whose tools accept it has no diagnostic. A case they reject has
 //! one at least, unless it is a recorded limitation, and the diagnostics
@@ -42,6 +45,9 @@ pub struct Case {
     pub disputed: bool,
     /// Rejected by both tools, deferred by typing: a known limitation.
     pub limitation: bool,
+    /// The LRM clauses that require the error on a case the tools disagree
+    /// on, or empty.
+    pub lrm: String,
     pub rows: Vec<Row>,
     pub text: String,
 }
@@ -94,6 +100,7 @@ pub fn cases() -> Vec<Case> {
                     "TOOLS" => c.tools = value.trim().to_owned(),
                     "RUN" => c.disputed = value.contains(" nvc="),
                     "LIMITATION" => c.limitation = true,
+                    "LRM" => c.lrm = value.trim().to_owned(),
                     "ROW" => {
                         let (x, f) = pair(value);
                         c.rows.push(Row::Is(x, f));
@@ -231,7 +238,24 @@ fn check(case: &Case) -> Vec<String> {
         .filter(|r| matches!(r, Row::Is(..)))
         .count();
     let disputed = case.disputed || case.tools.starts_with("nvc=");
-    if disputed && (errors > 0 || decided > 0) {
+    let clause = |s: &str| {
+        let s = s.trim();
+        !s.is_empty()
+            && s.split('.')
+                .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if !case.lrm.is_empty() && !case.lrm.split(',').all(clause) {
+        problems.push(format!(
+            "`LRM: {}` is not a list of clause numbers",
+            case.lrm
+        ));
+    }
+    if !case.lrm.is_empty() && (!case.tools.starts_with("nvc=") || errors == 0 || decided > 0) {
+        problems.push(
+            "an LRM case is one the tools disagree on, with ERROR rows and no ROW row".into(),
+        );
+    }
+    if disputed && (decided > 0 || (errors > 0 && case.lrm.is_empty())) {
         problems.push("the tools disagree: only UNDECIDED and DEFERRED rows".into());
     }
     let deferred = case
@@ -288,10 +312,16 @@ fn overload_table() {
         }
     }
     let limitations = cases.iter().filter(|c| c.limitation).count();
+    let lrm: Vec<String> = cases
+        .iter()
+        .filter(|c| !c.lrm.is_empty())
+        .map(|c| format!("{} ({})", c.id, c.lrm))
+        .collect();
     println!(
-        "{} cases, {} rows: {is} decided, {undecided} undecided, {deferred} deferred, {errors} errors; {limitations} limitations",
+        "{} cases, {} rows: {is} decided, {undecided} undecided, {deferred} deferred, {errors} errors; {limitations} limitations; diagnosed by the LRM where the tools disagree: {}",
         cases.len(),
-        is + undecided + deferred + errors
+        is + undecided + deferred + errors,
+        lrm.join(", ")
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

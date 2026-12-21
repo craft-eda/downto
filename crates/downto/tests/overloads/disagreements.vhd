@@ -1,6 +1,7 @@
 -- Programs on which NVC 1.23.1 and GHDL 6.1.0 disagree, in what they accept
--- or in the value they print. Typing diagnoses none of them: it defers the
--- expression or makes the choice decision 0016 records.
+-- or in the value they print. Typing defers the expression or makes the
+-- choice decision 0016 records, except in the cases marked LRM: there the
+-- clauses named require an error, and typing diagnoses it.
 
 -- CASE: d01 candidates that convert different operands: a relation argument left universal against one converted through a user "="
 -- TOOLS: nvc=accept ghdl=reject
@@ -472,3 +473,86 @@ begin
   end process;
 end;
 
+
+-- CASE: lr1 a declared unary "-" returning a user integer type, applied to an INTEGER constant, against the predefined "-", both fitting the call
+-- TOOLS: nvc=accept ghdl=reject
+-- LRM: 12.3, 12.4, 12.5
+-- RUN: lr1 nvc=i=2 ghdl=(rejected)
+-- ERROR: DT0305 f(-ci)
+entity lr1 is end;
+architecture t of lr1 is
+  type my_int is range 0 to 100;
+  constant ci : integer := 4;
+  function "-" (x : integer) return my_int is begin return 5; end;
+  function f (a : integer) return integer is begin return 1; end;
+  function f (a : my_int) return integer is begin return 2; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f(-ci);
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: lr2 a declared binary "-" returning a user integer type, applied to INTEGER constants, in a relation
+-- TOOLS: nvc=accept ghdl=reject
+-- LRM: 9.3.6, 12.3, 12.4, 12.5
+-- RUN: lr2 nvc=b=true ghdl=(rejected)
+-- ERROR: DT0305 ci - ci < 1
+entity lr2 is end;
+architecture t of lr2 is
+  type my_int is range 0 to 100;
+  constant ci : integer := 4;
+  function "-" (l, r : integer) return my_int is begin return 0; end;
+begin
+  process
+    variable b : boolean;
+  begin
+    b := ci - ci < 1;
+    report "b=" & boolean'image(b);
+    wait;
+  end process;
+end;
+
+-- CASE: lr3 a declared "abs" returning a user integer type, applied to an INTEGER constant, in a relation
+-- TOOLS: nvc=accept ghdl=reject
+-- LRM: 9.3.6, 12.3, 12.4, 12.5
+-- RUN: lr3 nvc=b=false ghdl=(rejected)
+-- ERROR: DT0305 abs ci < 1
+entity lr3 is end;
+architecture t of lr3 is
+  type my_int is range 0 to 100;
+  constant ci : integer := 4;
+  function "abs" (x : integer) return my_int is begin return 5; end;
+begin
+  process
+    variable b : boolean;
+  begin
+    b := abs ci < 1;
+    report "b=" & boolean'image(b);
+    wait;
+  end process;
+end;
+
+-- CASE: lr4 a case selector that negates an INTEGER constant with a declared "-" returning a user integer type
+-- TOOLS: nvc=accept ghdl=reject
+-- LRM: 10.9, 12.3, 12.4, 12.5
+-- RUN: lr4 nvc=i=1 ghdl=(rejected)
+-- ERROR: DT0305 -ci
+entity lr4 is end;
+architecture t of lr4 is
+  type my_int is range 0 to 100;
+  constant ci : integer := 4;
+  constant cm : my_int := 5;
+  function "-" (x : integer) return my_int is begin return 5; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    case -ci is when cm => i := 1; when others => i := 2; end case;
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
