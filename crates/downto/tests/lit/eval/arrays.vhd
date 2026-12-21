@@ -1,10 +1,11 @@
 -- String and bit-string literal bounds (LRM 9.3.2, 15.8), concatenation
 -- bounds from the index subtype's left bound (9.2.5), slices, logical
 -- operators, reductions and shifts on arrays (9.2.2, 9.2.4), array
--- ordering (9.2.3) and array attributes (16.2.3). NVC 1.23.1 and GHDL 6.1.0
--- report the same values and bounds, except that NVC rejects cat_null,
--- the concatenation of two null arrays, which 9.2.5 defines as the right
--- operand.
+-- ordering (9.2.3) and array attributes (16.2.3). The concatenation of two
+-- null arrays is the right operand, bounds included (9.2.5 a), so cat_nn
+-- is "" (2 to 1). An apostrophe is a character of a string like any other.
+-- NVC 1.23.1 and GHDL 6.1.0 report the same values and bounds, except
+-- that NVC rejects cat_null and cat_nn.
 -- RUN: downto eval t.vhd | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT:   constant work.p.s = "abc" (1 to 3)
@@ -16,6 +17,10 @@
 -- CHECK-NEXT:   constant work.p.cat_ae = "abcd" (1 to 4)
 -- CHECK-NEXT:   constant work.p.cat_ee = "xy" (1 to 2)
 -- CHECK-NEXT:   constant work.p.cat_null = "" (1 to 0)
+-- CHECK-NEXT:   constant work.p.n1 = "" (3 to 2)
+-- CHECK-NEXT:   constant work.p.n2 = "" (2 to 1)
+-- CHECK-NEXT:   constant work.p.cat_nn = "" (2 to 1)
+-- CHECK-NEXT:   constant work.p.ap = "'a'" (1 to 3)
 -- CHECK-NEXT:   constant work.p.slice = "1001" (5 downto 2)
 -- CHECK-NEXT:   constant work.p.elem = '1'
 -- CHECK-NEXT:   constant work.p.ch = 'b'
@@ -56,6 +61,10 @@ package p is
   constant cat_ae : string := s & 'd';
   constant cat_ee : string := 'x' & 'y';
   constant cat_null : string := empty & empty;
+  constant n1 : string := s(3 to 2);
+  constant n2 : string := s(2 to 1);
+  constant cat_nn : string := n1 & n2;
+  constant ap : string := "'a'";
   constant slice : bit_vector := bv(5 downto 2);
   constant elem : bit := bv(7);
   constant ch : character := s(2);

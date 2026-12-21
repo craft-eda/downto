@@ -141,6 +141,7 @@ impl Default for Database {
                 .ingredient::<ty::narrowed_query>()
                 .ingredient::<crate::infer::infer_arena_query>()
                 .ingredient::<crate::eval::arena_values_query>()
+                .ingredient::<crate::eval::real_literals_query>()
                 .build(),
             executions: Arc::default(),
         }

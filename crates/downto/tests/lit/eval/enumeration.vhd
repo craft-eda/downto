@@ -1,7 +1,9 @@
 -- Enumeration attributes (LRM 16.2.2), 'IMAGE and 'VALUE with surrounding
--- spaces and any letter case (5.7), short-circuit "and" whose right operand
--- is never evaluated (9.2.2), the condition operator (9.2.9) and TO_STRING
--- (5.2.6). NVC 1.23.1 and GHDL 6.1.0 report the same values.
+-- spaces, any letter case and an exponent (5.7, 15.5.2), short-circuit
+-- "and" whose right operand is never evaluated (9.2.2), the condition
+-- operator (9.2.9) and TO_STRING (5.2.6). NVC 1.23.1 and GHDL 6.1.0
+-- report the same values, except for zero_value and zero_time: NVC
+-- rejects the exponent and GHDL 6.1.0 crashes analysing either.
 -- RUN: downto eval t.vhd | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT:   type work.p.state = range idle to stop
@@ -16,6 +18,8 @@
 -- CHECK-NEXT:   constant work.p.s_image = "run" (1 to 3)
 -- CHECK-NEXT:   constant work.p.s_value = stop
 -- CHECK-NEXT:   constant work.p.c_value = 'x'
+-- CHECK-NEXT:   constant work.p.zero_value = 0
+-- CHECK-NEXT:   constant work.p.zero_time = 0 fs
 -- CHECK-NEXT:   constant work.p.c_pos = 65
 -- CHECK-NEXT:   constant work.p.b_and = false
 -- CHECK-NEXT:   constant work.p.b_xnor = false
@@ -42,6 +46,8 @@ package p is
   constant s_image : string := state'image(run);
   constant s_value : state := state'value(" STOP ");
   constant c_value : character := character'value("'x'");
+  constant zero_value : integer := integer'value("0E99999999999999999");
+  constant zero_time : time := time'value("0E99999999999999999 ns");
   constant c_pos : natural := character'pos('A');
   constant b_and : boolean := true and false;
   constant b_xnor : boolean := true xnor false;

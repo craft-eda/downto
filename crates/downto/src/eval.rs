@@ -15,6 +15,7 @@
 //! function calls and aggregates are not evaluated, and whatever depends on
 //! them is deferred with a reason ([`Why`]), never diagnosed.
 mod direct;
+mod literal;
 pub mod ops;
 pub mod subtype;
 pub mod value;
@@ -58,6 +59,15 @@ pub enum Why {
     Unsupported,
     /// A declaration that depends on itself.
     Cycle,
+    /// A declaration of a generate statement body, elaborated only for the
+    /// blocks its condition, choice or range generates (LRM 14.5.3).
+    Generate,
+    /// A declaration of a subprogram, elaborated only when it is called
+    /// (LRM 14.6).
+    Subprogram,
+    /// A declaration of a protected type body, elaborated when an object of
+    /// the type is created (LRM 14.4.2.5).
+    Protected,
 }
 
 impl Why {
@@ -75,6 +85,9 @@ impl Why {
             Why::Typing => "typing",
             Why::Unsupported => "unsupported",
             Why::Cycle => "cycle",
+            Why::Generate => "generate",
+            Why::Subprogram => "subprogram",
+            Why::Protected => "protected",
         }
     }
 }
@@ -181,4 +194,59 @@ fn join(file: SourceFile, unit: FileAstId, key: Option<BodyKey>) -> Arena {
         Some(BodyKey::Process(a)) => Arena::Body(BodyId::Process(u, a)),
         Some(BodyKey::Subprogram(a)) => Arena::Body(BodyId::Subprogram(u, a)),
     }
+}
+
+/// The source text of the abstract literal of every physical literal with
+/// a point in an arena, such as `0.15` in `0.15 nm`, by expression. The
+/// literal's value is taken from its digits, not from binary64, so a
+/// literal of any length is floored exactly (LRM 5.2.4.1). An edit that
+/// moves the literals without changing them leaves the result equal, so
+/// [`arena_values`] is not evaluated again.
+pub(crate) fn real_literals(db: &dyn Db, arena: Arena) -> Arc<[(ExprId, Arc<str>)]> {
+    let (file, ast, key) = crate::infer::split(arena);
+    real_literals_query(db, file, ast, key)
+}
+
+#[salsa::tracked(returns(clone))]
+pub fn real_literals_query(
+    db: &dyn Db,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> Arc<[(ExprId, Arc<str>)]> {
+    use crate::hir::{self, Expr, Literal};
+    db.note_execution("real_literals");
+    let (exprs, map) = match join(file, unit_ast, key) {
+        Arena::Unit(u) => {
+            let (x, m) = hir::decl_exprs_with_source_map(db, u);
+            (x.exprs.clone(), m)
+        }
+        Arena::Body(b) => {
+            let (x, m) = hir::body_with_source_map(db, b);
+            (x.exprs.clone(), m)
+        }
+    };
+    let text = file.text(db);
+    let mut out = Vec::new();
+    for (i, e) in exprs.iter().enumerate() {
+        let Expr::Physical {
+            value: Literal::Real(_),
+            ..
+        } = e
+        else {
+            continue;
+        };
+        let id = ExprId(i as u32);
+        let Some((start, end, _)) = map.expr_node(id) else {
+            continue;
+        };
+        let Some(node) = text.get(start..end) else {
+            continue;
+        };
+        // The abstract literal ends at the separator before the unit name.
+        // Text that is no abstract literal leaves the binary64 value.
+        let lit: String = node.chars().take_while(|c| !c.is_whitespace()).collect();
+        out.push((id, Arc::from(lit.as_str())));
+    }
+    out.into()
 }

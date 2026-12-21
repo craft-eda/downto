@@ -6,10 +6,16 @@
 //! satisfy: the compatibility of range and index constraints with their
 //! type marks (LRM 5.2.1, 5.3.2.2, 14.4.2.4) and the conversion of each
 //! initial value to the constant's subtype (LRM 5.3.2.2, 9.3.6). Here the
-//! initial values of signals, variables and interface objects are checked
+//! initial values of explicitly declared signals and variables are checked
 //! the same way when they and their subtypes are static, since a value
-//! that does not belong to its subtype fails whenever the object is
-//! elaborated (LRM 14.4.2.5).
+//! that does not belong to its subtype fails whenever the declaration is
+//! elaborated (LRM 14.4.2.5 b). Declarations elaborated only in some
+//! circumstances, in generate statement bodies, subprograms and protected
+//! type bodies, are left to elaboration. The default expression of a
+//! generic, port or parameter is not checked: 14.4.2.5 does not apply to
+//! interface declarations, and a default is evaluated only where the
+//! interface object is left unassociated (LRM 6.5.6.2, 6.5.6.3, 14.3.3.1,
+//! 14.6), which elaboration and calls decide.
 use crate::base::{Diagnostic, Span};
 use crate::db::{Db, Origin, Project};
 use crate::eval::{
@@ -107,7 +113,7 @@ fn source_map(db: &dyn Db, arena: Arena) -> Arc<SourceMap> {
 }
 
 /// The obligations of one arena that no value depends on: the initial
-/// values of signals, variables and interface objects.
+/// values of explicitly declared signals and variables.
 fn obligations(
     db: &dyn Db,
     project: Project,
@@ -123,7 +129,7 @@ fn obligations(
         let d = DeclId(i as u32);
         let object = matches!(
             ev.tree_decl(d).kind,
-            DeclKind::Signal(_) | DeclKind::Variable { .. } | DeclKind::InterfaceObject { .. }
+            DeclKind::Signal(_) | DeclKind::Variable { .. }
         );
         let Some(DeclData::Object {
             init: Some(init), ..
@@ -378,7 +384,12 @@ impl Printer<'_> {
                         let c = item
                             .int()
                             .and_then(|i| lits.get(i as usize))
-                            .map(|l| l.as_str().trim_matches('\'').to_owned())
+                            .and_then(|l| {
+                                l.as_str()
+                                    .strip_prefix('\'')?
+                                    .strip_suffix('\'')
+                                    .map(str::to_owned)
+                            })
                             .unwrap_or_default();
                         s.push_str(&c);
                     }

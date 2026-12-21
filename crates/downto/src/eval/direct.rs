@@ -10,6 +10,7 @@
 //! the arena that declares it, once ([`super::arena_values`]); other arenas
 //! read its value, so an error in an initial value is reported once, where
 //! it is.
+use super::literal;
 use super::ops::{self, Arith, Fault, Logic, Matching, Shift, code};
 use super::subtype::{ArraySub, Kind, Num, Range, Scalar, Sub};
 use super::value::{ArrayData, ArrayVal, Bounds, Dir, Real, Value};
@@ -109,6 +110,9 @@ pub(crate) struct Ev<'a> {
     /// Set while evaluating an expression that is globally but not
     /// locally static, such as a literal of type TIME (LRM 9.4.2 a).
     pub global: bool,
+    /// Per declaration, why its elaboration depends on more than the
+    /// elaboration of its design unit; see [`conditional`].
+    conditional: Vec<Option<Why>>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -129,12 +133,14 @@ impl<'a> Ev<'a> {
                 res.entry(*e).or_insert_with(|| u.res.clone());
             }
         }
+        let src = arena_parts(db, arena);
+        let conditional = conditional(db, arena, src.tree());
         let (file, ast, key) = crate::infer::split(arena);
         Self {
             db,
             project,
             arena,
-            src: arena_parts(db, arena),
+            src,
             infer: infer_arena(db, project, arena),
             res,
             table: table_query(db, file, ast, key),
@@ -143,6 +149,7 @@ impl<'a> Ev<'a> {
             types: HashMap::new(),
             issues: Vec::new(),
             global: false,
+            conditional,
         }
     }
 
@@ -266,6 +273,32 @@ impl<'a> Ev<'a> {
     fn compute_decl(&mut self, d: DeclId) -> DeclVal {
         let decl = self.src.tree().decl(d).clone();
         let data = self.src.data(d).cloned().unwrap_or_default();
+        if let Some(w) = self.conditional.get(d.0 as usize).copied().flatten() {
+            // Left to the elaboration that may never happen; see
+            // [`conditional`].
+            let stop = Stop::NotStatic(w);
+            return match (&decl.kind, &data) {
+                (DeclKind::Constant { deferred: true }, _) => {
+                    DeclVal::Deferred(Why::DeferredConstant)
+                }
+                (DeclKind::Constant { .. }, DeclData::Object { init: Some(_), .. }) => {
+                    DeclVal::Constant(Err(stop))
+                }
+                (DeclKind::Type(hir::TypeKind::ProtectedBody | hir::TypeKind::Incomplete), _) => {
+                    DeclVal::None
+                }
+                (DeclKind::Subtype | DeclKind::Type(_), _) => DeclVal::Subtype(Err(stop)),
+                (DeclKind::PhysicalUnit { .. }, _) => DeclVal::Unit(Err(stop)),
+                (
+                    DeclKind::Signal(_)
+                    | DeclKind::Variable { .. }
+                    | DeclKind::InterfaceObject { .. }
+                    | DeclKind::Constant { .. },
+                    DeclData::Object { .. },
+                ) => DeclVal::Object(Err(stop)),
+                _ => DeclVal::None,
+            };
+        }
         match (&decl.kind, &data) {
             (DeclKind::Constant { deferred: true }, _) => DeclVal::Deferred(Why::DeferredConstant),
             (
@@ -665,8 +698,8 @@ impl<'a> Ev<'a> {
         }
     }
 
-    /// A range constraint is compatible with a subtype if it is null or
-    /// both its bounds belong to the subtype (LRM 5.2.1).
+    /// Check that `range` fits `s`: a null range always does, any other
+    /// only with both bounds inside `s` (LRM 5.2.1).
     fn compatible(&mut self, at: ExprId, range: &Range, s: &Scalar) -> R<()> {
         if range.is_null() {
             return Ok(());
@@ -926,7 +959,17 @@ impl<'a> Ev<'a> {
                 info.base,
                 "the physical literal",
             ),
-            Literal::Real(r) => ops::physical_real(r.value(), pos, info.base),
+            Literal::Real(r) => {
+                let texts = super::real_literals(self.db, self.arena);
+                let exact = texts
+                    .iter()
+                    .find(|(x, _)| *x == e)
+                    .and_then(|(_, t)| literal::physical(t, pos, info.base));
+                match exact {
+                    Some(v) => v,
+                    None => ops::physical_real(r.value(), pos, info.base),
+                }
+            }
             _ => return Err(Stop::Failed),
         };
         self.time_literal(ty);
@@ -1369,7 +1412,7 @@ impl<'a> Ev<'a> {
                 bounds.left,
                 bounds.dir.word(),
                 bounds.right,
-                self.scalar_name(&s)
+                self.subtype_text(&s)
             );
             return self.fail(e, Fault::new(code::RANGE, msg));
         }
@@ -1505,12 +1548,30 @@ impl<'a> Ev<'a> {
         let (range, _) = self.range(*r)?;
         let s = range.bounds().ok_or(Stop::NotStatic(Why::Typing))?;
         let b = a.dims[0];
+        // A slice, null or not, has the direction of its prefix; only a
+        // null slice may have bounds outside the prefix's index range
+        // (LRM 8.5).
+        if s.dir != b.dir {
+            let msg = format!(
+                "slice {} {} {} is {}, but its prefix has the index range {} {} {}",
+                s.left,
+                s.dir.word(),
+                s.right,
+                if s.dir == Dir::To {
+                    "ascending"
+                } else {
+                    "descending"
+                },
+                b.left,
+                b.dir.word(),
+                b.right
+            );
+            return self.fail(*r, Fault::new(code::INDEX, msg));
+        }
         if s.is_null() {
             return Ok(Value::array1(s, ArrayData::pack(a.data.packing(), [])));
         }
-        // A slice has the direction of its prefix and bounds inside the
-        // prefix's index range (LRM 8.5).
-        if s.dir != b.dir || !b.contains(s.left) || !b.contains(s.right) {
+        if !b.contains(s.left) || !b.contains(s.right) {
             let msg = format!(
                 "slice {} {} {} is outside the index range {} {} {}",
                 s.left,
@@ -1667,7 +1728,7 @@ impl<'a> Ev<'a> {
                                     b.left,
                                     b.dir.word(),
                                     b.right,
-                                    self.ty_name(&idx.ty)
+                                    self.subtype_text(idx)
                                 );
                                 return self.fail(e, Fault::new(code::RANGE, msg));
                             }
@@ -2008,7 +2069,7 @@ impl<'a> Ev<'a> {
                 };
                 Ok(info.positions.get(&key).map(|p| Value::Int(i64::from(*p))))
             }
-            Some(Kind::Int) => Ok(parse_integer(s).map(Value::Int)),
+            Some(Kind::Int) => Ok(literal::integer_value(s).map(Value::Int)),
             Some(Kind::Real) => Ok(parse_real(s).map(|r| Value::Real(Real::new(r)))),
             Some(Kind::Phys) => {
                 if matches!(ty, Ty::Decl(k) if self.lang.of(k) == Some(Lang::Time)) {
@@ -2041,12 +2102,9 @@ impl<'a> Ev<'a> {
                 };
                 let v = match num {
                     None => Some(i128::from(pos)),
-                    Some(n) => match parse_integer(n) {
-                        Some(i) => Some(i128::from(i) * i128::from(pos)),
-                        None => match parse_real(n) {
-                            Some(r) => ops::physical_real(r, pos, info.base).ok().map(i128::from),
-                            None => return Ok(None),
-                        },
+                    Some(n) => match literal::physical(n, pos, info.base) {
+                        Some(v) => v.ok().map(i128::from),
+                        None => return Ok(None),
                     },
                 };
                 Ok(v.and_then(|v| ops::fit(v, info.base, "'value").ok())
@@ -2072,6 +2130,19 @@ impl<'a> Ev<'a> {
         s.name
             .as_ref()
             .map_or_else(|| self.ty_name(&s.ty), ToString::to_string)
+    }
+
+    /// A scalar subtype by its name, or by its type and range when it is
+    /// anonymous, as an index subtype `natural range 0 to 3` is.
+    fn subtype_text(&mut self, s: &Scalar) -> String {
+        if let Some(n) = &s.name {
+            return n.to_string();
+        }
+        let ty = self.ty_name(&s.ty);
+        match self.show_range(&s.range, &s.ty) {
+            Ok(r) => format!("{ty} range {r}"),
+            Err(_) => ty,
+        }
     }
 
     fn sub_name(&self, s: &Sub) -> String {
@@ -2156,6 +2227,93 @@ fn phys_real(op: Arith, p: i64, f: f64, base: (i64, i64)) -> ops::Out<Value> {
         .map_err(|_| Fault::overflow(op.word()))
 }
 
+/// Per declaration of `tree`, why its elaboration depends on more than the
+/// elaboration of the design unit that contains it, or None. The
+/// declarations of a generate statement body are elaborated once for each
+/// block that the condition, choice or range of the generate statement
+/// produces, which may be none (LRM 14.5.3); those of a subprogram, its
+/// parameters among them, when it is called (14.6 b and c); those of a
+/// protected type body when an object of the type is created (14.4.2.5).
+/// An error that evaluating such a declaration would find is an error of
+/// that elaboration, so analysis leaves it to elaboration.
+fn conditional(db: &dyn Db, arena: Arena, tree: &ItemTree) -> Vec<Option<Why>> {
+    let n = tree.decls.len();
+    match arena {
+        Arena::Body(hir::BodyId::Subprogram(..)) => vec![Some(Why::Subprogram); n],
+        Arena::Body(hir::BodyId::Process(u, ast)) => {
+            vec![
+                generated_processes(db, u)
+                    .contains(&ast)
+                    .then_some(Why::Generate);
+                n
+            ]
+        }
+        Arena::Body(hir::BodyId::Concurrent(_)) => vec![None; n],
+        Arena::Unit(_) => (0..n)
+            .map(|i| {
+                let mut r = Some(tree.region_of_decl(DeclId(i as u32)));
+                let mut depth = 0;
+                while let Some(id) = r
+                    && depth < 1024
+                {
+                    let region = tree.region(id);
+                    match &region.owner {
+                        hir::Owner::ForGenerate { .. } | hir::Owner::Alternative { .. } => {
+                            return Some(Why::Generate);
+                        }
+                        hir::Owner::Interface(hir::ListKind::Parameter) => {
+                            return Some(Why::Subprogram);
+                        }
+                        hir::Owner::Decl(d) => match &tree.decl(*d).kind {
+                            DeclKind::Subprogram { .. } => return Some(Why::Subprogram),
+                            DeclKind::Type(hir::TypeKind::ProtectedBody) => {
+                                return Some(Why::Protected);
+                            }
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                    r = region.parent;
+                    depth += 1;
+                }
+                None
+            })
+            .collect(),
+    }
+}
+
+/// The processes of a unit's statement part that lie in a generate
+/// statement, at any depth of blocks and generates.
+fn generated_processes(
+    db: &dyn Db,
+    unit: crate::index::UnitSource,
+) -> Vec<crate::index::FileAstId> {
+    let body = hir::body(db, hir::BodyId::Concurrent(unit));
+    let mut out = Vec::new();
+    let mut stack: Vec<(hir::StmtId, bool)> = body.top.iter().map(|&s| (s, false)).collect();
+    while let Some((s, inside)) = stack.pop() {
+        match &body.stmt(s).kind {
+            hir::StmtKind::Process { ast } if inside => out.push(*ast),
+            hir::StmtKind::Block { body: b, .. } => stack.extend(b.iter().map(|&x| (x, inside))),
+            hir::StmtKind::ForGenerate { body: b, .. } => {
+                stack.extend(b.iter().map(|&x| (x, true)));
+            }
+            hir::StmtKind::IfGenerate { alternatives } => {
+                for (_, _, b) in alternatives {
+                    stack.extend(b.iter().map(|&x| (x, true)));
+                }
+            }
+            hir::StmtKind::CaseGenerate { alternatives, .. } => {
+                for (_, _, b) in alternatives {
+                    stack.extend(b.iter().map(|&x| (x, true)));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn flip(d: Dir) -> Dir {
     match d {
         Dir::To => Dir::Downto,
@@ -2228,72 +2386,13 @@ fn valid_identifier(s: &str) -> bool {
     !s.ends_with('_') && !s.contains("__") && s.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
-/// Digits with single underlines between them, in `base`.
-fn digits(s: &str, base: u32) -> Option<i128> {
-    if s.is_empty() || s.starts_with('_') || s.ends_with('_') || s.contains("__") {
-        return None;
-    }
-    let mut v: i128 = 0;
-    for c in s.chars().filter(|c| *c != '_') {
-        let d = c.to_digit(16).filter(|d| *d < base)?;
-        v = v
-            .checked_mul(i128::from(base))?
-            .checked_add(i128::from(d))?;
-    }
-    Some(v)
-}
-
-/// The value of an integer literal with an optional leading sign: a
-/// decimal literal or a based literal, with an optional non-negative
-/// exponent (LRM 15.5).
-fn parse_integer(s: &str) -> Option<i64> {
-    let (neg, s) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let lower = s.to_ascii_lowercase();
-    let (body, exp) = match lower.find('#').map_or(lower.find('e'), |_| None) {
-        Some(i) => (&lower[..i], Some(&lower[i + 1..])),
-        None => match lower.rfind("#e") {
-            Some(i) => (&lower[..=i], Some(&lower[i + 2..])),
-            None => (lower.as_str(), None),
-        },
-    };
-    let (mut v, base) = match body.split_once('#') {
-        Some((b, rest)) => {
-            let base = u32::try_from(digits(b, 10)?)
-                .ok()
-                .filter(|b| (2..=16).contains(b))?;
-            let inner = rest.strip_suffix('#')?;
-            (digits(inner, base)?, i128::from(base))
-        }
-        None => (digits(body, 10)?, 10),
-    };
-    if let Some(e) = exp {
-        let e = e.strip_prefix('+').unwrap_or(e);
-        let n = digits(e, 10)?;
-        for _ in 0..n {
-            v = v.checked_mul(base)?;
-        }
-    }
-    let v = if neg { -v } else { v };
-    i64::try_from(v).ok()
-}
-
 /// The value of a decimal real literal with an optional leading sign.
 fn parse_real(s: &str) -> Option<f64> {
     let t = s.strip_prefix(['-', '+']).unwrap_or(s);
-    let (mantissa, exp) = match t.find(['e', 'E']) {
-        Some(i) => (&t[..i], Some(&t[i + 1..])),
-        None => (t, None),
-    };
-    let (int, frac) = mantissa.split_once('.')?;
-    digits(int, 10)?;
-    digits(frac, 10)?;
-    if let Some(e) = exp {
-        let e = e.strip_prefix(['-', '+']).unwrap_or(e);
-        digits(e, 10)?;
+    // A decimal literal with a point; binary64 parsing rounds correctly
+    // and gives 0.0 or infinity for any exponent.
+    if t.contains('#') || !literal::Abstract::parse(t)?.real {
+        return None;
     }
     s.replace('_', "")
         .parse::<f64>()
@@ -2306,23 +2405,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn integer_strings() {
-        assert_eq!(parse_integer("10"), Some(10));
-        assert_eq!(parse_integer("-1_000"), Some(-1000));
-        assert_eq!(parse_integer("16#FF#"), Some(255));
-        assert_eq!(parse_integer("2#1010#e2"), Some(40));
-        assert_eq!(parse_integer("1e3"), Some(1000));
-        assert_eq!(parse_integer("1O"), None);
-        assert_eq!(parse_integer("1__0"), None);
-        assert_eq!(parse_integer("- 1"), None);
-        assert_eq!(parse_integer(""), None);
-    }
-
-    #[test]
     fn real_strings() {
         assert_eq!(parse_real("1.5"), Some(1.5));
         assert_eq!(parse_real("-2.5e-1"), Some(-0.25));
         assert_eq!(parse_real("1"), None);
         assert_eq!(parse_real("1.x"), None);
+        assert_eq!(
+            parse_real("0.0e99999999999999999999999999999999999999"),
+            Some(0.0)
+        );
+        assert_eq!(
+            parse_real("1.0e99999999999999999999999999999999999999"),
+            None
+        );
     }
 }

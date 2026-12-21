@@ -190,23 +190,66 @@ pub fn real(op: Arith, a: f64, b: f64) -> Out<Real> {
 /// by squaring, which the clause allows as exponentiation of a floating
 /// value is approximate.
 pub fn real_pow(a: f64, e: i64) -> Out<Real> {
-    let (mut result, mut b, mut n) = (1.0f64, a, e.unsigned_abs());
+    if e == 0 {
+        return Ok(Real::new(1.0));
+    }
+    if a == 0.0 {
+        if e < 0 {
+            return Err(Fault::division());
+        }
+        return Ok(Real::new(0.0));
+    }
+    // The repeated multiplication of 9.2.8 on a significand in [1, 2) with
+    // the power of two kept apart: each product rounds as the plain
+    // product would, but no intermediate overflows or underflows, so
+    // `2.0 ** (-1074)` is the smallest subnormal rather than 1 / infinity.
+    let (mut rm, mut rk) = (1.0f64, 0i64);
+    let (mut bm, mut bk) = split(a);
+    let mut n = e.unsigned_abs();
     while n > 0 {
         if n & 1 == 1 {
-            result *= b;
+            let (m, k) = split(rm * bm);
+            (rm, rk) = (m, k + rk + bk);
         }
         n >>= 1;
         if n > 0 {
-            b *= b;
+            let (m, k) = split(bm * bm);
+            (bm, bk) = (m, k + 2 * bk);
         }
     }
     if e < 0 {
-        if result == 0.0 {
-            return Err(Fault::division());
-        }
-        result = 1.0 / result;
+        let (m, k) = split(1.0 / rm);
+        (rm, rk) = (m, k - rk);
     }
-    finite(result, "\"**\"")
+    finite(scale(rm, rk), "\"**\"")
+}
+
+/// A finite non-zero `x` as `m * 2^k` with `|m|` in [1, 2).
+fn split(x: f64) -> (f64, i64) {
+    let (x, shift) = if x.abs() < f64::MIN_POSITIVE {
+        (x * 2f64.powi(64), -64)
+    } else {
+        (x, 0)
+    };
+    let bits = x.to_bits();
+    let k = ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let m = f64::from_bits((bits & !(0x7ff << 52)) | (1023 << 52));
+    (m, k + shift)
+}
+
+/// `m * 2^k` for `|m|` in [1, 2), rounded once.
+fn scale(m: f64, k: i64) -> f64 {
+    let pow2 = |k: i64| f64::from_bits(((k + 1023) as u64) << 52);
+    if k > 1023 {
+        m * f64::INFINITY
+    } else if k >= -1022 {
+        m * pow2(k)
+    } else if k >= -2044 {
+        // Exact to the least normal, then one rounding into the subnormals.
+        m * pow2(-1022) * pow2(k + 1022)
+    } else {
+        m * 0.0
+    }
 }
 
 /// The integer nearest to `v`, halfway values rounded away from zero (LRM
@@ -576,6 +619,23 @@ pub fn array(v: ArrayVal) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_powers_neither_overflow_nor_underflow_in_between() {
+        let p = |a, e| real_pow(a, e).map(Real::get);
+        assert_eq!(p(2.0, -1074), Ok(f64::from_bits(1)));
+        assert_eq!(p(0.5, 1074), Ok(f64::from_bits(1)));
+        assert_eq!(p(2.0, -1075), Ok(0.0));
+        assert_eq!(p(2.0, 1023), Ok(2f64.powi(1023)));
+        assert!(p(2.0, 1024).is_err());
+        assert_eq!(p(-2.0, 3), Ok(-8.0));
+        assert_eq!(p(2.0, -2), Ok(0.25));
+        assert_eq!(p(1.5, 0), Ok(1.0));
+        assert_eq!(p(0.0, 0), Ok(1.0));
+        assert!(p(0.0, -1).is_err());
+        assert_eq!(p(10.0, 2), Ok(100.0));
+        assert_eq!(p(f64::from_bits(1), 1), Ok(f64::from_bits(1)));
+    }
 
     #[test]
     fn mod_and_rem_signs_follow_the_lrm_examples() {
