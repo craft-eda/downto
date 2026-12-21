@@ -512,6 +512,139 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     ))
 }
 
+/// `downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]...
+/// [--format=text|facts] [--arch=sole|last] [--max-depth N]
+/// [--max-instances N] [--] [LIB=]PATH...`
+fn elab(args: &[OsString]) -> Result<ExitCode, String> {
+    let mut std = api::StdLibraries::Bundled;
+    let mut top = None;
+    let mut generics = Vec::new();
+    let mut facts = false;
+    let mut arch_default = api::ArchDefault::Sole;
+    let mut max_depth = None;
+    let mut max_instances = None;
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut options = true;
+    let mut args = args.iter();
+    // `--name VALUE` or `--name=VALUE`.
+    let value_of = |text: Option<&str>,
+                    name: &str,
+                    args: &mut std::slice::Iter<'_, OsString>|
+     -> Result<Option<String>, String> {
+        let Some(t) = text else {
+            return Ok(None);
+        };
+        if t == name {
+            let v = args.next().ok_or(format!("{name} needs a value"))?;
+            return Ok(Some(
+                v.to_str()
+                    .ok_or(format!("{name} needs a UTF-8 value"))?
+                    .to_owned(),
+            ));
+        }
+        Ok(t.strip_prefix(name)
+            .and_then(|r| r.strip_prefix('='))
+            .map(str::to_owned))
+    };
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().filter(|_| options);
+        if let Some(t) = value_of(text, "--top", &mut args)? {
+            top = Some(t);
+        } else if let Some(g) = value_of(text, "-g", &mut args)?.or_else(|| {
+            text.and_then(|t| t.strip_prefix("-g"))
+                .filter(|r| !r.is_empty())
+                .map(str::to_owned)
+        }) {
+            let (name, value) = g
+                .split_once('=')
+                .filter(|(n, _)| !n.is_empty())
+                .ok_or_else(|| format!("-g needs NAME=VALUE, not {g}"))?;
+            generics.push((name.to_owned(), value.to_owned()));
+        } else if let Some(f) = value_of(text, "--format", &mut args)? {
+            facts = match f.as_str() {
+                "text" => false,
+                "facts" => true,
+                other => return Err(format!("--format takes text or facts, not {other}")),
+            };
+        } else if let Some(a) = value_of(text, "--arch", &mut args)? {
+            arch_default = match a.as_str() {
+                "sole" => api::ArchDefault::Sole,
+                "last" => api::ArchDefault::LastInFileOrder,
+                other => return Err(format!("--arch takes sole or last, not {other}")),
+            };
+        } else if let Some(n) = value_of(text, "--max-depth", &mut args)? {
+            max_depth = Some(n.parse().map_err(|_| format!("--max-depth {n}"))?);
+        } else if let Some(n) = value_of(text, "--max-instances", &mut args)? {
+            max_instances = Some(n.parse().map_err(|_| format!("--max-instances {n}"))?);
+        } else if text == Some("--") {
+            options = false;
+        } else if let Some(value) = value_of(text, "--std", &mut args)? {
+            std = match value.as_str() {
+                "bundled" => api::StdLibraries::Bundled,
+                "none" => api::StdLibraries::None,
+                other => return Err(format!("--std takes bundled or none, not {other}")),
+            };
+        } else if options && arg.as_encoded_bytes().starts_with(b"-") {
+            return Err(format!("unknown option {}", arg.to_string_lossy()));
+        } else {
+            files.push(library_and_path(arg));
+        }
+    }
+    if files.is_empty() {
+        return Err("no source files".to_owned());
+    }
+    let top = top.ok_or("--top LIB.UNIT[(ARCH)] names the root")?;
+    let (unit, arch) = match top.strip_suffix(')').and_then(|t| t.split_once('(')) {
+        Some((u, a)) if !a.is_empty() => (u, Some(a.to_owned())),
+        _ => (top.as_str(), None),
+    };
+    let (library, name) = unit
+        .split_once('.')
+        .filter(|(l, n)| !l.is_empty() && !n.is_empty())
+        .ok_or_else(|| format!("--top needs LIB.UNIT[(ARCH)], not {top}"))?;
+    let mut req = api::ElabRequest::new(library, name);
+    req.architecture = arch;
+    req.generics = generics;
+    req.arch_default = arch_default;
+    if let Some(n) = max_depth {
+        req.max_depth = n;
+    }
+    if let Some(n) = max_instances {
+        req.max_instances = n;
+    }
+    let mut session = api::Session::default();
+    session.set_std(std);
+    add_files(&mut session, files)?;
+    let report = session.elab(&req)?;
+    let write = || -> io::Result<()> {
+        let mut stdout = BufWriter::new(io::stdout().lock());
+        let text = if facts {
+            dump::elab_facts(&report)
+        } else {
+            dump::elab(&report)
+        };
+        stdout.write_all(text.as_bytes())?;
+        stdout.flush()?;
+        let mut stderr = io::stderr().lock();
+        for (path, d) in &report.diagnostics {
+            writeln!(
+                stderr,
+                "{path}:{:?}: {}[{}]: {}",
+                d.span.range, d.severity, d.code, d.message
+            )?;
+            for (span, note) in &d.related {
+                let path = session.path(span.source).unwrap_or_else(|| "?".into());
+                writeln!(stderr, "{path}:{:?}: note: {note}", span.range)?;
+            }
+        }
+        Ok(())
+    };
+    write().map_err(|e| e.to_string())?;
+    Ok(exit_status(
+        report.diagnostics.iter().map(|(_, d)| d.severity),
+    ))
+}
+
 const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto units [--std=bundled|none] [--list-bundled] [--assume-lib LIB]... [--] [LIB=]PATH...
        downto hir [--unit LIB.NAME] [--bodies] [--digest] [--] [LIB=]PATH...
@@ -519,6 +652,8 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto types [--std=bundled|none] [--unit LIB.NAME] [--overloads NAME]... [--] [LIB=]PATH...
        downto exprs [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
        downto eval [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
+       downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|facts]
+                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--] [LIB=]PATH...
        downto lsp";
 
 fn main() -> ExitCode {
@@ -556,6 +691,12 @@ fn main() -> ExitCode {
             }
         },
         (Some("eval"), _) => match types(&args[1..], Dump::Eval) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
+        (Some("elab"), _) => match elab(&args[1..]) {
             Ok(status) => return status,
             Err(error) => {
                 let _ = writeln!(io::stderr(), "downto: {error}");
