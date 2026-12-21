@@ -253,8 +253,8 @@ const TYPES_CAUGHT: &[&str] = &[
     "attribute-misuse-length-of-scalar",
     "attribute-misuse-range-of-unconstrained-type",
     "attribute-misuse-succ-of-real",
-    "attribute-specification-misuse-duplicate",
     "attribute-specification-misuse-design-unit-class",
+    "attribute-specification-misuse-duplicate",
     "attribute-specification-misuse-literal-signature",
     "attribute-specification-misuse-subprogram-signature",
     "attribute-specification-misuse-value-type",
@@ -498,6 +498,18 @@ const TYPES_MANY_ERRORS: &[&str] = &[
     "resolution-function-misuse-constrained-parameter",
     "port-map-mismatch-formal-twice",
 ];
+
+/// The list of caught cases is sorted, without repeats, so that slices
+/// adding to it in parallel merge without reordering it.
+#[test]
+fn types_caught_is_sorted() {
+    let unsorted: Vec<_> = TYPES_CAUGHT
+        .windows(2)
+        .filter(|w| w[0] >= w[1])
+        .map(|w| format!("{} before {}", w[0], w[1]))
+        .collect();
+    assert!(unsorted.is_empty(), "{unsorted:#?}");
+}
 
 /// The type stage gate on the reject corpus: every listed case is rejected
 /// on its recorded defect line, no types-stage case has more diagnostics

@@ -163,10 +163,9 @@ pub fn integer_value(s: &str) -> Option<i64> {
     i64::try_from(if neg { -v } else { v }).ok()
 }
 
-/// The position number of a physical literal whose abstract literal is
-/// `s`, with an optional leading sign, and whose unit has position `unit`:
-/// their product rounded down (LRM 5.2.4.1). None when `s` is no abstract
-/// literal.
+/// The position number of a physical literal: the number `s`, which may
+/// carry a leading sign, times `unit`, the position of the literal's unit,
+/// rounded down (LRM 5.2.4.1). None when `s` is no abstract literal.
 pub fn physical(s: &str, unit: i64, base: (i64, i64)) -> Option<Out<i64>> {
     let what = "the physical literal";
     let (neg, t) = match s.as_bytes().first() {
@@ -267,6 +266,7 @@ mod tests {
         assert_eq!(integer_value("17#1#"), None);
         assert_eq!(integer_value("-9223372036854775808"), Some(i64::MIN));
         assert_eq!(integer_value("-16#8000_0000_0000_0000#"), Some(i64::MIN));
+        assert_eq!(integer_value("9223372036854775807"), Some(i64::MAX));
         assert_eq!(integer_value("9223372036854775808"), None);
         assert_eq!(integer_value("-9223372036854775809"), None);
     }

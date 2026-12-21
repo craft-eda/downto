@@ -420,12 +420,27 @@ fn spread(samples: &[f64]) -> (f64, f64, f64) {
     (v[0], v[(v.len() - 1) / 2], v[v.len() - 1])
 }
 
+/// The time utility whose `-l` report gives the peak memory on macOS.
+const TIME: &str = "/usr/bin/time";
+
+/// Whether samples run under [`TIME`]: on macOS, where it must exist, since
+/// peak memory is read from it there; never elsewhere.
+fn time_utility(macos: bool, exists: bool) -> Result<bool, String> {
+    match (macos, exists) {
+        (true, true) => Ok(true),
+        (true, false) => Err(format!(
+            "{TIME} is missing: on macOS, bench reads each sample's peak memory from `{TIME} -l`"
+        )),
+        (false, _) => Ok(false),
+    }
+}
+
 /// Run `child` with `args` and parse its `key=value` lines, adding the peak
 /// resident set that `/usr/bin/time -l` reports on macOS.
 fn sample(child: &Path, args: &[&str]) -> Result<Vec<(String, String)>, String> {
-    let timed = cfg!(target_os = "macos") && Path::new("/usr/bin/time").exists();
+    let timed = time_utility(cfg!(target_os = "macos"), Path::new(TIME).exists())?;
     let mut command = if timed {
-        let mut c = Command::new("/usr/bin/time");
+        let mut c = Command::new(TIME);
         c.arg("-l").arg(child);
         c
     } else {
@@ -767,23 +782,56 @@ fn json(results: &Results) -> String {
 /// Build xtask in release mode and return the path of that binary.
 fn release_build() -> Result<PathBuf, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = Command::new(cargo)
-        .args(["build", "--release", "--locked", "-p", "xtask"])
+    // Cargo names the binary it built, wherever the target directory is.
+    let output = Command::new(cargo)
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "xtask",
+            "--message-format=json",
+        ])
         .current_dir(root())
-        .status()
+        .stderr(std::process::Stdio::inherit())
+        .output()
         .map_err(|e| format!("cargo build: {e}"))?;
-    if !status.success() {
-        return Err(format!("cargo build --release failed: {status}"));
+    if !output.status.success() {
+        return Err(format!("cargo build --release failed: {}", output.status));
     }
-    // This binary lives in `<target>/<profile>/`.
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let target = exe
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("no target directory")?;
-    Ok(target
-        .join("release")
-        .join(format!("xtask{}", std::env::consts::EXE_SUFFIX)))
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|l| {
+            l.contains("\"reason\":\"compiler-artifact\"") && l.contains("\"name\":\"xtask\"")
+        })
+        .find_map(executable)
+        .map(PathBuf::from)
+        .ok_or_else(|| "cargo build named no xtask executable".into())
+}
+
+/// The `executable` path of one `compiler-artifact` message, unescaped.
+fn executable(line: &str) -> Option<String> {
+    let key = "\"executable\":\"";
+    let rest = &line[line.find(key)? + key.len()..];
+    let mut path = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(path),
+            '\\' => match chars.next()? {
+                'n' => path.push('\n'),
+                't' => path.push('\t'),
+                'r' => path.push('\r'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    path.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                other => path.push(other),
+            },
+            c => path.push(c),
+        }
+    }
+    None
 }
 
 struct Options {
@@ -948,6 +996,29 @@ mod tests {
         assert_eq!(spread(&[3.0, 1.0, 2.0]), (1.0, 2.0, 3.0));
         assert_eq!(spread(&[4.0, 1.0, 3.0, 2.0]), (1.0, 2.0, 4.0));
         assert_eq!(spread(&[]), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn time_utility_is_required_only_on_macos() {
+        assert_eq!(time_utility(true, true), Ok(true));
+        assert!(time_utility(true, false).unwrap_err().contains(TIME));
+        assert_eq!(time_utility(false, true), Ok(false));
+        assert_eq!(time_utility(false, false), Ok(false));
+    }
+
+    #[test]
+    fn executable_is_read_from_the_artifact_message() {
+        let line = r#"{"reason":"compiler-artifact","target":{"name":"xtask"},"executable":"/t\\my \"dir\"/release/xtask","fresh":true}"#;
+        assert_eq!(
+            executable(line).as_deref(),
+            Some(r#"/t\my "dir"/release/xtask"#)
+        );
+        assert_eq!(
+            executable(r#"{"executable":"C:\\t\\x\u0041.exe"}"#).as_deref(),
+            Some(r"C:\t\xA.exe")
+        );
+        assert_eq!(executable(r#"{"executable":null}"#), None);
+        assert_eq!(executable(r#"{"executable":"/unterminated"#), None);
     }
 
     #[test]

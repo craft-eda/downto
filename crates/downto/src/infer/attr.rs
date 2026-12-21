@@ -288,6 +288,11 @@ impl Engine<'_> {
             return Prefix::Unknown;
         }
         match self.def(&ty).map(|d| d.kind) {
+            // A generic type that denotes its actual (LRM 6.5.3), which
+            // typing does not substitute there.
+            Some(TypeKind::Interface) if !matches!(&ty, Ty::Decl(k) if ty::classless_generic(self.db, k)) => {
+                Prefix::Unknown
+            }
             Some(TypeKind::Array { element, .. }) => {
                 let composite = matches!(
                     self.def(&element.base).map(|d| d.kind),
@@ -306,6 +311,10 @@ impl Engine<'_> {
                     base: base && composite,
                 }
             }
+            Some(TypeKind::Interface) => Prefix::Error(format!(
+                "attribute 'element needs an array prefix, and {} has no class (LRM 6.5.3)",
+                self.class_of(&ty)
+            )),
             Some(_) => Prefix::Error(format!(
                 "the prefix of 'element must be an array, not {}",
                 self.class_of(&ty)
@@ -534,7 +543,9 @@ impl Engine<'_> {
                 "the parameter of attribute '{word} cannot be associated by name"
             ));
         }
-        if args.len() > 1 {
+        // The value of 'LAST_VALUE or 'DRIVING_VALUE of a multidimensional
+        // array signal may be indexed by several expressions (LRM 8.4).
+        if args.len() > 1 && !matches!(word, "last_value" | "driving_value") {
             return Info::error(format!("attribute '{word} takes at most one parameter"));
         }
         if args.iter().any(|x| !matches!(x.actual, Actual::Expr(_))) {
@@ -603,6 +614,16 @@ impl Engine<'_> {
                 }
             ));
         };
+        // A signal parameter is visible only in its subprogram, where its
+        // implicit signals are not read (LRM 4.2.2.3), whatever its type.
+        if matches!(word, "delayed" | "stable" | "quiet" | "transaction")
+            && !matches!(p, Prefix::Type { .. })
+            && let Signal::Yes(Some((ListKind::Parameter, _))) = self.signal_of(prefix)
+        {
+            return Info::error(format!(
+                "attribute '{word} of a signal parameter cannot be read in its subprogram (LRM 4.2.2.3)"
+            ));
+        }
         if !known {
             return self.generic_info(word, &p, &t, args, defer);
         }
@@ -754,9 +775,7 @@ impl Engine<'_> {
                 }
                 let takes_time = matches!(w, "delayed" | "stable" | "quiet");
                 if !takes_time && !args.is_empty() {
-                    // A function result indexed, or a parameter where none
-                    // is allowed: left to a later slice.
-                    return defer;
+                    return self.indexed_signal_attribute(w, &t, args, defer);
                 }
                 match w {
                     "delayed" => Info {
@@ -791,6 +810,63 @@ impl Engine<'_> {
         out
     }
 
+    /// A signal attribute that takes no parameter, followed by one
+    /// expression (LRM 16.2.4). After a function attribute that expression
+    /// belongs to a call of the function (LRM 8.6, 9.3.4); 'LAST_VALUE and
+    /// 'DRIVING_VALUE have no parameter, so as for any function without
+    /// one it indexes the value returned (LRM 8.4), here an element of a
+    /// one-dimensional array signal's value. A value of a scalar type can
+    /// be neither called with a parameter nor indexed. A slice, or an
+    /// element of a multidimensional value, is deferred.
+    fn indexed_signal_attribute(
+        &mut self,
+        word: &str,
+        t: &Ty,
+        args: &[Assoc],
+        defer: Info,
+    ) -> Info {
+        let result = match word {
+            "last_value" | "driving_value" => t.clone(),
+            "transaction" => self.lang_ty(Lang::Bit),
+            "last_event" | "last_active" => self.lang_ty(Lang::Time),
+            _ => self.lang_ty(Lang::Boolean),
+        };
+        if self.class(&result).is_some_and(Class::is_scalar) {
+            let what = self.class_of(&result);
+            return Info::error(format!(
+                "attribute '{word} takes no parameter, and its value of {what} cannot be indexed"
+            ));
+        }
+        if !matches!(word, "last_value" | "driving_value") {
+            return defer;
+        }
+        let [
+            Assoc {
+                actual: Actual::Expr(x),
+                ..
+            },
+        ] = args
+        else {
+            return defer;
+        };
+        if self.is_range(*x) || self.dimensions(t) != Some(1) {
+            return defer;
+        }
+        let element = match self.def(t).map(|d| d.kind) {
+            Some(TypeKind::Array { element, .. }) => element.base,
+            _ => return defer,
+        };
+        let Some(Some(index)) = self.index_of(t, 1) else {
+            return defer;
+        };
+        Info {
+            yields: Yields::Value(element),
+            argument: Some(Want::Ty(index)),
+            convert: false,
+            prefix_value: Some(t.clone()),
+        }
+    }
+
     /// The attributes of a type of unknown class: those whose type follows
     /// from the prefix alone are typed, nothing is diagnosed.
     fn generic_info(
@@ -801,6 +877,42 @@ impl Engine<'_> {
         args: &[Assoc],
         defer: Info,
     ) -> Info {
+        // A generic type of the unit that declares it has no class, and
+        // only assignment, allocation, qualification, conversion, "=" and
+        // "/=" are defined for it (LRM 6.5.3): no attribute that needs a
+        // scalar or array prefix applies to it or to its objects (LRM
+        // 16.2.2, 16.2.3). Seen through an instance without an actual, its
+        // class is unknown instead, and nothing is diagnosed; in a block or
+        // a generic-mapped package or subprogram it denotes its actual
+        // (LRM 6.5.3), which typing does not substitute there, so nothing
+        // is diagnosed either.
+        if !self.unknown(t)
+            && self.class(t) == Some(Class::Interface)
+            && matches!(t, Ty::Decl(k) if ty::classless_generic(self.db, k))
+        {
+            if matches!(p, Prefix::Value(_)) && is_type_function(word) {
+                return Info::error(format!(
+                    "the prefix of '{word} must be a type or subtype, not an object or value"
+                ));
+            }
+            let needs = match (word, p) {
+                ("left" | "right" | "high" | "low" | "ascending", Prefix::Type { .. }) => {
+                    Some("a scalar or array")
+                }
+                (w, Prefix::Type { .. } | Prefix::Value(_)) if is_array_attribute(w) => {
+                    Some("an array")
+                }
+                ("image" | "value", Prefix::Type { .. }) => Some("a scalar"),
+                (w, Prefix::Type { .. }) if is_type_function(w) => Some("a discrete or physical"),
+                _ => None,
+            };
+            if let Some(needs) = needs {
+                let what = self.class_of(t);
+                return Info::error(format!(
+                    "attribute '{word} needs {needs} prefix, and {what} has no class (LRM 6.5.3)"
+                ));
+            }
+        }
         let mut out = match (word, p) {
             ("image", Prefix::Type { .. }) if args.len() == 1 => Info {
                 yields: Yields::Value(self.lang_ty(Lang::String)),
@@ -1124,6 +1236,43 @@ impl Engine<'_> {
                 self.check(*x, &Want::Ty(Ty::UniversalInteger));
             }
             _ => {}
+        }
+    }
+
+    /// The type mark of a subtype indication that is an attribute name:
+    /// `'SUBTYPE` of an object or `'ELEMENT` of an array denote subtypes,
+    /// while `'BASE` stands only as the prefix of another attribute (LRM
+    /// 16.2.2, 16.2.3). A misuse is reported at the mark.
+    pub(super) fn type_mark_attribute(&mut self, mark: ExprId) {
+        let Expr::Attribute {
+            prefix,
+            designator: Some(d),
+            signature: None,
+            ..
+        } = self.expr(mark)
+        else {
+            return;
+        };
+        if !matches!(self.res.get(&mark), Some(Res::PredefinedAttribute)) {
+            return;
+        }
+        let message = match d.as_str() {
+            "base" => match self.prefix_of(prefix) {
+                Prefix::Type { .. } => Some(
+                    "attribute 'base is allowed only as the prefix of another attribute".into(),
+                ),
+                Prefix::Error(m) => Some(m),
+                Prefix::Unknown => None,
+                _ => Some("the prefix of 'base must be a type or subtype".into()),
+            },
+            "subtype" | "element" => match self.subtype_attribute(mark, prefix, &d) {
+                Prefix::Error(m) => Some(m),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(m) = message {
+            self.issue(code::ATTRIBUTE, mark, m);
         }
     }
 
@@ -1612,6 +1761,18 @@ impl Engine<'_> {
                             ),
                         );
                     }
+                    // The named entity is the object, so the specification
+                    // stands where the object is declared (LRM 7.2).
+                    AliasOf::Whole(o) if self.declared_elsewhere(d, &o) => {
+                        let what = format!("{} {}", kind_word(self.db, &o), defs_name(&o));
+                        self.decl_issue(
+                            code::SPECIFICATION,
+                            d,
+                            format!(
+                                "attribute {attr_name} of {what}, which alias {designator} denotes, must be specified in the declarative part that declares it"
+                            ),
+                        );
+                    }
                     AliasOf::Whole(o) => objects.push(o),
                     AliasOf::NotAlias | AliasOf::Unknown => objects.push(def),
                 }
@@ -1628,6 +1789,36 @@ impl Engine<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the object `o` is declared outside the declarative part of
+    /// the attribute specification `d`: in another design unit, or in
+    /// another declarative part of this one, nested ones included; an
+    /// interface object belongs to the declarative part of its owner (LRM
+    /// 7.1, 7.2).
+    fn declared_elsewhere(&self, d: DeclId, o: &Def) -> bool {
+        let Def::Decl(k) = o else { return false };
+        if k.arena.unit() != self.arena.unit() {
+            return true;
+        }
+        if k.instance.is_some() {
+            return false;
+        }
+        let Some(&(here, pos)) = self.table.at.get(d.0 as usize) else {
+            return false;
+        };
+        let (file, ast, key) = super::split(k.arena);
+        let t = crate::resolve::table_query(self.db, file, ast, key);
+        let Some(id) = t.find(k) else {
+            return false;
+        };
+        // The name table places an interface object in the declarative
+        // region of its owner: a design unit, block or subprogram.
+        let Some(&(region, _)) = t.at.get(id.0 as usize) else {
+            return false;
+        };
+        let from = crate::resolve::Frame::new(self.arena, here, pos);
+        !crate::resolve::same_part(self.db, self.project, from, k.arena, region)
     }
 
     /// Whether a predefined operation of a type the signature mentions has

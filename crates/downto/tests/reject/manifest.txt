@@ -4745,19 +4745,6 @@ reject ghdl analyse
 expect nvc expected 4 elements in string literal but have 5
 expect ghdl string length does not match
 
-case static-length-mismatch-generic-default-vector
-stage eval
-class static-length-mismatch
-file work static-length-mismatch/generic_default_vector.vhd
-top work id_register
-defect static-length-mismatch/generic_default_vector.vhd 8
-seeded     VERSION : std_ulogic_vector(3 downto 0)  := x"12"
-fix 8     VERSION : std_ulogic_vector(3 downto 0)  := x"2"
-reject nvc analyse
-reject ghdl analyse
-expect nvc expected 4 elements in string literal but have 8
-expect ghdl string length does not match
-
 case static-evaluation-error-divide-zero
 stage eval
 class static-evaluation-error
@@ -5247,6 +5234,19 @@ reject nvc elaborate
 reject ghdl elaborate
 expect nvc \(init\): aggregate length 13 does not match subtype STD_ULOGIC_VECTOR length 12
 expect ghdl record_field\.vhd:33:[0-9]+:error: index out of bounds
+
+case elab-length-mismatch-generic-default-vector
+stage elab
+class elab-length-mismatch
+file work elab-length-mismatch/generic_default_vector.vhd
+top work id_register
+defect elab-length-mismatch/generic_default_vector.vhd 8
+seeded     VERSION : std_ulogic_vector(3 downto 0)  := x"12"
+fix 8     VERSION : std_ulogic_vector(3 downto 0)  := x"2"
+reject nvc analyse
+reject ghdl analyse
+expect nvc expected 4 elements in string literal but have 8
+expect ghdl string length does not match
 
 case missing-generic-actual-direct-inst
 stage types

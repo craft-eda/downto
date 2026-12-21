@@ -6,6 +6,19 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use downto::base::Severity;
+
+/// The exit status of every action: 1 when any diagnostic is an error, 0
+/// otherwise, so warnings and notes alone, such as the report LRM 9.2.3
+/// requires of a legal design, leave it 0.
+fn exit_status(severities: impl IntoIterator<Item = Severity>) -> ExitCode {
+    if severities.into_iter().any(|s| s == Severity::Error) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 /// Source text: UTF-8 when the bytes are valid UTF-8, otherwise ISO 8859-1
 /// with each byte one character. Offsets count bytes of the decoded UTF-8
 /// text, so a Latin-1 letter above 0x7F spans two.
@@ -102,11 +115,8 @@ fn run(path: &Path, command: &str) -> io::Result<ExitCode> {
             }
         }
     }
-    Ok(if diagnostics.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    // The syntax layer's diagnostics are all errors.
+    Ok(exit_status(diagnostics.iter().map(|_| Severity::Error)))
 }
 
 /// `[LIB=]PATH`: a library prefix is a basic identifier before `=`.
@@ -215,11 +225,9 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
         Ok(())
     };
     write().map_err(|e| e.to_string())?;
-    Ok(if report.diagnostics.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(exit_status(
+        report.diagnostics.iter().map(|(_, d)| d.severity),
+    ))
 }
 
 /// Files named on the command line, each read once per library under any
@@ -300,11 +308,9 @@ fn hir(args: &[OsString]) -> Result<ExitCode, String> {
         Ok(())
     };
     write().map_err(|e| e.to_string())?;
-    Ok(if report.diagnostics.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(exit_status(
+        report.diagnostics.iter().map(|(_, d)| d.severity),
+    ))
 }
 
 /// `downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...`
@@ -376,11 +382,9 @@ fn bind(args: &[OsString]) -> Result<ExitCode, String> {
         Ok(())
     };
     write().map_err(|e| e.to_string())?;
-    Ok(if report.diagnostics.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(exit_status(
+        report.diagnostics.iter().map(|(_, d)| d.severity),
+    ))
 }
 
 /// A designator given on the command line. Operator symbols may be written
@@ -505,11 +509,9 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
         Ok(())
     };
     write().map_err(|e| e.to_string())?;
-    Ok(if report.diagnostics.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(exit_status(
+        report.diagnostics.iter().map(|(_, d)| d.severity),
+    ))
 }
 
 const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>

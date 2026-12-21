@@ -71,7 +71,7 @@ static-evaluation-error       eval   evaluating a value independent of any insta
 static-assertion-failure      eval   an assertion of severity failure fires while evaluating a value independent of any instance's generics
 
 elab-range-violation          elab   a value that depends on an instance's generics falls outside its subtype
-elab-length-mismatch          elab   array lengths that depend on an instance's generics do not match
+elab-length-mismatch          elab   array lengths that depend on an instance's generics, or on whether it leaves a generic to its default, do not match
 elab-evaluation-error         elab   evaluating a value that depends on an instance's generics fails (division, index, overflow)
 elab-assertion-failure        elab   an assertion of severity failure fires for a value that depends on an instance's generics
 misbound-component            elab   a component instance whose default or explicit binding meets an incompatible entity interface or names a missing architecture

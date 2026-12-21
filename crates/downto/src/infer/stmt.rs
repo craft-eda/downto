@@ -381,70 +381,9 @@ pub fn alias_query(
     key: Option<BodyKey>,
     alias: DeclKey,
 ) -> Denotes {
-    let arena = super::join(file, unit_ast, key);
-    let table = crate::resolve::table_query(db, file, unit_ast, key);
-    let Some(d) = table.find(&alias) else {
-        return Denotes::Unknown;
-    };
-    let (target, exprs): (ExprId, Vec<Expr>) = match arena {
-        Arena::Unit(u) => {
-            let x = hir::decl_exprs(db, u);
-            match x.decls.get(d.0 as usize) {
-                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
-                _ => return Denotes::Unknown,
-            }
-        }
-        Arena::Body(b) => {
-            let x = hir::body(db, b);
-            match x.decl_data.get(d.0 as usize) {
-                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
-                _ => return Denotes::Unknown,
-            }
-        }
-    };
-    let resolved = ty::narrowed(db, project, arena);
-    let res = |e: ExprId| {
-        resolved.uses.iter().find_map(|u| match &u.site {
-            Site::Expr(a, x) if *a == arena && *x == e => Some(u.res.clone()),
-            _ => None,
-        })
-    };
-    // The prefix chain of the aliased name down to its root.
-    let mut e = target;
-    let mut through = false;
-    for _ in 0..64 {
-        match exprs.get(e.0 as usize) {
-            Some(Expr::Name(_)) => break,
-            Some(Expr::Selected { all: true, .. }) => return designated(),
-            Some(Expr::Selected { prefix, .. }) => match res(e) {
-                Some(Res::Deferred(Defer::Field)) => {
-                    through = true;
-                    e = *prefix;
-                }
-                _ => break,
-            },
-            Some(Expr::Apply { prefix, .. }) => {
-                through = true;
-                e = *prefix;
-            }
-            Some(Expr::Attribute { designator, .. }) => {
-                return match designator {
-                    Some(n) if SIGNAL_ATTRIBUTES.contains(&n.as_str()) => Denotes::Object(Object {
-                        class: ObjClass::Signal,
-                        origin: Origin::Implicit,
-                        mode: None,
-                        guarded: false,
-                        key: None,
-                    }),
-                    _ => Denotes::Unknown,
-                };
-            }
-            Some(Expr::External { class, .. }) => return external(*class),
-            _ => return Denotes::Unknown,
-        }
-    }
-    let Some(Res::Def(Def::Decl(k))) = res(e) else {
-        return Denotes::Unknown;
+    let (k, through) = match alias_name(db, project, file, unit_ast, key, &alias) {
+        Ok((k, steps)) => (k, !steps.is_empty()),
+        Err(d) => return d,
     };
     let root = decl_denotes(db, project, &k);
     // A selected or indexed name of an access value denotes the object it
@@ -461,6 +400,113 @@ pub fn alias_query(
         }
     }
     root
+}
+
+/// The path from the object an object alias denotes to the part it names,
+/// through any aliases of aliases (LRM 6.6.2): empty for the whole object.
+/// None when the alias does not lead to a declared object.
+pub(super) fn alias_path(db: &dyn Db, project: Project, alias: &DeclKey) -> Option<Vec<AliasStep>> {
+    let mut k = alias.uninstantiated();
+    let mut path = Vec::new();
+    for _ in 0..16 {
+        let (file, ast, key) = super::split(k.arena);
+        let (root, mut steps) = alias_name(db, project, file, ast, key, &k).ok()?;
+        steps.extend(path);
+        path = steps;
+        match kind_of(db, &root)? {
+            DeclKind::Alias { .. } => k = root.uninstantiated(),
+            _ => return Some(path),
+        }
+    }
+    None
+}
+
+/// One step of the name an object alias aliases, from its root: a record
+/// element, or an index or slice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AliasStep {
+    Element(Name),
+    Index,
+}
+
+/// The declaration at the root of the name an object alias aliases, and
+/// the elements, indexes, slices and dereferences on the way from it; or
+/// what the alias denotes when the name has no such root.
+fn alias_name(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+    alias: &DeclKey,
+) -> Result<(DeclKey, Vec<AliasStep>), Denotes> {
+    let arena = super::join(file, unit_ast, key);
+    let table = crate::resolve::table_query(db, file, unit_ast, key);
+    let Some(d) = table.find(alias) else {
+        return Err(Denotes::Unknown);
+    };
+    let (target, exprs): (ExprId, Vec<Expr>) = match arena {
+        Arena::Unit(u) => {
+            let x = hir::decl_exprs(db, u);
+            match x.decls.get(d.0 as usize) {
+                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
+                _ => return Err(Denotes::Unknown),
+            }
+        }
+        Arena::Body(b) => {
+            let x = hir::body(db, b);
+            match x.decl_data.get(d.0 as usize) {
+                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
+                _ => return Err(Denotes::Unknown),
+            }
+        }
+    };
+    let resolved = ty::narrowed(db, project, arena);
+    let res = |e: ExprId| {
+        resolved.uses.iter().find_map(|u| match &u.site {
+            Site::Expr(a, x) if *a == arena && *x == e => Some(u.res.clone()),
+            _ => None,
+        })
+    };
+    // The prefix chain of the aliased name down to its root.
+    let mut e = target;
+    let mut steps = Vec::new();
+    for _ in 0..64 {
+        match exprs.get(e.0 as usize) {
+            Some(Expr::Name(_)) => break,
+            Some(Expr::Selected { all: true, .. }) => return Err(designated()),
+            Some(Expr::Selected { prefix, suffix, .. }) => match res(e) {
+                Some(Res::Deferred(Defer::Field)) => {
+                    steps.push(suffix.clone().map_or(AliasStep::Index, AliasStep::Element));
+                    e = *prefix;
+                }
+                _ => break,
+            },
+            Some(Expr::Apply { prefix, .. }) => {
+                steps.push(AliasStep::Index);
+                e = *prefix;
+            }
+            Some(Expr::Attribute { designator, .. }) => {
+                return Err(match designator {
+                    Some(n) if SIGNAL_ATTRIBUTES.contains(&n.as_str()) => Denotes::Object(Object {
+                        class: ObjClass::Signal,
+                        origin: Origin::Implicit,
+                        mode: None,
+                        guarded: false,
+                        key: None,
+                    }),
+                    _ => Denotes::Unknown,
+                });
+            }
+            Some(Expr::External { class, .. }) => return Err(external(*class)),
+            _ => return Err(Denotes::Unknown),
+        }
+    }
+    let Some(Res::Def(Def::Decl(k))) = res(e) else {
+        return Err(Denotes::Unknown);
+    };
+    steps.reverse();
+    Ok((k, steps))
 }
 
 fn alias_cycle(
@@ -531,10 +577,10 @@ pub(super) fn mode_word(m: Mode) -> &'static str {
 }
 
 /// One formal parameter of a called subprogram.
-struct Formal {
-    name: Option<Name>,
-    class: ObjClass,
-    mode: Mode,
+pub(super) struct Formal {
+    pub(super) name: Option<Name>,
+    pub(super) class: ObjClass,
+    pub(super) mode: Mode,
 }
 
 impl Engine<'_> {
@@ -756,8 +802,14 @@ impl Engine<'_> {
         }
         let o = match self.denotes(target) {
             // An aggregate target follows the rules of aggregate targets
-            // (DT0321), checked where aggregates are typed.
-            Denotes::Aggregate => return,
+            // (DT0321), checked where aggregates are typed; each signal it
+            // names is updated as a target is.
+            Denotes::Aggregate => {
+                if matches!(kind, StmtKind::SignalAssign { .. }) {
+                    self.aggregate_target_elements(owner, target, true);
+                }
+                return;
+            }
             Denotes::Object(o) => o,
             Denotes::Unknown => return,
             Denotes::Value | Denotes::Other => {
@@ -860,8 +912,12 @@ impl Engine<'_> {
         }
         let o = match self.denotes(target) {
             // An aggregate target follows the rules of aggregate targets
-            // (DT0321), checked where aggregates are typed.
-            Denotes::Aggregate => return,
+            // (DT0321), checked where aggregates are typed; each variable
+            // it names is updated as a target is.
+            Denotes::Aggregate => {
+                self.aggregate_target_elements(owner, target, false);
+                return;
+            }
             Denotes::Object(o) => o,
             Denotes::Unknown => return,
             Denotes::Value | Denotes::Other => {
@@ -909,6 +965,58 @@ impl Engine<'_> {
                     self.ty_name(&t)
                 ),
             );
+        }
+    }
+
+    /// The objects the elements of an aggregate target name are updated as
+    /// a target is: none may be of mode in or linkage (LRM 6.5.2), and a
+    /// signal assignment in a procedure declared outside a process drives
+    /// only signal parameters (LRM 10.5.2.2). An element of another class
+    /// is reported by the rules of aggregate targets (DT0321).
+    fn aggregate_target_elements(&mut self, owner: &Owner, target: ExprId, signal: bool) {
+        let Expr::Aggregate(list) = self.src.expr(target).clone() else {
+            return;
+        };
+        let (class, words) = if signal {
+            (ObjClass::Signal, "a signal assignment")
+        } else {
+            (ObjClass::Variable, "a variable assignment")
+        };
+        for a in &list {
+            let x = a.value;
+            let Denotes::Object(o) = self.denotes(x) else {
+                continue;
+            };
+            if o.class != class {
+                continue;
+            }
+            let name = self.root_name(x);
+            if let Some(m @ (Mode::In | Mode::Linkage)) = o.mode {
+                self.expr_issue(
+                    code::MODE,
+                    x,
+                    format!(
+                        "{name} is {} of mode {}: it cannot be updated by {words} (LRM 6.5.2)",
+                        what(&o),
+                        mode_word(m)
+                    ),
+                );
+                continue;
+            }
+            if signal
+                && owner.kind == Kind::Procedure
+                && !owner.in_process
+                && o.origin != Origin::Parameter
+                && o.origin != Origin::Implicit
+            {
+                self.expr_issue(
+                    code::DRIVER,
+                    x,
+                    format!(
+                        "{name} is not a parameter: a procedure declared outside a process drives only its signal parameters (LRM 10.5.2.2)"
+                    ),
+                );
+            }
         }
     }
 
@@ -1053,7 +1161,7 @@ impl Engine<'_> {
 
     /// The formal parameters of a subprogram declaration, with their class
     /// and mode (LRM 4.2.2.1).
-    fn formals(&mut self, k: &DeclKey) -> Vec<Formal> {
+    pub(super) fn formals(&mut self, k: &DeclKey) -> Vec<Formal> {
         let base = k.uninstantiated();
         let (file, ast, key) = super::split(base.arena);
         let table = crate::resolve::table_query(self.db, file, ast, key);
