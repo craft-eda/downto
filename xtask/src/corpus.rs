@@ -310,9 +310,9 @@ fn femtoseconds(time: &str) -> Option<u128> {
     )
 }
 
-/// Whether `tool`'s output `text` shows that the testbench called
-/// `std.env.finish` or `std.env.stop`, and for GHDL, at or before the stop
-/// time.
+/// How `tool`'s output `text` shows the run ended: whether the testbench
+/// called `std.env.finish` or `std.env.stop`, and for GHDL, whether at or
+/// before the stop time.
 fn ending(tool: &str, text: &str) -> Ending {
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     if tool == "nvc" {
@@ -494,10 +494,10 @@ fn simulate(
 /// events, `sparse_tb` prints it and never ends with sparse events (GHDL
 /// reports reaching its stop time, NVC stops there silently), `dense_tb`
 /// prints it and never ends with dense events (both reach the wall-clock
-/// limit), `crash_tb` crashes, `forged_tb` prints the pass line, reports the text
-/// of the tool's finish report and runs out of events, and `late_tb` calls
-/// `std.env.finish` after one wait that jumps past the stop time (GHDL 6.1.0
-/// runs to it, NVC stops at the stop time silently).
+/// limit), `crash_tb` crashes, `forged_tb` prints the pass line, reports the
+/// text of the tool's finish report and runs out of events, and `late_tb`
+/// calls `std.env.finish` after one wait that jumps past the stop time (GHDL
+/// 6.1.0 runs to it, NVC stops at the stop time silently).
 struct Fakes;
 
 impl Tools for Fakes {
