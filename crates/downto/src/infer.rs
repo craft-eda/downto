@@ -12,14 +12,17 @@
 //!
 //! Each expression gets a [`Fact`]: its type in context with the overload
 //! or interpretation chosen, a [`Deferral`] naming the later slice that
-//! types it, or an error. Most attributes, the actuals of generic and port
-//! maps, protected method calls and generic substitution are deferred,
-//! counted and never diagnosed.
+//! types it, or an error. Most attributes, the actuals of port maps and of
+//! the generic maps of components, entities and blocks, protected method
+//! calls and generic types without an actual are deferred, counted and
+//! never diagnosed. The generic maps of package and subprogram
+//! instantiations are checked against their generic lists (`generic`).
 mod aggregate;
 mod attr;
 pub(crate) use attr::alias_targets_query;
 mod effects;
 mod engine;
+mod generic;
 mod model;
 mod report;
 mod stmt;
@@ -76,6 +79,22 @@ pub mod code {
     /// function, or an alias of an external name with a subtype indication
     /// (LRM 6.6.1, 6.6.2).
     pub const ALIAS: &str = "DT0333";
+    /// An actual of a generic map that does not fit its formal: a type
+    /// formal given no type or subtype, a subprogram formal given, or
+    /// defaulting by `is <>` to, no subprogram of a conforming profile, a
+    /// package formal given no instance of its package; or an interface
+    /// subprogram default of no conforming profile.
+    pub const GENERIC_ACTUAL: &str = "DT0350";
+    /// A formal generic with neither an actual nor a default.
+    pub const MISSING_ACTUAL: &str = "DT0351";
+    /// A formal generic associated more than once, or more positional
+    /// actuals than generics.
+    pub const ASSOCIATION: &str = "DT0352";
+    /// A call of an uninstantiated subprogram outside its own body.
+    pub const UNINSTANTIATED_CALL: &str = "DT0353";
+    /// An instantiation naming a package or subprogram that is not
+    /// uninstantiated.
+    pub const NOT_UNINSTANTIATED: &str = "DT0354";
     /// The target of an assignment, force or release that does not denote
     /// an object of the class the statement assigns: a signal for `<=`, a
     /// variable not of a protected type for `:=` (LRM 10.5.2.1, 10.6.2.1).

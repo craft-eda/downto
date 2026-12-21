@@ -210,7 +210,7 @@ fn narrow(
 ) -> Option<Res> {
     let ov: Arc<Overloads> = hide_by_profile(db, project, name, candidates);
     let mut decls: HashSet<&DeclKey> = HashSet::new();
-    let mut types: HashSet<&DeclKey> = HashSet::new();
+    let mut types: HashSet<&Ty> = HashSet::new();
     // The deepest region declaring a visible predefined operation, and
     // whether one is declared around the place at all.
     let mut implicit_depth: Option<u32> = None;
@@ -219,13 +219,12 @@ fn narrow(
             Overload::Decl(k) => {
                 decls.insert(k);
             }
-            Overload::Implicit(Ty::Decl(k), _) => {
-                types.insert(k);
+            Overload::Implicit(t, _) => {
+                types.insert(t);
                 if let Visibility::Direct(d) = e.visibility {
                     implicit_depth = implicit_depth.max(Some(d));
                 }
             }
-            Overload::Implicit(..) => {}
         }
     }
     let others: HashSet<&Def> = ov.other.iter().collect();
@@ -243,7 +242,9 @@ fn narrow(
     let kept: Vec<Def> = defs
         .iter()
         .filter(|d| match d {
-            Def::Implicit(k) => types.contains(k),
+            // A generic type seen through an instance has the operations of
+            // its actual (LRM 6.5.3).
+            Def::Implicit(k) => types.contains(&super::implicit::implicit_type(db, project, k)),
             Def::Decl(k) if decls.contains(k) => true,
             _ => others.contains(d) && !hidden_other(d),
         })

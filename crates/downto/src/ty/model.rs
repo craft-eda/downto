@@ -324,7 +324,8 @@ pub enum Untyped {
     /// The bounds of a range type definition do not tell an integer type
     /// from a floating type without expression typing.
     Bounds,
-    /// Generic substitution: a subprogram instance.
+    /// A subprogram instance whose uninstantiated subprogram has a generic
+    /// type without an actual.
     Generic,
     /// The declaration depends on itself through other units.
     Cycle,

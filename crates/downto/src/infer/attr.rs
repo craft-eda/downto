@@ -918,7 +918,7 @@ impl Engine<'_> {
         }
         let mut matched = HashSet::new();
         for def in &defs {
-            match self.profile_of(def) {
+            match self.def_signature(def) {
                 Some(p) if p == want => {
                     matched.insert(def.clone());
                 }
@@ -1430,7 +1430,7 @@ impl Engine<'_> {
     /// The profile of an overloadable named entity, for a signature to
     /// match: a subprogram, an alias of one, or an enumeration literal,
     /// whose profile is that of a function without parameters (LRM 4.5.3).
-    fn profile_of(&mut self, def: &Def) -> Option<ty::Signature> {
+    fn def_signature(&mut self, def: &Def) -> Option<ty::Signature> {
         let Def::Decl(k) = def else { return None };
         match ty::decl_type(self.db, self.project, k) {
             DeclTy::Subprogram(p) => Some(p.signature()),
@@ -1564,7 +1564,7 @@ impl Engine<'_> {
                 let mut matched = Vec::new();
                 let mut unknown = false;
                 for def in &defs {
-                    match self.profile_of(def) {
+                    match self.def_signature(def) {
                         Some(p) if p == want => matched.push(def.clone()),
                         Some(_) => {}
                         None => unknown = true,
@@ -1858,7 +1858,7 @@ impl Engine<'_> {
             return;
         }
         let [def] = defs.as_slice() else { return };
-        let Some(profile) = self.profile_of(def) else {
+        let Some(profile) = self.def_signature(def) else {
             return;
         };
         let op = text.trim_matches('"').to_ascii_lowercase();

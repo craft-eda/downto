@@ -174,25 +174,10 @@ pub fn procedure_bodies_query(
 }
 
 /// The uninstantiated procedure a procedure instance names (LRM 4.4), as
-/// name resolution found it.
+/// typing chose it: by its signature among homographs, and seen through
+/// the package instance it is named through.
 fn uninstantiated_procedure(db: &dyn Db, project: Project, key: &DeclKey) -> Option<DeclKey> {
-    let (file, ast, k) = super::split(key.arena);
-    let d = crate::resolve::table_query(db, file, ast, k).find(key)?;
-    let data = match key.arena {
-        Arena::Unit(u) => hir::decl_exprs(db, u).decls.get(d.0 as usize).cloned(),
-        Arena::Body(b) => hir::body(db, b).decl_data.get(d.0 as usize).cloned(),
-    };
-    let Some(hir::DeclData::Subprogram {
-        uninstantiated: Some(e),
-        ..
-    }) = data
-    else {
-        return None;
-    };
-    match resolution(db, project, key.arena).remove(&e) {
-        Some(Res::Def(Def::Decl(g))) => Some(g),
-        _ => None,
-    }
+    crate::ty::instantiated_subprogram(db, project, key)
 }
 
 /// The summary of a procedure body (see [`Effects`]).
@@ -364,9 +349,11 @@ fn resolution(db: &dyn Db, project: Project, arena: Arena) -> HashMap<ExprId, Re
     res
 }
 
-/// The procedure a call statement calls: as typing chose it, or, for a
-/// procedure instance, whose calls typing defers, as name resolution found
-/// it.
+/// The procedure a call statement calls: as typing chose it, or, when
+/// typing did not settle the call, the one procedure name resolution found.
+/// A procedure instance is followed so whatever its call's fact; an
+/// ordinary procedure only when typing deferred the call, as a call typing
+/// rejected may name another.
 fn callee(
     db: &dyn Db,
     fact: Option<&Fact>,
@@ -383,17 +370,15 @@ fn callee(
         Expr::Apply { prefix, .. } => *prefix,
         _ => e,
     };
-    match res.get(&name) {
-        Some(Res::Def(Def::Decl(k)))
-            if matches!(
-                stmt::kind_of(db, k),
-                Some(DeclKind::Subprogram {
-                    function: false,
-                    form: SubprogramForm::Instance,
-                    ..
-                })
-            ) =>
-        {
+    let Some(Res::Def(Def::Decl(k))) = res.get(&name) else {
+        return None;
+    };
+    match stmt::kind_of(db, k) {
+        Some(DeclKind::Subprogram {
+            function: false,
+            form,
+            ..
+        }) if form == SubprogramForm::Instance || matches!(fact, Some(Fact::Deferred(_))) => {
             Some(k.clone())
         }
         _ => None,

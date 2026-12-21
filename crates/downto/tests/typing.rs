@@ -298,6 +298,11 @@ const TYPES_CAUGHT: &[&str] = &[
     "force-misuse-variable-target",
     "generic-map-mismatch-component-formal",
     "generic-map-mismatch-unknown-formal",
+    "generic-package-misuse-generic-value-wrong-type",
+    "generic-package-misuse-missing-actual",
+    "generic-package-misuse-not-generic",
+    "generic-package-misuse-subprogram-actual",
+    "generic-package-misuse-type-actual-object",
     "generic-package-misuse-unknown-formal",
     "generic-package-misuse-use-uninstantiated",
     "guard-misuse-disconnect-delay-type",
@@ -320,6 +325,7 @@ const TYPES_CAUGHT: &[&str] = &[
     "matching-op-misuse-mixed-bit-std",
     "matching-op-misuse-ordering-vector",
     "matching-op-misuse-while-condition-real",
+    "missing-generic-actual-package-instance",
     "no-matching-operator-bit-and-logic",
     "no-matching-operator-logic-and-boolean",
     "no-matching-operator-mixed-signedness",
@@ -966,6 +972,88 @@ fn package_chains_type_in_linear_work() {
             "{n}: {runs:?}"
         );
     }
+}
+
+/// An instance of a generic package is typed by substitution: the
+/// uninstantiated package and its body are typed once whatever the number
+/// of instances, and each instance costs one query for its actuals and one
+/// per member its users name. Prints the cost of typing a design that
+/// uses IEEE.FIXED_PKG.
+#[test]
+fn instances_are_typed_by_substitution() {
+    const GENERIC: &str = "package ring_gpkg is
+  generic (type element_t; DEPTH : positive; function \"+\"(l, r : element_t) return element_t is <>);
+  type ring_t is array (0 to DEPTH - 1) of element_t;
+  function first(r : ring_t) return element_t;
+  function sum(r : ring_t) return element_t;
+end package;
+package body ring_gpkg is
+  function first(r : ring_t) return element_t is
+  begin
+    return r(0);
+  end function;
+  function sum(r : ring_t) return element_t is
+    variable acc : element_t := r(0);
+  begin
+    for i in 1 to DEPTH - 1 loop
+      acc := acc + r(i);
+    end loop;
+    return acc;
+  end function;
+end package body;
+";
+    let runs_for = |n: usize| {
+        let mut user = String::from("entity e is end;\narchitecture a of e is\n");
+        for i in 0..n {
+            user.push_str(&format!(
+                "  package p{i} is new work.ring_gpkg generic map (element_t => integer, DEPTH => {});\n  \
+                 signal r{i} : p{i}.ring_t;\n  constant c{i} : integer := p{i}.sum(r{i}) + p{i}.first(r{i});\n",
+                i + 2
+            ));
+        }
+        user.push_str("begin\nend;\n");
+        let s = session(&[("g.vhd", "work", GENERIC), ("u.vhd", "work", &user)]);
+        s.take_executions();
+        let report = s.exprs(false, &[]);
+        assert!(
+            report.types.diagnostics.is_empty(),
+            "{:?}",
+            report.types.diagnostics
+        );
+        assert_eq!(report.metrics.deferred_total(), 0, "{:?}", report.metrics);
+        s.take_executions()
+    };
+    let one = runs_for(1);
+    let eight = runs_for(8);
+    for q in ["arena_types", "infer_arena"] {
+        assert_eq!(one.get(q), eight.get(q), "{q}: {one:?} {eight:?}");
+    }
+    assert_eq!(eight.get("instance_types"), Some(&8), "{eight:?}");
+    let per = |r: &BTreeMap<&str, usize>| r.get("decl_type").copied().unwrap_or(0);
+    assert!(per(&eight) - per(&one) <= 7 * 12, "{one:?} {eight:?}");
+
+    let user = "library ieee; use ieee.fixed_pkg.all;
+entity f is end;
+architecture a of f is
+  constant x : sfixed(3 downto -4) := to_sfixed(1.5, 3, -4);
+  constant y : sfixed(4 downto -4) := x + x;
+  constant z : real := to_real(y);
+begin
+end;
+";
+    let s = session(&[("f.vhd", "work", user)]);
+    s.take_executions();
+    let start = std::time::Instant::now();
+    let report = s.exprs(false, &[]);
+    let elapsed = start.elapsed();
+    assert!(
+        report.types.diagnostics.is_empty(),
+        "{:?}",
+        report.types.diagnostics
+    );
+    let runs = s.take_executions();
+    println!("fixed_pkg user: {elapsed:?} {runs:?}");
+    assert_eq!(runs.get("instance_types"), Some(&1), "{runs:?}");
 }
 
 /// Hiding by profile looks up each candidate's homographs once: an

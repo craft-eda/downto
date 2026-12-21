@@ -153,6 +153,11 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
 /// The exports of the uninstantiated package `inner` as seen through the
 /// instance or interface package `c`.
 fn instantiate(db: &dyn Db, project: Project, c: &Container, inner: &Container) -> Exports {
+    // A package that is not generic cannot be instantiated (LRM 4.9); the
+    // type stage reports it, and nothing is selected from the instance.
+    if !generic_package(db, inner) {
+        return broken().unwrap_or_default();
+    }
     let depth = match inner {
         Container::Unit(_) => 0,
         Container::Decl(k) => k.region.len() as u32 + 1,
@@ -162,6 +167,56 @@ fn instantiate(db: &dyn Db, project: Project, c: &Container, inner: &Container) 
         depth,
     });
     seen_through((*exports(db, project, inner.clone())).clone(), &instance)
+}
+
+/// Whether a package unit is uninstantiated: it has a generic list and no
+/// generic map (LRM 4.7).
+pub(super) fn uninstantiated_unit(db: &dyn Db, u: crate::index::UnitSource) -> bool {
+    unit_kind(db, u) == Some(UnitKind::Package)
+        && generic_package(db, &Container::Unit(u))
+        && !items(db, Arena::Unit(u))
+            .tree()
+            .has_generic_map(ItemTree::ROOT)
+}
+
+/// Whether a package declared in another region is uninstantiated: it has
+/// a generic list and no generic map (LRM 4.7).
+pub(super) fn uninstantiated_decl(db: &dyn Db, k: &super::DeclKey) -> bool {
+    let base = k.uninstantiated();
+    let t = table(db, base.arena);
+    let it = items(db, base.arena);
+    let Some(d) = t.find(&base) else {
+        return false;
+    };
+    let tree = it.tree();
+    let decl = tree.decl(d);
+    matches!(decl.kind, DeclKind::Package { generic: true })
+        && decl.region.is_some_and(|r| !tree.has_generic_map(r))
+}
+
+/// Whether a package has a generic list.
+fn generic_package(db: &dyn Db, c: &Container) -> bool {
+    match c {
+        Container::Unit(u) => {
+            let it = items(db, Arena::Unit(*u));
+            let tree = it.tree();
+            tree.regions.first().is_some_and(|root| {
+                root.entries.iter().any(|e| {
+                    matches!(e.kind, EntryKind::Interface(l)
+                        if tree.region(l).owner
+                            == crate::hir::Owner::Interface(crate::hir::ListKind::Generic))
+                })
+            })
+        }
+        Container::Decl(k) => {
+            let base = k.uninstantiated();
+            let t = table(db, base.arena);
+            let it = items(db, base.arena);
+            t.find(&base).is_none_or(|d| {
+                !matches!(it.tree().decl(d).kind, DeclKind::Package { generic: false })
+            })
+        }
+    }
 }
 
 /// Mark the declarations of an uninstantiated package as seen through an

@@ -1,6 +1,6 @@
 //! Resolution of every name use of a unit's declarations and of each body.
 use super::data::{Exprs, Items, exprs, items, name_path, stub, unit_kind};
-use super::imports::{conflict_message, region_imports};
+use super::imports::{conflict_message, region_imports, uninstantiated_decl, uninstantiated_unit};
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
 };
@@ -2508,6 +2508,17 @@ impl<'a> Walker<'a> {
                 self.record(site, s, Res::Deferred(Defer::Field));
                 Den::Value
             }
+            Den::Defs(defs) if self.outside_uninstantiated(&defs, f) => {
+                self.record(site.clone(), s, Res::Unresolved);
+                self.issue(
+                    code::NOT_SELECTABLE,
+                    site,
+                    format!(
+                        "{s} is declared in an uninstantiated package, which makes nothing visible outside itself (LRM 4.7)"
+                    ),
+                );
+                Den::Silent
+            }
             Den::Defs(defs) => {
                 let frames = chain(self.db, self.project, f);
                 match select(self.db, self.project, &frames, &defs, s) {
@@ -2553,6 +2564,39 @@ impl<'a> Walker<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// Whether `defs` is an uninstantiated package and the place `f` lies
+    /// outside it: outside its declaration and its body (LRM 4.7). A
+    /// library unit's package and body are design units of their own; a
+    /// nested package encloses the place when a region around the place,
+    /// in its design unit or its secondary units, lies within the package
+    /// or within its body.
+    fn outside_uninstantiated(&self, defs: &[Def], f: Frame) -> bool {
+        let same_unit = |a: UnitSource, b: UnitSource| match (
+            super::unit_id(self.db, a),
+            super::unit_id(self.db, b),
+        ) {
+            (Some(x), Some(y)) => x.library == y.library && x.primary == y.primary,
+            _ => true,
+        };
+        match defs {
+            [Def::Unit(u)] if uninstantiated_unit(self.db, *u) => !same_unit(*u, self.arena.unit()),
+            [Def::Decl(k)] if uninstantiated_decl(self.db, k) => {
+                let base = k.uninstantiated();
+                let unit = base.arena.unit();
+                let depth = base.region.len();
+                !super::scope::enclosing(self.db, f.scope)
+                    .iter()
+                    .any(|(arena, path)| {
+                        same_unit(arena.unit(), unit)
+                            && path.len() > depth
+                            && path[..depth] == base.region[..]
+                            && matches!(&path[depth], super::RegionSeg::Decl(n, _) if *n == base.name)
+                    })
+            }
+            _ => false,
         }
     }
 

@@ -225,6 +225,7 @@ DT-04	edits_inside_a_body_retype_only_its_expressions
 DT-06	corpus_expressions_type_cleanly
 DT-05	bundled_expressions_type_cleanly
 DT-04	types_stage_reject_cases_are_diagnosed_at_their_defect
+DT-04	instances_are_typed_by_substitution
 DT-06	long_expressions_type_on_a_small_stack
 DT-04	overload_table
 DT-04	api::tests::an_unknown_operand_defers_its_whole_context
