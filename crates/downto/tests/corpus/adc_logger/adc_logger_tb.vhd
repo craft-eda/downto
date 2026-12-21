@@ -11,7 +11,7 @@ end entity adc_logger_tb;
 architecture sim of adc_logger_tb is
   constant VREF : voltage := 3 V + 300 mV;
   constant HOT  : celsius := 97.5;
-  constant COLD : celsius := celsius'base'low + 300.0;
+  constant COLD : celsius := celsius'low + 300.0;
 
   signal clk     : std_ulogic := '0';
   signal rst     : std_ulogic := '1';

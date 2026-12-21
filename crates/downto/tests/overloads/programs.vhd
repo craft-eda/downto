@@ -625,9 +625,9 @@ end;
 -- ROW: 0 @15 => std.standard.integer (from universal_integer)
 -- ROW: '1' @1 => std.standard.bit via std.standard.'1'[1]
 -- ROW: vp'length => std.standard.integer (from universal_integer) attribute length
--- DEFERRED: vp.all'length
--- DEFERRED: vp.all
--- DEFERRED: vp @4
+-- ROW: vp.all'length => std.standard.integer (from universal_integer) attribute length
+-- ROW: vp.all => std.standard.bit_vector dereference
+-- ROW: vp @4 => work.e3(rtl).vec_ptr
 -- ROW: my_int(i) => work.e3(rtl).my_int conversion
 -- ROW: integer(m) + integer(3.7) => std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- ROW: integer(m) => std.standard.integer conversion

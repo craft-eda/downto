@@ -589,7 +589,7 @@ fn decl_word(kind: &DeclKind) -> &'static str {
         DeclKind::InterfaceType => "generic-type",
         DeclKind::InterfaceSubprogram { .. } => "generic-subprogram",
         DeclKind::InterfacePackage { .. } => "generic-package",
-        DeclKind::GroupTemplate => "group-template",
+        DeclKind::GroupTemplate { .. } => "group-template",
         DeclKind::Group => "group",
         DeclKind::Disconnection => "disconnection",
         DeclKind::ConfigurationSpec { .. } => "configuration-specification",

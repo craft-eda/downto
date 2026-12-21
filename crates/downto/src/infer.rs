@@ -19,6 +19,7 @@
 //! instantiations are checked against their generic lists (`generic`).
 mod aggregate;
 mod attr;
+pub(crate) use attr::alias_targets_query;
 mod effects;
 mod engine;
 mod generic;
@@ -61,6 +62,23 @@ pub mod code {
     /// A character or string literal with a character that is not a
     /// literal of the required type.
     pub const LITERAL: &str = "DT0318";
+    /// A predefined attribute applied to a prefix or with a parameter it is
+    /// not defined for, or a user-defined attribute of an element or slice
+    /// (LRM 8.6, 16.2).
+    pub const ATTRIBUTE: &str = "DT0330";
+    /// An attribute specification that decorates a named entity twice,
+    /// follows an `others` or `all` specification of its attribute and
+    /// class, is placed outside the declarative part of the entity, or
+    /// whose signature matches no subprogram or literal (LRM 7.2).
+    pub const SPECIFICATION: &str = "DT0331";
+    /// A group whose constituents do not fit its template, or a template
+    /// with a box before its last entry (LRM 6.9, 6.10).
+    pub const GROUP: &str = "DT0332";
+    /// An alias of a label, loop or generate parameter, a character
+    /// literal alias of no enumeration literal, an operator alias of no
+    /// function, or an alias of an external name with a subtype indication
+    /// (LRM 6.6.1, 6.6.2).
+    pub const ALIAS: &str = "DT0333";
     /// An actual of a generic map that does not fit its formal: a type
     /// formal given no type or subtype, a subprogram formal given, or
     /// defaulting by `is <>` to, no subprogram of a conforming profile, a

@@ -151,9 +151,20 @@ pub struct Inferred {
     /// discrete range only expression typing tells.
     pub parameters: Vec<(DeclId, Ty)>,
     pub issues: Vec<Issue>,
+    /// Diagnostics of declarations rather than expressions: attribute
+    /// specifications, groups and aliases, at the declaration's name.
+    pub decl_issues: Vec<DeclIssue>,
     /// Diagnostics of the statement rules that belong to a whole
     /// statement rather than one of its expressions.
     pub stmt_issues: Vec<StmtIssue>,
+}
+
+/// An offset-free diagnostic of a declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeclIssue {
+    pub code: &'static str,
+    pub decl: DeclId,
+    pub message: String,
 }
 
 /// Counts of expression typing.

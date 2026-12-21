@@ -643,10 +643,20 @@ impl<'a> Lower<'a> {
                 self.interfaces(r, node);
             }
             K::GroupTemplateDeclaration => {
+                let entries = node
+                    .children()
+                    .filter(|n| n.kind() == K::EntityClassEntry)
+                    .map(|e| {
+                        (
+                            e.child_tokens().find_map(|t| entity_class(t.kind())),
+                            e.child_tokens().any(|t| t.kind() == Kind::Box),
+                        )
+                    })
+                    .collect();
                 self.decl(
                     region,
                     defining_name(node),
-                    DeclKind::GroupTemplate,
+                    DeclKind::GroupTemplate { entries },
                     src,
                     0,
                     DeclData::None,

@@ -122,9 +122,27 @@ pub fn report(
                 for f in &inferred.facts {
                     metrics.count(f);
                 }
-                for issue in &inferred.issues {
-                    let span = r.span(&map, issue.expr);
-                    let d = Diagnostic::error(issue.code, span, issue.message.clone());
+                let decl_issues = inferred.decl_issues.iter().map(|i| {
+                    let (file, ast, key) = super::split(arena);
+                    let span = resolve::table_query(db, file, ast, key)
+                        .key(i.decl)
+                        .and_then(|k| resolve::decl_span(db, k))
+                        .unwrap_or(Span {
+                            source: r.file,
+                            range: 0..0,
+                        });
+                    (i.code, span, &i.message)
+                });
+                let expr_issues = inferred
+                    .issues
+                    .iter()
+                    .map(|i| (i.code, r.span(&map, i.expr), &i.message));
+                for (code, span, message) in expr_issues
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .chain(decl_issues)
+                {
+                    let d = Diagnostic::error(code, span, message.clone());
                     // An expression the parser could not take whole was
                     // reported by the parser.
                     let syntax = out.types.diagnostics.iter().any(|(p, x)| {

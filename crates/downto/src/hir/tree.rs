@@ -616,7 +616,11 @@ pub enum DeclKind {
     InterfacePackage {
         actuals: PackageActuals,
     },
-    GroupTemplate,
+    /// The entity class of each entry, and whether a box follows it (LRM
+    /// 6.9).
+    GroupTemplate {
+        entries: Vec<(Option<EntityClass>, bool)>,
+    },
     Group,
     /// `disconnect`: declares nothing.
     Disconnection,
