@@ -9,13 +9,13 @@
 //! The items of STD.STANDARD are looked up once per project; an item of
 //! STD_LOGIC_1164 is recognised from its own declaration, so a design that
 //! never names library IEEE never has to index it.
-use crate::base::Name;
+use crate::base::{FastMap, Name};
 use crate::db::{Db, Project};
 use crate::hir::{DeclKind, ItemTree, TypeKind};
 use crate::index::UnitKind;
 use crate::index::{Expect, UnitLookup, lookup_unit};
 use crate::resolve::{Arena, DeclKey, table_query, unit_id};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// A predefined declaration the analyser needs to know.
@@ -73,7 +73,7 @@ const STD_LOGIC_1164: &[(Lang, &str)] = &[
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LangItems {
     pub items: BTreeMap<Lang, DeclKey>,
-    pub by_key: HashMap<(Arena, Name), Lang>,
+    pub by_key: FastMap<(Arena, Name), Lang>,
 }
 
 impl LangItems {

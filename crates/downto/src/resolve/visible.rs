@@ -7,11 +7,11 @@ use super::imports::{
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, table};
 use super::{Arena, DeclKey, Def, Pos, ScopeId};
-use crate::base::Name;
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
 use crate::hir::{BodyId, DeclId, DeclKind, ItemTree, Owner, Src};
 use crate::index::{Expect, UnitKind, UnitLookup, lookup_unit};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The declarations a simple name may denote at a place, by how they became
@@ -547,7 +547,7 @@ pub(crate) fn drop_completions(db: &dyn Db, defs: &mut Vec<Def>) {
         })
         .collect();
     // Specifications by kind and parameter names.
-    let specs: HashSet<(bool, &[Option<Name>])> = shapes
+    let specs: FastSet<(bool, &[Option<Name>])> = shapes
         .iter()
         .flatten()
         .filter(|s| !s.body)
@@ -1013,7 +1013,7 @@ pub fn imported_query(
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Providers {
     /// Indices of the clauses that can make each name visible, in order.
-    by_name: HashMap<Name, Vec<u32>>,
+    by_name: FastMap<Name, Vec<u32>>,
     /// Clauses that can make any name visible: `use lib.all` and clauses
     /// that did not resolve.
     any: Vec<u32>,
@@ -1153,7 +1153,7 @@ pub(crate) fn dedup(defs: &mut Vec<Def>) {
     if defs.len() < 2 {
         return;
     }
-    let mut seen: HashSet<Def> = HashSet::with_capacity(defs.len());
+    let mut seen: FastSet<Def> = FastSet::with_capacity_and_hasher(defs.len(), Default::default());
     defs.retain(|d| seen.insert(d.clone()));
 }
 
