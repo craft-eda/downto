@@ -131,6 +131,14 @@ pub struct Issue {
     pub message: String,
 }
 
+/// An offset-free diagnostic of a statement rule, placed at the statement.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StmtIssue {
+    pub code: &'static str,
+    pub stmt: crate::hir::StmtId,
+    pub message: String,
+}
+
 /// The typing of every expression of an arena.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Inferred {
@@ -143,6 +151,9 @@ pub struct Inferred {
     /// discrete range only expression typing tells.
     pub parameters: Vec<(DeclId, Ty)>,
     pub issues: Vec<Issue>,
+    /// Diagnostics of the statement rules that belong to a whole
+    /// statement rather than one of its expressions.
+    pub stmt_issues: Vec<StmtIssue>,
 }
 
 /// Counts of expression typing.
