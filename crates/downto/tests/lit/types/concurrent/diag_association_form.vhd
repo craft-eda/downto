@@ -4,6 +4,7 @@
 -- the first two instances and accepts the third; GHDL 6.1.0 rejects the
 -- first and third and stops with an internal error on the second.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
+-- CHECK-NOT: error
 -- CHECK: t.vhd:656..669: error[DT0368]: port i is of mode in: a formal part may convert only a formal of mode out, inout, buffer or linkage (LRM 6.5.7.1)
 -- CHECK-NEXT: t.vhd:726..739: error[DT0368]: the formal part of port o converts it, so its actual cannot be open (LRM 6.5.7.1)
 -- CHECK-NEXT: t.vhd:809..812: error[DT0368]: port r is associated individually, so none of its associations may be open (LRM 6.5.7.1)

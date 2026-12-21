@@ -1,7 +1,9 @@
 -- Actuals that the port rules allow (LRM 6.5.6.3, 6.5.7.3): expressions
 -- for ports of mode in, open, a buffer port for a formal of mode out, a
--- port of any mode for a formal of mode linkage, and static names built
--- from a generate parameter. NVC 1.23.1 and GHDL 6.1.0 accept it.
+-- port of any mode for a formal of mode linkage, also of a block, and
+-- static names built from a generate parameter. Associating a port of mode
+-- linkage with a formal of mode linkage does not read it (LRM 6.5.2). NVC
+-- 1.23.1 and GHDL 6.1.0 accept it.
 -- RUN: downto types t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.top(a) architecture t.vhd
 -- CHECK-NOT: error
@@ -34,6 +36,12 @@ begin
   u3 : entity work.sub port map (i => pi, o => pb, b => pb, io => pio, l => pi, w => open);
   u4 : entity work.sub port map (i => pio, o => po, b => open, io => open, l => pl, w => open);
   -- A static name of a generate parameter's element.
+  -- A block port of mode linkage takes a port of mode linkage.
+  b1 : block is
+    port (bl : linkage bit; bi : in bit);
+    port map (bl => pl, bi => pio);
+  begin
+  end block;
   g1 : for k in 0 to 1 generate
     u : entity work.sub port map (i => v(k), o => v(k + 2), b => open, io => open, l => open, w => open);
   end generate;

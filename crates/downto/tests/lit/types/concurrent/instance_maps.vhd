@@ -4,7 +4,7 @@
 -- actual part, open, positional actuals and defaults (LRM 6.5.6, 6.5.7).
 -- NVC 1.23.1 and GHDL 6.1.0 accept it.
 -- RUN: downto types t.vhd 2>&1 | FileCheck %s
--- CHECK: work.e(a) architecture t.vhd
+-- CHECK: work.sub(a) architecture t.vhd
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package p is

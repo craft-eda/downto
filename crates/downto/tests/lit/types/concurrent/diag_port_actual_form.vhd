@@ -2,6 +2,7 @@
 -- a static signal name or open (LRM 6.5.6.3, 6.5.7.3). NVC 1.23.1 and GHDL
 -- 6.1.0 reject each instance.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
+-- CHECK-NOT: error
 -- CHECK: t.vhd:335..336: error[DT0365]: c is a constant: the actual of port o of mode out must be a signal (LRM 6.5.7.3, 6.5.6.3)
 -- CHECK-NEXT: t.vhd:409..416: error[DT0365]: port o is of mode out: only a port of mode in can be associated with an expression, so its actual must be a static signal name or open (LRM 6.5.6.3)
 -- CHECK-NEXT: t.vhd:489..493: error[DT0365]: this name of signal v is not static, as n is a signal: the actual of port o of mode out must be a static signal name (LRM 6.5.6.3)

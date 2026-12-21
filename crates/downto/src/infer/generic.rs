@@ -19,7 +19,8 @@
 //!   default expression, a subprogram its interface subprogram default; a
 //!   type or package has none.
 //!
-//! Generic maps of entities, components and blocks stay deferred.
+//! The generic maps of entities, components and blocks are checked in
+//! [`super::conc`], which uses the rules for the kinds of actuals here.
 use super::code;
 use super::engine::{Engine, Want};
 use super::model::Deferral;

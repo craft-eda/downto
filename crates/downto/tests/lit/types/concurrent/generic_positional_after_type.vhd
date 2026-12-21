@@ -2,7 +2,7 @@
 -- other generics (LRM 6.5.3, 6.5.7.2). GHDL 6.1.0 accepts it; NVC 1.23.1
 -- takes the second actual for an implicit "=" of the type and rejects it.
 -- RUN: downto types t.vhd 2>&1 | FileCheck %s
--- CHECK: work.e(a) architecture t.vhd
+-- CHECK: work.sub(a) architecture t.vhd
 -- CHECK-NOT: error
 -- FILE: t.vhd
 entity sub is

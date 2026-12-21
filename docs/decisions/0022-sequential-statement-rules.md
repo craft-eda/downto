@@ -10,7 +10,7 @@ Alternatives:
 
 Decision:
 
-- The rules run in `infer_arena` after the expressions of each statement are typed, in process and subprogram bodies. Concurrent statements are left to the slice that types them; the rules are written so it can apply them.
+- The rules run in `infer_arena` after the expressions of each statement are typed, in process and subprogram bodies, and in concurrent statements as [0026](0026-concurrent-statements-and-associations.md) decides.
 - What a name denotes follows its resolution: the declaration's class (constant, signal, variable or file), its origin (an object declaration, shared variable, generic, port, parameter, loop or generate parameter) and mode. An element or slice denotes a part of its prefix's object, and a selected or indexed name of an access value, or `.all`, denotes a variable (LRM 5.4.1). An object alias denotes the object it names (LRM 6.6.2), followed by a query keyed by the alias. A name whose declaration or interpretation typing does not know is never diagnosed.
 - The rules, each diagnosed once at its statement or expression:
   - DT0335: the target of a signal assignment, force or release denotes a signal (LRM 10.5.2.1); the target of a variable assignment denotes a variable (LRM 10.6.2.1), not of a protected type. A loop or generate parameter is a constant (LRM 6.4.2.2, 10.10). An aggregate target of either follows the rules of aggregate targets (DT0321), checked where aggregates are typed.
@@ -41,4 +41,4 @@ Consequences:
 
 - `downto types` reports DT0335 to DT0345. Every corpus design and the bundled STD and IEEE units still type with no diagnostic.
 - An edit inside a procedure body reaches the rules of its callers only through its summary, which backdates; an edit of an alias declaration reaches typing only through the object it denotes. A test pins the recomputation counts.
-- The concurrent slice applies the same rules to concurrent assignments, procedure calls and processes' equivalents.
+- [0026](0026-concurrent-statements-and-associations.md) applies the same rules to concurrent signal assignments and procedure calls.

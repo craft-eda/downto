@@ -3,6 +3,7 @@
 -- accepts the first instance and rejects the other two; GHDL 6.1.0 does
 -- not parse inertial in an association.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
+-- CHECK-NOT: error
 -- CHECK: t.vhd:307..308: error[DT0365]: port o is of mode out: only a port of mode in can be associated with an expression, inertial or not (LRM 6.5.6.3)
 -- CHECK-NEXT: t.vhd:361..362: error[DT0368]: inertial may appear only in a port map (LRM 6.5.7.1)
 -- CHECK-NOT: error

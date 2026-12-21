@@ -42,6 +42,7 @@ use crate::hir::{
 };
 use crate::resolve::{Arena, Container, DeclKey, Def, Res};
 use crate::ty::{self, Class, DeclTy, Lang, Profile, Ty, TypeKind};
+use std::collections::{HashMap, HashSet};
 
 /// One formal of an interface list.
 #[derive(Debug, Clone)]
@@ -98,6 +99,47 @@ struct Slot {
     root: Option<ExprId>,
 }
 
+/// What the associations so far give of one formal, to tell in constant
+/// time per association whether a new one associates a part again.
+#[derive(Debug, Default)]
+struct Given {
+    any: bool,
+    whole: bool,
+    /// The record element paths given.
+    paths: HashSet<Vec<Name>>,
+    /// The proper prefixes of the paths given.
+    prefixes: HashSet<Vec<Name>>,
+}
+
+impl Given {
+    /// Record an association of `part`; whether it associates a part
+    /// already associated: the whole formal, the same element, or an
+    /// element within or around one given (LRM 6.5.7.1).
+    fn add(&mut self, part: &Part) -> bool {
+        let clash = match part {
+            Part::Whole => self.any,
+            Part::Member { path: None } => self.whole,
+            Part::Member { path: Some(q) } => {
+                self.whole
+                    || self.prefixes.contains(q)
+                    || (1..=q.len()).any(|i| self.paths.contains(&q[..i]))
+            }
+        };
+        self.any = true;
+        match part {
+            Part::Whole => self.whole = true,
+            Part::Member { path: Some(q) } => {
+                for i in 1..q.len() {
+                    self.prefixes.insert(q[..i].to_vec());
+                }
+                self.paths.insert(q.clone());
+            }
+            Part::Member { path: None } => {}
+        }
+        clash
+    }
+}
+
 /// The generic types, interface packages and generic type actuals of an
 /// instance, by which the types of its formals are seen from the place of
 /// the instance.
@@ -138,6 +180,15 @@ impl Actuals {
         }
         Some(p)
     }
+}
+
+/// The position of each formal by its uninstantiated key.
+fn formal_index(formals: &[Iface]) -> HashMap<DeclKey, usize> {
+    formals
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.key.uninstantiated(), i))
+        .collect()
 }
 
 /// The interface objects, types, subprograms and packages of the `list`
@@ -371,6 +422,10 @@ impl Engine<'_> {
             _ => (code::PORT_ASSOCIATION, "port", "6.5.7.3"),
         };
         let mut slots: Vec<Vec<Slot>> = vec![Vec::new(); formals.len()];
+        let mut given: Vec<Given> = (0..formals.len()).map(|_| Given::default()).collect();
+        let index = formal_index(formals);
+        let first_named = map.iter().find_map(|x| x.formal);
+        let mut named_seen = false;
         let mut faulty = false;
         let mut reported = vec![false; formals.len()];
         // The formal of the previous association, for contiguity.
@@ -384,7 +439,7 @@ impl Engine<'_> {
                 None => {
                     // Positional associations come first (LRM 6.5.7.1): the
                     // parser reports one after a named association.
-                    if map[..i].iter().any(|x| x.formal.is_some()) {
+                    if named_seen {
                         faulty = true;
                         if let Some(x) = actual {
                             self.defer_tree(x, Deferral::Context);
@@ -393,7 +448,7 @@ impl Engine<'_> {
                         continue;
                     }
                     if i >= formals.len() {
-                        let at = actual.or(map.iter().find_map(|x| x.formal));
+                        let at = actual.or(first_named);
                         if let Some(at) = at {
                             self.conc_issue(
                                 twice,
@@ -414,13 +469,14 @@ impl Engine<'_> {
                     (i, None, actual)
                 }
                 Some(fx) => {
+                    named_seen = true;
                     let found = self.conc_named(fx).and_then(|named| {
                         let Some(Res::Formal(Some(Def::Decl(k)))) = self.res.get(&named.root)
                         else {
                             return None;
                         };
                         let k = k.uninstantiated();
-                        let f = formals.iter().position(|x| x.key.uninstantiated() == k)?;
+                        let f = *index.get(&k)?;
                         Some((f, named))
                     });
                     let Some((f, named)) = found else {
@@ -440,13 +496,7 @@ impl Engine<'_> {
             };
             let n = formals[f].name().clone();
             let at = at.or(actual);
-            let clash = slots[f].iter().any(|s| match (&s.part, &part) {
-                (Part::Member { path: Some(p) }, Part::Member { path: Some(q) }) => {
-                    p.starts_with(q) || q.starts_with(p)
-                }
-                (Part::Member { .. }, Part::Member { .. }) => false,
-                _ => true,
-            });
+            let clash = given[f].add(&part);
             if clash
                 || (matches!(part, Part::Member { .. })
                     && !slots[f].is_empty()
@@ -541,12 +591,14 @@ impl Engine<'_> {
     /// element out: the first element not associated, when every
     /// association names one element of it.
     fn conc_uncovered(&mut self, t: &Ty, slots: &[Slot]) -> Option<Name> {
-        let mut given: Vec<Name> = Vec::new();
+        let mut given: HashSet<&Name> = HashSet::new();
         for s in slots {
             match &s.part {
                 Part::Member {
                     path: Some(path), ..
-                } if !path.is_empty() => given.push(path[0].clone()),
+                } if !path.is_empty() => {
+                    given.insert(&path[0]);
+                }
                 _ => return None,
             }
         }
@@ -1008,11 +1060,34 @@ impl Engine<'_> {
                     }
                 }
             }
-            // The actual is a signal name, of the type the formal part's
-            // conversion must give (LRM 6.5.7.1).
+            // The formal part's conversion gives the type of the actual
+            // designator; a conversion in the actual part gives the type of
+            // the formal (LRM 6.5.7.1).
             (true, _, Some(root), Some(fx)) => match self.check(x, &Want::Unknown) {
                 Some(t) if !self.unknown(&t) => {
-                    self.conc_formal_part(root, fx, f, actuals, &Want::Ty(t));
+                    let d = self.conc_designator(x, mode);
+                    let want = if d == x {
+                        Some(t)
+                    } else if t != subtype.base {
+                        let (found, wanted) = (self.ty_name(&t), self.ty_name(&subtype.base));
+                        self.issue(
+                            code::MISMATCH,
+                            x,
+                            format!("expression of type {found} where type {wanted} is required"),
+                        );
+                        return;
+                    } else {
+                        self.fact_type(d).filter(|t| !self.unknown(t))
+                    };
+                    match want {
+                        Some(w) => {
+                            self.conc_formal_part(root, fx, f, actuals, &Want::Ty(w));
+                        }
+                        None => {
+                            self.defer_tree(fx, Deferral::Context);
+                            return;
+                        }
+                    }
                 }
                 _ => {
                     self.defer_tree(fx, Deferral::Context);
@@ -1107,8 +1182,8 @@ impl Engine<'_> {
                     );
                     return;
                 }
-                // (b) to (d): a port of mode out, inout or buffer takes a
-                // port of mode out, inout or buffer; (e) linkage takes any.
+                // (b) to (d): formals of the modes out, inout and buffer
+                // take ports of those three modes; (e) linkage takes any.
                 if mode != Mode::Linkage
                     && o.origin == Origin::Port
                     && let Some(am @ (Mode::In | Mode::Linkage)) = o.mode
@@ -1178,6 +1253,7 @@ impl Engine<'_> {
 
     fn conc_unread_of(&mut self, map: &[Assoc], ports: &[Iface]) -> Vec<ExprId> {
         let mut out = Vec::new();
+        let index = formal_index(ports);
         for (i, a) in map.iter().enumerate() {
             let Some(x) = actual_of(a) else { continue };
             let f = match a.formal {
@@ -1186,8 +1262,7 @@ impl Engine<'_> {
                     .conc_named(fx)
                     .and_then(|named| match self.res.get(&named.root) {
                         Some(Res::Formal(Some(Def::Decl(k)))) => {
-                            let k = k.uninstantiated();
-                            ports.iter().find(|p| p.key.uninstantiated() == k)
+                            index.get(&k.uninstantiated()).map(|&i| &ports[i])
                         }
                         _ => None,
                     }),

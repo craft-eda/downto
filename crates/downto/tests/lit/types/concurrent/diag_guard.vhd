@@ -2,6 +2,7 @@
 -- with a guard condition or an explicit BOOLEAN signal (LRM 11.6). NVC
 -- 1.23.1 and GHDL 6.1.0 reject both blocks.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
+-- CHECK-NOT: error
 -- CHECK: t.vhd:281..296: error[DT0370]: no signal GUARD is visible: a guarded assignment needs the GUARD signal of a guarded block or a BOOLEAN signal named GUARD (LRM 11.6)
 -- CHECK-NEXT: t.vhd:406..421: error[DT0370]: GUARD here is not a signal of type BOOLEAN: a guarded assignment needs the GUARD signal of a guarded block or a BOOLEAN signal named GUARD (LRM 11.6)
 -- CHECK-NOT: error

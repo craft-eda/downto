@@ -9,8 +9,9 @@
 //! The rules read the name resolution of the arena, the declarations it
 //! names and the facts expression typing committed; they never retype an
 //! expression. A name whose declaration or interpretation is not known
-//! here is never diagnosed. Concurrent statements are left to the slice
-//! that types them: the rules apply in process and subprogram bodies only.
+//! here is never diagnosed. The rules apply to concurrent statements too,
+//! as to their equivalent processes; the rules of the concurrent forms
+//! themselves are in [`super::conc`].
 use super::code;
 use super::engine::Engine;
 use super::model::{Fact, Issue, StmtIssue, Via};
@@ -1213,7 +1214,7 @@ impl Engine<'_> {
                 code::SELECTOR,
                 selector,
                 format!(
-                    "the expression of a {what} is of type {name}: it must be of a discrete type or a one-dimensional array of a character type (LRM {clause})"
+                    "the expression of a {what} is of type {name}: it must be discrete, or a one-dimensional array whose element type is a character type (LRM {clause})"
                 ),
             );
         }

@@ -2,6 +2,7 @@
 -- is either guarded or unguarded (LRM 11.6). NVC 1.23.1 and GHDL 6.1.0
 -- reject both assignments.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
+-- CHECK-NOT: error
 -- CHECK: t.vhd:280..281: error[DT0371]: g is a guarded signal: only a guarded assignment can have a guarded target (LRM 11.6)
 -- CHECK-NEXT: t.vhd:292..298: error[DT0371]: the target names guarded and unguarded signals: it must be either a guarded or an unguarded target (LRM 11.6)
 -- CHECK-NOT: error

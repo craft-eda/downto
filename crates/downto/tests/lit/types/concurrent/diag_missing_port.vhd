@@ -4,6 +4,7 @@
 -- NVC 1.23.1 and GHDL 6.1.0 reject the first three instances; GHDL 6.1.0
 -- rejects the record with element b missing, which NVC 1.23.1 accepts.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
+-- CHECK-NOT: error
 -- CHECK: t.vhd:423..424: error[DT0367]: port i of mode in has no actual, and it has no default (LRM 6.5.6.3)
 -- CHECK-NEXT: t.vhd:473..474: error[DT0367]: port i of mode in is open, and it has no default (LRM 6.5.6.3)
 -- CHECK-NEXT: t.vhd:542..543: error[DT0367]: port o of mode out is open, and its subtype is not fully constrained (LRM 6.5.6.3)

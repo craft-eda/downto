@@ -3,6 +3,7 @@
 -- mode linkage (LRM 6.5.6.3). NVC 1.23.1 and GHDL 6.1.0 reject each
 -- instance.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
+-- CHECK-NOT: error
 -- CHECK: t.vhd:282..284: error[DT0366]: pi is a port of mode in: it cannot be the actual of port o of mode out (LRM 6.5.6.3)
 -- CHECK-NEXT: t.vhd:359..361: error[DT0366]: pi is a port of mode in: it cannot be the actual of port io of mode inout (LRM 6.5.6.3)
 -- CHECK-NEXT: t.vhd:435..437: error[DT0366]: pi is a port of mode in: it cannot be the actual of port b of mode buffer (LRM 6.5.6.3)

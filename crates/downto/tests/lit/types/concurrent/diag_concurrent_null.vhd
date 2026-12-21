@@ -3,6 +3,7 @@
 -- the null element for the signal that is not guarded, and accept the
 -- three guarded assignments, against the text.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
+-- CHECK-NOT: error
 -- CHECK: t.vhd:200..204: error[DT0372]: a null waveform element cannot appear in a concurrent signal assignment (LRM 11.6)
 -- CHECK-NEXT: t.vhd:256..260: error[DT0372]: a null waveform element cannot appear in a concurrent signal assignment (LRM 11.6)
 -- CHECK-NEXT: t.vhd:295..299: error[DT0372]: a null waveform element cannot appear in a concurrent signal assignment (LRM 11.6)

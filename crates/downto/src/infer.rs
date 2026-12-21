@@ -12,11 +12,13 @@
 //!
 //! Each expression gets a [`Fact`]: its type in context with the overload
 //! or interpretation chosen, a [`Deferral`] naming the later slice that
-//! types it, or an error. Most attributes, the actuals of port maps and of
-//! the generic maps of components, entities and blocks, protected method
-//! calls and generic types without an actual are deferred, counted and
-//! never diagnosed. The generic maps of package and subprogram
-//! instantiations are checked against their generic lists (`generic`).
+//! types it, or an error. Some attributes, the maps of configuration
+//! instances and configuration specifications, protected method calls and
+//! generic types without an actual are deferred, counted and never
+//! diagnosed. The generic maps of package and subprogram instantiations
+//! are checked against their generic lists (`generic`), and the generic and
+//! port maps of component instances, entity instances and blocks against
+//! their interface lists (`conc`).
 mod aggregate;
 mod attr;
 mod conc;
