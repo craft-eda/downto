@@ -135,6 +135,8 @@ pub enum DeclVal {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Issue {
     pub code: &'static str,
+    /// An error, or a warning for a report that leaves the design legal.
+    pub severity: crate::base::Severity,
     pub expr: ExprId,
     pub message: String,
 }

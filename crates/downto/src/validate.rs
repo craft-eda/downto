@@ -192,7 +192,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                 let map = source_map(db, arena);
                 for issue in issues {
                     let range = map.expr_node(issue.expr).map_or(0..0, |(s, e, _)| s..e);
-                    let d = Diagnostic::error(
+                    let mut d = Diagnostic::error(
                         issue.code,
                         Span {
                             source: file_id,
@@ -200,6 +200,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                         },
                         issue.message,
                     );
+                    d.severity = issue.severity;
                     metrics.diagnostics += 1;
                     if is_bundled {
                         out.exprs.types.bundled.push((path.clone(), d));

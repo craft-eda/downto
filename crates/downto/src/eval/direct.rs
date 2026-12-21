@@ -15,7 +15,7 @@ use super::ops::{self, Arith, Fault, Logic, Matching, Shift, code};
 use super::subtype::{ArraySub, Kind, Num, Range, Scalar, Sub};
 use super::value::{ArrayData, ArrayVal, Bounds, Dir, Real, Value};
 use super::{ArenaValues, Const, DeclVal, Issue, Stop, Why};
-use crate::base::Name;
+use crate::base::{Name, Severity};
 use crate::db::{Db, Project};
 use crate::hir::{
     self, Actual, Assoc, BinaryOp, Constraint, DeclData, DeclId, DeclKind, Direction, Expr, ExprId,
@@ -202,10 +202,21 @@ impl<'a> Ev<'a> {
     pub(super) fn fail<T>(&mut self, e: ExprId, f: Fault) -> R<T> {
         self.issues.push(Issue {
             code: f.code,
+            severity: Severity::Error,
             expr: e,
             message: f.message,
         });
         Err(Stop::Failed)
+    }
+
+    /// A report that leaves the value computed and the design legal.
+    fn warn(&mut self, e: ExprId, code: &'static str, message: impl Into<String>) {
+        self.issues.push(Issue {
+            code,
+            severity: Severity::Warning,
+            expr: e,
+            message: message.into(),
+        });
     }
 
     fn at<T>(&mut self, e: ExprId, r: ops::Out<T>) -> R<T> {
@@ -1329,6 +1340,19 @@ impl<'a> Ev<'a> {
             let (Value::Int(a), Value::Int(b)) = (&l, &r) else {
                 return Err(Stop::NotStatic(Why::Typing));
             };
+            // A '-' operand of a matching ordering operator of STD_ULOGIC
+            // is reported as by a failed assertion of severity ERROR, and
+            // the tables still give the value (LRM 9.2.3).
+            if ulogic
+                && !matches!(op, Matching::Eq | Matching::Ne)
+                && (*a == ops::DONT_CARE || *b == ops::DONT_CARE)
+            {
+                self.warn(
+                    e,
+                    code::DONT_CARE,
+                    "STD_LOGIC_1164: '-' operand for matching ordering operator (LRM 9.2.3, severity ERROR)",
+                );
+            }
             return Ok(Value::Int(one(op, *a, *b)));
         }
         let (Value::Array(x), Value::Array(y)) = (&l, &r) else {

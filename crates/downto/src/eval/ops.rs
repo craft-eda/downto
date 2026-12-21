@@ -33,6 +33,9 @@ pub mod code {
     pub const ATTRIBUTE: &str = "DT0405";
     /// An index or slice outside the index range of its prefix.
     pub const INDEX: &str = "DT0406";
+    /// A warning: a '-' operand of a matching ordering operator of
+    /// STD_ULOGIC.
+    pub const DONT_CARE: &str = "DT0407";
 }
 
 impl Fault {
@@ -406,6 +409,8 @@ const U: u8 = 0;
 const X: u8 = 1;
 const ZERO: u8 = 2;
 const ONE: u8 = 3;
+/// The STD_ULOGIC position of '-'.
+pub const DONT_CARE: i64 = 8;
 
 /// LRM 9.2.3, the matching equality of STD_ULOGIC.
 const MATCH_EQ: [[u8; 9]; 9] = [

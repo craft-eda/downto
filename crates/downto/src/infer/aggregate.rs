@@ -827,8 +827,43 @@ impl Engine<'_> {
         if !matches!(self.expr(x), Expr::Aggregate(_)) {
             return;
         }
-        let bound = self.expr_bound(sel);
+        let bound = match self.designated_bound(sel) {
+            Some(b) => b,
+            None => self.expr_bound(sel),
+        };
         self.others_in(x, bound);
+    }
+
+    /// A case selector `p.all`, in parentheses or not, names the object an
+    /// access value designates (LRM 8.3). Its subtype is locally static
+    /// only when the designated subtype constrains its index range;
+    /// otherwise the allocator that created the object gave the range, and
+    /// an aggregate with others among the choices has none (LRM 9.3.3.3 j,
+    /// 10.9). None for any other selector.
+    fn designated_bound(&mut self, sel: ExprId) -> Option<Bound> {
+        let mut e = sel;
+        while let Expr::Paren(x) = self.expr(e) {
+            e = x;
+        }
+        let Expr::Selected {
+            prefix, all: true, ..
+        } = self.expr(e)
+        else {
+            return None;
+        };
+        let Some(TypeDef {
+            kind: TypeKind::Access { designated },
+            ..
+        }) = self.fact_ty(prefix).and_then(|t| self.def(&t))
+        else {
+            return Some(Bound::Unknown);
+        };
+        Some(match self.array_bound(&designated) {
+            Bound::Open(why) => Bound::Open(format!(
+                "the object a dereference designates takes its index range from its allocator: {why}"
+            )),
+            b => b,
+        })
     }
 
     /// What the subtype of the typed name or expression `e` tells about the
@@ -1148,14 +1183,17 @@ impl Engine<'_> {
     /// element a locally static name of a signal, or of a variable; no
     /// others choice, and no discrete range choice with a value of the
     /// element type; no object identified by two associations, as far as
-    /// the names tell without evaluating indices.
+    /// the names tell without evaluating indices: a name identifies the
+    /// object it denotes and every subelement and slice of it, so two
+    /// names of one object overlap when one selects the same record
+    /// elements as the other, or more after them.
     fn target_rules(&mut self, target: ExprId, signal: bool) {
         let Expr::Aggregate(list) = self.expr(target) else {
             return;
         };
         let whole = self.fact_ty(target);
-        // For each object named so far: whether an element named all of it.
-        let mut roots: HashMap<DeclKey, bool> = HashMap::new();
+        // For each object named so far: the paths its elements named.
+        let mut roots: HashMap<DeclKey, Vec<Vec<Part>>> = HashMap::new();
         for a in &list {
             match a.choices.as_deref() {
                 Some(c) if c.contains(&Choice::Others) => {
@@ -1188,9 +1226,10 @@ impl Engine<'_> {
             match self.target_name(a.value, signal) {
                 Err(Some(why)) => self.issue(code::TARGET, a.value, why),
                 Err(None) => {}
-                Ok((k, entire)) => {
+                Ok((k, path)) => {
                     let n = k.name.clone();
-                    if roots.get(&k).is_some_and(|whole| *whole || entire) {
+                    let named = roots.entry(k).or_default();
+                    if named.iter().any(|p| overlaps(p, &path)) {
                         self.issue(
                             code::TARGET,
                             a.value,
@@ -1199,16 +1238,21 @@ impl Engine<'_> {
                             ),
                         );
                     }
-                    *roots.entry(k).or_default() |= entire;
+                    named.push(path);
                 }
             }
         }
     }
 
-    /// The object an element of an aggregate target names, and whether it
-    /// names all of it; or why it is not a locally static name of a signal
-    /// (or variable), or None when this stage cannot tell (LRM 8.1).
-    fn target_name(&mut self, x: ExprId, signal: bool) -> Result<(DeclKey, bool), Option<String>> {
+    /// The object an element of an aggregate target names, and the path
+    /// from the object to the part it names; or why it is not a locally
+    /// static name of a signal (or variable), or None when this stage
+    /// cannot tell (LRM 8.1).
+    fn target_name(
+        &mut self,
+        x: ExprId,
+        signal: bool,
+    ) -> Result<(DeclKey, Vec<Part>), Option<String>> {
         let class = if signal { "signal" } else { "variable" };
         match self.expr(x) {
             Expr::Name(n) | Expr::Selected { suffix: Some(n), .. }
@@ -1226,7 +1270,7 @@ impl Engine<'_> {
                     }
                 };
                 match self.object_class(&k) {
-                    Some(c) if c == class => Ok((k, true)),
+                    Some(c) if c == class => Ok((k, Vec::new())),
                     Some(c) => Err(Some(format!(
                         "an element of an aggregate target must be a {class} name, and {n} is a {c}"
                     ))),
@@ -1239,10 +1283,13 @@ impl Engine<'_> {
                 }
             }
             Expr::Selected {
-                prefix, all: false, ..
+                prefix,
+                suffix,
+                all: false,
             } => {
-                let (k, _) = self.target_name(prefix, signal)?;
-                Ok((k, false))
+                let (k, mut path) = self.target_name(prefix, signal)?;
+                path.push(suffix.map_or(Part::Index, Part::Element));
+                Ok((k, path))
             }
             Expr::Apply { prefix, args }
                 if matches!(
@@ -1250,7 +1297,7 @@ impl Engine<'_> {
                     Some(Fact::Typed(t)) if matches!(t.via, Via::Index | Via::Slice)
                 ) =>
             {
-                let (k, _) = self.target_name(prefix, signal)?;
+                let (k, mut path) = self.target_name(prefix, signal)?;
                 for a in &args {
                     if let crate::hir::Actual::Expr(i) = a.actual
                         && let Some(what) = self.not_locally_static(i)
@@ -1260,7 +1307,8 @@ impl Engine<'_> {
                         )));
                     }
                 }
-                Ok((k, false))
+                path.push(Part::Index);
+                Ok((k, path))
             }
             Expr::Selected { all: true, .. } => Err(Some(
                 "an element of an aggregate target must be a locally static name, and a dereference is not"
@@ -1316,6 +1364,26 @@ impl Bound {
             _ => Bound::Unknown,
         }
     }
+}
+
+/// One step from an object to the part of it an aggregate target element
+/// names: a record element, or an index or slice whose value typing does
+/// not compute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Element(Name),
+    Index,
+}
+
+/// Whether two names of one object identify a common part of it (LRM
+/// 10.5.2.1, 10.6.2.1): their paths select the same record elements as far
+/// as the shorter one goes, so one names the other's part or a part of it.
+/// An index or slice on the way could name a different element; it is not
+/// evaluated here, so such names are taken to be disjoint.
+fn overlaps(a: &[Part], b: &[Part]) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(x, y)| matches!((x, y), (Part::Element(p), Part::Element(q)) if p == q))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -111,10 +111,10 @@ fn bundled_libraries_evaluate_cleanly() {
 /// The eval-stage reject cases this slice diagnoses: static range,
 /// length and evaluation errors of constants and initial values that
 /// literals, constants, predefined operators and the static attributes of
-/// scalar subtypes decide. static-length-mismatch-generic-default-vector
-/// is not among them: a generic's default is evaluated only when the
+/// scalar subtypes decide. A generic's default is evaluated only when the
 /// generic is left unassociated (LRM 6.5.6.2, 14.3.3.1), which elaboration
-/// decides.
+/// decides, so elab-length-mismatch-generic-default-vector is an elab-stage
+/// case.
 const EVAL_CAUGHT: &[&str] = &[
     "static-range-violation-natural-negative",
     "static-range-violation-signal-init",

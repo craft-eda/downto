@@ -22,6 +22,7 @@ mod attr;
 pub(crate) use attr::alias_targets_query;
 mod effects;
 mod engine;
+mod formal;
 mod generic;
 mod model;
 mod report;
@@ -206,6 +207,7 @@ fn run<'a>(
             let mut e = Engine::new(db, project, arena, src, res, table);
             prepare(&mut e);
             e.declarations(&tree, &types.decls);
+            e.formal_conversions();
             e
         }
         Arena::Body(b) => {
@@ -215,6 +217,7 @@ fn run<'a>(
             prepare(&mut e);
             e.declarations(&body.locals, &types.decls);
             e.body(b, &body);
+            e.formal_conversions();
             e
         }
     }

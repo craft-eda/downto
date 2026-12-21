@@ -500,7 +500,7 @@ pub(super) fn what(o: &Object) -> &'static str {
     }
 }
 
-fn mode_word(m: Mode) -> &'static str {
+pub(super) fn mode_word(m: Mode) -> &'static str {
     match m {
         Mode::In => "in",
         Mode::Out => "out",
@@ -511,10 +511,10 @@ fn mode_word(m: Mode) -> &'static str {
 }
 
 /// One formal parameter of a called subprogram.
-struct Formal {
-    name: Option<Name>,
-    class: ObjClass,
-    mode: Mode,
+pub(super) struct Formal {
+    pub(super) name: Option<Name>,
+    pub(super) class: ObjClass,
+    pub(super) mode: Mode,
 }
 
 impl Engine<'_> {
@@ -724,8 +724,14 @@ impl Engine<'_> {
         };
         let o = match self.denotes(target) {
             // An aggregate target follows the rules of aggregate targets
-            // (DT0321), checked where aggregates are typed.
-            Denotes::Aggregate => return,
+            // (DT0321), checked where aggregates are typed; each signal it
+            // names is updated as a target is.
+            Denotes::Aggregate => {
+                if matches!(kind, StmtKind::SignalAssign { .. }) {
+                    self.aggregate_target_elements(owner, target, true);
+                }
+                return;
+            }
             Denotes::Object(o) => o,
             Denotes::Unknown => return,
             Denotes::Value | Denotes::Other => {
@@ -815,8 +821,12 @@ impl Engine<'_> {
         }
         let o = match self.denotes(target) {
             // An aggregate target follows the rules of aggregate targets
-            // (DT0321), checked where aggregates are typed.
-            Denotes::Aggregate => return,
+            // (DT0321), checked where aggregates are typed; each variable
+            // it names is updated as a target is.
+            Denotes::Aggregate => {
+                self.aggregate_target_elements(owner, target, false);
+                return;
+            }
             Denotes::Object(o) => o,
             Denotes::Unknown => return,
             Denotes::Value | Denotes::Other => {
@@ -864,6 +874,58 @@ impl Engine<'_> {
                     self.ty_name(&t)
                 ),
             );
+        }
+    }
+
+    /// The objects the elements of an aggregate target name are updated as
+    /// a target is: none may be of mode in or linkage (LRM 6.5.2), and a
+    /// signal assignment in a procedure declared outside a process drives
+    /// only signal parameters (LRM 10.5.2.2). An element of another class
+    /// is reported by the rules of aggregate targets (DT0321).
+    fn aggregate_target_elements(&mut self, owner: &Owner, target: ExprId, signal: bool) {
+        let Expr::Aggregate(list) = self.src.expr(target).clone() else {
+            return;
+        };
+        let (class, words) = if signal {
+            (ObjClass::Signal, "a signal assignment")
+        } else {
+            (ObjClass::Variable, "a variable assignment")
+        };
+        for a in &list {
+            let x = a.value;
+            let Denotes::Object(o) = self.denotes(x) else {
+                continue;
+            };
+            if o.class != class {
+                continue;
+            }
+            let name = self.root_name(x);
+            if let Some(m @ (Mode::In | Mode::Linkage)) = o.mode {
+                self.expr_issue(
+                    code::MODE,
+                    x,
+                    format!(
+                        "{name} is {} of mode {}: it cannot be updated by {words} (LRM 6.5.2)",
+                        what(&o),
+                        mode_word(m)
+                    ),
+                );
+                continue;
+            }
+            if signal
+                && owner.kind == Kind::Procedure
+                && !owner.in_process
+                && o.origin != Origin::Parameter
+                && o.origin != Origin::Implicit
+            {
+                self.expr_issue(
+                    code::DRIVER,
+                    x,
+                    format!(
+                        "{name} is not a parameter: a procedure declared outside a process drives only its signal parameters (LRM 10.5.2.2)"
+                    ),
+                );
+            }
         }
     }
 
@@ -1011,7 +1073,7 @@ impl Engine<'_> {
 
     /// The formal parameters of a subprogram declaration, with their class
     /// and mode (LRM 4.2.2.1).
-    fn formals(&mut self, k: &DeclKey) -> Vec<Formal> {
+    pub(super) fn formals(&mut self, k: &DeclKey) -> Vec<Formal> {
         let base = k.uninstantiated();
         let (file, ast, key) = super::split(base.arena);
         let table = crate::resolve::table_query(self.db, file, ast, key);

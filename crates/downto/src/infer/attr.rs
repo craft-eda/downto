@@ -754,9 +754,7 @@ impl Engine<'_> {
                 }
                 let takes_time = matches!(w, "delayed" | "stable" | "quiet");
                 if !takes_time && !args.is_empty() {
-                    // A function result indexed, or a parameter where none
-                    // is allowed: left to a later slice.
-                    return defer;
+                    return self.indexed_signal_attribute(w, &t, args, defer);
                 }
                 match w {
                     "delayed" => Info {
@@ -791,6 +789,63 @@ impl Engine<'_> {
         out
     }
 
+    /// A signal attribute that takes no parameter, followed by one
+    /// expression (LRM 16.2.4). After a function attribute that expression
+    /// belongs to a call of the function (LRM 8.6, 9.3.4); 'LAST_VALUE and
+    /// 'DRIVING_VALUE have no parameter, so as for any function without
+    /// one it indexes the value returned (LRM 8.4), here an element of a
+    /// one-dimensional array signal's value. A value of a scalar type can
+    /// be neither called with a parameter nor indexed. A slice, or an
+    /// element of a multidimensional value, is deferred.
+    fn indexed_signal_attribute(
+        &mut self,
+        word: &str,
+        t: &Ty,
+        args: &[Assoc],
+        defer: Info,
+    ) -> Info {
+        let result = match word {
+            "last_value" | "driving_value" => t.clone(),
+            "transaction" => self.lang_ty(Lang::Bit),
+            "last_event" | "last_active" => self.lang_ty(Lang::Time),
+            _ => self.lang_ty(Lang::Boolean),
+        };
+        if self.class(&result).is_some_and(Class::is_scalar) {
+            let what = self.class_of(&result);
+            return Info::error(format!(
+                "attribute '{word} takes no parameter, and its value of {what} cannot be indexed"
+            ));
+        }
+        if !matches!(word, "last_value" | "driving_value") {
+            return defer;
+        }
+        let [
+            Assoc {
+                actual: Actual::Expr(x),
+                ..
+            },
+        ] = args
+        else {
+            return defer;
+        };
+        if self.is_range(*x) || self.dimensions(t) != Some(1) {
+            return defer;
+        }
+        let element = match self.def(t).map(|d| d.kind) {
+            Some(TypeKind::Array { element, .. }) => element.base,
+            _ => return defer,
+        };
+        let Some(Some(index)) = self.index_of(t, 1) else {
+            return defer;
+        };
+        Info {
+            yields: Yields::Value(element),
+            argument: Some(Want::Ty(index)),
+            convert: false,
+            prefix_value: Some(t.clone()),
+        }
+    }
+
     /// The attributes of a type of unknown class: those whose type follows
     /// from the prefix alone are typed, nothing is diagnosed.
     fn generic_info(
@@ -801,6 +856,36 @@ impl Engine<'_> {
         args: &[Assoc],
         defer: Info,
     ) -> Info {
+        // A generic type of the unit that declares it has no class, and
+        // only assignment, allocation, qualification, conversion, "=" and
+        // "/=" are defined for it (LRM 6.5.3): no attribute that needs a
+        // scalar or array prefix applies to it or to its objects (LRM
+        // 16.2.2, 16.2.3). Seen through an instance without an actual, its
+        // class is unknown instead, and nothing is diagnosed.
+        if !self.unknown(t) && self.class(t) == Some(Class::Interface) {
+            if matches!(p, Prefix::Value(_)) && is_type_function(word) {
+                return Info::error(format!(
+                    "the prefix of '{word} must be a type or subtype, not an object or value"
+                ));
+            }
+            let needs = match (word, p) {
+                ("left" | "right" | "high" | "low" | "ascending", Prefix::Type { .. }) => {
+                    Some("a scalar or array")
+                }
+                (w, Prefix::Type { .. } | Prefix::Value(_)) if is_array_attribute(w) => {
+                    Some("an array")
+                }
+                ("image" | "value", Prefix::Type { .. }) => Some("a scalar"),
+                (w, Prefix::Type { .. }) if is_type_function(w) => Some("a discrete or physical"),
+                _ => None,
+            };
+            if let Some(needs) = needs {
+                let what = self.class_of(t);
+                return Info::error(format!(
+                    "attribute '{word} needs {needs} prefix, and {what} has no class (LRM 6.5.3)"
+                ));
+            }
+        }
         let mut out = match (word, p) {
             ("image", Prefix::Type { .. }) if args.len() == 1 => Info {
                 yields: Yields::Value(self.lang_ty(Lang::String)),

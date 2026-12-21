@@ -2703,15 +2703,24 @@ impl<'a> Walker<'a> {
             if sd.name.as_ref() != Some(a) {
                 continue;
             }
+            let at = t.at.get(s.0 as usize).copied();
             let names = match entities {
                 Entities::Others | Entities::All => true,
-                Entities::List(list) => list.iter().any(|(n, _)| n.as_ref() == Some(&k.name)),
+                Entities::List(list) => list.iter().any(|(n, _)| match n {
+                    Some(n) if *n == k.name => true,
+                    // An alias of the object in the entity name list
+                    // decorates the object (LRM 7.2).
+                    Some(n) => at.is_some_and(|(r, pos)| {
+                        self.alias_names(n, Frame::new(k.arena, r, pos), k)
+                    }),
+                    None => false,
+                }),
             };
             if !names {
                 continue;
             }
             let here = f.scope.arena == k.arena && f.scope.region == region;
-            let before = t.at.get(s.0 as usize).is_some_and(|&(_, pos)| pos < f.pos);
+            let before = at.is_some_and(|(_, pos)| pos < f.pos);
             if !here || before {
                 return Decorated::Yes;
             }
@@ -2722,6 +2731,33 @@ impl<'a> Walker<'a> {
         } else {
             Decorated::No
         }
+    }
+
+    /// Whether the entity designator `n`, read at `f`, names an alias that
+    /// denotes the declaration `k`, through any number of aliases (LRM
+    /// 6.6, 7.2). Only aliases without a signature can denote an object.
+    fn alias_names(&self, n: &Name, f: Frame, k: &super::DeclKey) -> bool {
+        let v = resolve_name(self.db, self.project, f, n);
+        v.candidates().into_iter().any(|mut def| {
+            for _ in 0..16 {
+                if !matches!(
+                    decl_kind(self.db, &def),
+                    Some(DeclKind::Alias {
+                        signature: false,
+                        ..
+                    })
+                ) {
+                    return false;
+                }
+                let Def::Decl(a) = &def else { return false };
+                match super::visible::alias_target(self.db, self.project, a) {
+                    Some(Def::Decl(t)) if t == *k => return true,
+                    Some(next) => def = next,
+                    None => return false,
+                }
+            }
+            false
+        })
     }
 
     fn external(&mut self, e: ExprId, path: &crate::hir::ExternalPath, f: Frame) {

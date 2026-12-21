@@ -503,10 +503,16 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
         Ok(())
     };
     write().map_err(|e| e.to_string())?;
-    Ok(if report.diagnostics.is_empty() {
-        ExitCode::SUCCESS
-    } else {
+    // A warning, such as the report LRM 9.2.3 requires of a legal design,
+    // leaves the exit status 0.
+    let errors = report
+        .diagnostics
+        .iter()
+        .any(|(_, d)| d.severity == downto::base::Severity::Error);
+    Ok(if errors {
         ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     })
 }
 
