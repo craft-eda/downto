@@ -19,12 +19,14 @@ mod attr;
 mod engine;
 mod model;
 mod report;
+mod stmt;
 mod walk;
 
 #[cfg(test)]
 pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Inferred};
 pub use report::{ExprsReport, ExprsUnit, report};
+pub use stmt::{alias_query, waits_query};
 
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, ExprId};
@@ -53,6 +55,40 @@ pub mod code {
     /// A character or string literal with a character that is not a
     /// literal of the required type.
     pub const LITERAL: &str = "DT0318";
+    /// The target of an assignment, force or release that does not denote
+    /// an object of the class the statement assigns: a signal for `<=`, a
+    /// variable not of a protected type for `:=` (LRM 10.5.2.1, 10.6.2.1).
+    pub const TARGET: &str = "DT0335";
+    /// An update of an interface object its mode does not allow (LRM
+    /// 6.5.2, 10.5.2.1).
+    pub const MODE: &str = "DT0336";
+    /// A signal driven from a procedure declared outside a process that is
+    /// not one of its parameters (LRM 10.5.2.2).
+    pub const DRIVER: &str = "DT0337";
+    /// A wait statement, or a call of a procedure that waits, where no wait
+    /// statement may stand (LRM 10.2, 11.3).
+    pub const WAIT: &str = "DT0338";
+    /// A return statement that does not fit where it stands (LRM 10.13).
+    pub const RETURN: &str = "DT0339";
+    /// A name in a sensitivity list that is not a signal that can be read
+    /// (LRM 10.2, 11.3).
+    pub const SENSITIVITY: &str = "DT0340";
+    /// An actual of a procedure call of another class than its formal
+    /// (LRM 4.2.2.1), or not a static name for a signal formal (LRM
+    /// 4.2.2.3).
+    pub const ACTUAL: &str = "DT0341";
+    /// A pure function that references a signal, variable or file declared
+    /// outside it, or calls an impure function (LRM 4.3).
+    pub const PURITY: &str = "DT0342";
+    /// A case selector of a type a case statement cannot select on (LRM
+    /// 10.9).
+    pub const SELECTOR: &str = "DT0343";
+    /// A null waveform element for a signal that is not guarded (LRM
+    /// 10.5.2.2).
+    pub const NULL_WAVEFORM: &str = "DT0344";
+    /// A read of a signal parameter of mode out or an object of mode
+    /// linkage (LRM 6.5.2).
+    pub const READ: &str = "DT0345";
 }
 
 pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {

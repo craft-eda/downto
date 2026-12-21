@@ -1,0 +1,1652 @@
+//! The rules of sequential statements that typing decides beyond the types
+//! of their expressions (LRM 1076-2008 clause 10, with 4.2.2.1, 4.2.2.3,
+//! 4.3, 6.5.2, 8.1 and 11.3): what an assignment may target, where a wait
+//! or return statement may stand, what a sensitivity list may name, which
+//! actuals a procedure call may pass, which objects an expression may
+//! read, what a pure function may reference and what type a case selector
+//! may have.
+//!
+//! The rules read the name resolution of the arena, the declarations it
+//! names and the facts expression typing committed; they never retype an
+//! expression. A name whose declaration or interpretation is not known
+//! here is never diagnosed. Concurrent statements are left to the slice
+//! that types them: the rules apply in process and subprogram bodies only.
+use super::code;
+use super::engine::Engine;
+use super::model::{Fact, Issue, StmtIssue, Via};
+use crate::base::Name;
+use crate::db::{Db, Project, SourceFile};
+use crate::hir::{
+    self, Actual, Assoc, Body, BodyId, BodyKey, DeclData, DeclKind, Expr, ExprId, ForceMode,
+    ItemTree, ListKind, Mode, ObjectClass, Owner as RegionOwner, Purity, RegionId, SignalKind,
+    StmtId, StmtKind, SubprogramForm, TypeKind as HirTypeKind, Waveform, Waveforms,
+};
+use crate::index::{FileAstId, UnitKind};
+use crate::resolve::{Arena, DeclKey, Def, Defer, Res, Site};
+use crate::ty::{self, Class, DeclTy, Lang, Overload, Ty};
+
+/// What runs a body's statements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Kind {
+    /// The concurrent statements of a unit: left to the concurrent slice.
+    #[default]
+    Concurrent,
+    Process,
+    Function,
+    Procedure,
+}
+
+/// The owner of the statements being typed, as the statement rules need
+/// it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Owner {
+    pub kind: Kind,
+    /// A process with a sensitivity list, `all` included (LRM 11.3).
+    pub sensitized: bool,
+    /// A pure function (LRM 4.2.1, 4.3).
+    pub pure: bool,
+    /// A subprogram whose body is declared within a protected type body,
+    /// directly or inside another subprogram (LRM 10.2).
+    pub protected: bool,
+    /// A subprogram declared within a process statement (LRM 10.5.2.2).
+    pub in_process: bool,
+    /// The formal parameters of the subprogram.
+    pub params: Vec<DeclKey>,
+}
+
+impl Owner {
+    fn sequential(&self) -> bool {
+        self.kind != Kind::Concurrent
+    }
+}
+
+/// The class of an object (LRM 6.4.2), as the statement rules tell them
+/// apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObjClass {
+    Constant,
+    Signal,
+    Variable,
+    File,
+}
+
+/// Which kind of declaration an object comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// An object declaration of its class.
+    Declared,
+    /// A shared variable.
+    Shared,
+    /// A generic constant.
+    Generic,
+    /// A port.
+    Port,
+    /// A formal parameter of a subprogram.
+    Parameter,
+    /// A loop parameter (LRM 10.10).
+    LoopParameter,
+    /// A generate parameter (LRM 11.8).
+    GenerateParameter,
+    /// An object designated by an access value: a variable (LRM 5.4.1).
+    Designated,
+    /// An implicit signal: `GUARD` or a signal attribute (LRM 4.3).
+    Implicit,
+}
+
+/// An object a name denotes, with the declaration of its root object.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Object {
+    pub class: ObjClass,
+    pub origin: Origin,
+    pub mode: Option<Mode>,
+    /// A guarded signal (LRM 6.4.2.3): of kind bus or register.
+    pub guarded: bool,
+    /// The declaration of the root object: of the object an alias denotes,
+    /// not of the alias.
+    pub key: Option<DeclKey>,
+}
+
+/// What a name or expression denotes, for the statement rules.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Denotes {
+    /// Not known here: never diagnosed.
+    Unknown,
+    /// A value that is not the name of an object: a literal, a call, an
+    /// operator or a value attribute.
+    Value,
+    /// A named entity that is not an object: a type, subprogram, label or
+    /// package.
+    Other,
+    /// An aggregate: a target left to the aggregate slice.
+    Aggregate,
+    Object(Object),
+}
+
+const SIGNAL_ATTRIBUTES: [&str; 4] = ["delayed", "stable", "quiet", "transaction"];
+
+fn interface_class(c: ObjectClass) -> ObjClass {
+    match c {
+        ObjectClass::Constant => ObjClass::Constant,
+        ObjectClass::Signal => ObjClass::Signal,
+        ObjectClass::Variable => ObjClass::Variable,
+        ObjectClass::File => ObjClass::File,
+    }
+}
+
+fn kind_of(db: &dyn Db, k: &DeclKey) -> Option<DeclKind> {
+    let base = k.uninstantiated();
+    crate::resolve::decl_kind_query(db, base.arena.unit().file, base)
+}
+
+fn object(class: ObjClass, origin: Origin, k: &DeclKey) -> Denotes {
+    Denotes::Object(Object {
+        class,
+        origin,
+        mode: None,
+        guarded: false,
+        key: Some(k.clone()),
+    })
+}
+
+/// What a declaration denotes as an object.
+fn decl_denotes(db: &dyn Db, project: Project, k: &DeclKey) -> Denotes {
+    let Some(kind) = kind_of(db, k) else {
+        return Denotes::Unknown;
+    };
+    match kind {
+        DeclKind::Constant { .. } => object(ObjClass::Constant, Origin::Declared, k),
+        DeclKind::Signal(s) => Denotes::Object(Object {
+            class: ObjClass::Signal,
+            origin: Origin::Declared,
+            mode: None,
+            guarded: s != SignalKind::Plain,
+            key: Some(k.clone()),
+        }),
+        DeclKind::Variable { shared } => object(
+            ObjClass::Variable,
+            if shared {
+                Origin::Shared
+            } else {
+                Origin::Declared
+            },
+            k,
+        ),
+        DeclKind::File => object(ObjClass::File, Origin::Declared, k),
+        DeclKind::InterfaceObject {
+            list,
+            class,
+            mode,
+            bus,
+            ..
+        } => Denotes::Object(Object {
+            class: interface_class(class),
+            origin: match list {
+                ListKind::Generic => Origin::Generic,
+                ListKind::Port => Origin::Port,
+                ListKind::Parameter => Origin::Parameter,
+            },
+            mode: (class != ObjectClass::File).then_some(mode),
+            guarded: bus,
+            key: Some(k.clone()),
+        }),
+        DeclKind::Guard => object(ObjClass::Signal, Origin::Implicit, k),
+        DeclKind::LoopParameter => object(ObjClass::Constant, Origin::LoopParameter, k),
+        DeclKind::GenerateParameter => object(ObjClass::Constant, Origin::GenerateParameter, k),
+        DeclKind::Alias { .. } => match ty::decl_type(db, project, k) {
+            DeclTy::Alias(ty::AliasTy::Object(_)) => {
+                let base = k.uninstantiated();
+                let (file, ast, key) = super::split(base.arena);
+                alias_query(db, project, file, ast, key, base)
+            }
+            DeclTy::Alias(_) => Denotes::Other,
+            _ => Denotes::Unknown,
+        },
+        DeclKind::InterfaceType
+        | DeclKind::Type(_)
+        | DeclKind::Subtype
+        | DeclKind::Subprogram { .. }
+        | DeclKind::InterfaceSubprogram { .. }
+        | DeclKind::EnumLiteral
+        | DeclKind::PhysicalUnit { .. }
+        | DeclKind::Label(_)
+        | DeclKind::Component
+        | DeclKind::Package { .. }
+        | DeclKind::PackageInstance
+        | DeclKind::InterfacePackage { .. }
+        | DeclKind::Attribute => Denotes::Other,
+        _ => Denotes::Unknown,
+    }
+}
+
+/// The object an object alias denotes (LRM 6.6.2), followed to its root.
+#[salsa::tracked(returns(clone), cycle_result = alias_cycle)]
+pub fn alias_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+    alias: DeclKey,
+) -> Denotes {
+    let arena = super::join(file, unit_ast, key);
+    let table = crate::resolve::table_query(db, file, unit_ast, key);
+    let Some(d) = table.find(&alias) else {
+        return Denotes::Unknown;
+    };
+    let (target, exprs): (ExprId, Vec<Expr>) = match arena {
+        Arena::Unit(u) => {
+            let x = hir::decl_exprs(db, u);
+            match x.decls.get(d.0 as usize) {
+                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
+                _ => return Denotes::Unknown,
+            }
+        }
+        Arena::Body(b) => {
+            let x = hir::body(db, b);
+            match x.decl_data.get(d.0 as usize) {
+                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
+                _ => return Denotes::Unknown,
+            }
+        }
+    };
+    let resolved = ty::narrowed(db, project, arena);
+    let res = |e: ExprId| {
+        resolved.uses.iter().find_map(|u| match &u.site {
+            Site::Expr(a, x) if *a == arena && *x == e => Some(u.res.clone()),
+            _ => None,
+        })
+    };
+    // The prefix chain of the aliased name down to its root.
+    let mut e = target;
+    let mut through = false;
+    for _ in 0..64 {
+        match exprs.get(e.0 as usize) {
+            Some(Expr::Name(_)) => break,
+            Some(Expr::Selected { all: true, .. }) => return designated(),
+            Some(Expr::Selected { prefix, .. }) => match res(e) {
+                Some(Res::Deferred(Defer::Field)) => {
+                    through = true;
+                    e = *prefix;
+                }
+                _ => break,
+            },
+            Some(Expr::Apply { prefix, .. }) => {
+                through = true;
+                e = *prefix;
+            }
+            Some(Expr::Attribute { designator, .. }) => {
+                return match designator {
+                    Some(n) if SIGNAL_ATTRIBUTES.contains(&n.as_str()) => Denotes::Object(Object {
+                        class: ObjClass::Signal,
+                        origin: Origin::Implicit,
+                        mode: None,
+                        guarded: false,
+                        key: None,
+                    }),
+                    _ => Denotes::Unknown,
+                };
+            }
+            Some(Expr::External { class, .. }) => return external(*class),
+            _ => return Denotes::Unknown,
+        }
+    }
+    let Some(Res::Def(Def::Decl(k))) = res(e) else {
+        return Denotes::Unknown;
+    };
+    let root = decl_denotes(db, project, &k);
+    // A selected or indexed name of an access value denotes the object it
+    // designates (LRM 8.3, 8.4).
+    if through && let Denotes::Object(o) = &root {
+        let access = o.key.as_ref().is_some_and(|k| {
+            ty::decl_type(db, project, k)
+                .subtype()
+                .and_then(|s| ty::type_def(db, project, &s.base))
+                .is_some_and(|d| d.class() == Class::Access)
+        });
+        if access {
+            return designated();
+        }
+    }
+    root
+}
+
+fn alias_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _file: SourceFile,
+    _unit_ast: FileAstId,
+    _key: Option<BodyKey>,
+    _alias: DeclKey,
+) -> Denotes {
+    Denotes::Unknown
+}
+
+fn designated() -> Denotes {
+    Denotes::Object(Object {
+        class: ObjClass::Variable,
+        origin: Origin::Designated,
+        mode: None,
+        guarded: false,
+        key: None,
+    })
+}
+
+fn external(class: crate::hir::ExternalClass) -> Denotes {
+    let class = match class {
+        crate::hir::ExternalClass::Constant => ObjClass::Constant,
+        crate::hir::ExternalClass::Signal => ObjClass::Signal,
+        crate::hir::ExternalClass::Variable => ObjClass::Variable,
+    };
+    Denotes::Object(Object {
+        class,
+        origin: Origin::Declared,
+        mode: None,
+        guarded: false,
+        key: None,
+    })
+}
+
+/// Whether a subprogram body contains a wait statement, at any depth of
+/// its own statements (not of the subprograms it calls).
+#[salsa::tracked]
+pub fn waits_query(db: &dyn Db, file: SourceFile, unit_ast: FileAstId, key: BodyKey) -> bool {
+    let Arena::Body(b) = super::join(file, unit_ast, Some(key)) else {
+        return false;
+    };
+    hir::body(db, b)
+        .stmts
+        .iter()
+        .any(|s| matches!(s.kind, StmtKind::Wait { .. }))
+}
+
+/// Words for a class and origin, for messages.
+fn what(o: &Object) -> &'static str {
+    match (o.origin, o.class) {
+        (Origin::Generic, _) => "a generic",
+        (Origin::Port, _) => "a port",
+        (Origin::LoopParameter, _) => "a loop parameter",
+        (Origin::GenerateParameter, _) => "a generate parameter",
+        (Origin::Implicit, _) => "an implicit signal",
+        (Origin::Parameter, ObjClass::Constant) => "a constant parameter",
+        (Origin::Parameter, ObjClass::Signal) => "a signal parameter",
+        (Origin::Parameter, ObjClass::Variable) => "a variable parameter",
+        (Origin::Parameter, ObjClass::File) => "a file parameter",
+        (Origin::Shared, _) => "a shared variable",
+        (_, ObjClass::Constant) => "a constant",
+        (_, ObjClass::Signal) => "a signal",
+        (_, ObjClass::Variable) => "a variable",
+        (_, ObjClass::File) => "a file",
+    }
+}
+
+fn mode_word(m: Mode) -> &'static str {
+    match m {
+        Mode::In => "in",
+        Mode::Out => "out",
+        Mode::Inout => "inout",
+        Mode::Buffer => "buffer",
+        Mode::Linkage => "linkage",
+    }
+}
+
+/// One formal parameter of a called subprogram.
+struct Formal {
+    name: Option<Name>,
+    class: ObjClass,
+    mode: Mode,
+}
+
+impl Engine<'_> {
+    /// The rules of one statement, after its expressions are typed.
+    pub(super) fn statement_rules(&mut self, owner: &Owner, id: StmtId, kind: &StmtKind) {
+        match kind {
+            StmtKind::Wait { on, .. } => self.wait_statement(owner, id, on),
+            StmtKind::SignalAssign { .. } | StmtKind::Force { .. } | StmtKind::Release { .. } => {
+                self.signal_target(owner, id, kind);
+                self.selected_assignment(owner, kind);
+            }
+            StmtKind::VariableAssign { target, .. } => {
+                self.variable_target(owner, id, *target);
+                self.selected_assignment(owner, kind);
+            }
+            StmtKind::Call(e) | StmtKind::InstanceOrCall(e) => {
+                self.procedure_statement(owner, id, *e)
+            }
+            StmtKind::Case {
+                matching, selector, ..
+            } => self.selector_type(owner, *selector, *matching),
+            StmtKind::Return(value) => self.return_statement(owner, id, *value),
+            _ => {}
+        }
+    }
+
+    /// The owner of a body's statements.
+    pub(super) fn owner(&mut self, id: BodyId, body: &Body) -> Owner {
+        let mut owner = Owner::default();
+        match id {
+            BodyId::Concurrent(_) => return owner,
+            BodyId::Process(..) => {
+                owner.kind = Kind::Process;
+                owner.sensitized = body.sensitivity.is_some();
+                return owner;
+            }
+            BodyId::Subprogram(..) => {}
+        }
+        let scope = hir::body_scope(self.db, id);
+        let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
+        let tree = arena_tree(self.db, parent);
+        let Some(d) = scope.decl else {
+            return owner;
+        };
+        let DeclKind::Subprogram {
+            function, purity, ..
+        } = &tree.decl(d).kind
+        else {
+            return owner;
+        };
+        owner.kind = if *function {
+            Kind::Function
+        } else {
+            Kind::Procedure
+        };
+        owner.pure = *function && *purity != Some(Purity::Impure);
+        let (file, ast, key) = super::split(parent);
+        let table = crate::resolve::table_query(self.db, file, ast, key);
+        owner.params = tree
+            .parameters(d)
+            .into_iter()
+            .filter_map(|p| table.key(p).cloned())
+            .collect();
+        // The bodies and regions around this one.
+        let (mut tree, mut region, mut up) = (tree, scope.region, scope.parent);
+        for _ in 0..256 {
+            if in_protected_body(&tree, region) {
+                owner.protected = true;
+            }
+            let Some(b) = up else { break };
+            if matches!(b, BodyId::Process(..)) {
+                owner.in_process = true;
+            }
+            let s = hir::body_scope(self.db, b);
+            let parent = s.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
+            tree = arena_tree(self.db, parent);
+            region = s.region;
+            up = s.parent;
+        }
+        owner
+    }
+
+    fn fact(&self, e: ExprId) -> &Fact {
+        static NONE: Fact = Fact::None;
+        self.out.facts.get(e.0 as usize).unwrap_or(&NONE)
+    }
+
+    fn fact_ty(&self, e: ExprId) -> Option<Ty> {
+        match self.fact(e) {
+            Fact::Typed(t) => Some(t.ty.clone()),
+            _ => None,
+        }
+    }
+
+    fn stmt_issue(&mut self, code: &'static str, stmt: StmtId, message: String) {
+        self.out.stmt_issues.push(StmtIssue {
+            code,
+            stmt,
+            message,
+        });
+    }
+
+    /// A diagnostic at an expression that keeps the expression's fact.
+    fn expr_issue(&mut self, code: &'static str, e: ExprId, message: String) {
+        self.out.issues.push(Issue {
+            code,
+            expr: e,
+            message,
+        });
+    }
+
+    /// The designator of the root name of a name, for messages.
+    fn root_name(&self, e: ExprId) -> String {
+        let mut e = e;
+        for _ in 0..64 {
+            match self.src.expr(e) {
+                Expr::Name(n) => return n.to_string(),
+                Expr::Selected {
+                    suffix: Some(n),
+                    prefix,
+                    ..
+                } => match self.res.get(&e) {
+                    Some(Res::Deferred(Defer::Field)) => e = *prefix,
+                    _ => return n.to_string(),
+                },
+                Expr::Selected { prefix, .. }
+                | Expr::Apply { prefix, .. }
+                | Expr::Attribute { prefix, .. } => e = *prefix,
+                _ => break,
+            }
+        }
+        "the name".into()
+    }
+
+    /// Whether the value of `e` is of an access type.
+    fn access_valued(&mut self, e: ExprId) -> bool {
+        match self.fact_ty(e) {
+            Some(t) => self.class(&t) == Some(Class::Access),
+            None => false,
+        }
+    }
+
+    /// What a name or expression of this arena denotes.
+    pub(super) fn denotes(&mut self, e: ExprId) -> Denotes {
+        match self.src.expr(e).clone() {
+            Expr::Name(_) => self.name_denotes(e),
+            Expr::Selected { all: true, .. } => designated(),
+            Expr::Selected {
+                prefix,
+                suffix: Some(_),
+                ..
+            } => match self.res.get(&e) {
+                Some(Res::Deferred(Defer::Field)) => self.part_of(prefix),
+                Some(Res::Deferred(Defer::External)) => Denotes::Unknown,
+                Some(_) => self.name_denotes(e),
+                None => Denotes::Unknown,
+            },
+            Expr::Apply { prefix, .. } => match self.fact(e) {
+                Fact::Typed(t) => match t.via {
+                    Via::Index | Via::Slice => self.part_of(prefix),
+                    _ => Denotes::Value,
+                },
+                _ => Denotes::Unknown,
+            },
+            Expr::Attribute { designator, .. } => match designator {
+                Some(n) if SIGNAL_ATTRIBUTES.contains(&n.as_str()) => Denotes::Object(Object {
+                    class: ObjClass::Signal,
+                    origin: Origin::Implicit,
+                    mode: None,
+                    guarded: false,
+                    key: None,
+                }),
+                Some(_) => match self.fact(e) {
+                    Fact::Typed(_) => Denotes::Value,
+                    _ => Denotes::Unknown,
+                },
+                None => Denotes::Unknown,
+            },
+            Expr::External { class, .. } => external(class),
+            Expr::Aggregate(_) => Denotes::Aggregate,
+            Expr::Literal(_)
+            | Expr::Physical { .. }
+            | Expr::Qualified { .. }
+            | Expr::Allocator(_)
+            | Expr::Paren(_)
+            | Expr::Unary { .. }
+            | Expr::Binary { .. } => match self.fact(e) {
+                Fact::Typed(_) => Denotes::Value,
+                _ => Denotes::Unknown,
+            },
+            Expr::Missing | Expr::Selected { .. } | Expr::Range { .. } | Expr::Subtype(_) => {
+                Denotes::Unknown
+            }
+        }
+    }
+
+    /// An element or slice of the object `prefix` denotes; of the object
+    /// it designates when `prefix` is an access value (LRM 8.3, 8.4, 8.5).
+    fn part_of(&mut self, prefix: ExprId) -> Denotes {
+        if self.access_valued(prefix) {
+            return designated();
+        }
+        match self.denotes(prefix) {
+            Denotes::Object(o) => Denotes::Object(o),
+            Denotes::Value => Denotes::Value,
+            _ => Denotes::Unknown,
+        }
+    }
+
+    fn name_denotes(&mut self, e: ExprId) -> Denotes {
+        match self.res.get(&e).cloned() {
+            Some(Res::Def(Def::Decl(k))) => match decl_denotes(self.db, self.project, &k) {
+                // A function called without arguments is a value.
+                Denotes::Other if matches!(self.fact(e), Fact::Typed(t) if matches!(t.via, Via::Overload(_))) => {
+                    Denotes::Value
+                }
+                d => d,
+            },
+            Some(Res::Overloaded(_) | Res::Def(Def::Implicit(_))) => match self.fact(e) {
+                Fact::Typed(_) => Denotes::Value,
+                _ => Denotes::Unknown,
+            },
+            Some(Res::Def(_)) => Denotes::Other,
+            _ => Denotes::Unknown,
+        }
+    }
+
+    // Assignments.
+
+    /// The target of a signal assignment, force or release: a name that
+    /// denotes a signal (LRM 10.5.2.1), which a waveform assignment may
+    /// update only where its mode allows (LRM 6.5.2) and, in a procedure
+    /// outside a process, only through a parameter (LRM 10.5.2.2).
+    pub(super) fn signal_target(&mut self, owner: &Owner, stmt: StmtId, kind: &StmtKind) {
+        if !owner.sequential() {
+            return;
+        }
+        let (target, words) = match kind {
+            StmtKind::SignalAssign { target, .. } => (*target, "a signal assignment"),
+            StmtKind::Force { target, .. } => (*target, "a force assignment"),
+            StmtKind::Release { target, .. } => (*target, "a release assignment"),
+            _ => return,
+        };
+        let o = match self.denotes(target) {
+            Denotes::Aggregate => {
+                self.aggregate_target(target);
+                return;
+            }
+            Denotes::Object(o) => o,
+            Denotes::Unknown => return,
+            Denotes::Value | Denotes::Other => {
+                self.stmt_issue(
+                    code::TARGET,
+                    stmt,
+                    format!("the target of {words} must be a name of a signal (LRM 10.5.2.1)"),
+                );
+                return;
+            }
+        };
+        let name = self.root_name(target);
+        if o.class != ObjClass::Signal {
+            self.stmt_issue(
+                code::TARGET,
+                stmt,
+                format!(
+                    "{name} is {}: the target of {words} must be a signal (LRM 10.5.2.1)",
+                    what(&o)
+                ),
+            );
+            return;
+        }
+        match kind {
+            StmtKind::SignalAssign { value, .. } => {
+                if let Some(m @ (Mode::In | Mode::Linkage)) = o.mode {
+                    self.stmt_issue(
+                        code::MODE,
+                        stmt,
+                        format!(
+                            "{name} is {} of mode {}: it cannot be updated by a signal assignment (LRM 6.5.2)",
+                            what(&o),
+                            mode_word(m)
+                        ),
+                    );
+                    return;
+                }
+                if owner.kind == Kind::Procedure
+                    && !owner.in_process
+                    && o.origin != Origin::Parameter
+                    && o.key.is_some()
+                {
+                    self.stmt_issue(
+                        code::DRIVER,
+                        stmt,
+                        format!(
+                            "{name} is not a parameter: a procedure declared outside a process drives only its signal parameters (LRM 10.5.2.2)"
+                        ),
+                    );
+                    return;
+                }
+                if has_null(&self.src, value)
+                    && !o.guarded
+                    && matches!(o.origin, Origin::Declared | Origin::Port)
+                {
+                    self.stmt_issue(
+                        code::NULL_WAVEFORM,
+                        stmt,
+                        format!(
+                            "{name} is not a guarded signal: only a guarded signal takes a null waveform element (LRM 10.5.2.2)"
+                        ),
+                    );
+                }
+            }
+            StmtKind::Force {
+                mode: Some(ForceMode::Out),
+                ..
+            } if o.origin == Origin::Port && o.mode == Some(Mode::In) => {
+                self.stmt_issue(
+                    code::MODE,
+                    stmt,
+                    format!(
+                        "{name} is a port of mode in: it cannot take a force of mode out (LRM 10.5.2.1)"
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// An aggregate as the target of an assignment: its elements are left
+    /// to the aggregate slice, which decides its rules (LRM 10.5.2.1,
+    /// 10.6.2.1). Nothing is diagnosed here.
+    fn aggregate_target(&mut self, _target: ExprId) {}
+
+    /// The target of a variable assignment: a name that denotes a variable
+    /// not of a protected type (LRM 10.6.2.1), which it may update only
+    /// where its mode allows (LRM 6.5.2).
+    pub(super) fn variable_target(&mut self, owner: &Owner, stmt: StmtId, target: ExprId) {
+        if !owner.sequential() {
+            return;
+        }
+        let o = match self.denotes(target) {
+            Denotes::Aggregate => {
+                self.aggregate_target(target);
+                return;
+            }
+            Denotes::Object(o) => o,
+            Denotes::Unknown => return,
+            Denotes::Value | Denotes::Other => {
+                self.stmt_issue(
+                    code::TARGET,
+                    stmt,
+                    "the target of a variable assignment must be a name of a variable (LRM 10.6.2.1)"
+                        .into(),
+                );
+                return;
+            }
+        };
+        let name = self.root_name(target);
+        if o.class != ObjClass::Variable {
+            self.stmt_issue(
+                code::TARGET,
+                stmt,
+                format!(
+                    "{name} is {}: the target of a variable assignment must be a variable (LRM 10.6.2.1)",
+                    what(&o)
+                ),
+            );
+            return;
+        }
+        if let Some(m @ (Mode::In | Mode::Linkage)) = o.mode {
+            self.stmt_issue(
+                code::MODE,
+                stmt,
+                format!(
+                    "{name} is {} of mode {}: it cannot be updated by a variable assignment (LRM 6.5.2)",
+                    what(&o),
+                    mode_word(m)
+                ),
+            );
+            return;
+        }
+        if let Some(t) = self.fact_ty(target)
+            && self.class(&t) == Some(Class::Protected)
+        {
+            self.stmt_issue(
+                code::TARGET,
+                stmt,
+                format!(
+                    "{name} is of protected type {}: a variable assignment cannot assign it (LRM 10.6.2.1)",
+                    self.ty_name(&t)
+                ),
+            );
+        }
+    }
+
+    // Wait and return.
+
+    /// Whether a wait statement may stand here (LRM 10.2, 11.3), and why
+    /// not.
+    fn no_wait(&self, owner: &Owner) -> Option<&'static str> {
+        match owner.kind {
+            Kind::Function => Some("in a function (LRM 10.2)"),
+            _ if owner.protected => {
+                Some("in a subprogram declared within a protected type body (LRM 10.2)")
+            }
+            Kind::Process if owner.sensitized => {
+                Some("in a process with a sensitivity list (LRM 11.3)")
+            }
+            _ => None,
+        }
+    }
+
+    /// A wait statement: where it stands, and the signals of its
+    /// sensitivity clause (LRM 10.2).
+    pub(super) fn wait_statement(&mut self, owner: &Owner, stmt: StmtId, on: &[ExprId]) {
+        if !owner.sequential() {
+            return;
+        }
+        if let Some(why) = self.no_wait(owner) {
+            self.stmt_issue(
+                code::WAIT,
+                stmt,
+                format!("a wait statement cannot appear {why}"),
+            );
+            return;
+        }
+        for &e in on {
+            self.sensitivity_name(e, "the sensitivity clause of a wait statement (LRM 10.2)");
+        }
+    }
+
+    /// A return statement (LRM 10.13).
+    pub(super) fn return_statement(&mut self, owner: &Owner, stmt: StmtId, value: Option<ExprId>) {
+        let message = match (owner.kind, value) {
+            (Kind::Process, _) => {
+                "a return statement is allowed only within a function or procedure body (LRM 10.13)"
+            }
+            (Kind::Procedure, Some(_)) => {
+                "a return statement in a procedure cannot have an expression (LRM 10.13)"
+            }
+            (Kind::Function, None) => {
+                "a return statement in a function must have an expression (LRM 10.13)"
+            }
+            _ => return,
+        };
+        self.stmt_issue(code::RETURN, stmt, message.into());
+    }
+
+    // Sensitivity lists.
+
+    /// The sensitivity list of a process (LRM 11.3).
+    pub(super) fn process_sensitivity(&mut self, owner: &Owner, list: &[ExprId]) {
+        if owner.kind != Kind::Process {
+            return;
+        }
+        for &e in list {
+            self.sensitivity_name(e, "a process sensitivity list (LRM 11.3)");
+        }
+    }
+
+    /// A name of a sensitivity list: a static name (LRM 8.1) of a signal
+    /// that may be read (LRM 10.2, 11.3, 6.5.2).
+    fn sensitivity_name(&mut self, e: ExprId, place: &str) {
+        if matches!(self.fact(e), Fact::Error) {
+            return;
+        }
+        match self.denotes(e) {
+            Denotes::Unknown | Denotes::Aggregate => {}
+            Denotes::Object(o) if o.class == ObjClass::Signal => {
+                if let Some(why) = self.not_static(e) {
+                    let name = self.root_name(e);
+                    self.expr_issue(
+                        code::SENSITIVITY,
+                        e,
+                        format!(
+                            "this name of signal {name} is not static, as {why}: only static signal names can appear in {place}"
+                        ),
+                    );
+                    return;
+                }
+                let unreadable = match o.mode {
+                    Some(Mode::Linkage) => true,
+                    // A signal parameter of mode out cannot be read.
+                    Some(Mode::Out) => o.origin == Origin::Parameter,
+                    _ => false,
+                };
+                if unreadable {
+                    let name = self.root_name(e);
+                    self.expr_issue(
+                        code::SENSITIVITY,
+                        e,
+                        format!(
+                            "{name} is {} of mode {}, which cannot be read: it cannot appear in {place}",
+                            what(&o),
+                            mode_word(o.mode.unwrap_or(Mode::In))
+                        ),
+                    );
+                }
+            }
+            Denotes::Object(o) => {
+                let name = self.root_name(e);
+                self.expr_issue(
+                    code::SENSITIVITY,
+                    e,
+                    format!(
+                        "{name} is {}, not a signal: only signal names can appear in {place}",
+                        what(&o)
+                    ),
+                );
+            }
+            Denotes::Value | Denotes::Other => {
+                self.expr_issue(
+                    code::SENSITIVITY,
+                    e,
+                    format!("only signal names can appear in {place}"),
+                );
+            }
+        }
+    }
+
+    // Procedure calls.
+
+    /// A procedure call statement: the class of each actual (LRM
+    /// 4.2.2.1), the signals a procedure outside a process may pass to an
+    /// out or inout formal (LRM 10.5.2.2), and a call of a procedure that
+    /// waits where no wait statement may stand (LRM 10.2, 11.3).
+    pub(super) fn procedure_statement(&mut self, owner: &Owner, stmt: StmtId, e: ExprId) {
+        if !owner.sequential() {
+            return;
+        }
+        let Fact::Typed(t) = self.fact(e) else {
+            return;
+        };
+        let Via::Overload(Overload::Decl(k)) = &t.via else {
+            return;
+        };
+        let k = k.clone();
+        let args = match self.src.expr(e) {
+            Expr::Apply { args, .. } => args.clone(),
+            _ => Vec::new(),
+        };
+        if let Some(why) = self.no_wait(owner)
+            && self.procedure_waits(&k)
+        {
+            self.stmt_issue(
+                code::WAIT,
+                stmt,
+                format!(
+                    "procedure {} contains a wait statement, which cannot be executed {why}",
+                    k.name
+                ),
+            );
+        }
+        let formals = self.formals(&k);
+        if formals.is_empty() {
+            return;
+        }
+        for (a, f) in self.associate_formals(&formals, &args) {
+            let Actual::Expr(x) = a.actual else { continue };
+            self.actual(owner, x, &formals[f]);
+        }
+    }
+
+    /// The formal parameters of a subprogram declaration, with their class
+    /// and mode (LRM 4.2.2.1).
+    fn formals(&mut self, k: &DeclKey) -> Vec<Formal> {
+        let base = k.uninstantiated();
+        let (file, ast, key) = super::split(base.arena);
+        let table = crate::resolve::table_query(self.db, file, ast, key);
+        let Some(d) = table.find(&base) else {
+            return Vec::new();
+        };
+        let tree = arena_tree(self.db, base.arena);
+        tree.parameters(d)
+            .into_iter()
+            .map(|p| {
+                let decl = tree.decl(p);
+                match decl.kind {
+                    DeclKind::InterfaceObject { class, mode, .. } => Some(Formal {
+                        name: decl.name.clone(),
+                        class: interface_class(class),
+                        mode,
+                    }),
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
+    }
+
+    /// The formal of each association with a simple name or no formal
+    /// part (LRM 6.5.7.1).
+    fn associate_formals<'b>(
+        &self,
+        formals: &[Formal],
+        args: &'b [Assoc],
+    ) -> Vec<(&'b Assoc, usize)> {
+        let mut out = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let f = match a.formal {
+                None => Some(i),
+                Some(f) => match self.src.expr(f) {
+                    Expr::Name(n) => formals.iter().position(|x| x.name.as_ref() == Some(n)),
+                    _ => None,
+                },
+            };
+            if let Some(f) = f.filter(|&f| f < formals.len()) {
+                out.push((a, f));
+            }
+        }
+        out
+    }
+
+    /// An actual of a procedure call against its formal.
+    fn actual(&mut self, owner: &Owner, x: ExprId, f: &Formal) {
+        // Only a file object can be of a file type: the type stage rejects
+        // any other object of one (LRM 6.4.2), so its class is no new
+        // error here.
+        if f.class == ObjClass::File
+            && let Some(t) = self.fact_ty(x)
+            && self.class(&t) == Some(Class::File)
+        {
+            return;
+        }
+        let needed = match f.class {
+            ObjClass::Constant => return,
+            ObjClass::Signal => "a signal",
+            ObjClass::Variable => "a variable",
+            ObjClass::File => "a file",
+        };
+        let formal = f
+            .name
+            .as_ref()
+            .map_or_else(String::new, |n| format!(" {n}"));
+        let class = match f.class {
+            ObjClass::Signal => "signal",
+            ObjClass::Variable => "variable",
+            _ => "file",
+        };
+        let message = match self.denotes(x) {
+            Denotes::Unknown | Denotes::Aggregate => return,
+            // An actual part of the form of a conversion function or a type
+            // conversion of one actual designator (LRM 6.5.7.1) is left
+            // undecided for a variable parameter.
+            Denotes::Value
+                if f.class == ObjClass::Variable
+                    && matches!(self.src.expr(x), Expr::Apply { args, .. } if args.len() == 1)
+                    && matches!(self.fact(x), Fact::Typed(t) if matches!(t.via, Via::Overload(_) | Via::Conversion)) =>
+            {
+                return;
+            }
+            Denotes::Value | Denotes::Other => format!(
+                "the actual for {class} parameter{formal} must be a name of {needed} (LRM 4.2.2.1)"
+            ),
+            Denotes::Object(o) if o.class != f.class => {
+                let name = self.root_name(x);
+                format!(
+                    "{name} is {}: the actual for {class} parameter{formal} must be {needed} (LRM 4.2.2.1)",
+                    what(&o)
+                )
+            }
+            Denotes::Object(o) => {
+                // The actual of a signal parameter is a static signal name
+                // (LRM 4.2.2.3).
+                if o.class == ObjClass::Signal
+                    && let Some(why) = self.not_static(x)
+                {
+                    let name = self.root_name(x);
+                    self.expr_issue(
+                        code::ACTUAL,
+                        x,
+                        format!(
+                            "this name of signal {name} is not static, as {why}: the actual for signal parameter{formal} must be a static signal name (LRM 4.2.2.3)"
+                        ),
+                    );
+                    return;
+                }
+                // A signal passed to an out or inout signal parameter from a
+                // procedure outside a process (LRM 10.5.2.2).
+                if o.class == ObjClass::Signal
+                    && matches!(f.mode, Mode::Out | Mode::Inout)
+                    && owner.kind == Kind::Procedure
+                    && !owner.in_process
+                    && o.origin != Origin::Parameter
+                    && o.key.is_some()
+                {
+                    let name = self.root_name(x);
+                    self.expr_issue(
+                        code::DRIVER,
+                        x,
+                        format!(
+                            "{name} is not a parameter: a procedure declared outside a process passes only its signal parameters to an out or inout signal parameter (LRM 10.5.2.2)"
+                        ),
+                    );
+                }
+                return;
+            }
+        };
+        self.expr_issue(code::ACTUAL, x, message);
+    }
+
+    /// Whether the procedure a declaration denotes contains a wait
+    /// statement in its own body. Only a body found in this unit or in the
+    /// unit itself is read: the body of a procedure declared in a package
+    /// is found from that package's body.
+    fn procedure_waits(&mut self, k: &DeclKey) -> bool {
+        if k.instance.is_some() {
+            return false;
+        }
+        let Some(DeclKind::Subprogram {
+            function: false,
+            form,
+            ..
+        }) = kind_of(self.db, k)
+        else {
+            return false;
+        };
+        let here = self.arena.unit();
+        let (arena, d) = match form {
+            SubprogramForm::Body => {
+                let (file, ast, key) = super::split(k.arena);
+                let Some(d) = crate::resolve::table_query(self.db, file, ast, key).find(k) else {
+                    return false;
+                };
+                (k.arena, d)
+            }
+            SubprogramForm::Declaration => {
+                // A package body completes the declarations of its package.
+                let (Some(mine), Some(theirs)) = (
+                    crate::resolve::unit_id(self.db, here),
+                    crate::resolve::unit_id(self.db, k.arena.unit()),
+                ) else {
+                    return false;
+                };
+                let completes = mine.kind == UnitKind::PackageBody
+                    && theirs.kind == UnitKind::Package
+                    && mine.library == theirs.library
+                    && mine.primary == theirs.primary
+                    && matches!(k.arena, Arena::Unit(_));
+                if !completes {
+                    return false;
+                }
+                let table = crate::resolve::table_query(self.db, here.file, here.ast, None);
+                let Some(d) = table.find(k) else {
+                    return false;
+                };
+                (Arena::Unit(here), d)
+            }
+            SubprogramForm::Instance => return false,
+        };
+        let tree = arena_tree(self.db, arena);
+        let decl = tree.decl(d);
+        let (
+            DeclKind::Subprogram {
+                function: false,
+                form: SubprogramForm::Body,
+                ..
+            },
+            hir::Src::Ast(ast),
+        ) = (&decl.kind, &decl.src)
+        else {
+            return false;
+        };
+        let unit = arena.unit();
+        let id = BodyId::Subprogram(unit, *ast);
+        if hir::body_scope(self.db, id).decl != Some(d) {
+            return false;
+        }
+        *waits_query(self.db, unit.file, unit.ast, BodyKey::Subprogram(*ast))
+    }
+
+    // Case statements.
+
+    /// The type of a case selector: discrete or a one-dimensional array of
+    /// a character type, and for a matching case BIT, STD_ULOGIC or a
+    /// one-dimensional array of either (LRM 10.9).
+    pub(super) fn selector_type(&mut self, owner: &Owner, selector: ExprId, matching: bool) {
+        if !owner.sequential() {
+            return;
+        }
+        let Some(t) = self.fact_ty(selector) else {
+            return;
+        };
+        let Some(class) = self.class(&t) else {
+            return;
+        };
+        if matches!(class, Class::Interface | Class::Incomplete) || self.unknown(&t) {
+            return;
+        }
+        let name = self.ty_name(&t);
+        if matching {
+            let fits = |d: Option<ty::TypeDef>| matches!(d, Some(d) if matches!(d.lang, Some(Lang::Bit | Lang::StdUlogic)));
+            let def = self.def(&t);
+            let ok = fits(def.clone())
+                || match def {
+                    Some(ty::TypeDef {
+                        kind:
+                            ty::TypeKind::Array {
+                                indices, element, ..
+                            },
+                        ..
+                    }) => indices.len() == 1 && fits(self.def(&element.base)),
+                    _ => false,
+                };
+            if !ok {
+                self.expr_issue(
+                    code::SELECTOR,
+                    selector,
+                    format!(
+                        "the expression of a matching case is of type {name}: it must be BIT, STD_ULOGIC or a one-dimensional array of either (LRM 10.9)"
+                    ),
+                );
+            }
+            return;
+        }
+        let ok = matches!(
+            class,
+            Class::Enumeration | Class::Integer | Class::UniversalInteger
+        ) || self.char_array(&t).is_some();
+        if !ok {
+            self.expr_issue(
+                code::SELECTOR,
+                selector,
+                format!(
+                    "the expression of a case is of type {name}: it must be of a discrete type or a one-dimensional array of a character type (LRM 10.9)"
+                ),
+            );
+        }
+    }
+
+    /// The selected forms of signal and variable assignments stand for
+    /// case statements (LRM 10.5.4, 10.6.4).
+    pub(super) fn selected_assignment(&mut self, owner: &Owner, kind: &StmtKind) {
+        let selected = match kind {
+            StmtKind::SignalAssign {
+                value:
+                    Waveforms::Selected {
+                        selector, matching, ..
+                    },
+                ..
+            } => Some((*selector, *matching)),
+            StmtKind::VariableAssign {
+                value:
+                    hir::Values::Selected {
+                        selector, matching, ..
+                    },
+                ..
+            }
+            | StmtKind::Force {
+                value:
+                    hir::Values::Selected {
+                        selector, matching, ..
+                    },
+                ..
+            } => Some((*selector, *matching)),
+            _ => None,
+        };
+        if let Some((s, m)) = selected {
+            self.selector_type(owner, s, m);
+        }
+    }
+
+    /// The rules of a whole body, after its statements.
+    pub(super) fn body_rules(&mut self, owner: &Owner) {
+        self.purity(owner);
+        self.reads(owner);
+    }
+
+    /// Why a signal name is not a static name (LRM 8.1): an index
+    /// expression or discrete range of it with a primary that is not
+    /// globally static (LRM 9.4.3), a variable, a signal or a loop
+    /// parameter outside the prefix of an attribute. None when the name may
+    /// be static; a primary whose staticness needs more, such as a constant
+    /// of a subprogram or a call of an impure function, is not judged.
+    fn not_static(&mut self, e: ExprId) -> Option<String> {
+        let mut e = e;
+        for _ in 0..64 {
+            match self.src.expr(e).clone() {
+                Expr::Apply { prefix, args } => {
+                    if !matches!(self.fact(e), Fact::Typed(t) if matches!(t.via, Via::Index | Via::Slice))
+                    {
+                        return None;
+                    }
+                    for a in &args {
+                        if let Actual::Expr(x) = a.actual
+                            && let Some(why) = self.dynamic_primary(x)
+                        {
+                            return Some(why);
+                        }
+                    }
+                    e = prefix;
+                }
+                Expr::Selected {
+                    prefix,
+                    suffix: Some(_),
+                    ..
+                } if matches!(self.res.get(&e), Some(Res::Deferred(Defer::Field))) => e = prefix,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// A primary of an expression that denotes a variable, a signal or a
+    /// loop parameter, none of them globally static (LRM 9.4.3), outside
+    /// the prefix of an attribute.
+    fn dynamic_primary(&mut self, x: ExprId) -> Option<String> {
+        let mut stack = vec![x];
+        let mut steps = 0;
+        while let Some(e) = stack.pop() {
+            steps += 1;
+            if steps > 4096 {
+                return None;
+            }
+            let expr = self.src.expr(e).clone();
+            let named = match &expr {
+                Expr::Name(_) => true,
+                Expr::Selected { .. } => matches!(self.res.get(&e), Some(Res::Def(_))),
+                _ => false,
+            };
+            if named {
+                if let Some(Res::Def(Def::Decl(k))) = self.res.get(&e).cloned()
+                    && let Denotes::Object(o) = decl_denotes(self.db, self.project, &k)
+                    && (matches!(o.class, ObjClass::Variable | ObjClass::Signal)
+                        || o.origin == Origin::LoopParameter)
+                {
+                    return Some(format!("{} is {}", k.name, what(&o)));
+                }
+                continue;
+            }
+            if matches!(expr, Expr::Attribute { .. }) {
+                continue;
+            }
+            super::engine::children(&expr, &mut stack);
+        }
+        None
+    }
+
+    /// Reading the value of an object whose mode forbids it (LRM 6.5.2): a
+    /// signal parameter of mode out, or a port or signal parameter of mode
+    /// linkage. A name read is one in an expression other than the target
+    /// of an assignment, the prefix of an attribute, a sensitivity list
+    /// (judged by its own rule), an alias declaration, a formal part, or
+    /// the actual for a procedure parameter of a mode other than in.
+    fn reads(&mut self, owner: &Owner) {
+        if !owner.sequential() {
+            return;
+        }
+        let super::engine::Src::Body(body) = self.src.clone() else {
+            return;
+        };
+        let n = body.exprs.len();
+        let mut skip = vec![false; n];
+        let mut roots = Vec::new();
+        for i in 0..n {
+            match self.src.expr(ExprId(i as u32)) {
+                Expr::Attribute { prefix, .. } => roots.push(*prefix),
+                Expr::Apply { args, .. } => {
+                    roots.extend(args.iter().filter_map(|a| a.formal));
+                }
+                _ => {}
+            }
+        }
+        if let Some(hir::Sensitivity::List(list)) = &body.sensitivity {
+            roots.extend(list.iter().copied());
+        }
+        for d in &body.decl_data {
+            if let DeclData::Alias { target, .. } = d {
+                roots.push(*target);
+            }
+        }
+        for s in &body.stmts {
+            match &s.kind {
+                StmtKind::SignalAssign { target, .. }
+                | StmtKind::Force { target, .. }
+                | StmtKind::Release { target, .. }
+                | StmtKind::VariableAssign { target, .. } => roots.push(*target),
+                StmtKind::Wait { on, .. } => roots.extend(on.iter().copied()),
+                StmtKind::Call(e) | StmtKind::InstanceOrCall(e) => {
+                    roots.extend(self.unread_actuals(*e));
+                }
+                _ => {}
+            }
+        }
+        for r in roots {
+            self.mark_name(r, &mut skip);
+        }
+        let mut seen: Vec<DeclKey> = Vec::new();
+        for (i, &skipped) in skip.iter().enumerate() {
+            let e = ExprId(i as u32);
+            if skipped || matches!(self.fact(e), Fact::Error) {
+                continue;
+            }
+            if !matches!(self.src.expr(e), Expr::Name(_) | Expr::Selected { .. }) {
+                continue;
+            }
+            let Some(Res::Def(Def::Decl(k))) = self.res.get(&e).cloned() else {
+                continue;
+            };
+            let Denotes::Object(o) = decl_denotes(self.db, self.project, &k) else {
+                continue;
+            };
+            if o.class != ObjClass::Signal || seen.contains(&k) {
+                continue;
+            }
+            let why = match o.mode {
+                Some(Mode::Linkage) => {
+                    "which can be read only as the actual for a formal of mode linkage"
+                }
+                Some(Mode::Out) if o.origin == Origin::Parameter => "which cannot be read",
+                _ => continue,
+            };
+            let name = self.root_name(e);
+            seen.push(k);
+            self.expr_issue(
+                code::READ,
+                e,
+                format!(
+                    "{name} is {} of mode {}, {why} (LRM 6.5.2)",
+                    what(&o),
+                    mode_word(o.mode.unwrap_or(Mode::In))
+                ),
+            );
+        }
+    }
+
+    /// The actuals of a procedure call that are not read: those for a
+    /// formal of a mode other than in, and all of them when the formals are
+    /// not known.
+    fn unread_actuals(&mut self, e: ExprId) -> Vec<ExprId> {
+        let args = match self.src.expr(e) {
+            Expr::Apply { args, .. } => args.clone(),
+            _ => return Vec::new(),
+        };
+        let all = || {
+            args.iter()
+                .filter_map(|a| match a.actual {
+                    Actual::Expr(x) => Some(x),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let k = match self.fact(e) {
+            Fact::Typed(t) => match &t.via {
+                Via::Overload(Overload::Decl(k)) => k.clone(),
+                _ => return all(),
+            },
+            _ => return all(),
+        };
+        let formals = self.formals(&k);
+        let read: Vec<ExprId> = self
+            .associate_formals(&formals, &args)
+            .into_iter()
+            .filter(|(_, f)| formals[*f].mode == Mode::In)
+            .filter_map(|(a, _)| match a.actual {
+                Actual::Expr(x) => Some(x),
+                _ => None,
+            })
+            .collect();
+        all().into_iter().filter(|x| !read.contains(x)).collect()
+    }
+
+    /// Marks a name and the prefixes it names an object through, but not
+    /// its index expressions; every name of an aggregate target.
+    fn mark_name(&self, e: ExprId, skip: &mut [bool]) {
+        let mut stack = vec![e];
+        let mut steps = 0;
+        while let Some(mut e) = stack.pop() {
+            for _ in 0..64 {
+                steps += 1;
+                if steps > 4096 {
+                    return;
+                }
+                if let Some(slot) = skip.get_mut(e.0 as usize) {
+                    *slot = true;
+                }
+                match self.src.expr(e) {
+                    Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } => e = *prefix,
+                    Expr::Paren(x) => e = *x,
+                    Expr::Aggregate(list) => {
+                        stack.extend(list.iter().map(|el| el.value));
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+
+    // Pure functions.
+
+    /// A pure function references no signal, variable or file declared
+    /// outside it, and calls no impure function (LRM 4.3). Each object is
+    /// reported once, at its first reference. Calls through the procedures
+    /// a pure function calls are not followed. The prefix of an attribute
+    /// name is not taken as a reference: whether `s'LENGTH` of an outer
+    /// signal references it, the text leaves open, and NVC 1.23.1 and GHDL
+    /// 6.1.0 both accept it.
+    fn purity(&mut self, owner: &Owner) {
+        if !owner.pure {
+            return;
+        }
+        let n = self.src.len();
+        let mut attribute_prefix = vec![false; n];
+        for i in 0..n {
+            if let Expr::Attribute { prefix, .. } = self.src.expr(ExprId(i as u32)) {
+                // Every name along the prefix: an expanded name resolves at
+                // its last selected name, a simple name at itself.
+                let mut p = *prefix;
+                for _ in 0..64 {
+                    if let Some(slot) = attribute_prefix.get_mut(p.0 as usize) {
+                        *slot = true;
+                    }
+                    match self.src.expr(p) {
+                        Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } => p = *prefix,
+                        _ => break,
+                    }
+                }
+            }
+        }
+        let mut seen: Vec<DeclKey> = Vec::new();
+        for (i, &skip) in attribute_prefix.iter().enumerate() {
+            let e = ExprId(i as u32);
+            if skip {
+                continue;
+            }
+            let name = match self.src.expr(e) {
+                Expr::Name(n) => n.clone(),
+                Expr::Selected {
+                    suffix: Some(n), ..
+                } => n.clone(),
+                _ => continue,
+            };
+            // An impure function called.
+            if let Fact::Typed(t) = self.fact(e)
+                && let Via::Overload(Overload::Decl(k)) = &t.via
+            {
+                let k = k.clone();
+                if let Some(DeclKind::Subprogram {
+                    function: true,
+                    purity: Some(Purity::Impure),
+                    ..
+                }) = kind_of(self.db, &k)
+                {
+                    if !seen.contains(&k) {
+                        seen.push(k);
+                        self.expr_issue(
+                            code::PURITY,
+                            e,
+                            format!(
+                                "a pure function cannot call the impure function {name} (LRM 4.3)"
+                            ),
+                        );
+                    }
+                    continue;
+                }
+            }
+            let Some(Res::Def(Def::Decl(k))) = self.res.get(&e).cloned() else {
+                continue;
+            };
+            let Denotes::Object(o) = decl_denotes(self.db, self.project, &k) else {
+                continue;
+            };
+            if o.class == ObjClass::Constant || o.origin == Origin::Designated {
+                continue;
+            }
+            if seen.contains(&k) {
+                continue;
+            }
+            // No explicitly declared file, wherever it is declared; a file
+            // parameter is an interface object.
+            if o.class == ObjClass::File && o.origin == Origin::Declared {
+                seen.push(k);
+                self.expr_issue(
+                    code::PURITY,
+                    e,
+                    format!(
+                        "{name} is a file: a pure function cannot reference an explicitly declared file object (LRM 4.3)"
+                    ),
+                );
+                continue;
+            }
+            if k.arena == self.arena || owner.params.contains(&k) {
+                continue;
+            }
+            seen.push(k);
+            self.expr_issue(
+                code::PURITY,
+                e,
+                format!(
+                    "{name} is {} declared outside this pure function, which cannot reference it (LRM 4.3)",
+                    what(&o)
+                ),
+            );
+        }
+    }
+}
+
+/// Whether a region lies within a protected type body.
+fn in_protected_body(tree: &ItemTree, region: RegionId) -> bool {
+    let mut r = Some(region);
+    for _ in 0..256 {
+        let Some(id) = r else { return false };
+        let region = tree.region(id);
+        if let RegionOwner::Decl(d) = region.owner
+            && matches!(
+                tree.decl(d).kind,
+                DeclKind::Type(HirTypeKind::ProtectedBody)
+            )
+        {
+            return true;
+        }
+        r = region.parent;
+    }
+    false
+}
+
+/// Whether a waveform has a null waveform element.
+fn has_null(src: &super::engine::Src, w: &Waveforms) -> bool {
+    let one = |w: &Waveform| match w {
+        Waveform::Elements(list) => list
+            .iter()
+            .any(|(v, _)| matches!(src.expr(*v), Expr::Literal(hir::Literal::Null))),
+        Waveform::Unaffected => false,
+    };
+    match w {
+        Waveforms::Simple(x) => one(x),
+        Waveforms::Conditional(list) => list.iter().any(|(x, _)| one(x)),
+        Waveforms::Selected { alternatives, .. } => alternatives.iter().any(|(x, _)| one(x)),
+    }
+}
+
+/// The declarations of an arena: a unit's item tree, or a body's local
+/// declarations.
+enum Tree {
+    Unit(std::sync::Arc<ItemTree>),
+    Body(std::sync::Arc<Body>),
+}
+
+impl std::ops::Deref for Tree {
+    type Target = ItemTree;
+    fn deref(&self) -> &ItemTree {
+        match self {
+            Self::Unit(t) => t,
+            Self::Body(b) => &b.locals,
+        }
+    }
+}
+
+fn arena_tree(db: &dyn Db, arena: Arena) -> Tree {
+    match arena {
+        Arena::Unit(u) => Tree::Unit(hir::item_tree(db, u)),
+        Arena::Body(b) => Tree::Body(hir::body(db, b)),
+    }
+}
