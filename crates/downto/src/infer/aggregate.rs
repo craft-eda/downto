@@ -473,6 +473,9 @@ impl Engine<'_> {
             // neither in a choice; typing leaves it.
             _ => return,
         };
+        if let Res::Def(Def::Decl(k)) = &res {
+            self.out.choices.push((x, k.clone()));
+        }
         self.res.insert(x, res);
     }
 
