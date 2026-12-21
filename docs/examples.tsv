@@ -236,3 +236,5 @@ DT-05	eval_stage_reject_cases_are_diagnosed_at_their_defect
 DT-06	corpus_evaluates_cleanly
 DT-05	bundled_libraries_evaluate_cleanly
 DT-03	an_edit_of_a_user_reuses_the_evaluated_package
+DT-05	lowered_initial_values_agree_with_direct_evaluation
+DT-03	an_edit_of_a_body_lowers_that_body_alone
