@@ -25,7 +25,7 @@ Decision:
 
 Consequences:
 
-- `aggregate` and `call` are no longer deferral reasons on the corpus, except calls of STD functions such as `now`. Constants whose subtypes or values depend on a generic are deferred (`generic`) instead.
+- No corpus constant is deferred for `aggregate` or `call`; `call` remains for STD subprograms such as `now`. A subprogram of a package declared in a declarative part runs from the package body in the same part. Constants whose subtypes or values depend on a generic are deferred (`generic`) instead.
 - An array type whose element is a record constrained through a generic is deferred like one whose element is an array constrained through a generic.
 - New diagnostics: DT0407 (error), DT0408 (warning), DT0409 (error), DT0410 (error). DT0400, DT0401 and DT0406 also cover aggregates and calls.
 - A body with a bad value reached only on some calls is diagnosed only through calls that reach it; an uncalled body is never executed (0024 still applies).

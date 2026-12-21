@@ -144,7 +144,7 @@ pub fn subprogram_bodies_query(
         let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
         if parent == arena && scope.decl == Some(d) {
             out.entry((
-                found.region.clone(),
+                spec_region(&tree, &table, d, &found.region),
                 found.name.clone(),
                 found.which.profile.clone(),
             ))
@@ -152,6 +152,46 @@ pub fn subprogram_bodies_query(
         }
     }
     Arc::new(out)
+}
+
+/// The region path of `d` with each package body that encloses it, inside
+/// the arena, replaced by the package it completes, so that a body in a
+/// package body declared in a declarative part matches the specification
+/// in the package (LRM 4.8).
+fn spec_region(
+    tree: &ItemTree,
+    table: &crate::resolve::Table,
+    d: hir::DeclId,
+    region: &Arc<[RegionSeg]>,
+) -> Arc<[RegionSeg]> {
+    let mut path = region.clone();
+    let mut r = Some(tree.region_of_decl(d));
+    let mut depth = 0;
+    while let Some(id) = r
+        && depth < 1024
+    {
+        let here = tree.region(id);
+        if let Owner::Decl(o) = here.owner
+            && matches!(tree.decl(o).kind, DeclKind::PackageBody)
+            && let Some(body) = table.key(o)
+            && let Some(package) = tree.decls.iter().enumerate().find_map(|(j, p)| {
+                let k = table.key(hir::DeclId(j as u32))?;
+                (matches!(p.kind, DeclKind::Package { .. })
+                    && k.name == body.name
+                    && k.region == body.region)
+                    .then_some(k)
+            })
+            && let Some(seg) = path.get(body.region.len())
+            && *seg == RegionSeg::Decl(body.name.clone(), body.which.clone())
+        {
+            let mut v = path.to_vec();
+            v[body.region.len()] = RegionSeg::Decl(package.name.clone(), package.which.clone());
+            path = Arc::from(v);
+        }
+        r = here.parent;
+        depth += 1;
+    }
+    path
 }
 
 pub(super) fn arena_tree(db: &dyn Db, arena: Arena) -> Arc<ItemTree> {

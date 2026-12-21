@@ -3,9 +3,11 @@
 -- statements, local variables and subtypes, recursion, procedures with out
 -- parameters, nested subprograms, parameter defaults and named
 -- association, element and record element assignment, a declared
--- operator, and functions of IEEE.NUMERIC_STD, whose bodies are
+-- operator, a function of a package declared in an architecture, and
+-- functions of IEEE.NUMERIC_STD, whose bodies are
 -- interpreted as written. A call's result is globally static. NVC 1.23.1
--- and GHDL 6.1.0 give the same values.
+-- and GHDL 6.1.0 give the same values, except for `np`, which GHDL gives
+-- as 4 and NVC fails to elaborate with an internal error.
 -- RUN: downto eval t.vhd | FileCheck %s
 -- CHECK: work.c package t.vhd
 -- CHECK-NEXT:   constant work.c.log_1024 = 10
@@ -28,6 +30,9 @@
 -- CHECK-NEXT: work.f package t.vhd
 -- CHECK-NEXT: work.f package body t.vhd
 -- CHECK-NEXT:   subtype work.f(body).filled.word : deferred (subprogram)
+-- CHECK-NEXT: work.np entity t.vhd
+-- CHECK-NEXT: work.np(a) architecture t.vhd
+-- CHECK-NEXT:   constant work.np(a).k = 4
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 library ieee;
@@ -168,3 +173,17 @@ package c is
   constant n : natural := to_integer(u) + 1;
   constant sl : std_logic_vector(3 downto 0) := std_logic_vector(to_signed(-3, 4));
 end package;
+entity np is end entity;
+architecture a of np is
+  package lm is
+    function w(n : positive) return positive;
+  end package lm;
+  package body lm is
+    function w(n : positive) return positive is
+    begin
+      return n + 1;
+    end function;
+  end package body lm;
+  constant k : positive := lm.w(3);
+begin
+end architecture;
