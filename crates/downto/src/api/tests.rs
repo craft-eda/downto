@@ -277,3 +277,76 @@ fn an_unknown_operand_defers_its_whole_context() {
         problems[..problems.len().min(40)].join("\n")
     );
 }
+
+/// The declarations of the bundled IEEE packages that have an intrinsic,
+/// per package: every function of a row of the table is found, and no
+/// declaration of another package or of a user is.
+#[test]
+fn intrinsics_bind_to_bundled_declarations() {
+    let mut s = Session::default();
+    let user = "library ieee; use ieee.std_logic_1164.all;
+        package numeric_std is
+          function to_unsigned(arg, size : natural) return std_ulogic_vector;
+          function \"+\"(l, r : std_ulogic_vector) return std_ulogic_vector;
+        end package;";
+    s.set_file(FileId(0), "u.vhd", "ieee", user);
+    let db = &s.db;
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    let mut user_found = 0;
+    let files: Vec<_> = s
+        .bundled
+        .iter()
+        .copied()
+        .chain([s.files[&FileId(0)]])
+        .collect();
+    for file in files {
+        for stub in file_units(db, file).units().iter() {
+            let unit = UnitSource {
+                file,
+                ast: stub.ast,
+            };
+            let Some(id) = crate::resolve::unit_id(db, unit) else {
+                continue;
+            };
+            let t = table_query(db, file, stub.ast, None);
+            let tree = item_tree(db, unit);
+            for i in 0..tree.decls.len() {
+                let Some(key) = t.key(DeclId(i as u32)) else {
+                    continue;
+                };
+                if crate::eval::intrinsic_of(db, key).is_some() {
+                    if file == s.files[&FileId(0)] {
+                        user_found += 1;
+                    } else {
+                        *found
+                            .entry(format!("{}.{}", id.library, id.primary))
+                            .or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{found:#?}");
+    assert_eq!(user_found, 0);
+    // MATH_REAL: SIGN, CEIL, FLOOR, ROUND, TRUNC, "MOD", REALMAX, REALMIN.
+    // NUMERIC_STD and NUMERIC_BIT: "+" 10, "-" 11, "*" 6, "abs" 1, six
+    // relational operators 36, TO_INTEGER 2, TO_UNSIGNED 2, TO_SIGNED 2,
+    // RESIZE 4, shift and rotate functions 8, shift operators 12. The
+    // unsigned packages: "+" 5, "-" 5, "*" 3, relational 18, TO_INTEGER 1,
+    // RESIZE 2, shift and rotate functions 4, shift operators 2 (STD) or 6
+    // (BIT), conversions to a vector 4 (STD) or 2 (BIT). STD_LOGIC_1164:
+    // six logical operators on two scalars, two vectors, a vector and a
+    // scalar both ways, and as reductions 30, "not" 2, shifts 4, To_bit,
+    // To_bitvector, To_StdULogic, four vector conversions, To_X01, To_X01Z
+    // and To_UX01 of four argument types 12, TO_01 4, "??" 1, Is_X 2.
+    let expected = [
+        ("ieee.math_real", 8),
+        ("ieee.numeric_bit", 94),
+        ("ieee.numeric_bit_unsigned", 46),
+        ("ieee.numeric_std", 94),
+        ("ieee.numeric_std_unsigned", 44),
+        ("ieee.std_logic_1164", 62),
+    ];
+    let got: Vec<(&str, usize)> = found.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    assert_eq!(got, expected);
+}

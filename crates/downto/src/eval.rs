@@ -17,6 +17,9 @@
 mod aggregate;
 mod direct;
 mod interp;
+mod intrinsic;
+#[cfg(test)]
+pub(crate) use intrinsic::table::lookup as intrinsic_of;
 mod literal;
 pub mod ops;
 pub mod subtype;

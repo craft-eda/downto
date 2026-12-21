@@ -117,7 +117,7 @@ enum Step {
 pub(crate) struct Run {
     pub(super) frames: Vec<Frame>,
     pub(super) site: Option<Site>,
-    steps: u64,
+    pub(super) steps: u64,
     pub(super) elements: u64,
     host: u32,
     /// The declarations of the root arena being evaluated, innermost last.
@@ -134,6 +134,7 @@ pub(crate) struct Run {
     /// of bodies declared in a design unit: they cannot depend on the
     /// frame of an enclosing call.
     formals: FastMap<Arena, Rc<Formals>>,
+    pub(super) intrinsics: super::intrinsic::Cache,
 }
 
 /// What [`Run::enter_decl`] set aside.
@@ -393,6 +394,9 @@ impl Ev<'_> {
             _ => ir::actuals(self.db, self.project, key, &[], &|_| None),
         };
         let actuals = actuals.map_err(|g| Stop::NotStatic(why(g)))?;
+        if let Some(v) = self.intrinsic_call(e, key, &actuals)? {
+            return Ok(v);
+        }
         let body = self.callee_body(e, key)?;
         let top = self.run.site.is_none();
         if top {
@@ -598,7 +602,12 @@ impl Ev<'_> {
 
     /// The default expression of parameter `i` of the subprogram `key`
     /// declares, with the arena that holds it.
-    fn default_of(&mut self, key: &DeclKey, arena: Arena, i: usize) -> R<Option<(Arena, ExprId)>> {
+    pub(super) fn default_of(
+        &mut self,
+        key: &DeclKey,
+        arena: Arena,
+        i: usize,
+    ) -> R<Option<(Arena, ExprId)>> {
         let cx = self.cx_of(arena);
         let Some(d) = cx_table_find(&cx, key) else {
             return Ok(None);
@@ -617,7 +626,7 @@ impl Ev<'_> {
     /// The value of an actual converted to the subtype of its formal: a
     /// constrained formal takes its own index ranges, an unconstrained one
     /// those of the actual.
-    fn bind(&mut self, at: ExprId, value: Value, formal: Sub) -> R<(Value, Sub)> {
+    pub(super) fn bind(&mut self, at: ExprId, value: Value, formal: Sub) -> R<(Value, Sub)> {
         if let Sub::Scalar(_) = formal {
             let v = self.conform(at, value, &formal)?;
             return Ok((v, formal));
@@ -664,6 +673,15 @@ impl Ev<'_> {
                 }
                 Op::Call(c) => {
                     let actuals = c.actuals.as_ref().map_err(|g| Stop::NotStatic(why(*g)))?;
+                    if let Some(v) = self.intrinsic_site(c.e, &c.callee, actuals)? {
+                        let f = &mut self.run.frames[fi];
+                        match c.dest {
+                            Dest::Hole => f.holes.insert(c.e, v),
+                            Dest::Cond => f.conds.insert(c.e, v),
+                            Dest::Discard => {}
+                        }
+                        continue;
+                    }
                     let body = self.site_body(ir.arena, c.e, &c.callee)?;
                     let frame = self.enter(c.e, &c.callee, body, actuals, c.dest)?;
                     self.run.frames.push(frame);

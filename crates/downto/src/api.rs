@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use crate::base::{Diagnostic, Severity};
-pub use crate::db::StdLibraries;
+pub use crate::db::{Intrinsics, StdLibraries};
 pub use crate::index::{Dependency, IndexReport, UnitId, UnitInfo, UnitKind};
 
 /// The first file id reserved for bundled files. Host ids must be below it.
@@ -271,6 +271,19 @@ impl Session {
         names.dedup();
         let options = Options {
             external_libraries: names,
+            ..self.project.options(&self.db)
+        };
+        if self.project.options(&self.db) != options {
+            self.project.set_options(&mut self.db).to(options);
+        }
+    }
+
+    /// Turn intrinsics on (the default) or off. With intrinsics off, static
+    /// evaluation runs the bodies of the functions of the bundled IEEE
+    /// packages instead; values and diagnostics are the same.
+    pub fn set_intrinsics(&mut self, intrinsics: Intrinsics) {
+        let options = Options {
+            intrinsics,
             ..self.project.options(&self.db)
         };
         if self.project.options(&self.db) != options {

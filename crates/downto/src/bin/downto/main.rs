@@ -421,6 +421,7 @@ enum Dump {
 /// instead of the declarations.
 fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     let mut std = api::StdLibraries::Bundled;
+    let mut intrinsics = api::Intrinsics::On;
     let mut filter = None;
     let mut probe: Vec<String> = Vec::new();
     let mut files: Vec<(String, PathBuf)> = Vec::new();
@@ -463,6 +464,8 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
                 "none" => api::StdLibraries::None,
                 other => return Err(format!("--std takes bundled or none, not {other}")),
             };
+        } else if dump_kind == Dump::Eval && text == Some("--no-intrinsics") {
+            intrinsics = api::Intrinsics::Off;
         } else if options && arg.as_encoded_bytes().starts_with(b"-") {
             return Err(format!("unknown option {}", arg.to_string_lossy()));
         } else {
@@ -474,6 +477,7 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     }
     let mut session = api::Session::default();
     session.set_std(std);
+    session.set_intrinsics(intrinsics);
     add_files(&mut session, files)?;
     let probe: Vec<&str> = probe.iter().map(String::as_str).collect();
     let evaluated = (dump_kind == Dump::Eval).then(|| session.eval(false));
@@ -518,7 +522,7 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...
        downto types [--std=bundled|none] [--unit LIB.NAME] [--overloads NAME]... [--] [LIB=]PATH...
        downto exprs [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
-       downto eval [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
+       downto eval [--std=bundled|none] [--unit LIB.NAME] [--no-intrinsics] [--] [LIB=]PATH...
        downto lsp";
 
 fn main() -> ExitCode {
