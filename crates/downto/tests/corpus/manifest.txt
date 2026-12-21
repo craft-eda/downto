@@ -21,7 +21,8 @@
 # Every design is self-contained apart from the std and ieee libraries.
 # `cargo xtask corpus` analyses and elaborates each entry with NVC and GHDL
 # and simulates each run. A design with a run line has one pass line. A
-# generic override has a name and a value, each name at most once per line.
+# generic override is NAME=VALUE with one `=`, each name at most once per
+# line. N in run:N is written in decimal without a sign or a leading zero.
 
 design lfsr
 file work lfsr/lfsr_pkg.vhd

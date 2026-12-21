@@ -23,8 +23,9 @@
 //! A design with a `run` line has exactly one `pass` line, and `pass` and
 //! `norun` lines need a `run` line. A `norun` tool is one of the design's
 //! tools. It exempts either the whole design, once, or individual runs, each
-//! at most once and not every run. Generic overrides need a name and a
-//! value, and a line names each generic at most once.
+//! at most once and not every run; N is written in decimal without a sign or
+//! a leading zero. A generic override is NAME=VALUE with one `=`, and a line
+//! names each generic at most once.
 pub use crate::{File, TOOLS, Top};
 use crate::{Lines, ManifestError, generics, read_manifest};
 use std::path::Path;
@@ -134,7 +135,8 @@ pub fn load(manifest: &Path, dir: &Path) -> Result<Vec<Design>, ManifestError> {
                 ));
             }
             if norun.run.is_some_and(|n| n > runs) {
-                return bad(&format!("the design has {runs} run lines"));
+                let lines = if runs == 1 { "line" } else { "lines" };
+                return bad(&format!("the design has {runs} run {lines}"));
             }
         }
         for tool in TOOLS {
@@ -234,8 +236,18 @@ pub fn load(manifest: &Path, dir: &Path) -> Result<Vec<Design>, ManifestError> {
                     return Err(bad(&format!("unknown tool {tool}")));
                 }
                 let (run, reason) = match rest {
-                    [first, reason @ ..] if first.starts_with("run:") => {
-                        let n = crate::positive(&first["run:".len()..])
+                    [first, reason @ ..]
+                        if first
+                            .get(.."run:".len())
+                            .is_some_and(|p| p.eq_ignore_ascii_case("run:")) =>
+                    {
+                        // `run:N` with N written in decimal without a sign or a leading zero.
+                        let n = first
+                            .strip_prefix("run:")
+                            .filter(|n| {
+                                n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0')
+                            })
+                            .and_then(crate::positive)
                             .ok_or_else(|| bad(&format!("malformed run {first}")))?;
                         (Some(n), reason)
                     }
@@ -361,6 +373,14 @@ mod tests {
                 "design d\nrun work a G=1 H=2 g=3\n",
                 "2: duplicate generic g",
             ),
+            (
+                "design d\nrun work a G==1\n",
+                "2: malformed generic G==1: expected NAME=VALUE",
+            ),
+            (
+                "design d\ntop work a G=1=2\n",
+                "2: malformed generic G=1=2: expected NAME=VALUE",
+            ),
         ] {
             assert_eq!(load_text(text).unwrap_err(), error, "{text:?}");
         }
@@ -431,9 +451,18 @@ mod tests {
             ("design d\nnorun nvc run:0 x\n", "2: malformed run run:0"),
             ("design d\nnorun nvc run:x y\n", "2: malformed run run:x"),
             ("design d\nnorun nvc run:1\n", "2: norun without a reason"),
+            ("design d\nnorun nvc run:01 x\n", "2: malformed run run:01"),
+            ("design d\nnorun nvc run:+1 x\n", "2: malformed run run:+1"),
+            ("design d\nnorun nvc RUN:1 x\n", "2: malformed run RUN:1"),
+            ("design d\nnorun nvc Run:1 x\n", "2: malformed run Run:1"),
+            ("design d\nnorun nvc run: x\n", "2: malformed run run:"),
             (
                 "design d\nrun work a\nrun work a G=1\npass -\nnorun nvc run:3 x\n",
                 "5: the design has 2 run lines",
+            ),
+            (
+                "design d\nrun work a\npass -\nnorun nvc run:2 x\n",
+                "4: the design has 1 run line",
             ),
             (
                 "design d\nrun work a\nrun work a G=1\npass -\nnorun ghdl run:2 x\n\
