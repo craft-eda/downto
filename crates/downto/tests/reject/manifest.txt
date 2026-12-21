@@ -3458,6 +3458,7 @@ stage types
 class access-file-misuse
 file work access-file-misuse/impure_file.vhd
 defect access-file-misuse/impure_file.vhd 10
+site access-file-misuse/impure_file.vhd 16
 seeded   function load_coefficients return coeff_array is
 fix 10   impure function load_coefficients return coeff_array is
 reject nvc analyse

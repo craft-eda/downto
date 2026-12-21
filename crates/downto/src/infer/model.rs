@@ -12,7 +12,9 @@ use crate::ty::{Overload, Ty};
 /// of the type stage; none of them is ever the reason for a diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Deferral {
-    /// An aggregate and everything inside it (LRM 9.3.3).
+    /// The parts of an aggregate of a type typing does not know, or a
+    /// subaggregate that is neither an aggregate nor a string literal (LRM
+    /// 9.3.3).
     Aggregate,
     /// A predefined attribute this slice does not type, or an attribute
     /// whose prefix it cannot type.
@@ -86,6 +88,9 @@ pub enum Via {
     Attribute(Name),
     /// A discrete range or range attribute of this type.
     Range,
+    /// A subaggregate of a multidimensional array aggregate of this type,
+    /// or a string literal in its place.
+    Subaggregate,
 }
 
 /// What typing decided for one expression.
@@ -126,6 +131,14 @@ pub struct Issue {
     pub message: String,
 }
 
+/// An offset-free diagnostic of a statement rule, placed at the statement.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StmtIssue {
+    pub code: &'static str,
+    pub stmt: crate::hir::StmtId,
+    pub message: String,
+}
+
 /// The typing of every expression of an arena.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Inferred {
@@ -141,6 +154,9 @@ pub struct Inferred {
     /// Diagnostics of declarations rather than expressions: attribute
     /// specifications, groups and aliases, at the declaration's name.
     pub decl_issues: Vec<DeclIssue>,
+    /// Diagnostics of the statement rules that belong to a whole
+    /// statement rather than one of its expressions.
+    pub stmt_issues: Vec<StmtIssue>,
 }
 
 /// An offset-free diagnostic of a declaration.

@@ -1590,7 +1590,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Clear the facts of `e` and everything inside it.
-    fn forget(&mut self, e: ExprId) {
+    pub(super) fn forget(&mut self, e: ExprId) {
         let mut stack = vec![e];
         while let Some(x) = stack.pop() {
             self.set_fact(x, Fact::None);
@@ -2353,6 +2353,7 @@ impl<'a> Engine<'a> {
                     return None;
                 };
                 self.check(operand, &Want::Ty(t.clone()));
+                self.qualified_aggregate(mark, operand);
                 if self.fits(&t, want) {
                     self.typed(e, t, want, Via::Qualified)
                 } else {
@@ -2362,27 +2363,7 @@ impl<'a> Engine<'a> {
                 }
             }
             Expr::Allocator(x) => self.allocator(e, x, want),
-            Expr::Aggregate(_) => {
-                let s = self.cands(e);
-                match want {
-                    Want::Ty(t) if self.accepts(&s, t) => {
-                        let t = t.clone();
-                        self.defer_tree(e, Deferral::Aggregate);
-                        self.typed(e, t, want, Via::Value)
-                    }
-                    Want::Ty(_) => {
-                        self.mismatch(e, &s, want);
-                        if !matches!(self.out.facts.get(e.0 as usize), Some(Fact::Error)) {
-                            self.defer_tree(e, Deferral::Aggregate);
-                        }
-                        None
-                    }
-                    _ => {
-                        self.defer_tree(e, Deferral::Aggregate);
-                        None
-                    }
-                }
-            }
+            Expr::Aggregate(list) => self.aggregate(e, &list, want),
             Expr::Paren(x) => {
                 let r = self.check(x, want);
                 let f = self
@@ -2518,7 +2499,7 @@ impl<'a> Engine<'a> {
 
     /// Whether the character literal `n` of type `t` is visible at the
     /// place, and of how many other types a literal `n` is visible.
-    fn literal_visibility(&mut self, n: &Name, t: &Ty) -> (bool, usize) {
+    pub(super) fn literal_visibility(&mut self, n: &Name, t: &Ty) -> (bool, usize) {
         let (scope, pos) = self.place;
         let mut mine = false;
         let mut others: Vec<Ty> = Vec::new();
@@ -2739,9 +2720,13 @@ impl<'a> Engine<'a> {
             }
             Expr::Subtype(_) => {
                 self.range(x, None);
+                self.allocated_subtype(x);
                 self.mark(x)
             }
-            _ => self.mark(x),
+            _ => {
+                self.allocated_subtype(x);
+                self.mark(x)
+            }
         };
         let Want::Ty(a) = want else {
             self.set_fact(e, Fact::Deferred(Deferral::Context));
@@ -2832,6 +2817,7 @@ impl<'a> Engine<'a> {
                             Want::Ty(t)
                         };
                         self.check(x, &w);
+                        self.actual_aggregate(&c.ov, p, a.formal, x);
                     }
                 }
                 let r = c.result.clone().unwrap_or(Ty::Error);

@@ -125,9 +125,9 @@ fn corpus_expressions_type_cleanly() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(total.errors, 0, "{total:?}");
     // Within about two percent of the counts at the last reviewed change
-    // (63090 typed, 18929 resolved): a loss beyond that fails.
+    // (70550 typed, 21806 resolved): a loss beyond that fails.
     assert!(
-        total.typed >= 61_800 && total.resolved >= 18_500,
+        total.typed >= 69_100 && total.resolved >= 21_350,
         "{total:?}"
     );
 }
@@ -147,8 +147,8 @@ fn bundled_expressions_type_cleanly() {
     );
     assert_eq!(m.errors, 0, "{m:?}");
     // Within about two percent of the counts at the last reviewed change
-    // (43098 typed, 11520 resolved): a loss beyond that fails.
-    assert!(m.typed >= 42_200 && m.resolved >= 11_300, "{m:?}");
+    // (45158 typed, 12520 resolved): a loss beyond that fails.
+    assert!(m.typed >= 44_200 && m.resolved >= 12_250, "{m:?}");
 }
 
 /// The types-stage cases of the reject corpus. Reports how many are
@@ -170,10 +170,7 @@ fn reject_corpus_types_cases_report() {
             .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
             .collect();
         let report = session(&files).types(false, &[]);
-        let range = case.defect_range();
-        let on_line = |path: &str, start: usize, end: usize| {
-            path == case.defect_path && start <= range.end && end >= range.start
-        };
+        let on_line = |path: &str, start: usize, end: usize| case.at_defect(path, start..end);
         let at_line = report
             .diagnostics
             .iter()
@@ -233,7 +230,9 @@ const TYPES_CAUGHT: &[&str] = &[
     "access-file-misuse-allocator-type",
     "access-file-misuse-deallocate-value",
     "access-file-misuse-file-of-access",
+    "access-file-misuse-impure-file",
     "access-file-misuse-null-scalar",
+    "access-file-misuse-unconstrained-new",
     "access-file-misuse-write-wrong-file",
     "alias-misuse-attribute-name",
     "alias-misuse-element-type",
@@ -259,7 +258,12 @@ const TYPES_CAUGHT: &[&str] = &[
     "attribute-specification-misuse-subprogram-signature",
     "attribute-specification-misuse-value-type",
     "attribute-specification-misuse-wrong-class",
+    "bad-aggregate-dynamic-choice-with-others",
+    "bad-aggregate-missing-element",
     "bad-aggregate-others-not-last",
+    "bad-aggregate-others-unconstrained",
+    "bad-aggregate-positional-then-named",
+    "bad-aggregate-unknown-element-choice",
     "bad-constraint-element-already-constrained",
     "bad-constraint-enum-index-constraint",
     "bad-constraint-index-on-scalar",
@@ -272,10 +276,26 @@ const TYPES_CAUGHT: &[&str] = &[
     "bad-indexing-one-index-on-matrix",
     "bad-indexing-slice-of-record",
     "bad-indexing-three-indices",
+    "bad-subprogram-association-constant-for-out",
+    "bad-subprogram-association-expression-for-signal",
     "bad-subprogram-association-formal-twice",
     "bad-subprogram-association-missing-actual",
     "bad-subprogram-association-too-many-actuals",
     "bad-subprogram-association-unknown-formal",
+    "driver-scope-violation-architecture-signal",
+    "driver-scope-violation-block-outer-signal",
+    "driver-scope-violation-generate-local-signal",
+    "driver-scope-violation-imported-package-signal",
+    "driver-scope-violation-indexed-element",
+    "driver-scope-violation-package-signal",
+    "driver-scope-violation-record-field",
+    "force-misuse-aggregate-target",
+    "force-misuse-constant-target",
+    "force-misuse-function-force",
+    "force-misuse-generic-target",
+    "force-misuse-loop-parameter",
+    "force-misuse-release-variable",
+    "force-misuse-variable-target",
     "generic-map-mismatch-component-formal",
     "generic-map-mismatch-unknown-formal",
     "generic-package-misuse-unknown-formal",
@@ -290,8 +310,10 @@ const TYPES_CAUGHT: &[&str] = &[
     "literal-not-in-type-bit-pattern-with-z",
     "literal-not-in-type-char-for-named-enum",
     "literal-not-in-type-command-string",
+    "literal-not-in-type-dont-care-in-bit-string",
     "literal-not-in-type-lowercase-weak-high",
     "literal-not-in-type-release-level",
+    "matching-op-misuse-case-integer",
     "matching-op-misuse-condition-boolean",
     "matching-op-misuse-condition-integer",
     "matching-op-misuse-integer-match-eq",
@@ -318,6 +340,11 @@ const TYPES_CAUGHT: &[&str] = &[
     "object-class-misuse-file-signal",
     "object-class-misuse-protected-constant",
     "object-class-misuse-protected-signal",
+    "parameter-class-mismatch-constant-to-signal-formal",
+    "parameter-class-mismatch-expression-to-variable-out-formal",
+    "parameter-class-mismatch-generate-parameter-variable-actual",
+    "parameter-class-mismatch-signal-to-variable-formal",
+    "parameter-class-mismatch-variable-to-signal-formal",
     "physical-type-misuse-after-integer",
     "physical-type-misuse-foreign-unit",
     "physical-type-misuse-integer-for-time",
@@ -328,22 +355,58 @@ const TYPES_CAUGHT: &[&str] = &[
     "physical-type-misuse-wait-for-integer",
     "port-map-mismatch-component-port",
     "port-map-mismatch-unknown-formal",
+    "port-mode-violation-record-in-port-element",
+    "port-mode-violation-write-in-port",
     "protected-type-misuse-array-element",
     "protected-type-misuse-body-name",
     "protected-type-misuse-compare",
     "protected-type-misuse-in-parameter",
+    "purity-violation-alias-signal-in-pure",
+    "purity-violation-impure-method-in-pure",
+    "purity-violation-outer-signal-read",
+    "purity-violation-package-signal-in-pure",
+    "purity-violation-port-read-in-function",
+    "purity-violation-process-variable-in-pure",
+    "purity-violation-pure-calls-impure",
+    "purity-violation-shared-variable-in-pure",
     "resolution-function-misuse-binary-profile",
     "resolution-function-misuse-element-type",
     "resolution-function-misuse-procedure-resolver",
     "resolution-function-misuse-scalar-for-composite",
     "resolution-function-misuse-two-dimensional",
     "resolution-function-misuse-wrong-return-type",
+    "return-misuse-bare-return-in-function",
+    "return-misuse-bare-return-in-protected-function",
+    "return-misuse-return-in-process",
+    "return-misuse-value-in-generic-procedure",
+    "return-misuse-value-in-nested-procedure",
+    "return-misuse-value-in-procedure",
+    "return-misuse-value-in-protected-procedure",
+    "sensitivity-misuse-constant-in-list",
+    "sensitivity-misuse-event-attribute-in-list",
+    "sensitivity-misuse-function-call-in-list",
+    "sensitivity-misuse-generate-parameter",
+    "sensitivity-misuse-generic-in-list",
+    "sensitivity-misuse-shared-variable-in-list",
+    "sensitivity-misuse-type-name-in-list",
+    "sensitivity-misuse-wait-on-parameter-constant",
+    "sensitivity-misuse-wait-on-variable",
     "shared-variable-not-protected-access-in-block",
     "shared-variable-not-protected-array-in-generate",
     "shared-variable-not-protected-natural-in-architecture",
     "shared-variable-not-protected-natural-in-entity",
     "shared-variable-not-protected-record-in-package",
     "shared-variable-not-protected-vector-in-package-body",
+    "target-class-violation-constant-threshold",
+    "target-class-violation-generate-parameter",
+    "target-class-violation-generate-parameter-signal",
+    "target-class-violation-generate-parameter-variable",
+    "target-class-violation-generic-depth",
+    "target-class-violation-in-parameter",
+    "target-class-violation-loop-parameter",
+    "target-class-violation-record-constant-field",
+    "target-class-violation-signal-with-variable-symbol",
+    "target-class-violation-variable-with-signal-symbol",
     "type-mismatch-bit-from-std",
     "type-mismatch-foreign-enum",
     "type-mismatch-integer-condition",
@@ -363,6 +426,14 @@ const TYPES_CAUGHT: &[&str] = &[
     "unknown-record-element-nested-record",
     "unknown-record-element-port-record-field",
     "unknown-record-element-typo-in-process",
+    "wait-misuse-wait-in-architecture-impure-function",
+    "wait-misuse-wait-in-function",
+    "wait-misuse-wait-in-generate-process",
+    "wait-misuse-wait-in-process-all",
+    "wait-misuse-wait-in-process-local-function",
+    "wait-misuse-wait-in-protected-function",
+    "wait-misuse-wait-in-sensitized-process",
+    "wait-misuse-waiting-procedure-in-function",
 ];
 
 /// Cases with more than one genuine error, each reported by both reference
@@ -395,12 +466,10 @@ fn types_stage_reject_cases_are_diagnosed_at_their_defect() {
             .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
             .collect();
         let report = session(&files).types(false, &[]);
-        let range = case.defect_range();
-        let at_line = report.diagnostics.iter().any(|(p, d)| {
-            p.as_ref() == case.defect_path
-                && d.span.range.start <= range.end
-                && d.span.range.end >= range.start
-        });
+        let at_line = report
+            .diagnostics
+            .iter()
+            .any(|(p, d)| case.at_defect(p, d.span.range.clone()));
         let all: Vec<String> = report
             .diagnostics
             .iter()
@@ -566,6 +635,120 @@ fn edits_inside_a_body_retype_only_its_expressions() {
     .exprs(false, &[]);
     assert_eq!(dump::exprs(&again, None), dump::exprs(&fresh, None));
     assert_ne!(dump::exprs(&edited, None), dump::exprs(&first, None));
+}
+
+/// Procedures whose summaries the statement rules read: a chain
+/// `top -> mid -> leaf`, a three-way recursion `ra -> rb -> rc -> ra` whose
+/// `ra` waits, and `other`, all called from a process with a sensitivity
+/// list.
+const CALLS: &str = "\
+entity e is
+end entity e;
+
+architecture a of e is
+  signal s : bit;
+  procedure leaf(n : natural) is
+    variable x : natural;
+  begin
+    x := n;
+  end procedure;
+  procedure mid(n : natural) is
+  begin
+    leaf(n);
+  end procedure;
+  procedure top(n : natural) is
+  begin
+    mid(n);
+  end procedure;
+  procedure ra(n : natural);
+  procedure rc(n : natural) is
+  begin
+    if n > 0 then
+      ra(n - 1);
+    end if;
+  end procedure;
+  procedure rb(n : natural) is
+  begin
+    rc(n);
+  end procedure;
+  procedure ra(n : natural) is
+  begin
+    rb(n);
+    wait for 1 ns;
+  end procedure;
+  procedure other is
+    variable y : natural;
+  begin
+    y := 1;
+  end procedure;
+begin
+  p : process (s) is
+  begin
+    top(1);
+    ra(2);
+    other;
+  end process p;
+end architecture a;
+";
+
+fn wait_messages(r: &downto::api::ExprsReport) -> Vec<String> {
+    r.types
+        .diagnostics
+        .iter()
+        .map(|(_, d)| format!("{} {}", d.code, d.message))
+        .collect()
+}
+
+/// A procedure's summary is recomputed when its body changes, and its
+/// callers' summaries only when it comes out different: an edit that
+/// keeps a leaf's summary recomputes the leaf alone, a wait added to the
+/// leaf recomputes it and its two callers, and an edit of a body no
+/// summary depends on recomputes that body alone. Recursion through three
+/// procedures converges, and removing its wait clears the diagnostic.
+#[test]
+fn edits_inside_a_procedure_recompute_only_the_summaries_that_change() {
+    let mut s = session(&[("t.vhd", "work", CALLS)]);
+    let first = s.exprs(false, &[]);
+    let waits = wait_messages(&first);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert!(waits[0].contains("procedure ra"), "{waits:?}");
+    s.take_executions();
+
+    let edit = |s: &mut Session, text: String| {
+        s.set_file(SourceId(0), "t.vhd", "work", text);
+        let r = s.exprs(false, &[]);
+        (r, s.take_executions())
+    };
+
+    let (r, runs) = edit(&mut s, CALLS.replace("x := n;", "x := n + 0;"));
+    assert_eq!(runs.get("effects"), Some(&1), "{runs:?}");
+    assert_eq!(wait_messages(&r), waits);
+
+    let (r, runs) = edit(
+        &mut s,
+        CALLS.replace("x := n;", "x := n;\n    wait for 1 ns;"),
+    );
+    assert_eq!(runs.get("effects"), Some(&3), "{runs:?}");
+    let now = wait_messages(&r);
+    assert_eq!(now.len(), 2, "{now:?}");
+    assert!(
+        now.iter()
+            .any(|m| m.contains("procedure top, through procedure leaf")),
+        "{now:?}"
+    );
+
+    let (r, _) = edit(&mut s, CALLS.to_string());
+    assert_eq!(wait_messages(&r), waits);
+
+    let (r, runs) = edit(&mut s, CALLS.replace("y := 1;", "y := 2;"));
+    assert_eq!(runs.get("effects"), Some(&1), "{runs:?}");
+    assert_eq!(wait_messages(&r), waits);
+
+    let (r, _) = edit(
+        &mut s,
+        CALLS.replace("    rb(n);\n    wait for 1 ns;", "    rb(n);"),
+    );
+    assert!(wait_messages(&r).is_empty(), "{:?}", wait_messages(&r));
 }
 
 /// Changing a type that users name retypes them, and the change shows.
@@ -928,4 +1111,43 @@ fn language_items_are_found_by_declaration() {
         dump.contains("\"**\" [work.p.integer, ? return work.p.integer]"),
         "{dump}"
     );
+}
+
+/// A record aggregate naming thousands of elements and an array aggregate
+/// of thousands of values type in one pass on a small stack: every value
+/// is typed, and nothing is deferred or diagnosed.
+#[test]
+fn wide_aggregates_type_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let n = 4_000;
+            let mut src = String::from("package p is\n  type r is record\n");
+            for i in 0..n {
+                src.push_str(&format!("    f{i} : integer;\n"));
+            }
+            src.push_str("  end record;\n  constant c : r := (");
+            let named: Vec<String> = (0..n).rev().map(|i| format!("f{i} => {i}")).collect();
+            src.push_str(&named.join(", "));
+            src.push_str(&format!(
+                ");\n  constant v : integer_vector(0 to {}) := ({});\nend package;\n",
+                n - 1,
+                vec!["1"; n].join(", ")
+            ));
+            let report = session(&[("p.vhd", "work", &src)]).exprs(false, &[]);
+            assert!(
+                report.types.diagnostics.is_empty(),
+                "{:?}",
+                report.types.diagnostics
+            );
+            let m = &report.metrics;
+            assert_eq!(m.deferred_total(), 0, "{m:?}");
+            assert_eq!(m.errors, 0, "{m:?}");
+            // Two aggregates, their 2n values, and the index range with
+            // its bounds.
+            assert_eq!(m.typed, 2 * n + 5, "{m:?}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

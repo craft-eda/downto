@@ -161,6 +161,17 @@ pub fn report(
                         out.types.diagnostics.push((path.clone(), d));
                     }
                 }
+                let calls = super::effects::call_rules(db, project, arena);
+                for issue in inferred.stmt_issues.iter().chain(calls.iter()) {
+                    let span = r.stmt_span(&map, issue.stmt);
+                    let d = Diagnostic::error(issue.code, span, issue.message.clone());
+                    if is_bundled {
+                        out.types.bundled.push((path.clone(), d));
+                    } else {
+                        out.types.typing.push((path.clone(), d.clone()));
+                        out.types.diagnostics.push((path.clone(), d));
+                    }
+                }
                 if !is_bundled {
                     r.lines(&inferred, &map, &mut lines);
                 }
@@ -216,6 +227,14 @@ impl Render<'_> {
                 source: self.file,
                 range: 0..0,
             },
+        }
+    }
+
+    fn stmt_span(&self, map: &SourceMap, s: crate::hir::StmtId) -> Span {
+        let (start, end) = map.stmt_node(s).map_or((0, 0), |(s, e, _)| (s, e));
+        Span {
+            source: self.file,
+            range: start..end,
         }
     }
 
@@ -313,6 +332,7 @@ impl Render<'_> {
                         Via::Dereference => s.push_str(" dereference"),
                         Via::Attribute(n) => s.push_str(&format!(" attribute {n}")),
                         Via::Range => s.push_str(" range"),
+                        Via::Subaggregate => s.push_str(" subaggregate"),
                     }
                     s
                 }

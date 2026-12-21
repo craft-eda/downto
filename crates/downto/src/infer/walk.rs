@@ -56,6 +56,7 @@ impl Engine<'_> {
                 if let Some(e) = init {
                     let w = self.want_of(t);
                     self.check(*e, &w);
+                    self.object_aggregate(d, *e, t);
                 }
             }
             DeclData::File {
@@ -100,6 +101,7 @@ impl Engine<'_> {
             DeclData::AttributeSpec { value, .. } => {
                 let w = self.attribute_type(d);
                 self.check(*value, &w);
+                self.attribute_aggregate(d, *value);
             }
             DeclData::Subprogram { generic_map, .. } => {
                 if let Some(map) = generic_map {
@@ -209,19 +211,23 @@ impl Engine<'_> {
             _ => (self.arena, Arena::Unit(id.unit())),
         };
         let result = self.result_type(id);
+        let owner = self.owner(id, body);
         let mut w = Walk {
             arena,
             unit,
             result,
+            owner,
         };
         self.at(arena, ItemTree::ROOT, Pos::END);
         if let Some(crate::hir::Sensitivity::List(list)) = &body.sensitivity {
             for &e in list {
                 self.check(e, &Want::Unknown);
             }
+            self.process_sensitivity(&w.owner, list);
         }
         let place = self.place;
         self.statements(&mut w, body, &body.top, place);
+        self.body_rules(&w.owner);
     }
 
     /// The result type of a function body, for its return statements.
@@ -319,13 +325,16 @@ impl Engine<'_> {
                     self.check(*r, &t);
                 }
                 self.waveforms(value, &want);
+                self.assignment_aggregates(&stmt.kind);
             }
             StmtKind::Force { target, value, .. } | StmtKind::VariableAssign { target, value } => {
                 let want = self.target(*target);
                 self.values(value, &want);
+                self.assignment_aggregates(&stmt.kind);
             }
             StmtKind::Release { target, .. } => {
                 self.target(*target);
+                self.assignment_aggregates(&stmt.kind);
             }
             StmtKind::Call(e) => self.procedure_call(*e),
             StmtKind::InstanceOrCall(e) => {
@@ -387,6 +396,7 @@ impl Engine<'_> {
                 if let Some(e) = e {
                     let want = w.result.clone().unwrap_or(Want::Unknown);
                     self.check(*e, &want);
+                    self.return_aggregate(*e);
                 }
             }
             StmtKind::Null | StmtKind::Psl | StmtKind::Process { .. } => {}
@@ -469,6 +479,7 @@ impl Engine<'_> {
                 }
             }
         }
+        self.statement_rules(&w.owner, id, &stmt.kind);
         let _ = w.arena;
     }
 
@@ -505,6 +516,7 @@ impl Engine<'_> {
                     }
                     Some(t) => {
                         self.check(*x, &Want::Ty(t));
+                        self.choice_aggregate(*x, sel);
                     }
                 },
                 _ if self.is_range(*x) => {
@@ -596,4 +608,6 @@ struct Walk {
     unit: Arena,
     /// The result type of a function, for return statements.
     result: Option<Want>,
+    /// What runs the statements, for the statement rules.
+    owner: super::stmt::Owner,
 }
