@@ -37,6 +37,8 @@ The reject corpus in `crates/downto/tests/reject/` holds small, realistic design
 
 Edit sequences compare incremental results with a fresh run at every stage that has a printer. Fuzzing targets the lexer and parser for losslessness and termination.
 
+`cargo xtask bench` measures release-build wall time, lines per second and peak memory of every stage over the bundled sources and the corpus, and the time and query executions of re-analysis after a one-line edit. Each stage appends one line to its stage list. CI runs only its self-test; no threshold is set until the variance of the baseline is known.
+
 ## Slicing
 
 One issue, one branch, one PR. An issue names its stage, requirement IDs, excluded work and the fixtures that prove it. A builder adds failing fixtures first. An independent reviewer reruns the stage suite at the reviewed commit and adds a counterexample. Extend Craft Lit in its own repository when a stage needs a directive the runner lacks, then pin the new revision here.
