@@ -11,6 +11,7 @@ impl Engine<'_> {
     /// A pure function whose result subtype is of an access type or has a
     /// subelement of one (LRM 4.2.1). A subprogram body that completes a
     /// declaration is not reported again.
+    #[inline(never)]
     pub(super) fn acc_pure_result(&mut self, types: &[DeclTy], d: DeclId) {
         let Some(DeclTy::Subprogram(profile)) = types.get(d.0 as usize) else {
             return;

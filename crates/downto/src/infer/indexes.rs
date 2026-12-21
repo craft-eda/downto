@@ -63,6 +63,7 @@ impl Engine<'_> {
 impl Engine<'_> {
     /// Report range `e` when its bounds fit more than one type and nothing
     /// else gives it one (LRM 5.3.2.2, 12.5).
+    #[inline(never)]
     pub(super) fn idx_ambiguous(&mut self, e: ExprId, left: ExprId, right: ExprId) {
         let (l, r) = (self.cands(left), self.cands(right));
         if l.any || r.any {

@@ -38,6 +38,7 @@ struct Need {
 
 impl Engine<'_> {
     /// Check every place of the arena that requires a static expression.
+    #[inline(never)]
     pub(super) fn stat_rules(&mut self) {
         let mut needs = Vec::new();
         let tree = super::stmt::arena_tree(self.db, self.arena);
