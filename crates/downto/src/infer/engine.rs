@@ -402,8 +402,8 @@ impl<'a> Engine<'a> {
     }
 
     /// A type whose class or identity this stage does not know: an error,
-    /// an untyped declaration or a generic type of an instance, whose actual
-    /// is not substituted.
+    /// an untyped declaration or a generic type of an instance that has no
+    /// actual for it.
     pub(super) fn unknown(&mut self, t: &Ty) -> bool {
         match t {
             Ty::Error => true,
@@ -538,7 +538,7 @@ impl<'a> Engine<'a> {
 
     pub(super) fn ty_name(&self, t: &Ty) -> String {
         match t {
-            Ty::Decl(k) => k.name.to_string(),
+            Ty::Decl(k) => self.instance_prefix(k) + k.name.as_str(),
             Ty::UniversalInteger => "universal_integer".into(),
             Ty::UniversalReal => "universal_real".into(),
             Ty::Error => "?".into(),
@@ -663,7 +663,8 @@ impl<'a> Engine<'a> {
         if let Some(d) = self.defaults.get(k) {
             return d.clone();
         }
-        let base = k.uninstantiated();
+        let base = ty::instantiated_subprogram(self.db, self.project, k)
+            .unwrap_or_else(|| k.uninstantiated());
         let (file, ast, key) = super::split(base.arena);
         let table = crate::resolve::table_query(self.db, file, ast, key);
         let out = match table.find(&base) {
@@ -802,7 +803,7 @@ impl<'a> Engine<'a> {
             match d {
                 Def::Decl(k) => out.push(Overload::Decl(k.clone())),
                 Def::Implicit(k) => {
-                    let t = Ty::Decl(k.clone());
+                    let t = ty::implicit_type(self.db, self.project, k);
                     for (i, op) in ty::implicit_ops(self.db, self.project, &t)
                         .iter()
                         .enumerate()
@@ -913,6 +914,13 @@ impl<'a> Engine<'a> {
             (Some(Res::Deferred(Defer::Field)), _) => Meaning::Field,
             (Some(Res::Deferred(Defer::External)), _) => Meaning::Unknown(Some(Deferral::External)),
             _ => Meaning::Unknown(None),
+        };
+        let m = match m {
+            Meaning::Callees { list, partial } => match self.callable(e, list) {
+                Some(list) => Meaning::Callees { list, partial },
+                None => Meaning::Unknown(None),
+            },
+            m => m,
         };
         let m = Rc::new(m);
         self.meanings.insert(e, m.clone());

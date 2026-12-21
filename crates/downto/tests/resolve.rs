@@ -677,6 +677,7 @@ fn disputed_bind_rulings_reject_at_the_defect() {
         "generate-misuse-case-alternative-labels",
         "attribute-specification-misuse-missing-label",
         "attribute-misuse-range-of-scalar-subtype",
+        "generic-package-misuse-selected-uninstantiated",
     ];
     let disputed = common::reject::disputed();
     let mut problems = Vec::new();
