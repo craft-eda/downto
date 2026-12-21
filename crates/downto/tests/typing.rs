@@ -273,6 +273,7 @@ const TYPES_CAUGHT: &[&str] = &[
     "bad-subprogram-association-missing-actual",
     "bad-subprogram-association-too-many-actuals",
     "bad-subprogram-association-unknown-formal",
+    "force-misuse-aggregate-target",
     "generic-map-mismatch-component-formal",
     "generic-map-mismatch-unknown-formal",
     "generic-package-misuse-unknown-formal",

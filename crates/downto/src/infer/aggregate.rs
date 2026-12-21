@@ -1,6 +1,7 @@
-//! Aggregates (LRM 2008 9.3.3), with the context rules for the aggregates
-//! of qualified expressions (9.3.5), object declarations and assignment
-//! targets (10.5.2.1, 10.6.2.1), and the subtype of an allocator (9.3.7).
+//! Aggregates (LRM 2008 9.3.3), with the contexts that give an aggregate
+//! with others its index range (9.3.3.3 a to k), the rules of assignment
+//! targets in the form of an aggregate (10.5.2.1, 10.6.2.1), and the
+//! subtype of an allocator (9.3.7).
 //!
 //! The type of an aggregate comes from its context alone, using only the
 //! fact that it is composite (9.3.3.1, 12.5 d); the engine's bottom-up set
@@ -15,20 +16,26 @@
 //!   itself; the associations of a multidimensional aggregate are
 //!   subaggregates of the next dimension, or string literals for the last.
 //!
-//! The rules the text gives no answer to are typed as both reference tools
-//! type them and never diagnosed: a positional value that is itself an
-//! aggregate fits both the element type of an array of composites and the
-//! type of the aggregate, and is typed as an element.
+//! Two forms the text rejects and both reference tools accept are typed as
+//! the tools type them and not diagnosed until the owner decides (decision
+//! 0020): a positional value that is itself an aggregate, which fits both
+//! the element type of an array of composites and the type of the
+//! aggregate, is typed as an element; and an aggregate with others as the
+//! element of another aggregate, a context 9.3.3.3 does not list, is not
+//! reported.
 use super::code;
 use super::engine::{Engine, Want};
 use super::model::{Deferral, Fact, Via};
 use crate::base::Name;
 use crate::hir::{
-    Choice, Constraint, DeclId, DeclKind, ElementAssoc, Expr, ExprId, ItemTree, ListKind, Literal,
-    Values, Waveform, Waveforms,
+    BodyId, Choice, Constraint, DeclId, DeclKind, ElementAssoc, Expr, ExprId, ItemTree, ListKind,
+    Literal, ObjectClass, StmtKind, Values, Waveform, Waveforms,
 };
 use crate::resolve::{Arena, DeclKey, Def, Defer, Res};
-use crate::ty::{self, AliasTy, Class, ConstraintShape, DeclTy, Subtype, Ty, TypeDef, TypeKind};
+use crate::ty::{
+    self, AliasTy, Class, ConstraintShape, DeclTy, Overload, Profile, Subtype, Ty, TypeDef,
+    TypeKind,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -570,11 +577,46 @@ impl Engine<'_> {
         None
     }
 
+    /// What the subtype `s` tells about the index range of an aggregate
+    /// with others in its place: whether it is a fully constrained array
+    /// subtype (LRM 9.3.3.3, 5.1).
+    fn array_bound(&mut self, s: &Subtype) -> Bound {
+        if self.class(&s.base) != Some(Class::Array) {
+            return Bound::Unknown;
+        }
+        match self.index_constrained(s) {
+            Some(true) => match self.fully_constrained(s, 0) {
+                Some(false) => {
+                    let name = self.subtype_name(s);
+                    Bound::Open(format!(
+                        "the subtype of {name} here is not fully constrained"
+                    ))
+                }
+                _ => Bound::Closed,
+            },
+            Some(false) => {
+                let name = self.subtype_name(s);
+                Bound::Open(format!("{name} has no index constraint"))
+            }
+            None => Bound::Unknown,
+        }
+    }
+
+    /// An aggregate with others in a context whose subtype is `bound`
+    /// (LRM 9.3.3.3): reported where the subtype is not fully constrained.
+    fn others_in(&mut self, e: ExprId, bound: Bound) {
+        if let Bound::Open(why) = bound
+            && matches!(self.expr(e), Expr::Aggregate(_))
+        {
+            self.others_without_range(e, &why);
+        }
+    }
+
     /// An aggregate with an others choice whose index range its context
-    /// does not determine: `what` is the subtype that leaves it open (LRM
-    /// 9.3.3.3). The aggregate or the first of its subaggregates that has
-    /// one is reported.
-    fn others_without_range(&mut self, e: ExprId, what: &str) {
+    /// does not determine, for the reason `why` (LRM 9.3.3.3). The
+    /// aggregate or the first of its subaggregates that has one is
+    /// reported.
+    fn others_without_range(&mut self, e: ExprId, why: &str) {
         let mut stack = vec![e];
         while let Some(x) = stack.pop() {
             let Expr::Aggregate(list) = self.expr(x) else {
@@ -595,7 +637,7 @@ impl Engine<'_> {
                     code::AGGREGATE,
                     x,
                     format!(
-                        "the index range of an aggregate with others is not determined here: {what} is not constrained"
+                        "the index range of an aggregate with others is not determined here: {why}"
                     ),
                 );
                 return;
@@ -635,52 +677,353 @@ impl Engine<'_> {
                     }
             )
         );
-        if !object || self.class(&s.base) != Some(Class::Array) {
-            return;
-        }
-        if self.index_constrained(s) == Some(false) {
-            let what = self.subtype_name(s);
-            self.others_without_range(e, &what);
+        if object {
+            let bound = self.array_bound(s);
+            self.others_in(e, bound);
         }
     }
 
     /// The operand of the qualified expression `mark'operand`: an aggregate
     /// with others needs a constrained array subtype (LRM 9.3.3.3 i).
     pub(super) fn qualified_aggregate(&mut self, mark: ExprId, operand: ExprId) {
-        if !matches!(self.expr(operand), Expr::Aggregate(_)) {
-            return;
-        }
-        let Some(s) = self.mark_subtype(mark) else {
-            return;
-        };
-        if self.class(&s.base) == Some(Class::Array) && self.index_constrained(&s) == Some(false) {
-            let what = self.subtype_name(&s);
-            self.others_without_range(operand, &what);
+        if let Some(s) = self.mark_subtype(mark) {
+            let bound = self.array_bound(&s);
+            self.others_in(operand, bound);
         }
     }
 
-    /// The subtype indication `x` of an allocator: an array subtype must be
-    /// constrained (LRM 9.3.7). Only a missing index constraint is reported;
-    /// the constraints of elements are not checked.
+    /// The actual `x` of parameter `p` of the call of `ov`: an aggregate
+    /// with others needs a formal of a constrained array subtype, or a
+    /// formal written as a slice (LRM 9.3.3.3 a). The parameters of a
+    /// predefined operation have the base type of their type, which has no
+    /// index constraint (LRM 5.3.2.1).
+    pub(super) fn actual_aggregate(
+        &mut self,
+        ov: &Overload,
+        p: usize,
+        formal: Option<ExprId>,
+        x: ExprId,
+    ) {
+        if !matches!(self.expr(x), Expr::Aggregate(_))
+            || formal.is_some_and(|f| !matches!(self.expr(f), Expr::Name(_)))
+        {
+            return;
+        }
+        let bound = match ov {
+            Overload::Decl(k) => match ty::decl_type(self.db, self.project, k) {
+                DeclTy::Subprogram(profile)
+                | DeclTy::Alias(AliasTy::Subprogram { profile, .. }) => {
+                    match profile.params.get(p) {
+                        Some(param) => {
+                            let s = param.subtype.clone();
+                            self.array_bound(&s)
+                        }
+                        None => Bound::Unknown,
+                    }
+                }
+                _ => Bound::Unknown,
+            },
+            Overload::Implicit(t, i) => {
+                let op = ty::implicit_ops(self.db, self.project, t)
+                    .get(*i as usize)
+                    .cloned();
+                match op.and_then(|op| op.params.get(p).map(|q| (op.name.clone(), q.ty.clone()))) {
+                    Some((name, pt)) if self.class(&pt) == Some(Class::Array) => {
+                        let tn = self.ty_name(&pt);
+                        Bound::Open(format!(
+                            "the parameters of the predefined {name} have the base type of {tn}, which has no index constraint"
+                        ))
+                    }
+                    _ => Bound::Unknown,
+                }
+            }
+        };
+        self.others_in(x, bound);
+    }
+
+    /// The value `e` of a return statement: an aggregate with others needs
+    /// a function whose result subtype is a constrained array subtype (LRM
+    /// 9.3.3.3 d).
+    pub(super) fn return_aggregate(&mut self, e: ExprId) {
+        if !matches!(self.expr(e), Expr::Aggregate(_)) {
+            return;
+        }
+        let Arena::Body(id @ BodyId::Subprogram(u, _)) = self.arena else {
+            return;
+        };
+        let scope = crate::hir::body_scope(self.db, id);
+        let Some(d) = scope.decl else { return };
+        let parent = scope.parent.map_or(Arena::Unit(u), Arena::Body);
+        let (file, ast, key) = super::split(parent);
+        let Some(k) = crate::resolve::table_query(self.db, file, ast, key)
+            .key(d)
+            .cloned()
+        else {
+            return;
+        };
+        if let DeclTy::Subprogram(Profile {
+            result: Some(r), ..
+        }) = ty::decl_type(self.db, self.project, &k)
+        {
+            let bound = self.array_bound(&r);
+            self.others_in(e, bound);
+        }
+    }
+
+    /// The value `e` of the attribute specification `d`: an aggregate with
+    /// others needs an attribute of a constrained array subtype (LRM
+    /// 9.3.3.3 h).
+    pub(super) fn attribute_aggregate(&mut self, d: DeclId, e: ExprId) {
+        if !matches!(self.expr(e), Expr::Aggregate(_)) {
+            return;
+        }
+        let Some(name) = self.table.key(d).map(|k| k.name.clone()) else {
+            return;
+        };
+        let (scope, pos) = self.place;
+        let v = crate::resolve::resolve_name_query(self.db, self.project, scope, pos, name);
+        for def in v.candidates() {
+            if let Def::Decl(k) = def
+                && let DeclTy::Attribute(s) = ty::decl_type(self.db, self.project, &k)
+            {
+                let bound = self.array_bound(&s);
+                self.others_in(e, bound);
+                return;
+            }
+        }
+    }
+
+    /// A choice `x` of the case selector `sel`: an aggregate with others
+    /// needs a selector whose subtype is a locally static array subtype
+    /// (LRM 9.3.3.3 j). Reported where the subtype has no index
+    /// constraint, so it is not locally static.
+    pub(super) fn choice_aggregate(&mut self, x: ExprId, sel: ExprId) {
+        if !matches!(self.expr(x), Expr::Aggregate(_)) {
+            return;
+        }
+        let bound = self.expr_bound(sel);
+        self.others_in(x, bound);
+    }
+
+    /// What the subtype of the typed name or expression `e` tells about the
+    /// index range of an aggregate with others: an object, a record element
+    /// or array element of one, a slice, a function call, or a qualified
+    /// expression or conversion (LRM 9.3.3.3 e, j). Only an interface
+    /// object, a function result and a type mark are known to leave the
+    /// range open.
+    fn expr_bound(&mut self, e: ExprId) -> Bound {
+        let via = match self.out.facts.get(e.0 as usize) {
+            Some(Fact::Typed(t)) => t.via.clone(),
+            _ => return Bound::Unknown,
+        };
+        match (self.expr(e), via) {
+            (Expr::Paren(x), _) => self.expr_bound(x),
+            (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {
+                match self.res.get(&e).cloned() {
+                    Some(Res::Def(Def::Decl(k))) => {
+                        let interface =
+                            matches!(self.decl_kind(&k), Some(DeclKind::InterfaceObject { .. }));
+                        match ty::decl_type(self.db, self.project, &k) {
+                            DeclTy::Object(s) if interface => self.array_bound(&s),
+                            DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s)) => {
+                                self.array_bound(&s).closed()
+                            }
+                            _ => Bound::Unknown,
+                        }
+                    }
+                    _ => Bound::Unknown,
+                }
+            }
+            (Expr::Selected { prefix, .. }, Via::Element(name)) => {
+                let Some(TypeDef {
+                    kind: TypeKind::Record { fields },
+                    ..
+                }) = self.fact_ty(prefix).and_then(|t| self.def(&t))
+                else {
+                    return Bound::Unknown;
+                };
+                match fields.iter().find(|(f, _)| *f == name) {
+                    Some((_, s)) => {
+                        let s = s.clone();
+                        self.array_bound(&s).closed()
+                    }
+                    None => Bound::Unknown,
+                }
+            }
+            (Expr::Apply { .. }, Via::Slice) => Bound::Closed,
+            (Expr::Apply { prefix, .. }, Via::Index) => {
+                let Some(TypeDef {
+                    kind: TypeKind::Array { element, .. },
+                    ..
+                }) = self.fact_ty(prefix).and_then(|t| self.def(&t))
+                else {
+                    return Bound::Unknown;
+                };
+                self.array_bound(&element).closed()
+            }
+            (Expr::Apply { prefix, .. }, Via::Conversion) => match self.mark_subtype(prefix) {
+                Some(s) => self.array_bound(&s),
+                None => Bound::Unknown,
+            },
+            (Expr::Qualified { mark, .. }, _) => match self.mark_subtype(mark) {
+                Some(s) => self.array_bound(&s),
+                None => Bound::Unknown,
+            },
+            (_, Via::Overload(Overload::Decl(k))) => match ty::decl_type(self.db, self.project, &k)
+            {
+                DeclTy::Subprogram(Profile {
+                    result: Some(r), ..
+                })
+                | DeclTy::Alias(AliasTy::Subprogram {
+                    profile:
+                        Profile {
+                            result: Some(r), ..
+                        },
+                    ..
+                }) => self.array_bound(&r),
+                _ => Bound::Unknown,
+            },
+            (_, Via::Overload(Overload::Implicit(_, _))) => {
+                let t = self.fact_ty(e);
+                match t {
+                    Some(t) if self.class(&t) == Some(Class::Array) => {
+                        let tn = self.ty_name(&t);
+                        Bound::Open(format!(
+                            "the result of a predefined operation has the base type of {tn}, which has no index constraint"
+                        ))
+                    }
+                    _ => Bound::Unknown,
+                }
+            }
+            _ => Bound::Unknown,
+        }
+    }
+
+    fn fact_ty(&self, e: ExprId) -> Option<Ty> {
+        match self.out.facts.get(e.0 as usize) {
+            Some(Fact::Typed(t)) => Some(t.ty.clone()),
+            _ => None,
+        }
+    }
+
+    /// The subtype indication `x` of an allocator (LRM 9.3.7): its only
+    /// constraints are array and record constraints, and an array or
+    /// record subtype is fully constrained. The parser takes only a type mark
+    /// and a constraint after `new`, so a resolution indication there is a
+    /// syntax error.
     pub(super) fn allocated_subtype(&mut self, x: ExprId) {
         let (mark, constraint) = match self.expr(x) {
             Expr::Subtype(si) => (si.mark, si.constraint),
             Expr::Name(_) | Expr::Selected { .. } => (x, None),
             _ => return,
         };
-        if matches!(constraint, Some(Constraint::Array { index: Some(_), .. })) {
+        if matches!(constraint, Some(Constraint::Range(_))) {
+            self.issue(
+                code::ALLOCATOR,
+                x,
+                "the constraint of an allocator must be an array or record constraint, not a range constraint"
+                    .to_owned(),
+            );
             return;
         }
-        let Some(s) = self.mark_subtype(mark) else {
+        let Some(mut s) = self.mark_subtype(mark) else {
             return;
         };
-        if self.class(&s.base) == Some(Class::Array) && self.index_constrained(&s) == Some(false) {
+        s.constraint = constraint.as_ref().map(shape);
+        if !matches!(self.class(&s.base), Some(Class::Array | Class::Record)) {
+            return;
+        }
+        if self.fully_constrained(&s, 0) == Some(false) {
             let what = self.subtype_name(&s);
             self.issue(
                 code::ALLOCATOR,
                 x,
-                format!("the subtype of an allocator must be constrained, and {what} is not"),
+                format!("the subtype of an allocator must be fully constrained, and {what} is not"),
             );
+        }
+    }
+
+    /// The constraints a subtype has, itself or through the marks it
+    /// names: an index constraint or a constrained array type, an element
+    /// constraint and a record constraint. None when a constraint is given
+    /// by an attribute, which this stage does not see.
+    fn constraints_along(&mut self, s: &Subtype) -> Option<(bool, bool, bool)> {
+        let (mut index, mut element, mut record) = (false, false, false);
+        let mut constraint = s.constraint.clone();
+        let mut mark = s.mark.clone();
+        for _ in 0..32 {
+            match &constraint {
+                Some(ConstraintShape::Array {
+                    indices,
+                    element: e,
+                }) => {
+                    index |= indices.is_some();
+                    element |= e.is_some();
+                }
+                Some(ConstraintShape::Record(_)) => record = true,
+                Some(ConstraintShape::Attribute) => return None,
+                Some(ConstraintShape::Range) | None => {}
+            }
+            let Some(k) = mark.take() else { break };
+            match ty::decl_type(self.db, self.project, &k) {
+                DeclTy::Type(TypeDef {
+                    kind: TypeKind::Array { constrained, .. },
+                    ..
+                }) => {
+                    index |= constrained;
+                    break;
+                }
+                DeclTy::Subtype(sub) | DeclTy::Alias(AliasTy::Type { subtype: sub, .. }) => {
+                    constraint = sub.constraint;
+                    mark = sub.mark;
+                }
+                _ => break,
+            }
+        }
+        if s.mark.is_none()
+            && let Some(TypeDef {
+                kind: TypeKind::Array { constrained, .. },
+                ..
+            }) = self.def(&s.base)
+        {
+            index |= constrained;
+        }
+        Some((index, element, record))
+    }
+
+    /// Whether a subtype is fully constrained (LRM 5.1): None when this
+    /// stage cannot tell, as for a record constraint or a constraint given
+    /// by an attribute.
+    fn fully_constrained(&mut self, s: &Subtype, depth: u32) -> Option<bool> {
+        if depth > 16 {
+            return None;
+        }
+        let (index, element, record) = self.constraints_along(s)?;
+        match self.def(&s.base)?.kind {
+            TypeKind::Array { element: el, .. } => {
+                if !index {
+                    Some(false)
+                } else if element {
+                    None
+                } else {
+                    self.fully_constrained(&el, depth + 1)
+                }
+            }
+            TypeKind::Record { fields } => {
+                if record {
+                    return None;
+                }
+                let mut all = Some(true);
+                for (_, f) in &fields {
+                    match self.fully_constrained(f, depth + 1) {
+                        Some(false) => return Some(false),
+                        None => all = None,
+                        Some(true) => {}
+                    }
+                }
+                all
+            }
+            _ => Some(true),
         }
     }
 
@@ -705,12 +1048,58 @@ impl Engine<'_> {
             .map_or_else(|| self.ty_name(&s.base), |m| m.name.to_string())
     }
 
-    /// An assignment target in the form of an aggregate: its type is the
-    /// type of the values assigned, typed without it (LRM 10.5.2.1,
-    /// 10.6.2.1). Left deferred unless they all have one composite type.
-    pub(super) fn aggregate_target(&mut self, target: ExprId, values: &[ExprId]) {
-        if !matches!(self.expr(target), Expr::Aggregate(_)) || values.is_empty() {
+    /// The aggregates of an assignment statement: a target in the form of
+    /// an aggregate, typed from the values (LRM 10.5.2.1, 10.6.2.1), and
+    /// values with others, whose target must be an object or element of a
+    /// constrained array subtype, or a slice (LRM 9.3.3.3 e).
+    pub(super) fn assignment_aggregates(&mut self, kind: &StmtKind) {
+        let (target, values, form) = match kind {
+            StmtKind::SignalAssign { target, value, .. } => {
+                (*target, waveform_values(value), Form::Signal)
+            }
+            StmtKind::VariableAssign { target, value } => {
+                (*target, assigned_values(value), Form::Variable)
+            }
+            StmtKind::Force { target, value, .. } => (*target, assigned_values(value), Form::Force),
+            StmtKind::Release { target, .. } => (*target, Vec::new(), Form::Release),
+            _ => return,
+        };
+        if !matches!(self.expr(target), Expr::Aggregate(_)) {
+            let bound = self.expr_bound(target);
+            for v in values {
+                self.others_in(v, bound.clone());
+            }
             return;
+        }
+        match form {
+            Form::Force | Form::Release => {
+                let word = if form == Form::Force {
+                    "force"
+                } else {
+                    "release"
+                };
+                self.forget(target);
+                self.defer_tree(target, Deferral::Context);
+                self.issue(
+                    code::TARGET,
+                    target,
+                    format!("the target of a simple {word} assignment must not be an aggregate"),
+                );
+            }
+            Form::Signal | Form::Variable => {
+                if self.aggregate_target(target, &values) {
+                    self.target_rules(target, form == Form::Signal);
+                }
+            }
+        }
+    }
+
+    /// Type an aggregate target from the values assigned, typed without
+    /// it, when they all have one composite type; otherwise it stays
+    /// deferred. Returns whether it was typed.
+    fn aggregate_target(&mut self, target: ExprId, values: &[ExprId]) -> bool {
+        if values.is_empty() {
+            return false;
         }
         let mut found: Option<Ty> = None;
         for v in values {
@@ -718,43 +1107,238 @@ impl Engine<'_> {
                 Some(Fact::Typed(t)) if found.as_ref().is_none_or(|f| *f == t.ty) => {
                     found = Some(t.ty.clone());
                 }
-                _ => return,
+                _ => return false,
             }
         }
-        let Some(t) = found else { return };
+        let Some(t) = found else { return false };
         if self.unknown(&t) || !matches!(self.class(&t), Some(Class::Array | Class::Record)) {
-            return;
+            return false;
         }
         self.forget(target);
-        self.check(target, &Want::Ty(t));
+        self.check(target, &Want::Ty(t)).is_some()
     }
 
-    /// The values of a variable assignment or force.
-    pub(super) fn assigned_values(v: &Values) -> Vec<ExprId> {
-        match v {
-            Values::Simple(e) => vec![*e],
-            Values::Conditional(list) => list.iter().map(|(e, _)| *e).collect(),
-            Values::Selected { alternatives, .. } => alternatives.iter().map(|(e, _)| *e).collect(),
-        }
-    }
-
-    /// The values of the waveform elements of a signal assignment.
-    pub(super) fn waveform_values(w: &Waveforms) -> Vec<ExprId> {
-        let mut out = Vec::new();
-        let mut add = |w: &Waveform| {
-            if let Waveform::Elements(list) = w {
-                out.extend(list.iter().map(|(v, _)| *v));
-            }
+    /// The rules of an aggregate target (LRM 10.5.2.1, 10.6.2.1): each
+    /// element a locally static name of a signal, or of a variable; no
+    /// others choice, and no discrete range choice with a value of the
+    /// element type; no object identified by two associations, as far as
+    /// the names tell without evaluating indices.
+    fn target_rules(&mut self, target: ExprId, signal: bool) {
+        let Expr::Aggregate(list) = self.expr(target) else {
+            return;
         };
-        match w {
-            Waveforms::Simple(x) => add(x),
-            Waveforms::Conditional(list) => list.iter().for_each(|(x, _)| add(x)),
-            Waveforms::Selected { alternatives, .. } => {
-                alternatives.iter().for_each(|(x, _)| add(x))
+        let whole = self.fact_ty(target);
+        // For each object named so far: whether an element named all of it.
+        let mut roots: HashMap<DeclKey, bool> = HashMap::new();
+        for a in &list {
+            match a.choices.as_deref() {
+                Some(c) if c.contains(&Choice::Others) => {
+                    self.issue(
+                        code::TARGET,
+                        target,
+                        "an aggregate target must not have an others choice".to_owned(),
+                    );
+                    return;
+                }
+                Some([Choice::Expr(x)])
+                    if self.is_range(*x)
+                        && whole.is_some()
+                        && self.fact_ty(a.value).is_some()
+                        && self.fact_ty(a.value) != whole =>
+                {
+                    self.issue(
+                        code::TARGET,
+                        a.value,
+                        "an element of an aggregate target with a discrete range choice must be of the type of the aggregate"
+                            .to_owned(),
+                    );
+                    continue;
+                }
+                _ => {}
+            }
+            if matches!(self.out.facts.get(a.value.0 as usize), Some(Fact::Error)) {
+                continue;
+            }
+            match self.target_name(a.value, signal) {
+                Err(Some(why)) => self.issue(code::TARGET, a.value, why),
+                Err(None) => {}
+                Ok((k, entire)) => {
+                    let n = k.name.clone();
+                    if roots.get(&k).is_some_and(|whole| *whole || entire) {
+                        self.issue(
+                            code::TARGET,
+                            a.value,
+                            format!(
+                                "{n} is identified by more than one element of the aggregate target"
+                            ),
+                        );
+                    }
+                    *roots.entry(k).or_default() |= entire;
+                }
             }
         }
-        out
     }
+
+    /// The object an element of an aggregate target names, and whether it
+    /// names all of it; or why it is not a locally static name of a signal
+    /// (or variable), or None when this stage cannot tell (LRM 8.1).
+    fn target_name(&mut self, x: ExprId, signal: bool) -> Result<(DeclKey, bool), Option<String>> {
+        let class = if signal { "signal" } else { "variable" };
+        match self.expr(x) {
+            Expr::Name(n) | Expr::Selected { suffix: Some(n), .. }
+                if !matches!(
+                    self.out.facts.get(x.0 as usize),
+                    Some(Fact::Typed(t)) if matches!(t.via, Via::Element(_))
+                ) =>
+            {
+                let k = match self.res.get(&x).cloned() {
+                    Some(Res::Def(Def::Decl(k))) => k,
+                    _ => {
+                        return Err(Some(format!(
+                            "an element of an aggregate target must be a {class} name, and {n} is not"
+                        )));
+                    }
+                };
+                match self.object_class(&k) {
+                    Some(c) if c == class => Ok((k, true)),
+                    Some(c) => Err(Some(format!(
+                        "an element of an aggregate target must be a {class} name, and {n} is a {c}"
+                    ))),
+                    None if matches!(self.decl_kind(&k), Some(DeclKind::Alias { .. })) => {
+                        Err(None)
+                    }
+                    None => Err(Some(format!(
+                        "an element of an aggregate target must be a {class} name, and {n} is not"
+                    ))),
+                }
+            }
+            Expr::Selected {
+                prefix, all: false, ..
+            } => {
+                let (k, _) = self.target_name(prefix, signal)?;
+                Ok((k, false))
+            }
+            Expr::Apply { prefix, args }
+                if matches!(
+                    self.out.facts.get(x.0 as usize),
+                    Some(Fact::Typed(t)) if matches!(t.via, Via::Index | Via::Slice)
+                ) =>
+            {
+                let (k, _) = self.target_name(prefix, signal)?;
+                for a in &args {
+                    if let crate::hir::Actual::Expr(i) = a.actual
+                        && let Some(what) = self.not_locally_static(i)
+                    {
+                        return Err(Some(format!(
+                            "an element of an aggregate target must be a locally static name, and {what} is not locally static"
+                        )));
+                    }
+                }
+                Ok((k, false))
+            }
+            Expr::Selected { all: true, .. } => Err(Some(
+                "an element of an aggregate target must be a locally static name, and a dereference is not"
+                    .to_owned(),
+            )),
+            _ if matches!(self.out.facts.get(x.0 as usize), Some(Fact::Typed(_))) => {
+                Err(Some(format!(
+                    "an element of an aggregate target must be a {class} name"
+                )))
+            }
+            _ => Err(None),
+        }
+    }
+
+    /// Whether a declaration is a signal or a variable, or another object.
+    fn object_class(&mut self, k: &DeclKey) -> Option<&'static str> {
+        Some(match self.decl_kind(k)? {
+            DeclKind::Signal(_) | DeclKind::Guard => "signal",
+            DeclKind::Variable { .. } => "variable",
+            DeclKind::Constant { .. } => "constant",
+            DeclKind::File => "file",
+            DeclKind::InterfaceObject { class, .. } => match class {
+                ObjectClass::Signal => "signal",
+                ObjectClass::Variable => "variable",
+                ObjectClass::Constant => "constant",
+                ObjectClass::File => "file",
+            },
+            DeclKind::LoopParameter | DeclKind::GenerateParameter => "constant",
+            _ => return None,
+        })
+    }
+}
+
+/// What the context of an aggregate with others tells about its index
+/// range (LRM 9.3.3.3).
+#[derive(Debug, Clone)]
+enum Bound {
+    /// The subtype has no index constraint, for this reason.
+    Open(String),
+    Closed,
+    Unknown,
+}
+
+impl Bound {
+    /// The bound where the subtype is only one source of the index range:
+    /// an object declared with an unconstrained array subtype takes its
+    /// bounds from its initial value, or is reported where it is declared,
+    /// and an element of an object or an object alias takes them from the
+    /// object (LRM 5.3.2.2, 6.4.2.2, 6.6.2).
+    fn closed(self) -> Self {
+        match self {
+            Bound::Closed => Bound::Closed,
+            _ => Bound::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Signal,
+    Variable,
+    Force,
+    Release,
+}
+
+/// The shape of a constraint written in a subtype indication.
+fn shape(c: &Constraint) -> ConstraintShape {
+    match c {
+        Constraint::Range(_) => ConstraintShape::Range,
+        Constraint::Array { index, element } => ConstraintShape::Array {
+            indices: index.as_ref().map(|i| i.len() as u32),
+            element: element.as_deref().map(|e| Box::new(shape(e))),
+        },
+        Constraint::Record(list) => ConstraintShape::Record(
+            list.iter()
+                .filter_map(|(n, c)| Some((n.clone()?, shape(c.as_ref()?))))
+                .collect(),
+        ),
+    }
+}
+
+/// The values of a variable assignment or force.
+fn assigned_values(v: &Values) -> Vec<ExprId> {
+    match v {
+        Values::Simple(e) => vec![*e],
+        Values::Conditional(list) => list.iter().map(|(e, _)| *e).collect(),
+        Values::Selected { alternatives, .. } => alternatives.iter().map(|(e, _)| *e).collect(),
+    }
+}
+
+/// The values of the waveform elements of a signal assignment.
+fn waveform_values(w: &Waveforms) -> Vec<ExprId> {
+    let mut out = Vec::new();
+    let mut add = |w: &Waveform| {
+        if let Waveform::Elements(list) = w {
+            out.extend(list.iter().map(|(v, _)| *v));
+        }
+    };
+    match w {
+        Waveforms::Simple(x) => add(x),
+        Waveforms::Conditional(list) => list.iter().for_each(|(x, _)| add(x)),
+        Waveforms::Selected { alternatives, .. } => alternatives.iter().for_each(|(x, _)| add(x)),
+    }
+    out
 }
 
 /// The first choice expression of an association.

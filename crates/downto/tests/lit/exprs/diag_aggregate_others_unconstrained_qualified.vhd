@@ -8,7 +8,7 @@
 -- CHECK-NEXT: 50..76 bit_vector'(others => '0') : std.standard.bit_vector qualified
 -- CHECK-NEXT: 61..76 (others => '0') : error
 -- CHECK-NEXT: 72..75 '0' : std.standard.bit via std.standard.'0'[1]
--- CHECK-NEXT: t.vhd:61..76: error[DT0319]: the index range of an aggregate with others is not determined here: bit_vector is not constrained
+-- CHECK-NEXT: t.vhd:61..76: error[DT0319]: the index range of an aggregate with others is not determined here: bit_vector has no index constraint
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is

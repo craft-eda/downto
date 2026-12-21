@@ -33,7 +33,7 @@ The reject corpus in `crates/downto/tests/reject/` holds small, realistic design
 - **Downto gates:**
   - Every case and twin parses cleanly and reprints exactly.
   - Each semantic stage adds one gate: downto rejects every case of that stage on the recorded line, and accepts its twin without a diagnostic.
-  - The types gate lists the cases that declaration and expression typing reject on their line, with no cascade. The list holds the aggregate cases, and grows as typing takes on associations, attributes and statement checks, until it holds every types-stage case.
+  - The types gate lists the cases that declaration and expression typing reject on their line, with no cascade. The list holds the aggregate, allocator and aggregate target cases, and grows as typing takes on associations, attributes and statement checks, until it holds every types-stage case. The aggregate rules that need values or staticness (choice coverage and overlap, directions, bounds, null ranges and local staticness beyond object names, [0020](decisions/0020-aggregate-typing.md)) follow the evaluator and the staticness slice.
 
 Edit sequences compare incremental results with a fresh run at every stage that has a printer. Fuzzing targets the lexer and parser for losslessness and termination.
 

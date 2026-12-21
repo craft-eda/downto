@@ -2817,6 +2817,7 @@ impl<'a> Engine<'a> {
                             Want::Ty(t)
                         };
                         self.check(x, &w);
+                        self.actual_aggregate(&c.ov, p, a.formal, x);
                     }
                 }
                 let r = c.result.clone().unwrap_or(Ty::Error);
