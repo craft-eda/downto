@@ -12,7 +12,7 @@
 use super::lang::{Lang, LangItems, ieee_item, lang_items_query};
 use super::model::*;
 use super::{code, implicit};
-use crate::base::Name;
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
     self, BodyKey, Constraint, DeclData, DeclId, DeclKind, Expr, ExprId, ItemTree, ListKind,
@@ -24,7 +24,6 @@ use crate::resolve::{
     self, Arena, DeclKey, Def, Res, Site, Table, resolve_body_query, resolve_unit_query,
     table_query,
 };
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Where a typing diagnostic points.
@@ -83,8 +82,8 @@ pub fn arena_types(db: &dyn Db, project: Project, arena: Arena) -> Arc<ArenaType
 /// over the arena, one per instantiation in it, shares it.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ArenaIndex {
-    res: HashMap<ExprId, Res>,
-    incompletes: HashMap<DeclKey, DeclId>,
+    res: FastMap<ExprId, Res>,
+    incompletes: FastMap<DeclKey, DeclId>,
 }
 
 #[salsa::tracked(returns(clone))]
@@ -107,7 +106,7 @@ pub fn arena_index_query(
             key.unwrap_or(BodyKey::Concurrent),
         ),
     };
-    let mut res = HashMap::new();
+    let mut res = FastMap::default();
     for u in &resolved.uses {
         if let Site::Expr(a, e) = &u.site
             && *a == arena
@@ -116,7 +115,7 @@ pub fn arena_index_query(
         }
     }
     let table = table(db, arena);
-    let mut incompletes = HashMap::new();
+    let mut incompletes = FastMap::default();
     let mut scan = |tree: &ItemTree| {
         for (i, decl) in tree.decls.iter().enumerate() {
             if matches!(decl.kind, DeclKind::Type(crate::hir::TypeKind::Incomplete))
@@ -288,7 +287,7 @@ impl<'a> Typer<'a> {
             table: table(db, arena),
             index: arena_index_query(db, project, file, ast, key),
             lang: lang_items_query(db, project),
-            out: Memo::Sparse(HashMap::new(), HashSet::new()),
+            out: Memo::Sparse(FastMap::default(), FastSet::default()),
             issues: Vec::new(),
             current: None,
         }
@@ -393,6 +392,19 @@ impl<'a> Typer<'a> {
             return self.get(d);
         }
         decl_type(self.db, self.project, k)
+    }
+
+    /// The predefined operations of a type. Those of a type of another
+    /// arena are kept per type; those of a type of this arena depend on
+    /// the declarations being typed.
+    fn implicit_ops_of(&mut self, ty: &Ty) -> Arc<[super::model::ImplicitOp]> {
+        match ty {
+            Ty::Decl(k) if k.arena == self.arena && k.instance.is_none() => {
+                let lang = self.lang.clone();
+                implicit::ops(self, &lang, ty).into()
+            }
+            _ => implicit::implicit_ops(self.db, self.project, ty),
+        }
     }
 
     fn kind_of(&self, k: &DeclKey) -> Option<DeclKind> {
@@ -958,9 +970,8 @@ impl<'a> Typer<'a> {
                     }
                 }
                 Def::Implicit(k) => {
-                    let lang = self.lang.clone();
                     let ty = implicit::implicit_type(self.db(), self.project(), k);
-                    for op in implicit::ops(self, &lang, &ty) {
+                    for op in self.implicit_ops_of(&ty).iter() {
                         if Some(&op.name) == name.as_ref()
                             && let Some(r) = op.result.clone()
                         {
@@ -2366,8 +2377,7 @@ impl<'a> Typer<'a> {
                 },
                 Def::Implicit(k) => {
                     let ty = implicit::implicit_type(self.db(), self.project(), k);
-                    let lang = self.lang.clone();
-                    let ops = implicit::ops(self, &lang, &ty);
+                    let ops = self.implicit_ops_of(&ty);
                     for (i, op) in ops.iter().enumerate() {
                         if Some(&op.name) == name.as_ref() && op.signature() == wanted {
                             found.push((
@@ -2417,7 +2427,7 @@ fn plural(n: usize, word: &str) -> String {
 /// when it was opened for an instantiation.
 enum Memo {
     Dense(Vec<Option<DeclTy>>, Vec<bool>),
-    Sparse(HashMap<DeclId, DeclTy>, HashSet<DeclId>),
+    Sparse(FastMap<DeclId, DeclTy>, FastSet<DeclId>),
 }
 
 impl Memo {

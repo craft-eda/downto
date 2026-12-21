@@ -9,7 +9,7 @@ use super::visible::{
     Selected, Visible, decl_kind, decl_of, item_def, resolve_name, resolve_path, select, what,
 };
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
-use crate::base::Name;
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
     self, Actual, Assoc, Binding, Body, BodyId, BodyKey, Choice, Constraint, DeclData, DeclId,
@@ -19,7 +19,6 @@ use crate::hir::{
     Waveform, Waveforms,
 };
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource, context_of, lookup_unit};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Attribute designators predefined by LRM 16.2.
@@ -175,7 +174,7 @@ struct Walker<'a> {
     /// The loop statements enclosing the statement being walked.
     loops: Vec<StmtId>,
     /// Declarations reported as duplicates, which need no completion.
-    duplicated: std::collections::HashSet<DeclId>,
+    duplicated: FastSet<DeclId>,
     /// Names resolved inside a construct whose own name failed: their
     /// diagnostics would repeat that failure.
     quiet: bool,
@@ -283,7 +282,7 @@ impl<'a> Walker<'a> {
                     .collect();
                 // Homographs among subprograms by resolved profile; other
                 // clashes by kind.
-                let mut profiles: HashMap<Profile, DeclId> = HashMap::new();
+                let mut profiles: FastMap<Profile, DeclId> = FastMap::default();
                 let mut plains: Vec<DeclId> = Vec::new();
                 let mut first_overloadable: Option<DeclId> = None;
                 for &later in &decls {
@@ -316,7 +315,7 @@ impl<'a> Walker<'a> {
         }
         // The alternative labels of one if or case generate statement are
         // distinct (LRM 11.8).
-        let mut seen: HashMap<(FileAstId, Name), RegionId> = HashMap::new();
+        let mut seen: FastMap<(FileAstId, Name), RegionId> = FastMap::default();
         for (r, region) in tree.regions.iter().enumerate() {
             let r = RegionId(r as u32);
             let (Owner::Alternative { label: Some(l), .. }, Some(a)) =
@@ -491,16 +490,16 @@ impl<'a> Walker<'a> {
         let spec_items = items(self.db, arena);
         let st = spec_items.tree();
         let spec_table = table(self.db, arena);
-        let bodies: Vec<DeclId> = tree
-            .region(body_region)
-            .entries
-            .iter()
-            .filter_map(|e| match e.kind {
-                EntryKind::Decl(d) => Some(d),
-                _ => None,
-            })
-            .collect();
-        let mut used: std::collections::HashSet<DeclId> = std::collections::HashSet::new();
+        // The declarations of the body region by designator, in order.
+        let mut by_name: FastMap<&Name, Vec<DeclId>> = FastMap::default();
+        for e in &tree.region(body_region).entries {
+            if let EntryKind::Decl(d) = e.kind
+                && let Some(name) = &tree.decl(d).name
+            {
+                by_name.entry(name).or_default().push(d);
+            }
+        }
+        let mut used: FastSet<DeclId> = FastSet::default();
         for e in &st.region(spec_region).entries {
             let EntryKind::Decl(s) = e.kind else { continue };
             if arena == self.arena && self.duplicated.contains(&s) {
@@ -508,6 +507,8 @@ impl<'a> Walker<'a> {
             }
             let sd = st.decl(s);
             let Some(name) = &sd.name else { continue };
+            let bodies = by_name.get(name).map_or(&[][..], Vec::as_slice);
+            self.db.note_steps("completion candidate", bodies.len());
             let after = |b: DeclId| !same || tree.decl(b).ordinal > sd.ordinal;
             let named = |b: &DeclId| tree.decl(*b).name.as_ref() == Some(name) && after(*b);
             let Some(spec_key) = spec_table.key(s).cloned() else {
@@ -2704,43 +2705,51 @@ impl<'a> Walker<'a> {
             }
             _ => {}
         }
-        let mut later = false;
-        for e in &tree.region(region).entries {
-            let EntryKind::Decl(s) = e.kind else { continue };
-            let sd = tree.decl(s);
-            let DeclKind::AttributeSpec { entities, .. } = &sd.kind else {
-                continue;
-            };
-            if sd.name.as_ref() != Some(a) {
-                continue;
+        // The earliest specification of `a` naming the entity, or naming
+        // `others` or `all`.
+        let mut found: Vec<Pos> = [Some(k.name.clone()), None]
+            .into_iter()
+            .filter_map(|entity| t.attribute_specs.get(&(region, a.clone(), entity)).copied())
+            .collect();
+        self.db.note_steps("attribute specification", found.len());
+        let here = f.scope.arena == k.arena && f.scope.region == region;
+        // An alias of the object in the entity name list decorates the
+        // object (LRM 7.2). The index has no entry for it under the
+        // object's designator, so the other specifications of `a` are read
+        // only when the index finds none that decorates the use.
+        if !found.iter().any(|&p| !here || p < f.pos) {
+            for e in &tree.region(region).entries {
+                let EntryKind::Decl(s) = e.kind else { continue };
+                let sd = tree.decl(s);
+                let DeclKind::AttributeSpec {
+                    entities: Entities::List(list),
+                    ..
+                } = &sd.kind
+                else {
+                    continue;
+                };
+                if sd.name.as_ref() != Some(a) {
+                    continue;
+                }
+                let Some((r, pos)) = t.at.get(s.0 as usize).copied() else {
+                    continue;
+                };
+                let names = list.iter().any(|(n, _)| match n {
+                    Some(n) if *n != k.name => self.alias_names(n, Frame::new(k.arena, r, pos), k),
+                    _ => false,
+                });
+                if names {
+                    found.push(pos);
+                }
             }
-            let at = t.at.get(s.0 as usize).copied();
-            let names = match entities {
-                Entities::Others | Entities::All => true,
-                Entities::List(list) => list.iter().any(|(n, _)| match n {
-                    Some(n) if *n == k.name => true,
-                    // An alias of the object in the entity name list
-                    // decorates the object (LRM 7.2).
-                    Some(n) => at.is_some_and(|(r, pos)| {
-                        self.alias_names(n, Frame::new(k.arena, r, pos), k)
-                    }),
-                    None => false,
-                }),
-            };
-            if !names {
-                continue;
-            }
-            let here = f.scope.arena == k.arena && f.scope.region == region;
-            let before = at.is_some_and(|(_, pos)| pos < f.pos);
-            if !here || before {
-                return Decorated::Yes;
-            }
-            later = true;
         }
-        if later {
-            Decorated::Later
+        let Some(first) = found.into_iter().min() else {
+            return Decorated::No;
+        };
+        if !here || first < f.pos {
+            Decorated::Yes
         } else {
-            Decorated::No
+            Decorated::Later
         }
     }
 

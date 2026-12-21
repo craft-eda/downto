@@ -24,7 +24,7 @@
 //! other is not overloadable both stay candidates.
 use super::hiding::{Overloads, hide_by_profile};
 use super::model::*;
-use crate::base::Name;
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, Expr};
 use crate::index::{FileAstId, UnitSource};
@@ -32,7 +32,6 @@ use crate::resolve::{
     self, Arena, BindReport, DeclKey, Def, Res, Resolved, Site, UnitReport, candidates_at,
     decl_depth, resolve_name_query,
 };
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The resolution of every unit of the host's files, and with `bundled`
@@ -105,7 +104,7 @@ pub fn narrowed_query(
     // enclosing regions are the same for every place of the region.
     type Place = Option<(resolve::ScopeId, u32)>;
     type Sets = Vec<(Arc<[Def]>, Option<Res>)>;
-    let mut memo: HashMap<(Place, Name), Sets> = HashMap::new();
+    let mut memo: FastMap<(Place, Name), Sets> = FastMap::default();
     for u in &mut out.uses {
         let Res::Overloaded(defs) = &u.res else {
             continue;
@@ -174,7 +173,7 @@ fn candidates(
             {
                 return None;
             }
-            let seen: HashMap<Def, Visibility> = candidates_at(db, project, at.scope, at.pos, name)
+            let seen: FastMap<Def, Visibility> = candidates_at(db, project, at.scope, at.pos, name)
                 .into_iter()
                 .map(|c| (c.def, c.visibility))
                 .collect();
@@ -209,8 +208,8 @@ fn narrow(
     candidates: &[Candidate],
 ) -> Option<Res> {
     let ov: Arc<Overloads> = hide_by_profile(db, project, name, candidates);
-    let mut decls: HashSet<&DeclKey> = HashSet::new();
-    let mut types: HashSet<&Ty> = HashSet::new();
+    let mut decls: FastSet<&DeclKey> = FastSet::default();
+    let mut types: FastSet<&Ty> = FastSet::default();
     // The deepest region declaring a visible predefined operation, and
     // whether one is declared around the place at all.
     let mut implicit_depth: Option<u32> = None;
@@ -227,8 +226,8 @@ fn narrow(
             }
         }
     }
-    let others: HashSet<&Def> = ov.other.iter().collect();
-    let visibility: HashMap<&Def, Visibility> =
+    let others: FastSet<&Def> = ov.other.iter().collect();
+    let visibility: FastMap<&Def, Visibility> =
         candidates.iter().map(|c| (&c.def, c.visibility)).collect();
     // A non-overloadable declaration is a homograph of every predefined
     // operation of its designator (LRM 12.3): one of an enclosing region,
