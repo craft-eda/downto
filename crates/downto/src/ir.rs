@@ -20,10 +20,10 @@ mod lower;
 pub use callee::{callee, subprogram_bodies_query, subprogram_body_query};
 pub use lower::{actuals, ir_body, ir_body_query, thunk};
 
+pub use crate::base::FastMap;
 use crate::base::Name;
 use crate::hir::{BodyId, Choice, DeclId, ExprId, Mode, ObjectClass, StmtId};
 use crate::resolve::{Arena, DeclKey};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Why a lowered operation cannot run in static evaluation.
@@ -175,57 +175,4 @@ pub struct IrBody {
     pub slots: Vec<DeclKey>,
     pub slot_of: FastMap<DeclKey, u32>,
     pub code: Vec<Op>,
-}
-
-/// A map with [`FastHash`], for the lookups of the interpreter's inner
-/// loop.
-pub type FastMap<K, V> = HashMap<K, V, FastHash>;
-
-/// A fast, non-cryptographic hasher in the manner of FxHash: keys are
-/// declaration keys, types and expression ids that no input controls.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FastHash;
-
-impl std::hash::BuildHasher for FastHash {
-    type Hasher = FastHasher;
-    fn build_hasher(&self) -> FastHasher {
-        FastHasher(0)
-    }
-}
-
-pub struct FastHasher(u64);
-
-impl FastHasher {
-    fn add(&mut self, w: u64) {
-        self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-impl std::hash::Hasher for FastHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        let (chunks, rest) = bytes.as_chunks::<8>();
-        for c in chunks {
-            self.add(u64::from_le_bytes(*c));
-        }
-        if !rest.is_empty() {
-            let mut b = [0u8; 8];
-            b[..rest.len()].copy_from_slice(rest);
-            self.add(u64::from_le_bytes(b));
-        }
-    }
-    fn write_u8(&mut self, i: u8) {
-        self.add(u64::from(i));
-    }
-    fn write_u32(&mut self, i: u32) {
-        self.add(u64::from(i));
-    }
-    fn write_u64(&mut self, i: u64) {
-        self.add(i);
-    }
-    fn write_usize(&mut self, i: usize) {
-        self.add(i as u64);
-    }
-    fn finish(&self) -> u64 {
-        self.0
-    }
 }

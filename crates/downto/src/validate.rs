@@ -350,7 +350,7 @@ pub fn lowered(db: &dyn Db, project: Project, bundled: bool) -> Lowered {
         if matches!(file.origin(db), Origin::Bundled(_)) && !bundled {
             continue;
         }
-        for s in &file_units(db, file).units {
+        for s in file_units(db, file).units() {
             let unit = UnitSource { file, ast: s.ast };
             for arena in arenas(db, unit) {
                 let values = arena_values(db, project, arena);
