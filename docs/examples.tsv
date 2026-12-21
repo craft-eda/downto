@@ -230,3 +230,8 @@ DT-04	overload_table
 DT-04	api::tests::an_unknown_operand_defers_its_whole_context
 DT-06	chosen_overloads_match_the_baseline
 DT-06	self_test_reports_the_fake_stage_as_table_and_json
+DT-05	eval
+DT-05	eval_stage_reject_cases_are_diagnosed_at_their_defect
+DT-06	corpus_evaluates_cleanly
+DT-05	bundled_libraries_evaluate_cleanly
+DT-03	an_edit_of_a_user_reuses_the_evaluated_package

@@ -66,6 +66,10 @@ const STAGES: &[Stage] = &[
         name: "types",
         work: Work::Project(|s| s.types(false, &[]).diagnostics.len()),
     },
+    Stage {
+        name: "eval",
+        work: Work::Project(|s| s.eval(false).exprs.types.diagnostics.len()),
+    },
 ];
 
 /// The self-test's stage: it holds 64 MiB, so the measured peak must reach

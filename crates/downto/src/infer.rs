@@ -23,7 +23,7 @@ mod walk;
 
 #[cfg(test)]
 pub(crate) use engine::contagion;
-pub use model::{ExprMetrics, Inferred};
+pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
 pub use report::{ExprsReport, ExprsUnit, report};
 
 use crate::db::{Db, Project, SourceFile};
