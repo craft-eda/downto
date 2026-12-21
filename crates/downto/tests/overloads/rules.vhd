@@ -1515,3 +1515,216 @@ begin
     wait;
   end process;
 end;
+
+-- CASE: rp1 an attribute value to the power of a literal, converted: the exponent converts in every interpretation
+-- TOOLS: accept
+-- RUN: rp1 i=16
+-- ROW: integer(v'length ** 2) => std.standard.integer conversion
+-- ROW: v'length ** 2 => universal_integer via implicit "**" [universal_integer, std.standard.integer] of universal_integer
+entity rp1 is end;
+architecture t of rp1 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    i := integer(v'length ** 2);
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: rp2 an attribute value to the power of a literal, converted to REAL
+-- TOOLS: accept
+-- RUN: rp2 i=16
+-- ROW: real(v'length ** 2) => std.standard.real conversion
+entity rp2 is end;
+architecture t of rp2 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    r := real(v'length ** 2); i := integer(r);
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: rp3 a literal to the power of an attribute value, converted
+-- TOOLS: accept
+-- RUN: rp3 i=16
+-- ROW: integer(2 ** v'length) => std.standard.integer conversion
+-- ROW: 2 ** v'length => universal_integer via implicit "**" [universal_integer, std.standard.integer] of universal_integer
+entity rp3 is end;
+architecture t of rp3 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    i := integer(2 ** v'length);
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: rp4 an attribute value to the power of a literal in a relation
+-- TOOLS: accept
+-- RUN: rp4 i=1
+-- ROW: v'length ** 2 = 16 => std.standard.boolean via implicit "=" [universal_integer, universal_integer] of universal_integer
+-- ROW: v'length ** 2 => universal_integer via implicit "**" [universal_integer, std.standard.integer] of universal_integer
+entity rp4 is end;
+architecture t of rp4 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    if v'length ** 2 = 16 then i := 1; end if;
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: rp5 a converted power of an attribute value as the argument of an overloaded call
+-- TOOLS: accept
+-- RUN: rp5 i=1
+-- ROW: f(integer(v'length ** 2)) => std.standard.integer via work.rp5(t).f[1]
+entity rp5 is end;
+architecture t of rp5 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+  function f (a : integer) return integer is begin return 1; end;
+  function f (a : my_int) return integer is begin return 2; end;
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    i := f(integer(v'length ** 2));
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: rq1 a physical quotient as a loop bound: the range is INTEGER
+-- TOOLS: accept
+-- RUN: rq1 i=10
+-- ROW: 0 to k / u => std.standard.integer range
+-- ROW: k / u => std.standard.integer (from universal_integer) via implicit "/" [work.rq1(t).my_phys, work.rq1(t).my_phys] of work.rq1(t).my_phys
+entity rq1 is end;
+architecture t of rq1 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    for q in 0 to k / u loop i := q; end loop;
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: rq2 a physical quotient of TIME as a loop bound
+-- TOOLS: accept
+-- RUN: rq2 i=3
+-- ROW: 1 ns / 1 ns to 3 => std.standard.integer range
+-- ROW: 1 ns / 1 ns => std.standard.integer (from universal_integer) via implicit "/" [std.standard.time, std.standard.time] of std.standard.time
+entity rq2 is end;
+architecture t of rq2 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    for q in 1 ns / 1 ns to 3 loop i := q; end loop;
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: rc1 an INTEGER choice of an attribute value as the selector
+-- TOOLS: accept
+-- RUN: rc1 i=2
+-- ROW: v'high => std.standard.integer attribute high
+entity rc1 is end;
+architecture t of rc1 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    case v'length is when v'high => i := 1; when others => i := 2; end case;
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: rc2 an INTEGER choice of a universal operator expression as the selector
+-- TOOLS: reject
+-- ERROR: DT0302 v'high
+entity rc2 is end;
+architecture t of rc2 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    case 2 ** 2 is when v'high => i := 1; when others => i := 2; end case;
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: ru1 a declared unary "-" returning a user integer type against the predefined one, both fitting the call
+-- TOOLS: reject
+-- ERROR: DT0305 -1
+entity ru1 is end;
+architecture t of ru1 is
+  type my_int is range 0 to 100;
+  function "-" (x : integer) return my_int is begin return 5; end;
+  function f (a : integer) return integer is begin return 1; end;
+  function f (a : my_int) return integer is begin return 2; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f(-1);
+    wait;
+  end process;
+end;

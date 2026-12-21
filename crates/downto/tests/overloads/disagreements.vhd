@@ -362,3 +362,113 @@ architecture t of d16 is
   constant c : ieee.std_logic_1164.std_logic_vector(1 downto 0) := "ZX";
 begin
 end;
+
+-- CASE: d17 a physical quotient in a loop bound with an attribute bound: NVC rejects the range, GHDL takes it as INTEGER
+-- TOOLS: nvc=reject ghdl=accept
+-- RUN: d17 nvc=(rejected) ghdl=i=11
+-- UNDECIDED: v'length to e'pos(eb) + (k / u) => std.standard.integer range
+entity d17 is end;
+architecture t of d17 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    for q in v'length to e'pos(eb) + (k / u) loop i := q; end loop;
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: d18 a choice of a user integer type for an attribute value as the selector
+-- TOOLS: nvc=reject ghdl=accept
+-- RUN: d18 nvc=(rejected) ghdl=i=1
+-- DEFERRED: my_int(4)
+entity d18 is end;
+architecture t of d18 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    case v'length is when my_int(4) => i := 1; when others => i := 2; end case;
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: d19 a selector that negates an attribute value with a declared "-" visible
+-- TOOLS: nvc=accept ghdl=reject
+-- RUN: d19 nvc=i=2 ghdl=(rejected)
+-- DEFERRED: -v'length
+-- DEFERRED: v'high
+entity d19 is end;
+architecture t of d19 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+  function "-" (x : integer) return integer is begin return x; end;
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    case -v'length is when v'high => i := 1; when others => i := 2; end case;
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: d20 an INTEGER choice of a literal as the selector
+-- TOOLS: nvc=reject ghdl=accept
+-- RUN: d20 nvc=(rejected) ghdl=i=1
+-- UNDECIDED: integer'(4) => std.standard.integer qualified
+entity d20 is end;
+architecture t of d20 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    case 4 is when integer'(4) => i := 1; when others => i := 2; end case;
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: d21 an attribute value as the left operand of "mod" in an overloaded call
+-- TOOLS: nvc=accept ghdl=reject
+-- RUN: d21 nvc=i=1 ghdl=(rejected)
+-- DEFERRED: f(v'length mod 3)
+entity d21 is end;
+architecture t of d21 is
+  type my_int is range 0 to 100;
+  type my_phys is range 0 to 1000 units u; k = 10 u; end units;
+  type e is (ea, eb, ec);
+  constant v : bit_vector(0 to 3) := "0000";
+  function f (a : integer) return integer is begin return 1; end;
+  function f (a : my_int) return integer is begin return 2; end;
+begin
+  process
+    variable i : integer := 0;
+    variable r : real;
+  begin
+    i := f(v'length mod 3);
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+

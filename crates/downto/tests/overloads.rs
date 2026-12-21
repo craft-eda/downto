@@ -21,7 +21,8 @@
 //!   expression;
 //! - `-- LIMITATION: <words>`: both tools reject the case, but it is in the
 //!   disputed family of decision 0016, so typing defers it instead of
-//!   diagnosing it. The case has DEFERRED rows and no diagnostic.
+//!   diagnosing it. The case has DEFERRED rows, each deferred as
+//!   `disputed`, and no diagnostic.
 //!
 //! A case whose tools accept it has no diagnostic. A case they reject has
 //! one at least, unless it is a recorded limitation, and the diagnostics
@@ -192,6 +193,8 @@ fn check(case: &Case) -> Vec<String> {
             let ok = match row {
                 Row::Is(_, f) => l.3 == *f,
                 Row::Undecided(_, f) => l.3 == *f || l.3.starts_with("deferred"),
+                // A limitation is deferred as disputed, for no other reason.
+                Row::Deferred(_) if case.limitation => l.3 == "deferred (disputed)",
                 Row::Deferred(_) => l.3.starts_with("deferred"),
                 Row::Error(code, _) => {
                     expected_errors.push((l.0, l.1, code.clone()));
@@ -204,6 +207,7 @@ fn check(case: &Case) -> Vec<String> {
                 let want = match row {
                     Row::Is(_, f) => f.clone(),
                     Row::Undecided(_, f) => format!("deferred or {f}"),
+                    Row::Deferred(_) if case.limitation => "deferred (disputed)".into(),
                     Row::Deferred(_) => "deferred".into(),
                     Row::Error(code, _) => format!("error {code}"),
                 };

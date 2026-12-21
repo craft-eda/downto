@@ -356,7 +356,7 @@ impl Engine<'_> {
                 let sel = self.selector(*selector);
                 for (choices, b) in alternatives {
                     self.place = place;
-                    self.choices(choices, &sel);
+                    self.choices(choices, &sel, *selector);
                     self.statements(w, body, b, place);
                 }
             }
@@ -456,7 +456,7 @@ impl Engine<'_> {
                 let sel = self.selector(*selector);
                 for (choices, region, b) in alternatives {
                     self.place = place;
-                    self.choices(choices, &sel);
+                    self.choices(choices, &sel, *selector);
                     let inner = (
                         ScopeId {
                             arena: w.unit,
@@ -490,14 +490,22 @@ impl Engine<'_> {
         }
     }
 
-    fn choices(&mut self, choices: &[Choice], selector: &Want) {
+    fn choices(&mut self, choices: &[Choice], selector: &Want, sel: ExprId) {
         for c in choices {
             let Choice::Expr(x) = c else { continue };
             match selector {
                 Want::Deferred(d) => self.defer_tree(*x, *d),
-                Want::Ty(t) if self.is_range(*x) => {
-                    self.range(*x, Some(t.clone()));
-                }
+                // A choice of a universal selector that is not universal
+                // itself (decision 0016).
+                Want::Ty(t) => match self.universal_choice(*x, t, sel) {
+                    None => self.defer_tree(*x, Deferral::Disputed),
+                    Some(t) if self.is_range(*x) => {
+                        self.range(*x, Some(t));
+                    }
+                    Some(t) => {
+                        self.check(*x, &Want::Ty(t));
+                    }
+                },
                 _ if self.is_range(*x) => {
                     self.range(*x, None);
                 }
@@ -545,7 +553,7 @@ impl Engine<'_> {
                 let sel = self.selector(*selector);
                 for (x, choices) in alternatives {
                     self.waveform(x, want);
-                    self.choices(choices, &sel);
+                    self.choices(choices, &sel, *selector);
                 }
             }
         }
@@ -572,7 +580,7 @@ impl Engine<'_> {
                 let sel = self.selector(*selector);
                 for (e, choices) in alternatives {
                     self.check(*e, want);
-                    self.choices(choices, &sel);
+                    self.choices(choices, &sel, *selector);
                 }
             }
         }

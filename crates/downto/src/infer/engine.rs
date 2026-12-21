@@ -2062,14 +2062,17 @@ impl<'a> Engine<'a> {
             .collect();
         // The disputed family (decision 0016): where the reference tools
         // choose differently, typing commits to nothing. More than one
-        // interpretation fits, none is the one without a conversion, and
-        // the expression applies a declared operator to an operand that is
-        // or contains a convertible universal operand, or has an attribute
-        // value.
-        let free: Vec<&Ranked> = ranked.iter().filter(|r| r.conv.is_empty()).collect();
-        let unique_free = matches!(free.as_slice(), [r] if r.count == 1
+        // interpretation fits, no single one applies only the conversions
+        // every interpretation applies unless it is a call of a declared
+        // subprogram, and the expression applies a declared operator to an
+        // operand that is or contains a convertible universal operand, or
+        // has an attribute value.
+        // A case selector has no type to convert to: the tools choose among
+        // its interpretations differently whatever they convert.
+        let settled = *want != Want::Any
+            && matches!(legal.as_slice(), [r] if r.count == 1
             && !matches!(&list[r.index], Interp::Call(c, _) if matches!(c.ov, Overload::Decl(_))));
-        if ranked.len() > 1 && !unique_free && self.family(e) {
+        if ranked.len() > 1 && !settled && self.family(e) {
             return Err(Fail::Disputed);
         }
         match (legal.as_slice(), counted.as_slice()) {
@@ -2082,9 +2085,9 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Whether `e` is in the disputed family: it applies a declared
-    /// operator to an operand that is or contains a convertible universal
-    /// operand, or it has an attribute value of a universal type.
+    /// Whether `e` is in the disputed family: it applies a declared binary
+    /// operator to an operand that is or contains a numeric literal, or it
+    /// has an attribute value of a universal type.
     fn family(&mut self, e: ExprId) -> bool {
         let mut stack = vec![e];
         while let Some(x) = stack.pop() {
@@ -2095,18 +2098,14 @@ impl<'a> Engine<'a> {
                     return true;
                 }
             }
-            if let Expr::Binary { .. } | Expr::Unary { .. } = node {
+            if let Expr::Binary { lhs, rhs, .. } = node {
                 let declared = self.interps.get(&x).is_some_and(|i| {
                     i.list.iter().any(
                         |i| matches!(i, Interp::Call(c, _) if matches!(c.ov, Overload::Decl(_))),
                     )
                 });
-                if declared {
-                    let mut ops = Vec::new();
-                    children(&node, &mut ops);
-                    if ops.into_iter().any(|o| self.has_convertible(o)) {
-                        return true;
-                    }
+                if declared && (self.has_literal(lhs) || self.has_literal(rhs)) {
+                    return true;
                 }
             }
             children(&node, &mut stack);
@@ -2114,28 +2113,13 @@ impl<'a> Engine<'a> {
         false
     }
 
-    /// Whether `e` is or contains a convertible universal operand: a
-    /// numeric literal, an attribute value of a universal type or the
-    /// quotient of two values of one physical type.
-    fn has_convertible(&mut self, e: ExprId) -> bool {
+    /// Whether `e` is or contains a numeric literal.
+    fn has_literal(&self, e: ExprId) -> bool {
         let mut stack = vec![e];
         while let Some(x) = stack.pop() {
             let node = self.expr(x);
-            let convertible = match &node {
-                Expr::Literal(_) => true,
-                _ if self.attribute_value(x) => true,
-                Expr::Binary { .. } => self
-                    .interps
-                    .get(&x)
-                    .cloned()
-                    .is_some_and(|i| i.list.iter().any(|i| self.convertible(i))),
-                _ => false,
-            };
-            if convertible {
-                let s = self.cands(x);
-                if s.uint || s.ureal {
-                    return true;
-                }
+            if let Expr::Literal(Literal::Integer(_) | Literal::Real(_)) = node {
+                return true;
             }
             children(&node, &mut stack);
         }
@@ -3244,6 +3228,50 @@ impl<'a> Engine<'a> {
             }
             _ => self.check(e, &want.map_or(Want::Unknown, Want::Ty)),
         }
+    }
+
+    /// The type a choice `x` of the selector `sel` of type `t` is typed
+    /// with, or None when the reference tools disagree on it (decision
+    /// 0016). A universal selector that has interpretations of other
+    /// integer types too, as `2 ** 2` has, is ambiguous to GHDL 6.1.0, and
+    /// NVC 1.23.1 accepts only universal choices of it: a choice is typed
+    /// as universal. A selector without such interpretations, as `4` or
+    /// `v'length`, takes an INTEGER choice in both tools, and a choice of
+    /// another integer type only in GHDL.
+    pub(super) fn universal_choice(&mut self, x: ExprId, t: &Ty, sel: ExprId) -> Option<Ty> {
+        if !universal_ty(t) {
+            return Some(t.clone());
+        }
+        let s = self.cands(sel);
+        if s.tys.clone().iter().any(|ty| self.integer_like(ty)) {
+            return Some(t.clone());
+        }
+        let parts = match self.expr(x) {
+            Expr::Range { left, right, .. } => vec![left, right],
+            _ if self.is_range(x) => return Some(t.clone()),
+            _ => vec![x],
+        };
+        let integer = self.lang_ty(Lang::Integer);
+        let mut want = t.clone();
+        for p in parts {
+            let s = self.cands(p);
+            if s.any || self.universal(&s, t) {
+                continue;
+            }
+            let numeric = s
+                .tys
+                .clone()
+                .iter()
+                .any(|ty| self.integer_like(ty) || self.real_like(ty));
+            if !numeric {
+                continue;
+            }
+            if !s.tys.contains(&integer) {
+                return None;
+            }
+            want = integer.clone();
+        }
+        Some(want)
     }
 
     /// Whether `e` is a range whose bounds can both be universal_integer.
