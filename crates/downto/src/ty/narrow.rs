@@ -38,12 +38,28 @@ use std::sync::Arc;
 /// The resolution of every unit of the host's files, and with `bundled`
 /// of the bundled units, narrowed by profile.
 pub fn bind_report(db: &dyn Db, project: Project, bundled: bool) -> BindReport {
-    resolve::report_with(db, project, bundled, &|a| narrowed(db, project, a))
+    resolve::report_with(db, project, bundled, &|u| unit_bind_report(db, project, u))
 }
 
 /// The resolution of one design unit and its bodies, narrowed by profile.
-pub fn unit_bind_report(db: &dyn Db, project: Project, unit: UnitSource) -> UnitReport {
-    resolve::unit_report_with(db, unit, &|a| narrowed(db, project, a))
+pub fn unit_bind_report(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<UnitReport> {
+    unit_bind_report_query(db, project, unit.file, unit.ast)
+}
+
+/// [`unit_bind_report`], kept so that analysing again without an edit only
+/// collects the reports of the units.
+#[salsa::tracked(returns(clone))]
+pub fn unit_bind_report_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    ast: FileAstId,
+) -> Arc<UnitReport> {
+    db.note_execution("unit bind report");
+    let unit = UnitSource { file, ast };
+    Arc::new(resolve::unit_report_with(db, unit, &|a| {
+        narrowed(db, project, a)
+    }))
 }
 
 /// The resolution of one arena narrowed by profile.

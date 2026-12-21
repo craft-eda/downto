@@ -230,7 +230,7 @@ pub enum Denotes {
     /// A named entity that is not an object: a type, subprogram, label or
     /// package.
     Other,
-    /// An aggregate: a target left to the aggregate slice.
+    /// An aggregate, whose rules as a target are those of aggregate targets.
     Aggregate,
     Object(Object),
 }
@@ -551,7 +551,7 @@ impl Engine<'_> {
         self.out.facts.get(e.0 as usize).unwrap_or(&NONE)
     }
 
-    fn fact_ty(&self, e: ExprId) -> Option<Ty> {
+    fn fact_type(&self, e: ExprId) -> Option<Ty> {
         match self.fact(e) {
             Fact::Typed(t) => Some(t.ty.clone()),
             _ => None,
@@ -608,7 +608,7 @@ impl Engine<'_> {
 
     /// Whether the value of `e` is of an access type.
     fn access_valued(&mut self, e: ExprId) -> bool {
-        match self.fact_ty(e) {
+        match self.fact_type(e) {
             Some(t) => self.class(&t) == Some(Class::Access),
             None => false,
         }
@@ -723,15 +723,14 @@ impl Engine<'_> {
             _ => return,
         };
         let o = match self.denotes(target) {
-            Denotes::Aggregate => {
-                self.aggregate_target(target);
-                return;
-            }
+            // An aggregate target follows the rules of aggregate targets
+            // (DT0321), checked where aggregates are typed.
+            Denotes::Aggregate => return,
             Denotes::Object(o) => o,
             Denotes::Unknown => return,
             Denotes::Value | Denotes::Other => {
                 self.stmt_issue(
-                    code::TARGET,
+                    code::ASSIGNMENT_TARGET,
                     stmt,
                     format!("the target of {words} must be a name of a signal (LRM 10.5.2.1)"),
                 );
@@ -741,7 +740,7 @@ impl Engine<'_> {
         let name = self.root_name(target);
         if o.class != ObjClass::Signal {
             self.stmt_issue(
-                code::TARGET,
+                code::ASSIGNMENT_TARGET,
                 stmt,
                 format!(
                     "{name} is {}: the target of {words} must be a signal (LRM 10.5.2.1)",
@@ -807,11 +806,6 @@ impl Engine<'_> {
         }
     }
 
-    /// An aggregate as the target of an assignment: its elements are left
-    /// to the aggregate slice, which decides its rules (LRM 10.5.2.1,
-    /// 10.6.2.1). Nothing is diagnosed here.
-    fn aggregate_target(&mut self, _target: ExprId) {}
-
     /// The target of a variable assignment: a name that denotes a variable
     /// not of a protected type (LRM 10.6.2.1), which it may update only
     /// where its mode allows (LRM 6.5.2).
@@ -820,15 +814,14 @@ impl Engine<'_> {
             return;
         }
         let o = match self.denotes(target) {
-            Denotes::Aggregate => {
-                self.aggregate_target(target);
-                return;
-            }
+            // An aggregate target follows the rules of aggregate targets
+            // (DT0321), checked where aggregates are typed.
+            Denotes::Aggregate => return,
             Denotes::Object(o) => o,
             Denotes::Unknown => return,
             Denotes::Value | Denotes::Other => {
                 self.stmt_issue(
-                    code::TARGET,
+                    code::ASSIGNMENT_TARGET,
                     stmt,
                     "the target of a variable assignment must be a name of a variable (LRM 10.6.2.1)"
                         .into(),
@@ -839,7 +832,7 @@ impl Engine<'_> {
         let name = self.root_name(target);
         if o.class != ObjClass::Variable {
             self.stmt_issue(
-                code::TARGET,
+                code::ASSIGNMENT_TARGET,
                 stmt,
                 format!(
                     "{name} is {}: the target of a variable assignment must be a variable (LRM 10.6.2.1)",
@@ -860,11 +853,11 @@ impl Engine<'_> {
             );
             return;
         }
-        if let Some(t) = self.fact_ty(target)
+        if let Some(t) = self.fact_type(target)
             && self.class(&t) == Some(Class::Protected)
         {
             self.stmt_issue(
-                code::TARGET,
+                code::ASSIGNMENT_TARGET,
                 stmt,
                 format!(
                     "{name} is of protected type {}: a variable assignment cannot assign it (LRM 10.6.2.1)",
@@ -1072,7 +1065,7 @@ impl Engine<'_> {
         // any other object of one (LRM 6.4.2), so its class is no new
         // error here.
         if f.class == ObjClass::File
-            && let Some(t) = self.fact_ty(x)
+            && let Some(t) = self.fact_type(x)
             && self.class(&t) == Some(Class::File)
         {
             return;
@@ -1165,7 +1158,7 @@ impl Engine<'_> {
         if !owner.sequential() {
             return;
         }
-        let Some(t) = self.fact_ty(selector) else {
+        let Some(t) = self.fact_type(selector) else {
             return;
         };
         let Some(class) = self.class(&t) else {
@@ -1346,7 +1339,7 @@ impl Engine<'_> {
             }
             match &expr {
                 Expr::Name(_) => {
-                    if let Some(why) = self.dynamic_object(e) {
+                    if let Some(why) = self.nonstatic_object(e) {
                         return Some(why);
                     }
                     continue;
@@ -1355,7 +1348,7 @@ impl Engine<'_> {
                     match self.res.get(&e) {
                         Some(Res::Deferred(Defer::Field)) => stack.push(*prefix),
                         _ => {
-                            if let Some(why) = self.dynamic_object(e) {
+                            if let Some(why) = self.nonstatic_object(e) {
                                 return Some(why);
                             }
                         }
@@ -1380,7 +1373,7 @@ impl Engine<'_> {
 
     /// Why the object a simple or expanded name denotes is not a static
     /// primary (LRM 9.4.3, 14.6).
-    fn dynamic_object(&mut self, e: ExprId) -> Option<String> {
+    fn nonstatic_object(&mut self, e: ExprId) -> Option<String> {
         let Some(Res::Def(Def::Decl(k))) = self.res.get(&e).cloned() else {
             return None;
         };
@@ -1573,7 +1566,7 @@ impl Engine<'_> {
             _ => return false,
         }
         if f.mode == Mode::Inout
-            && let (Some(formal), Some(actual)) = (self.fact_ty(x), self.fact_ty(operand))
+            && let (Some(formal), Some(actual)) = (self.fact_type(x), self.fact_type(operand))
             && formal != actual
             && !self.unknown(&formal)
             && !self.unknown(&actual)

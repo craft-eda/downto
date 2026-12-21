@@ -314,6 +314,7 @@ impl Render<'_> {
                         Via::Dereference => s.push_str(" dereference"),
                         Via::Attribute(n) => s.push_str(&format!(" attribute {n}")),
                         Via::Range => s.push_str(" range"),
+                        Via::Subaggregate => s.push_str(" subaggregate"),
                     }
                     s
                 }
