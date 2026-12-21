@@ -14,3 +14,10 @@ downto-testdata = { path = "../crates/downto-testdata" }
 # The reject manifests record extended regular expressions; regex is already
 # in the lock file through the test dependency craft-lit.
 regex = "1.13"
+# `cargo xtask bench` measures the library in release mode.
+downto = { path = "../crates/downto" }
+downto-stdlib = { path = "../crates/downto-stdlib" }
+
+[dev-dependencies]
+# Checks the shape of the JSON that `cargo xtask bench` writes.
+serde_json = "1"
