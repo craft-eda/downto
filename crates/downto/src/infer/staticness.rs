@@ -1212,7 +1212,7 @@ pub fn report(db: &dyn Db, project: Project) -> super::ExprsReport {
             continue;
         }
         let text = file.text(db);
-        for s in &file_units(db, file).units {
+        for s in file_units(db, file).units() {
             let unit = UnitSource { file, ast: s.ast };
             let Some(id) = crate::resolve::unit_id(db, unit) else {
                 continue;
