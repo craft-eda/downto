@@ -16,6 +16,7 @@
 //! generic and port maps, protected method calls and generic substitution
 //! are deferred, counted and never diagnosed.
 mod attr;
+pub(crate) use attr::alias_targets_query;
 mod engine;
 mod model;
 mod report;

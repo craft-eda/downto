@@ -257,23 +257,35 @@ impl Engine<'_> {
             },
             ("subtype", Prefix::Value(_)) => Prefix::Unknown,
             ("subtype", _) => Prefix::Error("the prefix of 'subtype must be an object".into()),
-            ("element", Prefix::Type { ty, .. }) => self.element_prefix(ty, false),
-            ("element", Prefix::Value(ty)) => self.element_prefix(ty, true),
+            ("element", Prefix::Type { ty, .. }) => {
+                let base = matches!(self.expr(prefix), Expr::Attribute { designator: Some(b), .. }
+                    if b.as_str() == "base");
+                self.element_prefix(ty, false, base)
+            }
+            ("element", Prefix::Value(ty)) => self.element_prefix(ty, true, false),
             ("element", _) => Prefix::Error("the prefix of 'element must be an array".into()),
             _ => Prefix::Unknown,
         }
     }
 
     /// The element subtype of an array subtype, or the fully constrained
-    /// one of an array object (LRM 16.2.3).
-    fn element_prefix(&mut self, ty: Ty, object: bool) -> Prefix {
+    /// one of an array object (LRM 16.2.3). The element of a base type
+    /// (`base`) is the base type of a composite element subtype (LRM
+    /// 5.3.2.1).
+    fn element_prefix(&mut self, ty: Ty, object: bool, base: bool) -> Prefix {
         if self.unknown(&ty) {
             return Prefix::Unknown;
         }
         match self.def(&ty).map(|d| d.kind) {
             Some(TypeKind::Array { element, .. }) => {
+                let composite = matches!(
+                    self.def(&element.base).map(|d| d.kind),
+                    Some(TypeKind::Array { .. })
+                );
                 let constrained = if object {
                     Some(true)
+                } else if base && composite {
+                    Some(false)
                 } else {
                     self.constrained(&element)
                 };
@@ -1893,10 +1905,88 @@ enum AliasOf {
 }
 
 /// How an alias's name denotes its object.
-enum Target {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Target {
     Name(Def),
     Part,
     Unknown,
+}
+
+/// How the name of each object alias of an arena denotes its object, by
+/// declaration: computed once per arena, so following aliases declared in
+/// another arena costs one lookup per alias.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn alias_targets_query(
+    db: &dyn crate::db::Db,
+    project: crate::db::Project,
+    file: crate::db::SourceFile,
+    unit_ast: crate::index::FileAstId,
+    key: Option<crate::hir::BodyKey>,
+) -> std::sync::Arc<Vec<(DeclId, Target)>> {
+    use super::engine::Src;
+    let arena = super::join(file, unit_ast, key);
+    let src = match arena {
+        crate::resolve::Arena::Unit(u) => Src::Unit(crate::hir::decl_exprs(db, u)),
+        crate::resolve::Arena::Body(b) => Src::Body(crate::hir::body(db, b)),
+    };
+    let decls = match &src {
+        Src::Unit(e) => e.decls.len(),
+        Src::Body(b) => b.decl_data.len(),
+    };
+    let targets: Vec<(DeclId, ExprId)> = (0..decls)
+        .filter_map(|i| match src.decl(DeclId(i as u32)) {
+            DeclData::Alias { target, .. } => Some((DeclId(i as u32), *target)),
+            _ => None,
+        })
+        .collect();
+    if targets.is_empty() {
+        return std::sync::Arc::new(Vec::new());
+    }
+    let mut res = HashMap::new();
+    for u in &ty::narrowed(db, project, arena).uses {
+        if let Site::Expr(a, e) = &u.site
+            && *a == arena
+        {
+            res.entry(*e).or_insert_with(|| u.res.clone());
+        }
+    }
+    std::sync::Arc::new(
+        targets
+            .into_iter()
+            .map(|(d, e)| (d, alias_target(db, project, &src, &res, e)))
+            .collect(),
+    )
+}
+
+/// How the name `e` of an alias denotes its object: as a name of a
+/// declaration, or as an element or slice of an object.
+fn alias_target(
+    db: &dyn crate::db::Db,
+    project: crate::db::Project,
+    src: &super::engine::Src,
+    res: &HashMap<ExprId, Res>,
+    e: ExprId,
+) -> Target {
+    match src.expr(e) {
+        Expr::Name(_) | Expr::Selected { .. } => match res.get(&e) {
+            Some(Res::Def(d)) => Target::Name(d.clone()),
+            Some(Res::Deferred(crate::resolve::Defer::Field)) => Target::Part,
+            _ => Target::Unknown,
+        },
+        Expr::Apply { prefix, .. } => match alias_target(db, project, src, res, *prefix) {
+            Target::Name(Def::Decl(k))
+                if matches!(
+                    ty::decl_type(db, project, &k),
+                    DeclTy::Object(_) | DeclTy::Alias(AliasTy::Object(_))
+                ) =>
+            {
+                Target::Part
+            }
+            Target::Part => Target::Part,
+            _ => Target::Unknown,
+        },
+        _ => Target::Unknown,
+    }
 }
 
 impl Engine<'_> {
@@ -1929,19 +2019,19 @@ impl Engine<'_> {
                 };
                 match self.src.decl(id) {
                     DeclData::Alias { target, .. } => {
-                        self.alias_target(&self.src, &self.res, *target)
+                        alias_target(self.db, self.project, &self.src, &self.res, *target)
                     }
                     _ => Target::Unknown,
                 }
             } else {
-                let (src, res) = self.arena_source(k.arena);
                 let (file, ast, key) = super::split(k.arena);
                 let Some(id) = crate::resolve::table_query(self.db, file, ast, key).find(k) else {
                     return AliasOf::Unknown;
                 };
-                match src.decl(id) {
-                    DeclData::Alias { target, .. } => self.alias_target(&src, &res, *target),
-                    _ => Target::Unknown,
+                let targets = alias_targets_query(self.db, self.project, file, ast, key);
+                match targets.binary_search_by_key(&id, |(d, _)| *d) {
+                    Ok(i) => targets[i].1.clone(),
+                    Err(_) => Target::Unknown,
                 }
             };
             match target {
@@ -1954,57 +2044,6 @@ impl Engine<'_> {
             AliasOf::Whole(def)
         } else {
             AliasOf::NotAlias
-        }
-    }
-
-    /// The expressions and name resolution of another arena.
-    fn arena_source(
-        &self,
-        arena: crate::resolve::Arena,
-    ) -> (super::engine::Src, HashMap<ExprId, Res>) {
-        use super::engine::Src;
-        let src = match arena {
-            crate::resolve::Arena::Unit(u) => Src::Unit(crate::hir::decl_exprs(self.db, u)),
-            crate::resolve::Arena::Body(b) => Src::Body(crate::hir::body(self.db, b)),
-        };
-        let mut res = HashMap::new();
-        for u in &ty::narrowed(self.db, self.project, arena).uses {
-            if let Site::Expr(a, e) = &u.site
-                && *a == arena
-            {
-                res.entry(*e).or_insert_with(|| u.res.clone());
-            }
-        }
-        (src, res)
-    }
-
-    /// How the name `e` of an alias denotes its object: as a name of a
-    /// declaration, or as an element or slice of an object.
-    fn alias_target(
-        &self,
-        src: &super::engine::Src,
-        res: &HashMap<ExprId, Res>,
-        e: ExprId,
-    ) -> Target {
-        match src.expr(e) {
-            Expr::Name(_) | Expr::Selected { .. } => match res.get(&e) {
-                Some(Res::Def(d)) => Target::Name(d.clone()),
-                Some(Res::Deferred(crate::resolve::Defer::Field)) => Target::Part,
-                _ => Target::Unknown,
-            },
-            Expr::Apply { prefix, .. } => match self.alias_target(src, res, *prefix) {
-                Target::Name(Def::Decl(k))
-                    if matches!(
-                        ty::decl_type(self.db, self.project, &k),
-                        DeclTy::Object(_) | DeclTy::Alias(AliasTy::Object(_))
-                    ) =>
-                {
-                    Target::Part
-                }
-                Target::Part => Target::Part,
-                _ => Target::Unknown,
-            },
-            _ => Target::Unknown,
         }
     }
 }

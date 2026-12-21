@@ -140,6 +140,7 @@ impl Default for Database {
                 .ingredient::<ty::hide_by_profile_query>()
                 .ingredient::<ty::narrowed_query>()
                 .ingredient::<crate::infer::infer_arena_query>()
+                .ingredient::<crate::infer::alias_targets_query>()
                 .build(),
             executions: Arc::default(),
         }
