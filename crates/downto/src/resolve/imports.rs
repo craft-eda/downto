@@ -7,11 +7,11 @@ use super::visible::{
     Selected, alias_members, container_of, item_def, lookup, resolve_path, select, what,
 };
 use super::{Arena, Def, Issue, NameUse, Pos, Res, ScopeId, Site, code};
-use crate::base::Name;
+use crate::base::{FastMap, Name};
 use crate::db::{Db, Project};
 use crate::hir::{DeclKind, EntryKind, ItemTree, RegionId, Seg};
 use crate::index::{Expect, UnitKind, UnitLookup, UnitSource, lookup_unit};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Something declarations can be selected from by a use clause or an
@@ -72,6 +72,18 @@ pub fn exported_query(
     name: Name,
 ) -> Arc<[Def]> {
     db.note_execution("exported");
+    match export_source_query(db, project, c.clone()) {
+        // The instance's exports are those of its uninstantiated package,
+        // seen through it: look the name up there and mark what it finds.
+        ExportSource::Through(inner, instance) => {
+            let found = exported_query(db, project, inner, item, name);
+            let mut defs = found.to_vec();
+            mark_instance(&mut defs, &instance);
+            return Arc::from(defs);
+        }
+        ExportSource::Alias(inner) => return exported_query(db, project, inner, item, name),
+        _ => {}
+    }
     let e = exports(db, project, c);
     let defs = match &item {
         None => e.names.get(&name),
@@ -96,18 +108,72 @@ pub(crate) fn exported(db: &dyn Db, project: Project, c: &Container, name: &Name
     exported_query(db, project, c.clone(), None, name.clone())
 }
 
+/// Where the exports of a container come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportSource {
+    /// Exports nothing.
+    Nothing,
+    /// An instance whose uninstantiated package does not resolve, or is
+    /// not generic: see [`Exports::broken`].
+    Broken,
+    /// The declarations of a region, seen through an instance if any.
+    Region(Arena, RegionId, Option<Arc<super::Instance>>),
+    /// The exports of the uninstantiated package of an instance or
+    /// interface package, seen through it.
+    Through(Container, Arc<super::Instance>),
+    /// The exports of the container an alias denotes.
+    Alias(Container),
+}
+
+/// Where the exports of `c` come from. A query of its own, so that a name
+/// selected from an instance is found in the uninstantiated package's
+/// exports without building the instance's exports.
+#[salsa::tracked(returns(clone), cycle_result = export_source_cycle)]
+pub fn export_source_query(db: &dyn Db, project: Project, c: Container) -> ExportSource {
+    db.note_execution("export source");
+    compute_source(db, project, &c).unwrap_or(ExportSource::Nothing)
+}
+
+fn export_source_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _c: Container,
+) -> ExportSource {
+    ExportSource::Nothing
+}
+
 fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Exports> {
+    match export_source_query(db, project, c.clone()) {
+        ExportSource::Nothing => None,
+        ExportSource::Broken => broken(),
+        ExportSource::Region(arena, region, instance) => {
+            let e = region_exports(db, project, arena, region);
+            Some(match &instance {
+                Some(i) => seen_through(e, i),
+                None => e,
+            })
+        }
+        ExportSource::Through(inner, instance) => Some(seen_through(
+            (*exports(db, project, inner)).clone(),
+            &instance,
+        )),
+        ExportSource::Alias(inner) => Some((*exports(db, project, inner)).clone()),
+    }
+}
+
+fn compute_source(db: &dyn Db, project: Project, c: &Container) -> Option<ExportSource> {
     match c {
         Container::Unit(u) => match unit_kind(db, *u)? {
-            UnitKind::Package => Some(region_exports(db, project, Arena::Unit(*u), ItemTree::ROOT)),
+            UnitKind::Package => Some(ExportSource::Region(Arena::Unit(*u), ItemTree::ROOT, None)),
             UnitKind::PackageInstance => {
                 let path = instance_target(db, *u)?;
                 let frame = Frame::new(Arena::Unit(*u), ItemTree::ROOT, Pos::END);
                 let Some(target) = resolve_path(db, project, frame, &path) else {
-                    return broken();
+                    return Some(ExportSource::Broken);
                 };
                 let inner = container_of(db, project, &target)?;
-                (inner != *c).then(|| instantiate(db, project, c, &inner))
+                (inner != *c).then(|| instantiate(db, c, inner))
             }
             _ => None,
         },
@@ -119,13 +185,11 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
             match decl.kind {
                 // The methods of a protected type, selected from an object
                 // of the type (LRM 8.3); never a container of use clauses.
-                DeclKind::Package { .. } | DeclKind::Type(crate::hir::TypeKind::Protected) => {
-                    let e = region_exports(db, project, k.arena, decl.region?);
-                    Some(match &k.instance {
-                        Some(i) => seen_through(e, i),
-                        None => e,
-                    })
-                }
+                DeclKind::Package { .. } | DeclKind::Type(crate::hir::TypeKind::Protected) => Some(ExportSource::Region(
+                    k.arena,
+                    decl.region?,
+                    k.instance.clone(),
+                )),
                 DeclKind::PackageInstance
                 | DeclKind::InterfacePackage { .. }
                 | DeclKind::Alias { .. } => {
@@ -134,16 +198,16 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
                     let Some(target) =
                         resolve_path(db, project, Frame::new(k.arena, region, pos), &path)
                     else {
-                        return broken();
+                        return Some(ExportSource::Broken);
                     };
                     let inner = container_of(db, project, &target)?;
                     if inner == *c {
                         return None;
                     }
                     Some(if matches!(decl.kind, DeclKind::Alias { .. }) {
-                        (*exports(db, project, inner)).clone()
+                        ExportSource::Alias(inner)
                     } else {
-                        instantiate(db, project, c, &inner)
+                        instantiate(db, c, inner)
                     })
                 }
                 _ => None,
@@ -154,13 +218,13 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
 
 /// The exports of the uninstantiated package `inner` as seen through the
 /// instance or interface package `c`.
-fn instantiate(db: &dyn Db, project: Project, c: &Container, inner: &Container) -> Exports {
+fn instantiate(db: &dyn Db, c: &Container, inner: Container) -> ExportSource {
     // A package that is not generic cannot be instantiated (LRM 4.9); the
     // type stage reports it, and nothing is selected from the instance.
-    if !generic_package(db, inner) {
-        return broken().unwrap_or_default();
+    if !generic_package(db, &inner) {
+        return ExportSource::Broken;
     }
-    let depth = match inner {
+    let depth = match &inner {
         Container::Unit(_) => 0,
         Container::Decl(k) => k.region.len() as u32 + 1,
     };
@@ -168,7 +232,7 @@ fn instantiate(db: &dyn Db, project: Project, c: &Container, inner: &Container) 
         container: c.clone(),
         depth,
     });
-    seen_through((*exports(db, project, inner.clone())).clone(), &instance)
+    ExportSource::Through(inner, instance)
 }
 
 /// Whether a package unit is uninstantiated: it has a generic list and no
@@ -199,17 +263,7 @@ pub(super) fn uninstantiated_decl(db: &dyn Db, k: &super::DeclKey) -> bool {
 /// Whether a package has a generic list.
 fn generic_package(db: &dyn Db, c: &Container) -> bool {
     match c {
-        Container::Unit(u) => {
-            let it = items(db, Arena::Unit(*u));
-            let tree = it.tree();
-            tree.regions.first().is_some_and(|root| {
-                root.entries.iter().any(|e| {
-                    matches!(e.kind, EntryKind::Interface(l)
-                        if tree.region(l).owner
-                            == crate::hir::Owner::Interface(crate::hir::ListKind::Generic))
-                })
-            })
-        }
+        Container::Unit(u) => generic_unit_query(db, u.file, u.ast),
         Container::Decl(k) => {
             let base = k.uninstantiated();
             let t = table(db, base.arena);
@@ -221,27 +275,52 @@ fn generic_package(db: &dyn Db, c: &Container) -> bool {
     }
 }
 
+/// Whether a package unit has a generic list. Kept per unit: an expanded
+/// name asks it at every selection, and the answer scans the unit's
+/// declarations.
+#[salsa::tracked(returns(copy))]
+pub fn generic_unit_query(
+    db: &dyn Db,
+    file: crate::db::SourceFile,
+    ast: crate::index::FileAstId,
+) -> bool {
+    db.note_execution("generic unit");
+    let u = UnitSource { file, ast };
+    let it = items(db, Arena::Unit(u));
+    let tree = it.tree();
+    tree.regions.first().is_some_and(|root| {
+        root.entries.iter().any(|e| {
+            matches!(e.kind, EntryKind::Interface(l)
+                if tree.region(l).owner
+                    == crate::hir::Owner::Interface(crate::hir::ListKind::Generic))
+        })
+    })
+}
+
 /// Mark the declarations of an uninstantiated package as seen through an
 /// instance.
 fn seen_through(mut e: Exports, instance: &Arc<super::Instance>) -> Exports {
-    let mark = |defs: &mut Vec<Def>| {
-        for d in defs {
-            if let Def::Decl(k) | Def::Implicit(k) = d
-                && k.instance.is_none()
-            {
-                k.instance = Some(instance.clone());
-            }
-        }
-    };
     for defs in e.names.values_mut() {
-        mark(defs);
+        mark_instance(defs, instance);
     }
     for extra in e.extras.values_mut() {
         for defs in extra.values_mut() {
-            mark(defs);
+            mark_instance(defs, instance);
         }
     }
     e
+}
+
+/// Mark declarations of an uninstantiated package as seen through an
+/// instance.
+fn mark_instance(defs: &mut [Def], instance: &Arc<super::Instance>) {
+    for d in defs {
+        if let Def::Decl(k) | Def::Implicit(k) = d
+            && k.instance.is_none()
+        {
+            k.instance = Some(instance.clone());
+        }
+    }
 }
 
 /// The declarations of one region, as seen by selection.
@@ -548,11 +627,11 @@ struct UseClause<'a> {
 #[derive(Default)]
 pub(crate) struct OwnIndex {
     /// Positions of library clauses of referenced contexts, by name.
-    pub libraries: HashMap<Name, Vec<Pos>>,
+    pub libraries: FastMap<Name, Vec<Pos>>,
     /// The first clause that failed to resolve its `.all`.
     pub unknown_all: Option<Pos>,
     /// The first failed clause for each name it would have selected.
-    pub unknown_items: HashMap<Name, Pos>,
+    pub unknown_items: FastMap<Name, Pos>,
 }
 
 impl UseClause<'_> {

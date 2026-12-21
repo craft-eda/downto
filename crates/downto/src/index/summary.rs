@@ -260,7 +260,7 @@ pub fn report(db: &dyn Db, project: Project, listing: Listing) -> Arc<IndexRepor
         }
         libraries.insert(file.library(db));
         add_file_diagnostics(file, &mut diagnostics);
-        for stub in &file_units(db, file).units {
+        for stub in file_units(db, file).units().iter() {
             let source = UnitSource {
                 file,
                 ast: stub.ast,

@@ -133,4 +133,7 @@ pub fn shared<T: Clone>(
 pub trait Db: salsa::Database {
     /// Count one execution of a query body, for incremental tests.
     fn note_execution(&self, query: &'static str);
+    /// Count `steps` units of work of one kind, such as the candidates a
+    /// lookup examines, for tests that pin how work grows with the input.
+    fn note_steps(&self, what: &'static str, steps: usize);
 }

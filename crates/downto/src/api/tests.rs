@@ -18,7 +18,7 @@ fn unit_keys(text: &str, unit: usize) -> BTreeMap<String, DeclKey> {
     let mut s = Session::default();
     s.set_file(FileId(0), "p.vhd", "work", text);
     let (db, file) = (&s.db, s.files[&FileId(0)]);
-    let ast = file_units(db, file).units[unit].ast;
+    let ast = file_units(db, file).units()[unit].ast;
     let t = table_query(db, file, ast, None);
     let tree = item_tree(db, UnitSource { file, ast });
     let types: BTreeMap<String, String> = tree
@@ -116,7 +116,7 @@ fn bundled_manifests_match_the_parsed_units() {
         let path = file.path(db);
         let manifest = file.manifest(db).unwrap();
         let parsed: Vec<Declared> = file_units(db, file)
-            .units
+            .units()
             .iter()
             .map(Declared::of_stub)
             .collect();
@@ -168,7 +168,8 @@ end package body;
     let mut s = Session::default();
     s.set_file(FileId(0), "p.vhd", "work", text);
     let (db, project, file) = (&s.db, s.project, s.files[&FileId(0)]);
-    let units = &file_units(db, file).units;
+    let stubs = file_units(db, file);
+    let units = stubs.units();
     let (package, body) = (
         UnitSource {
             file,
