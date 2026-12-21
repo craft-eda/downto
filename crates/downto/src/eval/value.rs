@@ -154,6 +154,34 @@ impl ArrayData {
         }
     }
 
+    /// Replace element `i` by `value`, which fits the packing.
+    pub fn set(&mut self, i: usize, value: Value) {
+        match self {
+            Self::Bytes(v) => v[i] = value.int().and_then(|x| u8::try_from(x).ok()).unwrap_or(0),
+            Self::Ints(v) => v[i] = value.int().unwrap_or(0),
+            Self::Reals(v) => v[i] = value.real().unwrap_or(Real::new(0.0)),
+            Self::Boxed(v) => v[i] = value,
+        }
+    }
+
+    /// The boxed element `i`, for updating a composite element in place.
+    pub fn boxed_mut(&mut self, i: usize) -> Option<&mut Value> {
+        match self {
+            Self::Boxed(v) => v.get_mut(i),
+            _ => None,
+        }
+    }
+
+    /// The elements `from..from + len`.
+    pub fn range(&self, from: usize, len: usize) -> Self {
+        match self {
+            Self::Bytes(v) => Self::Bytes(v[from..from + len].to_vec()),
+            Self::Ints(v) => Self::Ints(v[from..from + len].to_vec()),
+            Self::Reals(v) => Self::Reals(v[from..from + len].to_vec()),
+            Self::Boxed(v) => Self::Boxed(v[from..from + len].to_vec()),
+        }
+    }
+
     pub fn packing(&self) -> Packing {
         match self {
             Self::Bytes(_) => Packing::Bytes,
@@ -218,6 +246,9 @@ pub enum Value {
     Int(i64),
     Real(Real),
     Array(Arc<ArrayVal>),
+    /// The elements of a record value in the order of the record type's
+    /// element declarations.
+    Record(Arc<Vec<Value>>),
 }
 
 impl Value {

@@ -4870,6 +4870,7 @@ class static-assertion-failure
 file work static-assertion-failure/region_overlap.vhd
 top work bus_decoder
 defect static-assertion-failure/region_overlap.vhd 22
+site static-assertion-failure/region_overlap.vhd 20
 seeded     (base => 16#3000#, size => 16#1000#),
 fix 22     (base => 16#4000#, size => 16#1000#),
 reject nvc elaborate
@@ -5013,6 +5014,7 @@ class static-assertion-failure
 file work static-assertion-failure/crc_check_value.vhd
 top work crc_unit
 defect static-assertion-failure/crc_check_value.vhd 7
+site static-assertion-failure/crc_check_value.vhd 46
 seeded   constant CHECK : std_ulogic_vector(15 downto 0) := x"29B2";
 fix 7   constant CHECK : std_ulogic_vector(15 downto 0) := x"29B1";
 reject nvc elaborate
@@ -5026,6 +5028,7 @@ class static-assertion-failure
 file work static-assertion-failure/rom_checksum.vhd
 top work rom_top
 defect static-assertion-failure/rom_checksum.vhd 20
+site static-assertion-failure/rom_checksum.vhd 18
 seeded     16#E8#, 16#10#, 16#00#, 16#EB#, 16#FE#, 16#90#, 16#90#, 16#C5#));
 fix 20     16#E8#, 16#10#, 16#00#, 16#EB#, 16#FE#, 16#90#, 16#90#, 16#75#));
 reject nvc elaborate
@@ -5039,6 +5042,7 @@ class static-assertion-failure
 file work static-assertion-failure/ram_geometry.vhd
 top work sram_port
 defect static-assertion-failure/ram_geometry.vhd 3
+site static-assertion-failure/ram_geometry.vhd 18
 seeded   constant RAM_WORDS : positive := 3000;
 fix 3   constant RAM_WORDS : positive := 4096;
 reject nvc elaborate
@@ -5052,6 +5056,7 @@ class static-assertion-failure
 file work static-assertion-failure/register_names.vhd
 top work reg_top
 defect static-assertion-failure/register_names.vhd 22
+site static-assertion-failure/register_names.vhd 20
 seeded     "IRQS", "BAUD", "STAT", "FIFO"));
 fix 22     "IRQS", "BAUD", "TXDR", "FIFO"));
 reject nvc elaborate
@@ -5065,6 +5070,7 @@ class static-assertion-failure
 file work static-assertion-failure/link_mode.vhd
 top work lane_bonder
 defect static-assertion-failure/link_mode.vhd 6
+site static-assertion-failure/link_mode.vhd 37
 seeded   constant BOARD_MODE : link_mode := X4_GEN3;
 fix 6   constant BOARD_MODE : link_mode := X4_GEN2;
 reject nvc elaborate

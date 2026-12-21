@@ -1,13 +1,16 @@
--- Constants whose initial values read a generic, a signal, a function call
--- or an aggregate are not locally static (LRM 9.4.2); evaluation defers
--- them with the reason and reports no diagnostic.
+-- Constants whose initial values read a generic or a signal are not locally
+-- static (LRM 9.4.2); evaluation defers them with the reason and reports no
+-- diagnostic. A call of a subprogram of STD, whose body is not interpreted,
+-- is deferred as a call. A call of a declared function and an aggregate are
+-- evaluated (see calls.vhd and aggregates.vhd).
 -- RUN: downto eval t.vhd | FileCheck %s
 -- CHECK: work.e entity t.vhd
 -- CHECK-NEXT: work.e(a) architecture t.vhd
 -- CHECK-NEXT:   constant work.e(a).from_generic : deferred (generic)
 -- CHECK-NEXT:   constant work.e(a).from_signal : deferred (object)
--- CHECK-NEXT:   constant work.e(a).from_call : deferred (call)
--- CHECK-NEXT:   constant work.e(a).from_aggregate : deferred (aggregate)
+-- CHECK-NEXT:   constant work.e(a).from_std_call : deferred (call)
+-- CHECK-NEXT:   constant work.e(a).from_call = 1
+-- CHECK-NEXT:   constant work.e(a).from_aggregate = "00" (1 downto 0)
 -- CHECK-NEXT:   constant work.e(a).fine = 4
 -- CHECK-NEXT:   constant work.e(a).uses_fine = 8
 -- CHECK-NOT: {{[a-z]}}
@@ -23,6 +26,7 @@ architecture a of e is
   end function;
   constant from_generic : natural := width - 1;
   constant from_signal : natural := s;
+  constant from_std_call : delay_length := now;
   constant from_call : integer := f(1);
   constant from_aggregate : bit_vector(1 downto 0) := (others => '0');
   constant fine : natural := 4;

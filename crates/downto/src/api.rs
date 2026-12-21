@@ -150,6 +150,9 @@ impl Default for Database {
                 .ingredient::<crate::infer::procedure_bodies_query>()
                 .ingredient::<crate::infer::effects_query>()
                 .ingredient::<crate::infer::call_rules_query>()
+                .ingredient::<crate::ir::subprogram_body_query>()
+                .ingredient::<crate::ir::subprogram_bodies_query>()
+                .ingredient::<crate::ir::ir_body_query>()
                 .ingredient::<crate::eval::arena_values_query>()
                 .ingredient::<crate::eval::real_literals_query>()
                 .build(),
@@ -548,7 +551,7 @@ impl Session {
     }
 }
 
-pub use crate::validate::{EvalMetrics, EvalReport, EvalUnit};
+pub use crate::validate::{EvalMetrics, EvalReport, EvalUnit, Lowered};
 
 impl Session {
     /// Evaluate the static declarations of the host's design units: the
@@ -558,5 +561,11 @@ impl Session {
     /// evaluated too; their diagnostics go to the `bundled` list.
     pub fn eval(&self, bundled: bool) -> EvalReport {
         crate::validate::report(&self.db, self.project, bundled)
+    }
+
+    /// Run the initial value of every constant evaluation evaluated once
+    /// more through the lowered IR and the interpreter, and compare.
+    pub fn eval_lowered(&self, bundled: bool) -> Lowered {
+        crate::validate::lowered(&self.db, self.project, bundled)
     }
 }

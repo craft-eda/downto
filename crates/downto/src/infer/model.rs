@@ -147,6 +147,9 @@ pub struct Inferred {
     /// Conditions that are not BOOLEAN and are converted by the condition
     /// operator `??` (LRM 9.2.9), with the operator chosen.
     pub conditions: Vec<(ExprId, Overload)>,
+    /// Simple names as choices of array aggregates, which name resolution
+    /// leaves to typing, with the declaration each denotes.
+    pub choices: Vec<(ExprId, crate::resolve::DeclKey)>,
     /// The types of loop and generate parameters of the arena whose
     /// discrete range only expression typing tells.
     pub parameters: Vec<(DeclId, Ty)>,

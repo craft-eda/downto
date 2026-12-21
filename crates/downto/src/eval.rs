@@ -14,19 +14,22 @@
 //! Static mode is pure: generics, signals, variables, deferred constants,
 //! function calls and aggregates are not evaluated, and whatever depends on
 //! them is deferred with a reason ([`Why`]), never diagnosed.
+mod aggregate;
 mod direct;
+mod interp;
 mod literal;
 pub mod ops;
 pub mod subtype;
 pub mod value;
 
+pub use crate::base::Severity;
 pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
 pub(crate) use direct::Ev;
 
 use crate::db::{Db, Project, SourceFile};
-use crate::hir::{BodyKey, DeclId, ExprId};
+use crate::hir::{BodyKey, DeclId, ExprId, StmtId};
 use crate::index::FileAstId;
 use crate::resolve::Arena;
 use std::sync::Arc;
@@ -68,6 +71,13 @@ pub enum Why {
     /// A declaration of a protected type body, elaborated when an object of
     /// the type is created (LRM 14.4.2.5).
     Protected,
+    /// An interpreted call stopped at a limit of steps, nested calls or
+    /// array elements; a warning says which.
+    Limit,
+    /// A call that reads a declaration or runs a subprogram body that is
+    /// elaborated after the declaration being evaluated (LRM 14.4.1,
+    /// 14.4.2.1).
+    Order,
 }
 
 impl Why {
@@ -88,6 +98,8 @@ impl Why {
             Why::Generate => "generate",
             Why::Subprogram => "subprogram",
             Why::Protected => "protected",
+            Why::Limit => "limit",
+            Why::Order => "order",
         }
     }
 }
@@ -131,12 +143,23 @@ pub enum DeclVal {
     Deferred(Why),
 }
 
-/// An offset-free diagnostic of static evaluation.
+/// A place in an arena: an expression, or a statement of a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Loc {
+    Expr(ExprId),
+    Stmt(StmtId),
+}
+
+/// An offset-free diagnostic of static evaluation, at an expression of the
+/// arena evaluated. A failure inside an interpreted call is placed at the
+/// call, with `related` the place in the body where it happened.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Issue {
     pub code: &'static str,
     pub expr: ExprId,
     pub message: String,
+    pub severity: Severity,
+    pub related: Option<(Arena, Loc)>,
 }
 
 /// The evaluated declarations of an arena, by [`DeclId`], with the

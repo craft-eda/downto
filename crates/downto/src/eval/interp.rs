@@ -1,0 +1,1224 @@
+//! The interpreter of lowered subprogram bodies ([`crate::ir`]).
+//!
+//! A call of a declared function in an expression the evaluator evaluates
+//! runs the function's body here. The interpreter keeps its own stack of
+//! frames, one per active call, and never recurses on the host stack for a
+//! call: a call inside a body is an operation of its own that pushes a
+//! frame. Each frame holds the parameters and local objects of its body,
+//! and the results of the calls hoisted out of the expression being
+//! evaluated. Expressions are evaluated by the direct evaluator in the
+//! arena of the body, reading objects from the frames.
+//!
+//! Evaluation in static mode is pure: a call that would read a signal, a
+//! shared variable or a file, wait, or call a subprogram this slice does
+//! not interpret leaves the expression unevaluated with a reason, never a
+//! diagnostic. Three limits bound each call evaluated from a declaration:
+//! steps (operations executed), nested calls, and array elements created.
+//! Each is deterministic; reaching one is a warning (DT0408) and leaves the
+//! declaration unevaluated.
+use super::direct::Ev;
+use super::ops::{Fault, code};
+use super::subtype::{Scalar, Sub};
+use super::value::{ArrayData, ArrayVal, Bounds, Dir, Value};
+use super::{Const, DeclVal, Loc, Severity, Stop, Why};
+use crate::base::Name;
+use crate::hir::{self, BodyId, Choice, DeclData, DeclId, DeclKind, Expr, ExprId, StmtId};
+use crate::index::UnitKind;
+use crate::infer::Via;
+use crate::ir::{self, Actual, Dest, FastMap, Gap, IrBody, Op};
+use crate::resolve::{Arena, DeclKey};
+use std::rc::Rc;
+use std::sync::Arc;
+
+type R<T> = Result<T, Stop>;
+
+/// Operations one call evaluated from a declaration may execute.
+pub const STEPS: u64 = 10_000_000;
+/// Calls that may be active at once.
+pub const DEPTH: usize = 1_000;
+/// Array elements one call evaluated from a declaration may create.
+pub const ELEMENTS: u64 = 1 << 24;
+/// Nested runs of the interpreter on the host stack, for calls the
+/// lowering could not hoist, such as one in a default expression.
+const HOST: u32 = 16;
+
+/// The call, in the declaration being evaluated, whose interpretation is
+/// under way: failures inside it are reported there.
+pub(super) struct Site {
+    pub expr: ExprId,
+    pub callee: Name,
+}
+
+#[derive(Clone)]
+pub(super) enum Slot {
+    /// Not yet elaborated.
+    Empty,
+    Object {
+        value: Value,
+        sub: Sub,
+        /// A variable, or a parameter of mode out or inout.
+        writable: bool,
+    },
+    Subtype(Sub),
+}
+
+pub(super) struct Frame {
+    pub ir: Arc<IrBody>,
+    /// Per expression of the body, the slot of this frame it names, or
+    /// `u32::MAX`.
+    names: Rc<[u32]>,
+    pc: usize,
+    pub slots: Vec<Slot>,
+    pub holes: FastMap<ExprId, Value>,
+    conds: FastMap<ExprId, Value>,
+    /// The frame of the body that encloses this body.
+    link: Option<usize>,
+    /// The result subtype of a function.
+    result: Option<Sub>,
+    /// The call expression in the caller and where its result goes.
+    call: ExprId,
+    dest: Dest,
+    /// Parameters of mode out or inout and the places of their actuals.
+    outs: Vec<(u32, Place, ExprId)>,
+}
+
+/// A variable or a part of one: its frame and slot, the path to the part,
+/// and the subtype of the part.
+#[derive(Clone)]
+pub(super) struct Place {
+    frame: usize,
+    slot: u32,
+    path: Vec<Step>,
+    sub: Sub,
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    /// An element, by its offset in the array's elements.
+    Elem(usize),
+    /// Consecutive elements of a one-dimensional array.
+    Slice {
+        from: usize,
+        len: usize,
+    },
+    Field(usize),
+}
+
+#[derive(Default)]
+pub(crate) struct Run {
+    pub(super) frames: Vec<Frame>,
+    pub(super) site: Option<Site>,
+    steps: u64,
+    pub(super) elements: u64,
+    host: u32,
+    /// The declarations of the root arena being evaluated, innermost last.
+    pub(super) decls: Vec<DeclId>,
+    irs: FastMap<BodyId, Arc<IrBody>>,
+    names: FastMap<BodyId, Rc<[u32]>>,
+    /// The body each called subprogram resolves to, with the declaration
+    /// that encloses it when that is a declaration of the root arena.
+    callees: FastMap<DeclKey, Result<(BodyId, Option<DeclId>), Stop>>,
+    /// The subtypes of the parameters (by position) and results (`None`)
+    /// of bodies declared in a design unit: they cannot depend on the
+    /// frame of an enclosing call.
+    formals: FastMap<(Arena, Option<usize>), Sub>,
+}
+
+/// What [`Run::enter_decl`] set aside.
+pub(super) struct Saved {
+    frames: Vec<Frame>,
+    site: Option<Site>,
+    steps: u64,
+    elements: u64,
+}
+
+impl Run {
+    /// Start evaluating root declaration `d`, apart from any call that
+    /// asked for its value.
+    pub(super) fn enter_decl(&mut self, d: DeclId) -> Saved {
+        self.decls.push(d);
+        Saved {
+            frames: std::mem::take(&mut self.frames),
+            site: self.site.take(),
+            steps: std::mem::take(&mut self.steps),
+            elements: std::mem::take(&mut self.elements),
+        }
+    }
+
+    pub(super) fn leave_decl(&mut self, saved: Saved) {
+        self.decls.pop();
+        self.frames = saved.frames;
+        self.site = saved.site;
+        self.steps = saved.steps;
+        self.elements = saved.elements;
+    }
+}
+
+fn why(g: Gap) -> Why {
+    match g {
+        Gap::Object => Why::Object,
+        Gap::Access => Why::Access,
+        Gap::Protected => Why::Protected,
+        Gap::Alias => Why::Alias,
+        Gap::Instance => Why::Instance,
+        Gap::Call => Why::Call,
+        Gap::Unsupported => Why::Unsupported,
+    }
+}
+
+impl Ev<'_> {
+    fn ir(&mut self, b: BodyId) -> Arc<IrBody> {
+        if let Some(ir) = self.run.irs.get(&b) {
+            return ir.clone();
+        }
+        let ir = ir::ir_body(self.db, self.project, b);
+        self.run.irs.insert(b, ir.clone());
+        ir
+    }
+
+    /// Per expression of body `b`, the slot of its own frame it names.
+    fn body_names(&mut self, b: BodyId, ir: &IrBody) -> Rc<[u32]> {
+        if let Some(n) = self.run.names.get(&b) {
+            return n.clone();
+        }
+        let cx = self.cx_of(Arena::Body(b));
+        let mut names = vec![u32::MAX; cx.expr_count()];
+        for (e, k) in cx.decl_uses() {
+            if let (Some(&s), Some(n)) = (ir.slot_of.get(k), names.get_mut(e.0 as usize)) {
+                *n = s;
+            }
+        }
+        let names: Rc<[u32]> = names.into();
+        self.run.names.insert(b, names.clone());
+        names
+    }
+
+    /// The value of the object of the innermost frame that `e` names.
+    pub(super) fn local(&self, e: ExprId) -> Option<Value> {
+        let f = self.run.frames.last()?;
+        if f.ir.arena != self.cx.arena {
+            return None;
+        }
+        let s = *f.names.get(e.0 as usize)?;
+        match f.slots.get(s as usize)? {
+            Slot::Object { value, .. } => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    /// The object or subtype `key` declares in an active frame, following
+    /// the bodies that enclose the innermost one.
+    pub(super) fn frame_decl(&self, key: &DeclKey) -> Option<DeclVal> {
+        let mut i = self.run.frames.len().checked_sub(1)?;
+        loop {
+            let f = &self.run.frames[i];
+            if let Some(&s) = f.ir.slot_of.get(key) {
+                return Some(match &f.slots[s as usize] {
+                    Slot::Object { value, sub, .. } => DeclVal::Constant(Ok(Const {
+                        value: value.clone(),
+                        sub: sub.clone(),
+                        global: false,
+                    })),
+                    Slot::Subtype(s) => DeclVal::Subtype(Ok(s.clone())),
+                    Slot::Empty => DeclVal::Deferred(Why::Order),
+                });
+            }
+            i = f.link?;
+        }
+    }
+
+    /// The value a hoisted call or operand left for `e`.
+    pub(super) fn hole(&self, e: ExprId) -> Option<Value> {
+        let f = self.run.frames.last()?;
+        if f.holes.is_empty() || f.ir.arena != self.cx.arena {
+            return None;
+        }
+        f.holes.get(&e).cloned()
+    }
+
+    /// Whether reading root declaration `d` from an interpreted call reads
+    /// it before it is elaborated (LRM 14.4.1).
+    pub(super) fn out_of_order(&self, d: DeclId) -> Option<Why> {
+        self.run.site.as_ref()?;
+        let cur = *self.run.decls.last()?;
+        (d > cur).then_some(Why::Order)
+    }
+
+    /// The body that executes a call of `key`. A body declared after the
+    /// declaration being evaluated, or in the body of the package being
+    /// evaluated, is not elaborated yet, and calling it is an error (LRM
+    /// 14.4.2.1) that elaboration reports; evaluation leaves the call.
+    fn callee_body(&mut self, key: &DeclKey) -> R<BodyId> {
+        let found = match self.run.callees.get(key) {
+            Some(r) => *r,
+            None => {
+                let r = self.find_callee(key);
+                self.run.callees.insert(key.clone(), r);
+                r
+            }
+        };
+        let (b, decl) = found?;
+        if let (Some(&cur), Some(s)) = (self.run.decls.last(), decl)
+            && s > cur
+        {
+            return Err(Stop::NotStatic(Why::Order));
+        }
+        Ok(b)
+    }
+
+    /// The body of the subprogram `key` declares, and the declaration of
+    /// the root arena that encloses that body, if one does.
+    fn find_callee(&mut self, key: &DeclKey) -> R<(BodyId, Option<DeclId>)> {
+        let b = ir::callee(self.db, self.project, key).map_err(|g| Stop::NotStatic(why(g)))?;
+        let root = self.root_arena();
+        let scope = hir::body_scope(self.db, b);
+        let parent = scope.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
+        let decl = if parent == root { scope.decl } else { None };
+        if let Arena::Unit(u) = root
+            && b.unit() != u
+            && let (Some(r), Some(c)) = (
+                crate::resolve::unit_id(self.db, u),
+                crate::resolve::unit_id(self.db, b.unit()),
+            )
+            && r.kind == UnitKind::Package
+            && c.kind == UnitKind::PackageBody
+            && r.library == c.library
+            && r.primary == c.primary
+        {
+            return Err(Stop::NotStatic(Why::Order));
+        }
+        Ok((b, decl))
+    }
+
+    /// Stop at a limit, with a warning at `at` or at the call under way.
+    fn limit<T>(&mut self, at: ExprId, what: String) -> R<T> {
+        self.report(
+            self.run.frames.is_empty().then_some(Loc::Expr(at)),
+            Fault::new(code::LIMIT, format!("evaluation stopped: {what}")),
+            Severity::Warning,
+        );
+        Err(Stop::NotStatic(Why::Limit))
+    }
+
+    /// Count `n` array elements that `at` creates against the limit.
+    pub(super) fn allocate(&mut self, at: ExprId, n: u128) -> R<()> {
+        let total = u128::from(self.run.elements).saturating_add(n);
+        if total > u128::from(ELEMENTS) {
+            return self.limit(
+                at,
+                format!("more than {ELEMENTS} array elements would be created"),
+            );
+        }
+        self.run.elements = total as u64;
+        Ok(())
+    }
+
+    /// A call of the declared subprogram `key` in expression `e`, from the
+    /// direct evaluator: the actuals are evaluated here, then the body runs.
+    /// The result is globally static, not locally (LRM 9.4.2, 9.4.3).
+    pub(super) fn call_decl(&mut self, e: ExprId, key: &DeclKey) -> R<Value> {
+        self.global = true;
+        if self.run.host >= HOST {
+            return Err(Stop::NotStatic(Why::Call));
+        }
+        let actuals = match self.expr(e) {
+            Expr::Binary { lhs, rhs, .. } => Ok(vec![Actual::Value(lhs), Actual::Value(rhs)]),
+            Expr::Unary { operand, .. } => Ok(vec![Actual::Value(operand)]),
+            Expr::Apply { args, .. } => {
+                let src = self.cx.clone();
+                ir::actuals(
+                    self.db,
+                    self.project,
+                    key,
+                    &args,
+                    &|f| match src_expr(&src, f) {
+                        Expr::Name(n) => Some(n),
+                        _ => None,
+                    },
+                )
+            }
+            _ => ir::actuals(self.db, self.project, key, &[], &|_| None),
+        };
+        let actuals = actuals.map_err(|g| Stop::NotStatic(why(g)))?;
+        let body = self.callee_body(key)?;
+        let top = self.run.site.is_none();
+        if top {
+            let name = self.ir(body).name.clone();
+            self.run.site = Some(Site {
+                expr: e,
+                callee: name,
+            });
+            self.run.steps = 0;
+            self.run.elements = 0;
+        }
+        let base = self.run.frames.len();
+        let saved_cx = self.cx.clone();
+        let r = match self.enter(e, key, body, &actuals, Dest::Hole) {
+            Ok(frame) => {
+                self.run.frames.push(frame);
+                self.run.host += 1;
+                let r = self.exec(base);
+                self.run.host -= 1;
+                r
+            }
+            Err(s) => Err(s),
+        };
+        self.run.frames.truncate(base);
+        self.cx = saved_cx;
+        if top {
+            self.run.site = None;
+        }
+        match r? {
+            Some(v) => Ok(v),
+            None => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    /// Run a lowered expression ([`ir::thunk`]) in the arena being
+    /// evaluated, for comparison with the direct evaluator.
+    pub(crate) fn run_thunk(&mut self, ir: Arc<IrBody>, hint: Option<Sub>) -> R<Value> {
+        let base = self.run.frames.len();
+        let saved_cx = self.cx.clone();
+        self.run.frames.push(Frame {
+            slots: Vec::new(),
+            ir,
+            names: Rc::from(Vec::new()),
+            pc: 0,
+            holes: FastMap::default(),
+            conds: FastMap::default(),
+            link: None,
+            result: hint,
+            call: ExprId(u32::MAX),
+            dest: Dest::Hole,
+            outs: Vec::new(),
+        });
+        let r = self.exec(base);
+        self.run.frames.truncate(base);
+        self.cx = saved_cx;
+        match r? {
+            Some(v) => Ok(v),
+            None => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    /// The frame of a call of `body`, with its parameters bound: actuals
+    /// are evaluated in the caller's arena, converted to the subtypes of
+    /// the formals (LRM 4.2.2.1, 14.6), and defaults are evaluated where
+    /// the subprogram is declared.
+    fn enter(
+        &mut self,
+        e: ExprId,
+        key: &DeclKey,
+        body: BodyId,
+        actuals: &[Actual],
+        dest: Dest,
+    ) -> R<Frame> {
+        if self.run.frames.len() >= DEPTH {
+            return self.limit(e, format!("more than {DEPTH} nested calls"));
+        }
+        let ir = self.ir(body);
+        let names = self.body_names(body, &ir);
+        let caller = self.cx.arena;
+        let mut slots = vec![Slot::Empty; ir.slots.len()];
+        let mut outs = Vec::new();
+        // The parameters of a body that completes a declaration conform
+        // to those of the declaration; actuals are matched by position.
+        let spec_arena = key.arena;
+        for (i, p) in ir.params.iter().enumerate() {
+            let actual = actuals.get(i).copied().unwrap_or(Actual::Default);
+            let fsub = self.formal(&ir, Some(i), |ev| match ev.decl_data(p.decl) {
+                Some(DeclData::Object { subtype, .. }) => ev.indication(subtype),
+                _ => Err(Stop::NotStatic(Why::Typing)),
+            })?;
+            let (value, at) = match actual {
+                Actual::Value(x) => {
+                    let v = self.within(caller, |ev| ev.expr_in(x, Some(&fsub)))?;
+                    (v, x)
+                }
+                Actual::Place(x) => {
+                    let place = self.within(caller, |ev| ev.place(x))?;
+                    let v = self.read(&place);
+                    outs.push((i as u32, place, x));
+                    (v, x)
+                }
+                Actual::Default => {
+                    let default = self.default_of(key, spec_arena, i)?;
+                    let v = match default {
+                        Some((arena, d)) => self.within(arena, |ev| ev.expr_in(d, Some(&fsub)))?,
+                        None => return Err(Stop::NotStatic(Why::Typing)),
+                    };
+                    (v, e)
+                }
+            };
+            let out_scalar = p.mode == hir::Mode::Out && matches!(fsub, Sub::Scalar(_));
+            let (value, sub) = if out_scalar {
+                (self.default_value(&fsub)?, fsub)
+            } else {
+                self.within(caller, |ev| ev.bind(at, value, &fsub))?
+            };
+            slots[i] = Slot::Object {
+                value,
+                sub,
+                writable: matches!(p.mode, hir::Mode::Out | hir::Mode::Inout),
+            };
+        }
+        let result = match (ir.function, ir.spec) {
+            (true, Some(spec)) => Some(self.formal(&ir, None, |ev| match ev.decl_data(spec) {
+                Some(DeclData::Subprogram {
+                    result: Some(m), ..
+                }) => ev.indication(m),
+                _ => Err(Stop::NotStatic(Why::Typing)),
+            })?),
+            _ => None,
+        };
+        let link = ir.enclosing.and_then(|b| {
+            self.run
+                .frames
+                .iter()
+                .rposition(|f| f.ir.arena == Arena::Body(b))
+        });
+        Ok(Frame {
+            ir,
+            names,
+            pc: 0,
+            slots,
+            holes: FastMap::default(),
+            conds: FastMap::default(),
+            link,
+            result,
+            call: e,
+            dest,
+            outs,
+        })
+    }
+
+    /// The subtype of parameter `i` of `ir`, or of its result if `i` is
+    /// `None`, which `f` evaluates where the body is declared.
+    fn formal(
+        &mut self,
+        ir: &IrBody,
+        i: Option<usize>,
+        f: impl FnOnce(&mut Self) -> R<Sub>,
+    ) -> R<Sub> {
+        let key = (ir.arena, i);
+        if let Some(s) = self.run.formals.get(&key) {
+            return Ok(s.clone());
+        }
+        let s = self.within(ir.parent, f)?;
+        if matches!(ir.parent, Arena::Unit(_)) {
+            self.run.formals.insert(key, s.clone());
+        }
+        Ok(s)
+    }
+
+    /// The default expression of parameter `i` of the subprogram `key`
+    /// declares, with the arena that holds it.
+    fn default_of(&mut self, key: &DeclKey, arena: Arena, i: usize) -> R<Option<(Arena, ExprId)>> {
+        let cx = self.cx_of(arena);
+        let Some(d) = cx_table_find(&cx, key) else {
+            return Ok(None);
+        };
+        let tree = cx_tree(&cx);
+        let params = tree.parameters(d);
+        let Some(&p) = params.get(i) else {
+            return Ok(None);
+        };
+        Ok(match self.within(arena, |ev| ev.decl_data(p)) {
+            Some(DeclData::Object { init: Some(x), .. }) => Some((arena, x)),
+            _ => None,
+        })
+    }
+
+    /// The value of an actual converted to the subtype of its formal: a
+    /// constrained formal takes its own index ranges, an unconstrained one
+    /// those of the actual.
+    fn bind(&mut self, at: ExprId, value: Value, formal: &Sub) -> R<(Value, Sub)> {
+        self.convert_to(at, value, formal)
+    }
+
+    /// Run frames above `base` until the frame at `base` returns.
+    fn exec(&mut self, base: usize) -> R<Option<Value>> {
+        loop {
+            let fi = self.run.frames.len() - 1;
+            let ir = self.run.frames[fi].ir.clone();
+            let pc = self.run.frames[fi].pc;
+            self.run.steps += 1;
+            if self.run.steps > STEPS {
+                return self.limit(self.run.frames[fi].call, format!("more than {STEPS} steps"));
+            }
+            if self.cx.arena != ir.arena {
+                self.cx = self.cx_of(ir.arena);
+            }
+            let Some(op) = ir.code.get(pc) else {
+                return Err(Stop::NotStatic(Why::Unsupported));
+            };
+            self.run.frames[fi].pc = pc + 1;
+            match op {
+                Op::Hole(e) => {
+                    let v = self.expr_in(*e, None)?;
+                    self.run.frames[fi].holes.insert(*e, v);
+                }
+                Op::Short { lhs, on, to } => {
+                    let stop = self.run.frames[fi]
+                        .holes
+                        .get(lhs)
+                        .is_some_and(|v| v.int() == Some(*on));
+                    if stop {
+                        self.run.frames[fi].pc = *to as usize;
+                    }
+                }
+                Op::Call(c) => {
+                    let actuals = c.actuals.clone().map_err(|g| Stop::NotStatic(why(g)))?;
+                    let body = self.callee_body(&c.callee)?;
+                    let frame = self.enter(c.e, &c.callee, body, &actuals, c.dest)?;
+                    self.run.frames.push(frame);
+                }
+                Op::Store { target, value } => self.store(*target, *value)?,
+                Op::Branch { cond, when, to } => {
+                    let v = match self.run.frames[fi].conds.remove(cond) {
+                        Some(v) => v,
+                        None => self.expr_in(*cond, None)?,
+                    };
+                    if (v.int() == Some(1)) == *when {
+                        self.run.frames[fi].pc = *to as usize;
+                    }
+                }
+                Op::Jump(to) => self.run.frames[fi].pc = *to as usize,
+                Op::Case {
+                    selector,
+                    matching,
+                    alternatives,
+                    ..
+                } => {
+                    let v = self.expr_in(*selector, None)?;
+                    let to = self.select(*selector, &v, *matching, alternatives)?;
+                    self.run.frames[fi].pc = to as usize;
+                }
+                Op::ForStart { slot, range, exit } => {
+                    let (r, ty) = self.range(*range)?;
+                    let kind = self.info(&ty)?.kind.ok_or(Stop::NotStatic(Why::Typing))?;
+                    if r.is_null() {
+                        self.run.frames[fi].pc = *exit as usize;
+                    } else {
+                        self.run.frames[fi].slots[*slot as usize] = Slot::Object {
+                            value: r.left.value(),
+                            sub: Sub::Scalar(Scalar {
+                                name: None,
+                                ty,
+                                kind,
+                                range: r,
+                            }),
+                            writable: false,
+                        };
+                    }
+                }
+                Op::ForNext { slot, body } => {
+                    let next = match &self.run.frames[fi].slots[*slot as usize] {
+                        Slot::Object {
+                            value: Value::Int(i),
+                            sub: Sub::Scalar(s),
+                            ..
+                        } => match s.range.bounds() {
+                            Some(b) if *i != b.right => Some(match b.dir {
+                                Dir::To => i + 1,
+                                Dir::Downto => i - 1,
+                            }),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(n) = next {
+                        if let Slot::Object { value, .. } =
+                            &mut self.run.frames[fi].slots[*slot as usize]
+                        {
+                            *value = Value::Int(n);
+                        }
+                        self.run.frames[fi].pc = *body as usize;
+                    }
+                }
+                Op::Return { value, .. } => {
+                    let v = match value {
+                        Some(x) => {
+                            let result = self.run.frames[fi].result.clone();
+                            let v = self.expr_in(*x, result.as_ref())?;
+                            // The value is converted to the result subtype
+                            // (LRM 10.13).
+                            Some(match result {
+                                Some(s) => self.convert_to(*x, v, &s)?.0,
+                                None => v,
+                            })
+                        }
+                        None => None,
+                    };
+                    let Some(frame) = self.run.frames.pop() else {
+                        return Err(Stop::NotStatic(Why::Unsupported));
+                    };
+                    if let Some(caller) = self.run.frames.last() {
+                        let arena = caller.ir.arena;
+                        self.cx = self.cx_of(arena);
+                    }
+                    self.copy_back(&frame)?;
+                    if self.run.frames.len() == base {
+                        return Ok(v);
+                    }
+                    let caller = self.run.frames.len() - 1;
+                    if let Some(v) = v {
+                        match frame.dest {
+                            Dest::Hole => {
+                                self.run.frames[caller].holes.insert(frame.call, v);
+                            }
+                            Dest::Cond => {
+                                self.run.frames[caller].conds.insert(frame.call, v);
+                            }
+                            Dest::Discard => {}
+                        }
+                    }
+                }
+                Op::Report {
+                    message,
+                    severity,
+                    assertion,
+                    at,
+                } => self.report_stmt(*message, *severity, *assertion, *at)?,
+                Op::Decl { slot, decl } => {
+                    let s = self.elaborate(*decl)?;
+                    self.run.frames[fi].slots[*slot as usize] = s;
+                }
+                Op::Gap { why: g, .. } => return Err(Stop::NotStatic(why(*g))),
+                Op::NoReturn => {
+                    let name = ir.name.clone();
+                    self.report(
+                        None,
+                        Fault::new(
+                            code::NO_RETURN,
+                            format!("function {name} completed without a return statement"),
+                        ),
+                        Severity::Error,
+                    );
+                    return Err(Stop::Failed);
+                }
+            }
+        }
+    }
+
+    /// Write the parameters of mode out and inout back to their actuals.
+    fn copy_back(&mut self, frame: &Frame) -> R<()> {
+        for (slot, place, at) in &frame.outs {
+            let Some(Slot::Object { value, .. }) = frame.slots.get(*slot as usize) else {
+                continue;
+            };
+            let (v, _) = self.convert_to(*at, value.clone(), &place.sub)?;
+            self.write(place, v);
+        }
+        Ok(())
+    }
+
+    /// The alternative of a case statement whose choices cover `v` (LRM
+    /// 10.9). A value no choice covers is left unevaluated.
+    fn select(
+        &mut self,
+        selector: ExprId,
+        v: &Value,
+        matching: bool,
+        alternatives: &[(Vec<Choice>, u32)],
+    ) -> R<u32> {
+        let ty = self.fact(selector).map(|t| t.ty.clone());
+        for (choices, to) in alternatives {
+            for c in choices {
+                let hit = match c {
+                    Choice::Others => true,
+                    Choice::Expr(x) => match self.choice(*x)? {
+                        super::aggregate::ChoiceVal::Value(w) => {
+                            if matching {
+                                let ty = ty.clone().ok_or(Stop::NotStatic(Why::Typing))?;
+                                self.matches(selector, &ty, v, &w)?
+                            } else {
+                                super::ops::equal(v, &w)
+                            }
+                        }
+                        super::aggregate::ChoiceVal::Range(r) => r.contains(v),
+                    },
+                };
+                if hit {
+                    return Ok(*to);
+                }
+            }
+        }
+        Err(Stop::NotStatic(Why::Unsupported))
+    }
+
+    /// An assertion that failed, or a report statement. Execution continues
+    /// after one of severity NOTE, WARNING or ERROR (LRM 10.3, 10.4); one
+    /// of severity FAILURE stops it, and is reported.
+    fn report_stmt(
+        &mut self,
+        message: Option<ExprId>,
+        severity: Option<ExprId>,
+        assertion: bool,
+        at: StmtId,
+    ) -> R<()> {
+        let level = match severity {
+            Some(s) => self.expr_in(s, None)?.int().unwrap_or(0),
+            None if assertion => 2,
+            None => 0,
+        };
+        if level < 3 {
+            return Ok(());
+        }
+        let text = match message {
+            Some(m) => {
+                let v = self.expr_in(m, None)?;
+                self.text_of(&v).ok_or(Stop::NotStatic(Why::Typing))?
+            }
+            None => "Assertion violation.".to_owned(),
+        };
+        let what = if assertion {
+            "assertion violation"
+        } else {
+            "report"
+        };
+        self.report(
+            Some(Loc::Stmt(at)),
+            Fault::new(
+                code::FAILURE,
+                format!(
+                    "{what} of severity failure: \"{}\"",
+                    text.replace('\u{1}', "?")
+                ),
+            ),
+            Severity::Error,
+        );
+        Err(Stop::Failed)
+    }
+
+    /// Elaborate a local declaration of the body being executed (LRM
+    /// 14.4.2): the subtype of an object, its initial value converted to
+    /// that subtype, or the default initial value (LRM 6.4.2.3).
+    fn elaborate(&mut self, d: DeclId) -> R<Slot> {
+        let decl = self.tree_decl(d).clone();
+        let data = self.decl_data(d).unwrap_or_default();
+        match (&decl.kind, &data) {
+            (
+                DeclKind::Constant { .. } | DeclKind::Variable { .. },
+                DeclData::Object { subtype, init },
+            ) => {
+                let sub = self.indication(*subtype)?;
+                let (value, sub) = match init {
+                    Some(x) => {
+                        let v = self.expr_in(*x, Some(&sub))?;
+                        self.convert_to(*x, v, &sub)?
+                    }
+                    None => (self.default_value(&sub)?, sub),
+                };
+                Ok(Slot::Object {
+                    value,
+                    sub,
+                    writable: matches!(decl.kind, DeclKind::Variable { .. }),
+                })
+            }
+            (DeclKind::Subtype, DeclData::Subtype(x)) => {
+                let s = self.indication(*x)?;
+                Ok(Slot::Subtype(super::direct::named(s, decl.name.clone())))
+            }
+            (DeclKind::Type(_), DeclData::Type(def)) => {
+                let key = self.cx_key(d).ok_or(Stop::NotStatic(Why::Typing))?;
+                let s = self.type_decl(&key, def, d)?;
+                Ok(Slot::Subtype(super::direct::named(s, decl.name.clone())))
+            }
+            (
+                DeclKind::Alias { .. },
+                DeclData::Alias {
+                    subtype, target, ..
+                },
+            ) => {
+                // An alias of a constant denotes its value; one of a
+                // variable is not followed, since the variable may change.
+                if !self.constant_root(*target) {
+                    return Err(Stop::NotStatic(Why::Alias));
+                }
+                let c = self.alias_value(*subtype, *target)?;
+                Ok(Slot::Object {
+                    value: c.value,
+                    sub: c.sub,
+                    writable: false,
+                })
+            }
+            _ => Ok(Slot::Empty),
+        }
+    }
+
+    /// Whether the object a name denotes is a constant: a constant, a
+    /// constant parameter or a loop parameter, of this body or outside.
+    fn constant_root(&mut self, mut e: ExprId) -> bool {
+        loop {
+            match self.expr(e) {
+                Expr::Apply { prefix, .. } => e = prefix,
+                Expr::Selected { prefix, .. }
+                    if matches!(self.fact(e).map(|t| &t.via), Some(Via::Element(_))) =>
+                {
+                    e = prefix
+                }
+                Expr::Paren(x) => e = x,
+                Expr::Name(_) | Expr::Selected { .. } => {
+                    let Some(k) = self.decl_of(e) else {
+                        return false;
+                    };
+                    if let Some(p) = self.find_slot(&k) {
+                        return matches!(
+                            &self.run.frames[p.0].slots[p.1 as usize],
+                            Slot::Object {
+                                writable: false,
+                                ..
+                            }
+                        ) && self.slot_is_constant(p);
+                    }
+                    return matches!(self.decl_val(&k), DeclVal::Constant(_));
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether a frame slot is a constant: a local constant, a constant
+    /// parameter or a loop parameter, never a variable.
+    fn slot_is_constant(&self, (f, s): (usize, u32)) -> bool {
+        let frame = &self.run.frames[f];
+        if (s as usize) < frame.ir.params.len() {
+            return frame.ir.params[s as usize].class == hir::ObjectClass::Constant;
+        }
+        !matches!(
+            frame
+                .ir
+                .slots
+                .get(s as usize)
+                .and_then(|k| self.local_kind(frame, k)),
+            Some(DeclKind::Variable { .. })
+        )
+    }
+
+    fn local_kind(&self, frame: &Frame, k: &DeclKey) -> Option<DeclKind> {
+        let _ = frame;
+        crate::resolve::decl_kind_query(self.db, k.arena.unit().file, k.clone())
+    }
+
+    /// The frame and slot of an object of an active body.
+    fn find_slot(&self, key: &DeclKey) -> Option<(usize, u32)> {
+        let mut i = self.run.frames.len().checked_sub(1)?;
+        loop {
+            let f = &self.run.frames[i];
+            if let Some(&s) = f.ir.slot_of.get(key) {
+                return Some((i, s));
+            }
+            i = f.link?;
+        }
+    }
+
+    /// The default initial value of an object of subtype `sub`: the left
+    /// bound of a scalar subtype, element by element for a composite one
+    /// (LRM 6.4.2.3).
+    pub(super) fn default_value(&mut self, sub: &Sub) -> R<Value> {
+        match sub {
+            Sub::Scalar(s) => Ok(s.range.left.value()),
+            Sub::Array(a) => {
+                let Some(dims) = &a.bounds else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                let n: u128 = dims.iter().map(Bounds::len).product();
+                self.allocate(ExprId(u32::MAX), n)?;
+                let el = self.default_value(&a.element)?;
+                let items = std::iter::repeat_n(el, n as usize);
+                Ok(super::ops::array(ArrayVal {
+                    dims: dims.clone(),
+                    data: ArrayData::pack(a.element.packing(), items),
+                }))
+            }
+            Sub::Record(r) => {
+                let mut fields = Vec::with_capacity(r.fields.len());
+                for (_, s) in &r.fields {
+                    fields.push(self.default_value(s)?);
+                }
+                Ok(Value::Record(Arc::new(fields)))
+            }
+            Sub::Other(_) => Err(Stop::NotStatic(Why::Access)),
+        }
+    }
+
+    /// A variable assignment (LRM 10.6.2.1): the value is converted to the
+    /// subtype of the target, then replaces the target.
+    fn store(&mut self, target: ExprId, value: ExprId) -> R<()> {
+        let place = self.place(target)?;
+        let v = self.expr_in(value, Some(&place.sub))?;
+        let (v, _) = self.convert_to(value, v, &place.sub)?;
+        self.write(&place, v);
+        Ok(())
+    }
+
+    /// The variable, element, slice or record element a target names.
+    pub(super) fn place(&mut self, e: ExprId) -> R<Place> {
+        match self.expr(e) {
+            Expr::Paren(x) => self.place(x),
+            Expr::Apply { prefix, args } => {
+                let via = self.fact(e).map(|t| t.via.clone());
+                let p = self.place(prefix)?;
+                let cur = self.read(&p);
+                let Value::Array(a) = cur else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                let Sub::Array(asub) = &p.sub else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                let asub = asub.clone();
+                match via {
+                    Some(Via::Index) => {
+                        let mut idx = Vec::new();
+                        for arg in &args {
+                            let hir::Actual::Expr(x) = arg.actual else {
+                                return Err(Stop::NotStatic(Why::Typing));
+                            };
+                            let v = self.expr_in(x, None)?;
+                            idx.push((x, v));
+                        }
+                        let offset = self.offset(prefix, &a, &idx)?;
+                        let mut path = p.path.clone();
+                        match path.last().copied() {
+                            Some(Step::Slice { from, .. }) => {
+                                path.pop();
+                                path.push(Step::Elem(from + offset));
+                            }
+                            _ => path.push(Step::Elem(offset)),
+                        }
+                        let el = a.data.get(offset);
+                        let sub = self.part_sub(&asub.element, &el);
+                        Ok(Place {
+                            frame: p.frame,
+                            slot: p.slot,
+                            path,
+                            sub,
+                        })
+                    }
+                    Some(Via::Slice) => {
+                        let [
+                            hir::Assoc {
+                                actual: hir::Actual::Expr(r),
+                                ..
+                            },
+                        ] = args.as_slice()
+                        else {
+                            return Err(Stop::NotStatic(Why::Typing));
+                        };
+                        let (range, _) = self.range(*r)?;
+                        let s = range.bounds().ok_or(Stop::NotStatic(Why::Typing))?;
+                        let (from, len) = self.slice_of(*r, &a, s)?;
+                        let mut path = p.path.clone();
+                        let base = match path.last().copied() {
+                            Some(Step::Slice { from: f, .. }) => {
+                                path.pop();
+                                f
+                            }
+                            _ => 0,
+                        };
+                        path.push(Step::Slice {
+                            from: base + from,
+                            len,
+                        });
+                        Ok(Place {
+                            frame: p.frame,
+                            slot: p.slot,
+                            path,
+                            sub: Sub::constrained(&asub, vec![s]),
+                        })
+                    }
+                    _ => Err(Stop::NotStatic(Why::Unsupported)),
+                }
+            }
+            Expr::Selected { prefix, suffix, .. }
+                if matches!(self.fact(e).map(|t| &t.via), Some(Via::Element(_))) =>
+            {
+                let p = self.place(prefix)?;
+                let Sub::Record(r) = &p.sub else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                let name = suffix.ok_or(Stop::NotStatic(Why::Typing))?;
+                let i = r.field(&name).ok_or(Stop::NotStatic(Why::Typing))?;
+                let fsub = r.fields[i].1.clone();
+                let mut path = p.path.clone();
+                path.push(Step::Field(i));
+                let mut place = Place {
+                    frame: p.frame,
+                    slot: p.slot,
+                    path,
+                    sub: fsub.clone(),
+                };
+                let cur = self.read(&place);
+                place.sub = self.part_sub(&fsub, &cur);
+                Ok(place)
+            }
+            Expr::Name(_) | Expr::Selected { .. } => {
+                let own = self.run.frames.last().and_then(|f| {
+                    let s = *f.names.get(e.0 as usize)?;
+                    (f.ir.arena == self.cx.arena && s != u32::MAX).then_some(s)
+                });
+                let found = match own {
+                    Some(s) => Some((self.run.frames.len() - 1, s)),
+                    None => {
+                        let k = self.decl_of(e).ok_or(Stop::NotStatic(Why::Typing))?;
+                        self.find_slot(&k)
+                    }
+                };
+                let Some((frame, slot)) = found else {
+                    // A variable outside the body: a shared variable or one
+                    // of a process.
+                    return Err(Stop::NotStatic(Why::Object));
+                };
+                match &self.run.frames[frame].slots[slot as usize] {
+                    Slot::Object {
+                        sub,
+                        writable: true,
+                        ..
+                    } => Ok(Place {
+                        frame,
+                        slot,
+                        path: Vec::new(),
+                        sub: sub.clone(),
+                    }),
+                    _ => Err(Stop::NotStatic(Why::Alias)),
+                }
+            }
+            _ => Err(Stop::NotStatic(Why::Unsupported)),
+        }
+    }
+
+    /// The subtype of an element or record element: its declared subtype,
+    /// with the index ranges of its value when that is unconstrained.
+    fn part_sub(&self, declared: &Sub, value: &Value) -> Sub {
+        match (declared, value) {
+            (Sub::Array(a), Value::Array(x)) if a.bounds.is_none() => {
+                Sub::constrained(a, x.dims.clone())
+            }
+            _ => declared.clone(),
+        }
+    }
+
+    /// The value at a place.
+    pub(super) fn read(&self, p: &Place) -> Value {
+        let Some(Slot::Object { value, .. }) = self
+            .run
+            .frames
+            .get(p.frame)
+            .and_then(|f| f.slots.get(p.slot as usize))
+        else {
+            return Value::Int(0);
+        };
+        let mut v = value.clone();
+        for step in &p.path {
+            v = match (step, &v) {
+                (Step::Elem(o), Value::Array(a)) => a.data.get(*o),
+                (Step::Slice { from, len }, Value::Array(a)) => {
+                    let b = a.dims[0];
+                    let start = match b.dir {
+                        Dir::To => b.left + *from as i64,
+                        Dir::Downto => b.left - *from as i64,
+                    };
+                    let end = match b.dir {
+                        Dir::To => start + *len as i64 - 1,
+                        Dir::Downto => start - *len as i64 + 1,
+                    };
+                    Value::array1(Bounds::new(start, b.dir, end), a.data.range(*from, *len))
+                }
+                (Step::Field(i), Value::Record(r)) => r[*i].clone(),
+                _ => return Value::Int(0),
+            };
+        }
+        v
+    }
+
+    /// Replace the value at a place; `v` fits the place's subtype.
+    fn write(&mut self, p: &Place, v: Value) {
+        let Some(Slot::Object { value, .. }) = self
+            .run
+            .frames
+            .get_mut(p.frame)
+            .and_then(|f| f.slots.get_mut(p.slot as usize))
+        else {
+            return;
+        };
+        write_path(value, &p.path, v);
+    }
+
+    /// The offset of the element that index values select (LRM 8.4).
+    fn offset(&mut self, prefix: ExprId, a: &ArrayVal, idx: &[(ExprId, Value)]) -> R<usize> {
+        if idx.len() != a.dims.len() {
+            return Err(Stop::NotStatic(Why::Typing));
+        }
+        let mut offset = 0usize;
+        for (i, ((x, v), b)) in idx.iter().zip(a.dims.clone()).enumerate() {
+            let v = v.int().ok_or(Stop::NotStatic(Why::Typing))?;
+            let Some(o) = b.offset(v) else {
+                return self.index_fault(prefix, *x, i, v, b);
+            };
+            let stride: usize = a.dims[i + 1..].iter().map(|d| d.len() as usize).product();
+            offset += o * stride;
+        }
+        Ok(offset)
+    }
+
+    /// Whether `v` matches the choice `w` under `?=` (LRM 10.9).
+    fn matches(&mut self, at: ExprId, ty: &crate::ty::Ty, v: &Value, w: &Value) -> R<bool> {
+        let r = self.matching_eq(at, ty, v.clone(), w.clone())?;
+        // '1' of STD_ULOGIC is position 3; TRUE and '1' of BIT are 1.
+        Ok(match r {
+            Value::Int(i) => i == 3 || (i == 1 && !self.is_ulogic_ty(ty)),
+            _ => false,
+        })
+    }
+
+    fn cx_key(&self, d: DeclId) -> Option<DeclKey> {
+        cx_table_key(&self.cx, d)
+    }
+}
+
+fn write_path(value: &mut Value, path: &[Step], v: Value) {
+    let Some((first, rest)) = path.split_first() else {
+        *value = v;
+        return;
+    };
+    match (first, value) {
+        (Step::Elem(o), Value::Array(a)) => {
+            let a = Arc::make_mut(a);
+            if rest.is_empty() {
+                a.data.set(*o, v);
+            } else if let Some(el) = a.data.boxed_mut(*o) {
+                write_path(el, rest, v);
+            }
+        }
+        (Step::Slice { from, len }, Value::Array(a)) => {
+            let a = Arc::make_mut(a);
+            if let Value::Array(src) = &v {
+                for i in 0..*len {
+                    a.data.set(from + i, src.data.get(i));
+                }
+            }
+        }
+        (Step::Field(i), Value::Record(r)) => {
+            let r = Arc::make_mut(r);
+            write_path(&mut r[*i], rest, v);
+        }
+        _ => {}
+    }
+}
+
+fn src_expr(cx: &super::direct::Cx, e: ExprId) -> Expr {
+    cx.expr_at(e)
+}
+
+fn cx_table_find(cx: &super::direct::Cx, key: &DeclKey) -> Option<DeclId> {
+    cx.table_find(key)
+}
+
+fn cx_table_key(cx: &super::direct::Cx, d: DeclId) -> Option<DeclKey> {
+    cx.table_key(d)
+}
+
+fn cx_tree(cx: &super::direct::Cx) -> &hir::ItemTree {
+    cx.tree()
+}

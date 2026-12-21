@@ -121,13 +121,29 @@ pub struct ArraySub {
     pub element: Sub,
 }
 
+/// A record subtype: the subtype of each element, in the order of the
+/// element declarations (LRM 5.3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RecordSub {
+    pub name: Option<crate::base::Name>,
+    pub ty: Ty,
+    pub fields: Vec<(crate::base::Name, Sub)>,
+}
+
+impl RecordSub {
+    pub fn field(&self, name: &crate::base::Name) -> Option<usize> {
+        self.fields.iter().position(|(n, _)| n == name)
+    }
+}
+
 /// An evaluated subtype.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Sub {
     Scalar(Scalar),
     Array(Arc<ArraySub>),
-    /// A record, access, file or protected subtype: static evaluation of
-    /// this slice produces no values of these types.
+    Record(Arc<RecordSub>),
+    /// An access, file or protected subtype: static evaluation produces
+    /// no values of these types.
     Other(Ty),
 }
 
@@ -136,6 +152,7 @@ impl Sub {
         match self {
             Sub::Scalar(s) => &s.ty,
             Sub::Array(a) => &a.ty,
+            Sub::Record(r) => &r.ty,
             Sub::Other(t) => t,
         }
     }

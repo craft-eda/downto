@@ -33,6 +33,16 @@ pub mod code {
     pub const ATTRIBUTE: &str = "DT0405";
     /// An index or slice outside the index range of its prefix.
     pub const INDEX: &str = "DT0406";
+    /// An assertion violation or report of severity FAILURE during an
+    /// interpreted call.
+    pub const FAILURE: &str = "DT0407";
+    /// A warning: an interpreted call stopped at a limit.
+    pub const LIMIT: &str = "DT0408";
+    /// A function that completed without a return statement.
+    pub const NO_RETURN: &str = "DT0409";
+    /// Subaggregates of a multidimensional aggregate with different index
+    /// ranges.
+    pub const BOUNDS: &str = "DT0410";
 }
 
 impl Fault {
@@ -327,6 +337,10 @@ pub fn equal(a: &Value, b: &Value) -> bool {
             x.dims.iter().zip(&y.dims).all(|(p, q)| p.len() == q.len())
                 && x.data.len() == y.data.len()
                 && x.data.iter().zip(y.data.iter()).all(|(p, q)| equal(&p, &q))
+        }
+        // Records are equal when their matching elements are (LRM 9.2.3).
+        (Value::Record(x), Value::Record(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| equal(p, q))
         }
         _ => compare(a, b) == Ordering::Equal && a.int().is_some() == b.int().is_some(),
     }

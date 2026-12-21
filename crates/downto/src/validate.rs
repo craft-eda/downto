@@ -192,7 +192,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                 let map = source_map(db, arena);
                 for issue in issues {
                     let range = map.expr_node(issue.expr).map_or(0..0, |(s, e, _)| s..e);
-                    let d = Diagnostic::error(
+                    let mut d = Diagnostic::error(
                         issue.code,
                         Span {
                             source: file_id,
@@ -200,6 +200,28 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                         },
                         issue.message,
                     );
+                    d.severity = issue.severity;
+                    if let Some((at, loc)) = issue.related {
+                        // Where in the called body evaluation stopped.
+                        let m = source_map(db, at);
+                        let node = match loc {
+                            eval::Loc::Expr(x) => m.expr_node(x),
+                            eval::Loc::Stmt(s) => m.stmt_node(s),
+                        };
+                        if let Some((s, e, _)) = node {
+                            let source = match at {
+                                Arena::Unit(u) => u.file,
+                                Arena::Body(b) => b.unit().file,
+                            };
+                            d.related.push((
+                                Span {
+                                    source: source.id(db),
+                                    range: s..e,
+                                },
+                                "evaluation stopped here".to_owned(),
+                            ));
+                        }
+                    }
                     metrics.diagnostics += 1;
                     if is_bundled {
                         out.exprs.types.bundled.push((path.clone(), d));
@@ -310,6 +332,63 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
     out
 }
 
+/// The constants the direct evaluator evaluated, compared with the same
+/// initial values lowered with each operand an operation of its own and
+/// run by the interpreter.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lowered {
+    pub compared: usize,
+    /// Path and both results, for each constant where they differ.
+    pub mismatches: Vec<String>,
+}
+
+/// Evaluate the initial value of every constant the direct evaluator
+/// evaluated once more through [`crate::ir::thunk`] and the interpreter.
+pub fn lowered(db: &dyn Db, project: Project, bundled: bool) -> Lowered {
+    let mut out = Lowered::default();
+    for &file in project.files(db).iter() {
+        if matches!(file.origin(db), Origin::Bundled(_)) && !bundled {
+            continue;
+        }
+        for s in &file_units(db, file).units {
+            let unit = UnitSource { file, ast: s.ast };
+            for arena in arenas(db, unit) {
+                let values = arena_values(db, project, arena);
+                let mut ev = Ev::reading(db, project, arena, values.clone());
+                let (f, ast, key) = crate::infer::split(arena);
+                let table = resolve::table_query(db, f, ast, key);
+                for (i, v) in values.decls.iter().enumerate() {
+                    let DeclVal::Constant(Ok(c)) = v else {
+                        continue;
+                    };
+                    let d = DeclId(i as u32);
+                    let Some(DeclData::Object {
+                        subtype,
+                        init: Some(init),
+                    }) = ev.decl_data(d)
+                    else {
+                        continue;
+                    };
+                    let Ok(sub) = ev.indication(subtype) else {
+                        continue;
+                    };
+                    let ir = Arc::new(crate::ir::thunk(db, project, arena, init, true));
+                    let got = ev.run_thunk(ir, Some(sub));
+                    out.compared += 1;
+                    if got.as_ref().ok() != Some(&c.value) {
+                        let path = table
+                            .key(d)
+                            .map_or_else(|| format!("{d:?}"), |k| Printer { db, project }.path(k));
+                        out.mismatches
+                            .push(format!("{path}: direct {:?}, lowered {got:?}", c.value));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn count(m: &mut EvalMetrics, c: &Result<Const, Stop>) {
     m.constants += 1;
     match c {
@@ -415,6 +494,16 @@ impl Printer<'_> {
                 }
                 text
             }
+            // A record as a named aggregate.
+            (Sub::Record(r), Value::Record(x)) => {
+                let items: Vec<String> = r
+                    .fields
+                    .iter()
+                    .zip(x.iter())
+                    .map(|((n, s), v)| format!("{n} => {}", self.value(v, s)))
+                    .collect();
+                format!("({})", items.join(", "))
+            }
             _ => "?".into(),
         }
     }
@@ -446,7 +535,7 @@ impl Printer<'_> {
                 };
                 Some(format!("array ({})", dims.join(", ")))
             }
-            Sub::Other(_) => None,
+            Sub::Record(_) | Sub::Other(_) => None,
         }
     }
 }
