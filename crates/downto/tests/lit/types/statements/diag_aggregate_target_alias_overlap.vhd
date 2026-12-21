@@ -6,12 +6,13 @@
 -- one.
 -- stmt_aggregate_target_alias_parts.vhd is the twin.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
--- CHECK: t.vhd:364..366: error[DT0321]: v is identified by more than one element of the aggregate target
--- CHECK-NEXT: t.vhd:401..405: error[DT0321]: v is identified by more than one element of the aggregate target
--- CHECK-NEXT: t.vhd:438..440: error[DT0321]: v is identified by more than one element of the aggregate target
--- CHECK-NEXT: t.vhd:476..478: error[DT0321]: w is identified by more than one element of the aggregate target
--- CHECK-NEXT: t.vhd:512..515: error[DT0321]: r is identified by more than one element of the aggregate target
--- CHECK-NEXT: t.vhd:554..557: error[DT0321]: r is identified by more than one element of the aggregate target
+-- CHECK: t.vhd:386..388: error[DT0321]: v is identified by more than one element of the aggregate target
+-- CHECK-NEXT: t.vhd:423..427: error[DT0321]: v is identified by more than one element of the aggregate target
+-- CHECK-NEXT: t.vhd:460..462: error[DT0321]: v is identified by more than one element of the aggregate target
+-- CHECK-NEXT: t.vhd:498..500: error[DT0321]: w is identified by more than one element of the aggregate target
+-- CHECK-NEXT: t.vhd:534..537: error[DT0321]: r is identified by more than one element of the aggregate target
+-- CHECK-NEXT: t.vhd:576..579: error[DT0321]: r is identified by more than one element of the aggregate target
+-- CHECK-NEXT: t.vhd:614..617: error[DT0321]: r is identified by more than one element of the aggregate target
 -- CHECK-NOT: error
 -- FILE: t.vhd
 entity al is
@@ -28,6 +29,7 @@ architecture a of al is
   signal r : rec;
   alias ra is r.a;
   alias rra is ra;
+  alias ra0 is ra(0);
 begin
   process is
     variable w : bit_vector(0 to 1);
@@ -39,6 +41,7 @@ begin
     (w(0), aw) := bit_vector'("011");
     (ra, r.a) <= bit_vector'("0110");
     (r.a(0), rra) <= bit_vector'("011");
+    (ra0, r.a) <= bit_vector'("011");
     wait;
   end process;
 end architecture;

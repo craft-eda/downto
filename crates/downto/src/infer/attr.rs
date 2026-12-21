@@ -29,7 +29,7 @@ use super::model::{DeclIssue, Deferral, Fact, Via};
 use crate::base::Name;
 use crate::hir::{
     Actual, Assoc, DeclData, DeclId, DeclKind, Entities, EntityClass, Expr, ExprId, ExternalClass,
-    ItemTree, ListKind, Mode, ObjectClass, Owner, RegionId,
+    ItemTree, ListKind, Mode, ObjectClass, RegionId,
 };
 use crate::index::UnitKind;
 use crate::resolve::{Def, Res, Site};
@@ -1791,11 +1791,11 @@ impl Engine<'_> {
         }
     }
 
-    /// Whether the object `o` is declared outside the declarative part of
-    /// the attribute specification `d`: in another design unit, or in
-    /// another declarative part of this one (LRM 7.2). A port or generic
-    /// of a design unit belongs to its root declarative part; a parameter,
-    /// or a port or generic of a block, is not decided.
+    /// Whether the object `o` is declared outside the declarative parts the
+    /// attribute specification `d` lies within: in another design unit, or
+    /// in a declarative part the specification reaches only through a
+    /// statement part, such as an architecture's signal seen from a block
+    /// or a process (LRM 7.2).
     fn declared_elsewhere(&self, d: DeclId, o: &Def) -> bool {
         let Def::Decl(k) = o else { return false };
         if k.arena.unit() != self.arena.unit() {
@@ -1804,31 +1804,21 @@ impl Engine<'_> {
         if k.instance.is_some() {
             return false;
         }
-        let Some(&(here, _)) = self.table.at.get(d.0 as usize) else {
+        let Some(&(here, pos)) = self.table.at.get(d.0 as usize) else {
             return false;
         };
-        if k.arena != self.arena {
-            return true;
-        }
-        let Some(id) = self.table.find(k) else {
+        let (file, ast, key) = super::split(k.arena);
+        let t = crate::resolve::table_query(self.db, file, ast, key);
+        let Some(id) = t.find(k) else {
             return false;
         };
-        let Some(&(mut region, _)) = self.table.at.get(id.0 as usize) else {
+        // The name table places an interface object in the declarative
+        // region of its owner: a design unit, block or subprogram.
+        let Some(&(region, _)) = t.at.get(id.0 as usize) else {
             return false;
         };
-        let items = crate::resolve::arena_items(self.db, self.arena);
-        let tree = items.tree();
-        match tree.region(region).owner {
-            Owner::Interface(ListKind::Generic | ListKind::Port) => {
-                match tree.region(region).parent {
-                    Some(p) if p == ItemTree::ROOT => region = p,
-                    _ => return false,
-                }
-            }
-            Owner::Interface(_) => return false,
-            _ => {}
-        }
-        region != here
+        let from = crate::resolve::Frame::new(self.arena, here, pos);
+        !crate::resolve::within_part(self.db, self.project, from, k.arena, region)
     }
 
     /// Whether a predefined operation of a type the signature mentions has

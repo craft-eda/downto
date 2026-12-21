@@ -495,3 +495,53 @@ pub(crate) fn label_region(
     tree.region_of_ast(ast)
         .map(|r| Frame::new(arena, r, Pos::END))
 }
+
+/// Whether the declarative part at `from` lies within the declarative part
+/// of `region` in `arena`: it is that part, or a subprogram, package or
+/// other declaration nested in it, without passing through a statement
+/// part on the way out (LRM 7.2).
+pub fn within_part(
+    db: &dyn Db,
+    project: Project,
+    from: Frame,
+    arena: Arena,
+    region: RegionId,
+) -> bool {
+    for f in chain(db, project, from) {
+        if f.scope.arena == arena && f.scope.region == region {
+            return true;
+        }
+        if in_statement_part(db, f) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether a frame is the declarative part of a process, block, generate
+/// or loop, or lies in a statement part otherwise: nothing around it is
+/// within the declarative part that encloses the statement.
+pub fn in_statement_part(db: &dyn Db, f: Frame) -> bool {
+    if f.scope.region == ItemTree::ROOT
+        && matches!(
+            f.scope.arena,
+            Arena::Body(BodyId::Process(..) | BodyId::Concurrent(_))
+        )
+    {
+        return true;
+    }
+    let held = items(db, f.scope.arena);
+    matches!(
+        held.tree()
+            .regions
+            .get(f.scope.region.0 as usize)
+            .map(|r| &r.owner),
+        Some(
+            Owner::Process { .. }
+                | Owner::Block { .. }
+                | Owner::ForGenerate { .. }
+                | Owner::Alternative { .. }
+                | Owner::Loop { .. }
+        ) | None
+    )
+}

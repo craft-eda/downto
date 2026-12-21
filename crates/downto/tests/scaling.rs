@@ -252,6 +252,8 @@ fn decorated_through_aliases(n: usize, aliased: bool) -> String {
 /// the object once per declarative part: each designator is resolved once,
 /// and a read of the attribute makes a fixed number of lookups, whether
 /// the specification is found through an alias or not at all (LRM 7.2).
+/// The counts are those the code notes: a path that resolved designators
+/// per read without noting them would not show here.
 #[test]
 fn an_attribute_specified_through_an_alias_is_looked_up() {
     let steps = |n: usize, aliased: bool| {
