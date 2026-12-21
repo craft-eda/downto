@@ -4,7 +4,11 @@
 //!
 //! A `run` top is elaborated like a `top`, then simulated in its own scratch
 //! directory under `target/`, since some testbenches write files. Both tools
-//! run with `--stop-time=STOP_TIME`. A run passes only if the tool exits with
+//! analyse, elaborate and run every design as VHDL-2008 (`--std=2008`,
+//! `--std=08`); the manifest has no per-design standard, and the NVC finish
+//! check below holds only under 2008, since under 2019 NVC 1.23.1 locates the
+//! call in `lib/std.19/env-body.vhd`. Both tools run with
+//! `--stop-time=STOP_TIME`. A run passes only if the tool exits with
 //! status 0, its output shows that the testbench called `std.env.finish` or
 //! `std.env.stop` at or before the stop time, and a line ends with the
 //! design's `pass` text. NVC shows the call with a `FINISH called` or `STOP
@@ -14,8 +18,10 @@
 //! and a user procedure of the same name lack that line. NVC stops at the
 //! stop time itself. GHDL shows the call with a `simulation finished @TIME`
 //! or `simulation stopped @TIME` line, optionally ending `with status 0`, and
-//! 6.1.0 runs past `--stop-time` when one wait jumps over it, so the last
-//! such line's TIME must not exceed the stop time. So a run fails if the tool
+//! 6.1.0 can run past `--stop-time` (`wait for 70 sec; std.env.finish;` from
+//! time 0 reports `simulation finished @70000ms`, while the same wait after
+//! `wait for 5 ns;` stops at the stop time), so the last such line's TIME
+//! must not exceed the stop time. So a run fails if the tool
 //! exits with a non-zero status (NVC stops at the first assertion of severity
 //! error, and GHDL is told to), crashes, outlives the wall-clock limit,
 //! reaches the stop time (GHDL reports it; NVC 1.23.1 ends silently, and then
@@ -54,8 +60,9 @@ use std::time::Duration;
 /// (traffic_fsm, about 30 s).
 pub const STOP_TIME: &str = "60sec";
 
-/// Where NVC 1.23.1 reports a call of `std.env.finish` or `std.env.stop`:
-/// its std.env package body, followed by a line number.
+/// Where NVC 1.23.1 reports a call of `std.env.finish` or `std.env.stop`
+/// under VHDL-2008, the standard of every run: its std.env package body,
+/// followed by a line number.
 const NVC_ENV_BODY: &str = "lib/std.08/env-body.vhd:";
 
 /// GHDL's message when a run reaches its stop time.
@@ -512,8 +519,8 @@ fn simulate(
 /// prints it and never ends with dense events (both reach the wall-clock
 /// limit), `crash_tb` crashes, `forged_tb` prints the pass line, reports the
 /// text of the tool's finish report and runs out of events, and `late_tb`
-/// calls `std.env.finish` after one wait that jumps past the stop time (GHDL
-/// 6.1.0 runs to it, NVC stops at the stop time silently).
+/// calls `std.env.finish` after a wait from time 0 that jumps past the stop
+/// time (GHDL 6.1.0 runs to it, NVC stops at the stop time silently).
 struct Fakes;
 
 impl Tools for Fakes {
@@ -836,6 +843,16 @@ mod tests {
                 "nvc",
                 "** Note: 5ns+0: STOP called\n   Procedure STOP [] at lib/std.08/env-body.vhd:\n",
             ),
+            (
+                "nvc",
+                "** Note: 5ns+0: FINISH called\n   Procedure FINISH [] at lib/std.08/env-body.vhd:42x\n",
+            ),
+            // The location NVC 1.23.1 prints under VHDL-2019, a standard the
+            // corpus does not run.
+            (
+                "nvc",
+                "** Note: 5ns+0: FINISH called\n   Procedure FINISH [] at lib/std.19/env-body.vhd:48\n",
+            ),
             // The note line alone, written with textio.
             ("nvc", "** Note: 5ns+0: FINISH called\n"),
             ("nvc", "** Note: 5ns+0: FINISH called\n\n"),
@@ -843,6 +860,17 @@ mod tests {
             (
                 "nvc",
                 "x: FINISH called\n   Procedure FINISH [] at lib/std.08/env-body.vhd:42\n",
+            ),
+            // `** Note: ` not at the start of the line.
+            (
+                "nvc",
+                "x ** Note: 5ns+0: FINISH called\n   \
+                 Procedure FINISH [] at lib/std.08/env-body.vhd:42\n",
+            ),
+            (
+                "nvc",
+                " ** Note: 5ns+0: FINISH called\n   \
+                 Procedure FINISH [] at lib/std.08/env-body.vhd:42\n",
             ),
             // The note of one procedure, the location of the other.
             (
@@ -871,6 +899,7 @@ mod tests {
             ("ghdl", "simulation finished @9ns twice\n"),
             ("ghdl", "simulation finished @9ns with status 2\n"),
             ("ghdl", "simulation finished @9ns with status zero\n"),
+            ("ghdl", "simulation finished @9ns with status 00\n"),
         ] {
             assert_eq!(
                 classify(tool, text, ok, None).as_deref(),
@@ -878,7 +907,7 @@ mod tests {
                 "{text}"
             );
         }
-        // GHDL 6.1.0 runs past `--stop-time` when one wait jumps over it.
+        // GHDL 6.1.0 can run past `--stop-time`.
         for text in [
             "simulation finished @70000ms\n",
             "simulation stopped @7200000ms\n",
