@@ -456,7 +456,7 @@ impl<'a> Walker<'a> {
                 // the entity's missing body, reported there.
                 continue;
             }
-            if let Some((arena, s)) = self.completed_decl(&tree, DeclId(i as u32), spec) {
+            if let Some((arena, s)) = self.completed_decl(tree, DeclId(i as u32), spec) {
                 let st = items(self.db, arena);
                 if let Some(r) = st.tree().decl(s).region {
                     pairs.push((arena, r, body_region, false));
@@ -476,7 +476,7 @@ impl<'a> Walker<'a> {
             }
         }
         for (arena, spec_region, body_region, same) in pairs {
-            self.complete(&tree, arena, spec_region, body_region, same);
+            self.complete(tree, arena, spec_region, body_region, same);
         }
     }
 

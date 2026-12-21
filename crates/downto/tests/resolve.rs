@@ -805,3 +805,46 @@ fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
         "bind gate failures"
     );
 }
+
+/// A name used at many places of one declarative part, and in the
+/// parameter lists of many subprograms declared there, is looked up once
+/// per run of places that see the same declarations, not once per place.
+#[test]
+fn one_name_at_many_places_is_looked_up_once() {
+    let lookups = |n: usize| {
+        let mut src = String::from("package p is\n");
+        for i in 0..n {
+            src.push_str(&format!("  constant c{i} : integer := 0;\n"));
+            src.push_str(&format!(
+                "  function f{i}(a : integer; b : natural) return integer;\n"
+            ));
+        }
+        src.push_str("end package;\n");
+        let s = session(&[("p.vhd", "work", &src)]);
+        s.take_executions();
+        let report = s.resolve(false);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let runs = s.take_executions();
+        runs.get("resolve_name").copied().unwrap_or(0)
+    };
+    let (small, large) = (lookups(10), lookups(200));
+    assert!(large == small, "{small} lookups for 10, {large} for 200");
+}
+
+/// Analysing again without an edit collects the kept reports of the units;
+/// an edit to one file rebuilds the reports of that file's units only.
+#[test]
+fn unit_reports_are_kept_across_analyses() {
+    let p = "package p is constant k : integer := 1; end package;\n";
+    let e = "use work.p.all;\nentity e is end;\narchitecture a of e is\n  \
+             constant c : integer := k;\nbegin end;\n";
+    let mut s = session(&[("p.vhd", "work", p), ("e.vhd", "work", e)]);
+    let first = s.resolve(false);
+    assert_eq!(s.take_executions().get("unit report"), Some(&3));
+    assert_eq!(s.resolve(false), first);
+    assert!(s.take_executions().is_empty());
+    let edited = e.replace("begin end;", "-- edited\nbegin end;");
+    s.set_file(SourceId(1), "e.vhd", "work", edited.as_str());
+    s.resolve(false);
+    assert_eq!(s.take_executions().get("unit report"), Some(&2));
+}
