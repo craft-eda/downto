@@ -67,8 +67,183 @@ impl Visible {
 }
 
 /// Resolve a simple name at a position of a region.
-#[salsa::tracked(returns(clone), cycle_result = resolve_name_cycle)]
+///
+/// Every place of a region between two consecutive entries that can change
+/// what the name denotes there sees the same declarations, so the lookup is
+/// keyed by the first such place ([`canonical_pos`]): a name used at many
+/// places of a long declarative part is looked up once.
 pub fn resolve_name_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    pos: Pos,
+    name: Name,
+) -> Arc<Visible> {
+    let f = canonical_frame(db, Frame { scope, pos }, &name);
+    resolve_name_at_query(db, project, f.scope, f.pos, name)
+}
+
+/// The place whose lookup of `name` gives the same result as at `start`,
+/// shared by as many places as possible. The scope chain of an interface
+/// list or record continues in the enclosing region as [`chain`] does. A
+/// region that cannot contribute to the lookup is left for the region
+/// [`chain`] lists after it: one that declares nothing named `name`, has no
+/// use clause and no alias without a signature before the place, imports
+/// nothing implicitly and is not paired with a region it completes (a
+/// subprogram, process, block, generate, loop or component region, or a
+/// process's body). Leaving the first frame of the chain changes nothing
+/// else: each later frame is entered at the same position, and the frames
+/// a lookup groups by completion keep their grouping. In the region
+/// reached, the position becomes the first of its run ([`canonical_pos`]).
+fn canonical_frame(db: &dyn Db, start: Frame, name: &Name) -> Frame {
+    use crate::hir::TypeKind;
+    let mut f = start;
+    for _ in 0..256 {
+        let arena = f.scope.arena;
+        let held = items(db, arena);
+        let tree = held.tree();
+        let Some(region) = tree.regions.get(f.scope.region.0 as usize) else {
+            return f;
+        };
+        match (&region.owner, region.parent) {
+            (Owner::Interface(_), Some(p)) => {
+                let k = super::scope::interface_ordinal(tree, f.scope.region);
+                f = Frame::new(arena, p, Pos::at(k, super::scope::interface_sub(f.pos)));
+                continue;
+            }
+            (Owner::Decl(d), Some(p))
+                if matches!(tree.decl(*d).kind, DeclKind::Type(TypeKind::Record)) =>
+            {
+                f = Frame::new(arena, p, Pos::at(tree.decl(*d).ordinal, 0));
+                continue;
+            }
+            (Owner::Interface(_), None) => return f,
+            _ => {}
+        }
+        f.pos = canonical_pos(db, f.scope, f.pos, name);
+        let next = match (&region.owner, region.parent) {
+            (Owner::Decl(d), Some(p))
+                if !matches!(
+                    tree.decl(*d).kind,
+                    DeclKind::Package { .. }
+                        | DeclKind::PackageBody
+                        | DeclKind::Type(TypeKind::Protected | TypeKind::ProtectedBody)
+                ) =>
+            {
+                Frame::new(arena, p, Pos::at(tree.decl(*d).ordinal, 0))
+            }
+            (
+                Owner::Process { .. }
+                | Owner::Block { .. }
+                | Owner::ForGenerate { .. }
+                | Owner::Alternative { .. }
+                | Owner::Loop { .. },
+                Some(p),
+            ) => Frame::new(arena, p, Pos::END),
+            (Owner::Body, None) => match arena {
+                Arena::Body(b @ BodyId::Process(_, ast)) => {
+                    let scope = crate::hir::body_scope(db, b);
+                    if scope.decl.is_none() {
+                        return f;
+                    }
+                    let pa = scope.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
+                    let r = items(db, pa)
+                        .tree()
+                        .region_of_ast(ast)
+                        .unwrap_or(scope.region);
+                    Frame::new(pa, r, Pos::END)
+                }
+                _ => return f,
+            },
+            _ => return f,
+        };
+        if !silent(db, f, name) {
+            return f;
+        }
+        f = next;
+    }
+    f
+}
+
+/// Whether the region of a place, not a unit's root, contributes nothing
+/// to a lookup of `name` there: see [`canonical_frame`].
+fn silent(db: &dyn Db, f: Frame, name: &Name) -> bool {
+    let t = table(db, f.scope.arena);
+    let lookup = t
+        .lookup
+        .get(f.scope.region.0 as usize)
+        .copied()
+        .unwrap_or(f.scope.region);
+    let own = t.region(lookup);
+    !own.names.contains_key(name)
+        && imports_before(db, f.scope, f.pos) == 0
+        && own.aliases.first().is_none_or(|(p, _)| *p >= f.pos)
+}
+
+/// The first position of `scope` from which a lookup of `name` gives the
+/// same result as at `pos`. A lookup depends on its place only through
+/// these comparisons with entries of the place's own region: an entry of
+/// the name, a use clause or an alias without a signature is visible when
+/// its position is below the place; a non-overloadable entry of the name
+/// is being declared when its start is at or below the place and its
+/// position is not below it. Each comparison changes value at one
+/// position, the entry's position plus one or its start, and the greatest
+/// such position not above `pos` begins the run of places that `pos`
+/// belongs to. The regions enclosing `scope` are entered at positions that
+/// depend on `scope` alone, except from an interface list, whose place is
+/// kept.
+fn canonical_pos(db: &dyn Db, scope: ScopeId, pos: Pos, name: &Name) -> Pos {
+    if pos == Pos::START {
+        return pos;
+    }
+    {
+        let held = items(db, scope.arena);
+        match held.tree().regions.get(scope.region.0 as usize) {
+            Some(r) if !matches!(r.owner, Owner::Interface(_)) => {}
+            _ => return pos,
+        }
+    }
+    let t = table(db, scope.arena);
+    let lookup = t
+        .lookup
+        .get(scope.region.0 as usize)
+        .copied()
+        .unwrap_or(scope.region);
+    let after = |p: Pos| Pos(p.0.saturating_add(1));
+    let mut start = Pos::START;
+    let mut see = |p: Pos| {
+        if p <= pos && p > start {
+            start = p;
+        }
+    };
+    let own = t.region(lookup);
+    if let Some(list) = own.names.get(name) {
+        for i in list {
+            see(after(i.pos));
+            see(i.start);
+        }
+    }
+    let uses = &t.region(scope.region).uses;
+    let n = uses.partition_point(|(p, _)| *p < pos);
+    if let Some((p, _)) = n.checked_sub(1).and_then(|k| uses.get(k)) {
+        see(after(*p));
+    }
+    let n = own.aliases.partition_point(|(p, _)| *p < pos);
+    if let Some((p, _)) = n.checked_sub(1).and_then(|k| own.aliases.get(k)) {
+        see(after(*p));
+    }
+    start
+}
+
+/// Resolve a simple name at exactly the given frame, kept per frame and name.
+///
+/// Callers go through [`resolve_name_query`], which first moves the frame to
+/// the first place that sees the same declarations ([`canonical_frame`]), so
+/// that places which cannot differ share one entry. Calling this directly
+/// with a frame that is not canonical gives the same answer, but is
+/// computed again for every such frame.
+#[salsa::tracked(returns(clone), cycle_result = resolve_name_cycle)]
+pub fn resolve_name_at_query(
     db: &dyn Db,
     project: Project,
     scope: ScopeId,
@@ -298,6 +473,7 @@ pub fn decl_kind_query(
     _file: crate::db::SourceFile,
     key: DeclKey,
 ) -> Option<DeclKind> {
+    db.note_execution("decl_kind");
     let (items, d) = decl_of(db, &key)?;
     Some(items.tree().decl(d).kind.clone())
 }
@@ -652,7 +828,16 @@ pub(crate) fn lookup(
             }
             _ => {
                 let n = imports_before(db, frame.scope, frame.pos);
-                held = imported_query(db, project, frame.scope, n, name.clone());
+                // Only the root region of a unit imports without a use
+                // clause of its own: STANDARD and the context clause.
+                held = if n == 0
+                    && !(frame.scope.region == ItemTree::ROOT
+                        && matches!(frame.scope.arena, Arena::Unit(_)))
+                {
+                    Arc::default()
+                } else {
+                    imported_query(db, project, frame.scope, n, name.clone())
+                };
                 &held
             }
         };
@@ -896,6 +1081,7 @@ pub fn providers_query(
     upto: u32,
     name: Name,
 ) -> Arc<[u32]> {
+    db.note_execution("providers");
     let index = providers_index_query(db, project, scope, upto);
     let mut out: Vec<u32> = index
         .by_name
@@ -1321,6 +1507,7 @@ pub fn subtype_mark_query(
     _file: crate::db::SourceFile,
     key: DeclKey,
 ) -> Option<Def> {
+    db.note_execution("subtype_mark");
     let (it, d) = decl_of(db, &key)?;
     if !matches!(it.tree().decl(d).kind, DeclKind::Subtype) {
         return None;
