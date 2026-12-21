@@ -174,25 +174,10 @@ pub fn procedure_bodies_query(
 }
 
 /// The uninstantiated procedure a procedure instance names (LRM 4.4), as
-/// name resolution found it.
+/// typing chose it: by its signature among homographs, and seen through
+/// the package instance it is named through.
 fn uninstantiated_procedure(db: &dyn Db, project: Project, key: &DeclKey) -> Option<DeclKey> {
-    let (file, ast, k) = super::split(key.arena);
-    let d = crate::resolve::table_query(db, file, ast, k).find(key)?;
-    let data = match key.arena {
-        Arena::Unit(u) => hir::decl_exprs(db, u).decls.get(d.0 as usize).cloned(),
-        Arena::Body(b) => hir::body(db, b).decl_data.get(d.0 as usize).cloned(),
-    };
-    let Some(hir::DeclData::Subprogram {
-        uninstantiated: Some(e),
-        ..
-    }) = data
-    else {
-        return None;
-    };
-    match resolution(db, project, key.arena).remove(&e) {
-        Some(Res::Def(Def::Decl(g))) => Some(g),
-        _ => None,
-    }
+    crate::ty::instantiated_subprogram(db, project, key)
 }
 
 /// The summary of a procedure body (see [`Effects`]).
@@ -294,8 +279,7 @@ pub fn effects_query(
         let (StmtKind::Call(e) | StmtKind::InstanceOrCall(e)) = &s.kind else {
             continue;
         };
-        let Some(callee) = callee(db, fact(*e), &res, &body, *e)
-            .and_then(|k| procedure_body_query(db, project, k))
+        let Some(callee) = callee(fact(*e)).and_then(|k| procedure_body_query(db, project, k))
         else {
             continue;
         };
@@ -364,38 +348,15 @@ fn resolution(db: &dyn Db, project: Project, arena: Arena) -> HashMap<ExprId, Re
     res
 }
 
-/// The procedure a call statement calls: as typing chose it, or, for a
-/// procedure instance, whose calls typing defers, as name resolution found
-/// it.
-fn callee(
-    db: &dyn Db,
-    fact: Option<&Fact>,
-    res: &HashMap<ExprId, Res>,
-    body: &hir::Body,
-    e: ExprId,
-) -> Option<DeclKey> {
-    if let Some(Fact::Typed(t)) = fact
-        && let Via::Overload(Overload::Decl(k)) = &t.via
-    {
-        return Some(k.clone());
-    }
-    let name = match body.expr(e) {
-        Expr::Apply { prefix, .. } => *prefix,
-        _ => e,
-    };
-    match res.get(&name) {
-        Some(Res::Def(Def::Decl(k)))
-            if matches!(
-                stmt::kind_of(db, k),
-                Some(DeclKind::Subprogram {
-                    function: false,
-                    form: SubprogramForm::Instance,
-                    ..
-                })
-            ) =>
-        {
-            Some(k.clone())
-        }
+/// The procedure a call statement calls, as typing chose it. A call of a
+/// procedure instance is typed like any other (LRM 4.4); a call typing
+/// deferred or rejected is not followed.
+fn callee(fact: Option<&Fact>) -> Option<DeclKey> {
+    match fact {
+        Some(Fact::Typed(t)) => match &t.via {
+            Via::Overload(Overload::Decl(k)) => Some(k.clone()),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -425,7 +386,6 @@ pub fn call_rules_query(
         return Arc::from([]);
     }
     let inferred = super::infer_arena(db, project, arena);
-    let res = resolution(db, project, arena);
     let mut out = Vec::new();
     let mut reported: Vec<DeclKey> = Vec::new();
     for (i, s) in body.stmts.iter().enumerate() {
@@ -433,7 +393,7 @@ pub fn call_rules_query(
             continue;
         };
         let fact = inferred.facts.get(e.0 as usize);
-        let Some(k) = callee(db, fact, &res, &body, *e) else {
+        let Some(k) = callee(fact) else {
             continue;
         };
         let Some(callee) = procedure_body_query(db, project, k.clone()) else {
