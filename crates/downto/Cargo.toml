@@ -14,5 +14,5 @@ salsa = { version = "0.29", default-features = false, features = ["macros"] }
 serde_json = "1"
 
 [dev-dependencies]
-craft-lit = { git = "https://github.com/craft-eda/craft-lit", rev = "ffd9f87bc8fbfc96516c16db7fa96b009cc89139" }
+craft-lit = { git = "https://github.com/craft-eda/craft-lit", rev = "3605336ead24a9022f84c5cea948fd69e3fe38a7" }
 downto-testdata = { path = "../downto-testdata" }
