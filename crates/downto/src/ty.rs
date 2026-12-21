@@ -48,7 +48,7 @@ pub use model::{
     AliasTy, Candidate, Class, ConstraintShape, DeclTy, ImplicitOp, Index, OpParam, Overload,
     Param, Profile, ResolutionInd, Signature, Subtype, Ty, TypeDef, TypeKind, Untyped, Visibility,
 };
-pub use narrow::{bind_report, narrowed, narrowed_query, unit_bind_report};
+pub use narrow::{bind_report, narrowed, narrowed_query, unit_bind_report, unit_bind_report_query};
 pub use report::{TypeMetrics, TypesReport, TypesUnit, report};
 
 use crate::db::{Db, Project};

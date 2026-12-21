@@ -34,13 +34,13 @@ impl Frame {
 }
 
 /// The interface-list entry ordinal of `list` in its parent region.
-fn interface_ordinal(tree: &ItemTree, list: RegionId) -> u32 {
+pub(super) fn interface_ordinal(tree: &ItemTree, list: RegionId) -> u32 {
     tree.interface_ordinal(list).unwrap_or(0)
 }
 
 /// The sub-position of an interface element for a place at `pos` of the
 /// interface list itself.
-fn interface_sub(pos: Pos) -> u32 {
+pub(super) fn interface_sub(pos: Pos) -> u32 {
     if pos == Pos::END {
         u32::MAX
     } else {

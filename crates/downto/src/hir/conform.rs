@@ -20,6 +20,7 @@ use std::sync::Arc;
 /// editing them does not change the item tree.
 #[salsa::tracked(returns(clone))]
 pub fn spec_tokens_query(db: &dyn Db, file: SourceFile, ast: FileAstId) -> Option<Arc<[String]>> {
+    db.note_execution("spec_tokens");
     let tree = &parse(db, file).tree;
     let node = ast_id_map(db, file).ptr(ast)?.to_node(tree)?;
     let part = spec_part(&node)?;
