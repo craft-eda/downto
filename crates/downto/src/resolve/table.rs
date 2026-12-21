@@ -79,7 +79,7 @@ pub struct Table {
     pub at: Vec<(RegionId, Pos)>,
     /// Per region: the region whose table holds its entries.
     pub lookup: Vec<RegionId>,
-    pub by_key: BTreeMap<(Arc<[RegionSeg]>, Name, Homograph), DeclId>,
+    pub by_key: HashMap<(Arc<[RegionSeg]>, Name, Homograph), DeclId>,
     /// Per declaration: its index among the declarations of its designator
     /// in its region, in order, to tell homographs apart in descriptions.
     pub ordinals: Vec<u32>,
@@ -91,7 +91,7 @@ pub struct Table {
     pub context_end: Pos,
     /// Per region path and designator: how many declarations declare it,
     /// without specifications and bodies, which declare nothing.
-    pub homographs: BTreeMap<(Arc<[RegionSeg]>, Name), usize>,
+    pub homographs: HashMap<(Arc<[RegionSeg]>, Name), usize>,
 }
 
 impl Table {
@@ -313,11 +313,11 @@ fn build(
         keys: vec![None; n_decls],
         at: vec![(ItemTree::ROOT, Pos::START); n_decls],
         lookup: (0..n_regions as u32).map(RegionId).collect(),
-        by_key: BTreeMap::new(),
+        by_key: HashMap::new(),
         ordinals: Vec::new(),
         shapes: BTreeMap::new(),
         region_paths: Vec::new(),
-        homographs: BTreeMap::new(),
+        homographs: HashMap::new(),
         context_end: Pos::START,
     };
     // Lookup regions: interface lists belong to their owner, transitively.
@@ -395,8 +395,8 @@ fn build(
         .collect();
     let mut nth: Vec<Homograph> = vec![Homograph::default(); n_decls];
     let mut ordinals: Vec<u32> = vec![0; n_decls];
-    let mut counts: BTreeMap<(RegionId, Name), u32> = BTreeMap::new();
-    let mut same: BTreeMap<(RegionId, Name, Arc<str>), u32> = BTreeMap::new();
+    let mut counts: HashMap<(RegionId, Name), u32> = HashMap::new();
+    let mut same: HashMap<(RegionId, Name, Arc<str>), u32> = HashMap::new();
     let mut home: Vec<RegionId> = vec![ItemTree::ROOT; n_decls];
     // An incomplete type declaration and the full declaration that
     // completes it declare one type (LRM 5.8): the full declaration is its
@@ -517,7 +517,7 @@ fn build(
     // A subprogram body completing a specification of its region is not
     // another homograph of it.
     type Spec = (Arc<[RegionSeg]>, Name, bool, Vec<Option<Name>>);
-    let specs: std::collections::BTreeSet<Spec> = t
+    let specs: std::collections::HashSet<Spec> = t
         .shapes
         .iter()
         .filter(|(_, s)| !s.body)

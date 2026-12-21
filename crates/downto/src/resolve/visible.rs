@@ -79,8 +79,105 @@ pub fn resolve_name_query(
     pos: Pos,
     name: Name,
 ) -> Arc<Visible> {
-    let pos = canonical_pos(db, scope, pos, &name);
-    resolve_name_at_query(db, project, scope, pos, name)
+    let f = canonical_frame(db, Frame { scope, pos }, &name);
+    resolve_name_at_query(db, project, f.scope, f.pos, name)
+}
+
+/// The place whose lookup of `name` gives the same result as at `start`,
+/// shared by as many places as possible. The scope chain of an interface
+/// list or record continues in the enclosing region as [`chain`] does. A
+/// region that cannot contribute to the lookup is left for the region
+/// [`chain`] lists after it: one that declares nothing named `name`, has no
+/// use clause and no alias without a signature before the place, imports
+/// nothing implicitly and is not paired with a region it completes (a
+/// subprogram, process, block, generate, loop or component region, or a
+/// process's body). Leaving the first frame of the chain changes nothing
+/// else: each later frame is entered at the same position, and the frames
+/// a lookup groups by completion keep their grouping. In the region
+/// reached, the position becomes the first of its run ([`canonical_pos`]).
+fn canonical_frame(db: &dyn Db, start: Frame, name: &Name) -> Frame {
+    use crate::hir::TypeKind;
+    let mut f = start;
+    for _ in 0..256 {
+        let arena = f.scope.arena;
+        let held = items(db, arena);
+        let tree = held.tree();
+        let Some(region) = tree.regions.get(f.scope.region.0 as usize) else {
+            return f;
+        };
+        match (&region.owner, region.parent) {
+            (Owner::Interface(_), Some(p)) => {
+                let k = super::scope::interface_ordinal(tree, f.scope.region);
+                f = Frame::new(arena, p, Pos::at(k, super::scope::interface_sub(f.pos)));
+                continue;
+            }
+            (Owner::Decl(d), Some(p))
+                if matches!(tree.decl(*d).kind, DeclKind::Type(TypeKind::Record)) =>
+            {
+                f = Frame::new(arena, p, Pos::at(tree.decl(*d).ordinal, 0));
+                continue;
+            }
+            (Owner::Interface(_), None) => return f,
+            _ => {}
+        }
+        f.pos = canonical_pos(db, f.scope, f.pos, name);
+        let next = match (&region.owner, region.parent) {
+            (Owner::Decl(d), Some(p))
+                if !matches!(
+                    tree.decl(*d).kind,
+                    DeclKind::Package { .. }
+                        | DeclKind::PackageBody
+                        | DeclKind::Type(TypeKind::Protected | TypeKind::ProtectedBody)
+                ) =>
+            {
+                Frame::new(arena, p, Pos::at(tree.decl(*d).ordinal, 0))
+            }
+            (
+                Owner::Process { .. }
+                | Owner::Block { .. }
+                | Owner::ForGenerate { .. }
+                | Owner::Alternative { .. }
+                | Owner::Loop { .. },
+                Some(p),
+            ) => Frame::new(arena, p, Pos::END),
+            (Owner::Body, None) => match arena {
+                Arena::Body(b @ BodyId::Process(_, ast)) => {
+                    let scope = crate::hir::body_scope(db, b);
+                    if scope.decl.is_none() {
+                        return f;
+                    }
+                    let pa = scope.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
+                    let r = items(db, pa)
+                        .tree()
+                        .region_of_ast(ast)
+                        .unwrap_or(scope.region);
+                    Frame::new(pa, r, Pos::END)
+                }
+                _ => return f,
+            },
+            _ => return f,
+        };
+        if !silent(db, f, name) {
+            return f;
+        }
+        f = next;
+    }
+    f
+}
+
+/// Whether the region of a place, not a unit's root, contributes nothing
+/// to a lookup of `name` there: see [`canonical_frame`].
+fn silent(db: &dyn Db, f: Frame, name: &Name) -> bool {
+    let t = table(db, f.scope.arena);
+    let lookup = t
+        .lookup
+        .get(f.scope.region.0 as usize)
+        .copied()
+        .unwrap_or(f.scope.region);
+    let own = t.region(lookup);
+    !own.names.contains_key(name)
+        && imports_before(db, f.scope, f.pos) == 0
+        && own.aliases.first().is_none_or(|(p, _)| *p >= f.pos)
 }
 
 /// The first position of `scope` from which a lookup of `name` gives the
