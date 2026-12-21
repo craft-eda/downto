@@ -1,5 +1,5 @@
--- Physical literals take the largest integer not greater than the literal
--- times the unit's position (LRM 5.2.4.1), computed from the literal's
+-- A physical literal is its abstract literal times the unit's position,
+-- rounded down (LRM 5.2.4.1), computed from the literal's
 -- digits: 0.15 nm is 1 a, and 0.99999999999999999999 fs is 0 fs although
 -- binary64 reads the literal as 1.0. Physical operators follow 9.2.7.
 -- NVC 1.23.1 and GHDL 6.1.0 agree on every value except lit_floor and

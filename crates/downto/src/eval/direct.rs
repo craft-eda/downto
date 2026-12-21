@@ -2410,6 +2410,7 @@ mod tests {
         assert_eq!(parse_real("-2.5e-1"), Some(-0.25));
         assert_eq!(parse_real("1"), None);
         assert_eq!(parse_real("1.x"), None);
+        assert_eq!(parse_real("-1.7976931348623157e308"), Some(f64::MIN));
         assert_eq!(
             parse_real("0.0e99999999999999999999999999999999999999"),
             Some(0.0)

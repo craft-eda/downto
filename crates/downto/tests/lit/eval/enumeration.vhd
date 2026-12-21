@@ -1,9 +1,11 @@
 -- Enumeration attributes (LRM 16.2.2), 'IMAGE and 'VALUE with surrounding
--- spaces, any letter case and an exponent (5.7, 15.5.2), short-circuit
+-- spaces, any letter case and an exponent (5.7, 15.5.2), down to the
+-- least value of a 64-bit type, short-circuit
 -- "and" whose right operand is never evaluated (9.2.2), the condition
 -- operator (9.2.9) and TO_STRING (5.2.6). NVC 1.23.1 and GHDL 6.1.0
--- report the same values, except for zero_value and zero_time: NVC
--- rejects the exponent and GHDL 6.1.0 crashes analysing either.
+-- report the same values, except for zero_value and zero_time, where NVC
+-- rejects the exponent and GHDL 6.1.0 crashes analysing either, and
+-- big_low_based, where NVC rejects the based literal.
 -- RUN: downto eval t.vhd | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT:   type work.p.state = range idle to stop
@@ -20,6 +22,11 @@
 -- CHECK-NEXT:   constant work.p.c_value = 'x'
 -- CHECK-NEXT:   constant work.p.zero_value = 0
 -- CHECK-NEXT:   constant work.p.zero_time = 0 fs
+-- CHECK-NEXT:   type work.p.big = range -9223372036854775808 to 9223372036854775807
+-- CHECK-NEXT:   constant work.p.big_low = -9223372036854775808
+-- CHECK-NEXT:   constant work.p.big_low_based = -9223372036854775808
+-- CHECK-NEXT:   constant work.p.time_low = -9223372036854775808 fs
+-- CHECK-NEXT:   constant work.p.real_low = -1.7976931348623157e308
 -- CHECK-NEXT:   constant work.p.c_pos = 65
 -- CHECK-NEXT:   constant work.p.b_and = false
 -- CHECK-NEXT:   constant work.p.b_xnor = false
@@ -48,6 +55,11 @@ package p is
   constant c_value : character := character'value("'x'");
   constant zero_value : integer := integer'value("0E99999999999999999");
   constant zero_time : time := time'value("0E99999999999999999 ns");
+  type big is range -9223372036854775807 - 1 to 9223372036854775807;
+  constant big_low : big := big'value("-9223372036854775808");
+  constant big_low_based : big := big'value("-16#8000_0000_0000_0000#");
+  constant time_low : time := time'value("-9223372036854775808 fs");
+  constant real_low : real := real'value("-1.7976931348623157e308");
   constant c_pos : natural := character'pos('A');
   constant b_and : boolean := true and false;
   constant b_xnor : boolean := true xnor false;

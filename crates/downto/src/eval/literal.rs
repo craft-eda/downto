@@ -102,8 +102,8 @@ impl Abstract {
         })
     }
 
-    /// The largest integer not greater than the literal times `scale`, and
-    /// whether that product is not an integer; None when the integer
+    /// The literal times `scale`, rounded down, and whether that product is
+    /// not an integer; None when the integer
     /// exceeds 2^127.
     fn floor_times(&self, scale: u64) -> Option<(u128, bool)> {
         let mut x = Big::default();
@@ -138,13 +138,14 @@ impl Abstract {
         Some((x.to_u128()?, inexact))
     }
 
-    /// The literal as an integer, if it is one that fits 64 bits.
-    pub fn integer(&self) -> Option<i64> {
+    /// The magnitude of the literal, if it is an integer literal below
+    /// 2^127.
+    pub fn integer(&self) -> Option<i128> {
         if self.real {
             return None;
         }
         let (v, _) = self.floor_times(1)?;
-        i64::try_from(v).ok()
+        i128::try_from(v).ok()
     }
 }
 
@@ -157,14 +158,15 @@ pub fn integer_value(s: &str) -> Option<i64> {
         Some(b'+') => (false, &s[1..]),
         _ => (false, s),
     };
+    // The sign applies before narrowing, so the least 64-bit value reads.
     let v = Abstract::parse(s)?.integer()?;
-    if neg { v.checked_neg() } else { Some(v) }
+    i64::try_from(if neg { -v } else { v }).ok()
 }
 
 /// The position number of a physical literal whose abstract literal is
 /// `s`, with an optional leading sign, and whose unit has position `unit`:
-/// the largest integer not greater than their product (LRM 5.2.4.1). None
-/// when `s` is no abstract literal.
+/// their product rounded down (LRM 5.2.4.1). None when `s` is no abstract
+/// literal.
 pub fn physical(s: &str, unit: i64, base: (i64, i64)) -> Option<Out<i64>> {
     let what = "the physical literal";
     let (neg, t) = match s.as_bytes().first() {
@@ -263,6 +265,10 @@ mod tests {
         assert_eq!(integer_value("1.0"), None);
         assert_eq!(integer_value("1__0"), None);
         assert_eq!(integer_value("17#1#"), None);
+        assert_eq!(integer_value("-9223372036854775808"), Some(i64::MIN));
+        assert_eq!(integer_value("-16#8000_0000_0000_0000#"), Some(i64::MIN));
+        assert_eq!(integer_value("9223372036854775808"), None);
+        assert_eq!(integer_value("-9223372036854775809"), None);
     }
 
     #[test]
@@ -282,5 +288,14 @@ mod tests {
             Some(Err(_))
         ));
         assert_eq!(physical("abc", 1, I64), None);
+        assert_eq!(physical("-9223372036854775808", 1, I64), Some(Ok(i64::MIN)));
+        assert_eq!(
+            physical("-16#8000_0000_0000_0000#", 1, I64),
+            Some(Ok(i64::MIN))
+        );
+        assert!(matches!(
+            physical("-9223372036854775809", 1, I64),
+            Some(Err(_))
+        ));
     }
 }

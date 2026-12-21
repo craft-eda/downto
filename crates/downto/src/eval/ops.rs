@@ -268,12 +268,11 @@ pub fn to_real(v: i64) -> Real {
     Real::new(v as f64)
 }
 
-/// The position number of a physical literal: the largest integer not
-/// greater than the product of the abstract literal's value and the
-/// unit's position number (LRM 5.2.4.1). The literal's value is the
-/// shortest decimal that reads back as `value`, which is the literal as
-/// written for literals of up to 15 significant digits, and the product is
-/// computed exactly.
+/// The position number of a physical literal known only by its binary64
+/// value: the value times the unit's position, rounded down (LRM
+/// 5.2.4.1), taking the value as the shortest decimal that reads back as
+/// `value`. The evaluator uses it only when the literal's text is not at
+/// hand; `literal::physical` reads the text exactly.
 pub fn physical_real(value: f64, unit: i64, base: (i64, i64)) -> Out<i64> {
     let what = "the physical literal";
     if value == 0.0 || unit == 0 {
