@@ -1,0 +1,671 @@
+checksum [entity]
++-clk [port in]
++-rst [port in]
++-din [port in]
++-dout [port out]
++-parity [port out]
++-zero [port out]
++-sign [port out]
++-low [port out]
++-tally [port out]
+`-structural [arch]
+  +-acc [signal]
+  +-carry [signal]
+  +-any_cy [signal]
+  +-result [signal]
+  +-P0 [process]
+  +-stage(1) [for-generate]
+  | +-sum [signal]
+  | +-add [instance]
+  | | +-a [port in]
+  | | +-b [port in]
+  | | +-cin [port in]
+  | | +-sum [port out]
+  | | +-cout [port out]
+  | | `-adder [entity]
+  | |   +-a [port in]
+  | |   +-b [port in]
+  | |   +-cin [port in]
+  | |   +-sum [port out]
+  | |   +-cout [port out]
+  | |   `-lookahead [arch]
+  | |     +-full [signal]
+  | |     +-P0 [process]
+  | |     +-P1 [process]
+  | |     `-P2 [process]
+  | `-reg [instance]
+  |   +-clk [port in]
+  |   +-rst [port in]
+  |   +-d [port in]
+  |   +-q [port out]
+  |   `-pipe_reg [entity]
+  |     +-clk [port in]
+  |     +-rst [port in]
+  |     +-d [port in]
+  |     +-q [port out]
+  |     `-rtl [arch]
+  |       `-P0 [process]
+  +-stage(2) [for-generate]
+  | +-sum [signal]
+  | +-add [instance]
+  | | +-a [port in]
+  | | +-b [port in]
+  | | +-cin [port in]
+  | | +-sum [port out]
+  | | +-cout [port out]
+  | | `-adder_rev [entity]
+  | |   +-x [port in]
+  | |   +-y [port in]
+  | |   +-carry_in [port in]
+  | |   +-total [port out]
+  | |   +-carry_out [port out]
+  | |   `-gates [arch]
+  | |     +-g [signal]
+  | |     +-p [signal]
+  | |     +-c [signal]
+  | |     +-P0 [process]
+  | |     +-P1 [process]
+  | |     +-P2 [process]
+  | |     +-carries(0) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(1) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(2) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(3) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(4) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(5) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(6) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(7) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(8) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(9) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(10) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(11) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-P3 [process]
+  | |     `-P4 [process]
+  | `-reg [instance]
+  |   +-clk [port in]
+  |   +-rst [port in]
+  |   +-d [port in]
+  |   +-q [port out]
+  |   `-pipe_reg [entity]
+  |     +-clk [port in]
+  |     +-rst [port in]
+  |     +-d [port in]
+  |     +-q [port out]
+  |     `-rtl [arch]
+  |       `-P0 [process]
+  +-stage(3) [for-generate]
+  | +-sum [signal]
+  | +-add [instance]
+  | | +-a [port in]
+  | | +-b [port in]
+  | | +-cin [port in]
+  | | +-sum [port out]
+  | | +-cout [port out]
+  | | `-adder_rev [entity]
+  | |   +-x [port in]
+  | |   +-y [port in]
+  | |   +-carry_in [port in]
+  | |   +-total [port out]
+  | |   +-carry_out [port out]
+  | |   `-gates [arch]
+  | |     +-g [signal]
+  | |     +-p [signal]
+  | |     +-c [signal]
+  | |     +-P0 [process]
+  | |     +-P1 [process]
+  | |     +-P2 [process]
+  | |     +-carries(0) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(1) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(2) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(3) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(4) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(5) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(6) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(7) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(8) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(9) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(10) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-carries(11) [for-generate]
+  | |     | `-P0 [process]
+  | |     +-P3 [process]
+  | |     `-P4 [process]
+  | `-reg [instance]
+  |   +-clk [port in]
+  |   +-rst [port in]
+  |   +-d [port in]
+  |   +-q [port out]
+  |   `-pipe_reg [entity]
+  |     +-clk [port in]
+  |     +-rst [port in]
+  |     +-d [port in]
+  |     +-q [port out]
+  |     `-rtl [arch]
+  |       `-P0 [process]
+  +-stage(4) [for-generate]
+  | +-sum [signal]
+  | +-add [instance]
+  | | +-a [port in]
+  | | +-b [port in]
+  | | +-cin [port in]
+  | | +-sum [port out]
+  | | +-cout [port out]
+  | | `-adder [entity]
+  | |   +-a [port in]
+  | |   +-b [port in]
+  | |   +-cin [port in]
+  | |   +-sum [port out]
+  | |   +-cout [port out]
+  | |   `-ripple [arch]
+  | |     `-chain [process]
+  | `-reg [instance]
+  |   +-clk [port in]
+  |   +-rst [port in]
+  |   +-d [port in]
+  |   +-q [port out]
+  |   `-pipe_reg [entity]
+  |     +-clk [port in]
+  |     +-rst [port in]
+  |     +-d [port in]
+  |     +-q [port out]
+  |     `-rtl [arch]
+  |       `-P0 [process]
+  +-P1 [process]
+  +-par [instance]
+  | +-data [port in]
+  | +-p [port out]
+  | `-parity_gen [entity]
+  |   +-data [port in]
+  |   +-p [port out]
+  |   `-even [arch]
+  |     `-P0 [process]
+  +-post [block]
+  | +-flagger [instance]
+  | | +-value [port in]
+  | | +-flags [port out]
+  | | `-status_flags [entity]
+  | |   +-value [port in]
+  | |   +-flags [port out]
+  | |   `-rtl [arch]
+  | |     +-P0 [process]
+  | |     +-P1 [process]
+  | |     `-P2 [process]
+  | `-counter [instance]
+  |   +-clk [port in]
+  |   +-rst [port in]
+  |   +-carry [port in]
+  |   +-count [port out]
+  |   `-carry_counter [entity]
+  |     +-clk [port in]
+  |     +-rst [port in]
+  |     +-carry [port in]
+  |     +-count [port out]
+  |     `-rtl [arch]
+  |       +-n [signal]
+  |       +-P0 [process]
+  |       `-P1 [process]
+  +-P2 [process]
+  `-P3 [process]
+std.standard [package]
+std.textio [package]
+ieee.std_logic_1164 [package]
+ieee.numeric_std [package]
+DISP_RTI.Disp_All: ghdl_rtik_top
+ghdl_rtik_package, D=1, sloc=1:1: standard
+ filename: *std_standard*
+ ghdl_rtik_type_b1: boolean is (false, true)
+ ghdl_rtik_type_b1: bit is ('0', '1')
+ ghdl_rtik_type_e8: character is (nul, soh, stx, etx, eot, enq, ack, bel, bs, ht, lf, vt, ff, cr, so, si, dle, dc1, dc2, dc3, dc4, nak, syn, etb, can, em, sub, esc, fsp, gsp, rsp, usp, ' ', '!', '"', '#', '$', '%', '&', ''', '(', ')', '*', '+', ',', '-', '.', '/', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', ';', '<', '=', '>', '?', '@', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '[', '\', ']', '^', '_', '`', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', '{', '|', '}', '~', del, c128, c129, c130, c131, c132, c133, c134, c135, c136, c137, c138, c139, c140, c141, c142, c143, c144, c145, c146, c147, c148, c149, c150, c151, c152, c153, c154, c155, c156, c157, c158, c159, '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '')
+ ghdl_rtik_type_e8: severity_level is (note, warning, error, failure)
+ ghdl_rtik_subtype_scalar, D=0: UNIVERSAL_INTEGER is UNIVERSAL_INTEGER
+ ghdl_rtik_subtype_scalar, D=0: UNIVERSAL_REAL is -1.79769e+308 to 1.79769e+308
+ ghdl_rtik_subtype_scalar, D=0: integer is -2147483648 to 2147483647
+ ghdl_rtik_subtype_scalar, D=0: real is -1.79769e+308 to 1.79769e+308
+ ghdl_rtik_subtype_scalar, D=0: time is -9223372036854775808 to 9223372036854775807
+  ghdl_rtik_unit64: fs = 1
+  ghdl_rtik_unit64: ps = 1000
+  ghdl_rtik_unit64: ns = 1000000
+  ghdl_rtik_unit64: us = 1000000000
+  ghdl_rtik_unit64: ms = 1000000000000
+  ghdl_rtik_unit64: sec = 1000000000000000
+  ghdl_rtik_unit64: min = 60000000000000000
+  ghdl_rtik_unit64: hr = 3600000000000000000
+ ghdl_rtik_subtype_scalar, D=0: delay_length is time range 0 to 9223372036854775807
+ ghdl_rtik_subtype_scalar, D=0: natural is integer range 0 to 2147483647
+ ghdl_rtik_subtype_scalar, D=0: positive is integer range 1 to 2147483647
+ ghdl_rtik_type_array: string is array (positive range <>) of character
+ ghdl_rtik_type_array: boolean_vector is array (natural range <>) of boolean
+ ghdl_rtik_type_array: bit_vector is array (natural range <>) of bit
+ ghdl_rtik_type_array: integer_vector is array (natural range <>) of integer
+ ghdl_rtik_type_array: real_vector is array (natural range <>) of real
+ ghdl_rtik_type_array: time_vector is array (natural range <>) of time
+ ghdl_rtik_type_e8: file_open_kind is (read_mode, write_mode, append_mode)
+ ghdl_rtik_type_e8: file_open_status is (open_ok, status_error, name_error, mode_error)
+ ghdl_rtik_attribute, D=1; foreign: string
+ghdl_rtik_package, D=1, sloc=19:9: textio
+ filename: ../../src/std/v08/textio.vhdl
+ ghdl_rtik_type_access: line is access string
+ ghdl_rtik_type_file: text is file string
+ ghdl_rtik_type_e8: side is (right, left)
+ ghdl_rtik_subtype_alias: width is natural
+ ghdl_rtik_file, D=0, sloc=45:8; input: text := File#1
+ ghdl_rtik_file, D=0, sloc=46:8; output: text := File#2
+ghdl_rtik_package_body, D=1, sloc=18:14: textio
+ filename: ../../src/std/v08/textio-body.vhdl
+ ghdl_rtik_type_record: time_unit is record
+  ghdl_rtik_element: val: time
+  ghdl_rtik_element: name: string (1 to 3)
+ ghdl_rtik_subtype_array: time_names_type is time_names_type (1 to 8) of time_unit
+ ghdl_rtik_constant, D=0, sloc=68:12; time_names: time_names_type := ((val => 1 fs, name => "fs "), (val => 1 fs, name => "fs "), (val => 1 fs, name => "fs "), (val => 1 fs, name => "fs "), (val => 1 fs, name => "fs "), (val => 1 fs, name => "fs "), (val => 1 fs, name => "fs "), (val => 1 fs, name => "fs "))
+ ghdl_rtik_constant, D=0, sloc=73:12; nbsp: character := ''
+ ghdl_rtik_subtype_scalar, D=0: nat32 is 0 to 2147483647
+ ghdl_rtik_subtype_array: bv4 is bit_vector (1 to 4)
+ghdl_rtik_package, D=1, sloc=56:9: std_logic_1164
+ filename: ../../src/ieee2008/std_logic_1164.vhdl
+ ghdl_rtik_type_e8: std_ulogic is ('U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-')
+ ghdl_rtik_type_array: std_ulogic_vector is array (natural range <>) of std_ulogic
+ ghdl_rtik_subtype_scalar, D=0: std_logic is std_ulogic range 'U' to '-'
+ ghdl_rtik_subtype_unbounded_array: std_logic_vector is std_ulogic_vector
+ ghdl_rtik_subtype_scalar, D=0: x01 is std_ulogic range 'X' to '1'
+ ghdl_rtik_subtype_scalar, D=0: x01z is std_ulogic range 'X' to 'Z'
+ ghdl_rtik_subtype_scalar, D=0: ux01 is std_ulogic range 'U' to '1'
+ ghdl_rtik_subtype_scalar, D=0: ux01z is std_ulogic range 'U' to 'Z'
+ghdl_rtik_package_body, D=1, sloc=54:14: std_logic_1164
+ filename: ../../src/ieee2008/std_logic_1164-body.vhdl
+ ghdl_rtik_subtype_array: stdlogic_1d is stdlogic_1d ('U' to '-') of std_ulogic
+ ghdl_rtik_subtype_array: stdlogic_table is stdlogic_table ('U' to '-', 'U' to '-') of std_ulogic
+ ghdl_rtik_constant, D=0, sloc=64:12; resolution_table: stdlogic_table := ("UUUUUUUUU", "UXXXXXXXX", "UX0X0000X", "UXX11111X", "UX01ZWLHX", "UX01WWWWX", "UX01LWLWX", "UX01HWWHX", "UXXXXXXXX")
+ ghdl_rtik_constant, D=0, sloc=100:12; and_table: stdlogic_table := ("UU0UUU0UU", "UX0XXX0XX", "000000000", "UX01XX01X", "UX0XXX0XX", "UX0XXX0XX", "000000000", "UX01XX01X", "UX0XXX0XX")
+ ghdl_rtik_constant, D=0, sloc=116:12; or_table: stdlogic_table := ("UUU1UUU1U", "UXX1XXX1X", "UX01XX01X", "111111111", "UXX1XXX1X", "UXX1XXX1X", "UX01XX01X", "111111111", "UXX1XXX1X")
+ ghdl_rtik_constant, D=0, sloc=132:12; xor_table: stdlogic_table := ("UUUUUUUUU", "UXXXXXXXX", "UX01XX01X", "UX10XX10X", "UXXXXXXXX", "UXXXXXXXX", "UX01XX01X", "UX10XX10X", "UXXXXXXXX")
+ ghdl_rtik_constant, D=0, sloc=148:12; not_table: stdlogic_1d := "UX10XX10X"
+ ghdl_rtik_subtype_array: logic_x01_table is logic_x01_table ('U' to '-') of x01
+ ghdl_rtik_subtype_array: logic_x01z_table is logic_x01z_table ('U' to '-') of x01z
+ ghdl_rtik_subtype_array: logic_ux01_table is logic_ux01_table ('U' to '-') of ux01
+ ghdl_rtik_constant, D=0, sloc=653:12; cvt_to_x01: logic_x01_table := ('X', 'X', '0', '1', 'X', 'X', '0', '1', 'X')
+ ghdl_rtik_constant, D=0, sloc=676:12; cvt_to_x01z: logic_x01z_table := ('X', 'X', '0', '1', 'Z', 'X', '0', '1', 'X')
+ ghdl_rtik_constant, D=0, sloc=699:12; cvt_to_ux01: logic_ux01_table := ('U', 'X', '0', '1', 'X', 'X', '0', '1', 'X')
+ ghdl_rtik_type_e8: mvl9plus is ('U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-', error)
+ ghdl_rtik_subtype_array: char_indexed_by_mvl9 is char_indexed_by_mvl9 ('U' to '-') of character
+ ghdl_rtik_subtype_array: mvl9_indexed_by_char is mvl9_indexed_by_char (nul to '') of std_ulogic
+ ghdl_rtik_subtype_array: mvl9plus_indexed_by_char is mvl9plus_indexed_by_char (nul to '') of mvl9plus
+ ghdl_rtik_constant, D=0, sloc=1097:12; mvl9_to_char: char_indexed_by_mvl9 := "UX01ZWLH-"
+ ghdl_rtik_constant, D=0, sloc=1098:12; char_to_mvl9: mvl9_indexed_by_char := "UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU-UU01UUUUUUUUUUUUUUUUUUUUUUHUUULUUUUUUUUUUWXUZUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU"
+ ghdl_rtik_constant, D=0, sloc=1101:12; char_to_mvl9plus: mvl9plus_indexed_by_char := error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & "-" & error & error & "01" & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & "H" & error & error & error & "L" & error & error & error & error & error & error & error & error & "U" & error & "WX" & error & "Z" & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error & error
+ ghdl_rtik_constant, D=0, sloc=1105:12; nbsp: character := ''
+ghdl_rtik_package, D=1, sloc=69:9: numeric_std
+ filename: ../../src/ieee2008/numeric_std.vhdl
+ ghdl_rtik_constant, D=0, sloc=70:12; copyrightnotice: string (1 to 43) := "Copyright  2008 IEEE. All rights reserved."
+ ghdl_rtik_type_array: unresolved_unsigned is array (natural range <>) of std_ulogic
+ ghdl_rtik_type_array: unresolved_signed is array (natural range <>) of std_ulogic
+ ghdl_rtik_subtype_alias: u_unsigned is unresolved_unsigned
+ ghdl_rtik_subtype_alias: u_signed is unresolved_signed
+ ghdl_rtik_subtype_unbounded_array: unsigned is unresolved_unsigned
+ ghdl_rtik_subtype_unbounded_array: signed is unresolved_signed
+ghdl_rtik_package_body, D=1, sloc=65:14: numeric_std
+ filename: ../../src/ieee2008/numeric_std-body.vhdl
+ ghdl_rtik_constant, D=0, sloc=69:12; nau: unresolved_unsigned (0 downto 1) := 
+ ghdl_rtik_constant, D=0, sloc=70:12; nas: unresolved_signed (0 downto 1) := 
+ ghdl_rtik_constant, D=0, sloc=74:12; no_warning: boolean := false
+ ghdl_rtik_subtype_array: boolean_table is boolean_table ('U' to '-', 'U' to '-') of boolean
+ ghdl_rtik_constant, D=0, sloc=3665:12; match_table: boolean_table := (false & false & false & false & false & false & false & false & true, false & false & false & false & false & false & false & false & true, false & false & true & false & false & false & true & false & true, false & false & false & true & false & false & false & true & true, false & false & false & false & false & false & false & false & true, false & false & false & false & false & false & false & false & true, false & false & true & false & false & false & true & false & true, false & false & false & true & false & false & false & true & true, true & true & true & true & true & true & true & true & true)
+ghdl_rtik_architecture, D=1, sloc=23:14: structural
+ filename: corpus/config_zoo/checksum.vhd
+ ghdl_rtik_entity, D=1, sloc=5:8: checksum
+  filename: corpus/config_zoo/checksum.vhd
+  ghdl_rtik_generic, D=1, sloc=7:5; width: positive := 12
+  ghdl_rtik_generic, D=1, sloc=8:5; stages: positive := 4
+  ghdl_rtik_port, D=1, sloc=11:5; clk: std_ulogic := 'U'
+  ghdl_rtik_port, D=1, sloc=12:5; rst: std_ulogic := 'U'
+  ghdl_rtik_port, D=1, sloc=13:5; din: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+  ghdl_rtik_port, D=1, sloc=14:5; dout: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+  ghdl_rtik_port, D=1, sloc=15:5; parity: std_ulogic := 'U'
+  ghdl_rtik_port, D=1, sloc=16:5; zero: std_ulogic := 'U'
+  ghdl_rtik_port, D=1, sloc=17:5; sign: std_ulogic := 'U'
+  ghdl_rtik_port, D=1, sloc=18:5; low: std_ulogic_vector (1 downto 0) := "UU"
+  ghdl_rtik_port, D=1, sloc=19:5; tally: natural := 0
+ ghdl_rtik_component, D=2: adder
+ ghdl_rtik_component, D=2: pipe_reg
+ ghdl_rtik_component, D=2: parity_gen
+ ghdl_rtik_component, D=2: status_flags
+ ghdl_rtik_component, D=2: carry_counter
+ ghdl_rtik_subtype_array: word_t is std_ulogic_vector (11 downto 0)
+ ghdl_rtik_subtype_array: stage_array is stage_array (0 to 4) of unresolved_unsigned (11 downto 0)
+ ghdl_rtik_signal, D=1, sloc=84:10; acc: stage_array := ("UUUUUUUUUUUU", "UUUUUUUUUUUU", "UUUUUUUUUUUU", "UUUUUUUUUUUU", "UUUUUUUUUUUU")
+ ghdl_rtik_signal, D=1, sloc=85:10; carry: std_ulogic_vector (1 to 4) := "UUUU"
+ ghdl_rtik_signal, D=1, sloc=86:10; any_cy: std_ulogic := 'U'
+ ghdl_rtik_signal, D=1, sloc=87:10; result: word_t := "UUUUUUUUUUUU"
+ ghdl_rtik_process, D=2, sloc=89:3: P0
+ ghdl_rtik_subtype_scalar, D=1: <anonymous> is integer range 1 to 4
+ ghdl_rtik_for_generate, D=2, sloc=91:3: stage
+  ghdl_rtik_generate_body, D=3, sloc=92:5: 
+   ghdl_rtik_iterator, D=3, sloc=91:15; i: integer range 1 to 4 := 1
+   ghdl_rtik_signal, D=3, sloc=92:12; sum: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+   ghdl_rtik_instance, sloc=94:5: add
+    ghdl_rtik_component: adder
+     ghdl_rtik_generic, D=2, sloc=25:14; width: positive := 12
+     ghdl_rtik_port, D=2, sloc=27:7; a: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=27:10; b: unresolved_unsigned (11 downto 0) := "000000110000"
+     ghdl_rtik_port, D=2, sloc=28:7; cin: std_ulogic := '0'
+     ghdl_rtik_port, D=2, sloc=29:7; sum: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=30:7; cout: std_ulogic := 'U'
+      ghdl_rtik_architecture, D=1, sloc=29:14: lookahead
+       filename: corpus/config_zoo/parts.vhd
+       ghdl_rtik_entity, D=1, sloc=5:8: adder
+        filename: corpus/config_zoo/parts.vhd
+        ghdl_rtik_generic, D=1, sloc=6:12; width: positive := 12
+        ghdl_rtik_port, D=1, sloc=8:5; a: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=8:8; b: unresolved_unsigned (11 downto 0) := "000000110000"
+        ghdl_rtik_port, D=1, sloc=9:5; cin: std_ulogic := '0'
+        ghdl_rtik_port, D=1, sloc=10:5; sum: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=11:5; cout: std_ulogic := 'U'
+       ghdl_rtik_signal, D=1, sloc=30:10; full: unresolved_unsigned (12 downto 0) := "UUUUUUUUUUUUU"
+       ghdl_rtik_process, D=2, sloc=32:3: P0
+       ghdl_rtik_process, D=2, sloc=33:3: P1
+       ghdl_rtik_process, D=2, sloc=34:3: P2
+   ghdl_rtik_instance, sloc=98:5: reg
+    ghdl_rtik_component: pipe_reg
+     ghdl_rtik_generic, D=2, sloc=36:7; width: positive := 12
+     ghdl_rtik_generic, D=2, sloc=37:7; reset_value: natural := 1
+     ghdl_rtik_port, D=2, sloc=40:7; clk: std_ulogic := 'U'
+     ghdl_rtik_port, D=2, sloc=40:12; rst: std_ulogic := 'U'
+     ghdl_rtik_port, D=2, sloc=41:7; d: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=42:7; q: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+      ghdl_rtik_architecture, D=1, sloc=80:14: rtl
+       filename: corpus/config_zoo/parts.vhd
+       ghdl_rtik_entity, D=1, sloc=68:8: pipe_reg
+        filename: corpus/config_zoo/parts.vhd
+        ghdl_rtik_generic, D=1, sloc=70:5; width: positive := 12
+        ghdl_rtik_generic, D=1, sloc=71:5; reset_value: natural := 1
+        ghdl_rtik_port, D=1, sloc=74:5; clk: std_ulogic := 'U'
+        ghdl_rtik_port, D=1, sloc=74:10; rst: std_ulogic := 'U'
+        ghdl_rtik_port, D=1, sloc=75:5; d: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=76:5; q: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+       ghdl_rtik_process, D=2, sloc=82:3: P0
+  ghdl_rtik_generate_body, D=3, sloc=92:5: 
+   ghdl_rtik_iterator, D=3, sloc=91:15; i: integer range 1 to 4 := 2
+   ghdl_rtik_signal, D=3, sloc=92:12; sum: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+   ghdl_rtik_instance, sloc=94:5: add
+    ghdl_rtik_component: adder
+     ghdl_rtik_generic, D=2, sloc=25:14; width: positive := 12
+     ghdl_rtik_port, D=2, sloc=27:7; a: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=27:10; b: unresolved_unsigned (11 downto 0) := "000001010101"
+     ghdl_rtik_port, D=2, sloc=28:7; cin: std_ulogic := '0'
+     ghdl_rtik_port, D=2, sloc=29:7; sum: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=30:7; cout: std_ulogic := 'U'
+      ghdl_rtik_architecture, D=1, sloc=50:14: gates
+       filename: corpus/config_zoo/parts.vhd
+       ghdl_rtik_entity, D=1, sloc=40:8: adder_rev
+        filename: corpus/config_zoo/parts.vhd
+        ghdl_rtik_generic, D=1, sloc=41:12; n: positive := 12
+        ghdl_rtik_port, D=1, sloc=43:5; x: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=43:8; y: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=44:5; carry_in: std_ulogic := '0'
+        ghdl_rtik_port, D=1, sloc=45:5; total: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=46:5; carry_out: std_ulogic := 'U'
+       ghdl_rtik_signal, D=1, sloc=51:10; g: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+       ghdl_rtik_signal, D=1, sloc=51:13; p: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+       ghdl_rtik_signal, D=1, sloc=52:10; c: std_ulogic_vector (12 downto 0) := "UUUUUUUUUUUUU"
+       ghdl_rtik_process, D=2, sloc=54:3: P0
+       ghdl_rtik_process, D=2, sloc=55:3: P1
+       ghdl_rtik_process, D=2, sloc=56:3: P2
+       ghdl_rtik_subtype_scalar, D=1: <anonymous> is integer range 0 to 11
+       ghdl_rtik_for_generate, D=2, sloc=57:3: carries
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 0
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 1
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 2
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 3
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 4
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 5
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 6
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 7
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 8
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 9
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 10
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 11
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+       ghdl_rtik_process, D=2, sloc=60:3: P3
+       ghdl_rtik_process, D=2, sloc=61:3: P4
+   ghdl_rtik_instance, sloc=98:5: reg
+    ghdl_rtik_component: pipe_reg
+     ghdl_rtik_generic, D=2, sloc=36:7; width: positive := 12
+     ghdl_rtik_generic, D=2, sloc=37:7; reset_value: natural := 2
+     ghdl_rtik_port, D=2, sloc=40:7; clk: std_ulogic := 'U'
+     ghdl_rtik_port, D=2, sloc=40:12; rst: std_ulogic := 'U'
+     ghdl_rtik_port, D=2, sloc=41:7; d: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=42:7; q: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+      ghdl_rtik_architecture, D=1, sloc=80:14: rtl
+       filename: corpus/config_zoo/parts.vhd
+       ghdl_rtik_entity, D=1, sloc=68:8: pipe_reg
+        filename: corpus/config_zoo/parts.vhd
+        ghdl_rtik_generic, D=1, sloc=70:5; width: positive := 12
+        ghdl_rtik_generic, D=1, sloc=71:5; reset_value: natural := 2
+        ghdl_rtik_port, D=1, sloc=74:5; clk: std_ulogic := 'U'
+        ghdl_rtik_port, D=1, sloc=74:10; rst: std_ulogic := 'U'
+        ghdl_rtik_port, D=1, sloc=75:5; d: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=76:5; q: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+       ghdl_rtik_process, D=2, sloc=82:3: P0
+  ghdl_rtik_generate_body, D=3, sloc=92:5: 
+   ghdl_rtik_iterator, D=3, sloc=91:15; i: integer range 1 to 4 := 3
+   ghdl_rtik_signal, D=3, sloc=92:12; sum: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+   ghdl_rtik_instance, sloc=94:5: add
+    ghdl_rtik_component: adder
+     ghdl_rtik_generic, D=2, sloc=25:14; width: positive := 12
+     ghdl_rtik_port, D=2, sloc=27:7; a: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=27:10; b: unresolved_unsigned (11 downto 0) := "000001111010"
+     ghdl_rtik_port, D=2, sloc=28:7; cin: std_ulogic := '0'
+     ghdl_rtik_port, D=2, sloc=29:7; sum: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=30:7; cout: std_ulogic := 'U'
+      ghdl_rtik_architecture, D=1, sloc=50:14: gates
+       filename: corpus/config_zoo/parts.vhd
+       ghdl_rtik_entity, D=1, sloc=40:8: adder_rev
+        filename: corpus/config_zoo/parts.vhd
+        ghdl_rtik_generic, D=1, sloc=41:12; n: positive := 12
+        ghdl_rtik_port, D=1, sloc=43:5; x: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=43:8; y: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=44:5; carry_in: std_ulogic := '0'
+        ghdl_rtik_port, D=1, sloc=45:5; total: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=46:5; carry_out: std_ulogic := 'U'
+       ghdl_rtik_signal, D=1, sloc=51:10; g: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+       ghdl_rtik_signal, D=1, sloc=51:13; p: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+       ghdl_rtik_signal, D=1, sloc=52:10; c: std_ulogic_vector (12 downto 0) := "UUUUUUUUUUUUU"
+       ghdl_rtik_process, D=2, sloc=54:3: P0
+       ghdl_rtik_process, D=2, sloc=55:3: P1
+       ghdl_rtik_process, D=2, sloc=56:3: P2
+       ghdl_rtik_subtype_scalar, D=1: <anonymous> is integer range 0 to 11
+       ghdl_rtik_for_generate, D=2, sloc=57:3: carries
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 0
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 1
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 2
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 3
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 4
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 5
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 6
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 7
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 8
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 9
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 10
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+        ghdl_rtik_generate_body, D=3, sloc=58:5: 
+         ghdl_rtik_iterator, D=3, sloc=57:17; i: integer range 0 to 11 := 11
+         ghdl_rtik_process, D=4, sloc=58:5: P0
+       ghdl_rtik_process, D=2, sloc=60:3: P3
+       ghdl_rtik_process, D=2, sloc=61:3: P4
+   ghdl_rtik_instance, sloc=98:5: reg
+    ghdl_rtik_component: pipe_reg
+     ghdl_rtik_generic, D=2, sloc=36:7; width: positive := 12
+     ghdl_rtik_generic, D=2, sloc=37:7; reset_value: natural := 3
+     ghdl_rtik_port, D=2, sloc=40:7; clk: std_ulogic := 'U'
+     ghdl_rtik_port, D=2, sloc=40:12; rst: std_ulogic := 'U'
+     ghdl_rtik_port, D=2, sloc=41:7; d: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=42:7; q: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+      ghdl_rtik_architecture, D=1, sloc=80:14: rtl
+       filename: corpus/config_zoo/parts.vhd
+       ghdl_rtik_entity, D=1, sloc=68:8: pipe_reg
+        filename: corpus/config_zoo/parts.vhd
+        ghdl_rtik_generic, D=1, sloc=70:5; width: positive := 12
+        ghdl_rtik_generic, D=1, sloc=71:5; reset_value: natural := 3
+        ghdl_rtik_port, D=1, sloc=74:5; clk: std_ulogic := 'U'
+        ghdl_rtik_port, D=1, sloc=74:10; rst: std_ulogic := 'U'
+        ghdl_rtik_port, D=1, sloc=75:5; d: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=76:5; q: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+       ghdl_rtik_process, D=2, sloc=82:3: P0
+  ghdl_rtik_generate_body, D=3, sloc=92:5: 
+   ghdl_rtik_iterator, D=3, sloc=91:15; i: integer range 1 to 4 := 4
+   ghdl_rtik_signal, D=3, sloc=92:12; sum: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+   ghdl_rtik_instance, sloc=94:5: add
+    ghdl_rtik_component: adder
+     ghdl_rtik_generic, D=2, sloc=25:14; width: positive := 12
+     ghdl_rtik_port, D=2, sloc=27:7; a: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=27:10; b: unresolved_unsigned (11 downto 0) := "000010011111"
+     ghdl_rtik_port, D=2, sloc=28:7; cin: std_ulogic := '0'
+     ghdl_rtik_port, D=2, sloc=29:7; sum: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=30:7; cout: std_ulogic := 'U'
+      ghdl_rtik_architecture, D=1, sloc=15:14: ripple
+       filename: corpus/config_zoo/parts.vhd
+       ghdl_rtik_entity, D=1, sloc=5:8: adder
+        filename: corpus/config_zoo/parts.vhd
+        ghdl_rtik_generic, D=1, sloc=6:12; width: positive := 12
+        ghdl_rtik_port, D=1, sloc=8:5; a: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=8:8; b: unresolved_unsigned (11 downto 0) := "000010011111"
+        ghdl_rtik_port, D=1, sloc=9:5; cin: std_ulogic := '0'
+        ghdl_rtik_port, D=1, sloc=10:5; sum: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=11:5; cout: std_ulogic := 'U'
+       ghdl_rtik_process, D=2, sloc=17:3: chain
+        ghdl_rtik_variable, D=2, sloc=18:14; carry: std_ulogic := 'U'
+   ghdl_rtik_instance, sloc=98:5: reg
+    ghdl_rtik_component: pipe_reg
+     ghdl_rtik_generic, D=2, sloc=36:7; width: positive := 12
+     ghdl_rtik_generic, D=2, sloc=37:7; reset_value: natural := 4
+     ghdl_rtik_port, D=2, sloc=40:7; clk: std_ulogic := 'U'
+     ghdl_rtik_port, D=2, sloc=40:12; rst: std_ulogic := 'U'
+     ghdl_rtik_port, D=2, sloc=41:7; d: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+     ghdl_rtik_port, D=2, sloc=42:7; q: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+      ghdl_rtik_architecture, D=1, sloc=80:14: rtl
+       filename: corpus/config_zoo/parts.vhd
+       ghdl_rtik_entity, D=1, sloc=68:8: pipe_reg
+        filename: corpus/config_zoo/parts.vhd
+        ghdl_rtik_generic, D=1, sloc=70:5; width: positive := 12
+        ghdl_rtik_generic, D=1, sloc=71:5; reset_value: natural := 4
+        ghdl_rtik_port, D=1, sloc=74:5; clk: std_ulogic := 'U'
+        ghdl_rtik_port, D=1, sloc=74:10; rst: std_ulogic := 'U'
+        ghdl_rtik_port, D=1, sloc=75:5; d: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+        ghdl_rtik_port, D=1, sloc=76:5; q: unresolved_unsigned (11 downto 0) := "UUUUUUUUUUUU"
+       ghdl_rtik_process, D=2, sloc=82:3: P0
+ ghdl_rtik_process, D=2, sloc=103:3: P1
+ ghdl_rtik_instance, sloc=105:3: par
+  ghdl_rtik_component: parity_gen
+   ghdl_rtik_port, D=2, sloc=48:7; data: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+   ghdl_rtik_port, D=2, sloc=49:7; p: std_ulogic := 'U'
+    ghdl_rtik_architecture, D=1, sloc=100:14: even
+     filename: corpus/config_zoo/parts.vhd
+     ghdl_rtik_entity, D=1, sloc=93:8: parity_gen
+      filename: corpus/config_zoo/parts.vhd
+      ghdl_rtik_port, D=1, sloc=95:5; data: std_ulogic_vector (11 downto 0) := "UUUUUUUUUUUU"
+      ghdl_rtik_port, D=1, sloc=96:5; p: std_ulogic := 'U'
+     ghdl_rtik_process, D=2, sloc=102:3: P0
+ ghdl_rtik_block, D=2, sloc=107:3: post
+  ghdl_rtik_instance, sloc=109:5: flagger
+   ghdl_rtik_component: status_flags
+    ghdl_rtik_port, D=2, sloc=55:7; value: unsigned := "UUUUUUUUUUUU"
+    ghdl_rtik_port, D=2, sloc=56:7; flags: std_ulogic_vector (3 downto 0) := "UUUU"
+     ghdl_rtik_architecture, D=1, sloc=121:14: rtl
+      filename: corpus/config_zoo/parts.vhd
+      ghdl_rtik_entity, D=1, sloc=114:8: status_flags
+       filename: corpus/config_zoo/parts.vhd
+       ghdl_rtik_port, D=1, sloc=116:5; value: unsigned := "UUUUUUUUUUUU"
+       ghdl_rtik_port, D=1, sloc=117:5; flags: std_ulogic_vector (3 downto 0) := "UUUU"
+      ghdl_rtik_alias ? 
+      ghdl_rtik_process, D=2, sloc=124:3: P0
+      ghdl_rtik_process, D=2, sloc=125:3: P1
+      ghdl_rtik_process, D=2, sloc=126:3: P2
+  ghdl_rtik_instance, sloc=117:5: counter
+   ghdl_rtik_component: carry_counter
+    ghdl_rtik_generic, D=2, sloc=61:14; width: positive := 24
+    ghdl_rtik_port, D=2, sloc=63:7; clk: std_ulogic := 'U'
+    ghdl_rtik_port, D=2, sloc=63:12; rst: std_ulogic := 'U'
+    ghdl_rtik_port, D=2, sloc=64:7; carry: std_ulogic := 'U'
+    ghdl_rtik_port, D=2, sloc=65:7; count: unresolved_unsigned (23 downto 0) := "UUUUUUUUUUUUUUUUUUUUUUUU"
+     ghdl_rtik_architecture, D=1, sloc=139:14: rtl
+      filename: corpus/config_zoo/checksum.vhd
+      ghdl_rtik_entity, D=1, sloc=130:8: carry_counter
+       filename: corpus/config_zoo/checksum.vhd
+       ghdl_rtik_generic, D=1, sloc=131:12; width: positive := 24
+       ghdl_rtik_port, D=1, sloc=133:5; clk: std_ulogic := 'U'
+       ghdl_rtik_port, D=1, sloc=133:10; rst: std_ulogic := 'U'
+       ghdl_rtik_port, D=1, sloc=134:5; carry: std_ulogic := 'U'
+       ghdl_rtik_port, D=1, sloc=135:5; count: unresolved_unsigned (23 downto 0) := "UUUUUUUUUUUUUUUUUUUUUUUU"
+      ghdl_rtik_signal, D=1, sloc=140:10; n: unresolved_unsigned (23 downto 0) := "UUUUUUUUUUUUUUUUUUUUUUUU"
+      ghdl_rtik_process, D=2, sloc=142:3: P0
+      ghdl_rtik_process, D=2, sloc=152:3: P1
+ ghdl_rtik_process, D=2, sloc=122:3: P2
+ ghdl_rtik_process, D=2, sloc=123:3: P3
+corpus/config_zoo/checksum.vhd:81:12:warning: metavalue detected, returning 0
+    return to_integer(v);
+           ^
+ghdl:info: simulation stopped by --stop-time @0ms

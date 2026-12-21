@@ -1,0 +1,68 @@
+entity WORK.PROBE_TOP.elab is
+end entity;
+
+architecture elab of WORK.PROBE_TOP.elab is
+begin
+  PROBE_TOP: block is
+    -- Instance WORK.PROBE_TOP
+    signal V : BIT_VECTOR(3 downto 0);
+    signal X : BIT;
+  begin
+    DE: block is
+      generic (
+        constant R : in REAL := 0.000000;
+        constant R2 : in REAL := 0.123457;
+        constant R3 : in REAL := 10000000000.000000;
+        constant T : in TIME := 5000000 FS;
+        constant S : in STRING := "xy";
+        constant N : in INTEGER := 1 );
+      generic map (1.500000, 0.123457, 10000000000.000000, 2000000000 FS, open, 1);
+      port ( signal D : in BIT_VECTOR(3 downto 0) );
+      port map (V);
+      -- Instance WORK.PROBE_TOP.DE
+      signal STR : STRING(1 to 3);
+      signal RTS : STRING(3 downto 1);
+      signal SC : INTEGER range 0 to 9;
+      signal PA : PAIR_ARRAY(0 to 1);
+      signal O : OUTER;
+    begin
+    end block;
+
+    DF: block is
+      generic (
+        constant R : in REAL := 0.000000;
+        constant R2 : in REAL := 0.123457;
+        constant R3 : in REAL := 10000000000.000000;
+        constant T : in TIME := 5000000 FS;
+        constant S : in STRING := "xy";
+        constant N : in INTEGER := 1 );
+      generic map (0.000000, 0.123457, 10000000000.000000, 5000000 FS, open, 1);
+      port ( signal D : in BIT_VECTOR(3 downto 0) );
+      port map (V);
+      -- Instance WORK.PROBE_TOP.DF
+      signal STR : STRING(1 to 3);
+      signal RTS : STRING(3 downto 1);
+      signal SC : INTEGER range 0 to 9;
+      signal PA : PAIR_ARRAY(0 to 1);
+      signal O : OUTER;
+    begin
+    end block;
+
+    UM: block is
+      port ( signal X : in BIT );
+      port map (X);
+      -- Scope WORK.PROBE_TOP.UM
+    begin
+    end block;
+
+    BLK: block is
+      generic ( constant BG : in INTEGER := 3 );
+      generic map (4);
+      port ( signal BP : in BIT );
+      port map (X);
+      -- Block WORK.PROBE_TOP.BLK
+    begin
+    end block;
+  end block;
+end architecture;
+

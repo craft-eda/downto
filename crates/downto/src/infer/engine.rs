@@ -886,7 +886,12 @@ impl<'a> Engine<'a> {
                 .get(f.scope.region.0 as usize)
                 .copied()
                 .unwrap_or(f.scope.region);
-            for (d, s) in &t.shapes {
+            let bodies = t.bodies.get(name).map_or(&[][..], Vec::as_slice);
+            if !bodies.is_empty() {
+                self.db.note_steps("restored body candidate", bodies.len());
+            }
+            for d in bodies {
+                let Some(s) = t.shapes.get(d) else { continue };
                 if !s.body || !shapes.contains(&(s.function, s.params.clone())) {
                     continue;
                 }

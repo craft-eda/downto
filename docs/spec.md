@@ -152,7 +152,7 @@ Every subprogram declaration, deferred constant, incomplete type and protected t
 
 Each root cause is reported once, at the use. A second non-overloadable declaration of a name in a region is reported there (DT0208) and not exported, so its uses elsewhere are not ambiguous. A package instance whose uninstantiated package does not resolve exports nothing, and names selected from it or made visible by using it are not reported again. A port or generic map of a package named where an entity is expected, and WORK named in a context declaration, are reported once by the unit index. An entity made potentially visible by `use L.all` and a component of the same name made potentially visible by another use clause hide each other (LRM 12.4 c; GHDL 6.1.0 agrees, NVC 1.23.1 prefers the component). A name that cannot be resolved resolves nothing that depends on it without further diagnostics. A unit that needs its own declarations through a name, such as `work.p.c` inside package `p`, and design units or aliases whose resolution needs each other are circular dependencies (DT0211), reported once per cycle unless the unit index already reported it; units that refer to each other only through bodies are legal.
 
-`downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...` prints, for every host unit sorted as by `downto hir`, one line per name use in source order: `START..END name -> TEXT`, where TEXT is `lib.unit.path.name@kind` for one declaration (a declaration seen through a package instance prints the instance's path in place of the package's; `[n]` marks the n-th of several declarations of the name in one region; predefined operations print `lib.pkg.op(type)@implicit`), `overloaded(n)` for a set of n candidates that stay visible after narrowing (listed below it with `--candidates`), `deferred(field)`, `deferred(choice)` or `deferred(external)` for names left to later stages (a selected suffix of an object or call, a simple-name aggregate choice, an external name's object path), `formal` for a formal left to the type stage, `predefined-attribute`, or `unresolved`. Paths and sources are read as by `downto units`. Lexical, syntax, index, lowering and resolution diagnostics go to stderr sorted by path, position and code, and make the exit status 1. Diagnostics inside bundled units are not listed. Every corpus design and the bundled STD and IEEE units resolve with no unresolved name and no diagnostic. Every case of the reject corpus staged at name resolution is rejected with a diagnostic on its defect line or on a site its manifest records (`site PATH LINE`), and every twin resolves without one. Each region indexes which of its use clauses can make each name visible, so a unit using many distinct packages resolves in time near-linear in their number, and each region indexes what its aliases implicitly alias in chunks, so a chain of aliases resolves in linear time. The bind gate also requires every twin of every stage to resolve without a diagnostic, at most one diagnostic for each bind case except two cases with two genuine errors, and the disputed cases that name resolution rules on to be rejected at their defect lines.
+`downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...` prints, for every host unit sorted as by `downto hir`, one line per name use in source order: `START..END name -> TEXT`, where TEXT is `lib.unit.path.name@kind` for one declaration (a declaration seen through a package instance prints the instance's path in place of the package's; `[n]` marks the n-th of several declarations of the name in one region; predefined operations print `lib.pkg.op(type)@implicit`), `overloaded(n)` for a set of n candidates that stay visible after narrowing (listed below it with `--candidates`), `deferred(field)`, `deferred(choice)` or `deferred(external)` for names left to later stages (a selected suffix of an object or call, a simple-name aggregate choice, an external name's object path), `formal` for a formal left to the type stage, `predefined-attribute`, or `unresolved`. Paths and sources are read as by `downto units`. Lexical, syntax, index, lowering and resolution diagnostics go to stderr sorted by path, position and code, and make the exit status 1. Diagnostics inside bundled units are not listed. Every corpus design and the bundled STD and IEEE units resolve with no unresolved name and no diagnostic. Every case of the reject corpus staged at name resolution is rejected with a diagnostic on its defect line or on a site its manifest records (`site PATH LINE`), and every twin resolves without one. Each region indexes which of its use clauses can make each name visible, so a unit using many distinct packages resolves in time near-linear in their number, and each region indexes what its aliases implicitly alias in chunks, so a chain of aliases resolves in linear time. Each name table also indexes the attribute specifications of its regions by attribute and entity, and its subprogram bodies by designator; a name selected from a package instance is looked up in the exports of the uninstantiated package instead of a copy of them; and a syntax node with many children finds the child containing a range by binary search. So an attribute name, the pairing of a specification with its body and the search for bodies without a specification do not scan the other declarations of the region, a report target is located in logarithmic time in the width of each node on its path, and selecting a name from an instance costs nothing per declaration of its package. Other shapes are not yet linear: one enumeration type with many literals, and many overloads of one designator. Following the [fast hasher decision](decisions/0029-fast-hasher.md), maps that binding and typing only look up use a fixed-seed hasher that does not resist keys crafted to collide. The bind gate also requires every twin of every stage to resolve without a diagnostic, at most one diagnostic for each bind case except two cases with two genuine errors, and the disputed cases that name resolution rules on to be rejected at their defect lines.
 
 | Code | Meaning |
 |---|---|
@@ -340,3 +340,56 @@ Use native Rust tests, shared Craft Lit fixtures and selected UI snapshots. Pres
 For edit sequences compare normalized results with fresh compilation after every edit. Repeat with different worker counts, source permutations in unordered mode, specialization sharing off and intrinsics off. Fuzz malformed inputs and minimize regressions. Test a browser-compatible build and each supported native platform.
 
 Track single-core throughput, peak memory, allocations, incremental latency, cold and warm timings and parallel efficiency. Report tool revisions, corpus hash, hardware, thread budget and library preparation costs. Start with small synthetic cases and two available real designs once identified. Optimize 8–16 cores first and measure scaling to larger machines. Set regression thresholds only after baseline variance is known.
+
+### Conformance boundary
+
+Following the [hierarchy facts decision](decisions/0030-tool-hierarchy-facts.md), the conform stage compares elaborated designs as sorted lines of facts. Each line is one of the following:
+
+- `scope PATH`
+- `instance PATH ENTITY(ARCH)`, or `instance PATH unbound`
+- `alternative PATH LABEL`
+- `generic PATH NAME VALUE`
+- `port PATH NAME MODE`
+- `signal PATH NAME`
+- `bounds PATH NAME BOUNDS`
+
+PATH is built from the labels and generate parameter values, as LRM 14.5.3 and 16.2.5 define it: `:root:label:gen(value)`, with the generate statement label for an if or case generate block. Basic identifiers are in lower case. Extended identifiers keep their case in paths, names and values, because they are distinct by case (LRM 15.4.3). An unbound component instance creates no block (LRM 14.5.4). It has no `scope` line and no ports, only the `unbound` line, which is downto's own convention. When one side lacks that line, the comparison counts it as unknown, not as a disagreement.
+
+VALUE is one of the following:
+
+- an integer, enumeration literal, character literal or string literal;
+- a physical value as `N unit` in the primary unit;
+- `?` for a real, which neither tool prints exactly;
+- `?` for a string with a quotation mark inside, which both tools print undoubled;
+- `?` for a negative number without a unit from NVC, unless the generic is of type INTEGER, because NVC prints negative physical values without their unit;
+- `?` for every generic of an NVC instance whose printed generic map does not split in only one way, because NVC prints doubled quotation marks in strings and doubled backslashes in extended identifiers undoubled;
+- `?` for any other composite value.
+
+BOUNDS is one of the following:
+
+- `-` for a scalar;
+- `record` for a record;
+- one parenthesised group of index ranges per array level, followed by `record` when the elements are records, as in `(0 to 1)record`.
+
+A field a source does not give is `?`. A fact that is `?` on either side, or on both, counts as unknown and never as agreement.
+
+`cargo xtask tool-facts DESIGN [N]` extracts these facts for the Nth top of a corpus design from pinned NVC and GHDL. It compares them line by line (`=` same, `?` unknown on one side, `!` different, `<` and `>` one-sided). It writes the raw tool outputs to `target/tool-facts/DESIGN-N/`, which it empties first. Unit tests check the normaliser on recorded output of both tools. downto's elaboration dump will print the same form and be compared with both tools. Each disagreement goes to standards review with the clause, and agreement with one tool is never taken as a ruling. NVC 1.23.1 cannot write the VCD of a design that has no signals, so `tool-facts` fails for such a top. NVC prints a signal `\a\\b\` as `\a\b\`, so the facts of such a name are one-sided.
+
+NVC gives generic values only for literal actuals, literal defaults and the top's overrides. The next step reads NVC's other generic values through a generated wrapper, in two elaborations of each top:
+
+- The first elaboration gives the hierarchy.
+- The second elaborates a wrapper that instantiates the top and reports each generic through an external name (LRM 8.7) of the generic's declared subtype.
+
+Both tools support this. It uses no foreign interface and does not modify the design. A generic whose type is declared inside an architecture cannot be named from the wrapper and stays unknown.
+
+Known limits:
+
+- Processes, drivers, library names, the generics and ports of block statement headers, and the ranges of integer and enumeration signals are not compared.
+- NVC gives no bounds for arrays of records. It also gives none for objects whose paths differ only in the case of an extended identifier, because its VCD writes all names in lower case.
+- NVC's export relies on a dump documented nowhere and on a coverage schema it may change.
+- Both tools run each design to time 0 and must exit with status 0.
+- Some NVC deviations from the standard show up as one-sided or different facts:
+  - per-value generate configurations, and configurations of an if generate alternative applied to the first alternative's block (LRM 3.4.2);
+  - if and case generate blocks named or dropped against LRM 14.5.3;
+  - enumeration generate indices given as positions (LRM 16.2.5).
+- GHDL's RTI dump has export limits rather than deviations: it gives no bounds for ports of unconstrained types, which are then unknown, and it shows the base type of a resolved subtype.

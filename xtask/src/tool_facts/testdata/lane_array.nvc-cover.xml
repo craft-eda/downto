@@ -1,0 +1,270 @@
+<?xml version="1.0"?>
+<scope name="WORK">
+  <scope name="LANE_ARRAY" block_name="LANE_ARRAY-STRUCTURAL" file="corpus/generate_zoo/rotator.vhd" line="87">
+    <scope name="LANE(0)" block_name="LANE" line="90">
+      <scope name="UNIT" block_name="ROTATOR-RTL" line="95">
+        <scope name="LOG_IMPL" block_name="IMPL" line="28">
+          <scope name="_P0" line="29">
+            <scope name="_S0">
+              <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL._P0._S0" data="1"/>
+            </scope>
+          </scope>
+          <scope name="_P1" line="35">
+            <scope name="_S0">
+              <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL._P1._S0" data="1"/>
+            </scope>
+          </scope>
+          <scope name="LEVEL(0)" block_name="LEVEL" line="30">
+            <scope name="BITS(0)" block_name="BITS" line="31">
+              <scope name="_P0" line="32">
+                <scope name="_S0">
+                  <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(0)._P0._S0" data="1"/>
+                  <scope name="_B0">
+                    <scope name="_S0">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(0)._P0._S0._B0._S0" data="0"/>
+                    </scope>
+                  </scope>
+                  <scope name="_B1">
+                    <scope name="_S0" file="corpus/generate_zoo/rotator.vhd" line="32">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(0)._P0._S0._B1._S0" data="1"/>
+                    </scope>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+            <scope name="BITS(1)" block_name="BITS" line="31">
+              <scope name="_P0" line="32">
+                <scope name="_S0">
+                  <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(1)._P0._S0" data="1"/>
+                  <scope name="_B0">
+                    <scope name="_S0">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(1)._P0._S0._B0._S0" data="0"/>
+                    </scope>
+                  </scope>
+                  <scope name="_B1">
+                    <scope name="_S0" file="corpus/generate_zoo/rotator.vhd" line="32">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(1)._P0._S0._B1._S0" data="1"/>
+                    </scope>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+            <scope name="BITS(2)" block_name="BITS" line="31">
+              <scope name="_P0" line="32">
+                <scope name="_S0">
+                  <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(2)._P0._S0" data="1"/>
+                  <scope name="_B0">
+                    <scope name="_S0">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(2)._P0._S0._B0._S0" data="0"/>
+                    </scope>
+                  </scope>
+                  <scope name="_B1">
+                    <scope name="_S0" file="corpus/generate_zoo/rotator.vhd" line="32">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(2)._P0._S0._B1._S0" data="1"/>
+                    </scope>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+            <scope name="BITS(3)" block_name="BITS" line="31">
+              <scope name="_P0" line="32">
+                <scope name="_S0">
+                  <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(3)._P0._S0" data="1"/>
+                  <scope name="_B0">
+                    <scope name="_S0">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(3)._P0._S0._B0._S0" data="0"/>
+                    </scope>
+                  </scope>
+                  <scope name="_B1">
+                    <scope name="_S0" file="corpus/generate_zoo/rotator.vhd" line="32">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(3)._P0._S0._B1._S0" data="1"/>
+                    </scope>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+          </scope>
+          <scope name="LEVEL(1)" block_name="LEVEL" line="30">
+            <scope name="BITS(0)" block_name="BITS" line="31">
+              <scope name="_P0" line="32">
+                <scope name="_S0">
+                  <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(0)._P0._S0" data="1"/>
+                  <scope name="_B0">
+                    <scope name="_S0">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(0)._P0._S0._B0._S0" data="0"/>
+                    </scope>
+                  </scope>
+                  <scope name="_B1">
+                    <scope name="_S0" file="corpus/generate_zoo/rotator.vhd" line="32">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(0)._P0._S0._B1._S0" data="1"/>
+                    </scope>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+            <scope name="BITS(1)" block_name="BITS" line="31">
+              <scope name="_P0" line="32">
+                <scope name="_S0">
+                  <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(1)._P0._S0" data="1"/>
+                  <scope name="_B0">
+                    <scope name="_S0">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(1)._P0._S0._B0._S0" data="0"/>
+                    </scope>
+                  </scope>
+                  <scope name="_B1">
+                    <scope name="_S0" file="corpus/generate_zoo/rotator.vhd" line="32">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(1)._P0._S0._B1._S0" data="1"/>
+                    </scope>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+            <scope name="BITS(2)" block_name="BITS" line="31">
+              <scope name="_P0" line="32">
+                <scope name="_S0">
+                  <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(2)._P0._S0" data="1"/>
+                  <scope name="_B0">
+                    <scope name="_S0">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(2)._P0._S0._B0._S0" data="0"/>
+                    </scope>
+                  </scope>
+                  <scope name="_B1">
+                    <scope name="_S0" file="corpus/generate_zoo/rotator.vhd" line="32">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(2)._P0._S0._B1._S0" data="1"/>
+                    </scope>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+            <scope name="BITS(3)" block_name="BITS" line="31">
+              <scope name="_P0" line="32">
+                <scope name="_S0">
+                  <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(3)._P0._S0" data="1"/>
+                  <scope name="_B0">
+                    <scope name="_S0">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(3)._P0._S0._B0._S0" data="0"/>
+                    </scope>
+                  </scope>
+                  <scope name="_B1">
+                    <scope name="_S0" file="corpus/generate_zoo/rotator.vhd" line="32">
+                      <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(3)._P0._S0._B1._S0" data="1"/>
+                    </scope>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+          </scope>
+        </scope>
+        <scope name="DIRECT" block_name="OUT_STAGE" line="52">
+          <scope name="_P0" line="53">
+            <scope name="_S0">
+              <statement hier="WORK.LANE_ARRAY.LANE(0).UNIT.DIRECT._P0._S0" data="1"/>
+            </scope>
+          </scope>
+        </scope>
+      </scope>
+      <scope name="PARITY" block_name="PARITY" line="104">
+        <scope name="_P0" line="105">
+          <scope name="_S0">
+            <statement hier="WORK.LANE_ARRAY.LANE(0).PARITY._P0._S0" data="1"/>
+          </scope>
+        </scope>
+      </scope>
+    </scope>
+    <scope name="LANE(1)" block_name="LANE" line="90">
+      <scope name="UNIT" block_name="ROTATOR-RTL" line="95">
+        <scope name="MUX_IMPL" block_name="IMPL" line="37">
+          <scope name="SELECT_AMOUNT" line="38">
+            <scope name="_S0" line="40">
+              <statement hier="WORK.LANE_ARRAY.LANE(1).UNIT.MUX_IMPL.SELECT_AMOUNT._S0" data="1"/>
+            </scope>
+            <scope name="_L0" line="41">
+              <statement hier="WORK.LANE_ARRAY.LANE(1).UNIT.MUX_IMPL.SELECT_AMOUNT._L0" data="1"/>
+              <scope name="_S0" line="42">
+                <statement hier="WORK.LANE_ARRAY.LANE(1).UNIT.MUX_IMPL.SELECT_AMOUNT._L0._S0" data="7"/>
+                <scope name="_B0">
+                  <scope name="_S0" line="43">
+                    <statement hier="WORK.LANE_ARRAY.LANE(1).UNIT.MUX_IMPL.SELECT_AMOUNT._L0._S0._B0._S0" data="0"/>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+          </scope>
+        </scope>
+        <scope name="SINGLE" block_name="OUT_STAGE" line="52">
+          <scope name="_P0" line="55">
+            <scope name="_S0">
+              <statement hier="WORK.LANE_ARRAY.LANE(1).UNIT.SINGLE._P0._S0" data="0"/>
+              <scope name="_B0">
+                <scope name="_S0">
+                  <statement hier="WORK.LANE_ARRAY.LANE(1).UNIT.SINGLE._P0._S0._B0._S0" data="0"/>
+                </scope>
+              </scope>
+            </scope>
+          </scope>
+        </scope>
+      </scope>
+      <scope name="PARITY" block_name="PARITY" line="104">
+        <scope name="_P0" line="107">
+          <scope name="_S0">
+            <statement hier="WORK.LANE_ARRAY.LANE(1).PARITY._P0._S0" data="1"/>
+          </scope>
+        </scope>
+      </scope>
+    </scope>
+    <scope name="LANE(2)" block_name="LANE" line="90">
+      <scope name="UNIT" block_name="ROTATOR-RTL" line="95">
+        <scope name="IMPL" block_name="IMPL" line="48">
+          <scope name="_P0" line="49">
+            <scope name="_S0">
+              <statement hier="WORK.LANE_ARRAY.LANE(2).UNIT.IMPL._P0._S0" data="1"/>
+            </scope>
+          </scope>
+        </scope>
+        <scope name="DEEP" block_name="OUT_STAGE" line="52">
+          <scope name="_P0" line="60">
+            <scope name="_S0">
+              <statement hier="WORK.LANE_ARRAY.LANE(2).UNIT.DEEP._P0._S0" data="0"/>
+              <scope name="_B0">
+                <scope name="_S0">
+                  <statement hier="WORK.LANE_ARRAY.LANE(2).UNIT.DEEP._P0._S0._B0._S0" data="0"/>
+                </scope>
+              </scope>
+            </scope>
+          </scope>
+          <scope name="_P1" line="64">
+            <scope name="_S0">
+              <statement hier="WORK.LANE_ARRAY.LANE(2).UNIT.DEEP._P1._S0" data="1"/>
+            </scope>
+          </scope>
+          <scope name="SHIFT(2)" block_name="SHIFT" line="61">
+            <scope name="_P0" line="62">
+              <scope name="_S0">
+                <statement hier="WORK.LANE_ARRAY.LANE(2).UNIT.DEEP.SHIFT(2)._P0._S0" data="0"/>
+                <scope name="_B0">
+                  <scope name="_S0">
+                    <statement hier="WORK.LANE_ARRAY.LANE(2).UNIT.DEEP.SHIFT(2)._P0._S0._B0._S0" data="0"/>
+                  </scope>
+                </scope>
+              </scope>
+            </scope>
+          </scope>
+        </scope>
+      </scope>
+      <scope name="PARITY" block_name="PARITY" line="104">
+        <scope name="_P0" line="105">
+          <scope name="_S0">
+            <statement hier="WORK.LANE_ARRAY.LANE(2).PARITY._P0._S0" data="1"/>
+          </scope>
+        </scope>
+      </scope>
+    </scope>
+    <scope name="MULTI" block_name="MULTI" line="111">
+      <scope name="_P0" line="112">
+        <scope name="_S0">
+          <statement hier="WORK.LANE_ARRAY.MULTI._P0._S0" data="1"/>
+        </scope>
+      </scope>
+    </scope>
+  </scope>
+</scope>
