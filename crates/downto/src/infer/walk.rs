@@ -38,6 +38,7 @@ impl Engine<'_> {
             let data = self.src.decl(d).clone();
             self.declaration(d, &data, &t);
         }
+        self.declaration_rules(tree);
     }
 
     fn want_of(&mut self, t: &DeclTy) -> Want {

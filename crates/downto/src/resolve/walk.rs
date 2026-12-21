@@ -2444,7 +2444,7 @@ impl<'a> Walker<'a> {
                                 | DeclKind::InterfacePackage { .. }
                                 | DeclKind::Component
                                 | DeclKind::Label(_)
-                                | DeclKind::GroupTemplate
+                                | DeclKind::GroupTemplate { .. }
                                 | DeclKind::Group
                                 | DeclKind::Subprogram {
                                     function: false,

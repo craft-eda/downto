@@ -1285,7 +1285,7 @@ fn select_depth(
                     | DeclKind::InterfaceType
                     | DeclKind::Component
                     | DeclKind::Attribute
-                    | DeclKind::GroupTemplate
+                    | DeclKind::GroupTemplate { .. }
                     | DeclKind::Group => Selected::NotSelectable(format!(
                         "{} cannot be selected from",
                         what(db, def)

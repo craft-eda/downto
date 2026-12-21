@@ -627,7 +627,7 @@ impl Printer<'_> {
                     _ => {}
                 }
             }
-            DeclKind::GroupTemplate => {
+            DeclKind::GroupTemplate { .. } => {
                 let _ = write!(out, "group template {name}");
             }
             DeclKind::Group => {
