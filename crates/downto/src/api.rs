@@ -150,6 +150,7 @@ impl Default for Database {
                 .ingredient::<crate::infer::procedure_bodies_query>()
                 .ingredient::<crate::infer::effects_query>()
                 .ingredient::<crate::infer::call_rules_query>()
+                .ingredient::<crate::infer::arena_static_query>()
                 .ingredient::<crate::eval::arena_values_query>()
                 .ingredient::<crate::eval::real_literals_query>()
                 .build(),

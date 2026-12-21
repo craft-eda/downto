@@ -27,6 +27,8 @@ mod indexes;
 mod model;
 mod protected;
 mod report;
+mod static_rules;
+mod staticness;
 mod stmt;
 mod walk;
 
@@ -36,6 +38,7 @@ pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
 pub use report::{ExprsReport, ExprsUnit, report};
 pub use stmt::alias_query;
+pub use staticness::{ArenaStatic, DeclStatic, Static, arena_static, arena_static_query};
 
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, ExprId};
@@ -138,6 +141,9 @@ pub mod code {
     pub const AGGREGATE: &str = "DT0319";
     /// An allocator whose subtype indication breaks the rules of allocators.
     pub const ALLOCATOR: &str = "DT0320";
+    /// An expression, range or subtype that is not static, or not locally
+    /// static, where the language requires it (LRM 9.4).
+    pub const NOT_STATIC: &str = "DT0386";
     /// A suffix selected from an object of a protected type that names no
     /// method of the type (LRM 8.3).
     pub const METHOD: &str = "DT0385";
@@ -211,6 +217,7 @@ fn run<'a>(
             let mut e = Engine::new(db, project, arena, src, res, table);
             prepare(&mut e);
             e.declarations(&tree, &types.decls);
+            e.stat_rules();
             e
         }
         Arena::Body(b) => {
@@ -220,6 +227,7 @@ fn run<'a>(
             prepare(&mut e);
             e.declarations(&body.locals, &types.decls);
             e.body(b, &body);
+            e.stat_rules();
             e
         }
     }
