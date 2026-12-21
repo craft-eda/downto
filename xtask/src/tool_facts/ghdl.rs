@@ -664,6 +664,51 @@ mod tests {
         assert!(get(Kind::Port, ":probe_top:blk", "bp").is_none());
     }
 
+    /// GHDL 6.1.0's output for `testdata/probe2.vhd`: extended identifiers
+    /// keep their case, and a string printed `"a"b"` is unknown.
+    #[test]
+    fn probe2_extended_identifiers_and_quotes() {
+        let f = facts(include_str!("testdata/probe2.ghdl.txt")).unwrap();
+        let get = |kind, path: &str, name: &str| f.get(kind, path, name).map(str::to_string);
+        let (up, low) = (":probe2_top:\\U1\\", ":probe2_top:\\u1\\");
+        assert_eq!(get(Kind::Generic, up, "m").as_deref(), Some("\\Ext\\"));
+        assert_eq!(get(Kind::Generic, low, "m").as_deref(), Some("\\ext\\"));
+        assert_eq!(get(Kind::Generic, up, "s").as_deref(), Some("?"));
+        assert_eq!(get(Kind::Generic, up, "t").as_deref(), Some("-3000 fs"));
+        assert_eq!(
+            get(Kind::Instance, up, "").as_deref(),
+            Some("\\Leaf\\(\\Arch\\)")
+        );
+        assert_eq!(get(Kind::Port, low, "\\D\\").as_deref(), Some("in"));
+        assert_eq!(
+            get(Kind::Bounds, up, "\\Sig\\").as_deref(),
+            Some("(2 downto 0)")
+        );
+        assert_eq!(
+            get(Kind::Bounds, up, "\\sig\\").as_deref(),
+            Some("(3 downto 0)")
+        );
+        assert!(get(Kind::Scope, ":probe2_top:\\Blk\\", "").is_some());
+    }
+
+    /// A generic of a floating type declared by the design (`type_f64`) is
+    /// unknown, also when GHDL prints its value without a point.
+    #[test]
+    fn a_user_floating_type_is_unknown() {
+        let output = "t [entity]\n`-rtl [arch]\n\
+            DISP_RTI.Disp_All: ghdl_rtik_top\n\
+            ghdl_rtik_package, D=1, sloc=1:1: p\n \
+            ghdl_rtik_type_f64: ratio is 0 to 1\n \
+            ghdl_rtik_subtype_scalar, D=0: count is 0 to 9\n\
+            ghdl_rtik_architecture, D=1, sloc=5:14: rtl\n \
+            ghdl_rtik_entity, D=1, sloc=4:8: t\n  \
+            ghdl_rtik_generic, D=1, sloc=4:20; r: ratio := 1\n  \
+            ghdl_rtik_generic, D=1, sloc=4:40; c: count := 1\n";
+        let f = facts(output).unwrap();
+        assert_eq!(f.get(Kind::Generic, ":t", "r"), Some("?"));
+        assert_eq!(f.get(Kind::Generic, ":t", "c"), Some("1"));
+    }
+
     /// Scalar subtypes with a range constraint are scalars; a type that two
     /// packages declare differently has unknown bounds.
     #[test]

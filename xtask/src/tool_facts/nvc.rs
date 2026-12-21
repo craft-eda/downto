@@ -20,8 +20,10 @@
 //!
 //! NVC paths name a generated if or case block by its alternative label;
 //! the coverage database maps each back to the generate statement label.
-use super::facts::{self, Facts, Kind, UNKNOWN, parenthesised, range, split_top};
-use std::collections::BTreeMap;
+use super::facts::{
+    self, Facts, Kind, UNKNOWN, find_outside, fold, parenthesised, range, split_top,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The facts in the coverage XML `cover`, the `--dump --elab` output `dump`
 /// and the VCD `vcd`, for a top whose generics `overridden` were set on the
@@ -40,31 +42,52 @@ pub fn facts(cover: &str, dump: &str, vcd: &str, overridden: &[String]) -> Resul
             .get(&s.raw_parent)
             .cloned()
             .unwrap_or_else(|| s.raw_parent.clone());
-        let element = if s.name.contains('(') || s.block.contains('-') {
+        let generated = find_outside(&s.name, '(').is_some();
+        let unit = find_outside(&s.block, '-');
+        let element = if generated || unit.is_some() {
             &s.name
         } else {
             &s.block
         };
         let path = format!("{parent}:{element}");
         out.add(Kind::Scope, &path, "", "");
-        if let Some((entity, arch)) = s.block.split_once('-') {
+        if let Some(dash) = unit {
+            let (entity, arch) = (&s.block[..dash], &s.block[dash + 1..]);
             out.add(Kind::Instance, &path, "", &format!("{entity}({arch})"));
-        } else if s.name != s.block && !s.name.contains('(') {
+        } else if s.name != s.block && !generated {
             out.add(Kind::Alternative, &path, "", &s.name);
         }
-        entities.insert(path.clone(), s.block.contains('-'));
+        entities.insert(path.clone(), unit.is_some());
         paths.insert(s.raw(), path);
     }
     let map = |raw: &str| -> String { paths.get(raw).cloned().unwrap_or_else(|| raw.to_string()) };
     let is_entity = |raw: &str| paths.get(raw).and_then(|p| entities.get(p)) == Some(&true);
+    let blocks = dump_blocks(dump, &is_entity);
+    // The VCD writes every name in lower case, extended identifiers too, so
+    // objects whose paths differ only in the case of an extended identifier
+    // share one VCD name and their bounds are unknown.
     let bounds = vcd_bounds(vcd);
+    let lower = |raw: &str, name: &str| (raw.to_ascii_lowercase(), name.to_ascii_lowercase());
+    let mut sharing: BTreeMap<(String, String), BTreeSet<(&str, &str)>> = BTreeMap::new();
+    for b in &blocks {
+        let names = b.ports.iter().map(|(n, _)| n).chain(&b.signals);
+        for name in names {
+            sharing
+                .entry(lower(&b.raw, name))
+                .or_default()
+                .insert((&b.raw, name));
+        }
+    }
     let bounds_of = |raw: &str, name: &str| -> String {
+        let key = lower(raw, name);
+        if sharing.get(&key).is_some_and(|s| s.len() > 1) {
+            return UNKNOWN.to_string();
+        }
         bounds
-            .get(&(raw.to_string(), name.to_string()))
+            .get(&key)
             .cloned()
             .unwrap_or_else(|| UNKNOWN.to_string())
     };
-    let blocks = dump_blocks(dump, &is_entity);
     for (i, b) in blocks.iter().enumerate() {
         let path = map(&b.raw);
         if b.instance {
@@ -112,8 +135,8 @@ fn cover_scopes(xml: &str) -> Vec<CoverScope> {
         if !line.starts_with("<scope ") {
             continue;
         }
-        let name = attribute(line, "name").map(|n| n.to_ascii_lowercase());
-        let block = attribute(line, "block_name").map(|n| n.to_ascii_lowercase());
+        let name = attribute(line, "name").map(fold);
+        let block = attribute(line, "block_name").map(fold);
         let parent = match stack.last() {
             None => None,
             Some(p) => p.clone(),
@@ -153,7 +176,7 @@ struct DumpBlock {
     /// A `-- Instance` block: a design entity.
     instance: bool,
     /// Each generic and its default expression.
-    generics: Vec<(String, Option<String>)>,
+    generics: Vec<Generic>,
     generic_map: Vec<String>,
     ports: Vec<(String, String)>,
     signals: Vec<String>,
@@ -212,8 +235,8 @@ fn dump_blocks(dump: &str, is_entity: &dyn Fn(&str) -> bool) -> Vec<DumpBlock> {
         }
         block.raw = match stack.last() {
             Some((_, parent, false)) if block.instance && is_entity(parent) => parent.clone(),
-            Some((_, parent, _)) => format!("{parent}:{}", label.to_ascii_lowercase()),
-            None => format!(":{}", label.to_ascii_lowercase()),
+            Some((_, parent, _)) => format!("{parent}:{}", fold(label)),
+            None => format!(":{}", fold(label)),
         };
         stack.push((indent, block.raw.clone(), block.instance));
         out.push(block);
@@ -236,11 +259,18 @@ fn header_item(item: &str, block: &mut DumpBlock) {
             for decl in split_top(inner, ';') {
                 let decl = decl.strip_prefix("constant ").unwrap_or(decl);
                 if let Some((names, rest)) = decl.split_once(" : ") {
-                    let default = rest.split_once(" := ").map(|(_, d)| d.trim().to_string());
+                    let (subtype, default) = match rest.split_once(" := ") {
+                        Some((s, d)) => (s, Some(d.trim().to_string())),
+                        None => (rest, None),
+                    };
+                    // `in INTEGER range 1 to 4`: the type mark after the mode.
+                    let mark = subtype.split_whitespace().nth(1).unwrap_or("");
                     for n in names.split(',') {
-                        block
-                            .generics
-                            .push((n.trim().to_ascii_lowercase(), default.clone()));
+                        block.generics.push(Generic {
+                            name: fold(n.trim()),
+                            mark: fold(mark),
+                            default: default.clone(),
+                        });
                     }
                 }
             }
@@ -257,7 +287,7 @@ fn header_item(item: &str, block: &mut DumpBlock) {
                     for n in names.split(',') {
                         block
                             .ports
-                            .push((n.trim().to_ascii_lowercase(), mode.to_ascii_lowercase()));
+                            .push((fold(n.trim()), mode.to_ascii_lowercase()));
                     }
                 }
             }
@@ -266,7 +296,7 @@ fn header_item(item: &str, block: &mut DumpBlock) {
         && let Some((names, _)) = rest.split_once(" : ")
     {
         for n in names.split(',') {
-            block.signals.push(n.trim().to_ascii_lowercase());
+            block.signals.push(fold(n.trim()));
         }
     }
 }
@@ -277,14 +307,25 @@ fn header_item(item: &str, block: &mut DumpBlock) {
 /// which NVC prints as the value given on the command line: an enumeration
 /// literal there cannot be told from a constant name elsewhere. An `open`
 /// or missing actual takes the default when that is a literal. Values are
-/// in the form of [`facts::value`], so reals are unknown.
+/// in the form of [`facts::value`], so reals are unknown. NVC prints a
+/// negative physical value without its unit (`-1000000` for `-1 ns`), so a
+/// negative number without a unit is a value only for INTEGER, NATURAL and
+/// POSITIVE.
 fn generics(
-    declared: &[(String, Option<String>)],
+    declared: &[Generic],
     actuals: &[String],
     overridden: &[String],
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for (i, (name, default)) in declared.iter().enumerate() {
+    for (
+        i,
+        Generic {
+            name,
+            mark,
+            default,
+        },
+    ) in declared.iter().enumerate()
+    {
         let actual = actuals
             .iter()
             .find_map(|a| {
@@ -301,7 +342,13 @@ fn generics(
             Some(a) if !a.trim().eq_ignore_ascii_case("open") => Some(a),
             _ => default.as_deref().filter(|d| is_literal(d)),
         };
+        let unitless_negative = |a: &str| {
+            let a = a.trim();
+            a.starts_with('-') && !a.contains(' ')
+        };
+        let integer = ["integer", "natural", "positive"].contains(&mark.as_str());
         let value = match actual {
+            Some(a) if unitless_negative(a) && !integer => UNKNOWN.to_string(),
             Some(a) if is_literal(a) || overridden.iter().any(|o| o.eq_ignore_ascii_case(name)) => {
                 facts::value(a)
             }
@@ -310,6 +357,16 @@ fn generics(
         out.push((name.clone(), value));
     }
     out
+}
+
+/// A generic declared in the header of a dumped block.
+#[derive(Debug)]
+struct Generic {
+    name: String,
+    /// The type mark of its subtype indication, folded.
+    mark: String,
+    /// Its default expression, as printed.
+    default: Option<String>,
 }
 
 /// A numeric literal, a physical literal `N UNIT`, a character or string
@@ -678,6 +735,50 @@ mod tests {
         assert!(get(Kind::Scope, ":probe_top:blk", "").is_some());
         assert!(g(":probe_top:blk", "bg").is_none());
         assert!(!f.lines().iter().any(|l| l.contains("pa[")));
+    }
+
+    /// NVC 1.23.1's outputs for `testdata/probe2.vhd`: extended identifiers
+    /// that differ only in case, which the VCD writes in lower case, a
+    /// string generic printed `"a"b"`, and negative TIME values printed
+    /// without their unit.
+    #[test]
+    fn probe2_extended_identifiers_quotes_and_negative_time() {
+        let f = facts(
+            include_str!("testdata/probe2.nvc-cover.xml"),
+            include_str!("testdata/probe2.nvc-dump.txt"),
+            include_str!("testdata/probe2.nvc.vcd"),
+            &[],
+        )
+        .unwrap();
+        let get = |kind, path: &str, name: &str| f.get(kind, path, name).map(str::to_string);
+        for inst in ["\\U1\\", "\\u1\\"] {
+            let p = format!(":probe2_top:{inst}");
+            assert_eq!(
+                get(Kind::Instance, &p, "").as_deref(),
+                Some("\\Leaf\\(\\Arch\\)")
+            );
+            // The generics after the quoted string are all still read.
+            assert_eq!(get(Kind::Generic, &p, "s").as_deref(), Some("?"));
+            assert_eq!(get(Kind::Generic, &p, "k").as_deref(), Some("-7"));
+            assert_eq!(get(Kind::Generic, &p, "t").as_deref(), Some("?"));
+            assert_eq!(get(Kind::Port, &p, "\\D\\").as_deref(), Some("in"));
+            // `\Sig\` and `\sig\` share one VCD name, as do the instances.
+            assert_eq!(get(Kind::Bounds, &p, "\\Sig\\").as_deref(), Some("?"));
+            assert_eq!(get(Kind::Bounds, &p, "\\sig\\").as_deref(), Some("?"));
+        }
+        assert_eq!(
+            get(Kind::Generic, ":probe2_top:\\u1\\", "n").as_deref(),
+            Some("6")
+        );
+        assert!(get(Kind::Signal, ":probe2_top:\\Blk\\", "\\MiXed\\").is_some());
+        assert_eq!(
+            get(Kind::Bounds, ":probe2_top:\\Blk\\", "\\MiXed\\").as_deref(),
+            Some("-")
+        );
+        assert_eq!(
+            get(Kind::Bounds, ":probe2_top", "v").as_deref(),
+            Some("(1 downto 0)")
+        );
     }
 
     #[test]

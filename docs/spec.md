@@ -336,13 +336,16 @@ Following the [hierarchy facts decision](decisions/0030-tool-hierarchy-facts.md)
 - `signal PATH NAME`
 - `bounds PATH NAME BOUNDS`
 
-PATH is built from the labels and generate parameter values, as LRM 14.5.3 and 16.2.5 define it: `:root:label:gen(value)`, in lower case, with the generate statement label for an if or case generate block. An unbound component instance creates no block (LRM 14.5.4). It has no `scope` line and no ports, only the `unbound` line, which is downto's own convention. When one side lacks that line, the comparison counts it as unknown, not as a disagreement.
+PATH is built from the labels and generate parameter values, as LRM 14.5.3 and 16.2.5 define it: `:root:label:gen(value)`, with the generate statement label for an if or case generate block. Basic identifiers are in lower case. Extended identifiers keep their case in paths, names and values, because they are distinct by case (LRM 15.4.3). An unbound component instance creates no block (LRM 14.5.4). It has no `scope` line and no ports, only the `unbound` line, which is downto's own convention. When one side lacks that line, the comparison counts it as unknown, not as a disagreement.
 
 VALUE is one of the following:
 
 - an integer, enumeration literal, character literal or string literal;
 - a physical value as `N unit` in the primary unit;
-- `?` for a real, which neither tool prints exactly, and for any other composite value.
+- `?` for a real, which neither tool prints exactly;
+- `?` for a string with a quotation mark inside, which both tools print undoubled;
+- `?` for a negative number without a unit from NVC, unless the generic is of type INTEGER, NATURAL or POSITIVE, because NVC prints negative physical values without their unit;
+- `?` for any other composite value.
 
 BOUNDS is one of the following:
 
@@ -350,7 +353,7 @@ BOUNDS is one of the following:
 - `record` for a record;
 - one parenthesised group of index ranges per array level, followed by `record` when the elements are records, as in `(0 to 1)record`.
 
-A field a source does not give is `?`.
+A field a source does not give is `?`. A fact that is `?` on either side, or on both, counts as unknown and never as agreement.
 
 `cargo xtask tool-facts DESIGN [N]` extracts these facts for the Nth top of a corpus design from pinned NVC and GHDL. It compares them line by line (`=` same, `?` unknown on one side, `!` different, `<` and `>` one-sided). It writes the raw tool outputs to `target/tool-facts/DESIGN-N/`, which it empties first. Unit tests check the normaliser on recorded output of both tools. downto's elaboration dump will print the same form and be compared with both tools. Each disagreement goes to standards review with the clause, and agreement with one tool is never taken as a ruling.
 
@@ -364,11 +367,11 @@ Both tools support this. It uses no foreign interface and does not modify the de
 Known limits:
 
 - Processes, drivers, library names, the generics and ports of block statement headers, and the ranges of integer and enumeration signals are not compared.
-- NVC gives no bounds for arrays of records.
+- NVC gives no bounds for arrays of records. It also gives none for objects whose paths differ only in the case of an extended identifier, because its VCD writes all names in lower case.
 - NVC's export relies on a dump documented nowhere and on a coverage schema it may change.
 - Both tools run each design to time 0 and must exit with status 0.
 - Some NVC deviations from the standard show up as one-sided or different facts:
-  - per-value generate configurations, and configurations of later if generate alternatives (LRM 3.4.2);
+  - per-value generate configurations, and configurations of an if generate alternative applied to the first alternative's block (LRM 3.4.2);
   - if and case generate blocks named or dropped against LRM 14.5.3;
   - enumeration generate indices given as positions (LRM 16.2.5).
 - GHDL's RTI dump has export limits rather than deviations: it gives no bounds for ports of unconstrained types, which are then unknown, and it shows the base type of a resolved subtype.

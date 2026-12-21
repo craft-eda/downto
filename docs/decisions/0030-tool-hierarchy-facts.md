@@ -28,7 +28,13 @@ GHDL 6.1.0 (mcode):
 Tool defects found, each with a probe design outside the repository:
 
 - NVC applies a block configuration whose generate specification names one value or a range of a for generate to every block that the generate statement produces. LRM 3.4.2 restricts it to the blocks for the values specified. With `for g(1)` bound to `leaf(a)` and `for g(2 to 3)` to `leaf(b)`, NVC binds all three blocks to `a`. In config_zoo `checksum_fast` it binds all four stages to `adder(lookahead)`. GHDL binds both as configured, and NVC's `--stats` confirms its counts.
-- NVC resolves a block configuration for any alternative of an if generate (`for ig(alt2)`) against the first alternative. LRM 3.4.2 lets the generate specification name any alternative label. A component configuration for an instance that only a later alternative declares is rejected at analysis ("instance V not found"). A configuration with `for all` binds nothing. In soc_config this leaves the timers of the `elsif` alternative `g_timer` unbound, which the corpus manifest already exempts from simulation. A configuration of the first alternative, or of an instance whose label the first alternative also declares, is applied.
+- NVC resolves a block configuration that names an alternative of an if generate (`for ig(alt2)`) against the first alternative. LRM 3.4.2 applies such a configuration only to the block generated for the named alternative, and only when that alternative is the one generated. The probe declares `u` in both `alt1` and `alt2`, configures `for ig(alt2) for u : leaf_c use entity work.leaf(b)`, and selects the alternative with generic `N`:
+  - With `alt2` generated (`N = 2`), NVC leaves `u` unbound and warns that it cannot find an entity for the component. GHDL binds it to `leaf(b)`.
+  - With `alt1` generated (`N = 1`), NVC binds `alt1`'s `u` to `leaf(b)`, applying the configuration to the wrong block. GHDL correctly leaves it unbound.
+  - A component configuration for an instance that only a later alternative declares is rejected at analysis ("instance V not found").
+  - When the first condition is locally static and false (`ig : if alt1: false generate elsif alt2: true generate u : leaf_c; end generate;`), `for ig(alt2)` is rejected at analysis ("no visible declaration for IG").
+  - A configuration with `for all` binds nothing. In soc_config this leaves the timers of the `elsif` alternative `g_timer` unbound, which the corpus manifest already exempts from simulation.
+- NVC's `--dump --elab` prints a negative physical value without its unit (`-1000000` for a TIME of `-1 ns`), while it prints a positive one with it (`2000000000 FS`). It prints a string with a quotation mark inside undoubled (`"a"b"` for `"a""b"`), and so does GHDL's RTI dump. The VCD writes every name in lower case, extended identifiers included, so `\Sig\` and `\sig\` share one name.
 - NVC names the block of an if or case generate statement after the alternative label in `'PATH_NAME`, `'INSTANCE_NAME`, VCD scopes, coverage and its dump. LRM 14.5.3 gives the block the label of the generate statement, and LRM 16.2.5 builds paths from that label. Usually the coverage database still gives the generate statement label as `block_name` (`LOG_IMPL` with `IMPL` in lane_array). The extractor uses it, so those paths agree with GHDL and only the `alternative` fact records the label. In other blocks NVC loses the generate statement label entirely, and `block_name` is the alternative label too. This happens at the root of generate_zoo top 4, whose generics are set on the command line, in instances inside scrambler_bank, tree_adder, xbar_cfgs and axis_width_conv, and in a probe whose condition is static. Those blocks' facts are one-sided. What decides between the two cases is not pinned down.
 - NVC drops the block of a case generate statement whose chosen alternative has declarations and no concurrent statements: no scope appears in the VCD, the dump or the coverage database. LRM 14.5.3 generates one block for the chosen alternative. An if generate in the same situation is kept.
 - NVC writes the index of a for generate statement over an enumeration type as a position number, `g(0)`. LRM 16.2.5 requires a literal that denotes the value of the generate parameter.
@@ -40,7 +46,7 @@ An unbound component instance is not a defect of either tool. Elaborating a comp
 Alternatives:
 
 - Use NVC VHPI through a Rust plugin. It gives NVC generic values and ranges, but needs `unsafe` code, an exception to the workspace's `forbid`. It only ever serves NVC, because GHDL's VHPI is not usable, and it depends on how complete NVC's VHPI is.
-- Generate a wrapper that names each generic through an external name (LRM 8.7) and reports its value. It uses only language semantics that both tools implement. It reaches every instance at any depth without editing sources, and costs a second elaboration per top. The wrapper must name each object's subtype: for a scalar, an external name whose subtype differs in bounds or direction from the object's is an error (LRM 8.7). A generic whose type is declared in an architecture cannot be named from outside. A review reported NVC stopping at initialisation ("cannot get hierachical name") on an external signal name of unconstrained subtype. Probes with a port and with a signal of generic-dependent bounds read correctly in both tools, so the condition for this failure is not yet pinned down.
+- Generate a wrapper that names each generic through an external name (LRM 8.7) and reports its value. It uses only language semantics that both tools implement. It reaches every instance at any depth without editing sources, and costs a second elaboration per top. The wrapper must name each object's subtype: for a scalar, an external name whose subtype differs in bounds or direction from the object's is an error (LRM 8.7). A generic whose type is declared in an architecture cannot be named from outside. Both tools read external constants and signals correctly, also of unconstrained subtype. NVC fails in only one case: `'PATH_NAME` of an alias of an external signal name, of any subtype, stops it at initialisation with "cannot get hierachical name". GHDL gives the alias's own path (`:wrap::s1`), as a note of LRM 16.2.5 gives for an alias. The wrapper reads values, not path names, so this does not affect it.
 - Accept NVC generic values as unknown where its dump gives no literal.
 - Use waveforms alone. These lose ports of scalar types and case generate blocks, and lose directions.
 - Use GHDL's RTI alone. This is a single reference, with GHDL's own export limits.
@@ -60,7 +66,9 @@ The fact set compared is the following:
 - `generic PATH NAME VALUE`. VALUE is one of the following:
   - an integer, enumeration literal, character literal or string literal as the tool prints it (GHDL prints every array of characters, `bit_vector` included, as a string literal);
   - a physical value as `N unit` in the primary unit;
-  - `?` for a real, which neither tool prints exactly, and for any other composite value.
+  - `?` for a real, which neither tool prints exactly, for a string with a quotation mark inside, which both tools print undoubled, for a negative number without a unit from NVC unless the generic is of type INTEGER, NATURAL or POSITIVE, and for any other composite value.
+
+  Basic identifiers are in lower case. Extended identifiers keep their case in paths, names and values, because they are distinct by case (LRM 15.4.3, 16.2.5). NVC bounds are `?` for objects whose paths differ only in the case of an extended identifier, because its VCD cannot tell them apart. A fact that is `?` on either side, or on both, counts as unknown and never as agreement.
 - `port PATH NAME MODE`.
 - `signal PATH NAME`.
 - `bounds PATH NAME BOUNDS`. BOUNDS is one of the following:
@@ -93,7 +101,7 @@ The pinned tools on the corpus give the results below. For each design and top, 
 | generate_zoo 3 | 48 (4) | 48 (0) | 44 | 4 | 0 | 0 | 0 | |
 | config_zoo 2 | 224 (37) | 224 (1) | 186 | 38 | 0 | 0 | 0 | |
 | config_zoo 4 | 176 (16) | 176 (1) | 159 | 17 | 0 | 0 | 0 | |
-| soc_config 5 | 81 (1) | 82 (1) | 81 | 1 | 0 | 0 | 0 | Unbound instance |
+| soc_config 5 | 81 (1) | 82 (1) | 80 | 2 | 0 | 0 | 0 | Unbound instance |
 | generate_zoo 1 | 279 (15) | 282 (0) | 136 | 12 | 1 | 130 | 133 | Enumeration for generate as positions |
 | generate_zoo 2 | 319 (24) | 322 (0) | 208 | 21 | 1 | 89 | 92 | Same as generate_zoo 1 |
 | generate_zoo 4 | 24 (6) | 26 (0) | 12 | 5 | 0 | 7 | 9 | If generate label lost |
@@ -105,10 +113,10 @@ The pinned tools on the corpus give the results below. For each design and top, 
 | xbar_cfgs 4 | 212 (19) | 228 (0) | 186 | 19 | 3 | 4 | 20 | Per-index generate configuration |
 | config_zoo 1 | 361 (52) | 383 (2) | 284 | 46 | 3 | 28 | 50 | Per-index generate configuration |
 | config_zoo 3 | 176 (25) | 206 (1) | 127 | 18 | 3 | 28 | 58 | Per-index generate configuration |
-| soc_config 1 | 268 (4) | 332 (3) | 263 | 2 | 1 | 3 | 66 | Configuration of a later if generate alternative, enumeration for generate |
-| soc_config 2 | 250 (4) | 314 (3) | 245 | 2 | 1 | 3 | 66 | Same as soc_config 1 |
-| soc_config 3 | 165 (2) | 209 (2) | 161 | 2 | 1 | 3 | 45 | Same as soc_config 1 |
-| soc_config 4 | 89 (1) | 110 (1) | 89 | 0 | 0 | 0 | 21 | Configuration of a later if generate alternative |
+| soc_config 1 | 268 (4) | 332 (3) | 260 | 5 | 1 | 3 | 66 | Configuration of a later if generate alternative, enumeration for generate |
+| soc_config 2 | 250 (4) | 314 (3) | 242 | 5 | 1 | 3 | 66 | Same as soc_config 1 |
+| soc_config 3 | 165 (2) | 209 (2) | 159 | 4 | 1 | 3 | 45 | Same as soc_config 1 |
+| soc_config 4 | 89 (1) | 110 (1) | 88 | 1 | 0 | 0 | 21 | Configuration of a later if generate alternative |
 | mac_cluster 3 | – | 19 (0) | | | | | | GHDL only in the manifest |
 
 Most of the remaining unknowns are NVC generic values that its dump gives as expressions. An array signal whose index type is an enumeration type differs in its bounds, because NVC gives positions. Each run takes 0.7 to 1.7 s, and two runs give identical output.
