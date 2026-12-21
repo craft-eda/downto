@@ -60,6 +60,7 @@ impl Engine<'_> {
                 {
                     let w = self.want_of(t);
                     self.check(*e, &w);
+                    self.dflt_check(d, *e);
                     self.object_aggregate(d, *e, t);
                 }
             }

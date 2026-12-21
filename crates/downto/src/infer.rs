@@ -19,6 +19,7 @@
 //! instantiations are checked against their generic lists (`generic`).
 mod aggregate;
 mod attr;
+mod defaults;
 pub(crate) use attr::alias_targets_query;
 mod effects;
 mod engine;
@@ -38,7 +39,9 @@ pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
 pub(crate) use report::arenas;
 pub use report::{ExprsReport, ExprsUnit, report};
-pub use staticness::{Static, arena_static, arena_static_query, report as static_report};
+#[cfg(test)]
+pub(crate) use staticness::{Static, arena_static};
+pub use staticness::{arena_static_query, report as static_report};
 pub use stmt::alias_query;
 
 use crate::db::{Db, Project, SourceFile};
@@ -156,6 +159,10 @@ pub mod code {
     /// `.all` selected from a prefix that is not of an access type
     /// (LRM 8.3).
     pub const DEREFERENCE: &str = "DT0388";
+    /// A default expression of an interface object of mode linkage, of a
+    /// signal parameter or of a variable parameter of mode out or inout
+    /// (LRM 6.5.2).
+    pub const DEFAULT: &str = "DT0389";
 }
 
 pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {

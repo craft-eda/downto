@@ -21,8 +21,13 @@ architecture a of e is
     end units;
   subtype wide is integer range 0 to g;
   signal s : integer;
-  signal gs : integer register;
-  disconnect gs : integer after g * 1 ns;
+  function first_of (v : integer_vector) return integer is
+  begin
+    return v(v'low);
+  end;
+  subtype rint is first_of integer;
+  signal gs : rint register;
+  disconnect gs : rint after g * 1 ns;
   type colour is (red, green, blue);
 begin
   rows : for i in 0 to half generate

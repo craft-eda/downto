@@ -307,7 +307,7 @@ impl<'a> Ev<'a> {
                     subtype,
                     init: Some(init),
                 },
-            ) => DeclVal::Constant(self.constant(*subtype, *init).map(|c| self.classed(d, c))),
+            ) => DeclVal::Constant(self.constant(*subtype, *init)),
             (DeclKind::Subtype, DeclData::Subtype(e)) => {
                 DeclVal::Subtype(self.indication(*e).map(|s| named(s, decl.name.clone())))
             }
@@ -358,20 +358,6 @@ impl<'a> Ev<'a> {
             ) => DeclVal::Object(self.indication(*subtype)),
             _ => DeclVal::None,
         }
-    }
-
-    /// A constant evaluated here is locally static unless the static
-    /// classification of typing (LRM 9.4) calls its name only globally
-    /// static, as a constant whose initial value has a literal of type TIME.
-    fn classed(&mut self, d: DeclId, mut c: Const) -> Const {
-        let class = crate::infer::arena_static(self.db, self.project, self.arena)
-            .decls
-            .get(d.0 as usize)
-            .map(|s| s.value);
-        if class == Some(crate::infer::Static::Global) {
-            c.global = true;
-        }
-        c
     }
 
     fn constant(&mut self, subtype: ExprId, init: ExprId) -> R<Const> {

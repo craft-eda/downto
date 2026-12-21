@@ -299,6 +299,24 @@ fn evaluated_constants_are_classified_static() {
         local += l;
         global += g;
     }
+    // The classification fixtures, with a primary of each kind.
+    let fixtures = root.join("lit/static");
+    let mut paths: Vec<_> = std::fs::read_dir(&fixtures)
+        .unwrap_or_else(|e| panic!("{}: {e}", fixtures.display()))
+        .map(|e| e.unwrap().path())
+        .collect();
+    paths.sort();
+    for path in &paths {
+        let text = std::fs::read_to_string(path).unwrap();
+        let Some((_, source)) = text.split_once("-- FILE: t.vhd\n") else {
+            panic!("{}: no FILE line", path.display());
+        };
+        let mut s = Session::default();
+        s.set_file(FileId(0), "t.vhd", "work", source);
+        let (l, g) = crate::eval::agree::check(&s.db, s.project, false, &mut problems);
+        local += l;
+        global += g;
+    }
     println!("{local} locally and {global} globally static constants agree");
     assert!(local > 300 && global > 40, "{local} {global}");
     assert!(

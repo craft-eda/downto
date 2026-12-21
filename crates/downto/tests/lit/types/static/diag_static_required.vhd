@@ -9,17 +9,17 @@
 -- CHECK: t.vhd:160..161: error[DT0386]: a bound of an integer type definition is only globally static, as g is a generic: it must be locally static (LRM 5.2.3.1, 9.4.2)
 -- CHECK-NEXT: t.vhd:197..204: error[DT0386]: a bound of a floating type definition is only globally static, as g is a generic: it must be locally static (LRM 5.2.5.1, 9.4.2)
 -- CHECK-NEXT: t.vhd:232..233: error[DT0386]: a bound of a physical type definition is only globally static, as g is a generic: it must be locally static (LRM 5.2.4.1, 9.4.2)
--- CHECK-NEXT: t.vhd:427..428: error[DT0386]: the time of a disconnection specification is not static, as d is a signal: it must be static (LRM 7.4, 9.4)
--- CHECK-NEXT: t.vhd:454..460: error[DT0386]: the discrete range of a for generate statement is not static, as p is a port: it must be static (LRM 11.8, 9.4)
--- CHECK-NEXT: t.vhd:499..508: error[DT0386]: the condition of an if generate statement is not static, as clk is a port: it must be static (LRM 11.8, 9.4)
--- CHECK-NEXT: t.vhd:548..549: error[DT0386]: the expression of a case generate statement is not static, as p is a port: it must be static (LRM 11.8, 9.4.3)
--- CHECK-NEXT: t.vhd:640..641: error[DT0386]: this choice is only globally static, as g is a generic: it must be locally static (LRM 9.4.2, 10.5.4, 10.9)
--- CHECK-NEXT: t.vhd:702..703: error[DT0386]: this choice is not static, as s is a signal: it must be static (LRM 11.8, 9.4.3)
--- CHECK-NEXT: t.vhd:811..812: error[DT0386]: this choice is only globally static, as g is a generic: it must be locally static (LRM 9.4.2, 10.9)
--- CHECK-NEXT: t.vhd:833..834: error[DT0386]: this choice is not static, as p is a port: it must be locally static (LRM 9.4.2, 10.9)
--- CHECK-NEXT: t.vhd:921..922: error[DT0386]: this choice is only globally static, as g is a generic: it must be locally static (LRM 9.4.2, 10.6.4, 10.9)
--- CHECK-NEXT: t.vhd:986..987: error[DT0386]: this choice is only globally static, as g is a generic: it must be locally static (LRM 9.4.2, 10.5.4, 10.9)
--- CHECK-NEXT: t.vhd:1057..1058: error[DT0386]: this choice is only globally static, as g is a generic: it must be locally static (LRM 9.4.2, 10.5.4, 10.9)
+-- CHECK-NEXT: t.vhd:552..553: error[DT0386]: the time of a disconnection specification is not static, as d is a signal: it must be static (LRM 7.4, 9.4)
+-- CHECK-NEXT: t.vhd:579..585: error[DT0386]: the discrete range of a for generate statement is not static, as p is a port: it must be static (LRM 11.8, 9.4)
+-- CHECK-NEXT: t.vhd:624..633: error[DT0386]: the condition of an if generate statement is not static, as clk is a port: it must be static (LRM 11.8, 9.4)
+-- CHECK-NEXT: t.vhd:673..674: error[DT0386]: the expression of a case generate statement is not static, as p is a port: it must be static (LRM 11.8, 9.4.3)
+-- CHECK-NEXT: t.vhd:765..766: error[DT0386]: this choice is only globally static, as g is a generic: it must be locally static (LRM 9.4.2, 10.5.4, 10.9)
+-- CHECK-NEXT: t.vhd:827..828: error[DT0386]: this choice is not static, as s is a signal: it must be static (LRM 11.8, 9.4.3)
+-- CHECK-NEXT: t.vhd:936..937: error[DT0386]: this choice is only globally static, as g is a generic: it must be locally static (LRM 9.4.2, 10.9)
+-- CHECK-NEXT: t.vhd:958..959: error[DT0386]: this choice is not static, as p is a port: it must be locally static (LRM 9.4.2, 10.9)
+-- CHECK-NEXT: t.vhd:1046..1047: error[DT0386]: this choice is only globally static, as g is a generic: it must be locally static (LRM 9.4.2, 10.6.4, 10.9)
+-- CHECK-NEXT: t.vhd:1111..1112: error[DT0386]: this choice is only globally static, as g is a generic: it must be locally static (LRM 9.4.2, 10.5.4, 10.9)
+-- CHECK-NEXT: t.vhd:1182..1183: error[DT0386]: this choice is only globally static, as g is a generic: it must be locally static (LRM 9.4.2, 10.5.4, 10.9)
 -- CHECK-NOT: error
 -- FILE: t.vhd
 entity e is
@@ -37,8 +37,13 @@ architecture a of e is
   signal s : integer;
   signal d : time;
   signal b : bit_vector(0 to 3);
-  signal gs : integer register;
-  disconnect gs : integer after d;
+  function first_of (v : integer_vector) return integer is
+  begin
+    return v(v'low);
+  end;
+  subtype rint is first_of integer;
+  signal gs : rint register;
+  disconnect gs : rint after d;
 begin
   rows : for i in 0 to p generate
   end generate;
