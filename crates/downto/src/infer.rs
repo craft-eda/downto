@@ -19,6 +19,7 @@
 //! instantiations are checked against their generic lists (`generic`).
 mod aggregate;
 mod attr;
+mod conc;
 pub(crate) use attr::alias_targets_query;
 mod effects;
 mod engine;
@@ -132,6 +133,36 @@ pub mod code {
     /// A read of a signal parameter of mode out or an object of mode
     /// linkage (LRM 6.5.2).
     pub const READ: &str = "DT0345";
+    /// An actual of a port of a form its mode does not allow: an
+    /// expression, or a name that is not a static signal name, for a port
+    /// not of mode in (LRM 6.5.6.3, 6.5.7.3).
+    pub const PORT_ACTUAL: &str = "DT0365";
+    /// A port as the actual of a formal port whose mode does not admit the
+    /// actual's mode (LRM 6.5.6.3 a to e).
+    pub const PORT_MODE: &str = "DT0366";
+    /// A formal port without an actual that needs one: of mode in without
+    /// a default, of an unconstrained composite type, or with some
+    /// subelements associated and others not (LRM 6.5.6.3, 6.5.7.1).
+    pub const MISSING_PORT: &str = "DT0367";
+    /// An association of a form its formal does not allow: a conversion in
+    /// the formal part of a formal of mode in or with an `open` actual,
+    /// `inertial` outside a port map, or `open` for a formal associated
+    /// individually (LRM 6.5.7.1).
+    pub const ASSOCIATION_FORM: &str = "DT0368";
+    /// A formal port associated more than once, more positional actuals
+    /// than ports, or the individual associations of a formal not in one
+    /// contiguous sequence (LRM 6.5.7.1, 6.5.7.3).
+    pub const PORT_ASSOCIATION: &str = "DT0369";
+    /// A guarded assignment without a signal GUARD of type BOOLEAN visible
+    /// (LRM 11.6).
+    pub const GUARD: &str = "DT0370";
+    /// A concurrent signal assignment whose target is neither a guarded
+    /// nor an unguarded target, or a guarded target of an assignment that
+    /// is not guarded (LRM 11.6).
+    pub const GUARDED_TARGET: &str = "DT0371";
+    /// A null waveform element in a concurrent signal assignment (LRM
+    /// 11.6).
+    pub const CONCURRENT_NULL: &str = "DT0372";
     /// An aggregate that breaks the rules of its associations or choices.
     pub const AGGREGATE: &str = "DT0319";
     /// An allocator whose subtype indication breaks the rules of allocators.

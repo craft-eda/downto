@@ -1,0 +1,1342 @@
+//! Concurrent statements and the association lists of the generic and port
+//! maps of component instances, entity instances and block statements
+//! (LRM 1076-2008 6.5.6.2, 6.5.6.3, 6.5.7, 11.2, 11.6, 11.7).
+//!
+//! A map is checked against the interface list of the component, entity
+//! or block it belongs to, read from its item tree:
+//!
+//! - each association names its formal by position or by name; a named
+//!   formal is the whole interface object, a subelement or slice of it (an
+//!   individual association), or a conversion applied to either;
+//! - each formal is associated once, as a whole or by individual
+//!   associations in one contiguous sequence, and no positional actual is
+//!   left over;
+//! - the actual of a generic type is a subtype indication, of a generic
+//!   subprogram a subprogram of conforming profile, of a generic package
+//!   an instance of its package, and of a generic constant or a port an
+//!   expression of the formal's type, with the generic types of the
+//!   instance replaced by their actuals;
+//! - a port not of mode in takes a static signal name, whose mode, if it
+//!   is a port, admits the formal's mode; a port of mode in may take any
+//!   expression;
+//! - a formal without an actual has a default, and a port of another mode
+//!   than in without one is of a fully constrained subtype.
+//!
+//! The statement rules of the equivalent process of a concurrent
+//! statement are those of [`super::stmt`]; the rules here are those of the
+//! concurrent forms themselves: guarded assignments, guarded targets and
+//! null waveform elements (LRM 11.6).
+//!
+//! Configuration instances are left to the configuration slice
+//! (`association`). Which index values an individual association covers
+//! needs evaluation and is not judged here.
+use super::code;
+use super::engine::{Engine, Want};
+use super::model::{Deferral, Fact, KeyIssue, Via};
+use super::stmt::{Denotes, ObjClass, Origin, mode_word, what};
+use crate::base::Name;
+use crate::hir::{
+    self, Actual, Assoc, DeclKind, EntryKind, Expr, ExprId, InstantiatedUnit, ItemTree, ListKind,
+    Literal, Mode, Owner as RegionOwner, RegionId, StmtId, StmtKind, SubprogramDefault, Waveform,
+    Waveforms,
+};
+use crate::resolve::{Arena, Container, DeclKey, Def, Res};
+use crate::ty::{self, Class, DeclTy, Lang, Profile, Ty, TypeKind};
+
+/// One formal of an interface list.
+#[derive(Debug, Clone)]
+struct Iface {
+    key: DeclKey,
+    kind: DeclKind,
+}
+
+impl Iface {
+    fn name(&self) -> &Name {
+        &self.key.name
+    }
+}
+
+/// What a map belongs to: where formals left without an actual are
+/// reported when the map is absent.
+#[derive(Debug, Clone, Copy)]
+enum Owner {
+    /// An instance whose instantiated unit is named by this expression.
+    Instance(ExprId),
+    /// A block statement: at the formal's declaration.
+    Block,
+}
+
+/// How the formal designator of an association names its formal (LRM
+/// 6.5.7.1).
+#[derive(Debug, Clone)]
+enum Part {
+    /// No formal part, or the name of the formal.
+    Whole,
+    /// A subelement or slice of the formal. `path` lists the record
+    /// elements it selects, when it selects elements only.
+    Member { path: Option<Vec<Name>> },
+}
+
+/// The formal part of an association: the simple name of the formal at
+/// its root, how its formal designator names the formal, and whether a
+/// conversion function or type conversion is applied to it.
+#[derive(Debug, Clone)]
+struct Named {
+    root: ExprId,
+    part: Part,
+    conversion: bool,
+}
+
+/// One association of a formal.
+#[derive(Debug, Clone)]
+struct Slot {
+    assoc: usize,
+    part: Part,
+    conversion: bool,
+    /// The simple name of the formal in the formal part; None for a
+    /// positional association.
+    root: Option<ExprId>,
+}
+
+/// The generic types, interface packages and generic type actuals of an
+/// instance, by which the types of its formals are seen from the place of
+/// the instance.
+#[derive(Debug, Default)]
+struct Actuals {
+    /// Each generic type with the base type of its actual, None when the
+    /// actual is missing or denotes no type.
+    types: Vec<(Ty, Option<Ty>)>,
+    /// The interface packages, whose types are known only through their
+    /// actual.
+    packages: Vec<DeclKey>,
+}
+
+impl Actuals {
+    /// The type `t` of a formal as seen from the instance, or None when it
+    /// depends on a generic whose actual is not known here.
+    fn ty(&self, t: &Ty) -> Option<Ty> {
+        if let Some((_, a)) = self.types.iter().find(|(g, _)| g == t) {
+            return a.clone();
+        }
+        if let Ty::Decl(k) = t
+            && let Some(i) = &k.instance
+            && let Container::Decl(c) = &i.container
+            && self.packages.iter().any(|p| p == c)
+        {
+            return None;
+        }
+        Some(t.clone())
+    }
+
+    fn profile(&self, p: &Profile) -> Option<Profile> {
+        let mut p = p.clone();
+        for x in &mut p.params {
+            x.subtype.base = self.ty(&x.subtype.base)?;
+        }
+        if let Some(r) = &mut p.result {
+            r.base = self.ty(&r.base)?;
+        }
+        Some(p)
+    }
+}
+
+/// The interface objects, types, subprograms and packages of the `list`
+/// interface list of a region of an arena, in order.
+fn interfaces(
+    db: &dyn crate::db::Db,
+    arena: Arena,
+    region: RegionId,
+    list: ListKind,
+) -> Vec<Iface> {
+    let (file, ast, key) = super::split(arena);
+    let table = crate::resolve::table_query(db, file, ast, key);
+    let read = |tree: &ItemTree| {
+        let mut out = Vec::new();
+        let Some(r) = tree.regions.get(region.0 as usize) else {
+            return out;
+        };
+        for e in &r.entries {
+            let EntryKind::Interface(l) = e.kind else {
+                continue;
+            };
+            if tree.region(l).owner != RegionOwner::Interface(list) {
+                continue;
+            }
+            for x in &tree.region(l).entries {
+                if let EntryKind::Decl(d) = x.kind
+                    && let Some(k) = table.key(d)
+                {
+                    out.push(Iface {
+                        key: k.clone(),
+                        kind: tree.decl(d).kind.clone(),
+                    });
+                }
+            }
+        }
+        out
+    };
+    match arena {
+        Arena::Unit(u) => read(&hir::item_tree(db, u)),
+        Arena::Body(b) => read(&hir::body(db, b).locals),
+    }
+}
+
+impl Engine<'_> {
+    /// A diagnostic at an expression that keeps the expression's fact.
+    fn conc_issue(&mut self, code: &'static str, e: ExprId, message: String) {
+        self.expr_issue(code, e, message);
+    }
+
+    /// The generic and port maps of a component or entity instance. A
+    /// configuration instance is left to the configuration slice.
+    pub(super) fn conc_instance(
+        &mut self,
+        unit: &InstantiatedUnit,
+        generic_map: Option<&[Assoc]>,
+        port_map: Option<&[Assoc]>,
+    ) {
+        let name = match unit {
+            InstantiatedUnit::Component { name, .. } | InstantiatedUnit::Entity { name, .. } => {
+                *name
+            }
+            InstantiatedUnit::Configuration(_) => {
+                return self.conc_defer(generic_map, port_map, Deferral::Association);
+            }
+        };
+        let Some((arena, region)) = self.conc_interface_region(name) else {
+            return self.conc_defer(generic_map, port_map, Deferral::Context);
+        };
+        self.conc_maps(arena, region, generic_map, port_map, Owner::Instance(name));
+    }
+
+    /// `label : name ;` that names a component: an instance without maps.
+    pub(super) fn conc_bare_instance(&mut self, name: ExprId) {
+        if let Some((arena, region)) = self.conc_interface_region(name) {
+            self.conc_maps(arena, region, None, None, Owner::Instance(name));
+        }
+    }
+
+    /// The generic and port maps of a block statement, whose header is the
+    /// region `region` of the unit's item tree.
+    pub(super) fn conc_block(
+        &mut self,
+        unit: Arena,
+        region: RegionId,
+        generic_map: Option<&[Assoc]>,
+        port_map: Option<&[Assoc]>,
+    ) {
+        self.conc_maps(unit, region, generic_map, port_map, Owner::Block);
+    }
+
+    /// Where the interface lists of the unit an instance names are: a
+    /// component declaration's region, or an entity's root region.
+    fn conc_interface_region(&mut self, name: ExprId) -> Option<(Arena, RegionId)> {
+        match self.res.get(&name)? {
+            Res::Def(Def::Unit(u)) => {
+                let u = *u;
+                let kind = crate::resolve::unit_id(self.db, u).map(|i| i.kind);
+                (kind == Some(crate::index::UnitKind::Entity))
+                    .then_some((Arena::Unit(u), ItemTree::ROOT))
+            }
+            // A component seen through a package instance is left: the
+            // types of its formals are those of the instance.
+            Res::Def(Def::Decl(k)) if k.instance.is_none() => {
+                let k = k.clone();
+                let (file, ast, key) = super::split(k.arena);
+                let table = crate::resolve::table_query(self.db, file, ast, key);
+                let d = table.find(&k)?;
+                let decl = match k.arena {
+                    Arena::Unit(u) => hir::item_tree(self.db, u).decl(d).clone(),
+                    Arena::Body(b) => hir::body(self.db, b).locals.decl(d).clone(),
+                };
+                match decl.kind {
+                    DeclKind::Component => Some((k.arena, decl.region?)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn conc_defer(&mut self, gm: Option<&[Assoc]>, pm: Option<&[Assoc]>, why: Deferral) {
+        for a in gm.into_iter().chain(pm).flatten() {
+            if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
+                self.defer_tree(x, why);
+            }
+        }
+    }
+
+    fn conc_maps(
+        &mut self,
+        arena: Arena,
+        region: RegionId,
+        generic_map: Option<&[Assoc]>,
+        port_map: Option<&[Assoc]>,
+        owner: Owner,
+    ) {
+        let generics = interfaces(self.db, arena, region, ListKind::Generic);
+        let ports = interfaces(self.db, arena, region, ListKind::Port);
+        let mut actuals = Actuals::default();
+        // A map for a list the unit does not have is reported by name
+        // resolution, at its formals.
+        if !generics.is_empty() || generic_map.is_some_and(|m| !m.is_empty()) {
+            self.conc_generic_map(&generics, generic_map, owner, &mut actuals);
+        }
+        if !ports.is_empty() || port_map.is_some_and(|m| !m.is_empty()) {
+            self.conc_port_map(&ports, port_map, owner, &actuals);
+        }
+    }
+
+    // Associations.
+
+    /// The formal part of a named association; None for a formal part
+    /// whose formal did not resolve, which name resolution reported.
+    fn conc_named(&self, f: ExprId) -> Option<Named> {
+        if let Some((root, part)) = self.conc_designator_of(f) {
+            return Some(Named {
+                root,
+                part,
+                conversion: false,
+            });
+        }
+        // `f(formal)` or `t(formal)`: a conversion of the formal designator.
+        let Expr::Apply { args, .. } = self.src.expr(f) else {
+            return None;
+        };
+        let [a] = args.as_slice() else { return None };
+        let (Actual::Expr(x), None) = (&a.actual, a.formal) else {
+            return None;
+        };
+        let (root, part) = self.conc_designator_of(*x)?;
+        Some(Named {
+            root,
+            part,
+            conversion: true,
+        })
+    }
+
+    /// A formal designator: the name of a formal, or a subelement or slice
+    /// of it, followed through its prefixes to the name of the formal.
+    fn conc_designator_of(&self, f: ExprId) -> Option<(ExprId, Part)> {
+        let mut path = Some(Vec::new());
+        let mut e = f;
+        for _ in 0..64 {
+            match self.src.expr(e) {
+                Expr::Name(_) => {
+                    if !matches!(self.res.get(&e), Some(Res::Formal(_))) {
+                        return None;
+                    }
+                    if e == f {
+                        return Some((e, Part::Whole));
+                    }
+                    if let Some(p) = &mut path {
+                        p.reverse();
+                    }
+                    return Some((e, Part::Member { path }));
+                }
+                Expr::Selected {
+                    prefix,
+                    suffix: Some(n),
+                    all: false,
+                } => {
+                    if let Some(p) = &mut path {
+                        p.push(n.clone());
+                    }
+                    e = *prefix;
+                }
+                Expr::Apply { prefix, .. } => {
+                    path = None;
+                    e = *prefix;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The associations of each formal of a map, and the diagnostics of
+    /// associating more than once, of a positional actual left over and
+    /// of individual associations out of sequence, each formal reported at
+    /// most once. Returns the slots and whether the map has a fault already
+    /// reported, here or by name resolution, after which a formal left
+    /// without an actual is not reported.
+    fn conc_associate(
+        &mut self,
+        formals: &[Iface],
+        map: &[Assoc],
+        list: ListKind,
+    ) -> (Vec<Vec<Slot>>, bool) {
+        let (twice, words, clause) = match list {
+            ListKind::Generic => (code::ASSOCIATION, "generic", "6.5.7.2"),
+            _ => (code::PORT_ASSOCIATION, "port", "6.5.7.3"),
+        };
+        let mut slots: Vec<Vec<Slot>> = vec![Vec::new(); formals.len()];
+        let mut faulty = false;
+        let mut reported = vec![false; formals.len()];
+        // The formal of the previous association, for contiguity.
+        let mut previous: Option<usize> = None;
+        for (i, a) in map.iter().enumerate() {
+            let actual = match a.actual {
+                Actual::Expr(x) | Actual::Inertial(x) => Some(x),
+                _ => None,
+            };
+            let (f, named, at) = match a.formal {
+                None => {
+                    // Positional associations come first (LRM 6.5.7.1).
+                    if let Some(after) = map[..i].iter().find_map(|x| x.formal) {
+                        let at = actual.unwrap_or(after);
+                        self.conc_issue(
+                            code::ASSOCIATION_FORM,
+                            at,
+                            "a positional association cannot follow a named association (LRM 6.5.7.1)"
+                                .into(),
+                        );
+                        faulty = true;
+                        if let Some(x) = actual {
+                            self.defer_tree(x, Deferral::Context);
+                        }
+                        previous = None;
+                        continue;
+                    }
+                    if i >= formals.len() {
+                        let at = actual.or(map.iter().find_map(|x| x.formal));
+                        if let Some(at) = at {
+                            self.conc_issue(
+                                twice,
+                                at,
+                                format!(
+                                    "too many actuals: the {words} list has {} {words}s (LRM {clause})",
+                                    formals.len()
+                                ),
+                            );
+                        }
+                        faulty = true;
+                        if let Some(x) = actual {
+                            self.defer_tree(x, Deferral::Context);
+                        }
+                        previous = None;
+                        continue;
+                    }
+                    (i, None, actual)
+                }
+                Some(fx) => {
+                    let found = self.conc_named(fx).and_then(|named| {
+                        let Some(Res::Formal(Some(Def::Decl(k)))) = self.res.get(&named.root)
+                        else {
+                            return None;
+                        };
+                        let k = k.uninstantiated();
+                        let f = formals.iter().position(|x| x.key.uninstantiated() == k)?;
+                        Some((f, named))
+                    });
+                    let Some((f, named)) = found else {
+                        faulty = true;
+                        if let Some(x) = actual {
+                            self.defer_tree(x, Deferral::Context);
+                        }
+                        previous = None;
+                        continue;
+                    };
+                    (f, Some(named), Some(fx))
+                }
+            };
+            let (part, conversion, root) = match named {
+                Some(n) => (n.part, n.conversion, Some(n.root)),
+                None => (Part::Whole, false, None),
+            };
+            let n = formals[f].name().clone();
+            let at = at.or(actual);
+            let clash = slots[f].iter().any(|s| match (&s.part, &part) {
+                (Part::Member { path: Some(p) }, Part::Member { path: Some(q) }) => {
+                    p.starts_with(q) || q.starts_with(p)
+                }
+                (Part::Member { .. }, Part::Member { .. }) => false,
+                _ => true,
+            });
+            if clash
+                || (matches!(part, Part::Member { .. })
+                    && !slots[f].is_empty()
+                    && previous != Some(f))
+            {
+                faulty = true;
+            }
+            if clash {
+                if let Some(at) = at
+                    && !std::mem::replace(&mut reported[f], true)
+                {
+                    self.conc_issue(
+                        twice,
+                        at,
+                        format!("{words} {n} is associated more than once (LRM {clause})"),
+                    );
+                }
+            } else if matches!(part, Part::Member { .. })
+                && !slots[f].is_empty()
+                && previous != Some(f)
+                && let Some(at) = at
+                && !std::mem::replace(&mut reported[f], true)
+            {
+                self.conc_issue(
+                    twice,
+                    at,
+                    format!(
+                        "the individual associations of {words} {n} must form one contiguous sequence (LRM 6.5.7.1)"
+                    ),
+                );
+            }
+            previous = Some(f);
+            slots[f].push(Slot {
+                assoc: i,
+                part,
+                conversion,
+                root,
+            });
+        }
+        (slots, faulty)
+    }
+
+    /// Where a formal without an actual is reported: at the association
+    /// that leaves it open, or at the map, or where the instance names its
+    /// unit; None for a block without the map, whose formals are reported
+    /// at their declaration.
+    fn conc_anchor(
+        &self,
+        map: Option<&[Assoc]>,
+        slot: Option<&Slot>,
+        owner: Owner,
+    ) -> Option<ExprId> {
+        if let (Some(m), Some(s)) = (map, slot)
+            && let Some(f) = m.get(s.assoc).and_then(|a| a.formal)
+        {
+            return Some(f);
+        }
+        let first = map.and_then(|m| {
+            m.iter().find_map(|a| match a.actual {
+                _ if a.formal.is_some() => a.formal,
+                Actual::Expr(x) | Actual::Inertial(x) => Some(x),
+                _ => None,
+            })
+        });
+        match (first, owner) {
+            (Some(e), _) => Some(e),
+            (None, Owner::Instance(name)) => Some(name),
+            (None, Owner::Block) => None,
+        }
+    }
+
+    fn conc_missing(
+        &mut self,
+        code: &'static str,
+        map: Option<&[Assoc]>,
+        slot: Option<&Slot>,
+        owner: Owner,
+        formal: &Iface,
+        message: String,
+    ) {
+        match self.conc_anchor(map, slot, owner) {
+            Some(at) => self.conc_issue(code, at, message),
+            None => self.out.key_issues.push(KeyIssue {
+                code,
+                decl: formal.key.clone(),
+                message,
+            }),
+        }
+    }
+
+    /// Whether the individual associations of a record formal leave an
+    /// element out: the first element not associated, when every
+    /// association names one element of it.
+    fn conc_uncovered(&mut self, t: &Ty, slots: &[Slot]) -> Option<Name> {
+        let mut given: Vec<Name> = Vec::new();
+        for s in slots {
+            match &s.part {
+                Part::Member {
+                    path: Some(path), ..
+                } if !path.is_empty() => given.push(path[0].clone()),
+                _ => return None,
+            }
+        }
+        let Some(ty::TypeDef {
+            kind: TypeKind::Record { fields },
+            ..
+        }) = self.def(t)
+        else {
+            return None;
+        };
+        // A path deeper than one element covers its element only if every
+        // scalar subelement below is given, which is not judged here.
+        if slots.iter().any(|s| match &s.part {
+            Part::Member { path: Some(p), .. } => p.len() > 1,
+            _ => true,
+        }) {
+            return None;
+        }
+        fields
+            .iter()
+            .map(|(n, _)| n)
+            .find(|n| !given.contains(n))
+            .cloned()
+    }
+
+    /// Type the formal part of an individual association or conversion,
+    /// in which the name of the formal `root` denotes the formal as an
+    /// object of its declared type. None, with nothing typed, when that
+    /// type depends on a generic of the instance, and when the part's type
+    /// is not known.
+    fn conc_formal_part(
+        &mut self,
+        root: ExprId,
+        part: ExprId,
+        f: &Iface,
+        actuals: &Actuals,
+        want: &Want,
+    ) -> Option<Ty> {
+        let DeclTy::Object(s) = ty::decl_type(self.db, self.project, &f.key) else {
+            return None;
+        };
+        if actuals.ty(&s.base).as_ref() != Some(&s.base) || self.unknown(&s.base) {
+            return None;
+        }
+        let saved = self.res.insert(root, Res::Def(Def::Decl(f.key.clone())));
+        let t = self.check(part, want);
+        match saved {
+            Some(r) => self.res.insert(root, r),
+            None => self.res.remove(&root),
+        };
+        t.filter(|t| !self.unknown(t))
+    }
+
+    /// The subtype of an interface object, as seen from the instance; None
+    /// when it is not known here.
+    fn conc_formal_subtype(&mut self, f: &Iface, actuals: &Actuals) -> Option<ty::Subtype> {
+        let DeclTy::Object(mut s) = ty::decl_type(self.db, self.project, &f.key) else {
+            return None;
+        };
+        s.base = actuals.ty(&s.base)?;
+        if self.unknown(&s.base) {
+            return None;
+        }
+        Some(s)
+    }
+
+    // Generic maps.
+
+    fn conc_generic_map(
+        &mut self,
+        formals: &[Iface],
+        map: Option<&[Assoc]>,
+        owner: Owner,
+        actuals: &mut Actuals,
+    ) {
+        let list = map.unwrap_or(&[]);
+        let (slots, faulty) = self.conc_associate(formals, list, ListKind::Generic);
+        for f in formals {
+            match f.kind {
+                DeclKind::InterfaceType => {
+                    if let DeclTy::Type(d) = ty::decl_type(self.db, self.project, &f.key) {
+                        actuals.types.push((d.ty, None));
+                    }
+                }
+                DeclKind::InterfacePackage { .. } => actuals.packages.push(f.key.clone()),
+                _ => {}
+            }
+        }
+        // The actuals of generic types first: the types of the other
+        // formals depend on them.
+        let mut work = Vec::new();
+        for (i, f) in formals.iter().enumerate() {
+            for s in &slots[i] {
+                let a = &list[s.assoc];
+                if let Actual::Inertial(x) = a.actual {
+                    self.conc_issue(
+                        code::ASSOCIATION_FORM,
+                        x,
+                        "inertial may appear only in a port map (LRM 6.5.7.1)".into(),
+                    );
+                    self.defer_tree(x, Deferral::Context);
+                    continue;
+                }
+                let Actual::Expr(x) = a.actual else { continue };
+                if f.kind == DeclKind::InterfaceType {
+                    if matches!(s.part, Part::Whole) {
+                        self.type_actual(x);
+                        let t = self.mark(x);
+                        if let DeclTy::Type(d) = ty::decl_type(self.db, self.project, &f.key)
+                            && let Some(slot) = actuals.types.iter_mut().find(|(g, _)| *g == d.ty)
+                        {
+                            slot.1 = t;
+                        }
+                    } else {
+                        self.defer_tree(x, Deferral::Context);
+                    }
+                    continue;
+                }
+                work.push((i, s.clone(), x));
+            }
+        }
+        for (i, s, x) in work {
+            let f = &formals[i];
+            let a = &list[s.assoc];
+            if s.conversion {
+                let n = f.name();
+                self.conc_issue(
+                    code::ASSOCIATION_FORM,
+                    a.formal.unwrap_or(x),
+                    format!(
+                        "generic {n} is of mode in: a formal part may convert only a formal of mode out, inout, buffer or linkage (LRM 6.5.7.1)"
+                    ),
+                );
+                self.defer_tree(x, Deferral::Context);
+                continue;
+            }
+            match (&f.kind, &s.part) {
+                (DeclKind::InterfaceObject { .. }, Part::Whole) => {
+                    match self.conc_formal_subtype(f, actuals) {
+                        Some(t) => {
+                            self.check(x, &Want::Ty(t.base));
+                        }
+                        None => self.defer_tree(x, Deferral::Generic),
+                    }
+                }
+                (DeclKind::InterfaceObject { .. }, Part::Member { .. }) => {
+                    let (Some(root), Some(fx)) = (s.root, a.formal) else {
+                        continue;
+                    };
+                    match self.conc_formal_part(root, fx, f, actuals, &Want::Unknown) {
+                        Some(t) => {
+                            self.check(x, &Want::Ty(t));
+                        }
+                        None => self.defer_tree(x, Deferral::Generic),
+                    }
+                }
+                (DeclKind::InterfaceSubprogram { .. }, Part::Whole) => {
+                    self.conc_subprogram_actual(f, x, actuals)
+                }
+                (DeclKind::InterfacePackage { .. }, Part::Whole) => {
+                    let formal = ty::Formal {
+                        key: f.key.clone(),
+                        kind: f.kind.clone(),
+                    };
+                    self.package_actual(None, &formal, x)
+                }
+                _ => self.defer_tree(x, Deferral::Context),
+            }
+        }
+        // Formals without an actual, or with `open` (LRM 6.5.6.2).
+        for (i, f) in formals.iter().enumerate() {
+            let n = f.name().clone();
+            let open = slots[i]
+                .iter()
+                .find(|s| matches!(list[s.assoc].actual, Actual::Open));
+            if let Some(s) = open
+                && matches!(s.part, Part::Member { .. })
+                && let Some(at) = list[s.assoc].formal
+            {
+                self.conc_issue(
+                    code::ASSOCIATION_FORM,
+                    at,
+                    format!("generic {n} is associated individually, so none of its associations may be open (LRM 6.5.7.1)"),
+                );
+                continue;
+            }
+            if slots[i]
+                .iter()
+                .any(|s| matches!(s.part, Part::Member { .. }))
+            {
+                if !faulty
+                    && let Some(t) = self.conc_formal_subtype(f, actuals)
+                    && let Some(e) = self.conc_uncovered(&t.base, &slots[i])
+                {
+                    let message = format!(
+                        "element {e} of generic {n} is not associated: every element of a formal associated individually needs an actual (LRM 6.5.7.1, 6.5.6.2)"
+                    );
+                    self.conc_missing(
+                        code::MISSING_ACTUAL,
+                        map,
+                        slots[i].first(),
+                        owner,
+                        f,
+                        message,
+                    );
+                }
+                continue;
+            }
+            if !slots[i].is_empty() && open.is_none() {
+                continue;
+            }
+            let missing = match &f.kind {
+                DeclKind::InterfaceObject { default, .. } => !default,
+                DeclKind::InterfaceType | DeclKind::InterfacePackage { .. } => true,
+                DeclKind::InterfaceSubprogram { default, .. } => match default {
+                    SubprogramDefault::None => true,
+                    SubprogramDefault::Name => false,
+                    SubprogramDefault::Box => {
+                        if let Some(at) = self.conc_anchor(map, open, owner) {
+                            self.conc_box_default(f, at, actuals);
+                        }
+                        false
+                    }
+                },
+                _ => false,
+            };
+            // A formal named wrongly may have been meant for this one.
+            if missing && !faulty {
+                self.conc_missing(
+                    code::MISSING_ACTUAL,
+                    map,
+                    open,
+                    owner,
+                    f,
+                    format!("generic {n} has no actual and no default (LRM 6.5.6.2)"),
+                );
+            }
+        }
+    }
+
+    /// The actual of a generic subprogram: a subprogram of a profile
+    /// conforming to the formal's, with the generic types of the instance
+    /// replaced by their actuals (LRM 6.5.7.2, 4.10).
+    fn conc_subprogram_actual(&mut self, f: &Iface, x: ExprId, actuals: &Actuals) {
+        let DeclTy::Subprogram(p) = ty::decl_type(self.db, self.project, &f.key) else {
+            return;
+        };
+        let Some(p) = actuals.profile(&p) else {
+            return;
+        };
+        if self.profile_unknown(&p) {
+            return;
+        }
+        // A predefined attribute that denotes a function may be the
+        // actual (LRM 6.5.7.2); its profile is the attribute slice's.
+        if matches!(self.src.expr(x), Expr::Attribute { .. }) {
+            self.defer_tree(x, Deferral::Attribute);
+            return;
+        }
+        let Some((candidates, shown)) = self.named_subprograms(x) else {
+            return;
+        };
+        let formal = ty::Formal {
+            key: f.key.clone(),
+            kind: f.kind.clone(),
+        };
+        self.choose(x, &p, &candidates, &shown, &formal, false);
+    }
+
+    /// An unassociated generic subprogram with `is <>`: the subprogram of
+    /// its designator with a conforming profile directly visible at the
+    /// instance (LRM 6.5.6.2).
+    fn conc_box_default(&mut self, f: &Iface, at: ExprId, actuals: &Actuals) {
+        let DeclTy::Subprogram(p) = ty::decl_type(self.db, self.project, &f.key) else {
+            return;
+        };
+        let Some(p) = actuals.profile(&p) else {
+            return;
+        };
+        if self.profile_unknown(&p) {
+            return;
+        }
+        let candidates = self.visible(f.name());
+        let shown = f.name().to_string();
+        let formal = ty::Formal {
+            key: f.key.clone(),
+            kind: f.kind.clone(),
+        };
+        self.choose(at, &p, &candidates, &shown, &formal, true);
+    }
+
+    // Port maps.
+
+    fn conc_port_map(
+        &mut self,
+        formals: &[Iface],
+        map: Option<&[Assoc]>,
+        owner: Owner,
+        actuals: &Actuals,
+    ) {
+        let list = map.unwrap_or(&[]);
+        let (slots, faulty) = self.conc_associate(formals, list, ListKind::Port);
+        for (i, f) in formals.iter().enumerate() {
+            let DeclKind::InterfaceObject { mode, .. } = f.kind else {
+                continue;
+            };
+            let subtype = self.conc_formal_subtype(f, actuals);
+            for s in &slots[i] {
+                let a = &list[s.assoc];
+                self.conc_port_association(f, mode, subtype.as_ref(), actuals, a, s);
+            }
+        }
+        // Formals without an actual, or with `open` (LRM 6.5.6.3).
+        for (i, f) in formals.iter().enumerate() {
+            let DeclKind::InterfaceObject { mode, default, .. } = f.kind else {
+                continue;
+            };
+            let n = f.name().clone();
+            let open = slots[i]
+                .iter()
+                .find(|s| matches!(list[s.assoc].actual, Actual::Open));
+            if slots[i]
+                .iter()
+                .any(|s| matches!(s.part, Part::Member { .. }))
+            {
+                if let Some(s) = open
+                    && let Some(at) = list[s.assoc].formal
+                {
+                    self.conc_issue(
+                        code::ASSOCIATION_FORM,
+                        at,
+                        format!("port {n} is associated individually, so none of its associations may be open (LRM 6.5.7.1)"),
+                    );
+                    continue;
+                }
+                if !faulty
+                    && let Some(t) = self.conc_formal_subtype(f, actuals)
+                    && let Some(e) = self.conc_uncovered(&t.base, &slots[i])
+                {
+                    let message = format!(
+                        "element {e} of port {n} is not associated: every element of a formal associated individually needs an actual (LRM 6.5.7.1, 6.5.6.3)"
+                    );
+                    self.conc_missing(code::MISSING_PORT, map, slots[i].first(), owner, f, message);
+                }
+                continue;
+            }
+            if !slots[i].is_empty() && open.is_none() {
+                continue;
+            }
+            if faulty {
+                continue;
+            }
+            let how = if open.is_some() {
+                "is open"
+            } else {
+                "has no actual"
+            };
+            if mode == Mode::In {
+                if !default {
+                    self.conc_missing(
+                        code::MISSING_PORT,
+                        map,
+                        open,
+                        owner,
+                        f,
+                        format!("port {n} of mode in {how}, and it has no default (LRM 6.5.6.3)"),
+                    );
+                }
+                continue;
+            }
+            let Some(t) = self.conc_formal_subtype(f, actuals) else {
+                continue;
+            };
+            // The subtype of a formal of a generic type is that of the
+            // actual type, whose constraints are not kept here.
+            if matches!(ty::decl_type(self.db, self.project, &f.key), DeclTy::Object(s) if s.base != t.base)
+            {
+                continue;
+            }
+            if matches!(self.class(&t.base), Some(Class::Array | Class::Record))
+                && self.fully_constrained(&t, 0) == Some(false)
+            {
+                self.conc_missing(
+                    code::MISSING_PORT,
+                    map,
+                    open,
+                    owner,
+                    f,
+                    format!(
+                        "port {n} of mode {} {how}, and its subtype is not fully constrained (LRM 6.5.6.3)",
+                        mode_word(mode)
+                    ),
+                );
+            }
+        }
+    }
+
+    /// One association of a formal port: the types of its formal and
+    /// actual parts, and the form of its actual.
+    fn conc_port_association(
+        &mut self,
+        f: &Iface,
+        mode: Mode,
+        subtype: Option<&ty::Subtype>,
+        actuals: &Actuals,
+        a: &Assoc,
+        s: &Slot,
+    ) {
+        let n = f.name().clone();
+        let fx = a.formal;
+        if s.conversion
+            && mode == Mode::In
+            && let Some(fx) = fx
+        {
+            self.conc_issue(
+                code::ASSOCIATION_FORM,
+                fx,
+                format!(
+                    "port {n} is of mode in: a formal part may convert only a formal of mode out, inout, buffer or linkage (LRM 6.5.7.1)"
+                ),
+            );
+            if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
+                self.defer_tree(x, Deferral::Context);
+            }
+            return;
+        }
+        let (x, inertial) = match a.actual {
+            Actual::Expr(x) => (x, false),
+            Actual::Inertial(x) => (x, true),
+            _ => {
+                if s.conversion
+                    && let Some(fx) = fx
+                {
+                    self.conc_issue(
+                        code::ASSOCIATION_FORM,
+                        fx,
+                        format!("the formal part of port {n} converts it, so its actual cannot be open (LRM 6.5.7.1)"),
+                    );
+                }
+                return;
+            }
+        };
+        let Some(subtype) = subtype else {
+            self.defer_tree(x, Deferral::Generic);
+            return;
+        };
+        match (s.conversion, &s.part, s.root, fx) {
+            (false, Part::Whole, _, _) => {
+                self.check(x, &Want::Ty(subtype.base.clone()));
+            }
+            (false, Part::Member { .. }, Some(root), Some(fx)) => {
+                match self.conc_formal_part(root, fx, f, actuals, &Want::Unknown) {
+                    Some(t) => {
+                        self.check(x, &Want::Ty(t));
+                    }
+                    None => {
+                        self.defer_tree(x, Deferral::Context);
+                        return;
+                    }
+                }
+            }
+            // The actual is a signal name, of the type the formal part's
+            // conversion must give (LRM 6.5.7.1).
+            (true, _, Some(root), Some(fx)) => match self.check(x, &Want::Unknown) {
+                Some(t) if !self.unknown(&t) => {
+                    self.conc_formal_part(root, fx, f, actuals, &Want::Ty(t));
+                }
+                _ => {
+                    self.defer_tree(fx, Deferral::Context);
+                    return;
+                }
+            },
+            _ => return,
+        }
+        if !matches!(self.fact(x), Fact::Typed(_)) {
+            return;
+        }
+        self.conc_port_actual(&n, mode, x, inertial);
+    }
+
+    /// The actual designator of an actual part: the operand of a
+    /// conversion function or type conversion applied to a signal or
+    /// variable name for a formal of mode in, inout or linkage (LRM
+    /// 6.5.7.1), else the whole actual part.
+    fn conc_designator(&mut self, x: ExprId, mode: Mode) -> ExprId {
+        if !matches!(mode, Mode::In | Mode::Inout | Mode::Linkage) {
+            return x;
+        }
+        let Expr::Apply { args, .. } = self.src.expr(x).clone() else {
+            return x;
+        };
+        let [a] = args.as_slice() else { return x };
+        let (Actual::Expr(operand), None) = (&a.actual, a.formal) else {
+            return x;
+        };
+        let converts = match self.fact(x) {
+            Fact::Typed(t) => match &t.via {
+                Via::Conversion => true,
+                Via::Overload(ty::Overload::Decl(k)) => {
+                    matches!(ty::decl_type(self.db, self.project, k), DeclTy::Subprogram(p) if p.params.len() == 1)
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !converts {
+            return x;
+        }
+        match self.denotes(*operand) {
+            Denotes::Object(o) if matches!(o.class, ObjClass::Signal | ObjClass::Variable) => {
+                *operand
+            }
+            _ => x,
+        }
+    }
+
+    /// The form of the actual of a formal port of mode `mode` (LRM
+    /// 6.5.6.3, 6.5.7.3): an expression only for mode in, otherwise a
+    /// static signal name, and a port only of a mode the formal's admits.
+    fn conc_port_actual(&mut self, n: &Name, mode: Mode, x: ExprId, inertial: bool) {
+        let m = mode_word(mode);
+        if inertial {
+            if mode != Mode::In {
+                self.conc_issue(
+                    code::PORT_ACTUAL,
+                    x,
+                    format!("port {n} is of mode {m}: only a port of mode in can be associated with an expression, inertial or not (LRM 6.5.6.3)"),
+                );
+            }
+            return;
+        }
+        let d = self.conc_designator(x, mode);
+        let denotes = self.denotes(d);
+        if mode == Mode::In {
+            // (a): a port of mode in takes a port of any mode but linkage.
+            if let Denotes::Object(o) = &denotes
+                && o.origin == Origin::Port
+                && o.mode == Some(Mode::Linkage)
+            {
+                let name = self.root_name(d);
+                self.conc_issue(
+                    code::PORT_MODE,
+                    d,
+                    format!("{name} is a port of mode linkage: it cannot be the actual of port {n} of mode in (LRM 6.5.6.3)"),
+                );
+            }
+            return;
+        }
+        match denotes {
+            Denotes::Unknown => {}
+            Denotes::Object(o) if o.class == ObjClass::Signal => {
+                if let Some(why) = self.not_static(d) {
+                    let name = self.root_name(d);
+                    self.conc_issue(
+                        code::PORT_ACTUAL,
+                        d,
+                        format!("this name of signal {name} is not static, as {why}: the actual of port {n} of mode {m} must be a static signal name (LRM 6.5.6.3)"),
+                    );
+                    return;
+                }
+                // (b) to (d): a port of mode out, inout or buffer takes a
+                // port of mode out, inout or buffer; (e) linkage takes any.
+                if mode != Mode::Linkage
+                    && o.origin == Origin::Port
+                    && let Some(am @ (Mode::In | Mode::Linkage)) = o.mode
+                {
+                    let name = self.root_name(d);
+                    self.conc_issue(
+                        code::PORT_MODE,
+                        d,
+                        format!(
+                            "{name} is a port of mode {}: it cannot be the actual of port {n} of mode {m} (LRM 6.5.6.3)",
+                            mode_word(am)
+                        ),
+                    );
+                }
+            }
+            Denotes::Object(o) => {
+                let name = self.root_name(d);
+                self.conc_issue(
+                    code::PORT_ACTUAL,
+                    d,
+                    format!("{name} is {}: the actual of port {n} of mode {m} must be a signal (LRM 6.5.7.3, 6.5.6.3)", what(&o)),
+                );
+            }
+            Denotes::Value | Denotes::Other | Denotes::Aggregate => {
+                self.conc_issue(
+                    code::PORT_ACTUAL,
+                    d,
+                    format!("port {n} is of mode {m}: only a port of mode in can be associated with an expression, so its actual must be a static signal name or open (LRM 6.5.6.3)"),
+                );
+            }
+        }
+    }
+
+    /// The actuals of the port maps of an instance or block statement that
+    /// are not read: those of formals of mode out or linkage, and of
+    /// formals the rules report (LRM 6.5.2). Formal parts are never read.
+    pub(super) fn conc_unread(&mut self, kind: &StmtKind) -> Vec<ExprId> {
+        let (map, ports) = match kind {
+            StmtKind::Instance {
+                unit:
+                    InstantiatedUnit::Component { name, .. } | InstantiatedUnit::Entity { name, .. },
+                port_map: Some(map),
+                ..
+            } => match self.conc_interface_region(*name) {
+                Some((arena, region)) => (map, interfaces(self.db, arena, region, ListKind::Port)),
+                None => return map.iter().filter_map(actual_of).collect(),
+            },
+            StmtKind::Instance {
+                port_map: Some(map),
+                ..
+            } => return map.iter().filter_map(actual_of).collect(),
+            _ => return Vec::new(),
+        };
+        self.conc_unread_of(map, &ports)
+    }
+
+    /// The same for the port map of a block whose header is `region`.
+    pub(super) fn conc_unread_block(
+        &mut self,
+        unit: Arena,
+        region: RegionId,
+        map: &[Assoc],
+    ) -> Vec<ExprId> {
+        let ports = interfaces(self.db, unit, region, ListKind::Port);
+        self.conc_unread_of(map, &ports)
+    }
+
+    fn conc_unread_of(&mut self, map: &[Assoc], ports: &[Iface]) -> Vec<ExprId> {
+        let mut out = Vec::new();
+        for (i, a) in map.iter().enumerate() {
+            let Some(x) = actual_of(a) else { continue };
+            let f = match a.formal {
+                None => ports.get(i),
+                Some(fx) => self
+                    .conc_named(fx)
+                    .and_then(|named| match self.res.get(&named.root) {
+                        Some(Res::Formal(Some(Def::Decl(k)))) => {
+                            let k = k.uninstantiated();
+                            ports.iter().find(|p| p.key.uninstantiated() == k)
+                        }
+                        _ => None,
+                    }),
+            };
+            let read = match f.map(|f| &f.kind) {
+                Some(DeclKind::InterfaceObject { mode, .. }) => match mode {
+                    Mode::Out | Mode::Linkage => false,
+                    // A linkage port as the actual of a port of mode in is
+                    // reported by the mode rule.
+                    Mode::In => {
+                        !matches!(self.denotes(x), Denotes::Object(o) if o.mode == Some(Mode::Linkage) && o.origin == Origin::Port)
+                    }
+                    _ => true,
+                },
+                _ => false,
+            };
+            if !read {
+                out.push(x);
+            }
+        }
+        out
+    }
+
+    // Concurrent signal assignments.
+
+    /// The rules of a concurrent statement itself, beyond those of its
+    /// equivalent process (LRM 11.6).
+    pub(super) fn conc_statement(&mut self, id: StmtId, kind: &StmtKind) {
+        let StmtKind::SignalAssign {
+            target,
+            guarded,
+            value,
+            ..
+        } = kind
+        else {
+            return;
+        };
+        // No null waveform element in a concurrent signal assignment.
+        for v in null_elements(&self.src, value) {
+            self.conc_issue(
+                code::CONCURRENT_NULL,
+                v,
+                "a null waveform element cannot appear in a concurrent signal assignment (LRM 11.6)"
+                    .into(),
+            );
+        }
+        if *guarded {
+            self.conc_guard(id);
+        }
+        // Whether the target is guarded.
+        let mut names = Vec::new();
+        match self.src.expr(*target).clone() {
+            Expr::Aggregate(list) => names.extend(list.iter().map(|el| el.value)),
+            _ => names.push(*target),
+        }
+        let mut kinds = Vec::new();
+        for n in names {
+            match self.denotes(n) {
+                Denotes::Object(o) if o.class == ObjClass::Signal => kinds.push((n, o.guarded)),
+                _ => return,
+            }
+        }
+        if kinds.iter().any(|k| k.1) && kinds.iter().any(|k| !k.1) {
+            self.conc_issue(
+                code::GUARDED_TARGET,
+                *target,
+                "the target names guarded and unguarded signals: it must be either a guarded or an unguarded target (LRM 11.6)".into(),
+            );
+            return;
+        }
+        if !*guarded && kinds.first().is_some_and(|k| k.1) {
+            let name = self.root_name(kinds[0].0);
+            self.conc_issue(
+                code::GUARDED_TARGET,
+                *target,
+                format!("{name} is a guarded signal: only a guarded assignment can have a guarded target (LRM 11.6)"),
+            );
+        }
+    }
+
+    /// A guarded assignment needs a signal GUARD visible: the implicit
+    /// signal of a block with a guard condition, or an explicitly declared
+    /// signal of type BOOLEAN (LRM 11.6).
+    fn conc_guard(&mut self, id: StmtId) {
+        let v = crate::resolve::resolve_name_query(
+            self.db,
+            self.project,
+            self.place.0,
+            self.place.1,
+            Name::new("guard"),
+        );
+        let candidates = v.candidates();
+        let boolean = self.lang_ty(Lang::Boolean);
+        let mut found = false;
+        for d in &candidates {
+            let Def::Decl(k) = d else { continue };
+            found = true;
+            match super::stmt::kind_of(self.db, k) {
+                Some(DeclKind::Guard) => return,
+                Some(DeclKind::Signal(_) | DeclKind::InterfaceObject { .. }) => {
+                    match ty::decl_type(self.db, self.project, k) {
+                        DeclTy::Object(s) if s.base == boolean || self.unknown(&s.base) => return,
+                        DeclTy::Object(_) => {}
+                        _ => return,
+                    }
+                }
+                // An alias: whether it denotes a signal is not judged here.
+                Some(DeclKind::Alias { .. }) | None => return,
+                Some(_) => {}
+            }
+        }
+        let message = if found {
+            "GUARD here is not a signal of type BOOLEAN: a guarded assignment needs the GUARD signal of a guarded block or a BOOLEAN signal named GUARD (LRM 11.6)"
+        } else {
+            "no signal GUARD is visible: a guarded assignment needs the GUARD signal of a guarded block or a BOOLEAN signal named GUARD (LRM 11.6)"
+        };
+        self.stmt_issue(code::GUARD, id, message.into());
+    }
+}
+
+fn actual_of(a: &Assoc) -> Option<ExprId> {
+    match a.actual {
+        Actual::Expr(x) | Actual::Inertial(x) => Some(x),
+        _ => None,
+    }
+}
+
+/// The null waveform elements of a waveform.
+fn null_elements(src: &super::engine::Src, w: &Waveforms) -> Vec<ExprId> {
+    let mut out = Vec::new();
+    let mut one = |w: &Waveform| {
+        if let Waveform::Elements(list) = w {
+            out.extend(
+                list.iter()
+                    .map(|(v, _)| *v)
+                    .filter(|v| matches!(src.expr(*v), Expr::Literal(Literal::Null))),
+            );
+        }
+    };
+    match w {
+        Waveforms::Simple(x) => one(x),
+        Waveforms::Conditional(list) => list.iter().for_each(|(x, _)| one(x)),
+        Waveforms::Selected { alternatives, .. } => alternatives.iter().for_each(|(x, _)| one(x)),
+    }
+    out
+}

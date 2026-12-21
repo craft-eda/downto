@@ -133,6 +133,13 @@ pub fn report(
                         });
                     (i.code, span, &i.message)
                 });
+                let key_issues = inferred.key_issues.iter().map(|i| {
+                    let span = resolve::decl_span(db, &i.decl).unwrap_or(Span {
+                        source: r.file,
+                        range: 0..0,
+                    });
+                    (i.code, span, &i.message)
+                });
                 let expr_issues = inferred
                     .issues
                     .iter()
@@ -141,6 +148,7 @@ pub fn report(
                     .collect::<Vec<_>>()
                     .into_iter()
                     .chain(decl_issues)
+                    .chain(key_issues)
                 {
                     let d = Diagnostic::error(code, span, message.clone());
                     // An expression the parser could not take whole was

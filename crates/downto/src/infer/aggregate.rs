@@ -1020,7 +1020,7 @@ impl Engine<'_> {
     /// Whether a subtype is fully constrained (LRM 5.1): None when this
     /// stage cannot tell, as for a record constraint or a constraint given
     /// by an attribute.
-    fn fully_constrained(&mut self, s: &Subtype, depth: u32) -> Option<bool> {
+    pub(super) fn fully_constrained(&mut self, s: &Subtype, depth: u32) -> Option<bool> {
         if depth > 16 {
             return None;
         }

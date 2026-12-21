@@ -196,7 +196,9 @@ impl Engine<'_> {
             let formal = &formals[f];
             match &formal.kind {
                 DeclKind::InterfaceType => self.type_actual(x),
-                DeclKind::InterfacePackage { .. } => self.package_actual(&container, formal, x),
+                DeclKind::InterfacePackage { .. } => {
+                    self.package_actual(Some(&container), formal, x)
+                }
                 DeclKind::InterfaceSubprogram { .. } if complete => {
                     self.subprogram_actual(&container, formal, x)
                 }
@@ -256,7 +258,7 @@ impl Engine<'_> {
     }
 
     /// The actual of a generic type: a subtype indication (LRM 6.5.7.2).
-    fn type_actual(&mut self, x: ExprId) {
+    pub(super) fn type_actual(&mut self, x: ExprId) {
         let mark = match self.expr(x) {
             Expr::Subtype(si) => si.mark,
             _ => x,
@@ -294,8 +296,10 @@ impl Engine<'_> {
     }
 
     /// The actual of a generic package: an instance of the formal's
-    /// uninstantiated package (LRM 6.5.7.2).
-    fn package_actual(&mut self, site: &Container, formal: &Formal, x: ExprId) {
+    /// uninstantiated package (LRM 6.5.7.2). The match of the generic maps
+    /// is checked when the instantiation `site` is a package or subprogram
+    /// instantiation.
+    pub(super) fn package_actual(&mut self, site: Option<&Container>, formal: &Formal, x: ExprId) {
         let Some(Res::Def(def)) = self.res.get(&x).cloned() else {
             return;
         };
@@ -331,9 +335,9 @@ impl Engine<'_> {
                     formal.key.name
                 ),
             );
-        } else if let Some(g) =
+        } else if let Some(g) = site.and_then(|site| {
             ty::interface_map_mismatch(self.db, self.project, site, &formal.key, &actual)
-        {
+        }) {
             self.issue(
                 code::GENERIC_ACTUAL,
                 x,
@@ -379,7 +383,10 @@ impl Engine<'_> {
     /// The subprograms a subprogram name denotes, by its designator, with
     /// their profiles, and the designator for messages. An operator symbol
     /// denotes the operators of its designator visible at the place.
-    fn named_subprograms(&mut self, x: ExprId) -> Option<(Vec<(Overload, Profile)>, String)> {
+    pub(super) fn named_subprograms(
+        &mut self,
+        x: ExprId,
+    ) -> Option<(Vec<(Overload, Profile)>, String)> {
         let name = match self.expr(x) {
             Expr::Name(n) => n,
             Expr::Selected {
@@ -416,7 +423,7 @@ impl Engine<'_> {
     }
 
     /// Report unless exactly one candidate conforms to `p`.
-    fn choose(
+    pub(super) fn choose(
         &mut self,
         at: ExprId,
         p: &Profile,
@@ -471,7 +478,7 @@ impl Engine<'_> {
         }
     }
 
-    fn profile_unknown(&mut self, p: &Profile) -> bool {
+    pub(super) fn profile_unknown(&mut self, p: &Profile) -> bool {
         let types: Vec<ty::Ty> = p
             .params
             .iter()
@@ -483,7 +490,7 @@ impl Engine<'_> {
 
     /// The overloadable declarations of `name` visible at the place, with
     /// their profiles.
-    fn visible(&mut self, name: &Name) -> Vec<(Overload, Profile)> {
+    pub(super) fn visible(&mut self, name: &Name) -> Vec<(Overload, Profile)> {
         let (scope, pos) = self.place;
         let o = ty::overloads_at(self.db, self.project, scope, pos, name);
         let list: Vec<Overload> = o.visible.iter().map(|e| e.overload.clone()).collect();
