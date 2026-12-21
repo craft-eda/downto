@@ -1,7 +1,7 @@
 -- The two-parameter READ is not declared for such a file type, so the
--- reference tools reject a call of it; the dump shows only the LENGTH
--- form.
--- RUN: downto types t.vhd | FileCheck %s
+-- reference tools reject a call of it, and so does expression typing; the
+-- dump shows only the LENGTH form.
+-- RUN: not downto types t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT: type work.p.text_file : file of std.standard.string
 -- CHECK-NEXT: implicit file_open [work.p.text_file, std.standard.string, std.standard.file_open_kind]
@@ -15,6 +15,7 @@
 -- CHECK-NEXT: procedure work.p(body).get : [work.p.text_file]
 -- CHECK-NEXT: parameter work.p(body).get.f : work.p.text_file
 -- CHECK-NEXT: variable work.p(body).get.s : std.standard.string(1 to 8)
+-- CHECK-NEXT: t.vhd:156..166: error[DT0315]: no visible procedure read accepts text_file, string
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is

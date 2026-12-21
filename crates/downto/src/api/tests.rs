@@ -227,3 +227,52 @@ end package body;
     let enclosing = depth(&|a| *a == Arena::Unit(package));
     assert!(nested > enclosing, "{seen:?}");
 }
+
+/// Unknown is contagious: in every complete context of the corpus and of
+/// the overload table, taking any one operand as unknown defers the whole
+/// context, with no fact typed and no diagnostic in it.
+#[test]
+fn an_unknown_operand_defers_its_whole_context() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let check = |s: &Session, problems: &mut Vec<String>| {
+        crate::infer::contagion::check(&s.db, s.project, problems)
+    };
+    let mut problems = Vec::new();
+    let mut contexts = 0;
+    let dir = root.join("corpus");
+    let designs = downto_testdata::corpus::load(&dir.join("manifest.txt"), &dir)
+        .unwrap_or_else(|e| panic!("{e}"));
+    for d in &designs {
+        let mut s = Session::default();
+        for (i, f) in d.files.iter().enumerate() {
+            s.set_file(FileId(i as u32), &f.path, &f.library, f.text.as_str());
+        }
+        contexts += check(&s, &mut problems);
+    }
+    let mut cases = 0;
+    let mut files: Vec<_> = std::fs::read_dir(root.join("overloads"))
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    files.sort();
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        for case in text.split("\n-- CASE: ").skip(1) {
+            cases += 1;
+            let mut s = Session::default();
+            s.set_file(FileId(0), "t.vhd", "work", format!("-- {case}"));
+            contexts += check(&s, &mut problems);
+        }
+    }
+    println!(
+        "{} designs and {cases} table cases: {contexts} contexts checked",
+        designs.len()
+    );
+    assert!(contexts > 10_000, "{contexts}");
+    assert!(
+        problems.is_empty(),
+        "{} problems:\n{}",
+        problems.len(),
+        problems[..problems.len().min(40)].join("\n")
+    );
+}

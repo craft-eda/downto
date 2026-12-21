@@ -403,8 +403,9 @@ fn designator(text: &str) -> String {
 }
 
 /// `downto types [--std=bundled|none] [--unit LIB.NAME] [--overloads NAME]...
-/// [--] [LIB=]PATH...`
-fn types(args: &[OsString]) -> Result<ExitCode, String> {
+/// [--] [LIB=]PATH...`, and with `exprs` `downto exprs` with the same
+/// options, which prints the typed expressions instead of the declarations.
+fn types(args: &[OsString], exprs: bool) -> Result<ExitCode, String> {
     let mut std = api::StdLibraries::Bundled;
     let mut filter = None;
     let mut probe: Vec<String> = Vec::new();
@@ -461,11 +462,17 @@ fn types(args: &[OsString]) -> Result<ExitCode, String> {
     session.set_std(std);
     add_files(&mut session, files)?;
     let probe: Vec<&str> = probe.iter().map(String::as_str).collect();
-    let report = session.types(false, &probe);
+    let full = session.exprs(false, &probe);
+    let report = &full.types;
     let filter = filter.as_ref().map(|(l, n)| (l.as_str(), n.as_str()));
     let write = || -> io::Result<()> {
         let mut stdout = BufWriter::new(io::stdout().lock());
-        stdout.write_all(dump::types(&report, filter).as_bytes())?;
+        let text = if exprs {
+            dump::exprs(&full, filter)
+        } else {
+            dump::types(report, filter)
+        };
+        stdout.write_all(text.as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
         for (path, d) in &report.diagnostics {
@@ -494,6 +501,7 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto hir [--unit LIB.NAME] [--bodies] [--digest] [--] [LIB=]PATH...
        downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...
        downto types [--std=bundled|none] [--unit LIB.NAME] [--overloads NAME]... [--] [LIB=]PATH...
+       downto exprs [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
        downto lsp";
 
 fn main() -> ExitCode {
@@ -518,7 +526,13 @@ fn main() -> ExitCode {
                 let _ = writeln!(io::stderr(), "downto: {error}");
             }
         },
-        (Some("types"), _) => match types(&args[1..]) {
+        (Some("types"), _) => match types(&args[1..], false) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
+        (Some("exprs"), _) => match types(&args[1..], true) {
             Ok(status) => return status,
             Err(error) => {
                 let _ = writeln!(io::stderr(), "downto: {error}");

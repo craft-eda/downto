@@ -852,6 +852,15 @@ impl<'a> Typer<'a> {
                 let r = self.value_types(rhs, depth + 1)?;
                 let universal = |t: &Ty| matches!(t, Ty::UniversalInteger | Ty::UniversalReal);
                 match (l.as_slice(), r.as_slice()) {
+                    // The quotient of two values of one physical type is
+                    // universal_integer (LRM 9.2.7).
+                    ([a], [b])
+                        if a == b
+                            && op == B::Div
+                            && matches!(self.class_of(a), Some(Class::Physical)) =>
+                    {
+                        Some(vec![Ty::UniversalInteger])
+                    }
                     ([a], [b]) if a == b => Some(l),
                     ([a], [b]) if universal(a) && universal(b) => {
                         Some(vec![if matches!(op, B::Mul | B::Div) {
