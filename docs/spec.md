@@ -244,7 +244,7 @@ The rules of sequential statements ([0022](decisions/0022-sequential-statement-r
 | DT0338 | A wait statement in a function, in a subprogram of a protected type body or in a process with a sensitivity list, or in a procedure any of them is a parent of through any number of calls (LRM 4.3, 10.2, 11.3) |
 | DT0339 | A return statement outside a subprogram, with an expression in a procedure or without one in a function (LRM 10.13) |
 | DT0340 | A name in a sensitivity list that is not a signal, a signal that cannot be read, or a name that is not static (LRM 10.2, 11.3, 6.5.2, 8.1) |
-| DT0341 | An actual of a procedure call that is not a name of an object of its formal's class, or for a signal parameter not a static name (LRM 4.2.2.1, 4.2.2.3) |
+| DT0341 | An actual of a procedure call that is not a name of an object of its formal's class, or for a signal parameter not a static name, or a conversion of a variable for a formal of mode inout whose type is not the variable's (LRM 4.2.2.1, 4.2.2.3, 6.5.7.1) |
 | DT0342 | A pure function that references a signal or variable declared outside it, also as the explicit ancestor of an implicit signal or the prefix of an attribute that reads it, or an explicitly declared file, or calls an impure function, itself or in a procedure it is a parent of (LRM 4.3, 6.5.2) |
 | DT0343 | A case expression that is not of a discrete or one-dimensional character array type, or a matching case expression that is not of BIT, STD_ULOGIC or a one-dimensional array of either (LRM 10.9) |
 | DT0344 | A null waveform element for a signal that is not guarded (LRM 10.5.2.2) |

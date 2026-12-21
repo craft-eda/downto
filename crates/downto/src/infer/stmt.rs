@@ -1102,7 +1102,7 @@ impl Engine<'_> {
                 if f.class == ObjClass::Variable
                     && matches!(f.mode, Mode::In | Mode::Inout)
                     && matches!(self.fact(x), Fact::Typed(t) if matches!(t.via, Via::Overload(_) | Via::Conversion))
-                    && self.conversion_of_variable(x) =>
+                    && self.conversion_of_variable(x, f) =>
             {
                 return;
             }
@@ -1540,10 +1540,13 @@ impl Engine<'_> {
         (unread, out)
     }
 
-    /// Whether `x` is a call of one positional argument, or a type
-    /// conversion, whose operand is a name of a variable (LRM 6.5.7.1).
-    /// An operand typing does not know counts as one.
-    fn conversion_of_variable(&mut self, x: ExprId) -> bool {
+    /// Whether `x` is a type conversion, or a call of a function declared
+    /// with one parameter, whose one positional operand is a name of a
+    /// variable (LRM 6.5.7.1). An operand typing does not know counts as
+    /// one. For a formal of mode inout, a conversion whose operand is not
+    /// of the type of the formal is reported: the type of the formal must
+    /// be that of the actual, the variable (LRM 6.5.7.1).
+    fn conversion_of_variable(&mut self, x: ExprId, f: &Formal) -> bool {
         let Expr::Apply { args, .. } = self.src.expr(x).clone() else {
             return false;
         };
@@ -1556,11 +1559,38 @@ impl Engine<'_> {
         if a.formal.is_some() {
             return false;
         }
-        match self.denotes(operand) {
-            Denotes::Object(o) => o.class == ObjClass::Variable,
-            Denotes::Unknown => true,
-            _ => false,
+        if let Fact::Typed(t) = self.fact(x)
+            && let Via::Overload(Overload::Decl(k)) = &t.via
+        {
+            let k = k.clone();
+            if self.formals(&k).len() != 1 {
+                return false;
+            }
         }
+        match self.denotes(operand) {
+            Denotes::Object(o) if o.class == ObjClass::Variable => {}
+            Denotes::Unknown => return true,
+            _ => return false,
+        }
+        if f.mode == Mode::Inout
+            && let (Some(formal), Some(actual)) = (self.fact_ty(x), self.fact_ty(operand))
+            && formal != actual
+            && !self.unknown(&formal)
+            && !self.unknown(&actual)
+        {
+            let name = self.root_name(operand);
+            let param = f
+                .name
+                .as_ref()
+                .map_or_else(String::new, |n| format!(" {n}"));
+            let message = format!(
+                "{name} is of type {}, not {}: a formal of mode inout, such as variable parameter{param}, must be of the type of its actual (LRM 6.5.7.1)",
+                self.ty_name(&actual),
+                self.ty_name(&formal)
+            );
+            self.expr_issue(code::ACTUAL, x, message);
+        }
+        true
     }
 
     /// An object of mode linkage updated by association with a formal of
