@@ -166,6 +166,8 @@ impl Default for Database {
                 .ingredient::<crate::infer::procedure_bodies_query>()
                 .ingredient::<crate::infer::effects_query>()
                 .ingredient::<crate::infer::call_rules_query>()
+                .ingredient::<crate::infer::stat_decl_query>()
+                .ingredient::<crate::infer::stat_res_query>()
                 .ingredient::<crate::ir::subprogram_body_query>()
                 .ingredient::<crate::ir::subprogram_bodies_query>()
                 .ingredient::<crate::ir::ir_body_query>()
@@ -584,6 +586,13 @@ impl Session {
     pub fn exprs(&self, bundled: bool, probe: &[&str]) -> ExprsReport {
         let probe: Vec<Name> = probe.iter().map(|n| Name::new(n)).collect();
         crate::infer::report(&self.db, self.project, bundled, &probe)
+    }
+
+    /// The static class (LRM 9.4) of every typed expression and of every
+    /// constant, generic, alias, type and subtype of the host's units, as
+    /// the lines of an expressions report.
+    pub fn statics(&self) -> ExprsReport {
+        crate::infer::static_report(&self.db, self.project)
     }
 }
 

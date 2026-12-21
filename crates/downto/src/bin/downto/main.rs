@@ -413,12 +413,13 @@ enum Dump {
     Types,
     Exprs,
     Eval,
+    Static,
 }
 
 /// `downto types [--std=bundled|none] [--unit LIB.NAME] [--overloads NAME]...
-/// [--] [LIB=]PATH...`, and `downto exprs` and `downto eval` with the same
-/// options, which print the typed expressions or the evaluated declarations
-/// instead of the declarations.
+/// [--] [LIB=]PATH...`, and `downto exprs`, `downto eval` and `downto static`
+/// with the same options, which print the typed expressions, the evaluated
+/// declarations or the static classes instead of the declarations.
 fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     let mut std = api::StdLibraries::Bundled;
     let mut filter = None;
@@ -479,6 +480,7 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     let evaluated = (dump_kind == Dump::Eval).then(|| session.eval(false));
     let full = match &evaluated {
         Some(e) => e.exprs.clone(),
+        None if dump_kind == Dump::Static => session.statics(),
         None => session.exprs(false, &probe),
     };
     let report = &full.types;
@@ -487,7 +489,7 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
         let mut stdout = BufWriter::new(io::stdout().lock());
         let text = match (dump_kind, &evaluated) {
             (Dump::Eval, Some(e)) => dump::eval(e, filter),
-            (Dump::Exprs, _) => dump::exprs(&full, filter),
+            (Dump::Exprs | Dump::Static, _) => dump::exprs(&full, filter),
             _ => dump::types(report, filter),
         };
         stdout.write_all(text.as_bytes())?;
@@ -654,6 +656,7 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto eval [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
        downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|facts]
                    [--arch=sole|last] [--max-depth N] [--max-instances N] [--] [LIB=]PATH...
+       downto static [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
        downto lsp";
 
 fn main() -> ExitCode {
@@ -697,6 +700,12 @@ fn main() -> ExitCode {
             }
         },
         (Some("elab"), _) => match elab(&args[1..]) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
+        (Some("static"), _) => match types(&args[1..], Dump::Static) {
             Ok(status) => return status,
             Err(error) => {
                 let _ = writeln!(io::stderr(), "downto: {error}");
