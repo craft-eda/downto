@@ -1,0 +1,125 @@
+probe/probe.vhd:37:3:warning: instance "um" of component "missing_c" is not bound [-Wbinding]
+  um : missing_c port map (x => x);
+  ^
+probe/probe.vhd:30:14:warning: (in default configuration of probe_top(rtl))
+probe_top [entity]
+`-rtl [arch]
+  +-v [signal]
+  +-x [signal]
+  +-de [instance]
+  | `-leaf [entity]
+  |   +-d [port in]
+  |   `-a [arch]
+  |     +-str [signal]
+  |     +-rts [signal]
+  |     +-sc [signal]
+  |     +-pa [signal]
+  |     `-o [signal]
+  +-df [instance]
+  | `-leaf [entity]
+  |   +-d [port in]
+  |   `-a [arch]
+  |     +-str [signal]
+  |     +-rts [signal]
+  |     +-sc [signal]
+  |     +-pa [signal]
+  |     `-o [signal]
+  +-um [instance]
+  | `-x [port in]
+  +-cg [case-generate]
+  | `-s_one [signal]
+  `-blk [block]
+    `-bp [port in]
+std.standard [package]
+work.probe_pkg [package]
+DISP_RTI.Disp_All: ghdl_rtik_top
+ghdl_rtik_package, D=1, sloc=1:1: standard
+ filename: *std_standard*
+ ghdl_rtik_type_b1: boolean is (false, true)
+ ghdl_rtik_type_b1: bit is ('0', '1')
+ ghdl_rtik_type_e8: character is (nul, soh, stx, etx, eot, enq, ack, bel, bs, ht, lf, vt, ff, cr, so, si, dle, dc1, dc2, dc3, dc4, nak, syn, etb, can, em, sub, esc, fsp, gsp, rsp, usp, ' ', '!', '"', '#', '$', '%', '&', ''', '(', ')', '*', '+', ',', '-', '.', '/', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', ';', '<', '=', '>', '?', '@', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '[', '\', ']', '^', '_', '`', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', '{', '|', '}', '~', del, c128, c129, c130, c131, c132, c133, c134, c135, c136, c137, c138, c139, c140, c141, c142, c143, c144, c145, c146, c147, c148, c149, c150, c151, c152, c153, c154, c155, c156, c157, c158, c159, '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '')
+ ghdl_rtik_type_e8: severity_level is (note, warning, error, failure)
+ ghdl_rtik_subtype_scalar, D=0: UNIVERSAL_INTEGER is UNIVERSAL_INTEGER
+ ghdl_rtik_subtype_scalar, D=0: UNIVERSAL_REAL is -1.79769e+308 to 1.79769e+308
+ ghdl_rtik_subtype_scalar, D=0: integer is -2147483648 to 2147483647
+ ghdl_rtik_subtype_scalar, D=0: real is -1.79769e+308 to 1.79769e+308
+ ghdl_rtik_subtype_scalar, D=0: time is -9223372036854775808 to 9223372036854775807
+  ghdl_rtik_unit64: fs = 1
+  ghdl_rtik_unit64: ps = 1000
+  ghdl_rtik_unit64: ns = 1000000
+  ghdl_rtik_unit64: us = 1000000000
+  ghdl_rtik_unit64: ms = 1000000000000
+  ghdl_rtik_unit64: sec = 1000000000000000
+  ghdl_rtik_unit64: min = 60000000000000000
+  ghdl_rtik_unit64: hr = 3600000000000000000
+ ghdl_rtik_subtype_scalar, D=0: delay_length is time range 0 to 9223372036854775807
+ ghdl_rtik_subtype_scalar, D=0: natural is integer range 0 to 2147483647
+ ghdl_rtik_subtype_scalar, D=0: positive is integer range 1 to 2147483647
+ ghdl_rtik_type_array: string is array (positive range <>) of character
+ ghdl_rtik_type_array: boolean_vector is array (natural range <>) of boolean
+ ghdl_rtik_type_array: bit_vector is array (natural range <>) of bit
+ ghdl_rtik_type_array: integer_vector is array (natural range <>) of integer
+ ghdl_rtik_type_array: real_vector is array (natural range <>) of real
+ ghdl_rtik_type_array: time_vector is array (natural range <>) of time
+ ghdl_rtik_type_e8: file_open_kind is (read_mode, write_mode, append_mode)
+ ghdl_rtik_type_e8: file_open_status is (open_ok, status_error, name_error, mode_error)
+ ghdl_rtik_attribute, D=1; foreign: string
+ghdl_rtik_package, D=1, sloc=1:9: probe_pkg
+ filename: probe/probe.vhd
+ ghdl_rtik_type_record: pair is record
+  ghdl_rtik_element: a: integer
+  ghdl_rtik_element: b: bit
+ ghdl_rtik_type_record: outer is record
+  ghdl_rtik_element: p: pair
+  ghdl_rtik_element: c: bit
+ ghdl_rtik_type_array: pair_array is array (natural range <>) of pair
+ghdl_rtik_architecture, D=1, sloc=30:14: rtl
+ filename: probe/probe.vhd
+ ghdl_rtik_entity, D=1, sloc=28:8: probe_top
+  filename: probe/probe.vhd
+ ghdl_rtik_component, D=2: missing_c
+ ghdl_rtik_signal, D=1, sloc=32:10; v: bit_vector (3 downto 0) := "0000"
+ ghdl_rtik_signal, D=1, sloc=33:10; x: bit := '0'
+ ghdl_rtik_instance, sloc=35:3: de
+  ghdl_rtik_architecture, D=1, sloc=19:14: a
+   filename: probe/probe.vhd
+   ghdl_rtik_entity, D=1, sloc=14:8: leaf
+    filename: probe/probe.vhd
+    ghdl_rtik_generic, D=1, sloc=15:12; r: real := 1.5
+    ghdl_rtik_generic, D=1, sloc=15:29; r2: real := 0.123457
+    ghdl_rtik_generic, D=1, sloc=15:53; r3: real := 1e+10
+    ghdl_rtik_generic, D=1, sloc=16:12; t: time := 2000000000 fs
+    ghdl_rtik_generic, D=1, sloc=16:30; s: string (1 to 2) := "xy"
+    ghdl_rtik_generic, D=1, sloc=16:50; n: integer := 1
+    ghdl_rtik_port, D=1, sloc=17:9; d: bit_vector (3 downto 0) := "0000"
+   ghdl_rtik_signal, D=1, sloc=20:10; str: string (1 to 3) := nul & nul & nul
+   ghdl_rtik_signal, D=1, sloc=21:10; rts: string (3 downto 1) := nul & nul & nul
+   ghdl_rtik_signal, D=1, sloc=22:10; sc: integer range 0 to 9 := 0
+   ghdl_rtik_signal, D=1, sloc=23:10; pa: pair_array (0 to 1) := ((a => -2147483648, b => '0'), (a => -2147483648, b => '0'))
+   ghdl_rtik_signal, D=1, sloc=24:10; o: outer := (p => (a => -2147483648, b => '0'), c => '0')
+ ghdl_rtik_instance, sloc=36:3: df
+  ghdl_rtik_architecture, D=1, sloc=19:14: a
+   filename: probe/probe.vhd
+   ghdl_rtik_entity, D=1, sloc=14:8: leaf
+    filename: probe/probe.vhd
+    ghdl_rtik_generic, D=1, sloc=15:12; r: real := 0
+    ghdl_rtik_generic, D=1, sloc=15:29; r2: real := 0.123457
+    ghdl_rtik_generic, D=1, sloc=15:53; r3: real := 1e+10
+    ghdl_rtik_generic, D=1, sloc=16:12; t: time := 5000000 fs
+    ghdl_rtik_generic, D=1, sloc=16:30; s: string (1 to 2) := "xy"
+    ghdl_rtik_generic, D=1, sloc=16:50; n: integer := 1
+    ghdl_rtik_port, D=1, sloc=17:9; d: bit_vector (3 downto 0) := "0000"
+   ghdl_rtik_signal, D=1, sloc=20:10; str: string (1 to 3) := nul & nul & nul
+   ghdl_rtik_signal, D=1, sloc=21:10; rts: string (3 downto 1) := nul & nul & nul
+   ghdl_rtik_signal, D=1, sloc=22:10; sc: integer range 0 to 9 := 0
+   ghdl_rtik_signal, D=1, sloc=23:10; pa: pair_array (0 to 1) := ((a => -2147483648, b => '0'), (a => -2147483648, b => '0'))
+   ghdl_rtik_signal, D=1, sloc=24:10; o: outer := (p => (a => -2147483648, b => '0'), c => '0')
+ ghdl_rtik_instance, sloc=37:3: um
+  ghdl_rtik_component: missing_c
+   ghdl_rtik_port, D=2, sloc=31:32; x: bit := '0'
+ ghdl_rtik_case_generate, D=2, sloc=38:3: cg
+  ghdl_rtik_generate_body, D=3, sloc=39:10: c_one
+   ghdl_rtik_signal, D=3, sloc=39:29; s_one: bit := '0'
+ ghdl_rtik_block, D=2, sloc=42:3: blk
+  ghdl_rtik_generic, D=2, sloc=43:14; bg: integer := 4
+  ghdl_rtik_port, D=2, sloc=45:11; bp: bit := '0'

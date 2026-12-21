@@ -1,0 +1,394 @@
+entity WORK.LANE_ARRAY.elab is
+end entity;
+
+architecture elab of WORK.LANE_ARRAY.elab is
+begin
+  LANE_ARRAY: block is
+    generic (
+      constant LANES : in POSITIVE := 5;
+      constant BASE_WIDTH : in POSITIVE := 4 );
+    generic map (3, 4);
+    port (
+      signal CLK : in STD_ULOGIC;
+      signal DATA_IN : in STD_ULOGIC_VECTOR(27 downto 0);
+      signal AMOUNT : in UNSIGNED(7 downto 0);
+      signal DATA_OUT : out STD_ULOGIC_VECTOR(27 downto 0);
+      signal CHECKSUM : out STD_ULOGIC );
+    port map (open, open, open, open, open);
+    -- Instance WORK.LANE_ARRAY
+    signal LANE_PARITY : STD_ULOGIC_VECTOR(0 to 2);
+  begin
+    LANE(0): block is
+      generic ( constant I : in INTEGER range 0 to 2 );
+      generic map (0);
+      -- For generate WORK.LANE_ARRAY.LANE(0)
+      constant W : POSITIVE := LANE_WIDTH(I, 4);
+      constant LO : NATURAL := LANE_OFFSET(I, 4);
+      constant HI : NATURAL := "-"("+"(LO, W), 1);
+    begin
+      UNIT: block is
+        generic (
+          constant WIDTH : in POSITIVE := 16;
+          constant KIND : in SHIFTER_KIND := LOGARITHMIC;
+          constant PIPELINE : in NATURAL := 0 );
+        generic map (W, KIND_FOR(I), "mod"(I, 3));
+        port (
+          signal CLK : in STD_ULOGIC;
+          signal DATA : in STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0);
+          signal AMOUNT : in UNSIGNED("-"(CLOG2(WIDTH), 1) downto 0);
+          signal RESULT : out STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0) );
+        port map (CLK, DATA_IN(HI downto LO), AMOUNT("-"(CLOG2(W), 1) downto 0), DATA_OUT(HI downto LO));
+        -- Instance WORK.LANE_ARRAY.LANE(0).UNIT
+        constant STAGES : NATURAL := CLOG2(WIDTH);
+        subtype WORD is STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0);
+        type LEVEL_ARRAY is array (0 to STAGES) of WORD;
+        -- predefined "=" [LEVEL_ARRAY, LEVEL_ARRAY return BOOLEAN]
+        -- predefined "/=" [LEVEL_ARRAY, LEVEL_ARRAY return BOOLEAN]
+        signal LEVELS : LEVEL_ARRAY;
+        signal ROTATED : WORD;
+      begin
+        LOG_IMPL: block is
+          -- Scope WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL
+        begin
+          process is
+          begin
+            LEVELS(0) <= reject 0 ps inertial DATA;
+            wait on DATA;   -- static
+          end process;
+
+          process is
+          begin
+            ROTATED <= reject 0 ps inertial LEVELS(STAGES);
+            wait on LEVELS(STAGES);   -- static
+          end process;
+
+          LEVEL(0): block is
+            generic ( constant S : in INTEGER range 0 to "-"(STAGES, 1) );
+            generic map (0);
+            -- For generate WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0)
+          begin
+            BITS(0): block is
+              generic ( constant B : in INTEGER range 0 to "-"(WIDTH, 1) );
+              generic map (0);
+              -- For generate WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(0)
+            begin
+              process is
+              begin
+                if "="(AMOUNT(S), '1') then
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH));
+                else
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)(B);
+                end if;
+                wait on AMOUNT(S), LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH)), LEVELS(S)(B);   -- static
+              end process;
+            end block;
+
+            BITS(1): block is
+              generic ( constant B : in INTEGER range 0 to "-"(WIDTH, 1) );
+              generic map (1);
+              -- For generate WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(1) (clone of WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(0))
+            begin
+              process is
+              begin
+                if "="(AMOUNT(S), '1') then
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH));
+                else
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)(B);
+                end if;
+                wait on AMOUNT(S), LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH)), LEVELS(S)(B);   -- static
+              end process;
+            end block;
+
+            BITS(2): block is
+              generic ( constant B : in INTEGER range 0 to "-"(WIDTH, 1) );
+              generic map (2);
+              -- For generate WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(2) (clone of WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(0))
+            begin
+              process is
+              begin
+                if "="(AMOUNT(S), '1') then
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH));
+                else
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)(B);
+                end if;
+                wait on AMOUNT(S), LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH)), LEVELS(S)(B);   -- static
+              end process;
+            end block;
+
+            BITS(3): block is
+              generic ( constant B : in INTEGER range 0 to "-"(WIDTH, 1) );
+              generic map (3);
+              -- For generate WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(3) (clone of WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0).BITS(0))
+            begin
+              process is
+              begin
+                if "="(AMOUNT(S), '1') then
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH));
+                else
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)(B);
+                end if;
+                wait on AMOUNT(S), LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH)), LEVELS(S)(B);   -- static
+              end process;
+            end block;
+          end block;
+
+          LEVEL(1): block is
+            generic ( constant S : in INTEGER range 0 to "-"(STAGES, 1) );
+            generic map (1);
+            -- For generate WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1) (clone of WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(0))
+          begin
+            BITS(0): block is
+              generic ( constant B : in INTEGER range 0 to "-"(WIDTH, 1) );
+              generic map (0);
+              -- For generate WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(0)
+            begin
+              process is
+              begin
+                if "="(AMOUNT(S), '1') then
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH));
+                else
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)(B);
+                end if;
+                wait on AMOUNT(S), LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH)), LEVELS(S)(B);   -- static
+              end process;
+            end block;
+
+            BITS(1): block is
+              generic ( constant B : in INTEGER range 0 to "-"(WIDTH, 1) );
+              generic map (1);
+              -- For generate WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(1) (clone of WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(0))
+            begin
+              process is
+              begin
+                if "="(AMOUNT(S), '1') then
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH));
+                else
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)(B);
+                end if;
+                wait on AMOUNT(S), LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH)), LEVELS(S)(B);   -- static
+              end process;
+            end block;
+
+            BITS(2): block is
+              generic ( constant B : in INTEGER range 0 to "-"(WIDTH, 1) );
+              generic map (2);
+              -- For generate WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(2) (clone of WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(0))
+            begin
+              process is
+              begin
+                if "="(AMOUNT(S), '1') then
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH));
+                else
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)(B);
+                end if;
+                wait on AMOUNT(S), LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH)), LEVELS(S)(B);   -- static
+              end process;
+            end block;
+
+            BITS(3): block is
+              generic ( constant B : in INTEGER range 0 to "-"(WIDTH, 1) );
+              generic map (3);
+              -- For generate WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(3) (clone of WORK.LANE_ARRAY.LANE(0).UNIT.LOG_IMPL.LEVEL(1).BITS(0))
+            begin
+              process is
+              begin
+                if "="(AMOUNT(S), '1') then
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH));
+                else
+                  LEVELS("+"(S, 1))(B) <= reject 0 ps inertial LEVELS(S)(B);
+                end if;
+                wait on AMOUNT(S), LEVELS(S)("mod"("-"(B, "**"(2, S)), WIDTH)), LEVELS(S)(B);   -- static
+              end process;
+            end block;
+          end block;
+        end block;
+
+        DIRECT: block is
+          -- If generate WORK.LANE_ARRAY.LANE(0).UNIT.DIRECT
+        begin
+          process is
+          begin
+            RESULT <= reject 0 ps inertial ROTATED;
+            wait on ROTATED;   -- static
+          end process;
+        end block;
+      end block;
+
+      PARITY: block is
+        -- If generate WORK.LANE_ARRAY.LANE(0).PARITY
+      begin
+        process is
+        begin
+          LANE_PARITY(I) <= reject 0 ps inertial "xor"(DATA_IN(HI downto LO));
+          wait on DATA_IN(HI downto LO);   -- static
+        end process;
+      end block;
+    end block;
+
+    LANE(1): block is
+      generic ( constant I : in INTEGER range 0 to 2 );
+      generic map (1);
+      -- For generate WORK.LANE_ARRAY.LANE(1) (clone of WORK.LANE_ARRAY.LANE(0))
+      constant W : POSITIVE := LANE_WIDTH(I, 4);
+      constant LO : NATURAL := LANE_OFFSET(I, 4);
+      constant HI : NATURAL := "-"("+"(LO, W), 1);
+    begin
+      UNIT: block is
+        generic (
+          constant WIDTH : in POSITIVE := 16;
+          constant KIND : in SHIFTER_KIND := LOGARITHMIC;
+          constant PIPELINE : in NATURAL := 0 );
+        generic map (W, KIND_FOR(I), "mod"(I, 3));
+        port (
+          signal CLK : in STD_ULOGIC;
+          signal DATA : in STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0);
+          signal AMOUNT : in UNSIGNED("-"(CLOG2(WIDTH), 1) downto 0);
+          signal RESULT : out STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0) );
+        port map (CLK, DATA_IN(HI downto LO), AMOUNT("-"(CLOG2(W), 1) downto 0), DATA_OUT(HI downto LO));
+        -- Instance WORK.LANE_ARRAY.LANE(1).UNIT (clone of WORK.LANE_ARRAY.LANE(0).UNIT)
+        constant STAGES : NATURAL := CLOG2(WIDTH);
+        subtype WORD is STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0);
+        type LEVEL_ARRAY is array (0 to STAGES) of WORD;
+        -- predefined "=" [LEVEL_ARRAY, LEVEL_ARRAY return BOOLEAN]
+        -- predefined "/=" [LEVEL_ARRAY, LEVEL_ARRAY return BOOLEAN]
+        signal LEVELS : LEVEL_ARRAY;
+        signal ROTATED : WORD;
+      begin
+        MUX_IMPL: block is
+          -- Scope WORK.LANE_ARRAY.LANE(1).UNIT.MUX_IMPL
+        begin
+          SELECT_AMOUNT: process is
+          begin
+            ROTATED <= reject 0 ps inertial DATA;
+            for K in 1 to "-"(WIDTH, 1) loop
+              if "="(TO_INTEGER(AMOUNT), K) then
+                ROTATED <= reject 0 ps inertial (/* concat */DATA("-"("-"(WIDTH, 1), K) downto 0), /* concat */DATA("-"(WIDTH, 1) downto "-"(WIDTH, K)));
+              end if;
+            end for;
+            SELECT_AMOUNT: wait on DATA, AMOUNT;   -- static
+          end process;
+        end block;
+
+        SINGLE: block is
+          -- If generate WORK.LANE_ARRAY.LANE(1).UNIT.SINGLE
+        begin
+          process is
+          begin
+            if RISING_EDGE(CLK) then
+              RESULT <= reject 0 ps inertial ROTATED;
+            end if;
+            wait on CLK, ROTATED;   -- static
+          end process;
+        end block;
+      end block;
+
+      PARITY: block is
+        -- If generate WORK.LANE_ARRAY.LANE(1).PARITY
+      begin
+        process is
+        begin
+          LANE_PARITY(I) <= reject 0 ps inertial "not"("xor"(DATA_IN(HI downto LO)));
+          wait on DATA_IN(HI downto LO);   -- static
+        end process;
+      end block;
+    end block;
+
+    LANE(2): block is
+      generic ( constant I : in INTEGER range 0 to 2 );
+      generic map (2);
+      -- For generate WORK.LANE_ARRAY.LANE(2) (clone of WORK.LANE_ARRAY.LANE(0))
+      constant W : POSITIVE := LANE_WIDTH(I, 4);
+      constant LO : NATURAL := LANE_OFFSET(I, 4);
+      constant HI : NATURAL := "-"("+"(LO, W), 1);
+    begin
+      UNIT: block is
+        generic (
+          constant WIDTH : in POSITIVE := 16;
+          constant KIND : in SHIFTER_KIND := LOGARITHMIC;
+          constant PIPELINE : in NATURAL := 0 );
+        generic map (W, KIND_FOR(I), "mod"(I, 3));
+        port (
+          signal CLK : in STD_ULOGIC;
+          signal DATA : in STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0);
+          signal AMOUNT : in UNSIGNED("-"(CLOG2(WIDTH), 1) downto 0);
+          signal RESULT : out STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0) );
+        port map (CLK, DATA_IN(HI downto LO), AMOUNT("-"(CLOG2(W), 1) downto 0), DATA_OUT(HI downto LO));
+        -- Instance WORK.LANE_ARRAY.LANE(2).UNIT (clone of WORK.LANE_ARRAY.LANE(0).UNIT)
+        constant STAGES : NATURAL := CLOG2(WIDTH);
+        subtype WORD is STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0);
+        type LEVEL_ARRAY is array (0 to STAGES) of WORD;
+        -- predefined "=" [LEVEL_ARRAY, LEVEL_ARRAY return BOOLEAN]
+        -- predefined "/=" [LEVEL_ARRAY, LEVEL_ARRAY return BOOLEAN]
+        signal LEVELS : LEVEL_ARRAY;
+        signal ROTATED : WORD;
+      begin
+        IMPL: block is
+          -- Scope WORK.LANE_ARRAY.LANE(2).UNIT.IMPL
+        begin
+          process is
+          begin
+            ROTATED <= reject 0 ps inertial DATA;
+            wait on DATA;   -- static
+          end process;
+        end block;
+
+        DEEP: block is
+          -- If generate WORK.LANE_ARRAY.LANE(2).UNIT.DEEP
+          type PIPE_ARRAY is array (1 to PIPELINE) of WORD;
+          -- predefined "=" [PIPE_ARRAY, PIPE_ARRAY return BOOLEAN]
+          -- predefined "/=" [PIPE_ARRAY, PIPE_ARRAY return BOOLEAN]
+          signal PIPE : PIPE_ARRAY;
+        begin
+          process is
+          begin
+            if RISING_EDGE(CLK) then
+              PIPE(1) <= reject 0 ps inertial ROTATED;
+            end if;
+            wait on CLK, ROTATED;   -- static
+          end process;
+
+          process is
+          begin
+            RESULT <= reject 0 ps inertial PIPE(PIPELINE);
+            wait on PIPE(PIPELINE);   -- static
+          end process;
+
+          SHIFT(2): block is
+            generic ( constant I : in INTEGER range 2 to PIPELINE );
+            generic map (2);
+            -- For generate WORK.LANE_ARRAY.LANE(2).UNIT.DEEP.SHIFT(2)
+          begin
+            process is
+            begin
+              if RISING_EDGE(CLK) then
+                PIPE(I) <= reject 0 ps inertial PIPE("-"(I, 1));
+              end if;
+              wait on CLK, PIPE("-"(I, 1));   -- static
+            end process;
+          end block;
+        end block;
+      end block;
+
+      PARITY: block is
+        -- If generate WORK.LANE_ARRAY.LANE(2).PARITY
+      begin
+        process is
+        begin
+          LANE_PARITY(I) <= reject 0 ps inertial "xor"(DATA_IN(HI downto LO));
+          wait on DATA_IN(HI downto LO);   -- static
+        end process;
+      end block;
+    end block;
+
+    MULTI: block is
+      -- Block WORK.LANE_ARRAY.MULTI
+    begin
+      process is
+      begin
+        CHECKSUM <= reject 0 ps inertial "xor"(LANE_PARITY);
+        wait on LANE_PARITY;   -- static
+      end process;
+    end block;
+  end block;
+end architecture;
+

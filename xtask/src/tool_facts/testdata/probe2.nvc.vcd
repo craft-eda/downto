@@ -1,0 +1,48 @@
+$date
+	Mon Dec 21 18:55:27 2026
+
+$end
+$version
+	nvc 1.23.1
+$end
+$timescale
+	1fs
+$end
+$attrbegin misc 03 probe/probe2.vhd 1 $end
+$attrbegin misc 04 1 19 $end
+$scope vhdl_architecture probe2_top $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 ! v[1:0] $end
+$attrbegin misc 04 1 11 $end
+$scope vhdl_architecture \u1\ $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 ! \d\[1:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 3 " \sig\[2:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 4 # \sig\[3:0] $end
+$upscope $end
+$attrbegin misc 04 1 11 $end
+$scope vhdl_architecture \u1\ $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 2 ! \d\[1:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 3 $ \sig\[2:0] $end
+$attrbegin misc 02 BIT_VECTOR 1026 $end
+$var logic 4 % \sig\[3:0] $end
+$upscope $end
+$attrbegin misc 04 1 24 $end
+$scope vhdl_block \blk\ $end
+$attrbegin misc 02 BIT 1026 $end
+$var logic 1 & \mixed\ $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+0&
+b0000 %
+b000 $
+b0000 #
+b000 "
+b00 !
