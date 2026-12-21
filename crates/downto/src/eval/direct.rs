@@ -2142,7 +2142,12 @@ impl<'a> Ev<'a> {
                     dims: dims.clone(),
                     index: a.index.clone(),
                 })),
-                None => Err(Stop::NotStatic(Why::Attribute)),
+                // A generic of an unconstrained type takes its bounds from
+                // the actual, so they wait for elaboration.
+                None => Err(Stop::NotStatic(match self.decl_of(p) {
+                    Some(k) if self.object_why(&k) == Why::Generic => Why::Generic,
+                    _ => Why::Attribute,
+                })),
             },
             _ => Err(Stop::NotStatic(Why::Attribute)),
         }
