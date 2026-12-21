@@ -236,7 +236,9 @@ fn check(case: &Case) -> Vec<String> {
         .filter(|r| matches!(r, Row::Deferred(_)))
         .count();
     if case.limitation && (case.tools != "reject" || errors > 0 || deferred == 0) {
-        problems.push("a LIMITATION is rejected by both tools, with DEFERRED rows and no ERROR row".into());
+        problems.push(
+            "a LIMITATION is rejected by both tools, with DEFERRED rows and no ERROR row".into(),
+        );
     }
     match case.tools.as_str() {
         "accept" if errors > 0 => problems.push("accepted by both tools, but an ERROR row".into()),

@@ -2097,9 +2097,9 @@ impl<'a> Engine<'a> {
             }
             if let Expr::Binary { .. } | Expr::Unary { .. } = node {
                 let declared = self.interps.get(&x).is_some_and(|i| {
-                    i.list
-                        .iter()
-                        .any(|i| matches!(i, Interp::Call(c, _) if matches!(c.ov, Overload::Decl(_))))
+                    i.list.iter().any(
+                        |i| matches!(i, Interp::Call(c, _) if matches!(c.ov, Overload::Decl(_))),
+                    )
                 });
                 if declared {
                     let mut ops = Vec::new();
@@ -2124,9 +2124,11 @@ impl<'a> Engine<'a> {
             let convertible = match &node {
                 Expr::Literal(_) => true,
                 _ if self.attribute_value(x) => true,
-                Expr::Binary { .. } => self.interps.get(&x).cloned().is_some_and(|i| {
-                    i.list.iter().any(|i| self.convertible(i))
-                }),
+                Expr::Binary { .. } => self
+                    .interps
+                    .get(&x)
+                    .cloned()
+                    .is_some_and(|i| i.list.iter().any(|i| self.convertible(i))),
                 _ => false,
             };
             if convertible {
