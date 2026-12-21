@@ -1,6 +1,6 @@
 -- Enumeration attributes (LRM 16.2.2), 'IMAGE and 'VALUE with surrounding
--- spaces, any letter case and an exponent (5.7, 15.5.2), down to the
--- least value of a 64-bit type, short-circuit
+-- spaces, any letter case and an exponent (5.7, 15.5.2), the least and
+-- greatest values of a 64-bit type, short-circuit
 -- "and" whose right operand is never evaluated (9.2.2), the condition
 -- operator (9.2.9) and TO_STRING (5.2.6). NVC 1.23.1 and GHDL 6.1.0
 -- report the same values, except for zero_value and zero_time, where NVC
@@ -25,6 +25,7 @@
 -- CHECK-NEXT:   type work.p.big = range -9223372036854775808 to 9223372036854775807
 -- CHECK-NEXT:   constant work.p.big_low = -9223372036854775808
 -- CHECK-NEXT:   constant work.p.big_low_based = -9223372036854775808
+-- CHECK-NEXT:   constant work.p.big_high = 9223372036854775807
 -- CHECK-NEXT:   constant work.p.time_low = -9223372036854775808 fs
 -- CHECK-NEXT:   constant work.p.real_low = -1.7976931348623157e308
 -- CHECK-NEXT:   constant work.p.c_pos = 65
@@ -58,6 +59,7 @@ package p is
   type big is range -9223372036854775807 - 1 to 9223372036854775807;
   constant big_low : big := big'value("-9223372036854775808");
   constant big_low_based : big := big'value("-16#8000_0000_0000_0000#");
+  constant big_high : big := big'value("9223372036854775807");
   constant time_low : time := time'value("-9223372036854775808 fs");
   constant real_low : real := real'value("-1.7976931348623157e308");
   constant c_pos : natural := character'pos('A');

@@ -162,9 +162,10 @@ pub enum Loc {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Issue {
     pub code: &'static str,
+    /// An error, or a warning for a report that leaves the design legal.
+    pub severity: Severity,
     pub expr: ExprId,
     pub message: String,
-    pub severity: Severity,
     pub related: Option<(Arena, Loc)>,
 }
 

@@ -495,3 +495,27 @@ pub(crate) fn label_region(
     tree.region_of_ast(ast)
         .map(|r| Frame::new(arena, r, Pos::END))
 }
+
+/// Whether a specification at `from` stands immediately within the
+/// declarative part of `region` in `arena`, where the name table places a
+/// declaration (LRM 7.1, 7.2). The declarative part of a subprogram body
+/// is that of the subprogram, where the table places its parameters.
+pub fn same_part(
+    db: &dyn Db,
+    project: Project,
+    from: Frame,
+    arena: Arena,
+    region: RegionId,
+) -> bool {
+    if from.scope.arena == arena && from.scope.region == region {
+        return true;
+    }
+    if from.scope.region != ItemTree::ROOT
+        || !matches!(from.scope.arena, Arena::Body(BodyId::Subprogram(..)))
+    {
+        return false;
+    }
+    chain(db, project, from)
+        .get(1)
+        .is_some_and(|f| f.scope.arena == arena && f.scope.region == region)
+}

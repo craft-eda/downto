@@ -51,7 +51,7 @@ pub use report::{
     report_with, resolved, unit_report, unit_report_query, unit_report_with,
 };
 pub use scope::{
-    Frame, arena_depth, body_parent, chain, decl_depth, enclosing, extends, region_path,
+    Frame, arena_depth, body_parent, chain, decl_depth, enclosing, extends, region_path, same_part,
 };
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
 pub(crate) use visible::container_of;
@@ -60,7 +60,7 @@ pub use visible::{
     imported_query, providers_index_query, providers_query, resolve_name_at_query,
     resolve_name_query, subtype_mark_query,
 };
-pub use walk::{resolve_body_query, resolve_unit_query};
+pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};
 
 use crate::base::Name;
 use crate::hir::{BodyId, ExprId, RegionId, StmtId};

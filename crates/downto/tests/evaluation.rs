@@ -113,9 +113,11 @@ fn bundled_libraries_evaluate_cleanly() {
 /// constants, predefined operators, the static attributes of scalar
 /// subtypes, aggregates and interpreted calls decide. A failed assertion
 /// inside a called function is reported at the call, which the manifest
-/// records as a site. static-length-mismatch-generic-default-vector is not
-/// among them: a generic's default is evaluated only when the generic is
-/// left unassociated (LRM 6.5.6.2, 14.3.3.1), which elaboration decides.
+/// records as a site. A generic's default is evaluated only when the
+/// generic is left unassociated (LRM 6.5.6.2, 14.3.3.1), and its value is
+/// checked against the generic's subtype where the association is
+/// elaborated (LRM 14.3.3.2), which elaboration decides, so
+/// elab-length-mismatch-generic-default-vector is an elab-stage case.
 const EVAL_CAUGHT: &[&str] = &[
     "static-range-violation-natural-negative",
     "static-range-violation-signal-init",

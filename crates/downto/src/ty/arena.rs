@@ -1129,7 +1129,15 @@ impl<'a> Typer<'a> {
             TypeKind::Array { indices, .. } => {
                 indices.get(dim.checked_sub(1)? as usize)?.subtype.clone()
             }
-            k if !matches!(k, TypeKind::Record { .. } | TypeKind::Access { .. }) => Some(s),
+            // The 'RANGE of a generic type, which has no class, is reported
+            // where its attribute name is typed (LRM 6.5.3, 16.2.3).
+            k if !matches!(
+                k,
+                TypeKind::Record { .. } | TypeKind::Access { .. } | TypeKind::Interface
+            ) =>
+            {
+                Some(s)
+            }
             _ => None,
         }
     }

@@ -226,3 +226,65 @@ fn a_wide_node_finds_its_child_by_search() {
     }
     assert_eq!(declarations, 500);
 }
+
+/// An architecture of `n` signals, each decorated through an alias when
+/// `aliased`, and left without a specification otherwise, and a process
+/// that reads the attribute of every signal by its own name.
+fn decorated_through_aliases(n: usize, aliased: bool) -> String {
+    let mut src = String::from(
+        "entity e is end entity;\narchitecture a of e is\n  attribute lat : integer;\n",
+    );
+    for i in 0..n {
+        src.push_str(&format!("  signal s{i} : bit;\n  alias e{i} is s{i};\n"));
+        if aliased {
+            src.push_str(&format!("  attribute lat of e{i} : signal is {i};\n"));
+        }
+    }
+    src.push_str("begin\n  process\n    variable v : integer;\n  begin\n");
+    for i in 0..n {
+        src.push_str(&format!("    v := s{i}'lat;\n"));
+    }
+    src.push_str("    wait;\n  end process;\nend architecture;\n");
+    src
+}
+
+/// The specifications that name an object through an alias are indexed by
+/// the object once per declarative part: each designator is resolved once,
+/// and a read of the attribute makes a fixed number of lookups, whether
+/// the specification is found through an alias or not at all (LRM 7.2).
+/// The counts are those the code notes: a path that resolved designators
+/// per read without noting them would not show here.
+#[test]
+fn an_attribute_specified_through_an_alias_is_looked_up() {
+    let steps = |n: usize, aliased: bool| {
+        let src = decorated_through_aliases(n, aliased);
+        let s = session(&[("e.vhd", "work", &src)]);
+        let report = s.resolve(false);
+        let undecorated = report
+            .diagnostics
+            .iter()
+            .filter(|(_, d)| d.message.contains("no attribute specification gives"))
+            .count();
+        assert_eq!(
+            report.diagnostics.len(),
+            undecorated,
+            "{:?}",
+            report.diagnostics
+        );
+        assert_eq!(undecorated, if aliased { 0 } else { n });
+        let runs = s.take_steps();
+        let get = |k: &str| runs.get(k).copied().unwrap_or(0);
+        (
+            get("alias designator"),
+            get("attribute specification lookup"),
+            get("attribute specification"),
+        )
+    };
+    for n in [10, 200] {
+        // One designator per specification, resolved once; three lookups
+        // per read, one of which finds the specification.
+        assert_eq!(steps(n, true), (n, 3 * n, n), "{n} names through aliases");
+        // Without specifications nothing is resolved and nothing found.
+        assert_eq!(steps(n, false), (0, 3 * n, 0), "{n} undecorated names");
+    }
+}
