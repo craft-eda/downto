@@ -235,6 +235,13 @@ fn canonical_pos(db: &dyn Db, scope: ScopeId, pos: Pos, name: &Name) -> Pos {
     start
 }
 
+/// Resolve a simple name at exactly the given frame, kept per frame and name.
+///
+/// Callers go through [`resolve_name_query`], which first moves the frame to
+/// the first place that sees the same declarations ([`canonical_frame`]), so
+/// that places which cannot differ share one entry. Calling this directly
+/// with a frame that is not canonical gives the same answer, but is
+/// computed again for every such frame.
 #[salsa::tracked(returns(clone), cycle_result = resolve_name_cycle)]
 pub fn resolve_name_at_query(
     db: &dyn Db,

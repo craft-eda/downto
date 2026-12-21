@@ -831,6 +831,52 @@ fn one_name_at_many_places_is_looked_up_once() {
     assert!(large == small, "{small} lookups for 10, {large} for 200");
 }
 
+/// The same holds after use clauses and aliases in a declarative part, and
+/// in regions nested in it: a block with its own use clause and alias, a
+/// for-generate in the block and a process, none of which declares the
+/// names looked up.
+#[test]
+fn names_after_use_clauses_and_aliases_in_nested_regions_are_looked_up_once() {
+    let lookups = |n: usize| {
+        let mut src = String::from(
+            "package q is\n  type t is (x, y);\n  constant k : integer := 0;\nend package;\n\
+             use work.q.all;\nentity e is end;\narchitecture a of e is\n  \
+             alias tt is work.q.t;\n",
+        );
+        for i in 0..n {
+            src.push_str(&format!("  signal s{i} : tt := x;\n"));
+            src.push_str(&format!("  constant c{i} : integer := k;\n"));
+        }
+        src.push_str("begin\n  blk : block\n    use work.q.k;\n    alias u is work.q.t;\n");
+        for i in 0..n {
+            src.push_str(&format!("    signal b{i} : u := y;\n"));
+            src.push_str(&format!("    constant d{i} : integer := k;\n"));
+        }
+        src.push_str("  begin\n    g : for j in 0 to 1 generate\n");
+        for i in 0..n {
+            src.push_str(&format!("      signal h{i} : tt := x;\n"));
+            src.push_str(&format!("      constant m{i} : integer := k + j;\n"));
+        }
+        src.push_str("    begin\n    end generate g;\n    process\n");
+        for i in 0..n {
+            src.push_str(&format!("      variable v{i} : u := y;\n"));
+            src.push_str(&format!("      constant w{i} : integer := k;\n"));
+        }
+        src.push_str("    begin\n      wait;\n    end process;\n  end block blk;\nend;\n");
+        let s = session(&[("e.vhd", "work", &src)]);
+        s.take_executions();
+        let report = s.resolve(false);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let uses: Vec<_> = report.units.iter().flat_map(|u| &u.uses).collect();
+        assert!(uses.len() > 8 * n, "{} uses for {n}", uses.len());
+        assert!(uses.iter().all(|u| u.text != "unresolved"));
+        let runs = s.take_executions();
+        runs.get("resolve_name").copied().unwrap_or(0)
+    };
+    let (small, large) = (lookups(10), lookups(200));
+    assert!(large == small, "{small} lookups for 10, {large} for 200");
+}
+
 /// Analysing again without an edit collects the kept reports of the units;
 /// an edit to one file rebuilds the reports of that file's units only.
 #[test]
@@ -840,11 +886,11 @@ fn unit_reports_are_kept_across_analyses() {
              constant c : integer := k;\nbegin end;\n";
     let mut s = session(&[("p.vhd", "work", p), ("e.vhd", "work", e)]);
     let first = s.resolve(false);
-    assert_eq!(s.take_executions().get("unit report"), Some(&3));
+    assert_eq!(s.take_executions().get("unit bind report"), Some(&3));
     assert_eq!(s.resolve(false), first);
     assert!(s.take_executions().is_empty());
     let edited = e.replace("begin end;", "-- edited\nbegin end;");
     s.set_file(SourceId(1), "e.vhd", "work", edited.as_str());
     s.resolve(false);
-    assert_eq!(s.take_executions().get("unit report"), Some(&2));
+    assert_eq!(s.take_executions().get("unit bind report"), Some(&2));
 }
