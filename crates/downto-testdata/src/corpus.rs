@@ -242,6 +242,9 @@ pub fn load(manifest: &Path, dir: &Path) -> Result<Vec<Design>, ManifestError> {
                             .is_some_and(|p| p.eq_ignore_ascii_case("run:")) =>
                     {
                         // `run:N` with N written in decimal without a sign or a leading zero.
+                        if first.len() == "run:".len() {
+                            return Err(bad("missing run number"));
+                        }
                         let n = first
                             .strip_prefix("run:")
                             .filter(|n| {
@@ -455,7 +458,7 @@ mod tests {
             ("design d\nnorun nvc run:+1 x\n", "2: malformed run run:+1"),
             ("design d\nnorun nvc RUN:1 x\n", "2: malformed run RUN:1"),
             ("design d\nnorun nvc Run:1 x\n", "2: malformed run Run:1"),
-            ("design d\nnorun nvc run: x\n", "2: malformed run run:"),
+            ("design d\nnorun nvc run: x\n", "2: missing run number"),
             (
                 "design d\nrun work a\nrun work a G=1\npass -\nnorun nvc run:3 x\n",
                 "5: the design has 2 run lines",
