@@ -18,6 +18,7 @@
 use super::engine::Src;
 use super::model::{Fact, Inferred, Via};
 use super::stmt::{Tree, arena_tree, kind_of};
+use crate::base::{FastMap, FastSet};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
     self, BodyId, BodyKey, Constraint, DeclData, DeclId, DeclKind, Expr, ExprId, Index, ListKind,
@@ -133,39 +134,60 @@ pub fn stat_decl_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStati
     let Some(d) = crate::resolve::table_query(db, file, ast, body).find(&key) else {
         return DeclStatic::default();
     };
-    stat_arena_query(db, project, file, ast, body)
-        .get(d.0 as usize)
-        .copied()
-        .unwrap_or_default()
+    // Nested classifications that no preparation ordered are bounded, so
+    // that a chain the preparation misses cannot exhaust the stack.
+    let depth = NESTING.with(|n| n.get());
+    if depth > MAX_NESTING {
+        return DeclStatic::default();
+    }
+    NESTING.with(|n| n.set(depth + 1));
+    let mut s = Stat::lazy(db, project, key.arena);
+    s.query = true;
+    let out = s.own(d);
+    NESTING.with(|n| n.set(depth));
+    mark_done(db, &key);
+    out
 }
 
-/// The classes of all declarations of an arena, classified once and in
-/// order, so that a chain of declarations costs linear work and no deep
-/// recursion. Users read one declaration through [`stat_decl_query`], which
-/// keeps them from depending on the rest.
-#[salsa::tracked(returns(clone), cycle_result = stat_arena_cycle)]
-pub fn stat_arena_query(
-    db: &dyn Db,
-    project: Project,
-    file: SourceFile,
-    unit_ast: FileAstId,
-    key: Option<BodyKey>,
-) -> Arc<Vec<DeclStatic>> {
-    let arena = super::join(file, unit_ast, key);
-    let mut s = Stat::lazy(db, project, arena);
-    let n = s.tree.decls.len();
-    Arc::new((0..n).map(|i| s.own(DeclId(i as u32))).collect())
+/// How many classifications of declarations deep [`stat_decl_query`] may
+/// nest.
+const MAX_NESTING: u32 = 64;
+
+thread_local! {
+    /// The classifications of declarations under way on this thread.
+    static NESTING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The declarations [`stat_decl_query`] has classified on this thread,
+    /// for one database and revision, whose class the query returns from
+    /// its memo.
+    static DONE: std::cell::RefCell<(usize, Option<salsa::Revision>, FastSet<DeclKey>)> =
+        std::cell::RefCell::new((0, None, FastSet::default()));
 }
 
-fn stat_arena_cycle(
-    _db: &dyn Db,
-    _id: salsa::Id,
-    _project: Project,
-    _file: SourceFile,
-    _unit_ast: FileAstId,
-    _key: Option<BodyKey>,
-) -> Arc<Vec<DeclStatic>> {
-    Arc::new(Vec::new())
+/// The tag of the database and revision `DONE` holds entries for.
+fn done_tag(db: &dyn Db) -> (usize, Option<salsa::Revision>) {
+    (
+        db as *const dyn Db as *const () as usize,
+        Some(salsa::plumbing::current_revision(db)),
+    )
+}
+
+fn mark_done(db: &dyn Db, key: &DeclKey) {
+    let (at, rev) = done_tag(db);
+    DONE.with(|d| {
+        let mut d = d.borrow_mut();
+        if (d.0, d.1) != (at, rev) {
+            *d = (at, rev, FastSet::default());
+        }
+        d.2.insert(key.clone());
+    });
+}
+
+fn is_done(db: &dyn Db, key: &DeclKey) -> bool {
+    let (at, rev) = done_tag(db);
+    DONE.with(|d| {
+        let d = d.borrow();
+        (d.0, d.1) == (at, rev) && d.2.contains(key)
+    })
 }
 
 fn stat_decl_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> DeclStatic {
@@ -207,7 +229,6 @@ fn stat_source(db: &dyn Db, arena: Arena) -> Src {
 
 #[derive(Clone, Copy)]
 enum Slot {
-    Todo,
     Busy,
     Done(DeclStatic),
 }
@@ -253,14 +274,15 @@ pub(super) struct Stat<'a> {
     tree: Tree,
     table: Arc<crate::resolve::Table>,
     time: Option<Ty>,
-    exprs: Vec<Option<Static>>,
-    decls: Vec<Slot>,
+    exprs: FastMap<ExprId, Static>,
+    decls: FastMap<DeclId, Slot>,
     /// Whether the arena is elaborated dynamically: a subprogram body,
     /// whose declarations are elaborated at each call (LRM 14.6).
     dynamic: bool,
     depth: u32,
-    /// The declarations before this one are classified.
-    next: u32,
+    /// Whether this classifier serves [`stat_decl_query`], which reads the
+    /// other declarations of its arena through the query as well.
+    query: bool,
 }
 
 fn src_clone(src: &Src) -> Src {
@@ -273,11 +295,8 @@ fn src_clone(src: &Src) -> Src {
 impl<'a> Stat<'a> {
     fn base(db: &'a dyn Db, project: Project, arena: Arena, src: Src) -> Self {
         let tree = arena_tree(db, arena);
-        let n = tree.decls.len();
         let (file, ast, key) = super::split(arena);
         let lang = ty::lang_items(db, project);
-        let len = src.len();
-        db.note_steps("static slot", len + n);
         Self {
             db,
             project,
@@ -290,11 +309,11 @@ impl<'a> Stat<'a> {
             tree,
             table: crate::resolve::table_query(db, file, ast, key),
             time: lang.key(Lang::Time).map(|k| Ty::Decl(k.clone())),
-            exprs: vec![None; len],
-            decls: vec![Slot::Todo; n],
+            exprs: FastMap::default(),
+            decls: FastMap::default(),
             dynamic: dynamic(db, arena),
             depth: 0,
-            next: 0,
+            query: false,
         }
     }
 
@@ -355,7 +374,7 @@ impl<'a> Stat<'a> {
 
     /// The static class of expression `e` of this arena.
     pub(super) fn expr(&mut self, e: ExprId) -> Static {
-        if let Some(Some(s)) = self.exprs.get(e.0 as usize) {
+        if let Some(s) = self.exprs.get(&e) {
             return *s;
         }
         if self.depth > 200 {
@@ -364,9 +383,7 @@ impl<'a> Stat<'a> {
         self.depth += 1;
         let s = self.compute(e);
         self.depth -= 1;
-        if let Some(slot) = self.exprs.get_mut(e.0 as usize) {
-            *slot = Some(s);
-        }
+        self.exprs.insert(e, s);
         s
     }
 
@@ -688,7 +705,7 @@ impl<'a> Stat<'a> {
         }
         if k.arena == self.arena {
             return match self.table.find(k) {
-                Some(d) => self.own(d),
+                Some(d) => self.same(d),
                 None => DeclStatic::default(),
             };
         }
@@ -697,27 +714,114 @@ impl<'a> Stat<'a> {
 
     /// The class of declaration `d` of this arena.
     pub(super) fn own(&mut self, d: DeclId) -> DeclStatic {
-        // Classify the declarations before `d` first, in order: a
-        // declaration names earlier ones, which are then classified
-        // already, so a chain of declarations does not recurse.
-        while self.next < d.0 {
-            let i = DeclId(self.next);
-            self.next += 1;
-            self.own_one(i);
-        }
+        self.prepare(d);
         self.own_one(d)
     }
 
+    /// Another declaration of this arena: through the query when this
+    /// classifier serves it, so that each is classified once.
+    fn same(&mut self, d: DeclId) -> DeclStatic {
+        if !self.query {
+            return self.own(d);
+        }
+        if let Some(Slot::Done(s)) = self.decls.get(&d) {
+            return *s;
+        }
+        let s = match self.table.key(d) {
+            Some(k) => stat_decl_query(self.db, self.project, k.clone()),
+            None => DeclStatic::default(),
+        };
+        self.decls.insert(d, Slot::Done(s));
+        s
+    }
+
+    /// Classify the declarations of this arena that `d` reads, deepest
+    /// first and with a stack of its own, so that a chain of declarations
+    /// of any length is classified without deep recursion. The walk stops
+    /// at declarations classified already.
+    fn prepare(&mut self, d: DeclId) {
+        let mut seen: FastSet<DeclId> = FastSet::default();
+        seen.insert(d);
+        let mut stack = vec![(d, false)];
+        while let Some((x, expanded)) = stack.pop() {
+            if expanded {
+                if x != d {
+                    self.same(x);
+                }
+                continue;
+            }
+            stack.push((x, true));
+            for y in self.reads(x) {
+                if !self.classified(y) && seen.insert(y) {
+                    stack.push((y, false));
+                }
+            }
+        }
+    }
+
+    /// Whether declaration `d` of this arena is classified already, here
+    /// or, for a classifier of the query, by the query.
+    fn classified(&self, d: DeclId) -> bool {
+        if matches!(self.decls.get(&d), Some(Slot::Done(_))) {
+            return true;
+        }
+        self.query && self.table.key(d).is_some_and(|k| is_done(self.db, k))
+    }
+
+    /// The declarations of this arena that the expressions of declaration
+    /// `d` name.
+    fn reads(&self, d: DeclId) -> Vec<DeclId> {
+        let data = self.src.decl(d).clone();
+        let mut todo: Vec<ExprId> = match &data {
+            DeclData::Object { subtype, init } => std::iter::once(*subtype).chain(*init).collect(),
+            DeclData::File { subtype, .. } | DeclData::Subtype(subtype) => vec![*subtype],
+            DeclData::Alias {
+                subtype, target, ..
+            } => subtype.iter().copied().chain([*target]).collect(),
+            DeclData::Type(def) => match def {
+                HirTypeDef::Range(x) | HirTypeDef::Physical(x) => vec![*x],
+                HirTypeDef::Array { indices, element } => indices
+                    .iter()
+                    .map(|i| match i {
+                        hir::Index::Unbounded(x) | hir::Index::Constrained(x) => *x,
+                    })
+                    .chain([*element])
+                    .collect(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let mut out = Vec::new();
+        let mut steps = 0;
+        while let Some(e) = todo.pop() {
+            steps += 1;
+            if steps > 10_000 {
+                break;
+            }
+            if let Some(k) = self.res_decl(e)
+                && k.arena == self.arena
+                && k.instance.is_none()
+                && let Some(x) = self.table.find(&k)
+                && x != d
+            {
+                out.push(x);
+            }
+            stat_all_children(&self.src, e, &mut todo);
+        }
+        out
+    }
+
     fn own_one(&mut self, d: DeclId) -> DeclStatic {
-        let i = d.0 as usize;
-        match self.decls.get(i) {
+        match self.decls.get(&d) {
             Some(Slot::Done(s)) => return *s,
-            Some(Slot::Busy) | None => return DeclStatic::default(),
-            Some(Slot::Todo) => self.decls[i] = Slot::Busy,
+            Some(Slot::Busy) => return DeclStatic::default(),
+            None => {
+                self.decls.insert(d, Slot::Busy);
+            }
         }
         self.db.note_steps("static declaration", 1);
         let s = self.compute_decl(d);
-        self.decls[i] = Slot::Done(s);
+        self.decls.insert(d, Slot::Done(s));
         s
     }
 
@@ -1395,4 +1499,38 @@ fn words(raw: &str) -> String {
         }
     }
     out
+}
+
+/// Push every expression directly below `e` onto `out`, the type marks and
+/// constraints of subtype indications included.
+fn stat_all_children(src: &Src, e: ExprId, out: &mut Vec<ExprId>) {
+    fn constraint(c: &Constraint, out: &mut Vec<ExprId>) {
+        match c {
+            Constraint::Range(x) => out.push(*x),
+            Constraint::Array { index, element } => {
+                out.extend(index.iter().flatten().copied());
+                if let Some(c) = element {
+                    constraint(c, out);
+                }
+            }
+            Constraint::Record(fields) => {
+                for c in fields.iter().filter_map(|(_, c)| c.as_ref()) {
+                    constraint(c, out);
+                }
+            }
+        }
+    }
+    match src.expr(e) {
+        Expr::Attribute { prefix, .. } => out.push(*prefix),
+        Expr::Physical { unit, .. } => out.push(*unit),
+        Expr::Qualified { mark, operand } => out.extend([*mark, *operand]),
+        Expr::Range { left, right, .. } => out.extend([*left, *right]),
+        Expr::Subtype(si) => {
+            out.push(si.mark);
+            if let Some(c) = &si.constraint {
+                constraint(c, out);
+            }
+        }
+        _ => out.extend(stat_children(src, e)),
+    }
 }

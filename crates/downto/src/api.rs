@@ -167,7 +167,6 @@ impl Default for Database {
                 .ingredient::<crate::infer::call_rules_query>()
                 .ingredient::<crate::infer::stat_decl_query>()
                 .ingredient::<crate::infer::stat_res_query>()
-                .ingredient::<crate::infer::stat_arena_query>()
                 .ingredient::<crate::eval::arena_values_query>()
                 .ingredient::<crate::eval::real_literals_query>()
                 .build(),

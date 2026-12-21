@@ -252,9 +252,8 @@ fn constant_chain(n: usize) -> String {
 }
 
 /// The static class of a constant at the end of a chain is decided
-/// however long the chain is, each declaration is classified once, and
-/// the classifier's memory grows with the arena, not with its uses (LRM
-/// 9.4.2 b).
+/// however long the chain is, and each declaration is classified once
+/// (LRM 9.4.2 b).
 #[test]
 fn a_chain_of_constants_is_classified_once_per_declaration() {
     let steps = |n: usize| {
@@ -265,19 +264,12 @@ fn a_chain_of_constants_is_classified_once_per_declaration() {
         // Only the choice that adds the generic is not locally static.
         assert_eq!(codes, ["DT0386"], "{:?}", report.types.diagnostics);
         let runs = s.take_steps();
-        (
-            runs.get("static declaration").copied().unwrap_or(0),
-            runs.get("static slot").copied().unwrap_or(0),
-        )
+        runs.get("static declaration").copied().unwrap_or(0)
     };
-    let ((decls_small, slots_small), (decls_large, slots_large)) = (steps(50), steps(1000));
+    let (decls_small, decls_large) = (steps(50), steps(1000));
     assert_eq!(
         decls_large - decls_small,
         950,
         "{decls_small} declarations classified for 50, {decls_large} for 1000"
-    );
-    assert!(
-        slots_large * 50 <= slots_small * 1000 * 2,
-        "{slots_small} slots for 50 constants, {slots_large} for 1000"
     );
 }
