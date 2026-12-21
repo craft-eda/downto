@@ -106,7 +106,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool, probe: &[Name]) -> T
         if is_bundled && !bundled {
             continue;
         }
-        for s in &file_units(db, file).units {
+        for s in file_units(db, file).units().iter() {
             let unit = UnitSource { file, ast: s.ast };
             let Some(id) = resolve::unit_id(db, unit) else {
                 continue;

@@ -8,6 +8,7 @@ use downto::{Source, SourceId, SyntaxKind, parse};
 
 fn session(files: &[(&str, &str, &str)]) -> Session {
     let mut s = Session::default();
+    s.count_steps();
     for (i, (path, library, text)) in files.iter().enumerate() {
         s.set_file(SourceId(i as u32), path, library, *text);
     }

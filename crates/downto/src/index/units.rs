@@ -70,7 +70,7 @@ pub struct UnitStub {
 
 #[derive(Debug, Default, PartialEq, Eq, Hash)]
 pub struct FileUnits {
-    pub units: Vec<UnitStub>,
+    units: Vec<UnitStub>,
     /// Per AST id: the index of its unit in `units`.
     by_ast: BTreeMap<FileAstId, usize>,
 }
@@ -82,6 +82,10 @@ impl FileUnits {
             by_ast.entry(u.ast).or_insert(i);
         }
         Self { units, by_ast }
+    }
+    /// The units of the file in source order.
+    pub fn units(&self) -> &[UnitStub] {
+        &self.units
     }
     pub fn get(&self, ast: FileAstId) -> Option<&UnitStub> {
         self.units.get(*self.by_ast.get(&ast)?)

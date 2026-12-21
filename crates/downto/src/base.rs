@@ -112,7 +112,7 @@ impl From<&crate::Diagnostic> for Diagnostic {
 
 /// A fast hasher for maps that are only looked up, never iterated into
 /// output: the multiply-rotate hash rustc uses for its own tables. It is
-/// not resistant to inputs crafted to collide.
+/// not resistant to inputs crafted to collide (decision 0029).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FastHasher(u64);
 
