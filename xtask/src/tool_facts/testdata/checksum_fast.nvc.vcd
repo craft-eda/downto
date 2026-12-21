@@ -1,0 +1,225 @@
+$date
+	Mon Dec 21 17:16:52 2026
+
+$end
+$version
+	nvc 1.23.1
+$end
+$timescale
+	1fs
+$end
+$attrbegin misc 03 corpus/config_zoo/checksum.vhd 1 $end
+$attrbegin misc 04 1 23 $end
+$scope vhdl_architecture checksum $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 ! clk $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 " rst $end
+$attrbegin misc 02 STD_ULOGIC_VECTOR 1029 $end
+$var logic 12 # din[11:0] $end
+$attrbegin misc 02 STD_ULOGIC_VECTOR 1029 $end
+$var logic 12 $ dout[11:0] $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 % parity $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 & zero $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 ' sign $end
+$attrbegin misc 02 STD_ULOGIC_VECTOR 1029 $end
+$var logic 2 ( low[1:0] $end
+$attrbegin misc 02 NATURAL 1036 $end
+$var integer 32 ) tally $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 * acc[0][11:0] $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 + acc[1][11:0] $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 , acc[2][11:0] $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 - acc[3][11:0] $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 . acc[4][11:0] $end
+$attrend $end
+$attrbegin misc 02 STD_ULOGIC_VECTOR 1029 $end
+$var logic 4 / carry[1:4] $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 0 any_cy $end
+$attrbegin misc 02 WORD_T 1029 $end
+$var logic 12 1 result[11:0] $end
+$attrbegin misc 04 1 91 $end
+$scope vhdl_for_generate stage(1) $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 2 sum[11:0] $end
+$attrbegin misc 04 1 24 $end
+$scope vhdl_architecture add $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 3 sum[11:0] $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 4 cout $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 13 5 full[12:0] $end
+$upscope $end
+$attrbegin misc 04 1 34 $end
+$scope vhdl_architecture reg $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 ! clk $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 " rst $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 2 d[11:0] $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 6 q[11:0] $end
+$upscope $end
+$upscope $end
+$attrbegin misc 04 1 91 $end
+$scope vhdl_for_generate stage(2) $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 7 sum[11:0] $end
+$attrbegin misc 04 1 24 $end
+$scope vhdl_architecture add $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 8 sum[11:0] $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 9 cout $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 13 : full[12:0] $end
+$upscope $end
+$attrbegin misc 04 1 34 $end
+$scope vhdl_architecture reg $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 ! clk $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 " rst $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 7 d[11:0] $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 ; q[11:0] $end
+$upscope $end
+$upscope $end
+$attrbegin misc 04 1 91 $end
+$scope vhdl_for_generate stage(3) $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 < sum[11:0] $end
+$attrbegin misc 04 1 24 $end
+$scope vhdl_architecture add $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 = sum[11:0] $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 > cout $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 13 ? full[12:0] $end
+$upscope $end
+$attrbegin misc 04 1 34 $end
+$scope vhdl_architecture reg $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 ! clk $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 " rst $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 < d[11:0] $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 @ q[11:0] $end
+$upscope $end
+$upscope $end
+$attrbegin misc 04 1 91 $end
+$scope vhdl_for_generate stage(4) $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 A sum[11:0] $end
+$attrbegin misc 04 1 24 $end
+$scope vhdl_architecture add $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 B sum[11:0] $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 C cout $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 13 D full[12:0] $end
+$upscope $end
+$attrbegin misc 04 1 34 $end
+$scope vhdl_architecture reg $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 ! clk $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 " rst $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 A d[11:0] $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 E q[11:0] $end
+$upscope $end
+$upscope $end
+$attrbegin misc 04 1 46 $end
+$scope vhdl_architecture par $end
+$attrbegin misc 02 STD_ULOGIC_VECTOR 1029 $end
+$var logic 12 F data[11:0] $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 G p $end
+$upscope $end
+$attrbegin misc 04 1 107 $end
+$scope vhdl_block post $end
+$attrbegin misc 04 1 53 $end
+$scope vhdl_architecture flagger $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 12 H value[11:0] $end
+$attrbegin misc 02 STD_ULOGIC_VECTOR 1029 $end
+$var logic 4 I flags[3:0] $end
+$upscope $end
+$attrbegin misc 04 1 60 $end
+$scope vhdl_architecture counter $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 ! clk $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 " rst $end
+$attrbegin misc 02 STD_ULOGIC 1028 $end
+$var logic 1 0 carry $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 24 J count[23:0] $end
+$attrbegin misc 02 UNSIGNED 1028 $end
+$var logic 24 K n[23:0] $end
+$upscope $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+bUUUUUUUUUUUUUUUUUUUUUUUU K
+bUUUUUUUUUUUUUUUUUUUUUUUU J
+bUUUU I
+bUUUUUUUUUUUU H
+uG
+bUUUUUUUUUUUU F
+bUUUUUUUUUUUU E
+bXXXXXXXXXXXXX D
+xC
+bXXXXXXXXXXXX B
+bXXXXXXXXXXXX A
+bUUUUUUUUUUUU @
+bXXXXXXXXXXXXX ?
+x>
+bXXXXXXXXXXXX =
+bXXXXXXXXXXXX <
+bUUUUUUUUUUUU ;
+bXXXXXXXXXXXXX :
+x9
+bXXXXXXXXXXXX 8
+bXXXXXXXXXXXX 7
+bUUUUUUUUUUUU 6
+bXXXXXXXXXXXXX 5
+x4
+bXXXXXXXXXXXX 3
+bXXXXXXXXXXXX 2
+bUUUUUUUUUUUU 1
+x0
+bXXXX /
+bUUUUUUUUUUUU .
+bUUUUUUUUUUUU -
+bUUUUUUUUUUUU ,
+bUUUUUUUUUUUU +
+bUUUUUUUUUUUU *
+b00000000000000000000000000000000 )
+bUU (
+u'
+u&
+u%
+bUUUUUUUUUUUU $
+bUUUUUUUUUUUU #
+u"
+u!

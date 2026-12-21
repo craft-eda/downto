@@ -1,0 +1,534 @@
+entity WORK.CHECKSUM_FAST.elab is
+end entity;
+
+architecture elab of WORK.CHECKSUM_FAST.elab is
+begin
+  CHECKSUM: block is
+    generic (
+      constant WIDTH : in POSITIVE := 8;
+      constant STAGES : in POSITIVE := 4 );
+    generic map (12, 4);
+    port (
+      signal CLK : in STD_ULOGIC;
+      signal RST : in STD_ULOGIC;
+      signal DIN : in STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0);
+      signal DOUT : out STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0);
+      signal PARITY : out STD_ULOGIC;
+      signal ZERO : out STD_ULOGIC;
+      signal SIGN : out STD_ULOGIC;
+      signal LOW : out STD_ULOGIC_VECTOR(1 downto 0);
+      signal TALLY : out NATURAL );
+    port map (open, open, open, open, open, open, open, open, open);
+    -- Instance WORK.CHECKSUM
+    subtype WORD_T is STD_ULOGIC_VECTOR("-"(WIDTH, 1) downto 0);
+    type STAGE_ARRAY is array (0 to STAGES) of UNSIGNED("-"(WIDTH, 1) downto 0);
+    -- predefined "=" [STAGE_ARRAY, STAGE_ARRAY return BOOLEAN]
+    -- predefined "/=" [STAGE_ARRAY, STAGE_ARRAY return BOOLEAN]
+
+    function SALT ( constant STAGE : in POSITIVE ) return UNSIGNED is
+      -- WORK.CHECKSUM-STRUCTURAL.SALT(P)25IEEE.NUMERIC_STD.UNSIGNED
+    begin
+      return TO_UNSIGNED("mod"("+"("*"(STAGE, 37), 11), "**"(2, WIDTH)), WIDTH);
+    end function;
+
+    function COUNT_OF ( constant V : in UNSIGNED ) return NATURAL is
+      -- WORK.CHECKSUM-STRUCTURAL.COUNT_OF(25IEEE.NUMERIC_STD.UNSIGNED)N
+    begin
+      return TO_INTEGER(V);
+    end function;
+
+    signal ACC : STAGE_ARRAY;
+    signal CARRY : STD_ULOGIC_VECTOR(1 to STAGES);
+    signal ANY_CY : STD_ULOGIC;
+    signal RESULT : WORD_T;
+  begin
+    process is
+    begin
+      ACC(0) <= reject 0 ps inertial UNSIGNED(DIN);
+      wait on DIN;   -- static
+    end process;
+
+    process is
+    begin
+      ANY_CY <= reject 0 ps inertial "or"(CARRY);
+      wait on CARRY;   -- static
+    end process;
+
+    process is
+    begin
+      RESULT <= reject 0 ps inertial WORD_T(ACC(STAGES));
+      wait on ACC(STAGES);   -- static
+    end process;
+
+    process is
+    begin
+      DOUT <= reject 0 ps inertial RESULT;
+      wait on RESULT;   -- static
+    end process;
+
+    STAGE(1): block is
+      generic ( constant I : in INTEGER range 1 to STAGES );
+      generic map (1);
+      -- For generate WORK.CHECKSUM.STAGE(1)
+      signal SUM : UNSIGNED("-"(WIDTH, 1) downto 0);
+    begin
+      ADD: block is
+        generic ( constant WIDTH : in POSITIVE );
+        generic map (WIDTH);
+        port (
+          signal A : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal B : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal CIN : in STD_ULOGIC;
+          signal SUM : out UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal COUT : out STD_ULOGIC );
+        port map (ACC("-"(I, 1)), SALT(I), '0', SUM, CARRY(I));
+        -- Scope WORK.CHECKSUM.STAGE(1).ADD
+      begin
+        ADDER: block is
+          generic ( constant WIDTH : in POSITIVE );
+          generic map (WIDTH);
+          port (
+            signal A : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal B : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal CIN : in STD_ULOGIC;
+            signal SUM : out UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal COUT : out STD_ULOGIC );
+          port map (A, B, CIN, SUM, COUT);
+          -- Instance WORK.CHECKSUM.STAGE(1).ADD.ADDER
+          signal FULL : UNSIGNED(WIDTH downto 0);
+        begin
+          process is
+          begin
+            FULL <= reject 0 ps inertial "+"("+"(('0', /* concat */A), ('0', /* concat */B)), IEEE.NUMERIC_STD.UNSIGNED'((0 => CIN)));
+            wait on A, B, CIN;   -- static
+          end process;
+
+          process is
+          begin
+            SUM <= reject 0 ps inertial FULL("-"(WIDTH, 1) downto 0);
+            wait on FULL("-"(WIDTH, 1) downto 0);   -- static
+          end process;
+
+          process is
+          begin
+            COUT <= reject 0 ps inertial FULL(WIDTH);
+            wait on FULL(WIDTH);   -- static
+          end process;
+        end block;
+      end block;
+
+      REG: block is
+        generic (
+          constant WIDTH : in POSITIVE;
+          constant RESET_VALUE : in NATURAL := 0 );
+        generic map (WIDTH, I);
+        port (
+          signal CLK : in STD_ULOGIC;
+          signal RST : in STD_ULOGIC;
+          signal D : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal Q : out UNSIGNED("-"(WIDTH, 1) downto 0) );
+        port map (CLK, RST, SUM, ACC(I));
+        -- Scope WORK.CHECKSUM.STAGE(1).REG
+      begin
+        PIPE_REG: block is
+          generic (
+            constant WIDTH : in POSITIVE;
+            constant RESET_VALUE : in NATURAL := 0 );
+          generic map (WIDTH, RESET_VALUE);
+          port (
+            signal CLK : in STD_ULOGIC;
+            signal RST : in STD_ULOGIC;
+            signal D : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal Q : out UNSIGNED("-"(WIDTH, 1) downto 0) );
+          port map (CLK, RST, D, Q);
+          -- Instance WORK.CHECKSUM.STAGE(1).REG.PIPE_REG
+        begin
+          process is
+          begin
+            if "="(RST, '1') then
+              Q <= reject 0 ps inertial TO_UNSIGNED(RESET_VALUE, WIDTH);
+            elsif RISING_EDGE(CLK) then
+              Q <= reject 0 ps inertial D;
+            end if;
+            wait on RST, CLK, D;   -- static
+          end process;
+        end block;
+      end block;
+    end block;
+
+    STAGE(2): block is
+      generic ( constant I : in INTEGER range 1 to STAGES );
+      generic map (2);
+      -- For generate WORK.CHECKSUM.STAGE(2) (clone of WORK.CHECKSUM.STAGE(1))
+      signal SUM : UNSIGNED("-"(WIDTH, 1) downto 0);
+    begin
+      ADD: block is
+        generic ( constant WIDTH : in POSITIVE );
+        generic map (WIDTH);
+        port (
+          signal A : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal B : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal CIN : in STD_ULOGIC;
+          signal SUM : out UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal COUT : out STD_ULOGIC );
+        port map (ACC("-"(I, 1)), SALT(I), '0', SUM, CARRY(I));
+        -- Scope WORK.CHECKSUM.STAGE(2).ADD (clone of WORK.CHECKSUM.STAGE(1).ADD)
+      begin
+        ADDER: block is
+          generic ( constant WIDTH : in POSITIVE );
+          generic map (WIDTH);
+          port (
+            signal A : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal B : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal CIN : in STD_ULOGIC;
+            signal SUM : out UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal COUT : out STD_ULOGIC );
+          port map (A, B, CIN, SUM, COUT);
+          -- Instance WORK.CHECKSUM.STAGE(2).ADD.ADDER (clone of WORK.CHECKSUM.STAGE(1).ADD.ADDER)
+          signal FULL : UNSIGNED(WIDTH downto 0);
+        begin
+          process is
+          begin
+            FULL <= reject 0 ps inertial "+"("+"(('0', /* concat */A), ('0', /* concat */B)), IEEE.NUMERIC_STD.UNSIGNED'((0 => CIN)));
+            wait on A, B, CIN;   -- static
+          end process;
+
+          process is
+          begin
+            SUM <= reject 0 ps inertial FULL("-"(WIDTH, 1) downto 0);
+            wait on FULL("-"(WIDTH, 1) downto 0);   -- static
+          end process;
+
+          process is
+          begin
+            COUT <= reject 0 ps inertial FULL(WIDTH);
+            wait on FULL(WIDTH);   -- static
+          end process;
+        end block;
+      end block;
+
+      REG: block is
+        generic (
+          constant WIDTH : in POSITIVE;
+          constant RESET_VALUE : in NATURAL := 0 );
+        generic map (WIDTH, I);
+        port (
+          signal CLK : in STD_ULOGIC;
+          signal RST : in STD_ULOGIC;
+          signal D : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal Q : out UNSIGNED("-"(WIDTH, 1) downto 0) );
+        port map (CLK, RST, SUM, ACC(I));
+        -- Scope WORK.CHECKSUM.STAGE(2).REG (clone of WORK.CHECKSUM.STAGE(1).REG)
+      begin
+        PIPE_REG: block is
+          generic (
+            constant WIDTH : in POSITIVE;
+            constant RESET_VALUE : in NATURAL := 0 );
+          generic map (WIDTH, RESET_VALUE);
+          port (
+            signal CLK : in STD_ULOGIC;
+            signal RST : in STD_ULOGIC;
+            signal D : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal Q : out UNSIGNED("-"(WIDTH, 1) downto 0) );
+          port map (CLK, RST, D, Q);
+          -- Instance WORK.CHECKSUM.STAGE(2).REG.PIPE_REG (clone of WORK.CHECKSUM.STAGE(1).REG.PIPE_REG)
+        begin
+          process is
+          begin
+            if "="(RST, '1') then
+              Q <= reject 0 ps inertial TO_UNSIGNED(RESET_VALUE, WIDTH);
+            elsif RISING_EDGE(CLK) then
+              Q <= reject 0 ps inertial D;
+            end if;
+            wait on RST, CLK, D;   -- static
+          end process;
+        end block;
+      end block;
+    end block;
+
+    STAGE(3): block is
+      generic ( constant I : in INTEGER range 1 to STAGES );
+      generic map (3);
+      -- For generate WORK.CHECKSUM.STAGE(3) (clone of WORK.CHECKSUM.STAGE(1))
+      signal SUM : UNSIGNED("-"(WIDTH, 1) downto 0);
+    begin
+      ADD: block is
+        generic ( constant WIDTH : in POSITIVE );
+        generic map (WIDTH);
+        port (
+          signal A : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal B : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal CIN : in STD_ULOGIC;
+          signal SUM : out UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal COUT : out STD_ULOGIC );
+        port map (ACC("-"(I, 1)), SALT(I), '0', SUM, CARRY(I));
+        -- Scope WORK.CHECKSUM.STAGE(3).ADD (clone of WORK.CHECKSUM.STAGE(1).ADD)
+      begin
+        ADDER: block is
+          generic ( constant WIDTH : in POSITIVE );
+          generic map (WIDTH);
+          port (
+            signal A : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal B : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal CIN : in STD_ULOGIC;
+            signal SUM : out UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal COUT : out STD_ULOGIC );
+          port map (A, B, CIN, SUM, COUT);
+          -- Instance WORK.CHECKSUM.STAGE(3).ADD.ADDER (clone of WORK.CHECKSUM.STAGE(1).ADD.ADDER)
+          signal FULL : UNSIGNED(WIDTH downto 0);
+        begin
+          process is
+          begin
+            FULL <= reject 0 ps inertial "+"("+"(('0', /* concat */A), ('0', /* concat */B)), IEEE.NUMERIC_STD.UNSIGNED'((0 => CIN)));
+            wait on A, B, CIN;   -- static
+          end process;
+
+          process is
+          begin
+            SUM <= reject 0 ps inertial FULL("-"(WIDTH, 1) downto 0);
+            wait on FULL("-"(WIDTH, 1) downto 0);   -- static
+          end process;
+
+          process is
+          begin
+            COUT <= reject 0 ps inertial FULL(WIDTH);
+            wait on FULL(WIDTH);   -- static
+          end process;
+        end block;
+      end block;
+
+      REG: block is
+        generic (
+          constant WIDTH : in POSITIVE;
+          constant RESET_VALUE : in NATURAL := 0 );
+        generic map (WIDTH, I);
+        port (
+          signal CLK : in STD_ULOGIC;
+          signal RST : in STD_ULOGIC;
+          signal D : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal Q : out UNSIGNED("-"(WIDTH, 1) downto 0) );
+        port map (CLK, RST, SUM, ACC(I));
+        -- Scope WORK.CHECKSUM.STAGE(3).REG (clone of WORK.CHECKSUM.STAGE(1).REG)
+      begin
+        PIPE_REG: block is
+          generic (
+            constant WIDTH : in POSITIVE;
+            constant RESET_VALUE : in NATURAL := 0 );
+          generic map (WIDTH, RESET_VALUE);
+          port (
+            signal CLK : in STD_ULOGIC;
+            signal RST : in STD_ULOGIC;
+            signal D : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal Q : out UNSIGNED("-"(WIDTH, 1) downto 0) );
+          port map (CLK, RST, D, Q);
+          -- Instance WORK.CHECKSUM.STAGE(3).REG.PIPE_REG (clone of WORK.CHECKSUM.STAGE(1).REG.PIPE_REG)
+        begin
+          process is
+          begin
+            if "="(RST, '1') then
+              Q <= reject 0 ps inertial TO_UNSIGNED(RESET_VALUE, WIDTH);
+            elsif RISING_EDGE(CLK) then
+              Q <= reject 0 ps inertial D;
+            end if;
+            wait on RST, CLK, D;   -- static
+          end process;
+        end block;
+      end block;
+    end block;
+
+    STAGE(4): block is
+      generic ( constant I : in INTEGER range 1 to STAGES );
+      generic map (4);
+      -- For generate WORK.CHECKSUM.STAGE(4) (clone of WORK.CHECKSUM.STAGE(1))
+      signal SUM : UNSIGNED("-"(WIDTH, 1) downto 0);
+    begin
+      ADD: block is
+        generic ( constant WIDTH : in POSITIVE );
+        generic map (WIDTH);
+        port (
+          signal A : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal B : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal CIN : in STD_ULOGIC;
+          signal SUM : out UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal COUT : out STD_ULOGIC );
+        port map (ACC("-"(I, 1)), SALT(I), '0', SUM, CARRY(I));
+        -- Scope WORK.CHECKSUM.STAGE(4).ADD (clone of WORK.CHECKSUM.STAGE(1).ADD)
+      begin
+        ADDER: block is
+          generic ( constant WIDTH : in POSITIVE );
+          generic map (WIDTH);
+          port (
+            signal A : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal B : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal CIN : in STD_ULOGIC;
+            signal SUM : out UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal COUT : out STD_ULOGIC );
+          port map (A, B, CIN, SUM, COUT);
+          -- Instance WORK.CHECKSUM.STAGE(4).ADD.ADDER (clone of WORK.CHECKSUM.STAGE(1).ADD.ADDER)
+          signal FULL : UNSIGNED(WIDTH downto 0);
+        begin
+          process is
+          begin
+            FULL <= reject 0 ps inertial "+"("+"(('0', /* concat */A), ('0', /* concat */B)), IEEE.NUMERIC_STD.UNSIGNED'((0 => CIN)));
+            wait on A, B, CIN;   -- static
+          end process;
+
+          process is
+          begin
+            SUM <= reject 0 ps inertial FULL("-"(WIDTH, 1) downto 0);
+            wait on FULL("-"(WIDTH, 1) downto 0);   -- static
+          end process;
+
+          process is
+          begin
+            COUT <= reject 0 ps inertial FULL(WIDTH);
+            wait on FULL(WIDTH);   -- static
+          end process;
+        end block;
+      end block;
+
+      REG: block is
+        generic (
+          constant WIDTH : in POSITIVE;
+          constant RESET_VALUE : in NATURAL := 0 );
+        generic map (WIDTH, I);
+        port (
+          signal CLK : in STD_ULOGIC;
+          signal RST : in STD_ULOGIC;
+          signal D : in UNSIGNED("-"(WIDTH, 1) downto 0);
+          signal Q : out UNSIGNED("-"(WIDTH, 1) downto 0) );
+        port map (CLK, RST, SUM, ACC(I));
+        -- Scope WORK.CHECKSUM.STAGE(4).REG (clone of WORK.CHECKSUM.STAGE(1).REG)
+      begin
+        PIPE_REG: block is
+          generic (
+            constant WIDTH : in POSITIVE;
+            constant RESET_VALUE : in NATURAL := 0 );
+          generic map (WIDTH, RESET_VALUE);
+          port (
+            signal CLK : in STD_ULOGIC;
+            signal RST : in STD_ULOGIC;
+            signal D : in UNSIGNED("-"(WIDTH, 1) downto 0);
+            signal Q : out UNSIGNED("-"(WIDTH, 1) downto 0) );
+          port map (CLK, RST, D, Q);
+          -- Instance WORK.CHECKSUM.STAGE(4).REG.PIPE_REG (clone of WORK.CHECKSUM.STAGE(1).REG.PIPE_REG)
+        begin
+          process is
+          begin
+            if "="(RST, '1') then
+              Q <= reject 0 ps inertial TO_UNSIGNED(RESET_VALUE, WIDTH);
+            elsif RISING_EDGE(CLK) then
+              Q <= reject 0 ps inertial D;
+            end if;
+            wait on RST, CLK, D;   -- static
+          end process;
+        end block;
+      end block;
+    end block;
+
+    PAR: block is
+      port (
+        signal DATA : in STD_ULOGIC_VECTOR;
+        signal P : out STD_ULOGIC );
+      port map (RESULT, PARITY);
+      -- Scope WORK.CHECKSUM.PAR
+    begin
+      PARITY_GEN: block is
+        port (
+          signal DATA : in STD_ULOGIC_VECTOR;
+          signal P : out STD_ULOGIC );
+        port map (DATA, P);
+        -- Instance WORK.CHECKSUM.PAR.PARITY_GEN
+      begin
+        process is
+        begin
+          P <= reject 0 ps inertial "xor"(DATA);
+          wait on DATA;   -- static
+        end process;
+      end block;
+    end block;
+
+    POST: block is
+      -- Block WORK.CHECKSUM.POST
+    begin
+      FLAGGER: block is
+        port (
+          signal VALUE : in UNSIGNED;
+          signal FLAGS : out STD_ULOGIC_VECTOR(3 downto 0) );
+        port map (ACC(STAGES), FLAGS(3) => ZERO, FLAGS(2) => SIGN, FLAGS(1 downto 0) => LOW);
+        -- Scope WORK.CHECKSUM.POST.FLAGGER
+      begin
+        STATUS_FLAGS: block is
+          port (
+            signal VALUE : in UNSIGNED;
+            signal FLAGS : out STD_ULOGIC_VECTOR(3 downto 0) );
+          port map (VALUE, FLAGS);
+          -- Instance WORK.CHECKSUM.POST.FLAGGER.STATUS_FLAGS
+          alias V : UNSIGNED("-"(VALUE'LENGTH, 1) downto 0) is VALUE;
+        begin
+          process is
+          begin
+            FLAGS(3) <= reject 0 ps inertial "nor"(V);
+            wait on V;   -- static
+          end process;
+
+          process is
+          begin
+            FLAGS(2) <= reject 0 ps inertial V(V'HIGH);
+            wait on V;   -- static
+          end process;
+
+          process is
+          begin
+            FLAGS(1 downto 0) <= reject 0 ps inertial STD_ULOGIC_VECTOR(V(1 downto 0));
+            wait on V(1 downto 0);   -- static
+          end process;
+        end block;
+      end block;
+
+      COUNTER: block is
+        generic ( constant WIDTH : in POSITIVE );
+        generic map ("*"(2, WIDTH));
+        port (
+          signal CLK : in STD_ULOGIC;
+          signal RST : in STD_ULOGIC;
+          signal CARRY : in STD_ULOGIC;
+          signal COUNT : out UNSIGNED("-"(WIDTH, 1) downto 0) );
+        port map (CLK, RST, ANY_CY, COUNT_OF(COUNT) => TALLY);
+        -- Scope WORK.CHECKSUM.POST.COUNTER
+      begin
+        CARRY_COUNTER: block is
+          generic ( constant WIDTH : in POSITIVE );
+          generic map (WIDTH);
+          port (
+            signal CLK : in STD_ULOGIC;
+            signal RST : in STD_ULOGIC;
+            signal CARRY : in STD_ULOGIC;
+            signal COUNT : out UNSIGNED("-"(WIDTH, 1) downto 0) );
+          port map (CLK, RST, CARRY, COUNT);
+          -- Instance WORK.CHECKSUM.POST.COUNTER.CARRY_COUNTER
+          signal N : UNSIGNED("-"(WIDTH, 1) downto 0);
+        begin
+          process is
+          begin
+            if RISING_EDGE(CLK) then
+              if "="(RST, '1') then
+                N <= reject 0 ps inertial (others => '0');
+              elsif "="(CARRY, '1') then
+                N <= reject 0 ps inertial "+"(N, 1);
+              end if;
+            end if;
+            wait on CLK;   -- static
+          end process;
+
+          process is
+          begin
+            COUNT <= reject 0 ps inertial N;
+            wait on N;   -- static
+          end process;
+        end block;
+      end block;
+    end block;
+  end block;
+end architecture;
+

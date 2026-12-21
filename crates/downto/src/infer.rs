@@ -12,14 +12,17 @@
 //!
 //! Each expression gets a [`Fact`]: its type in context with the overload
 //! or interpretation chosen, a [`Deferral`] naming the later slice that
-//! types it, or an error. Most attributes, the actuals of port maps and of
-//! the generic maps of components, entities and blocks, protected method
-//! calls and generic types without an actual are deferred, counted and
-//! never diagnosed. The generic maps of package and subprogram
-//! instantiations are checked against their generic lists (`generic`).
+//! types it, or an error. Some attributes, the maps of configuration
+//! instances and configuration specifications, protected method calls and
+//! generic types without an actual are deferred, counted and never
+//! diagnosed. The generic maps of package and subprogram instantiations
+//! are checked against their generic lists (`generic`), and the generic and
+//! port maps of component instances, entity instances and blocks against
+//! their interface lists (`conc`).
 mod access;
 mod aggregate;
 mod attr;
+mod conc;
 mod defaults;
 pub(crate) use attr::alias_targets_query;
 mod effects;
@@ -142,6 +145,46 @@ pub mod code {
     /// A read of a signal parameter of mode out or an object of mode
     /// linkage (LRM 6.5.2).
     pub const READ: &str = "DT0345";
+    /// An actual of a port of a form its mode does not allow: an
+    /// expression, or a name that is not a static signal name, for a port
+    /// not of mode in (LRM 6.5.6.3, 6.5.7.3).
+    pub const PORT_ACTUAL: &str = "DT0365";
+    /// A port as the actual of a formal port whose mode does not admit the
+    /// actual's mode (LRM 6.5.6.3 a to e).
+    pub const PORT_MODE: &str = "DT0366";
+    /// A formal port without an actual that needs one: of mode in without
+    /// a default, of an unconstrained composite type, or with some
+    /// subelements associated and others not (LRM 6.5.6.3, 6.5.7.1).
+    pub const MISSING_PORT: &str = "DT0367";
+    /// An association of a form its formal does not allow: a conversion in
+    /// the formal part of a formal of mode in or with an `open` actual,
+    /// `inertial` outside a port map, or `open` for a formal associated
+    /// individually (LRM 6.5.7.1).
+    pub const ASSOCIATION_FORM: &str = "DT0368";
+    /// A formal port associated more than once, more positional actuals
+    /// than ports, or the individual associations of a formal not in one
+    /// contiguous sequence (LRM 6.5.7.1, 6.5.7.3).
+    pub const PORT_ASSOCIATION: &str = "DT0369";
+    /// A guarded assignment without a signal GUARD of type BOOLEAN visible
+    /// (LRM 11.6).
+    pub const GUARD: &str = "DT0370";
+    /// A concurrent signal assignment whose target is neither a guarded
+    /// nor an unguarded target, or a guarded target of an assignment that
+    /// is not guarded (LRM 11.6).
+    pub const GUARDED_TARGET: &str = "DT0371";
+    /// A null waveform element in a concurrent signal assignment (LRM
+    /// 11.6).
+    pub const CONCURRENT_NULL: &str = "DT0372";
+    /// A source of an implicit signal GUARD: a signal assignment to it, or
+    /// the GUARD as the actual of an out or inout signal parameter, or of a
+    /// port whose mode is out, inout, buffer or linkage (LRM 11.2, 6.4.2.3,
+    /// 14.7.2).
+    pub const GUARD_SOURCE: &str = "DT0373";
+    /// A statement of an entity statement part that is not passive: a
+    /// process that contains a signal assignment, or that or a concurrent
+    /// procedure call calling a procedure that contains one, directly or
+    /// through the procedures it calls (LRM 3.2.4, 11.3, 11.4).
+    pub const PASSIVE: &str = "DT0374";
     /// An aggregate that breaks the rules of its associations or choices.
     pub const AGGREGATE: &str = "DT0319";
     /// An allocator whose subtype indication breaks the rules of allocators.

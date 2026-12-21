@@ -298,6 +298,11 @@ const TYPES_CAUGHT: &[&str] = &[
     "force-misuse-release-variable",
     "force-misuse-variable-target",
     "generic-map-mismatch-component-formal",
+    "generic-map-mismatch-string-actual",
+    "generic-map-mismatch-subprogram-signature",
+    "generic-map-mismatch-too-many-positional",
+    "generic-map-mismatch-twice",
+    "generic-map-mismatch-type-actual-value",
     "generic-map-mismatch-unknown-formal",
     "generic-package-misuse-generic-value-wrong-type",
     "generic-package-misuse-missing-actual",
@@ -307,6 +312,8 @@ const TYPES_CAUGHT: &[&str] = &[
     "generic-package-misuse-unknown-formal",
     "generic-package-misuse-use-uninstantiated",
     "guard-misuse-disconnect-delay-type",
+    "guard-misuse-no-guard-signal",
+    "guard-misuse-unguarded-block",
     "illegal-conversion-bit-of-logic-vector",
     "illegal-conversion-enum-to-enum",
     "illegal-conversion-integer-of-vector",
@@ -326,7 +333,18 @@ const TYPES_CAUGHT: &[&str] = &[
     "matching-op-misuse-mixed-bit-std",
     "matching-op-misuse-ordering-vector",
     "matching-op-misuse-while-condition-real",
+    "missing-generic-actual-block-generic",
+    "missing-generic-actual-direct-inst",
+    "missing-generic-actual-generic-function",
     "missing-generic-actual-package-instance",
+    "missing-generic-actual-positional-short",
+    "missing-generic-actual-type-generic",
+    "missing-port-actual-block-port",
+    "missing-port-actual-component-positional",
+    "missing-port-actual-omitted-reset",
+    "missing-port-actual-open-enable",
+    "missing-port-actual-record-config",
+    "missing-port-actual-unconstrained-open",
     "no-matching-operator-bit-and-logic",
     "no-matching-operator-logic-and-boolean",
     "no-matching-operator-mixed-signedness",
@@ -348,6 +366,7 @@ const TYPES_CAUGHT: &[&str] = &[
     "object-class-misuse-protected-constant",
     "object-class-misuse-protected-signal",
     "parameter-class-mismatch-constant-to-signal-formal",
+    "parameter-class-mismatch-expression-to-signal-formal",
     "parameter-class-mismatch-expression-to-variable-out-formal",
     "parameter-class-mismatch-generate-parameter-variable-actual",
     "parameter-class-mismatch-signal-to-protected-method-variable",
@@ -362,7 +381,19 @@ const TYPES_CAUGHT: &[&str] = &[
     "physical-type-misuse-time-times-time",
     "physical-type-misuse-wait-for-integer",
     "port-map-mismatch-component-port",
+    "port-map-mismatch-expression-to-out",
+    "port-map-mismatch-formal-twice",
+    "port-map-mismatch-generate-parameter-out-actual",
+    "port-map-mismatch-too-many-positional",
+    "port-map-mismatch-type-mismatch",
     "port-map-mismatch-unknown-formal",
+    "port-map-mismatch-whole-and-partial",
+    "port-mode-violation-generate-writes-in-port",
+    "port-mode-violation-in-port-signal-parameter",
+    "port-mode-violation-in-port-variable-update",
+    "port-mode-violation-inout-formal-to-in-port",
+    "port-mode-violation-linkage-read",
+    "port-mode-violation-out-formal-to-in-port",
     "port-mode-violation-record-in-port-element",
     "port-mode-violation-write-in-port",
     "protected-type-misuse-array-element",
@@ -408,6 +439,7 @@ const TYPES_CAUGHT: &[&str] = &[
     "shared-variable-not-protected-natural-in-entity",
     "shared-variable-not-protected-record-in-package",
     "shared-variable-not-protected-vector-in-package-body",
+    "target-class-violation-concurrent-to-constant",
     "target-class-violation-constant-threshold",
     "target-class-violation-generate-parameter",
     "target-class-violation-generate-parameter-signal",
@@ -453,7 +485,10 @@ const TYPES_CAUGHT: &[&str] = &[
 /// meant for; string choices of a matching case on an integer selector; a
 /// protected type body of a misspelt name, which name resolution reports
 /// at the body and at the type left without one. Two more carry a
-/// diagnostic of an earlier stage beside their own.
+/// diagnostic of an earlier stage beside their own. A port associated
+/// twice where another port of mode in without a default has no actual is
+/// two errors of the text (LRM 6.5.7.3, 6.5.6.3); NVC reports both, GHDL
+/// the first.
 const TYPES_MANY_ERRORS: &[&str] = &[
     "protected-type-misuse-body-name",
     "alias-misuse-element-type",
@@ -461,6 +496,7 @@ const TYPES_MANY_ERRORS: &[&str] = &[
     "matching-op-misuse-case-integer",
     "protected-type-misuse-in-parameter",
     "resolution-function-misuse-constrained-parameter",
+    "port-map-mismatch-formal-twice",
 ];
 
 /// The type stage gate on the reject corpus: every listed case is rejected
@@ -1314,4 +1350,36 @@ fn a_package_edit_keeps_the_users_of_its_unchanged_constants() {
         let runs = s.take_executions();
         assert_eq!(runs.get("infer_arena"), Some(&1), "{edit}\n{runs:?}");
     }
+}
+
+/// A record port associated element by element types each association
+/// without copying the record's definition: the copies do not grow with
+/// the number of elements, so the work stays linear in the associations.
+#[test]
+fn individual_associations_of_a_record_do_not_copy_it() {
+    let mut copies = Vec::new();
+    for n in [100usize, 1_000] {
+        let mut src = String::from("package p is\n  type r is record\n");
+        for i in 0..n {
+            src.push_str(&format!("    e{i} : bit;\n"));
+        }
+        src.push_str("  end record;\nend package;\n");
+        src.push_str("use work.p.all;\nentity e is port (o : out r; i : in r); end entity;\n");
+        src.push_str("architecture a of e is begin end architecture;\n");
+        src.push_str("use work.p.all;\nentity top is end entity;\narchitecture a of top is\n");
+        src.push_str("  signal s : bit;\n  signal v : r;\nbegin\n  u : entity work.e port map (");
+        let assocs: Vec<String> = (0..n)
+            .map(|i| format!("o.e{i} => s"))
+            .chain((0..n).map(|i| format!("i.e{i} => v.e{i}")))
+            .collect();
+        src.push_str(&assocs.join(", "));
+        src.push_str(");\nend architecture;\n");
+        let s = session(&[("t.vhd", "work", &src)]);
+        s.take_executions();
+        let out = text(&s.types(false, &[]));
+        assert!(!out.contains(": DT0"), "{n}: {out}");
+        let runs = s.take_executions();
+        copies.push(runs.get("record_def_copy").copied().unwrap_or(0));
+    }
+    assert!(copies[1] <= copies[0] + 8, "{copies:?}");
 }

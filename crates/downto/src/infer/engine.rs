@@ -285,7 +285,9 @@ pub(super) struct Engine<'a> {
     pub res: HashMap<ExprId, Res>,
     pub lang: Arc<LangItems>,
     pub table: Arc<Table>,
-    defs: HashMap<Ty, Option<TypeDef>>,
+    defs: HashMap<Ty, Option<Arc<TypeDef>>>,
+    /// The element types of each record type by element name.
+    elements_by_name: HashMap<Ty, Rc<HashMap<Name, Ty>>>,
     sets: Vec<Option<Set>>,
     interps: HashMap<ExprId, Rc<Interps>>,
     meanings: HashMap<ExprId, Rc<Meaning>>,
@@ -343,6 +345,7 @@ impl<'a> Engine<'a> {
             lang: ty::lang_items(db, project),
             table,
             defs: HashMap::new(),
+            elements_by_name: HashMap::new(),
             sets: vec![None; n],
             interps: HashMap::new(),
             meanings: HashMap::new(),
@@ -390,11 +393,25 @@ impl<'a> Engine<'a> {
             .map_or(Ty::Error, |k| Ty::Decl(k.clone()))
     }
 
+    /// The definition of a type, copied. A record definition copies all
+    /// its elements, so the paths that run once per element or per
+    /// association read [`Self::shared_def`] instead; copies of record
+    /// definitions are counted for the tests that hold them to that.
     pub(super) fn def(&mut self, t: &Ty) -> Option<TypeDef> {
+        let d = self.shared_def(t)?;
+        if matches!(d.kind, TypeKind::Record { .. }) {
+            self.db.note_execution("record_def_copy");
+        }
+        Some((*d).clone())
+    }
+
+    /// The definition of a type, shared: reading the class or one element
+    /// of a type with many elements copies none of them.
+    pub(super) fn shared_def(&mut self, t: &Ty) -> Option<Arc<TypeDef>> {
         if let Some(d) = self.defs.get(t) {
             return d.clone();
         }
-        let d = ty::type_def(self.db, self.project, t).map(|d| self.idx_fill(t, d));
+        let d = ty::type_def(self.db, self.project, t).map(|d| Arc::new(self.idx_fill(t, d)));
         self.defs.insert(t.clone(), d.clone());
         d
     }
@@ -409,7 +426,7 @@ impl<'a> Engine<'a> {
             Ty::UniversalInteger => Some(Class::UniversalInteger),
             Ty::UniversalReal => Some(Class::UniversalReal),
             Ty::Error => None,
-            Ty::Decl(_) => self.def(t).map(|d| d.class()),
+            Ty::Decl(_) => self.shared_def(t).map(|d| d.class()),
         }
     }
 
@@ -420,7 +437,7 @@ impl<'a> Engine<'a> {
         match t {
             Ty::Error => true,
             Ty::UniversalInteger | Ty::UniversalReal => false,
-            Ty::Decl(k) => match self.def(t) {
+            Ty::Decl(k) => match self.shared_def(t) {
                 None => true,
                 Some(d) => d.class() == Class::Interface && k.instance.is_some(),
             },
@@ -1185,23 +1202,40 @@ impl<'a> Engine<'a> {
     fn elements(&mut self, p: &Set, name: &Name) -> Vec<(Ty, bool, Ty)> {
         let mut out = Vec::new();
         for t in p.tys.clone() {
-            let (record, deref) = match self.def(&t) {
+            let (record, deref) = match self.shared_def(&t).as_deref() {
                 Some(TypeDef {
                     kind: TypeKind::Access { designated },
                     ..
-                }) => (designated.base, true),
+                }) => (designated.base.clone(), true),
                 _ => (t.clone(), false),
             };
-            if let Some(TypeDef {
-                kind: TypeKind::Record { fields },
-                ..
-            }) = self.def(&record)
-                && let Some((_, s)) = fields.iter().find(|(n, _)| n == name)
-            {
-                out.push((t.clone(), deref, s.base.clone()));
+            if let Some(s) = self.element_type(&record, name) {
+                out.push((t.clone(), deref, s));
             }
         }
         out
+    }
+
+    /// The type of element `name` of a record type, through an index built
+    /// once per type.
+    pub(super) fn element_type(&mut self, record: &Ty, name: &Name) -> Option<Ty> {
+        if let Some(index) = self.elements_by_name.get(record) {
+            return index.get(name).cloned();
+        }
+        let index: HashMap<Name, Ty> = match self.shared_def(record).as_deref() {
+            Some(TypeDef {
+                kind: TypeKind::Record { fields },
+                ..
+            }) => fields
+                .iter()
+                .rev()
+                .map(|(n, s)| (n.clone(), s.base.clone()))
+                .collect(),
+            _ => HashMap::new(),
+        };
+        let found = index.get(name).cloned();
+        self.elements_by_name.insert(record.clone(), Rc::new(index));
+        found
     }
 
     /// Whether a prefix set holds a protected type, whose selected names
@@ -2863,6 +2897,7 @@ impl<'a> Engine<'a> {
         match i {
             Interp::Call(c, map) => {
                 for (a, &p) in args.iter().zip(map) {
+                    self.parameter_form(e, a, &c.params[p]);
                     if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
                         let t = c.params[p].ty.clone();
                         let w = if self.unknown(&t) {
@@ -2928,6 +2963,34 @@ impl<'a> Engine<'a> {
                     None
                 }
             }
+        }
+    }
+
+    /// The form of the association `a` of parameter `p` in the call `e`:
+    /// `inertial` belongs to port maps only (LRM 6.5.7.1), and `open`
+    /// specifies no actual, so it fits only a parameter with a default
+    /// (LRM 9.3.4, 10.7).
+    fn parameter_form(&mut self, e: ExprId, a: &Assoc, p: &Param) {
+        match a.actual {
+            Actual::Inertial(x) => self.issue(
+                code::ASSOCIATION_FORM,
+                x,
+                "inertial may appear only in a port map (LRM 6.5.7.1)".into(),
+            ),
+            Actual::Open if !p.default => {
+                let what = match &p.name {
+                    Some(n) => format!("parameter {n}"),
+                    None => "the parameter".into(),
+                };
+                self.issue(
+                    code::ASSOCIATION_FORM,
+                    a.formal.unwrap_or(e),
+                    format!(
+                        "{what} has no default, so its actual cannot be open (LRM 9.3.4, 10.7)"
+                    ),
+                );
+            }
+            _ => {}
         }
     }
 

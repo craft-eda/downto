@@ -4,9 +4,9 @@
 -- assignment (LRM 10.6.4). GHDL 6.1.0 accepts the two matching cases on
 -- INTEGER.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
--- CHECK: t.vhd:230..231: error[DT0343]: the expression of a case is of type time: it must be of a discrete type or a one-dimensional array of a character type (LRM 10.9)
--- CHECK-NEXT: t.vhd:285..286: error[DT0343]: the expression of a case is of type real: it must be of a discrete type or a one-dimensional array of a character type (LRM 10.9)
--- CHECK-NEXT: t.vhd:340..342: error[DT0343]: the expression of a case is of type integer_vector: it must be of a discrete type or a one-dimensional array of a character type (LRM 10.9)
+-- CHECK: t.vhd:230..231: error[DT0343]: the expression of a case is of type time: it must be discrete, or a one-dimensional array of elements of a character type (LRM 10.9)
+-- CHECK-NEXT: t.vhd:285..286: error[DT0343]: the expression of a case is of type real: it must be discrete, or a one-dimensional array of elements of a character type (LRM 10.9)
+-- CHECK-NEXT: t.vhd:340..342: error[DT0343]: the expression of a case is of type integer_vector: it must be discrete, or a one-dimensional array of elements of a character type (LRM 10.9)
 -- CHECK-NEXT: t.vhd:397..398: error[DT0343]: the expression of a matching case is of type integer: it must be BIT, STD_ULOGIC or a one-dimensional array of either (LRM 10.9)
 -- CHECK-NEXT: t.vhd:454..456: error[DT0343]: the expression of a matching case is of type integer_vector: it must be BIT, STD_ULOGIC or a one-dimensional array of either (LRM 10.9)
 -- CHECK-NEXT: t.vhd:511..512: error[DT0343]: the expression of a matching case is of type integer: it must be BIT, STD_ULOGIC or a one-dimensional array of either (LRM 10.9)

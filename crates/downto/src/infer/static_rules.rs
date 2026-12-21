@@ -60,6 +60,10 @@ impl Engine<'_> {
             .iter()
             .map(|n| n.range || self.stat_is_range(n.e))
             .collect();
+        // An expression already reported, as one of the wrong type, is not
+        // reported again for its class.
+        let reported: crate::base::FastSet<ExprId> =
+            self.out.issues.iter().map(|i| i.expr).collect();
         let mut issues = Vec::new();
         {
             let mut stat = Stat::new(
@@ -71,6 +75,9 @@ impl Engine<'_> {
                 &self.res,
             );
             for (n, &range) in needs.iter().zip(&ranges) {
+                if reported.contains(&n.e) {
+                    continue;
+                }
                 let got = if range {
                     stat.range(n.e)
                 } else {

@@ -1,0 +1,49 @@
+entity WORK.PROBE2_TOP.elab is
+end entity;
+
+architecture elab of WORK.PROBE2_TOP.elab is
+begin
+  PROBE2_TOP: block is
+    -- Instance WORK.PROBE2_TOP
+    signal V : BIT_VECTOR(1 downto 0);
+  begin
+    \U1\: block is
+      generic (
+        constant N : in INTEGER := 5;
+        constant S : in STRING := "a"b";
+        constant M : in MODE_T := PLAIN;
+        constant T : in TIME := -1000000;
+        constant K : in INTEGER := -7 );
+      generic map (5, open, \Ext\, -3000, -7);
+      port ( signal \D\ : in BIT_VECTOR(1 downto 0) );
+      port map (V);
+      -- Instance WORK.PROBE2_TOP.\U1\
+      signal \Sig\ : BIT_VECTOR(2 downto 0);
+      signal \sig\ : BIT_VECTOR(3 downto 0);
+    begin
+    end block;
+
+    \u1\: block is
+      generic (
+        constant N : in INTEGER := 5;
+        constant S : in STRING := "a"b";
+        constant M : in MODE_T := PLAIN;
+        constant T : in TIME := -1000000;
+        constant K : in INTEGER := -7 );
+      generic map (6, open, \ext\, -1000000, -7);
+      port ( signal \D\ : in BIT_VECTOR(1 downto 0) );
+      port map (V);
+      -- Instance WORK.PROBE2_TOP.\u1\
+      signal \Sig\ : BIT_VECTOR(2 downto 0);
+      signal \sig\ : BIT_VECTOR(3 downto 0);
+    begin
+    end block;
+
+    \Blk\: block is
+      -- Block WORK.PROBE2_TOP.\Blk\
+      signal \MiXed\ : BIT;
+    begin
+    end block;
+  end block;
+end architecture;
+

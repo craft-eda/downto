@@ -15,6 +15,7 @@ mod fetch_ieee;
 mod reject;
 mod reject_record;
 mod report;
+mod tool_facts;
 mod util;
 
 const USAGE: &str = "\
@@ -54,6 +55,10 @@ commands:
                                       --json also writes the results to PATH
   bench --self-test [--json PATH]     measure a fake stage and check the
                                       report shape
+  tool-facts DESIGN [N]               extract the elaborated hierarchy of the
+                                      Nth top of a corpus design (default 1)
+                                      from NVC and GHDL as normalised facts
+                                      and compare them
 
 Commands that run NVC or GHDL expect them on PATH at the pinned versions,
 for example:
@@ -77,6 +82,7 @@ fn main() {
         "bind-crosscheck" => bind_crosscheck::main(&args),
         "bench" => bench::main(&args),
         "bench-child" => bench::child(&args),
+        "tool-facts" => tool_facts::main(&args),
         "help" | "-h" | "--help" => {
             print!("{USAGE}");
             0
