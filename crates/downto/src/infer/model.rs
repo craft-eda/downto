@@ -150,6 +150,10 @@ pub struct Inferred {
     /// The types of loop and generate parameters of the arena whose
     /// discrete range only expression typing tells.
     pub parameters: Vec<(DeclId, Ty)>,
+    /// The types of the index ranges of constrained array type definitions
+    /// of the arena that only expression typing tells, by declaration and
+    /// dimension.
+    pub index_types: Vec<(DeclId, u32, Ty)>,
     pub issues: Vec<Issue>,
     /// Diagnostics of declarations rather than expressions: attribute
     /// specifications, groups and aliases, at the declaration's name.

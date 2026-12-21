@@ -302,6 +302,11 @@ pub(super) struct Engine<'a> {
     ctx: u32,
     opaques: HashMap<ExprId, Option<Deferral>>,
     sums: HashMap<(ExprId, Ty), Option<Sum>>,
+    /// Each selected name of a protected method with the object it is
+    /// selected from and the protected type of that object.
+    pub prot_prefixes: HashMap<ExprId, (ExprId, Ty)>,
+    /// The index types of this arena's array types that typing found.
+    pub idx_local: HashMap<DeclKey, Vec<(u32, Ty)>>,
     /// The bounds of discrete ranges that are INTEGER because both bounds
     /// are universal (LRM 5.3.2.2): a universal result fits them as it is.
     universal_bounds: HashSet<ExprId>,
@@ -360,6 +365,8 @@ impl<'a> Engine<'a> {
             ctx: 0,
             opaques: HashMap::new(),
             sums: HashMap::new(),
+            prot_prefixes: HashMap::new(),
+            idx_local: HashMap::new(),
             universal_bounds: HashSet::new(),
             disputed: false,
             #[cfg(test)]
@@ -387,9 +394,14 @@ impl<'a> Engine<'a> {
         if let Some(d) = self.defs.get(t) {
             return d.clone();
         }
-        let d = ty::type_def(self.db, self.project, t);
+        let d = ty::type_def(self.db, self.project, t).map(|d| self.idx_fill(t, d));
         self.defs.insert(t.clone(), d.clone());
         d
+    }
+
+    /// Drop the cached definition of `t`, which typing has just completed.
+    pub(super) fn forget_def(&mut self, t: &Ty) {
+        self.defs.remove(t);
     }
 
     pub(super) fn class(&mut self, t: &Ty) -> Option<Class> {
@@ -572,8 +584,12 @@ impl<'a> Engine<'a> {
     // Facts and diagnostics.
 
     pub(super) fn set_fact(&mut self, e: ExprId, f: Fact) {
+        let method = !self.prot_prefixes.is_empty() && matches!(f, Fact::Typed(_));
         if let Some(slot) = self.out.facts.get_mut(e.0 as usize) {
             *slot = f;
+        }
+        if method {
+            self.prot_prefix(e);
         }
     }
 
@@ -762,7 +778,7 @@ impl<'a> Engine<'a> {
 
     /// Callees from overload entries, an alias and the subprogram it
     /// denotes counting once.
-    fn callees(&mut self, list: &[Overload]) -> (Vec<Rc<Callee>>, bool) {
+    pub(super) fn callees(&mut self, list: &[Overload]) -> (Vec<Rc<Callee>>, bool) {
         let mut out: Vec<Rc<Callee>> = Vec::new();
         let mut partial = false;
         for ov in list {
@@ -796,7 +812,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Expand definitions to overloads, without hiding.
-    fn expand(&mut self, defs: &[Def], name: &Name) -> (Vec<Overload>, bool) {
+    pub(super) fn expand(&mut self, defs: &[Def], name: &Name) -> (Vec<Overload>, bool) {
         let mut out = Vec::new();
         let mut other = false;
         for d in defs {
@@ -911,7 +927,7 @@ impl<'a> Engine<'a> {
         let m = match (self.res.get(&e).cloned(), name) {
             (Some(Res::Def(d)), Some(name)) => self.def_meaning(&d, &name),
             (Some(Res::Overloaded(defs)), Some(name)) => self.overloaded(&defs, &name),
-            (Some(Res::Deferred(Defer::Field)), _) => Meaning::Field,
+            (Some(Res::Deferred(Defer::Field)), _) => self.prot_meaning(e).unwrap_or(Meaning::Field),
             (Some(Res::Deferred(Defer::External)), _) => Meaning::Unknown(Some(Deferral::External)),
             _ => Meaning::Unknown(None),
         };

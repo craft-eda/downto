@@ -1701,6 +1701,11 @@ impl Engine<'_> {
                     ..
                 }) = kind_of(self.db, &k)
                 {
+                    // A method of an object declared outside: the
+                    // reference to the object is the error reported.
+                    if self.prot_outside(e, owner) {
+                        continue;
+                    }
                     if !seen.contains(&k) {
                         seen.push(k);
                         self.expr_issue(

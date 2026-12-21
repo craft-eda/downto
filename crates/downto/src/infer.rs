@@ -23,7 +23,9 @@ pub(crate) use attr::alias_targets_query;
 mod effects;
 mod engine;
 mod generic;
+mod indexes;
 mod model;
+mod protected;
 mod report;
 mod stmt;
 mod walk;
@@ -136,6 +138,9 @@ pub mod code {
     pub const AGGREGATE: &str = "DT0319";
     /// An allocator whose subtype indication breaks the rules of allocators.
     pub const ALLOCATOR: &str = "DT0320";
+    /// A suffix selected from an object of a protected type that names no
+    /// method of the type (LRM 8.3).
+    pub const METHOD: &str = "DT0385";
 }
 
 pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {

@@ -117,7 +117,9 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
             let it = items(db, k.arena);
             let decl = it.tree().decl(d);
             match decl.kind {
-                DeclKind::Package { .. } => {
+                // The methods of a protected type, selected from an object
+                // of the type (LRM 8.3); never a container of use clauses.
+                DeclKind::Package { .. } | DeclKind::Type(crate::hir::TypeKind::Protected) => {
                     let e = region_exports(db, project, k.arena, decl.region?);
                     Some(match &k.instance {
                         Some(i) => seen_through(e, i),

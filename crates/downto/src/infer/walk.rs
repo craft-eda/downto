@@ -79,9 +79,15 @@ impl Engine<'_> {
             DeclData::Type(def) => match def {
                 HirTypeDef::Range(e) | HirTypeDef::Physical(e) => self.type_range(*e),
                 HirTypeDef::Array { indices, element } => {
-                    for i in indices {
+                    for (n, i) in indices.iter().enumerate() {
                         if let Index::Constrained(e) = i {
-                            self.range(*e, None);
+                            let found = self.range(*e, None);
+                            if let (Some(found), DeclTy::Type(def)) = (found, t)
+                                && let ty::TypeKind::Array { indices, .. } = &def.kind
+                                && indices.get(n).is_some_and(|i| i.subtype.is_none())
+                            {
+                                self.idx_found(d, n as u32, found);
+                            }
                         }
                     }
                     self.subtype(*element);
