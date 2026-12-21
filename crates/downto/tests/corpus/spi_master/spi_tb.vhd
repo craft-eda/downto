@@ -74,6 +74,16 @@ begin
     end if;
   end process pulses;
 
+  -- Outside a frame the serial clock rests at the level CPOL selects.
+  idle_level : process (rst, spi.sclk, spi.cs_n) is
+  begin
+    if rst = '0' and spi.cs_n = '1' then
+      assert spi.sclk = to_x01(CPOL_BIT)
+        report "serial clock idles at " & std_logic'image(spi.sclk) & " in mode "
+               & integer'image(MODE) severity error;
+    end if;
+  end process idle_level;
+
   -- The peripheral echoes the previous word it received, starting with its
   -- reset word, so each exchange returns the word sent one exchange earlier.
   stimulus : process is
