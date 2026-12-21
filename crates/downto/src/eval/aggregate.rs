@@ -42,10 +42,10 @@ pub(super) enum ChoiceVal {
 /// position, `stride` values in row-major order.
 enum Part {
     /// The same elements at each position it covers.
-    Each(Vec<Value>),
+    Each(ArrayData),
     /// Consecutive elements, `stride` per position, for a positional
     /// association or a range choice with a value of the aggregate type.
-    Run(Vec<Value>),
+    Run(ArrayData),
 }
 
 /// Positions `start..start + count` of the aggregate's index range come
@@ -126,10 +126,7 @@ impl Ev<'_> {
                 }
                 .filter(|b| b.len() == a.index.len());
                 let (dims, items) = self.array_aggregate(e, list, ty, &a, 0, ctx.as_deref())?;
-                Ok(ops::array(ArrayVal {
-                    dims,
-                    data: ArrayData::pack(a.element.packing(), items),
-                }))
+                Ok(ops::array(ArrayVal { dims, data: items }))
             }
             _ => Err(Stop::NotStatic(Why::Aggregate)),
         }
@@ -205,7 +202,7 @@ impl Ev<'_> {
         a: &ArraySub,
         dim: usize,
         ctx: Option<&[Bounds]>,
-    ) -> R<(Vec<Bounds>, Vec<Value>)> {
+    ) -> R<(Vec<Bounds>, ArrayData)> {
         let n = a.index.len();
         let idx = a
             .index
@@ -239,13 +236,13 @@ impl Ev<'_> {
                     let Value::Array(x) = v else {
                         return Err(Stop::NotStatic(Why::Typing));
                     };
-                    let mut items = Vec::with_capacity(x.len());
+                    let mut items = ArrayData::with_capacity(a.element.packing(), x.len());
                     for item in x.data.iter() {
                         items.push(self.element(assoc.value, item, &a.element)?);
                     }
                     Part::Run(items)
                 } else {
-                    Part::Each(vec![self.element_of(assoc.value, &a.element)?])
+                    Part::Each(one(a, self.element_of(assoc.value, &a.element)?))
                 }
             } else {
                 let (dims, items) = self.subaggregate(assoc.value, ty, a, dim + 1, inner_ctx)?;
@@ -343,7 +340,7 @@ impl Ev<'_> {
                             let inner_dims = self.inner_dims(&inner, inner_ctx, n - dim - 1)?;
                             let mut dims = vec![b];
                             dims.extend(inner_dims);
-                            return Ok((dims, Vec::new()));
+                            return Ok((dims, ArrayData::with_capacity(a.element.packing(), 0)));
                         }
                         low = low.min(b.low());
                         high = high.max(b.high());
@@ -521,7 +518,7 @@ impl Ev<'_> {
                 return self.fail(e, Fault::new(code::COVERAGE, msg));
             };
             let items = if last {
-                vec![self.element_of(o.value, &a.element)?]
+                one(a, self.element_of(o.value, &a.element)?)
             } else {
                 let (dims, items) = self.subaggregate(o.value, ty, a, dim + 1, inner_ctx)?;
                 self.same_bounds(o.value, &mut inner, dims)?;
@@ -534,7 +531,7 @@ impl Ev<'_> {
         let total = (len as u128).saturating_mul(stride);
         self.allocate(e, total)?;
         let stride = stride as usize;
-        let mut items: Vec<Value> = Vec::with_capacity(total as usize);
+        let mut items = ArrayData::with_capacity(a.element.packing(), total as usize);
         for s in filled {
             let part = if s.part == usize::MAX {
                 match &others_part {
@@ -544,26 +541,14 @@ impl Ev<'_> {
             } else {
                 &parts[s.part]
             };
-            match part {
-                Part::Each(chunk) => {
-                    if chunk.len() != stride {
-                        return Err(Stop::NotStatic(Why::Typing));
-                    }
-                    for _ in 0..s.count {
-                        items.extend(chunk.iter().cloned());
-                    }
+            let done = match part {
+                Part::Each(chunk) if chunk.len() == stride => {
+                    items.extend_from(chunk, 0, stride, s.count)
                 }
-                Part::Run(run) => {
-                    let from = s.from * stride;
-                    let end = from + s.count * stride;
-                    items.extend(
-                        run.get(from..end)
-                            .ok_or(Stop::NotStatic(Why::Typing))?
-                            .iter()
-                            .cloned(),
-                    );
-                }
-            }
+                Part::Each(_) => None,
+                Part::Run(run) => items.extend_from(run, s.from * stride, s.count * stride, 1),
+            };
+            done.ok_or(Stop::NotStatic(Why::Typing))?;
         }
         let mut dims = vec![bounds];
         dims.extend(inner_dims);
@@ -628,7 +613,7 @@ impl Ev<'_> {
         a: &ArraySub,
         dim: usize,
         ctx: Option<&[Bounds]>,
-    ) -> R<(Vec<Bounds>, Vec<Value>)> {
+    ) -> R<(Vec<Bounds>, ArrayData)> {
         match self.expr(v) {
             Expr::Paren(x) => self.subaggregate(x, ty, a, dim, ctx),
             Expr::Aggregate(list) => self.array_aggregate(v, &list, ty, a, dim, ctx),
@@ -636,7 +621,7 @@ impl Ev<'_> {
                 if dim + 1 == a.index.len() =>
             {
                 let el = self.info(a.element.ty())?;
-                let mut items = Vec::with_capacity(s.len());
+                let mut items = ArrayData::with_capacity(a.element.packing(), s.len());
                 for c in s.chars() {
                     let d = crate::base::Name::character(&format!("'{c}'"));
                     match el.position(&d) {
@@ -693,4 +678,11 @@ impl Ev<'_> {
             }
         }
     }
+}
+
+/// One element, packed as the elements of `a`.
+fn one(a: &ArraySub, v: Value) -> ArrayData {
+    let mut d = ArrayData::with_capacity(a.element.packing(), 1);
+    d.push(v);
+    d
 }

@@ -20,6 +20,7 @@ use crate::base::{Diagnostic, Span};
 use crate::db::{Db, Origin, Project};
 use crate::eval::{
     self, ArenaValues, Const, DeclVal, Ev, Kind, Stop, Sub, Value, Why, arena_values,
+    value::ArrayData,
 };
 use crate::hir::{self, BodyId, DeclData, DeclId, DeclKind, SourceMap};
 use crate::index::{UnitId, UnitKind, UnitSource, file_units};
@@ -456,27 +457,38 @@ impl Printer<'_> {
             (Sub::Array(a), Value::Array(x)) => {
                 let el = a.element.ty();
                 let lits = self.literals(el);
+                // The character of each literal that is a character literal.
+                let glyphs: Vec<Option<&str>> = lits
+                    .iter()
+                    .map(|l| l.as_str().strip_prefix('\'')?.strip_suffix('\''))
+                    .collect();
+                let glyph = |i: Value| {
+                    i.int()
+                        .and_then(|i| usize::try_from(i).ok())
+                        .and_then(|i| glyphs.get(i).copied().flatten())
+                };
                 // A string when every element is a character literal.
                 let chars = !lits.is_empty()
-                    && x.data.iter().all(|i| {
-                        i.int()
-                            .and_then(|i| lits.get(i as usize))
-                            .is_some_and(|l| l.as_str().starts_with('\''))
-                    });
+                    && match &x.data {
+                        ArrayData::Bytes(b) => b
+                            .iter()
+                            .all(|&i| glyphs.get(usize::from(i)).is_some_and(Option::is_some)),
+                        d => d.iter().all(|i| glyph(i).is_some()),
+                    };
                 let mut text = if chars {
-                    let mut s = String::from("\"");
-                    for item in x.data.iter() {
-                        let c = item
-                            .int()
-                            .and_then(|i| lits.get(i as usize))
-                            .and_then(|l| {
-                                l.as_str()
-                                    .strip_prefix('\'')?
-                                    .strip_suffix('\'')
-                                    .map(str::to_owned)
-                            })
-                            .unwrap_or_default();
-                        s.push_str(&c);
+                    let mut s = String::with_capacity(x.len() + 2);
+                    s.push('"');
+                    match &x.data {
+                        ArrayData::Bytes(b) => {
+                            for &i in b {
+                                s.push_str(glyphs[usize::from(i)].unwrap_or_default());
+                            }
+                        }
+                        d => {
+                            for item in d.iter() {
+                                s.push_str(glyph(item).unwrap_or_default());
+                            }
+                        }
                     }
                     s.push('"');
                     s

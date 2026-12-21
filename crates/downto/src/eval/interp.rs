@@ -994,10 +994,14 @@ impl Ev<'_> {
                 let n: u128 = dims.iter().map(Bounds::len).product();
                 self.allocate(ExprId(u32::MAX), n)?;
                 let el = self.default_value(&a.element)?;
-                let items = std::iter::repeat_n(el, n as usize);
+                let mut one = ArrayData::with_capacity(a.element.packing(), 1);
+                one.push(el);
+                let mut data = ArrayData::with_capacity(a.element.packing(), 0);
+                data.extend_from(&one, 0, 1, n as usize)
+                    .ok_or(Stop::NotStatic(Why::Typing))?;
                 Ok(super::ops::array(ArrayVal {
                     dims: dims.clone(),
-                    data: ArrayData::pack(a.element.packing(), items),
+                    data,
                 }))
             }
             Sub::Record(r) => {
