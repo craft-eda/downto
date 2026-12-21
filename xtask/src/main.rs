@@ -27,7 +27,10 @@ commands:
                                       a run passes if it exits 0, calls
                                       std.env.finish or std.env.stop within
                                       60 s of simulated time and prints its
-                                      pass line
+                                      pass line; output that reproduces a
+                                      tool's finish lines (textio, or a
+                                      report with a line break) counts as a
+                                      finish
   corpus --self-test                  check the run classifier against fake
                                       tools
   reject [--disputed] [CASE ...]      check that both tools reject every

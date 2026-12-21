@@ -8,21 +8,24 @@
 //! status 0, its output shows that the testbench called `std.env.finish` or
 //! `std.env.stop` at or before the stop time, and a line ends with the
 //! design's `pass` text. NVC shows the call with a `FINISH called` or `STOP
-//! called` note directly followed by the `Procedure FINISH [` or `Procedure
-//! STOP [` line that a `report` of the same text lacks, and stops at the stop
-//! time itself. GHDL shows it with a `simulation finished @TIME` or
-//! `simulation stopped @TIME` line, and 6.1.0 runs past `--stop-time` when
-//! one wait jumps over it, so the last such line's TIME must not exceed the
-//! stop time. So a run fails if the tool exits with a non-zero status (NVC
-//! stops at the first assertion of severity error, and GHDL is told to),
-//! crashes, outlives the wall-clock limit, reaches the stop time (GHDL
-//! reports it; NVC 1.23.1 ends silently, and then no finish report appears),
-//! finishes after it, ends by running out of events, or prints no pass line.
-//! A testbench that never ends therefore fails within the stop time if its
-//! events are sparse, and at the wall-clock limit if they are dense. The
-//! reports are matched as text in the combined output, so a testbench that
-//! writes a copy of the tool's finish report with textio (both NVC lines, or
-//! GHDL's line) is taken to have finished.
+//! called` note, optionally ending `with status 0`, directly followed by a
+//! `Procedure FINISH [` or `Procedure STOP [` line located in its std.env
+//! body (`lib/std.08/env-body.vhd:N`); a one-line `report` of the same text
+//! and a user procedure of the same name lack that line. NVC stops at the
+//! stop time itself. GHDL shows the call with a `simulation finished @TIME`
+//! or `simulation stopped @TIME` line, optionally ending `with status 0`, and
+//! 6.1.0 runs past `--stop-time` when one wait jumps over it, so the last
+//! such line's TIME must not exceed the stop time. So a run fails if the tool
+//! exits with a non-zero status (NVC stops at the first assertion of severity
+//! error, and GHDL is told to), crashes, outlives the wall-clock limit,
+//! reaches the stop time (GHDL reports it; NVC 1.23.1 ends silently, and then
+//! no finish report appears), finishes after it, ends by running out of
+//! events, or prints no pass line. A testbench that never ends therefore
+//! fails within the stop time if its events are sparse, and at the
+//! wall-clock limit if they are dense. The reports are matched as text in
+//! the combined output, so any testbench output that reproduces the tool's
+//! finish lines, written with textio or as a report whose text carries a
+//! line break, is taken for a finish.
 //!
 //! `TOOLS` selects the reference tools (default "nvc ghdl"), `MANIFEST` an
 //! alternative manifest and `TIMEOUT` the per-command wall-clock limit in
