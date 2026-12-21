@@ -771,6 +771,7 @@ impl<'a> Stat<'a> {
     /// The declarations of this arena that the expressions of declaration
     /// `d` name.
     fn reads(&self, d: DeclId) -> Vec<DeclId> {
+        self.db.note_steps("static read", 1);
         let data = self.src.decl(d).clone();
         let mut todo: Vec<ExprId> = match &data {
             DeclData::Object { subtype, init } => std::iter::once(*subtype).chain(*init).collect(),

@@ -264,12 +264,21 @@ fn a_chain_of_constants_is_classified_once_per_declaration() {
         // Only the choice that adds the generic is not locally static.
         assert_eq!(codes, ["DT0386"], "{:?}", report.types.diagnostics);
         let runs = s.take_steps();
-        runs.get("static declaration").copied().unwrap_or(0)
+        (
+            runs.get("static declaration").copied().unwrap_or(0),
+            runs.get("static read").copied().unwrap_or(0),
+        )
     };
-    let (decls_small, decls_large) = (steps(50), steps(1000));
+    let ((decls_small, reads_small), (decls_large, reads_large)) = (steps(50), steps(1000));
     assert_eq!(
         decls_large - decls_small,
         950,
         "{decls_small} declarations classified for 50, {decls_large} for 1000"
+    );
+    // The declarations a classification reads are walked once each, not
+    // again for each use.
+    assert!(
+        reads_large * 50 <= reads_small * 1000 * 2,
+        "{reads_small} reads for 50 constants, {reads_large} for 1000"
     );
 }
