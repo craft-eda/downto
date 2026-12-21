@@ -129,6 +129,10 @@ pub(crate) struct Cx {
     /// Expressions at which typing reported an aggregate or record element
     /// error (DT0319, DT0316): their aggregates have no value.
     pub(super) bad_aggregates: crate::base::FastSet<ExprId>,
+    /// Expressions, ranges and subtypes that typing reported as not static
+    /// enough for their place (DT0386, LRM 9.4): they are not evaluated
+    /// there, so the evaluator reports nothing about them.
+    pub(super) not_static: crate::base::FastSet<ExprId>,
 }
 
 impl Cx {
@@ -154,6 +158,12 @@ impl Cx {
             })
             .map(|i| i.expr)
             .collect();
+        let not_static = infer
+            .issues
+            .iter()
+            .filter(|i| i.code == crate::infer::code::NOT_STATIC)
+            .map(|i| i.expr)
+            .collect();
         let (file, ast, key) = crate::infer::split(arena);
         Self {
             arena,
@@ -162,6 +172,7 @@ impl Cx {
             res,
             table: table_query(db, file, ast, key),
             bad_aggregates,
+            not_static,
         }
     }
 
@@ -335,6 +346,15 @@ impl<'a> Ev<'a> {
             Some(Fact::Typed(t)) => Some(t),
             _ => None,
         }
+    }
+
+    /// Whether typing reported `e` as not static enough for its place:
+    /// it is then left unevaluated, without a diagnostic of its own.
+    fn rejected(&self, e: ExprId) -> R<()> {
+        if !self.cx.not_static.is_empty() && self.cx.not_static.contains(&e) {
+            return Err(Stop::NotStatic(Why::Typing));
+        }
+        Ok(())
     }
 
     pub(super) fn untyped(&self, e: ExprId) -> Stop {
@@ -893,6 +913,7 @@ impl<'a> Ev<'a> {
 
     /// The subtype a type mark denotes.
     fn mark(&mut self, e: ExprId) -> R<Sub> {
+        self.rejected(e)?;
         match self.expr(e) {
             Expr::Name(_) | Expr::Selected { .. } => {
                 let Some(k) = self.decl_of(e) else {
@@ -935,6 +956,7 @@ impl<'a> Ev<'a> {
     /// The subtype a subtype indication denotes, with the compatibility of
     /// its constraint checked (LRM 5.2.1, 5.3.2.2, 14.4.2.4).
     pub(crate) fn indication(&mut self, e: ExprId) -> R<Sub> {
+        self.rejected(e)?;
         match self.expr(e) {
             Expr::Subtype(ind) => {
                 let base = self.mark(ind.mark)?;
@@ -1032,6 +1054,7 @@ impl<'a> Ev<'a> {
     /// A range: `L to R`, `L downto R`, a range attribute or a subtype;
     /// with the type of its bounds.
     pub(super) fn range(&mut self, e: ExprId) -> R<(Range, Ty)> {
+        self.rejected(e)?;
         match self.expr(e) {
             Expr::Range {
                 left,
@@ -1139,6 +1162,7 @@ impl<'a> Ev<'a> {
     /// The value of an expression whose context requires `hint`, when the
     /// context gives a subtype.
     pub(crate) fn expr_in(&mut self, e: ExprId, hint: Option<&Sub>) -> R<Value> {
+        self.rejected(e)?;
         if !self.run.frames.is_empty()
             && let Some(v) = self.ready(e)
         {

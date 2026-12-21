@@ -352,3 +352,86 @@ fn an_edit_of_a_body_lowers_that_body_alone() {
     assert!(text.contains("constant work.e(a).both = 30"), "{text}");
     assert_eq!(runs.get("ir_body").copied(), Some(1), "{runs:?}");
 }
+
+/// The sources of a lit fixture: each `-- FILE: NAME` section, in library
+/// `work`.
+fn lit_files(text: &str) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for part in text.split("-- FILE: ").skip(1) {
+        let (name, body) = part.split_once('\n').unwrap_or((part, ""));
+        files.push((name.trim().to_owned(), body.to_owned()));
+    }
+    files
+}
+
+/// Whether one of the diagnostics of the static rules of typing
+/// (DT0385–DT0390) overlaps one of evaluation (DT04xx) in the same file.
+fn doubled(report: &EvalReport) -> Vec<String> {
+    let all = &report.exprs.types.diagnostics;
+    let typing = |c: &str| ("DT0385"..="DT0390").contains(&c);
+    let mut out = Vec::new();
+    for (p, t) in all.iter().filter(|(_, d)| typing(d.code)) {
+        for (q, e) in all.iter().filter(|(_, d)| d.code.starts_with("DT04")) {
+            let (a, b) = (&t.span.range, &e.span.range);
+            if p == q && a.start < b.end.max(b.start + 1) && b.start < a.end.max(a.start + 1) {
+                out.push(format!("{p}:{a:?} {} and {b:?} {}", t.code, e.code));
+            }
+        }
+    }
+    out
+}
+
+/// An expression that typing reports as not static enough for its place,
+/// or another rule of LRM 9.4 and the protected and access types, is not
+/// reported again by evaluation: over every lit fixture and every reject
+/// case and twin, no diagnostic of DT0385–DT0390 overlaps one of
+/// evaluation.
+#[test]
+fn static_rule_reports_are_not_repeated_by_evaluation() {
+    let mut problems = Vec::new();
+    let mut checked = 0;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
+    let mut dirs = vec![root];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|x| x != "vhd") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let files = lit_files(&text);
+            if files.is_empty() {
+                continue;
+            }
+            let refs: Vec<(&str, &str, &str)> = files
+                .iter()
+                .map(|(n, t)| (n.as_str(), "work", t.as_str()))
+                .collect();
+            checked += 1;
+            for d in doubled(&session(&refs).eval(false)) {
+                problems.push(format!("{}: {d}", path.display()));
+            }
+        }
+    }
+    for case in common::reject::cases() {
+        let twin = case.twin();
+        let sets = std::iter::once(&case.files).chain(twin.as_ref().map(|t| &t.files));
+        for set in sets {
+            let files: Vec<(&str, &str, &str)> = set
+                .iter()
+                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+                .collect();
+            checked += 1;
+            for d in doubled(&session(&files).eval(false)) {
+                problems.push(format!("{}: {d}", case.name));
+            }
+        }
+    }
+    println!("{checked} fixtures and cases checked");
+    assert!(checked > 1000, "{checked}");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
