@@ -267,6 +267,7 @@ impl Engine<'_> {
 
     /// Whether a composite type has a subelement of an access type.
     fn prot_has_access(&mut self, t: &Ty, depth: u32) -> bool {
+        self.db.note_steps("access subelement walk", 1);
         if depth > 32 {
             return false;
         }

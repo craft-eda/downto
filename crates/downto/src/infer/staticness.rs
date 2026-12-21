@@ -1291,6 +1291,22 @@ impl<'a> Stat<'a> {
                 }
                 _ => return None,
             },
+            // An operator the design declares is not one of LRM 9.4.2 e.
+            Expr::Unary { .. } | Expr::Binary { .. } => {
+                let Fact::Typed(t) = self.fact(e) else {
+                    return None;
+                };
+                let Via::Overload(Overload::Decl(k)) = &t.via else {
+                    return None;
+                };
+                let op = k.name.clone();
+                return Some(match self.expr(e) {
+                    Static::None => format!("operator {op} is an impure function"),
+                    _ => format!(
+                        "operator {op} is user-declared, not predefined or of a static IEEE package"
+                    ),
+                });
+            }
             Expr::Physical { .. } => {
                 return Some("a literal of type TIME is only globally static".into());
             }

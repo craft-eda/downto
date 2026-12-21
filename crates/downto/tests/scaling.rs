@@ -309,9 +309,18 @@ fn the_result_of_a_pure_function_is_checked_once_per_type() {
         let s = session(&[("p.vhd", "work", &src)]);
         let report = s.types(false, &[]);
         assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
-        s.take_executions()
+        (s.take_executions(), s.take_steps())
     };
-    let (small, large) = (runs(10), runs(200));
+    let ((small, small_walk), (large, large_walk)) = (runs(10), runs(200));
+    let walk = |r: &downto::api::Executions| r.get("access subelement walk").copied().unwrap_or(0);
+    assert!(walk(&small_walk) > 0, "{small_walk:?}");
+    assert_eq!(
+        walk(&small_walk),
+        walk(&large_walk),
+        "types walked for 10 functions: {}, for 200: {}",
+        walk(&small_walk),
+        walk(&large_walk)
+    );
     let count = |r: &downto::api::Executions| r.get("record_def_copy").copied().unwrap_or(0);
     assert_eq!(
         count(&small),
