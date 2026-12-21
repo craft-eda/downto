@@ -12,7 +12,7 @@
 //! it is.
 use super::literal;
 use super::ops::{self, Arith, Fault, Logic, Matching, Shift, code};
-use super::subtype::{ArraySub, Kind, Num, Range, Scalar, Sub};
+use super::subtype::{ArraySub, Kind, Num, Range, RecordSub, Scalar, Sub};
 use super::value::{ArrayData, ArrayVal, Bounds, Dir, Real, Value};
 use super::{ArenaValues, Const, DeclVal, Issue, Stop, Why};
 use crate::base::Name;
@@ -22,12 +22,28 @@ use crate::hir::{
     ItemTree, Literal, TypeDef as HirTypeDef, UnaryOp,
 };
 use crate::infer::{Fact, Inferred, Typed, Via, infer_arena};
+use crate::ir::FastMap;
 use crate::resolve::{Arena, DeclKey, Def, Res, Site, Table, table_query};
 use crate::ty::{self, DeclTy, Lang, LangItems, Overload, Ty, TypeDef, TypeKind};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 type R<T> = Result<T, Stop>;
+
+/// An arithmetic operator, the kinds of its parameter types and the range
+/// of the base type of its result.
+type ArithSig = (Arith, (Option<Kind>, Option<Kind>), (i64, i64));
+
+/// A predefined operation: its name, parameter types and result type.
+struct OpSig {
+    name: Name,
+    params: Vec<Ty>,
+    result: Ty,
+    /// For an arithmetic operator: the operator, the kinds of the
+    /// parameter types and the range of the result's base type.
+    arith: Option<ArithSig>,
+}
 
 /// The expressions and declarations of the arena being evaluated.
 enum Src {
@@ -78,6 +94,11 @@ impl TypeInfo {
     fn lang(&self) -> Option<Lang> {
         self.def.as_ref().and_then(|d| d.lang)
     }
+
+    /// The position of enumeration literal `n`.
+    pub(crate) fn position(&self, n: &Name) -> Option<u32> {
+        self.positions.get(n).copied()
+    }
 }
 
 /// The memo of the arena's own declarations.
@@ -95,17 +116,106 @@ enum Slot {
     Done(DeclVal),
 }
 
-pub(crate) struct Ev<'a> {
-    db: &'a dyn Db,
-    project: Project,
-    arena: Arena,
+/// What evaluation reads of one arena: its expressions and declarations,
+/// their typing and their resolution. The evaluator works in the arena of
+/// the declarations it evaluates and, while it interprets a call, in the
+/// arena of each body it executes.
+pub(crate) struct Cx {
+    pub(crate) arena: Arena,
     src: Src,
     infer: Arc<Inferred>,
-    res: HashMap<ExprId, Res>,
+    res: FastMap<ExprId, Res>,
     table: Arc<Table>,
-    lang: Arc<LangItems>,
+    /// Expressions at which typing reported an aggregate or record element
+    /// error (DT0319, DT0316): their aggregates have no value.
+    pub(super) bad_aggregates: crate::base::FastSet<ExprId>,
+}
+
+impl Cx {
+    pub(crate) fn new(db: &dyn Db, project: Project, arena: Arena) -> Self {
+        let resolved = ty::narrowed(db, project, arena);
+        let mut res = FastMap::default();
+        for u in &resolved.uses {
+            if let Site::Expr(a, e) = &u.site
+                && *a == arena
+            {
+                res.entry(*e).or_insert_with(|| u.res.clone());
+            }
+        }
+        let infer = infer_arena(db, project, arena);
+        for (e, k) in &infer.choices {
+            res.insert(*e, Res::Def(Def::Decl(k.clone())));
+        }
+        let bad_aggregates = infer
+            .issues
+            .iter()
+            .filter(|i| {
+                i.code == crate::infer::code::AGGREGATE || i.code == crate::infer::code::NO_ELEMENT
+            })
+            .map(|i| i.expr)
+            .collect();
+        let (file, ast, key) = crate::infer::split(arena);
+        Self {
+            arena,
+            src: arena_parts(db, arena),
+            infer,
+            res,
+            table: table_query(db, file, ast, key),
+            bad_aggregates,
+        }
+    }
+
+    pub(crate) fn expr_at(&self, e: ExprId) -> Expr {
+        self.src.expr(e).clone()
+    }
+
+    pub(crate) fn expr_ref(&self, e: ExprId) -> &Expr {
+        self.src.expr(e)
+    }
+
+    pub(crate) fn table_find(&self, key: &DeclKey) -> Option<DeclId> {
+        self.table.find(key)
+    }
+
+    pub(crate) fn table_key(&self, d: DeclId) -> Option<DeclKey> {
+        self.table.key(d).cloned()
+    }
+
+    pub(crate) fn tree(&self) -> &ItemTree {
+        self.src.tree()
+    }
+
+    /// The expressions of the arena that name a declaration, with it.
+    pub(crate) fn decl_uses(&self) -> impl Iterator<Item = (ExprId, &DeclKey)> {
+        self.res.iter().filter_map(|(e, r)| match r {
+            Res::Def(Def::Decl(k)) => Some((*e, k)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn expr_count(&self) -> usize {
+        match &self.src {
+            Src::Unit(x, _) => x.exprs.len(),
+            Src::Body(b) => b.exprs.len(),
+        }
+    }
+}
+
+pub(crate) struct Ev<'a> {
+    pub(super) db: &'a dyn Db,
+    pub(super) project: Project,
+    /// The arena whose declarations this evaluator evaluates.
+    root: Arena,
+    /// The arena whose expressions are being evaluated.
+    pub(super) cx: Rc<Cx>,
+    pub(super) root_cx: Rc<Cx>,
+    pub(super) cxs: FastMap<Arena, Rc<Cx>>,
+    pub(super) lang: Arc<LangItems>,
     own: Own,
-    types: HashMap<Ty, R<Arc<TypeInfo>>>,
+    types: FastMap<Ty, R<Arc<TypeInfo>>>,
+    recent: Vec<(Ty, R<Arc<TypeInfo>>)>,
+    /// The predefined operation of each operator expression, by arena.
+    ops: FastMap<(Arena, ExprId), Rc<OpSig>>,
     pub issues: Vec<Issue>,
     /// Set while evaluating an expression that is globally but not
     /// locally static, such as a literal of type TIME (LRM 9.4.2 a).
@@ -113,6 +223,12 @@ pub(crate) struct Ev<'a> {
     /// Per declaration, why its elaboration depends on more than the
     /// elaboration of its design unit; see [`conditional`].
     conditional: Vec<Option<Why>>,
+    /// The state of the interpreter: frames, limits, caches.
+    pub(super) run: super::interp::Run,
+    /// Set while computing only the index ranges of an array type or
+    /// subtype for display: an element subtype that cannot be evaluated is
+    /// left opaque instead of stopping.
+    pub(super) shape: bool,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -124,33 +240,54 @@ fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
 
 impl<'a> Ev<'a> {
     fn base(db: &'a dyn Db, project: Project, arena: Arena, own: Own) -> Self {
-        let resolved = ty::narrowed(db, project, arena);
-        let mut res = HashMap::new();
-        for u in &resolved.uses {
-            if let Site::Expr(a, e) = &u.site
-                && *a == arena
-            {
-                res.entry(*e).or_insert_with(|| u.res.clone());
-            }
-        }
-        let src = arena_parts(db, arena);
-        let conditional = conditional(db, arena, src.tree());
-        let (file, ast, key) = crate::infer::split(arena);
+        let cx = Rc::new(Cx::new(db, project, arena));
+        let conditional = conditional(db, arena, cx.src.tree());
+        let mut cxs = FastMap::default();
+        cxs.insert(arena, cx.clone());
         Self {
             db,
             project,
-            arena,
-            src,
-            infer: infer_arena(db, project, arena),
-            res,
-            table: table_query(db, file, ast, key),
+            root: arena,
+            root_cx: cx.clone(),
+            cx,
+            cxs,
             lang: ty::lang_items_query(db, project),
             own,
-            types: HashMap::new(),
+            types: FastMap::default(),
+            recent: Vec::new(),
+            ops: FastMap::default(),
             issues: Vec::new(),
             global: false,
             conditional,
+            run: super::interp::Run::default(),
+            shape: false,
         }
+    }
+
+    pub(super) fn root_arena(&self) -> Arena {
+        self.root
+    }
+
+    /// The context of `arena`, built once per evaluator.
+    pub(super) fn cx_of(&mut self, arena: Arena) -> Rc<Cx> {
+        if let Some(c) = self.cxs.get(&arena) {
+            return c.clone();
+        }
+        let c = Rc::new(Cx::new(self.db, self.project, arena));
+        self.cxs.insert(arena, c.clone());
+        c
+    }
+
+    /// Evaluate `f` with the expressions of `arena`.
+    pub(super) fn within<T>(&mut self, arena: Arena, f: impl FnOnce(&mut Self) -> T) -> T {
+        if self.cx.arena == arena {
+            return f(self);
+        }
+        let cx = self.cx_of(arena);
+        let saved = std::mem::replace(&mut self.cx, cx);
+        let r = f(self);
+        self.cx = saved;
+        r
     }
 
     /// An evaluator that computes the arena's declarations on demand.
@@ -170,53 +307,92 @@ impl<'a> Ev<'a> {
     }
 
     pub(super) fn decl_count(&self) -> usize {
-        self.src.tree().decls.len()
+        self.root_cx.src.tree().decls.len()
     }
 
     pub(crate) fn tree_decl(&self, d: DeclId) -> &hir::Decl {
-        self.src.tree().decl(d)
+        self.cx.src.tree().decl(d)
     }
 
     pub(crate) fn decl_data(&self, d: DeclId) -> Option<DeclData> {
-        self.src.data(d).cloned()
+        self.cx.src.data(d).cloned()
     }
 
-    fn expr(&self, e: ExprId) -> Expr {
-        self.src.expr(e).clone()
+    pub(super) fn expr(&self, e: ExprId) -> Expr {
+        self.cx.src.expr(e).clone()
     }
 
-    fn fact(&self, e: ExprId) -> Option<&Typed> {
-        match self.infer.facts.get(e.0 as usize) {
+    pub(super) fn fact(&self, e: ExprId) -> Option<&Typed> {
+        match self.cx.infer.facts.get(e.0 as usize) {
             Some(Fact::Typed(t)) => Some(t),
             _ => None,
         }
     }
 
-    fn untyped(&self, e: ExprId) -> Stop {
-        match self.infer.facts.get(e.0 as usize) {
+    pub(super) fn untyped(&self, e: ExprId) -> Stop {
+        match self.cx.infer.facts.get(e.0 as usize) {
             Some(Fact::Error) => Stop::Failed,
             _ => Stop::NotStatic(Why::Typing),
         }
     }
 
+    /// Report `f` at `e`. While a call is interpreted, the report is
+    /// placed at the call in the declaration being evaluated, with a note
+    /// at `e` in the body where evaluation failed.
     pub(super) fn fail<T>(&mut self, e: ExprId, f: Fault) -> R<T> {
-        self.issues.push(Issue {
-            code: f.code,
-            expr: e,
-            message: f.message,
-        });
+        self.report(Some(super::Loc::Expr(e)), f, super::Severity::Error);
         Err(Stop::Failed)
     }
 
-    fn at<T>(&mut self, e: ExprId, r: ops::Out<T>) -> R<T> {
+    /// Report `f` at `at`, or at the call under way with a note at `at`.
+    /// A report without a place outside a call is placed at no expression.
+    pub(super) fn report(&mut self, at: Option<super::Loc>, f: Fault, severity: super::Severity) {
+        // The actuals of the outermost call are evaluated before its frame
+        // exists: their failures are their own.
+        let site = self
+            .run
+            .site
+            .as_ref()
+            .filter(|_| !self.run.frames.is_empty());
+        let issue = match site {
+            None => Issue {
+                code: f.code,
+                expr: match at {
+                    Some(super::Loc::Expr(e)) => e,
+                    _ => ExprId(u32::MAX),
+                },
+                message: f.message,
+                severity,
+                related: None,
+            },
+            Some(site) => Issue {
+                code: f.code,
+                expr: site.expr,
+                message: format!("{}, in the call of {}", f.message, site.callee),
+                severity,
+                related: at.map(|l| (self.cx.arena, l)),
+            },
+        };
+        // A warning in a loop or a body called many times is said once.
+        if self
+            .issues
+            .iter()
+            .any(|i| i.code == issue.code && i.expr == issue.expr && i.message == issue.message)
+        {
+            return;
+        }
+        self.issues.push(issue);
+    }
+
+    pub(super) fn at<T>(&mut self, e: ExprId, r: ops::Out<T>) -> R<T> {
         match r {
             Ok(v) => Ok(v),
             Err(f) => self.fail(e, f),
         }
     }
 
-    fn decl_of(&self, e: ExprId) -> Option<DeclKey> {
-        match self.res.get(&e) {
+    pub(super) fn decl_of(&self, e: ExprId) -> Option<DeclKey> {
+        match self.cx.res.get(&e) {
             Some(Res::Def(Def::Decl(k))) => Some(k.clone()),
             _ => None,
         }
@@ -225,13 +401,19 @@ impl<'a> Ev<'a> {
     // ---------------------------------------------------------------
     // Declarations
 
-    /// The evaluated declaration of `key`, in this arena or another.
-    fn decl_val(&mut self, key: &DeclKey) -> DeclVal {
+    /// The evaluated declaration of `key`: an object or subtype of a body
+    /// being interpreted, a declaration of this arena, or one of another.
+    pub(super) fn decl_val(&mut self, key: &DeclKey) -> DeclVal {
         if key.instance.is_some() {
             return DeclVal::Deferred(Why::Instance);
         }
-        if key.arena == self.arena {
-            let Some(d) = self.table.find(key) else {
+        if !self.run.frames.is_empty()
+            && let Some(v) = self.frame_decl(key)
+        {
+            return v;
+        }
+        if key.arena == self.root {
+            let Some(d) = self.root_cx.table.find(key) else {
                 return DeclVal::Deferred(Why::Typing);
             };
             return self.own_decl(d);
@@ -262,7 +444,13 @@ impl<'a> Ev<'a> {
             },
         }
         let outer = std::mem::replace(&mut self.global, false);
+        // A declaration is evaluated in its own context, also when an
+        // interpreted call reads it first: its errors are its own.
+        let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
+        let run = self.run.enter_decl(d);
         let v = self.compute_decl(d);
+        self.run.leave_decl(run);
+        self.cx = cx;
         self.global = outer;
         if let Own::Lazy(slots) = &mut self.own {
             slots[i] = Slot::Done(v.clone());
@@ -271,8 +459,8 @@ impl<'a> Ev<'a> {
     }
 
     fn compute_decl(&mut self, d: DeclId) -> DeclVal {
-        let decl = self.src.tree().decl(d).clone();
-        let data = self.src.data(d).cloned().unwrap_or_default();
+        let decl = self.cx.src.tree().decl(d).clone();
+        let data = self.cx.src.data(d).cloned().unwrap_or_default();
         if let Some(w) = self.conditional.get(d.0 as usize).copied().flatten() {
             // Left to the elaboration that may never happen; see
             // [`conditional`].
@@ -315,10 +503,11 @@ impl<'a> Ev<'a> {
                 DeclVal::None
             }
             (DeclKind::Type(_), DeclData::Type(def)) => {
-                let key = self.table.key(d).cloned();
+                let key = self.cx.table.key(d).cloned();
                 match key {
                     Some(k) => DeclVal::Subtype(
-                        self.type_decl(&k, def).map(|s| named(s, decl.name.clone())),
+                        self.type_decl(&k, def, d)
+                            .map(|s| named(s, decl.name.clone())),
                     ),
                     None => DeclVal::None,
                 }
@@ -333,7 +522,7 @@ impl<'a> Ev<'a> {
                     subtype, target, ..
                 },
             ) => {
-                let object = self.table.key(d).is_some_and(|k| {
+                let object = self.cx.table.key(d).is_some_and(|k| {
                     matches!(
                         ty::decl_type(self.db, self.project, k),
                         DeclTy::Alias(ty::AliasTy::Object(_))
@@ -341,7 +530,7 @@ impl<'a> Ev<'a> {
                 });
                 if object {
                     // An alias of a signal or variable is no constant.
-                    match self.alias(*subtype, *target) {
+                    match self.alias_value(*subtype, *target) {
                         Err(Stop::NotStatic(Why::Object | Why::Generic)) => DeclVal::None,
                         c => DeclVal::Constant(c),
                     }
@@ -373,7 +562,7 @@ impl<'a> Ev<'a> {
 
     /// An object alias without a subtype indication denotes the value of
     /// its object (LRM 6.6.2); with one, the value seen through it.
-    fn alias(&mut self, subtype: Option<ExprId>, target: ExprId) -> R<Const> {
+    pub(super) fn alias_value(&mut self, subtype: Option<ExprId>, target: ExprId) -> R<Const> {
         let v = self.expr_in(target, None)?;
         let sub = match subtype {
             Some(s) => self.indication(s)?,
@@ -414,7 +603,7 @@ impl<'a> Ev<'a> {
     }
 
     /// The first subtype of a type declaration.
-    fn type_decl(&mut self, key: &DeclKey, def: &HirTypeDef) -> R<Sub> {
+    pub(super) fn type_decl(&mut self, key: &DeclKey, def: &HirTypeDef, d: DeclId) -> R<Sub> {
         let ty = Ty::Decl(key.clone());
         let td = match ty::decl_type(self.db, self.project, key) {
             DeclTy::Type(td) => td,
@@ -423,7 +612,7 @@ impl<'a> Ev<'a> {
         match (&td.kind, def) {
             (TypeKind::Enumeration { literals }, _) => {
                 let n = literals.len() as u32;
-                Ok(Sub::Scalar(Scalar {
+                Ok(Sub::of_scalar(Scalar {
                     name: None,
                     ty,
                     kind: Kind::Enum(n),
@@ -449,7 +638,7 @@ impl<'a> Ev<'a> {
                     (Kind::Int | Kind::Phys, Num::I(_), Num::I(_)) => range,
                     _ => return Err(Stop::NotStatic(Why::Typing)),
                 };
-                Ok(Sub::Scalar(Scalar {
+                Ok(Sub::of_scalar(Scalar {
                     name: None,
                     ty,
                     kind,
@@ -465,7 +654,7 @@ impl<'a> Ev<'a> {
                         hir::Index::Unbounded(m) => {
                             constrained = false;
                             match self.mark(*m)? {
-                                Sub::Scalar(s) => index.push(s),
+                                Sub::Scalar(s) => index.push(Arc::unwrap_or_clone(s)),
                                 _ => return Err(Stop::NotStatic(Why::Typing)),
                             }
                         }
@@ -476,7 +665,15 @@ impl<'a> Ev<'a> {
                         }
                     }
                 }
-                let element = self.indication(*element)?;
+                let element = match self.indication(*element) {
+                    Err(Stop::NotStatic(_)) if self.shape => match &td.kind {
+                        TypeKind::Array { element, .. } => {
+                            Sub::Other(Arc::new(element.base.clone()))
+                        }
+                        _ => return Err(Stop::NotStatic(Why::Typing)),
+                    },
+                    s => s?,
+                };
                 Ok(Sub::Array(Arc::new(ArraySub {
                     name: None,
                     ty,
@@ -485,7 +682,43 @@ impl<'a> Ev<'a> {
                     element,
                 })))
             }
-            _ => Ok(Sub::Other(ty)),
+            (TypeKind::Record { .. }, HirTypeDef::Record) => {
+                // The element subtypes, in the order of the element
+                // declarations (LRM 5.3.3).
+                let tree = self.cx.src.tree();
+                let entries: Vec<DeclId> = tree
+                    .decl(d)
+                    .region
+                    .map(|r| {
+                        tree.region(r)
+                            .entries
+                            .iter()
+                            .filter_map(|e| match e.kind {
+                                hir::EntryKind::Decl(f) => Some(f),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut fields = Vec::new();
+                for f in entries {
+                    let decl = self.cx.src.tree().decl(f).clone();
+                    let (DeclKind::Field, Some(name)) = (&decl.kind, decl.name) else {
+                        continue;
+                    };
+                    let Some(DeclData::Object { subtype, .. }) = self.cx.src.data(f).cloned()
+                    else {
+                        return Err(Stop::NotStatic(Why::Typing));
+                    };
+                    fields.push((name, self.indication(subtype)?));
+                }
+                Ok(Sub::Record(Arc::new(RecordSub {
+                    name: None,
+                    ty,
+                    fields,
+                })))
+            }
+            _ => Ok(Sub::Other(Arc::new(ty))),
         }
     }
 
@@ -493,11 +726,28 @@ impl<'a> Ev<'a> {
     // Types and subtypes
 
     pub(super) fn info(&mut self, ty: &Ty) -> R<Arc<TypeInfo>> {
-        if let Some(i) = self.types.get(ty) {
+        // Types repeat in a loop: comparing with the few seen last is
+        // cheaper than hashing the declaration key.
+        // Names tell most types apart before their regions are compared.
+        let same = |t: &Ty| match (t, ty) {
+            (Ty::Decl(a), Ty::Decl(b)) => a.name == b.name && a == b,
+            _ => t == ty,
+        };
+        if let Some((_, i)) = self.recent.iter().find(|(t, _)| same(t)) {
             return i.clone();
         }
-        let i = self.compute_info(ty).map(Arc::new);
-        self.types.insert(ty.clone(), i.clone());
+        let i = match self.types.get(ty) {
+            Some(i) => i.clone(),
+            None => {
+                let i = self.compute_info(ty).map(Arc::new);
+                self.types.insert(ty.clone(), i.clone());
+                i
+            }
+        };
+        if self.recent.len() == 8 {
+            drop(self.recent.remove(0));
+        }
+        self.recent.push((ty.clone(), i.clone()));
         i
     }
 
@@ -514,7 +764,7 @@ impl<'a> Ev<'a> {
             Ty::UniversalInteger => Ok(blank(
                 Kind::Int,
                 ops::I64,
-                Some(Sub::Scalar(Scalar {
+                Some(Sub::of_scalar(Scalar {
                     name: None,
                     ty: Ty::UniversalInteger,
                     kind: Kind::Int,
@@ -524,7 +774,7 @@ impl<'a> Ev<'a> {
             Ty::UniversalReal => Ok(blank(
                 Kind::Real,
                 ops::I64,
-                Some(Sub::Scalar(Scalar {
+                Some(Sub::of_scalar(Scalar {
                     name: None,
                     ty: Ty::UniversalReal,
                     kind: Kind::Real,
@@ -583,13 +833,13 @@ impl<'a> Ev<'a> {
     fn base_sub(&mut self, ty: &Ty) -> R<Sub> {
         let info = self.info(ty)?;
         match (info.kind, &info.first) {
-            (Some(Kind::Real), _) => Ok(Sub::Scalar(Scalar {
+            (Some(Kind::Real), _) => Ok(Sub::of_scalar(Scalar {
                 name: None,
                 ty: ty.clone(),
                 kind: Kind::Real,
                 range: real_range(),
             })),
-            (Some(k), _) => Ok(Sub::Scalar(Scalar {
+            (Some(k), _) => Ok(Sub::of_scalar(Scalar {
                 name: None,
                 ty: ty.clone(),
                 kind: k,
@@ -647,7 +897,7 @@ impl<'a> Ev<'a> {
 
     /// The subtype a subtype indication denotes, with the compatibility of
     /// its constraint checked (LRM 5.2.1, 5.3.2.2, 14.4.2.4).
-    pub(super) fn indication(&mut self, e: ExprId) -> R<Sub> {
+    pub(crate) fn indication(&mut self, e: ExprId) -> R<Sub> {
         match self.expr(e) {
             Expr::Subtype(ind) => {
                 let base = self.mark(ind.mark)?;
@@ -666,9 +916,9 @@ impl<'a> Ev<'a> {
             (Sub::Scalar(s), Constraint::Range(r)) => {
                 let (range, _) = self.range(*r)?;
                 self.compatible(*r, &range, &s)?;
-                Ok(Sub::Scalar(Scalar {
+                Ok(Sub::of_scalar(Scalar {
                     name: None,
-                    ty: s.ty,
+                    ty: s.ty.clone(),
                     kind: s.kind,
                     range,
                 }))
@@ -689,9 +939,28 @@ impl<'a> Ev<'a> {
                     a.name = None;
                 }
                 if let Some(el) = element {
-                    a.element = self.constrain(a.element.clone(), el)?;
+                    a.element = match self.constrain(a.element.clone(), el) {
+                        Err(Stop::NotStatic(_)) if self.shape => {
+                            Sub::Other(Arc::new(a.element.ty().clone()))
+                        }
+                        s => s?,
+                    };
                 }
                 Ok(Sub::Array(Arc::new(a)))
+            }
+            (Sub::Record(r), Constraint::Record(list)) => {
+                // A record constraint constrains the named elements (LRM
+                // 5.3.3).
+                let mut r = (*r).clone();
+                for (name, c) in list {
+                    let (Some(name), Some(c)) = (name, c) else {
+                        return Err(Stop::NotStatic(Why::Typing));
+                    };
+                    let i = r.field(name).ok_or(Stop::NotStatic(Why::Typing))?;
+                    r.fields[i].1 = self.constrain(r.fields[i].1.clone(), c)?;
+                }
+                r.name = None;
+                Ok(Sub::Record(Arc::new(r)))
             }
             (s @ Sub::Other(_), _) => Ok(s),
             _ => Err(Stop::NotStatic(Why::Typing)),
@@ -769,7 +1038,7 @@ impl<'a> Ev<'a> {
             _ => {
                 let s = self.indication(e)?;
                 match s {
-                    Sub::Scalar(s) => Ok((s.range, s.ty)),
+                    Sub::Scalar(s) => Ok((s.range, s.ty.clone())),
                     _ => Err(Stop::NotStatic(Why::Typing)),
                 }
             }
@@ -833,10 +1102,18 @@ impl<'a> Ev<'a> {
     /// The value of an expression whose context requires `hint`, when the
     /// context gives a subtype.
     pub(crate) fn expr_in(&mut self, e: ExprId, hint: Option<&Sub>) -> R<Value> {
-        let Some(t) = self.fact(e).cloned() else {
+        if !self.run.frames.is_empty()
+            && let Some(v) = self.ready(e)
+        {
+            return Ok(v);
+        }
+        // The typing and the expression are read through a handle of the
+        // context, so neither is copied.
+        let cx = self.cx.clone();
+        let Some(Fact::Typed(t)) = cx.infer.facts.get(e.0 as usize) else {
             return Err(self.untyped(e));
         };
-        let v = self.value(e, &t, hint)?;
+        let v = self.value(&cx, e, t, hint)?;
         // An implicitly converted universal operand (LRM 9.3.6) must be a
         // value of its target type.
         if t.universal.is_some() && t.universal.as_ref() != Some(&t.ty) {
@@ -856,24 +1133,24 @@ impl<'a> Ev<'a> {
         }
     }
 
-    fn value(&mut self, e: ExprId, t: &Typed, hint: Option<&Sub>) -> R<Value> {
-        match self.expr(e) {
-            Expr::Paren(x) => self.expr_in(x, hint),
-            Expr::Literal(l) => self.literal(e, &l, t, hint),
-            Expr::Physical { value, unit } => self.physical(e, &value, unit, &t.ty),
+    fn value(&mut self, cx: &Cx, e: ExprId, t: &Typed, hint: Option<&Sub>) -> R<Value> {
+        match cx.src.expr(e) {
+            Expr::Paren(x) => self.expr_in(*x, hint),
+            Expr::Literal(l) => self.literal(e, l, t, hint),
+            Expr::Physical { value, unit } => self.physical(e, value, *unit, &t.ty),
             Expr::Name(_) | Expr::Selected { .. } => self.name(e, t),
-            Expr::Unary { op, operand } => self.unary(e, op, operand, t),
-            Expr::Binary { op, lhs, rhs } => self.binary(e, op, lhs, rhs, t),
-            Expr::Apply { prefix, args } => self.apply(e, prefix, &args, t, hint),
+            Expr::Unary { op, operand } => self.unary(e, *op, *operand, t),
+            Expr::Binary { op, lhs, rhs } => self.binary(e, *op, *lhs, *rhs, t),
+            Expr::Apply { prefix, args } => self.apply(e, *prefix, args, t, hint),
             Expr::Attribute { .. } => self.attribute(e, e, &[], t),
             Expr::Qualified { mark, operand } => {
-                let sub = self.mark(mark)?;
-                let v = self.expr_in(operand, Some(&sub))?;
+                let sub = self.mark(*mark)?;
+                let v = self.expr_in(*operand, Some(&sub))?;
                 // A qualified expression converts its operand to the
                 // subtype of its type mark (LRM 9.3.5).
-                Ok(self.convert_to(operand, v, &sub)?.0)
+                self.conform(*operand, v, &sub)
             }
-            Expr::Aggregate(_) => Err(Stop::NotStatic(Why::Aggregate)),
+            Expr::Aggregate(list) => self.aggregate(e, list, &t.ty, hint),
             Expr::Allocator(_) => Err(Stop::NotStatic(Why::Access)),
             Expr::External { .. } => Err(Stop::NotStatic(Why::Object)),
             Expr::Missing => Err(Stop::Failed),
@@ -960,7 +1237,7 @@ impl<'a> Ev<'a> {
                 "the physical literal",
             ),
             Literal::Real(r) => {
-                let texts = super::real_literals(self.db, self.arena);
+                let texts = super::real_literals(self.db, self.cx.arena);
                 let exact = texts
                     .iter()
                     .find(|(x, _)| *x == e)
@@ -1004,25 +1281,41 @@ impl<'a> Ev<'a> {
                         }
                     }
                     DeclTy::Alias(_) => Err(Stop::NotStatic(Why::Alias)),
-                    _ => Err(Stop::NotStatic(Why::Call)),
+                    // A call of a function without parameters.
+                    _ => self.call_decl(e, k),
                 },
                 Overload::Implicit(..) => Err(Stop::NotStatic(Why::Call)),
             };
         }
-        if let Via::Element(_) = &t.via {
-            return Err(Stop::NotStatic(Why::Aggregate));
+        if let Via::Element(name) = &t.via {
+            // A selected name that denotes an element of a record (LRM
+            // 8.3).
+            let Expr::Selected { prefix, .. } = self.expr(e) else {
+                return Err(Stop::NotStatic(Why::Typing));
+            };
+            let v = self.expr_in(prefix, None)?;
+            let sub = self.record_sub(prefix)?;
+            let i = sub.field(name).ok_or(Stop::NotStatic(Why::Typing))?;
+            return match v {
+                Value::Record(r) => r.get(i).cloned().ok_or(Stop::NotStatic(Why::Typing)),
+                _ => Err(Stop::NotStatic(Why::Typing)),
+            };
+        }
+        if !self.run.frames.is_empty()
+            && let Some(v) = self.local(e)
+        {
+            return Ok(v);
         }
         let Some(k) = self.decl_of(e) else {
             return Err(Stop::NotStatic(Why::Typing));
         };
-        if let DeclTy::Unit(ut) = ty::decl_type(self.db, self.project, &k) {
-            self.time_literal(&ut);
-            return match self.decl_val(&k) {
-                DeclVal::Unit(u) => u.map(Value::Int),
-                _ => Err(Stop::NotStatic(Why::Typing)),
-            };
-        }
         match self.decl_val(&k) {
+            DeclVal::Unit(u) => {
+                if let DeclTy::Unit(ut) = ty::decl_type(self.db, self.project, &k) {
+                    self.time_literal(&ut);
+                }
+                u.map(Value::Int)
+            }
             DeclVal::Constant(c) => {
                 let c = c?;
                 self.global |= c.global;
@@ -1058,32 +1351,68 @@ impl<'a> Ev<'a> {
     // ---------------------------------------------------------------
     // Operators
 
-    /// The predefined operation an operator or call denotes, if it is one.
-    fn implicit_op(&mut self, t: &Typed) -> R<(Name, Vec<Ty>, Ty)> {
-        match &t.via {
+    /// The predefined operation an operator or call denotes, if it is one,
+    /// with its parameter and result types; kept per expression.
+    fn implicit_op(&mut self, e: ExprId, t: &Typed) -> R<Rc<OpSig>> {
+        let at = (self.cx.arena, e);
+        if let Some(op) = self.ops.get(&at) {
+            return Ok(op.clone());
+        }
+        let op = match &t.via {
             Via::Overload(Overload::Implicit(ty, i)) => {
                 let ops = ty::implicit_ops(self.db, self.project, ty);
                 let op = ops.get(*i as usize).ok_or(Stop::NotStatic(Why::Typing))?;
-                let params = op.params.iter().map(|p| p.ty.clone()).collect();
+                let params: Vec<Ty> = op.params.iter().map(|p| p.ty.clone()).collect();
                 let result = op.result.clone().ok_or(Stop::NotStatic(Why::Call))?;
-                Ok((op.name.clone(), params, result))
+                let arith = match (arith_op(op.name.as_str()), params.as_slice()) {
+                    (Some(a), [p0, p1]) => {
+                        let rbase = self.info(&result)?.base;
+                        let kinds = (self.info(p0)?.kind, self.info(p1)?.kind);
+                        Some((a, kinds, rbase))
+                    }
+                    _ => None,
+                };
+                Rc::new(OpSig {
+                    name: op.name.clone(),
+                    params,
+                    result,
+                    arith,
+                })
             }
-            Via::Overload(Overload::Decl(_)) => Err(Stop::NotStatic(Why::Call)),
+            Via::Overload(Overload::Decl(_)) => return Err(Stop::NotStatic(Why::Call)),
+            _ => return Err(Stop::NotStatic(Why::Typing)),
+        };
+        self.ops.insert(at, op.clone());
+        Ok(op)
+    }
+
+    /// The record subtype of the type of `e`.
+    fn record_sub(&mut self, e: ExprId) -> R<Arc<RecordSub>> {
+        let ty = self.fact(e).map(|t| t.ty.clone()).ok_or(self.untyped(e))?;
+        match &self.info(&ty)?.first {
+            Some(Sub::Record(r)) => Ok(r.clone()),
             _ => Err(Stop::NotStatic(Why::Typing)),
         }
     }
 
     fn unary(&mut self, e: ExprId, op: UnaryOp, operand: ExprId, t: &Typed) -> R<Value> {
-        let (name, params, result) = self.implicit_op(t)?;
+        if let Via::Overload(Overload::Decl(k)) = &t.via {
+            return self.call_decl(e, k);
+        }
+        let sig = self.implicit_op(e, t)?;
+        let (name, params, result) = (&sig.name, &sig.params, &sig.result);
         let _ = op;
         let v = self.expr_in(operand, None)?;
-        self.apply_unary(e, name.as_str(), &params[0], &result, v)
+        self.apply_unary(e, name.as_str(), &params[0], result, v)
     }
 
     fn binary(&mut self, e: ExprId, op: BinaryOp, lhs: ExprId, rhs: ExprId, t: &Typed) -> R<Value> {
-        let (name, params, result) = self.implicit_op(t)?;
+        if let Via::Overload(Overload::Decl(k)) = &t.via {
+            return self.call_decl(e, k);
+        }
+        let sig = self.implicit_op(e, t)?;
         let _ = op;
-        self.apply_binary(e, name.as_str(), &params, &result, lhs, rhs)
+        self.apply_binary(e, &sig, lhs, rhs)
     }
 
     fn apply_unary(&mut self, e: ExprId, name: &str, p: &Ty, result: &Ty, v: Value) -> R<Value> {
@@ -1145,15 +1474,8 @@ impl<'a> Ev<'a> {
         }
     }
 
-    fn apply_binary(
-        &mut self,
-        e: ExprId,
-        name: &str,
-        params: &[Ty],
-        result: &Ty,
-        lhs: ExprId,
-        rhs: ExprId,
-    ) -> R<Value> {
+    fn apply_binary(&mut self, e: ExprId, sig: &OpSig, lhs: ExprId, rhs: ExprId) -> R<Value> {
+        let name = sig.name.as_str();
         let l = self.expr_in(lhs, None)?;
         // The short-circuit operations of BIT and BOOLEAN (LRM 9.2.1).
         if let (Some(op), Value::Int(a)) = (logic_op(name), &l)
@@ -1162,36 +1484,16 @@ impl<'a> Ev<'a> {
             return Ok(Value::boolean(r));
         }
         let r = self.expr_in(rhs, None)?;
-        self.binary_values(e, name, params, result, l, r)
+        self.binary_values(e, sig, l, r)
     }
 
-    fn binary_values(
-        &mut self,
-        e: ExprId,
-        name: &str,
-        params: &[Ty],
-        result: &Ty,
-        l: Value,
-        r: Value,
-    ) -> R<Value> {
-        let [p0, p1] = params else {
+    fn binary_values(&mut self, e: ExprId, sig: &OpSig, l: Value, r: Value) -> R<Value> {
+        let (name, params, result) = (sig.name.as_str(), &sig.params, &sig.result);
+        let [p0, p1] = params.as_slice() else {
             return Err(Stop::NotStatic(Why::Typing));
         };
-        let k0 = self.info(p0)?.kind;
-        let k1 = self.info(p1)?.kind;
-        let rbase = self.info(result)?.base;
-        let arith = match name {
-            "\"+\"" => Some(Arith::Add),
-            "\"-\"" => Some(Arith::Sub),
-            "\"*\"" => Some(Arith::Mul),
-            "\"/\"" => Some(Arith::Div),
-            "\"mod\"" => Some(Arith::Mod),
-            "\"rem\"" => Some(Arith::Rem),
-            "\"**\"" => Some(Arith::Pow),
-            _ => None,
-        };
-        if let Some(op) = arith {
-            return self.arith(e, op, (k0, k1), rbase, l, r);
+        if let Some((op, kinds, rbase)) = sig.arith {
+            return self.arith(e, op, kinds, rbase, l, r);
         }
         match name {
             "\"=\"" => return Ok(Value::boolean(ops::equal(&l, &r))),
@@ -1310,6 +1612,20 @@ impl<'a> Ev<'a> {
             }
             _ => Err(Stop::NotStatic(Why::Typing)),
         }
+    }
+
+    /// `v ?= w` for values of type `ty`, scalar or one-dimensional array.
+    pub(super) fn matching_eq(&mut self, at: ExprId, ty: &Ty, v: Value, w: Value) -> R<Value> {
+        self.matching(at, Matching::Eq, ty, v, w)
+    }
+
+    /// Whether `ty`, or its element type, is STD_ULOGIC.
+    pub(super) fn is_ulogic_ty(&mut self, ty: &Ty) -> bool {
+        let el = match self.info(ty).map(|i| i.first.clone()) {
+            Ok(Some(Sub::Array(a))) => a.element.ty().clone(),
+            _ => ty.clone(),
+        };
+        self.is(&el, Lang::StdUlogic)
     }
 
     fn matching(&mut self, e: ExprId, op: Matching, p: &Ty, l: Value, r: Value) -> R<Value> {
@@ -1454,7 +1770,8 @@ impl<'a> Ev<'a> {
             Via::Slice => self.slice(e, prefix, args),
             Via::Attribute(_) => self.attribute(e, prefix, args, t),
             Via::Overload(Overload::Implicit(..)) => {
-                let (name, params, result) = self.implicit_op(t)?;
+                let sig = self.implicit_op(e, t)?;
+                let (name, params, result) = (&sig.name, &sig.params, &sig.result);
                 let mut xs = Vec::new();
                 for a in args {
                     match a {
@@ -1469,18 +1786,16 @@ impl<'a> Ev<'a> {
                     ([x], [p]) => {
                         if name.as_str() == "to_string" {
                             let v = self.expr_in(*x, None)?;
-                            return self.string_of(p, &result, v);
+                            return self.string_of(p, result, v);
                         }
                         let v = self.expr_in(*x, None)?;
-                        self.apply_unary(e, name.as_str(), p, &result, v)
+                        self.apply_unary(e, name.as_str(), p, result, v)
                     }
-                    ([l, r], [_, _]) => {
-                        self.apply_binary(e, name.as_str(), &params, &result, *l, *r)
-                    }
+                    ([l, r], [_, _]) => self.apply_binary(e, &sig, *l, *r),
                     _ => Err(Stop::NotStatic(Why::Unsupported)),
                 }
             }
-            Via::Overload(Overload::Decl(_)) => Err(Stop::NotStatic(Why::Call)),
+            Via::Overload(Overload::Decl(k)) => self.call_decl(e, k),
             _ => Err(Stop::NotStatic(Why::Unsupported)),
         }
     }
@@ -1503,23 +1818,36 @@ impl<'a> Ev<'a> {
                 .int()
                 .ok_or(Stop::NotStatic(Why::Typing))?;
             let Some(o) = b.offset(v) else {
-                let ty = self.index_ty(prefix, i);
-                let shown = match &ty {
-                    Some(t) => self.show(&Value::Int(v), t)?,
-                    None => v.to_string(),
-                };
-                let msg = format!(
-                    "index {shown} is outside the index range {} {} {}",
-                    self.show_pos(b.left, ty.as_ref())?,
-                    b.dir.word(),
-                    self.show_pos(b.right, ty.as_ref())?
-                );
-                return self.fail(x, Fault::new(code::INDEX, msg));
+                return self.index_fault(prefix, x, i, v, b);
             };
             let stride: usize = a.dims[i + 1..].iter().map(|d| d.len() as usize).product();
             offset += o * stride;
         }
         Ok(a.data.get(offset))
+    }
+
+    /// Report index `v` of dimension `i`, outside the index range `b` of
+    /// the array `prefix` denotes (LRM 8.4).
+    pub(super) fn index_fault<T>(
+        &mut self,
+        prefix: ExprId,
+        x: ExprId,
+        i: usize,
+        v: i64,
+        b: Bounds,
+    ) -> R<T> {
+        let ty = self.index_ty(prefix, i);
+        let shown = match &ty {
+            Some(t) => self.show(&Value::Int(v), t)?,
+            None => v.to_string(),
+        };
+        let msg = format!(
+            "index {shown} is outside the index range {} {} {}",
+            self.show_pos(b.left, ty.as_ref())?,
+            b.dir.word(),
+            self.show_pos(b.right, ty.as_ref())?
+        );
+        self.fail(x, Fault::new(code::INDEX, msg))
     }
 
     fn index_ty(&mut self, prefix: ExprId, i: usize) -> Option<Ty> {
@@ -1547,10 +1875,16 @@ impl<'a> Ev<'a> {
         };
         let (range, _) = self.range(*r)?;
         let s = range.bounds().ok_or(Stop::NotStatic(Why::Typing))?;
+        let (from, n) = self.slice_of(*r, &a, s)?;
+        let items = (from..from + n).map(|i| a.data.get(i));
+        Ok(Value::array1(s, ArrayData::pack(a.data.packing(), items)))
+    }
+
+    /// The offset and length of slice `s` of array `a`. A slice, null or
+    /// not, has the direction of its prefix; only a null slice may have
+    /// bounds outside the prefix's index range (LRM 8.5).
+    pub(super) fn slice_of(&mut self, r: ExprId, a: &ArrayVal, s: Bounds) -> R<(usize, usize)> {
         let b = a.dims[0];
-        // A slice, null or not, has the direction of its prefix; only a
-        // null slice may have bounds outside the prefix's index range
-        // (LRM 8.5).
         if s.dir != b.dir {
             let msg = format!(
                 "slice {} {} {} is {}, but its prefix has the index range {} {} {}",
@@ -1566,10 +1900,10 @@ impl<'a> Ev<'a> {
                 b.dir.word(),
                 b.right
             );
-            return self.fail(*r, Fault::new(code::INDEX, msg));
+            return self.fail(r, Fault::new(code::INDEX, msg));
         }
         if s.is_null() {
-            return Ok(Value::array1(s, ArrayData::pack(a.data.packing(), [])));
+            return Ok((0, 0));
         }
         if !b.contains(s.left) || !b.contains(s.right) {
             let msg = format!(
@@ -1581,12 +1915,9 @@ impl<'a> Ev<'a> {
                 b.dir.word(),
                 b.right
             );
-            return self.fail(*r, Fault::new(code::INDEX, msg));
+            return self.fail(r, Fault::new(code::INDEX, msg));
         }
-        let from = b.offset(s.left).unwrap_or(0);
-        let n = s.len() as usize;
-        let items = (from..from + n).map(|i| a.data.get(i));
-        Ok(Value::array1(s, ArrayData::pack(a.data.packing(), items)))
+        Ok((b.offset(s.left).unwrap_or(0), s.len() as usize))
     }
 
     /// A type conversion (LRM 9.3.6).
@@ -1611,7 +1942,7 @@ impl<'a> Ev<'a> {
                     let r = ops::fit(i128::from(i), info.base, "the conversion");
                     self.at(e, r)?;
                 }
-                Ok(self.convert_to(e, converted, sub)?.0)
+                self.conform(e, converted, sub)
             }
             (Sub::Array(a), Value::Array(x)) => {
                 let from_info = self.info(from)?;
@@ -1663,7 +1994,7 @@ impl<'a> Ev<'a> {
                     }
                 };
                 let v = ops::array(ArrayVal { dims, data });
-                Ok(self.convert_to(e, v, sub)?.0)
+                self.conform(e, v, sub)
             }
             _ => Err(Stop::NotStatic(Why::Unsupported)),
         }
@@ -1674,6 +2005,17 @@ impl<'a> Ev<'a> {
     /// constrained subtype must have the same length in each dimension and
     /// takes the subtype's index ranges, and each element must belong to
     /// the element subtype. Returns the value and the subtype it now has.
+    /// [`Self::convert_to`] for a caller that needs only the value: a
+    /// scalar value in range is kept without copying its subtype.
+    pub(crate) fn conform(&mut self, e: ExprId, v: Value, sub: &Sub) -> R<Value> {
+        if let Sub::Scalar(s) = sub
+            && s.range.contains(&v)
+        {
+            return Ok(v);
+        }
+        Ok(self.convert_to(e, v, sub)?.0)
+    }
+
     pub(crate) fn convert_to(&mut self, e: ExprId, v: Value, sub: &Sub) -> R<(Value, Sub)> {
         match (sub, &v) {
             (Sub::Scalar(s), _) => {
@@ -1736,31 +2078,62 @@ impl<'a> Ev<'a> {
                         x.dims.clone()
                     }
                 };
-                if let Sub::Scalar(es) = &a.element {
-                    let whole = self.base_sub(&es.ty).ok();
-                    if whole.as_ref() != Some(&a.element) {
-                        for item in x.data.iter() {
-                            if !es.range.contains(&item) {
-                                let shown = self.show(&item, &es.ty)?;
-                                let msg = format!(
-                                    "element {shown} is outside the element subtype {}",
-                                    self.sub_name(&a.element)
-                                );
-                                return self.fail(e, Fault::new(code::RANGE, msg));
+                let mut data = None;
+                match &a.element {
+                    Sub::Scalar(es) => {
+                        let whole = self.base_sub(&es.ty).ok();
+                        if whole.as_ref() != Some(&a.element) {
+                            for item in x.data.iter() {
+                                if !es.range.contains(&item) {
+                                    let shown = self.show(&item, &es.ty)?;
+                                    let msg = format!(
+                                        "element {shown} is outside the element subtype {}",
+                                        self.sub_name(&a.element)
+                                    );
+                                    return self.fail(e, Fault::new(code::RANGE, msg));
+                                }
                             }
                         }
                     }
+                    // Each composite element converts to the element
+                    // subtype in turn.
+                    Sub::Array(_) | Sub::Record(_) => {
+                        let mut items = Vec::with_capacity(x.data.len());
+                        for item in x.data.iter() {
+                            items.push(self.conform(e, item, &a.element)?);
+                        }
+                        data = Some(ArrayData::pack(a.element.packing(), items));
+                    }
+                    Sub::Other(_) => {}
                 }
                 let out = Sub::constrained(a, dims.clone());
-                let v = if dims == x.dims {
+                let v = if dims == x.dims && data.is_none() {
                     v
                 } else {
                     ops::array(ArrayVal {
                         dims,
-                        data: x.data.clone(),
+                        data: data.unwrap_or_else(|| x.data.clone()),
                     })
                 };
                 Ok((v, out))
+            }
+            (Sub::Record(r), Value::Record(fields)) => {
+                if fields.len() != r.fields.len() {
+                    return Err(Stop::NotStatic(Why::Typing));
+                }
+                let mut out = Vec::with_capacity(fields.len());
+                let mut subs = Vec::with_capacity(fields.len());
+                for ((name, s), f) in r.fields.iter().zip(fields.iter()) {
+                    let (v, s) = self.convert_to(e, f.clone(), s)?;
+                    out.push(v);
+                    subs.push((name.clone(), s));
+                }
+                let sub = Sub::Record(Arc::new(RecordSub {
+                    name: r.name.clone(),
+                    ty: r.ty.clone(),
+                    fields: subs,
+                }));
+                Ok((Value::Record(Arc::new(out)), sub))
             }
             (Sub::Other(_), _) => Err(Stop::NotStatic(Why::Unsupported)),
             _ => Err(Stop::NotStatic(Why::Typing)),
@@ -1803,7 +2176,12 @@ impl<'a> Ev<'a> {
                     dims: dims.clone(),
                     index: a.index.clone(),
                 })),
-                None => Err(Stop::NotStatic(Why::Attribute)),
+                // A generic of an unconstrained type takes its bounds from
+                // the actual, so they wait for elaboration.
+                None => Err(Stop::NotStatic(match self.decl_of(p) {
+                    Some(k) if self.object_why(&k) == Why::Generic => Why::Generic,
+                    _ => Why::Attribute,
+                })),
             },
             _ => Err(Stop::NotStatic(Why::Attribute)),
         }
@@ -2036,7 +2414,7 @@ impl<'a> Ev<'a> {
     }
 
     /// The characters of a STRING value.
-    fn text_of(&mut self, v: &Value) -> Option<String> {
+    pub(super) fn text_of(&mut self, v: &Value) -> Option<String> {
         let a = v.array()?;
         let ch = self.lang.key(Lang::Character).cloned()?;
         let info = self.info(&Ty::Decl(ch)).ok()?;
@@ -2149,6 +2527,7 @@ impl<'a> Ev<'a> {
         let name = match s {
             Sub::Scalar(x) => x.name.as_ref(),
             Sub::Array(a) => a.name.as_ref(),
+            Sub::Record(r) => r.name.as_ref(),
             Sub::Other(_) => None,
         };
         name.map_or_else(|| self.ty_name(s.ty()), ToString::to_string)
@@ -2182,7 +2561,7 @@ impl<'a> Ev<'a> {
         }
     }
 
-    fn show_range(&mut self, r: &Range, ty: &Ty) -> R<String> {
+    pub(super) fn show_range(&mut self, r: &Range, ty: &Ty) -> R<String> {
         Ok(format!(
             "{} {} {}",
             self.show_num(r.left, ty)?,
@@ -2199,16 +2578,21 @@ struct ArrayFacts {
 }
 
 /// The subtype with the name of the declaration that declares it.
-fn named(s: Sub, name: Option<Name>) -> Sub {
+pub(super) fn named(s: Sub, name: Option<Name>) -> Sub {
     match s {
         Sub::Scalar(mut x) => {
-            x.name = name;
+            Arc::make_mut(&mut x).name = name;
             Sub::Scalar(x)
         }
         Sub::Array(a) => {
             let mut a = (*a).clone();
             a.name = name;
             Sub::Array(Arc::new(a))
+        }
+        Sub::Record(r) => {
+            let mut r = (*r).clone();
+            r.name = name;
+            Sub::Record(Arc::new(r))
         }
         other => other,
     }
@@ -2398,6 +2782,20 @@ fn parse_real(s: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite())
+}
+
+/// The arithmetic operator a predefined operator name denotes.
+fn arith_op(name: &str) -> Option<Arith> {
+    match name {
+        "\"+\"" => Some(Arith::Add),
+        "\"-\"" => Some(Arith::Sub),
+        "\"*\"" => Some(Arith::Mul),
+        "\"/\"" => Some(Arith::Div),
+        "\"mod\"" => Some(Arith::Mod),
+        "\"rem\"" => Some(Arith::Rem),
+        "\"**\"" => Some(Arith::Pow),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

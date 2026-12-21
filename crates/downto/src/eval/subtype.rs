@@ -121,21 +121,43 @@ pub struct ArraySub {
     pub element: Sub,
 }
 
+/// A record subtype: the subtype of each element, in the order of the
+/// element declarations (LRM 5.3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RecordSub {
+    pub name: Option<crate::base::Name>,
+    pub ty: Ty,
+    pub fields: Vec<(crate::base::Name, Sub)>,
+}
+
+impl RecordSub {
+    pub fn field(&self, name: &crate::base::Name) -> Option<usize> {
+        self.fields.iter().position(|(n, _)| n == name)
+    }
+}
+
 /// An evaluated subtype.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Sub {
-    Scalar(Scalar),
+    Scalar(Arc<Scalar>),
     Array(Arc<ArraySub>),
-    /// A record, access, file or protected subtype: static evaluation of
-    /// this slice produces no values of these types.
-    Other(Ty),
+    Record(Arc<RecordSub>),
+    /// An access, file or protected subtype: static evaluation produces
+    /// no values of these types.
+    Other(Arc<Ty>),
 }
 
 impl Sub {
+    /// A scalar subtype.
+    pub fn of_scalar(s: Scalar) -> Self {
+        Sub::Scalar(Arc::new(s))
+    }
+
     pub fn ty(&self) -> &Ty {
         match self {
             Sub::Scalar(s) => &s.ty,
             Sub::Array(a) => &a.ty,
+            Sub::Record(r) => &r.ty,
             Sub::Other(t) => t,
         }
     }
@@ -157,13 +179,8 @@ impl Sub {
     /// How arrays of elements of this subtype are stored.
     pub fn packing(&self) -> Packing {
         match self {
-            Sub::Scalar(Scalar {
-                kind: Kind::Enum(n),
-                ..
-            }) if *n <= 256 => Packing::Bytes,
-            Sub::Scalar(Scalar {
-                kind: Kind::Real, ..
-            }) => Packing::Reals,
+            Sub::Scalar(s) if matches!(s.kind, Kind::Enum(n) if n <= 256) => Packing::Bytes,
+            Sub::Scalar(s) if s.kind == Kind::Real => Packing::Reals,
             Sub::Scalar(_) => Packing::Ints,
             _ => Packing::Boxed,
         }

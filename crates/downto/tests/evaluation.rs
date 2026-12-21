@@ -83,7 +83,7 @@ fn corpus_evaluates_cleanly() {
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(designs.len(), 127);
-    assert!(total.local > 250, "{total:?}");
+    assert!(total.local > 380 && total.global > 60, "{total:?}");
 }
 
 /// STANDARD, TEXTIO, ENV and every bundled IEEE package evaluate with no
@@ -108,26 +108,37 @@ fn bundled_libraries_evaluate_cleanly() {
     );
 }
 
-/// The eval-stage reject cases this slice diagnoses: static range,
-/// length and evaluation errors of constants and initial values that
-/// literals, constants, predefined operators and the static attributes of
-/// scalar subtypes decide. static-length-mismatch-generic-default-vector
-/// is not among them: a generic's default is evaluated only when the
-/// generic is left unassociated (LRM 6.5.6.2, 14.3.3.1), which elaboration
-/// decides.
+/// The eval-stage reject cases evaluation diagnoses: static range, length
+/// and evaluation errors of constants and initial values that literals,
+/// constants, predefined operators, the static attributes of scalar
+/// subtypes, aggregates and interpreted calls decide. A failed assertion
+/// inside a called function is reported at the call, which the manifest
+/// records as a site. static-length-mismatch-generic-default-vector is not
+/// among them: a generic's default is evaluated only when the generic is
+/// left unassociated (LRM 6.5.6.2, 14.3.3.1), which elaboration decides.
 const EVAL_CAUGHT: &[&str] = &[
     "static-range-violation-natural-negative",
     "static-range-violation-signal-init",
     "static-range-violation-enum-val",
+    "static-range-violation-table-index",
     "static-range-violation-subtype-literal",
+    "static-range-violation-real-subtype",
     "static-length-mismatch-hex-constant",
+    "static-length-mismatch-positional-aggregate",
     "static-length-mismatch-concat-init",
+    "static-length-mismatch-record-field-init",
     "static-evaluation-error-divide-zero",
     "static-evaluation-error-power-overflow",
     "static-evaluation-error-mod-zero",
     "static-evaluation-error-succ-last",
     "static-evaluation-error-integer-value",
     "static-evaluation-error-time-overflow",
+    "static-assertion-failure-region-overlap",
+    "static-assertion-failure-crc-check-value",
+    "static-assertion-failure-rom-checksum",
+    "static-assertion-failure-ram-geometry",
+    "static-assertion-failure-register-names",
+    "static-assertion-failure-link-mode",
 ];
 
 /// The eval stage gate on the reject corpus: every listed case is rejected
@@ -244,4 +255,82 @@ fn an_edit_of_a_user_reuses_the_evaluated_package() {
     assert!(text.contains("constant work.e(a).top = 24"), "{text}");
     let evaluated = runs.get("arena_values").copied().unwrap_or(0);
     assert!(evaluated <= 2, "{runs:?}");
+}
+
+/// Every constant the direct evaluator evaluated on the corpus and in the
+/// bundled libraries evaluates to the same value when its initial value is
+/// lowered with each operand an operation of its own and run by the
+/// interpreter.
+#[test]
+fn lowered_initial_values_agree_with_direct_evaluation() {
+    let mut compared = 0;
+    let mut mismatches = Vec::new();
+    for design in &designs() {
+        let s = session(&design_files(design));
+        let lowered = s.eval_lowered(false);
+        compared += lowered.compared;
+        mismatches.extend(lowered.mismatches);
+    }
+    let bundled = Session::default().eval_lowered(true);
+    println!(
+        "compared {compared} corpus and {} bundled constants",
+        bundled.compared
+    );
+    mismatches.extend(bundled.mismatches);
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+    assert!(compared > 400 && bundled.compared > 60);
+}
+
+const FUNCS: &str = "package f is
+  function clog2(n : positive) return natural;
+  function twice(n : natural) return natural;
+end package;
+package body f is
+  function clog2(n : positive) return natural is
+    variable r : natural := 0;
+  begin
+    while 2 ** r < n loop
+      r := r + 1;
+    end loop;
+    return r;
+  end function;
+  function twice(n : natural) return natural is
+  begin
+    return 2 * n;
+  end function;
+end package body;
+";
+
+const CALLER: &str = "use work.f.all;
+entity e is
+end entity;
+architecture a of e is
+  constant bits : natural := clog2(1024);
+  constant both : natural := twice(bits);
+begin
+end architecture;
+";
+
+/// An edit inside one subprogram body lowers that body again and no
+/// other, and the constants that call it see the new body.
+#[test]
+fn an_edit_of_a_body_lowers_that_body_alone() {
+    let mut s = session(&[("f.vhd", "work", FUNCS), ("e.vhd", "work", CALLER)]);
+    let first = s.eval(false);
+    assert!(diagnostics(&first).is_empty(), "{:?}", diagnostics(&first));
+    let text = downto::dump::eval(&first, Some(("work", "e")));
+    assert!(text.contains("constant work.e(a).both = 20"), "{text}");
+    let runs = s.take_executions();
+    assert_eq!(runs.get("ir_body").copied(), Some(2), "{runs:?}");
+    s.set_file(
+        SourceId(0),
+        "f.vhd",
+        "work",
+        FUNCS.replace("2 * n", "3 * n"),
+    );
+    let second = s.eval(false);
+    let runs = s.take_executions();
+    let text = downto::dump::eval(&second, Some(("work", "e")));
+    assert!(text.contains("constant work.e(a).both = 30"), "{text}");
+    assert_eq!(runs.get("ir_body").copied(), Some(1), "{runs:?}");
 }
