@@ -19,10 +19,10 @@
 //!   `'INSTANCE_NAME`.
 //!
 //! An attribute applied to a prefix it is not defined for is diagnosed
-//! (DT0330). A prefix whose type typing does not know, and the forms whose
-//! meaning the text leaves open (a call as the prefix of an array
-//! attribute, the location rules of `'DRIVING`), are typed or deferred
-//! without a diagnostic.
+//! (DT0330), as is `'DRIVING` where LRM 16.2.4 does not make it
+//! available. A prefix whose type typing does not know is typed or
+//! deferred without a diagnostic, and a function call is a prefix of the
+//! array attributes like any array value (LRM 8.1).
 use super::code;
 use super::engine::{Engine, Meaning, Set, Want};
 use super::model::{DeclIssue, Deferral, Fact, Via};
@@ -241,9 +241,10 @@ impl Engine<'_> {
                 if self.unknown(&ty) {
                     return Prefix::Unknown;
                 }
-                // The base type of an array type is unconstrained.
+                // The base type of an array type is unbounded, even of one
+                // a constrained array definition declares (LRM 5.3.2.1).
                 let constrained = match self.def(&ty).map(|d| d.kind) {
-                    Some(TypeKind::Array { constrained, .. }) => Some(constrained),
+                    Some(TypeKind::Array { .. }) => Some(false),
                     _ => Some(true),
                 };
                 Prefix::Type { ty, constrained }
@@ -956,6 +957,16 @@ impl Engine<'_> {
                     .into(),
             );
         }
+        // An attribute of an alias is one of the aliased name (LRM 8.6).
+        if matches!(self.expr(prefix), Expr::Name(_) | Expr::Selected { .. })
+            && let Some(Res::Def(def)) = self.res.get(&prefix).cloned()
+            && let AliasOf::Part = self.alias_object(&def)
+        {
+            return Info::error(format!(
+                "alias {} denotes an element or slice of an object, which cannot be the prefix of a user-defined attribute",
+                defs_name(&def)
+            ));
+        }
         if let Some(m) = self.overloaded_prefix(attr, prefix) {
             return Info::error(m);
         }
@@ -1296,6 +1307,9 @@ impl Engine<'_> {
         let mut items: HashMap<(DeclId, u32), Res> = HashMap::new();
         let mut specs: HashMap<DeclId, Def> = HashMap::new();
         let mut keys: HashMap<crate::resolve::DeclKey, DeclId> = HashMap::new();
+        // Subprogram bodies that complete a declaration: a body without
+        // one is the declaration of its subprogram (LRM 4.3).
+        let mut completing: HashSet<crate::resolve::DeclKey> = HashSet::new();
         let interesting = tree.decls.iter().any(|d| {
             matches!(
                 d.kind,
@@ -1311,6 +1325,7 @@ impl Engine<'_> {
                 }
             }
             let resolved = ty::narrowed(self.db, self.project, self.arena);
+            completing.extend(resolved.specs.iter().map(|(body, _)| body.clone()));
             for u in &resolved.uses {
                 match &u.site {
                     Site::Item(a, d, i) if *a == self.arena => {
@@ -1360,13 +1375,14 @@ impl Engine<'_> {
                     // specification closed, declared after it (LRM 7.2).
                     if decl.sub == 0
                         && let Some(c) = class_of_kind(kind)
-                        && !matches!(
+                        && !matches!(kind, DeclKind::Label(_))
+                        && !(matches!(
                             kind,
                             DeclKind::Subprogram {
                                 form: crate::hir::SubprogramForm::Body,
                                 ..
-                            } | DeclKind::Label(_)
-                        )
+                            }
+                        ) && self.table.key(d).is_none_or(|k| completing.contains(k)))
                         && parts
                             .get(&region)
                             .is_some_and(|p| p.closed_classes.contains(&c))
@@ -1558,6 +1574,25 @@ impl Engine<'_> {
                 }
             }
             part.classes.insert((attribute.clone(), class));
+            // A specification through an object alias decorates the
+            // object, and the alias denotes all of it (LRM 7.2).
+            let mut objects = Vec::new();
+            for def in decorated {
+                match self.alias_object(&def) {
+                    AliasOf::Part => {
+                        self.decl_issue(
+                            code::SPECIFICATION,
+                            d,
+                            format!(
+                                "alias {designator} denotes an element or slice of an object; an attribute specification must name an entire object"
+                            ),
+                        );
+                    }
+                    AliasOf::Whole(o) => objects.push(o),
+                    AliasOf::NotAlias | AliasOf::Unknown => objects.push(def),
+                }
+            }
+            let decorated = objects;
             for def in decorated {
                 if !part.named.insert((attribute.clone(), def.clone())) {
                     let what = format!("{} {designator}", kind_word(self.db, &def));
@@ -1842,5 +1877,134 @@ fn kind_word(db: &dyn crate::db::Db, def: &Def) -> String {
     match text.rsplit_once('@') {
         Some((_, kind)) => kind.to_owned(),
         None => text,
+    }
+}
+
+/// What an alias of an object denotes, following aliases of aliases.
+enum AliasOf {
+    /// Not an object alias.
+    NotAlias,
+    /// The entire object this definition declares.
+    Whole(Def),
+    /// An element or slice of an object.
+    Part,
+    /// Not known here.
+    Unknown,
+}
+
+/// How an alias's name denotes its object.
+enum Target {
+    Name(Def),
+    Part,
+    Unknown,
+}
+
+impl Engine<'_> {
+    /// What `def` denotes when it is an object alias (LRM 6.6.2): the
+    /// object, or an element or slice of one.
+    fn alias_object(&mut self, def: &Def) -> AliasOf {
+        let mut def = def.clone();
+        let mut alias = false;
+        for _ in 0..16 {
+            let Def::Decl(k) = &def else { break };
+            let kind =
+                crate::resolve::decl_kind_query(self.db, k.arena.unit().file, k.uninstantiated());
+            if !matches!(kind, Some(DeclKind::Alias { .. })) {
+                break;
+            }
+            if !matches!(
+                ty::decl_type(self.db, self.project, k),
+                DeclTy::Alias(AliasTy::Object(_))
+            ) {
+                return if alias {
+                    AliasOf::Unknown
+                } else {
+                    AliasOf::NotAlias
+                };
+            }
+            alias = true;
+            let target = if k.arena == self.arena {
+                let Some(id) = self.table.find(k) else {
+                    return AliasOf::Unknown;
+                };
+                match self.src.decl(id) {
+                    DeclData::Alias { target, .. } => {
+                        self.alias_target(&self.src, &self.res, *target)
+                    }
+                    _ => Target::Unknown,
+                }
+            } else {
+                let (src, res) = self.arena_source(k.arena);
+                let (file, ast, key) = super::split(k.arena);
+                let Some(id) = crate::resolve::table_query(self.db, file, ast, key).find(k) else {
+                    return AliasOf::Unknown;
+                };
+                match src.decl(id) {
+                    DeclData::Alias { target, .. } => self.alias_target(&src, &res, *target),
+                    _ => Target::Unknown,
+                }
+            };
+            match target {
+                Target::Name(d) => def = d,
+                Target::Part => return AliasOf::Part,
+                Target::Unknown => return AliasOf::Unknown,
+            }
+        }
+        if alias {
+            AliasOf::Whole(def)
+        } else {
+            AliasOf::NotAlias
+        }
+    }
+
+    /// The expressions and name resolution of another arena.
+    fn arena_source(
+        &self,
+        arena: crate::resolve::Arena,
+    ) -> (super::engine::Src, HashMap<ExprId, Res>) {
+        use super::engine::Src;
+        let src = match arena {
+            crate::resolve::Arena::Unit(u) => Src::Unit(crate::hir::decl_exprs(self.db, u)),
+            crate::resolve::Arena::Body(b) => Src::Body(crate::hir::body(self.db, b)),
+        };
+        let mut res = HashMap::new();
+        for u in &ty::narrowed(self.db, self.project, arena).uses {
+            if let Site::Expr(a, e) = &u.site
+                && *a == arena
+            {
+                res.entry(*e).or_insert_with(|| u.res.clone());
+            }
+        }
+        (src, res)
+    }
+
+    /// How the name `e` of an alias denotes its object: as a name of a
+    /// declaration, or as an element or slice of an object.
+    fn alias_target(
+        &self,
+        src: &super::engine::Src,
+        res: &HashMap<ExprId, Res>,
+        e: ExprId,
+    ) -> Target {
+        match src.expr(e) {
+            Expr::Name(_) | Expr::Selected { .. } => match res.get(&e) {
+                Some(Res::Def(d)) => Target::Name(d.clone()),
+                Some(Res::Deferred(crate::resolve::Defer::Field)) => Target::Part,
+                _ => Target::Unknown,
+            },
+            Expr::Apply { prefix, .. } => match self.alias_target(src, res, *prefix) {
+                Target::Name(Def::Decl(k))
+                    if matches!(
+                        ty::decl_type(self.db, self.project, &k),
+                        DeclTy::Object(_) | DeclTy::Alias(AliasTy::Object(_))
+                    ) =>
+                {
+                    Target::Part
+                }
+                Target::Part => Target::Part,
+                _ => Target::Unknown,
+            },
+            _ => Target::Unknown,
+        }
     }
 }

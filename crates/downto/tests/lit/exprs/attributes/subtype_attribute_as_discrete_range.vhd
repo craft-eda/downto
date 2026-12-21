@@ -1,6 +1,6 @@
--- 'SUBTYPE of a discrete object is a subtype name, so it is a discrete
--- range (LRM 5.3.2.1, 6.3). NVC 1.23.1 and GHDL 6.1.0 both reject it;
--- the text gives them no rule to.
+-- 'SUBTYPE of a discrete object denotes a subtype, so it is a type mark
+-- (LRM 6.3) and a discrete subtype indication (LRM 5.3.2.1). NVC 1.23.1
+-- and GHDL 6.1.0 both reject it.
 -- RUN: downto exprs t.vhd | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT: work.p package body t.vhd
