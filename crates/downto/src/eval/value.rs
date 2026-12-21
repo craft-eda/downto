@@ -154,6 +154,34 @@ impl ArrayData {
         }
     }
 
+    /// Replace element `i` by `value`, which fits the packing.
+    pub fn set(&mut self, i: usize, value: Value) {
+        match self {
+            Self::Bytes(v) => v[i] = value.int().and_then(|x| u8::try_from(x).ok()).unwrap_or(0),
+            Self::Ints(v) => v[i] = value.int().unwrap_or(0),
+            Self::Reals(v) => v[i] = value.real().unwrap_or(Real::new(0.0)),
+            Self::Boxed(v) => v[i] = value,
+        }
+    }
+
+    /// The boxed element `i`, for updating a composite element in place.
+    pub fn boxed_mut(&mut self, i: usize) -> Option<&mut Value> {
+        match self {
+            Self::Boxed(v) => v.get_mut(i),
+            _ => None,
+        }
+    }
+
+    /// The elements `from..from + len`.
+    pub fn range(&self, from: usize, len: usize) -> Self {
+        match self {
+            Self::Bytes(v) => Self::Bytes(v[from..from + len].to_vec()),
+            Self::Ints(v) => Self::Ints(v[from..from + len].to_vec()),
+            Self::Reals(v) => Self::Reals(v[from..from + len].to_vec()),
+            Self::Boxed(v) => Self::Boxed(v[from..from + len].to_vec()),
+        }
+    }
+
     pub fn packing(&self) -> Packing {
         match self {
             Self::Bytes(_) => Packing::Bytes,
@@ -177,6 +205,63 @@ impl ArrayData {
                 Self::Reals(values.map(|v| v.real().unwrap_or(Real::new(0.0))).collect())
             }
             Packing::Boxed => Self::Boxed(values.collect()),
+        }
+    }
+
+    /// No elements, with room for `n` of `packing`.
+    pub fn with_capacity(packing: Packing, n: usize) -> Self {
+        match packing {
+            Packing::Bytes => Self::Bytes(Vec::with_capacity(n)),
+            Packing::Ints => Self::Ints(Vec::with_capacity(n)),
+            Packing::Reals => Self::Reals(Vec::with_capacity(n)),
+            Packing::Boxed => Self::Boxed(Vec::with_capacity(n)),
+        }
+    }
+
+    /// Append `value`, which fits the packing.
+    pub fn push(&mut self, value: Value) {
+        match self {
+            Self::Bytes(v) => v.push(value.int().and_then(|x| u8::try_from(x).ok()).unwrap_or(0)),
+            Self::Ints(v) => v.push(value.int().unwrap_or(0)),
+            Self::Reals(v) => v.push(value.real().unwrap_or(Real::new(0.0))),
+            Self::Boxed(v) => v.push(value),
+        }
+    }
+
+    /// Append the elements `from..from + len` of `other`, `times` times.
+    /// Returns `None`, appending nothing, when `other` holds fewer
+    /// elements or is packed differently.
+    pub fn extend_from(
+        &mut self,
+        other: &Self,
+        from: usize,
+        len: usize,
+        times: usize,
+    ) -> Option<()> {
+        fn rep<T: Clone>(
+            to: &mut Vec<T>,
+            src: &[T],
+            from: usize,
+            len: usize,
+            times: usize,
+        ) -> Option<()> {
+            let s = src.get(from..from.checked_add(len)?)?;
+            if let [one] = s {
+                to.resize(to.len() + times, one.clone());
+            } else {
+                to.reserve(len.saturating_mul(times));
+                for _ in 0..times {
+                    to.extend_from_slice(s);
+                }
+            }
+            Some(())
+        }
+        match (self, other) {
+            (Self::Bytes(t), Self::Bytes(s)) => rep(t, s, from, len, times),
+            (Self::Ints(t), Self::Ints(s)) => rep(t, s, from, len, times),
+            (Self::Reals(t), Self::Reals(s)) => rep(t, s, from, len, times),
+            (Self::Boxed(t), Self::Boxed(s)) => rep(t, s, from, len, times),
+            _ => None,
         }
     }
 
@@ -218,6 +303,9 @@ pub enum Value {
     Int(i64),
     Real(Real),
     Array(Arc<ArrayVal>),
+    /// The elements of a record value in the order of the record type's
+    /// element declarations.
+    Record(Arc<Vec<Value>>),
 }
 
 impl Value {

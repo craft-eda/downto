@@ -14,19 +14,22 @@
 //! Static mode is pure: generics, signals, variables, deferred constants,
 //! function calls and aggregates are not evaluated, and whatever depends on
 //! them is deferred with a reason ([`Why`]), never diagnosed.
+mod aggregate;
 mod direct;
+mod interp;
 mod literal;
 pub mod ops;
 pub mod subtype;
 pub mod value;
 
+pub use crate::base::Severity;
 pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
 pub(crate) use direct::Ev;
 
 use crate::db::{Db, Project, SourceFile};
-use crate::hir::{BodyKey, DeclId, ExprId};
+use crate::hir::{BodyKey, DeclId, ExprId, StmtId};
 use crate::index::FileAstId;
 use crate::resolve::Arena;
 use std::sync::Arc;
@@ -68,6 +71,18 @@ pub enum Why {
     /// A declaration of a protected type body, elaborated when an object of
     /// the type is created (LRM 14.4.2.5).
     Protected,
+    /// An interpreted call stopped at a limit of steps, nested calls or
+    /// array elements; a warning says which.
+    Limit,
+    /// A call that reads a declaration or runs a subprogram body that is
+    /// elaborated after the declaration being evaluated (LRM 14.4.1,
+    /// 14.4.2.1).
+    Order,
+    /// A call whose writable actuals denote the same object or overlapping
+    /// parts of one, or one that the called body also reaches through an
+    /// enclosing frame: copy-back order and the passing mechanism decide
+    /// the result (LRM 4.2.2.2, notes 1 and 2).
+    Overlap,
 }
 
 impl Why {
@@ -88,6 +103,9 @@ impl Why {
             Why::Generate => "generate",
             Why::Subprogram => "subprogram",
             Why::Protected => "protected",
+            Why::Limit => "limit",
+            Why::Order => "order",
+            Why::Overlap => "overlap",
         }
     }
 }
@@ -131,14 +149,24 @@ pub enum DeclVal {
     Deferred(Why),
 }
 
-/// An offset-free diagnostic of static evaluation.
+/// A place in an arena: an expression, or a statement of a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Loc {
+    Expr(ExprId),
+    Stmt(StmtId),
+}
+
+/// An offset-free diagnostic of static evaluation, at an expression of the
+/// arena evaluated. A failure inside an interpreted call is placed at the
+/// call, with `related` the place in the body where it happened.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Issue {
     pub code: &'static str,
     /// An error, or a warning for a report that leaves the design legal.
-    pub severity: crate::base::Severity,
+    pub severity: Severity,
     pub expr: ExprId,
     pub message: String,
+    pub related: Option<(Arena, Loc)>,
 }
 
 /// The evaluated declarations of an arena, by [`DeclId`], with the
@@ -147,6 +175,10 @@ pub struct Issue {
 pub struct ArenaValues {
     pub decls: Vec<DeclVal>,
     pub issues: Vec<Issue>,
+    /// For an array type or subtype that is deferred only because of its
+    /// element subtype, its index ranges, for display; the element is
+    /// left opaque.
+    pub shapes: Vec<(DeclId, Sub)>,
 }
 
 /// Evaluate the declarations of an arena.
@@ -166,12 +198,29 @@ pub fn arena_values_query(
     db.note_execution("arena_values");
     let arena = join(file, unit_ast, key);
     let mut ev = Ev::lazy(db, project, arena);
-    let decls = (0..ev.decl_count())
+    let decls: Vec<DeclVal> = (0..ev.decl_count())
         .map(|i| ev.own_decl(DeclId(i as u32)))
         .collect();
+    let mut shapes = Vec::new();
+    let mut shaper: Option<Ev> = None;
+    for (i, v) in decls.iter().enumerate() {
+        if !matches!(v, DeclVal::Subtype(Err(Stop::NotStatic(_)))) {
+            continue;
+        }
+        let s = shaper.get_or_insert_with(|| {
+            let mut s = Ev::lazy(db, project, arena);
+            s.shape = true;
+            s
+        });
+        let d = DeclId(i as u32);
+        if let DeclVal::Subtype(Ok(a @ Sub::Array(_))) = s.own_decl(d) {
+            shapes.push((d, a));
+        }
+    }
     Arc::new(ArenaValues {
         decls,
         issues: std::mem::take(&mut ev.issues),
+        shapes,
     })
 }
 
