@@ -283,6 +283,8 @@ pub(super) struct Stat<'a> {
     /// Whether this classifier serves [`stat_decl_query`], which reads the
     /// other declarations of its arena through the query as well.
     query: bool,
+    /// Whether the arena is the package STANDARD.
+    standard: bool,
 }
 
 fn src_clone(src: &Src) -> Src {
@@ -314,6 +316,7 @@ impl<'a> Stat<'a> {
             dynamic: dynamic(db, arena),
             depth: 0,
             query: false,
+            standard: is_standard(db, arena),
         }
     }
 
@@ -399,14 +402,32 @@ impl<'a> Stat<'a> {
     }
 
     fn compute(&mut self, e: ExprId) -> Static {
-        if matches!(self.fact(e), Fact::Deferred(_) | Fact::Error) {
-            return Static::Unknown;
-        }
-        let via = match self.fact(e) {
-            Fact::Typed(t) => Some(t.via.clone()),
-            _ => None,
+        let expr = self.src.expr(e).clone();
+        // Another arena's facts are read only for the kinds of expression
+        // whose class depends on how typing resolved them, so classifying
+        // a declaration need not type its whole arena.
+        let resolved = self.facts.is_some()
+            || match &expr {
+                Expr::Literal(Literal::Char(_))
+                | Expr::Name(_)
+                | Expr::Selected { .. }
+                | Expr::Apply { .. }
+                | Expr::Aggregate(_) => true,
+                Expr::Unary { .. } | Expr::Binary { .. } => !self.standard,
+                _ => false,
+            };
+        let via = if resolved {
+            if matches!(self.fact(e), Fact::Deferred(_) | Fact::Error) {
+                return Static::Unknown;
+            }
+            match self.fact(e) {
+                Fact::Typed(t) => Some(t.via.clone()),
+                _ => None,
+            }
+        } else {
+            None
         };
-        match self.src.expr(e).clone() {
+        match expr {
             Expr::Missing | Expr::Literal(Literal::Error) => Static::Unknown,
             // A literal other than of type TIME (LRM 9.4.2 a, 9.4.3 a).
             Expr::Literal(Literal::Char(_)) => match via {
@@ -508,7 +529,17 @@ impl<'a> Stat<'a> {
 
     /// A physical literal: of type TIME globally static, of another type
     /// locally static (LRM 9.4.2 a, 9.4.3 a).
-    fn physical(&self, e: ExprId) -> Static {
+    fn physical(&mut self, e: ExprId) -> Static {
+        if self.facts.is_none()
+            && let Expr::Physical { unit, .. } = self.src.expr(e)
+        {
+            // The class of the unit, which is that of its type.
+            let unit = *unit;
+            return match self.res_decl(unit) {
+                Some(k) => self.decl(&k).value,
+                None => Static::Unknown,
+            };
+        }
         match self.fact(e) {
             Fact::Typed(t) if Some(&t.ty) == self.time.as_ref() => Static::Global,
             Fact::Typed(_) => Static::Local,
@@ -517,6 +548,11 @@ impl<'a> Stat<'a> {
     }
 
     fn operator(&mut self, via: Option<Via>, operands: &[ExprId]) -> Static {
+        // STANDARD declares no operator of its own: each one it applies is
+        // an implicit operation (LRM 16.3).
+        if via.is_none() && self.standard && self.facts.is_none() {
+            return self.all(operands.iter().copied(), Static::Local);
+        }
         match via {
             Some(Via::Overload(ov)) => {
                 let s = self.call(&ov);
@@ -1362,6 +1398,16 @@ fn dynamic(db: &dyn Db, arena: Arena) -> bool {
         }
     }
     false
+}
+
+/// Whether `arena` is the package STD.STANDARD.
+fn is_standard(db: &dyn Db, arena: Arena) -> bool {
+    let Arena::Unit(u) = arena else {
+        return false;
+    };
+    crate::resolve::unit_id(db, u).is_some_and(|id| {
+        id.library.as_str() == "std" && id.primary.as_str() == "standard" && id.secondary.is_none()
+    })
 }
 
 /// Whether `k` is declared in one of the IEEE packages whose operations
