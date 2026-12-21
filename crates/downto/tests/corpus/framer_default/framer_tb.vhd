@@ -2,6 +2,7 @@ library ieee;
 use ieee.numeric_bit.all;
 use work.default_format;
 use work.default_format."=";
+use std.env.finish;
 
 entity framer_tb is
   generic (BYTES : positive := 4);
@@ -76,6 +77,8 @@ begin
     wait until clk = '1';
     tx_active <= release in;
     running <= false;
-    wait;
+    wait for 10 ns;
+    report "framer_default: PASS";
+    finish;
   end process;
 end architecture sim;

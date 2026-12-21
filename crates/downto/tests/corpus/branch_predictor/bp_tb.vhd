@@ -190,6 +190,8 @@ begin
     assert correct * 10 >= branches * 7 report "predictor accuracy too low" severity failure;
     assert ras_under = under severity failure;
     report "branch_predictor: PASS";
-    wait;
+    -- Let the last clock edge settle.
+    wait for 10 ns;
+    std.env.finish;
   end process trace;
 end architecture sim;

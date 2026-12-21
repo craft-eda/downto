@@ -127,7 +127,8 @@ begin
     report "queue high water " & integer'image(expected.high_water);
     report "queue_generic: PASS";
     running <= false;
-    wait;
+    wait for PERIOD;
+    std.env.finish;
   end process sink;
 
   -- The FIFO never reports more packets than the source has finished.

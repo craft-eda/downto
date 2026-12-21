@@ -62,6 +62,7 @@ begin
       end if;
     end loop;
     report "checked " & integer'image(count) & " request patterns";
-    wait;
+    report "prio_encoder: PASS";
+    std.env.finish;
   end process check;
 end architecture sim;

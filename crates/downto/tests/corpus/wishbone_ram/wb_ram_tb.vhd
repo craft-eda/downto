@@ -78,6 +78,7 @@ begin
   begin
     wait until done = (done'range => '1');
     report "wishbone_ram: PASS";
-    wait;
+    wait for 10 ns;
+    std.env.finish;
   end process finish;
 end architecture sim;

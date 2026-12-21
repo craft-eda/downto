@@ -136,6 +136,7 @@ begin
     wait until seq_done and pipe_done;
     report "sqrt(max) = " & to_hstring(root_s) & ", inputs " & integer'image(INPUTS'length);
     report "sqrt_restoring: PASS";
-    wait;
+    wait for PERIOD;
+    std.env.finish;
   end process finish;
 end architecture sim;

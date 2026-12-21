@@ -121,6 +121,7 @@ begin
     report integer'image(rng.draws) & " draws, " & integer'image(sat_count) & " saturated";
     report "rand_stimulus: PASS";
     finished <= true;
-    wait;
+    wait for PERIOD;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

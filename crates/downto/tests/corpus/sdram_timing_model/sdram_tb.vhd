@@ -111,6 +111,7 @@ begin
     assert refreshes > 0 and reads > 0 severity failure;
     report "sdram_timing_model: PASS";
     running <= false;
-    wait;
+    wait for CLK_PERIOD;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

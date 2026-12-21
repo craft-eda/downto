@@ -38,6 +38,7 @@ begin
     operands <= (others => (others => '1'));
     wait for 1 ns;
     assert unsigned(sum) = COUNT * (2 ** WIDTH - 1) report "saturated sum wrong" severity error;
-    wait;
+    report "tree_adder: PASS";
+    std.env.finish;
   end process check;
 end architecture sim;

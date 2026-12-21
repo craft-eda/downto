@@ -79,6 +79,8 @@ begin
     assert board.errors = 0 and board.pending = 0 severity failure;
     board.flush;
     running <= false;
-    wait;
+    report "scoreboard_tb: PASS";
+    wait for 8 ns;
+    std.env.finish;
   end process finish;
 end architecture sim;

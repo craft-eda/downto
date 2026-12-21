@@ -102,6 +102,8 @@ begin
            & integer'image(n) & " vectors";
     report "cordic_atan: PASS";
     running <= false;
-    wait;
+    -- The clock stops after its pending edge.
+    wait for PERIOD;
+    std.env.finish;
   end process sink;
 end architecture sim;

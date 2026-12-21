@@ -93,15 +93,26 @@ fn read_manifest(manifest: &Path) -> Result<String, ManifestError> {
     })
 }
 
-/// Parses `NAME=VALUE` generic overrides.
-fn generics(words: &[&str]) -> Option<Vec<(String, String)>> {
-    words
-        .iter()
-        .map(|g| {
-            g.split_once('=')
-                .map(|(n, v)| (n.to_string(), v.to_string()))
-        })
-        .collect()
+/// Parses `NAME=VALUE` generic overrides. Each needs a name and a value, and
+/// no name, compared without regard to case, is given twice.
+fn generics(words: &[&str]) -> Result<Vec<(String, String)>, String> {
+    let mut result: Vec<(String, String)> = Vec::new();
+    for word in words {
+        let Some((name, value)) = word.split_once('=') else {
+            return Err(format!("malformed generic {word}: expected NAME=VALUE"));
+        };
+        if name.is_empty() {
+            return Err(format!("malformed generic {word}: no name"));
+        }
+        if value.is_empty() {
+            return Err(format!("malformed generic {word}: no value"));
+        }
+        if result.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            return Err(format!("duplicate generic {name}"));
+        }
+        result.push((name.to_string(), value.to_string()));
+    }
+    Ok(result)
 }
 
 /// Line-by-line context for error reporting.

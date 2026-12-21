@@ -64,6 +64,8 @@ begin
     assert ones = 0 report "PWM active while globally disabled" severity failure;
     enable <= release;
     running <= false;
-    wait;
+    report "probe_harness: PASS";
+    wait for 10 ns;
+    std.env.finish;
   end process check;
 end architecture sim;

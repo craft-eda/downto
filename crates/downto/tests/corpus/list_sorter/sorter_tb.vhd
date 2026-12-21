@@ -8,6 +8,7 @@ use std.textio.all;
 
 library model_lib;
 use model_lib.list_pkg.all;
+use std.env.finish;
 
 entity sorter_tb is
   generic (
@@ -138,6 +139,7 @@ begin
     report integer'image(popped) & " entries sorted";
     report "list_sorter: PASS";
     stop_clock <= true;
-    wait;
+    wait for PERIOD;
+    finish;
   end process test;
 end architecture sim;

@@ -241,7 +241,7 @@ pub fn load(manifest: &Path, dir: &Path, gated: bool) -> Result<Vec<Case>, Manif
             }),
             ["file", ..] => return Err(bad("missing file")),
             ["top", library, unit, rest @ ..] => {
-                let generics = generics(rest).ok_or_else(|| bad("malformed generic"))?;
+                let generics = generics(rest).map_err(|e| bad(&e))?;
                 case.top = Some(Top {
                     library: library.to_string(),
                     unit: unit.to_string(),
@@ -371,6 +371,16 @@ mod tests {
             ("case a\nexpect nvc\n", true, "2: empty expect"),
             ("case a\nexpect vcs x\n", true, "2: bad expect"),
             ("case a\nfrob\n", true, "2: unknown keyword"),
+            (
+                "case a\ntop work a G=\n",
+                true,
+                "2: malformed generic G=: no value",
+            ),
+            (
+                "case a\ntop work a G=1 G=2\n",
+                true,
+                "2: duplicate generic G",
+            ),
         ] {
             assert_eq!(load_text(text, gated).unwrap_err(), error, "{text:?}");
         }

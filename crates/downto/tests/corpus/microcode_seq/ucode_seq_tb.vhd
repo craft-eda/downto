@@ -100,6 +100,7 @@ begin
     report "ucode_seq: " & integer'image(total) & " micro cycles";
     report "microcode_seq: PASS";
     stop <= true;
-    wait;
+    wait for 10 ns;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

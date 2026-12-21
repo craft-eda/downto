@@ -96,7 +96,8 @@ begin
     report image(counters) & " timeouts " & integer'image(timeouts);
     report "wait_forms: PASS";
     done <= true;
-    wait;
+    wait for TIMING.timeout;
+    std.env.finish;
   end process master;
 
   watchdog : process is

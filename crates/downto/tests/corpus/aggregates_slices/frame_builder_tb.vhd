@@ -60,6 +60,8 @@ begin
       assert out_port = ROUTES(2, kind_t'pos(CASES(i).kind)) severity error;
     end loop;
     stop <= true;
-    wait;
+    -- The clock stops after its pending edge.
+    wait for 10 ns;
+    std.env.finish;
   end process check;
 end architecture sim;
