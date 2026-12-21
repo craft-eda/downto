@@ -827,11 +827,35 @@ impl Engine<'_> {
         if !matches!(self.expr(x), Expr::Aggregate(_)) {
             return;
         }
-        let bound = match self.designated_bound(sel) {
+        let bound = self.selector_bound(sel);
+        self.others_in(x, bound);
+    }
+
+    /// What a case selector tells about the index range of an aggregate
+    /// with others among its choices (LRM 9.3.3.3 j). A slice qualifies
+    /// only when its prefix is itself a selector that does.
+    fn selector_bound(&mut self, sel: ExprId) -> Bound {
+        let mut e = sel;
+        while let Expr::Paren(x) = self.expr(e) {
+            e = x;
+        }
+        if let Expr::Apply { prefix, .. } = self.expr(e)
+            && matches!(
+                self.out.facts.get(e.0 as usize),
+                Some(Fact::Typed(t)) if matches!(t.via, Via::Slice)
+            )
+        {
+            return match self.selector_bound(prefix) {
+                Bound::Open(why) => Bound::Open(format!(
+                    "a slice gives its range only when its prefix does, and {why}"
+                )),
+                _ => Bound::Closed,
+            };
+        }
+        match self.designated_bound(sel) {
             Some(b) => b,
             None => self.expr_bound(sel),
-        };
-        self.others_in(x, bound);
+        }
     }
 
     /// A case selector `p.all`, in parentheses or not, names the object an
@@ -1274,8 +1298,25 @@ impl Engine<'_> {
                     Some(c) => Err(Some(format!(
                         "an element of an aggregate target must be a {class} name, and {n} is a {c}"
                     ))),
+                    // An object alias stands for the object it denotes
+                    // (LRM 6.6.2): all of it, or a part that is taken to
+                    // be disjoint from every other part.
                     None if matches!(self.decl_kind(&k), Some(DeclKind::Alias { .. })) => {
-                        Err(None)
+                        let want = if signal {
+                            super::stmt::ObjClass::Signal
+                        } else {
+                            super::stmt::ObjClass::Variable
+                        };
+                        match super::stmt::decl_denotes(self.db, self.project, &k) {
+                            super::stmt::Denotes::Object(o) if o.class == want => match o.key {
+                                Some(root) => {
+                                    let whole = super::stmt::alias_whole(self.db, self.project, &k);
+                                    Ok((root, if whole { Vec::new() } else { vec![Part::Index] }))
+                                }
+                                None => Err(None),
+                            },
+                            _ => Err(None),
+                        }
                     }
                     None => Err(Some(format!(
                         "an element of an aggregate target must be a {class} name, and {n} is not"

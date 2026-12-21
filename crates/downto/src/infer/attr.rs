@@ -288,6 +288,11 @@ impl Engine<'_> {
             return Prefix::Unknown;
         }
         match self.def(&ty).map(|d| d.kind) {
+            // A generic type that denotes its actual (LRM 6.5.3), which
+            // typing does not substitute there.
+            Some(TypeKind::Interface) if !matches!(&ty, Ty::Decl(k) if ty::classless_generic(self.db, k)) => {
+                Prefix::Unknown
+            }
             Some(TypeKind::Array { element, .. }) => {
                 let composite = matches!(
                     self.def(&element.base).map(|d| d.kind),
@@ -306,6 +311,10 @@ impl Engine<'_> {
                     base: base && composite,
                 }
             }
+            Some(TypeKind::Interface) => Prefix::Error(format!(
+                "attribute 'element needs an array prefix, and {} has no class (LRM 6.5.3)",
+                self.class_of(&ty)
+            )),
             Some(_) => Prefix::Error(format!(
                 "the prefix of 'element must be an array, not {}",
                 self.class_of(&ty)
@@ -534,7 +543,9 @@ impl Engine<'_> {
                 "the parameter of attribute '{word} cannot be associated by name"
             ));
         }
-        if args.len() > 1 {
+        // The value of 'LAST_VALUE or 'DRIVING_VALUE of a multidimensional
+        // array signal may be indexed by several expressions (LRM 8.4).
+        if args.len() > 1 && !matches!(word, "last_value" | "driving_value") {
             return Info::error(format!("attribute '{word} takes at most one parameter"));
         }
         if args.iter().any(|x| !matches!(x.actual, Actual::Expr(_))) {
@@ -738,6 +749,15 @@ impl Engine<'_> {
                 {
                     return Info::error(m);
                 }
+                // A signal parameter is visible only in its subprogram,
+                // where its implicit signals are not read (LRM 4.2.2.3).
+                if matches!(w, "delayed" | "stable" | "quiet" | "transaction")
+                    && let Signal::Yes(Some((ListKind::Parameter, _))) = signal
+                {
+                    return Info::error(format!(
+                        "attribute '{word} of a signal parameter cannot be read in its subprogram (LRM 4.2.2.3)"
+                    ));
+                }
                 if matches!(w, "driving" | "driving_value")
                     && let Signal::Yes(Some((list, mode))) = signal
                 {
@@ -861,8 +881,14 @@ impl Engine<'_> {
         // "/=" are defined for it (LRM 6.5.3): no attribute that needs a
         // scalar or array prefix applies to it or to its objects (LRM
         // 16.2.2, 16.2.3). Seen through an instance without an actual, its
-        // class is unknown instead, and nothing is diagnosed.
-        if !self.unknown(t) && self.class(t) == Some(Class::Interface) {
+        // class is unknown instead, and nothing is diagnosed; in a block or
+        // a generic-mapped package or subprogram it denotes its actual
+        // (LRM 6.5.3), which typing does not substitute there, so nothing
+        // is diagnosed either.
+        if !self.unknown(t)
+            && self.class(t) == Some(Class::Interface)
+            && matches!(t, Ty::Decl(k) if ty::classless_generic(self.db, k))
+        {
             if matches!(p, Prefix::Value(_)) && is_type_function(word) {
                 return Info::error(format!(
                     "the prefix of '{word} must be a type or subtype, not an object or value"
@@ -1209,6 +1235,43 @@ impl Engine<'_> {
                 self.check(*x, &Want::Ty(Ty::UniversalInteger));
             }
             _ => {}
+        }
+    }
+
+    /// The type mark of a subtype indication that is an attribute name:
+    /// `'SUBTYPE` of an object or `'ELEMENT` of an array denote subtypes,
+    /// while `'BASE` stands only as the prefix of another attribute (LRM
+    /// 16.2.2, 16.2.3). A misuse is reported at the mark.
+    pub(super) fn type_mark_attribute(&mut self, mark: ExprId) {
+        let Expr::Attribute {
+            prefix,
+            designator: Some(d),
+            signature: None,
+            ..
+        } = self.expr(mark)
+        else {
+            return;
+        };
+        if !matches!(self.res.get(&mark), Some(Res::PredefinedAttribute)) {
+            return;
+        }
+        let message = match d.as_str() {
+            "base" => match self.prefix_of(prefix) {
+                Prefix::Type { .. } => Some(
+                    "attribute 'base is allowed only as the prefix of another attribute".into(),
+                ),
+                Prefix::Error(m) => Some(m),
+                Prefix::Unknown => None,
+                _ => Some("the prefix of 'base must be a type or subtype".into()),
+            },
+            "subtype" | "element" => match self.subtype_attribute(mark, prefix, &d) {
+                Prefix::Error(m) => Some(m),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(m) = message {
+            self.issue(code::ATTRIBUTE, mark, m);
         }
     }
 
@@ -1694,6 +1757,19 @@ impl Engine<'_> {
                             d,
                             format!(
                                 "alias {designator} denotes an element or slice of an object; an attribute specification must name an entire object"
+                            ),
+                        );
+                    }
+                    // The named entity is the object, so the specification
+                    // stands where the object is declared (LRM 7.2).
+                    AliasOf::Whole(o) if matches!(&o, Def::Decl(k) if k.arena.unit() != self.arena.unit()) =>
+                    {
+                        let what = format!("{} {}", kind_word(self.db, &o), defs_name(&o));
+                        self.decl_issue(
+                            code::SPECIFICATION,
+                            d,
+                            format!(
+                                "attribute {attr_name} of {what}, which alias {designator} denotes, must be specified in the declarative part that declares it"
                             ),
                         );
                     }

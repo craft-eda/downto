@@ -395,6 +395,35 @@ pub(super) fn mapped_actual(db: &dyn Db, project: Project, k: &DeclKey) -> Optio
     }
 }
 
+/// Whether the generic type `k` has no class where it is named: within an
+/// entity, architecture, component or uninstantiated package or
+/// subprogram that declares it. The generic type of a block statement, or
+/// of a package or subprogram whose header has a generic map, denotes its
+/// actual instead (LRM 6.5.3), and so does one seen through an instance.
+pub fn classless_generic(db: &dyn Db, k: &DeclKey) -> bool {
+    if k.instance.is_some() {
+        return false;
+    }
+    let (file, ast, key) = super::arena::split(k.arena);
+    let table = crate::resolve::table_query(db, file, ast, key);
+    let Some(d) = table.find(k) else {
+        return false;
+    };
+    let classless = |tree: &ItemTree| {
+        let list = tree.region_of_decl(d);
+        match tree.region(list).parent {
+            Some(r) => {
+                !tree.has_generic_map(r) && !matches!(tree.region(r).owner, Owner::Block { .. })
+            }
+            None => true,
+        }
+    };
+    match k.arena {
+        Arena::Unit(u) => classless(&hir::item_tree(db, u)),
+        Arena::Body(b) => classless(&hir::body(db, b).locals),
+    }
+}
+
 /// The uninstantiated subprogram a subprogram instance copies, whose
 /// parameter list, defaults included, the instance has (LRM 4.4). None for
 /// any other declaration.

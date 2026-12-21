@@ -1215,9 +1215,20 @@ impl<'a> Walker<'a> {
                     if matches!(item.def, ItemDef::Library(_) | ItemDef::Implicit(_)) {
                         continue;
                     }
-                    if let Some(def) = item_def(self.db, arena, item) {
-                        out.push(def);
+                    // A specification follows the declaration of the
+                    // entity it names (LRM 7.2); labels, which statements
+                    // declare after the declarative part, excepted.
+                    let Some(def) = item_def(self.db, arena, item) else {
+                        continue;
+                    };
+                    if arena == self.arena
+                        && item.pos > f.pos
+                        && matches!(item.def, ItemDef::Decl(_))
+                        && !matches!(decl_kind(self.db, &def), Some(DeclKind::Label(_)))
+                    {
+                        continue;
                     }
+                    out.push(def);
                 }
             }
         }

@@ -37,8 +37,8 @@ pub use arena::{
     decl_type, decl_type_query, type_def,
 };
 pub use generic::{
-    Actual, Formal, InstanceTypes, Uninstantiated, formal_type, generics, instance_types,
-    instance_types_query, instantiated_subprogram, interface_map_mismatch,
+    Actual, Formal, InstanceTypes, Uninstantiated, classless_generic, formal_type, generics,
+    instance_types, instance_types_query, instantiated_subprogram, interface_map_mismatch,
     is_uninstantiated_subprogram,
 };
 pub use hiding::{Entry, Hidden, Overloads, hide_by_profile, hide_by_profile_query, overloads_at};

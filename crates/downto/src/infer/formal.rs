@@ -2,22 +2,28 @@
 //! (LRM 1076-2008 6.5.7.1). A formal part written as a function call or a
 //! type conversion of the formal designator converts what flows from the
 //! formal back to the actual, so it is allowed only for a formal of mode
-//! out, inout, buffer or linkage whose actual is not open.
+//! out, inout, buffer or linkage whose actual is not open, and never for a
+//! signal or file parameter (LRM 4.2.2.3, 4.2.2.4). The conversion leads
+//! from the formal's type to the actual's; for a formal of mode inout the
+//! actual, after any conversion in the actual part, is also of the formal's
+//! type, since data flows both ways.
 //!
 //! Typing defers a call with such a formal part as a whole (`formal`). The
 //! rule is checked after the arena is typed, against every subprogram the
-//! call's name may denote: a formal part is reported only when each of
-//! them that has a parameter of the designator's name forbids the
-//! conversion, so the report holds whichever of them is called. A name
-//! that denotes something other than a subprogram declaration, or a
-//! designator no candidate declares, is left alone.
+//! call's name may denote, through aliases and instances: a formal part is
+//! reported only when each of them that has a parameter of the
+//! designator's name forbids the conversion, so the report holds whichever
+//! of them is called. A name that denotes anything else, a candidate typing
+//! could not type, or a designator no candidate declares, is left alone, and
+//! a type that typing cannot tell is never compared.
 use super::code;
-use super::engine::Engine;
+use super::engine::{Callee, Engine, Meaning};
 use super::model::{Deferral, Fact, Issue};
-use super::stmt::{self, mode_word};
+use super::stmt::mode_word;
 use crate::base::Name;
-use crate::hir::{Actual, Assoc, DeclKind, Expr, ExprId, Mode};
-use crate::resolve::{Def, Res};
+use crate::hir::{Actual, Assoc, Expr, ExprId, Mode, ObjectClass};
+use crate::ty::{self, AliasTy, DeclTy, Overload, Profile, Ty};
+use std::rc::Rc;
 
 /// Why a conversion in the formal part is not allowed for one candidate.
 enum Verdict {
@@ -25,6 +31,15 @@ enum Verdict {
     Absent,
     Allowed,
     Forbidden(String),
+}
+
+/// The types an actual part gives, where typing can tell them: the actual
+/// designator's, and the value's that flows to the formal after any
+/// conversion in the actual part.
+#[derive(Default)]
+struct ActualTypes {
+    designator: Option<Ty>,
+    inward: Option<Ty>,
 }
 
 impl Engine<'_> {
@@ -65,25 +80,25 @@ impl Engine<'_> {
         }
     }
 
-    /// The subprogram declarations the name of a call may denote; None
-    /// when any of them is not known to be one.
-    fn formal_candidates(&mut self, prefix: ExprId) -> Option<Vec<crate::resolve::DeclKey>> {
-        let defs: Vec<Def> = match self.res.get(&prefix)? {
-            Res::Def(d) => vec![d.clone()],
-            Res::Overloaded(list) => list.to_vec(),
+    /// The subprograms the name of a call may denote, aliases and
+    /// instances included; None when the name denotes anything else or a
+    /// candidate could not be typed.
+    fn formal_candidates(&mut self, prefix: ExprId) -> Option<Vec<Profile>> {
+        let list: Vec<Rc<Callee>> = match &*self.meaning(prefix) {
+            Meaning::Callees {
+                list,
+                partial: false,
+            } if !list.is_empty() => list.clone(),
             _ => return None,
         };
-        defs.into_iter()
-            .map(|d| match d {
-                Def::Decl(k)
-                    if matches!(
-                        stmt::kind_of(self.db, &k),
-                        Some(DeclKind::Subprogram { .. })
-                    ) =>
-                {
-                    Some(k)
-                }
-                _ => None,
+        list.iter()
+            .map(|c| match &c.ov {
+                Overload::Decl(k) => match ty::decl_type(self.db, self.project, k) {
+                    DeclTy::Subprogram(p)
+                    | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => Some(p),
+                    _ => None,
+                },
+                Overload::Implicit(..) => None,
             })
             .collect()
     }
@@ -120,7 +135,7 @@ impl Engine<'_> {
     /// name, if it is.
     fn formal_conversion_forbidden(
         &mut self,
-        candidates: &[crate::resolve::DeclKey],
+        candidates: &[Profile],
         a: &Assoc,
         converter: ExprId,
         designator: &Name,
@@ -133,26 +148,42 @@ impl Engine<'_> {
             _ => None,
         };
         let mut reason = None;
-        for k in candidates {
-            let formals = self.formals(k);
+        for c in candidates {
             // `x(i) => ...` names an element of an array parameter x, not
             // a conversion.
             if converter_name
                 .as_ref()
-                .is_some_and(|c| formals.iter().any(|f| f.name.as_ref() == Some(c)))
+                .is_some_and(|n| c.params.iter().any(|p| p.name.as_ref() == Some(n)))
             {
                 return None;
             }
-            let verdict = match formals.iter().find(|f| f.name.as_ref() == Some(designator)) {
+            let verdict = match c
+                .params
+                .iter()
+                .find(|p| p.name.as_ref() == Some(designator))
+            {
                 None => Verdict::Absent,
                 Some(_) if matches!(a.actual, Actual::Open) => Verdict::Forbidden(format!(
                     "a conversion in the formal part of {designator} needs an actual, not open (LRM 6.5.7.1)"
                 )),
-                Some(f) if f.mode == Mode::In => Verdict::Forbidden(format!(
-                    "a conversion in the formal part needs a formal of mode out, inout, buffer or linkage, and {designator} is of mode {} (LRM 6.5.7.1)",
-                    mode_word(f.mode)
+                Some(p) if p.class == ObjectClass::Signal => Verdict::Forbidden(format!(
+                    "signal parameter {designator} takes no conversion in its formal part (LRM 4.2.2.3)"
                 )),
-                Some(_) => Verdict::Allowed,
+                Some(p) if p.class == ObjectClass::File => Verdict::Forbidden(format!(
+                    "file parameter {designator} takes no conversion in its formal part (LRM 4.2.2.4)"
+                )),
+                Some(p) if p.mode == Mode::In => Verdict::Forbidden(format!(
+                    "a conversion in the formal part needs a formal of mode out, inout, buffer or linkage, and {designator} is of mode {} (LRM 6.5.7.1)",
+                    mode_word(p.mode)
+                )),
+                Some(p) => {
+                    let formal = p.subtype.base.clone();
+                    let mode = p.mode;
+                    match self.conversion_types(converter, &formal, a, mode, designator) {
+                        Some(why) => Verdict::Forbidden(why),
+                        None => Verdict::Allowed,
+                    }
+                }
             };
             match verdict {
                 Verdict::Absent => {}
@@ -161,5 +192,119 @@ impl Engine<'_> {
             }
         }
         reason
+    }
+
+    /// Why the types of an association with a conversion in its formal
+    /// part do not fit (LRM 6.5.7.1), where typing can tell: the
+    /// conversion leads from the formal's type to the actual designator's,
+    /// and for a formal of mode inout or linkage the actual, after any
+    /// conversion in the actual part, is of the formal's type.
+    fn conversion_types(
+        &mut self,
+        converter: ExprId,
+        formal: &Ty,
+        a: &Assoc,
+        mode: Mode,
+        designator: &Name,
+    ) -> Option<String> {
+        if self.unknown(formal) {
+            return None;
+        }
+        let Actual::Expr(x) = a.actual else {
+            return None;
+        };
+        let both_ways = matches!(mode, Mode::Inout | Mode::Linkage);
+        let actual = self.actual_types(x, both_ways);
+        if let Some(t) = &actual.designator {
+            let fits = match &*self.meaning(converter) {
+                Meaning::Type(m) => Some(m == t),
+                Meaning::Callees { list, partial } => {
+                    let functions: Vec<_> = list
+                        .iter()
+                        .filter(|f| f.params.len() == 1 && f.result.is_some())
+                        .collect();
+                    (!*partial && !functions.is_empty()).then(|| {
+                        functions
+                            .iter()
+                            .any(|f| f.params[0].ty == *formal && f.result.as_ref() == Some(t))
+                    })
+                }
+                _ => None,
+            };
+            if fits == Some(false) {
+                return Some(format!(
+                    "the conversion in the formal part of {designator} does not convert its type {} to the actual's type {} (LRM 6.5.7.1)",
+                    self.ty_name(formal),
+                    self.ty_name(t)
+                ));
+            }
+        }
+        if both_ways
+            && let Some(t) = &actual.inward
+            && t != formal
+        {
+            return Some(format!(
+                "{designator} is of mode {}, so its actual must be of its type {} after any conversion in the actual part, not of type {} (LRM 6.5.7.1)",
+                mode_word(mode),
+                self.ty_name(formal),
+                self.ty_name(t)
+            ));
+        }
+        None
+    }
+
+    /// The types of an actual part, where typing can tell them. A type
+    /// conversion or a one-parameter function call of a signal or variable
+    /// name is a conversion in the actual part when data flows inward; any
+    /// other actual is the actual designator itself.
+    fn actual_types(&mut self, x: ExprId, inward: bool) -> ActualTypes {
+        let mut out = ActualTypes::default();
+        if inward
+            && let Expr::Apply { prefix, args } = self.src.expr(x).clone()
+            && let [
+                Assoc {
+                    formal: None,
+                    actual: Actual::Expr(operand),
+                },
+            ] = args.as_slice()
+            && let Some(operand_ty) = self.object_type(*operand)
+        {
+            let result = match &*self.meaning(prefix) {
+                Meaning::Type(m) => Some(m.clone()),
+                Meaning::Callees {
+                    list,
+                    partial: false,
+                } => {
+                    let results: Vec<_> = list
+                        .iter()
+                        .filter(|f| f.params.len() == 1)
+                        .filter_map(|f| f.result.clone())
+                        .collect();
+                    match results.as_slice() {
+                        [one, rest @ ..] if rest.iter().all(|r| r == one) => Some(one.clone()),
+                        _ => None,
+                    }
+                }
+                _ => return out,
+            };
+            out.designator = Some(operand_ty);
+            out.inward = result;
+            return out;
+        }
+        out.designator = self.object_type(x);
+        out.inward = out.designator.clone();
+        out
+    }
+
+    /// The type of a simple or selected name of an object, if typing knows
+    /// it.
+    fn object_type(&mut self, x: ExprId) -> Option<Ty> {
+        if !matches!(self.src.expr(x), Expr::Name(_) | Expr::Selected { .. }) {
+            return None;
+        }
+        match &*self.meaning(x) {
+            Meaning::Object(t) if !self.unknown(t) => Some(t.clone()),
+            _ => None,
+        }
     }
 }

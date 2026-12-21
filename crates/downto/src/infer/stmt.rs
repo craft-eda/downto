@@ -361,70 +361,9 @@ pub fn alias_query(
     key: Option<BodyKey>,
     alias: DeclKey,
 ) -> Denotes {
-    let arena = super::join(file, unit_ast, key);
-    let table = crate::resolve::table_query(db, file, unit_ast, key);
-    let Some(d) = table.find(&alias) else {
-        return Denotes::Unknown;
-    };
-    let (target, exprs): (ExprId, Vec<Expr>) = match arena {
-        Arena::Unit(u) => {
-            let x = hir::decl_exprs(db, u);
-            match x.decls.get(d.0 as usize) {
-                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
-                _ => return Denotes::Unknown,
-            }
-        }
-        Arena::Body(b) => {
-            let x = hir::body(db, b);
-            match x.decl_data.get(d.0 as usize) {
-                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
-                _ => return Denotes::Unknown,
-            }
-        }
-    };
-    let resolved = ty::narrowed(db, project, arena);
-    let res = |e: ExprId| {
-        resolved.uses.iter().find_map(|u| match &u.site {
-            Site::Expr(a, x) if *a == arena && *x == e => Some(u.res.clone()),
-            _ => None,
-        })
-    };
-    // The prefix chain of the aliased name down to its root.
-    let mut e = target;
-    let mut through = false;
-    for _ in 0..64 {
-        match exprs.get(e.0 as usize) {
-            Some(Expr::Name(_)) => break,
-            Some(Expr::Selected { all: true, .. }) => return designated(),
-            Some(Expr::Selected { prefix, .. }) => match res(e) {
-                Some(Res::Deferred(Defer::Field)) => {
-                    through = true;
-                    e = *prefix;
-                }
-                _ => break,
-            },
-            Some(Expr::Apply { prefix, .. }) => {
-                through = true;
-                e = *prefix;
-            }
-            Some(Expr::Attribute { designator, .. }) => {
-                return match designator {
-                    Some(n) if SIGNAL_ATTRIBUTES.contains(&n.as_str()) => Denotes::Object(Object {
-                        class: ObjClass::Signal,
-                        origin: Origin::Implicit,
-                        mode: None,
-                        guarded: false,
-                        key: None,
-                    }),
-                    _ => Denotes::Unknown,
-                };
-            }
-            Some(Expr::External { class, .. }) => return external(*class),
-            _ => return Denotes::Unknown,
-        }
-    }
-    let Some(Res::Def(Def::Decl(k))) = res(e) else {
-        return Denotes::Unknown;
+    let (k, through) = match alias_name(db, project, file, unit_ast, key, &alias) {
+        Ok(found) => found,
+        Err(d) => return d,
     };
     let root = decl_denotes(db, project, &k);
     // A selected or indexed name of an access value denotes the object it
@@ -441,6 +380,103 @@ pub fn alias_query(
         }
     }
     root
+}
+
+/// Whether an object alias denotes the whole of an object declaration,
+/// through any aliases of aliases, rather than a part of one (LRM 6.6.2).
+pub(super) fn alias_whole(db: &dyn Db, project: Project, alias: &DeclKey) -> bool {
+    let mut k = alias.uninstantiated();
+    for _ in 0..16 {
+        let (file, ast, key) = super::split(k.arena);
+        match alias_name(db, project, file, ast, key, &k) {
+            Ok((root, false)) => match kind_of(db, &root) {
+                Some(DeclKind::Alias { .. }) => k = root.uninstantiated(),
+                Some(_) => return true,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The declaration at the root of the name an object alias aliases, and
+/// whether the name goes through an element, index, slice or dereference
+/// on the way; or what the alias denotes when the name has no such root.
+fn alias_name(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+    alias: &DeclKey,
+) -> Result<(DeclKey, bool), Denotes> {
+    let arena = super::join(file, unit_ast, key);
+    let table = crate::resolve::table_query(db, file, unit_ast, key);
+    let Some(d) = table.find(alias) else {
+        return Err(Denotes::Unknown);
+    };
+    let (target, exprs): (ExprId, Vec<Expr>) = match arena {
+        Arena::Unit(u) => {
+            let x = hir::decl_exprs(db, u);
+            match x.decls.get(d.0 as usize) {
+                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
+                _ => return Err(Denotes::Unknown),
+            }
+        }
+        Arena::Body(b) => {
+            let x = hir::body(db, b);
+            match x.decl_data.get(d.0 as usize) {
+                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
+                _ => return Err(Denotes::Unknown),
+            }
+        }
+    };
+    let resolved = ty::narrowed(db, project, arena);
+    let res = |e: ExprId| {
+        resolved.uses.iter().find_map(|u| match &u.site {
+            Site::Expr(a, x) if *a == arena && *x == e => Some(u.res.clone()),
+            _ => None,
+        })
+    };
+    // The prefix chain of the aliased name down to its root.
+    let mut e = target;
+    let mut through = false;
+    for _ in 0..64 {
+        match exprs.get(e.0 as usize) {
+            Some(Expr::Name(_)) => break,
+            Some(Expr::Selected { all: true, .. }) => return Err(designated()),
+            Some(Expr::Selected { prefix, .. }) => match res(e) {
+                Some(Res::Deferred(Defer::Field)) => {
+                    through = true;
+                    e = *prefix;
+                }
+                _ => break,
+            },
+            Some(Expr::Apply { prefix, .. }) => {
+                through = true;
+                e = *prefix;
+            }
+            Some(Expr::Attribute { designator, .. }) => {
+                return Err(match designator {
+                    Some(n) if SIGNAL_ATTRIBUTES.contains(&n.as_str()) => Denotes::Object(Object {
+                        class: ObjClass::Signal,
+                        origin: Origin::Implicit,
+                        mode: None,
+                        guarded: false,
+                        key: None,
+                    }),
+                    _ => Denotes::Unknown,
+                });
+            }
+            Some(Expr::External { class, .. }) => return Err(external(*class)),
+            _ => return Err(Denotes::Unknown),
+        }
+    }
+    let Some(Res::Def(Def::Decl(k))) = res(e) else {
+        return Err(Denotes::Unknown);
+    };
+    Ok((k, through))
 }
 
 fn alias_cycle(

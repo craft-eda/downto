@@ -112,7 +112,9 @@ fn bundled_libraries_evaluate_cleanly() {
 /// length and evaluation errors of constants and initial values that
 /// literals, constants, predefined operators and the static attributes of
 /// scalar subtypes decide. A generic's default is evaluated only when the
-/// generic is left unassociated (LRM 6.5.6.2, 14.3.3.1), which elaboration
+/// generic is left unassociated (LRM 6.5.6.2, 14.3.3.1), and its value is
+/// checked against the generic's subtype where the association is
+/// elaborated (LRM 14.3.3.2), which elaboration
 /// decides, so elab-length-mismatch-generic-default-vector is an elab-stage
 /// case.
 const EVAL_CAUGHT: &[&str] = &[

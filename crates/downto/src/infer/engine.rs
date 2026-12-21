@@ -3414,6 +3414,11 @@ impl<'a> Engine<'a> {
 
     /// A subtype indication's constraint expressions.
     pub(super) fn subtype(&mut self, e: ExprId) {
+        let mark = match self.expr(e) {
+            Expr::Subtype(si) => si.mark,
+            _ => e,
+        };
+        self.type_mark_attribute(mark);
         if let Expr::Subtype(si) = self.expr(e)
             && let Some(c) = &si.constraint
         {
