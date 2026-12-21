@@ -196,7 +196,7 @@ impl Engine<'_> {
             let formal = &formals[f];
             match &formal.kind {
                 DeclKind::InterfaceType => self.type_actual(x),
-                DeclKind::InterfacePackage { .. } => self.package_actual(formal, x),
+                DeclKind::InterfacePackage { .. } => self.package_actual(&container, formal, x),
                 DeclKind::InterfaceSubprogram { .. } if complete => {
                     self.subprogram_actual(&container, formal, x)
                 }
@@ -295,7 +295,7 @@ impl Engine<'_> {
 
     /// The actual of a generic package: an instance of the formal's
     /// uninstantiated package (LRM 6.5.7.2).
-    fn package_actual(&mut self, formal: &Formal, x: ExprId) {
+    fn package_actual(&mut self, site: &Container, formal: &Formal, x: ExprId) {
         let Some(Res::Def(def)) = self.res.get(&x).cloned() else {
             return;
         };
@@ -319,7 +319,7 @@ impl Engine<'_> {
                 Some(DeclKind::Package { .. })
             ),
         };
-        let found = ty::instance_types(self.db, self.project, actual);
+        let found = ty::instance_types(self.db, self.project, actual.clone());
         if let (Some(w), Some(f)) = (&wanted.of, &found.of)
             && w != f
         {
@@ -329,6 +329,17 @@ impl Engine<'_> {
                 format!(
                     "{n} is not an instance of the package of generic {} (LRM 6.5.7.2)",
                     formal.key.name
+                ),
+            );
+        } else if let Some(g) =
+            ty::interface_map_mismatch(self.db, self.project, site, &formal.key, &actual)
+        {
+            self.issue(
+                code::GENERIC_ACTUAL,
+                x,
+                format!(
+                    "the actual of generic {} in {n} does not match the generic map of generic {} (LRM 6.5.7.2)",
+                    g.name, formal.key.name
                 ),
             );
         } else if wanted.of.is_some() && found.of.is_none() && plain {

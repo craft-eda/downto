@@ -2501,7 +2501,7 @@ impl<'a> Walker<'a> {
                 self.record(site, s, Res::Deferred(Defer::Field));
                 Den::Value
             }
-            Den::Defs(defs) if self.outside_uninstantiated(&defs) => {
+            Den::Defs(defs) if self.outside_uninstantiated(&defs, f) => {
                 self.record(site.clone(), s, Res::Unresolved);
                 self.issue(
                     code::NOT_SELECTABLE,
@@ -2560,22 +2560,37 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Whether `defs` is an uninstantiated package, a unit or one declared
-    /// in another package, selected from outside the design unit that
-    /// declares it (LRM 4.7). Within that unit the place is not checked.
-    fn outside_uninstantiated(&self, defs: &[Def]) -> bool {
-        let unit = match defs {
-            [Def::Unit(u)] if uninstantiated_unit(self.db, *u) => *u,
-            [Def::Decl(k)] if uninstantiated_decl(self.db, k) => k.arena.unit(),
-            _ => return false,
+    /// Whether `defs` is an uninstantiated package and the place `f` lies
+    /// outside it: outside its declaration and its body (LRM 4.7). A
+    /// library unit's package and body are design units of their own; a
+    /// nested package encloses the place when a region around the place,
+    /// in its design unit or its secondary units, lies within the package
+    /// or within its body.
+    fn outside_uninstantiated(&self, defs: &[Def], f: Frame) -> bool {
+        let same_unit = |a: UnitSource, b: UnitSource| match (
+            super::unit_id(self.db, a),
+            super::unit_id(self.db, b),
+        ) {
+            (Some(x), Some(y)) => x.library == y.library && x.primary == y.primary,
+            _ => true,
         };
-        let (Some(target), Some(here)) = (
-            super::unit_id(self.db, unit),
-            super::unit_id(self.db, self.arena.unit()),
-        ) else {
-            return false;
-        };
-        !(here.library == target.library && here.primary == target.primary)
+        match defs {
+            [Def::Unit(u)] if uninstantiated_unit(self.db, *u) => !same_unit(*u, self.arena.unit()),
+            [Def::Decl(k)] if uninstantiated_decl(self.db, k) => {
+                let base = k.uninstantiated();
+                let unit = base.arena.unit();
+                let depth = base.region.len();
+                !super::scope::enclosing(self.db, f.scope)
+                    .iter()
+                    .any(|(arena, path)| {
+                        same_unit(arena.unit(), unit)
+                            && path.len() > depth
+                            && path[..depth] == base.region[..]
+                            && matches!(&path[depth], super::RegionSeg::Decl(n, _) if *n == base.name)
+                    })
+            }
+            _ => false,
+        }
     }
 
     fn attribute(&mut self, e: ExprId, d: &Name, f: Frame, prefix: &Den) {

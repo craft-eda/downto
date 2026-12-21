@@ -545,6 +545,81 @@ pub fn formal_type(db: &dyn Db, project: Project, site: &Container, formal: &Dec
     }
 }
 
+/// The first generic whose actual in the package instance `actual` does not
+/// match the one the generic map of the interface package `formal` gives
+/// it, at the instantiation `site` (LRM 6.5.7.2 a). Two generic types
+/// differ when their actuals have different base types, and two generic
+/// packages when they denote different instances. Same-base subtypes,
+/// constants and subprograms are not compared, nor actuals that depend on
+/// a generic whose actual is not known here.
+pub fn interface_map_mismatch(
+    db: &dyn Db,
+    project: Project,
+    site: &Container,
+    formal: &DeclKey,
+    actual: &Container,
+) -> Option<DeclKey> {
+    let types = instance_types(db, project, site.clone());
+    let wanted = match &types.of {
+        Some(Uninstantiated::Package(target)) => {
+            let depth = match target {
+                Container::Unit(_) => 0,
+                Container::Decl(k) => k.region.len() as u32 + 1,
+            };
+            let key = DeclKey {
+                instance: Some(Arc::new(Instance {
+                    container: site.clone(),
+                    depth,
+                })),
+                ..formal.uninstantiated()
+            };
+            instance_types(db, project, Container::Decl(key))
+        }
+        Some(Uninstantiated::Subprogram(target)) if target.instance.is_none() => {
+            let inner = instance_types(db, project, Container::Decl(formal.uninstantiated()));
+            let s = Subst::mapped(db, project, types.clone());
+            let mut out = (*inner).clone();
+            for (_, a) in &mut out.actuals {
+                match a {
+                    Actual::Type(t) => s.subtype(t),
+                    Actual::Package(c) => s.container(c),
+                }
+            }
+            Arc::new(out)
+        }
+        _ => return None,
+    };
+    let found = instance_types(db, project, actual.clone());
+    if wanted.of.is_none() || wanted.of != found.of {
+        return None;
+    }
+    let kind = |k: &DeclKey| {
+        let base = k.uninstantiated();
+        crate::resolve::decl_kind_query(db, base.arena.unit().file, base)
+    };
+    // An interface type or package stands for an actual not known here.
+    let known_type = |t: &Ty| match t {
+        Ty::Decl(k) => kind(k) != Some(DeclKind::InterfaceType),
+        _ => true,
+    };
+    let known_package = |c: &Container| match c {
+        Container::Decl(k) => !matches!(kind(k), Some(DeclKind::InterfacePackage { .. })),
+        Container::Unit(_) => true,
+    };
+    wanted.actuals.iter().find_map(|(k, w)| {
+        let differs = match (w, found.actual(k)?) {
+            (Actual::Type(a), Actual::Type(b)) => {
+                known_type(&a.base) && known_type(&b.base) && a.base != b.base
+            }
+            (Actual::Package(a), Actual::Package(b)) => {
+                known_package(a) && known_package(b) && a != b
+            }
+            _ => false,
+        };
+        differs.then(|| k.clone())
+    })
+}
+
 /// Rewrite the type of a declaration of an uninstantiated package as seen
 /// through the instance `seen` carries.
 pub(super) fn seen_through(db: &dyn Db, project: Project, t: &mut DeclTy, seen: &DeclKey) {

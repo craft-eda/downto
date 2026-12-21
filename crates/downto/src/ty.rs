@@ -38,7 +38,8 @@ pub use arena::{
 };
 pub use generic::{
     Actual, Formal, InstanceTypes, Uninstantiated, formal_type, generics, instance_types,
-    instance_types_query, instantiated_subprogram, is_uninstantiated_subprogram,
+    instance_types_query, instantiated_subprogram, interface_map_mismatch,
+    is_uninstantiated_subprogram,
 };
 pub use hiding::{Entry, Hidden, Overloads, hide_by_profile, hide_by_profile_query, overloads_at};
 pub use implicit::{implicit_ops, implicit_ops_query, implicit_type, op_profile};
