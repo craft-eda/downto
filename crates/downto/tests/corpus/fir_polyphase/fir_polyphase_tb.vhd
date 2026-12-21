@@ -20,6 +20,7 @@ use ieee.numeric_std.all;
 use ieee.math_real.all;
 library dsp_lib;
 use dsp_lib.fir_arith_pkg.all;
+use std.env.finish;
 
 entity fir_polyphase_tb is
   generic (
@@ -145,6 +146,7 @@ begin
     report integer'image(m) & " outputs, " & integer'image(saturated) & " saturated";
     report "fir_polyphase: PASS";
     finished <= true;
-    wait;
+    wait for PERIOD;
+    finish;
   end process verify;
 end architecture sim;

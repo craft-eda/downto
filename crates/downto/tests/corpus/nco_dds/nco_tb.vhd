@@ -98,7 +98,8 @@ begin
     end loop;
     report "nco_dds: PASS";
     running <= false;
-    wait;
+    wait for CLOCK;
+    std.env.finish;
   end process check_nco;
 
   check_mixer : process is

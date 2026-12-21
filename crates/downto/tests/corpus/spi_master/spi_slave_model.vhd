@@ -29,6 +29,10 @@ begin
       wait until falling_edge(sclk) or cs_n = '1';
     end loop;
     reply <= incoming;
-    wait until cs_n = '1';
+    -- In mode 3 the frame ends on a rising edge, so chip select may already
+    -- be inactive here.
+    if cs_n = '0' then
+      wait until cs_n = '1';
+    end if;
   end process;
 end architecture behaviour;

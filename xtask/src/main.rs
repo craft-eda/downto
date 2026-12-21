@@ -23,7 +23,11 @@ commands:
   report                              print the requirement-to-example index;
                                       fails on an unknown requirement or test
   corpus [DESIGN ...]                 analyse and elaborate the corpus with
-                                      NVC and GHDL and run its testbenches
+                                      NVC and GHDL and run its testbenches;
+                                      a run passes if it exits 0, calls
+                                      std.env.finish or std.env.stop within
+                                      60 s of simulated time and prints its
+                                      pass line
   corpus --self-test                  check the run classifier against fake
                                       tools
   reject [--disputed] [CASE ...]      check that both tools reject every

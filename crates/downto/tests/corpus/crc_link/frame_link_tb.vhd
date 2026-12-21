@@ -76,6 +76,9 @@ begin
       assert crc16 = CHECK16 report "streamed CRC-16 differs" severity failure;
     end if;
     running <= false;
-    wait;
+    -- The clock stops after its pending edge.
+    wait for 10 ns;
+    report "crc_link: PASS";
+    std.env.finish;
   end process stimulus;
 end architecture sim;

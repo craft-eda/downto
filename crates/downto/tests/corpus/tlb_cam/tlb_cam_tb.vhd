@@ -193,6 +193,7 @@ begin
     assert to_string(ALL_PERM) = "rwxu" and to_string(NO_PERM) = "----" severity failure;
     report "tlb_cam: PASS";
     done <= true;
-    wait;
+    wait for 10 ns;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

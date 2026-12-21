@@ -60,6 +60,9 @@ begin
     show_text <= '1';
     wait for 1 us;
     stop <= true;
-    wait;
+    -- The clock stops after its pending edge.
+    wait for 20 ns;
+    report "bcd_display: PASS";
+    std.env.finish;
   end process check;
 end architecture sim;

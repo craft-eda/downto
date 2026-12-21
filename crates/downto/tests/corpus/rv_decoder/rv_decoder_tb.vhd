@@ -133,6 +133,7 @@ begin
     report "rv_decoder: checked " & integer'image(checked) & " instructions";
     report "rv_decoder: PASS";
     done <= true;
-    wait;
+    wait for 10 ns;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

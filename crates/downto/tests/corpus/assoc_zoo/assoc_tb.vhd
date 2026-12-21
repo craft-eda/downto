@@ -181,6 +181,8 @@ begin
     log_line(output, msg => "assoc_zoo done", indent => 0);
     report "assoc_zoo: PASS";
     running <= false;
-    wait;
+    -- The clock stops after its pending edge.
+    wait for 10 ns;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

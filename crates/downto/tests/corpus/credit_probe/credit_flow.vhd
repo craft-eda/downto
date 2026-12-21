@@ -90,6 +90,7 @@ end architecture rtl;
 library ieee;
 use ieee.std_logic_1164.all;
 use work.credit_pkg.all;
+use std.env.finish;
 
 entity credit_probe_tb is
   generic (CREDITS : positive := 3);
@@ -129,6 +130,8 @@ begin
     assert ledger.balance >= 0 and ledger.balance <= CREDITS severity failure;
     assert sent >= 40 / 3 report "throughput below the credit return rate" severity error;
     running <= false;
-    wait;
+    wait for 20 ns;
+    report "credit_probe: PASS";
+    finish;
   end process;
 end architecture sim;

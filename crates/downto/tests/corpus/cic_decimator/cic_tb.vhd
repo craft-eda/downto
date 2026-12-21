@@ -119,6 +119,8 @@ begin
     report "structure " & describe(counts);
     report "cic_decimator: PASS";
     done <= true;
-    wait;
+    -- The clock stops after its pending edge.
+    wait for PERIOD;
+    std.env.finish;
   end process check;
 end architecture sim;

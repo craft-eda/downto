@@ -1,6 +1,7 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use std.env.finish;
 
 entity latency_histogram_tb is
   generic (
@@ -73,6 +74,8 @@ begin
       report "histogram holds " & integer'image(seen) & " samples" severity failure;
     assert worst >= 39 report "worst latency " & integer'image(worst) severity failure;
     running <= false;
-    wait;
+    wait for 10 ns + PROBE_SKEW;
+    report "local_pkg_stats: PASS";
+    finish;
   end process stimulus;
 end architecture sim;

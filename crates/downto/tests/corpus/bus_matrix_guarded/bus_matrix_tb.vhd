@@ -89,6 +89,9 @@ begin
     assert irq = 'Z' report "disconnected interrupt still driven" severity failure;
     assert errors = 0 report "overlapping decode windows" severity failure;
     running <= false;
-    wait;
+    -- The clock stops after its pending edge.
+    wait for 10 ns;
+    report "bus_matrix_guarded: PASS";
+    std.env.finish;
   end process;
 end architecture sim;

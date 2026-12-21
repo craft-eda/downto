@@ -70,6 +70,8 @@ begin
       severity error;
     report "uninitialised bits read as " & std_ulogic'image(bit_t'base'left) severity note;
     done <= true;
-    wait;
+    -- The clocks stop after their pending edges.
+    wait for SRC_PERIOD;
+    std.env.finish;
   end process source;
 end architecture sim;

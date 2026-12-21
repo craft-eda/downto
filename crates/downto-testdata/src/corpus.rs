@@ -8,22 +8,37 @@
 //! design NAME                     starts a design; names are unique
 //! file LIBRARY PATH               source analysed into LIBRARY, in order
 //! top LIBRARY UNIT [G=VALUE ...]  entity or configuration to elaborate
-//! run LIBRARY UNIT [G=VALUE ...]  as top, then simulate it to its end
+//! run LIBRARY UNIT [G=VALUE ...]  as top, then simulate it until it calls
+//!                                 std.env.finish or std.env.stop
 //! pass TEXT                       text that ends a line of the output of
 //!                                 every run of the design; `pass -` if the
-//!                                 testbench prints none and its runs are
-//!                                 checked by exit status only
+//!                                 testbench prints none
 //! norun TOOL REASON               TOOL elaborates but does not simulate the
 //!                                 design's runs, for REASON
+//! norun TOOL run:N REASON         TOOL does not simulate the design's Nth
+//!                                 run line (from 1), for REASON
 //! tools TOOL ...                  reference tools that validate the design
 //! ```
 //!
 //! A design with a `run` line has exactly one `pass` line, and `pass` and
 //! `norun` lines need a `run` line. A `norun` tool is one of the design's
-//! tools, at most once per design.
+//! tools. It exempts either the whole design, once, or individual runs, each
+//! at most once and not every run. Generic overrides need a name and a
+//! value, and a line names each generic at most once.
 pub use crate::{File, TOOLS, Top};
 use crate::{Lines, ManifestError, generics, read_manifest};
 use std::path::Path;
+
+/// A `norun` line: `tool` does not simulate the design's runs, or only its
+/// `run`th run line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Norun {
+    pub tool: String,
+    /// The 1-based position among the design's run lines, or `None` for
+    /// every run.
+    pub run: Option<usize>,
+    pub reason: String,
+}
 
 /// One manifest line of a design, in manifest order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,11 +61,11 @@ pub struct Design {
     pub tools: Vec<String>,
     /// The `file`, `top` and `run` lines in manifest order.
     pub steps: Vec<Step>,
-    /// The text that ends a line of every run's output, or `None` if the runs are checked by
-    /// exit status only (`pass -`, or no runs).
+    /// The text that ends a line of every run's output, or `None` if the testbench prints
+    /// none (`pass -`, or no runs).
     pub pass: Option<String>,
-    /// Tools that do not simulate the design's runs, with the reason.
-    pub norun: Vec<(String, String)>,
+    /// The design's `norun` lines.
+    pub norun: Vec<Norun>,
 }
 
 impl Design {
@@ -68,10 +83,27 @@ impl Design {
         })
     }
 
-    /// Whether `tool` simulates the design's runs.
-    pub fn runs_with(&self, tool: &str) -> bool {
-        self.tools.iter().any(|t| t == tool) && !self.norun.iter().any(|(t, _)| t == tool)
+    /// The `norun` line that exempts `tool` from simulating `tops[top]`, if
+    /// any.
+    pub fn exemption(&self, tool: &str, top: usize) -> Option<&Norun> {
+        let ordinal = self.runs().position(|i| i == top).map(|p| p + 1);
+        self.norun
+            .iter()
+            .find(|n| n.tool == tool && (n.run.is_none() || n.run == ordinal))
     }
+
+    /// Whether `tool` simulates `tops[top]`, a run of the design.
+    pub fn runs_with(&self, tool: &str, top: usize) -> bool {
+        self.tools.iter().any(|t| t == tool) && self.exemption(tool, top).is_none()
+    }
+}
+
+/// The lines of the design being read: its `design` line, whether a `pass`
+/// line was seen, and the number and text of each `norun` line.
+struct Open<'a> {
+    line: usize,
+    passed: bool,
+    norun: Vec<(usize, &'a str)>,
 }
 
 /// Loads `manifest`, whose file paths are relative to `dir`.
@@ -79,23 +111,40 @@ pub fn load(manifest: &Path, dir: &Path) -> Result<Vec<Design>, ManifestError> {
     let text = read_manifest(manifest)?;
     let lines = Lines { manifest };
     let mut designs: Vec<Design> = Vec::new();
-    // Per design: the `design` line and whether a `pass` line was seen.
-    let mut opened: Vec<(usize, bool)> = Vec::new();
-    let check = |design: &Design, (number, passed): (usize, bool)| {
+    let mut opened: Vec<Open> = Vec::new();
+    let check = |design: &Design, open: &Open| {
         let line = format!("design {}", design.name);
-        let bad = |message: &str| Err(lines.error(number, message, &line));
+        let bad = |message: &str| Err(lines.error(open.line, message, &line));
         let runs = design.runs().count();
-        if runs > 0 && !passed {
+        if runs > 0 && !open.passed {
             return bad("run without a pass line");
         }
-        if runs == 0 && passed {
+        if runs == 0 && open.passed {
             return bad("pass line without a run");
         }
         if runs == 0 && !design.norun.is_empty() {
             return bad("norun line without a run");
         }
-        if let Some((t, _)) = design.norun.iter().find(|(t, _)| !design.tools.contains(t)) {
-            return bad(&format!("norun tool {t} is not a tool of the design"));
+        for (norun, &(number, text)) in design.norun.iter().zip(&open.norun) {
+            let bad = |message: &str| Err(lines.error(number, message, text));
+            if !design.tools.contains(&norun.tool) {
+                return bad(&format!(
+                    "norun tool {} is not a tool of the design",
+                    norun.tool
+                ));
+            }
+            if norun.run.is_some_and(|n| n > runs) {
+                return bad(&format!("the design has {runs} run lines"));
+            }
+        }
+        for tool in TOOLS {
+            let each = design
+                .norun
+                .iter()
+                .filter(|n| n.tool == tool && n.run.is_some());
+            if runs > 0 && each.count() == runs {
+                return bad(&format!("norun {tool} names every run; exempt the design"));
+            }
         }
         Ok(())
     };
@@ -121,7 +170,7 @@ pub fn load(manifest: &Path, dir: &Path) -> Result<Vec<Design>, ManifestError> {
                 return Err(bad("duplicate design"));
             }
             if let (Some(design), Some(open)) = (designs.last(), opened.last()) {
-                check(design, *open)?;
+                check(design, open)?;
             }
             designs.push(Design {
                 name: name.to_string(),
@@ -132,7 +181,11 @@ pub fn load(manifest: &Path, dir: &Path) -> Result<Vec<Design>, ManifestError> {
                 pass: None,
                 norun: Vec::new(),
             });
-            opened.push((number, false));
+            opened.push(Open {
+                line: number,
+                passed: false,
+                norun: Vec::new(),
+            });
             continue;
         }
         let (Some(design), Some(open)) = (designs.last_mut(), opened.last_mut()) else {
@@ -154,7 +207,7 @@ pub fn load(manifest: &Path, dir: &Path) -> Result<Vec<Design>, ManifestError> {
             }
             ["file", ..] => return Err(bad("missing file")),
             [top @ ("top" | "run"), library, unit, rest @ ..] => {
-                let generics = generics(rest).ok_or_else(|| bad("malformed generic"))?;
+                let generics = generics(rest).map_err(|e| bad(&e))?;
                 let index = design.tops.len();
                 design.steps.push(if *top == "run" {
                     Step::Run(index)
@@ -169,24 +222,42 @@ pub fn load(manifest: &Path, dir: &Path) -> Result<Vec<Design>, ManifestError> {
             }
             ["top" | "run", ..] => return Err(bad("missing unit")),
             ["pass", ..] => {
-                if open.1 {
+                if open.passed {
                     return Err(bad("duplicate pass line"));
                 }
-                open.1 = true;
+                open.passed = true;
                 let text = line.trim()["pass".len()..].trim();
                 design.pass = (text != "-").then(|| text.to_string());
             }
-            ["norun", tool, reason @ ..] => {
+            ["norun", tool, rest @ ..] => {
                 if !TOOLS.contains(tool) {
                     return Err(bad(&format!("unknown tool {tool}")));
                 }
-                if design.norun.iter().any(|(t, _)| t == tool) {
+                let (run, reason) = match rest {
+                    [first, reason @ ..] if first.starts_with("run:") => {
+                        let n = crate::positive(&first["run:".len()..])
+                            .ok_or_else(|| bad(&format!("malformed run {first}")))?;
+                        (Some(n), reason)
+                    }
+                    _ => (None, rest),
+                };
+                let same = |n: &Norun| n.tool == *tool && (n.run.is_none() || run.is_none());
+                if design
+                    .norun
+                    .iter()
+                    .any(|n| same(n) || (n.tool == *tool && n.run == run))
+                {
                     return Err(bad("duplicate norun tool"));
                 }
                 if reason.is_empty() {
                     return Err(bad("norun without a reason"));
                 }
-                design.norun.push((tool.to_string(), reason.join(" ")));
+                design.norun.push(Norun {
+                    tool: tool.to_string(),
+                    run,
+                    reason: reason.join(" "),
+                });
+                open.norun.push((number, line));
             }
             ["tools", tools @ ..] => {
                 if let Some(t) = tools.iter().find(|t| !TOOLS.contains(t)) {
@@ -198,7 +269,7 @@ pub fn load(manifest: &Path, dir: &Path) -> Result<Vec<Design>, ManifestError> {
         }
     }
     if let (Some(design), Some(open)) = (designs.last(), opened.last()) {
-        check(design, *open)?;
+        check(design, open)?;
     }
     Ok(designs)
 }
@@ -233,7 +304,7 @@ mod tests {
         assert_eq!(d.tools, ["nvc"]);
         assert_eq!(d.runs().collect::<Vec<_>>(), [1]);
         assert_eq!(d.pass.as_deref(), Some("d: PASS"));
-        assert!(d.runs_with("nvc") && !d.runs_with("ghdl"));
+        assert!(d.runs_with("nvc", 1) && !d.runs_with("ghdl", 1));
     }
 
     #[test]
@@ -246,10 +317,63 @@ mod tests {
         assert_eq!(designs[0].pass, None);
         assert_eq!(
             designs[0].norun,
-            [("ghdl".to_string(), "crashes in a".to_string())]
+            [Norun {
+                tool: "ghdl".into(),
+                run: None,
+                reason: "crashes in a".into()
+            }]
         );
-        assert!(designs[0].runs_with("nvc") && !designs[0].runs_with("ghdl"));
+        assert!(designs[0].runs_with("nvc", 0) && !designs[0].runs_with("ghdl", 0));
         assert_eq!(designs[1].runs().count(), 0);
+    }
+
+    #[test]
+    fn exempts_single_runs() {
+        let designs = load_text(
+            "design d\nfile work a.vhd\nrun work a\ntop work a\nrun work a G=2\nrun work a G=3\n\
+             pass -\nnorun nvc run:2 crashes\nnorun nvc run:3 crashes too\nnorun ghdl run:1 x\n",
+        )
+        .unwrap();
+        let d = &designs[0];
+        assert_eq!(d.runs().collect::<Vec<_>>(), [0, 2, 3]);
+        assert!(d.runs_with("nvc", 0) && !d.runs_with("nvc", 2) && !d.runs_with("nvc", 3));
+        assert!(!d.runs_with("ghdl", 0) && d.runs_with("ghdl", 2) && d.runs_with("ghdl", 3));
+        assert_eq!(d.exemption("nvc", 3).unwrap().reason, "crashes too");
+        assert_eq!(d.norun[0].run, Some(2));
+    }
+
+    #[test]
+    fn reports_malformed_generics() {
+        for (text, error) in [
+            (
+                "design d\ntop work a G=\n",
+                "2: malformed generic G=: no value",
+            ),
+            (
+                "design d\nrun work a =1\n",
+                "2: malformed generic =1: no name",
+            ),
+            (
+                "design d\ntop work a G\n",
+                "2: malformed generic G: expected NAME=VALUE",
+            ),
+            (
+                "design d\nrun work a G=1 H=2 g=3\n",
+                "2: duplicate generic g",
+            ),
+        ] {
+            assert_eq!(load_text(text).unwrap_err(), error, "{text:?}");
+        }
+        let dir = crate::tests::scratch();
+        std::fs::write(dir.join("a.vhd"), "entity a is end;\n").unwrap();
+        let manifest = dir.join("manifest.txt");
+        std::fs::write(&manifest, "design d\nfile work a.vhd\ntop work a G=1 =2\n").unwrap();
+        let error = load(&manifest, &dir).unwrap_err().to_string();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            error.ends_with("manifest.txt:3: malformed generic =2: no name: top work a G=1 =2"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -290,7 +414,31 @@ mod tests {
             ),
             (
                 "design d\nrun work a\npass -\nnorun nvc x\ntools ghdl\n",
-                "1: norun tool nvc is not a tool of the design",
+                "4: norun tool nvc is not a tool of the design",
+            ),
+            (
+                "design d\nnorun nvc run:1 x\nnorun nvc y\n",
+                "3: duplicate norun tool",
+            ),
+            (
+                "design d\nnorun nvc x\nnorun nvc run:1 y\n",
+                "3: duplicate norun tool",
+            ),
+            (
+                "design d\nnorun nvc run:2 x\nnorun nvc run:2 y\n",
+                "3: duplicate norun tool",
+            ),
+            ("design d\nnorun nvc run:0 x\n", "2: malformed run run:0"),
+            ("design d\nnorun nvc run:x y\n", "2: malformed run run:x"),
+            ("design d\nnorun nvc run:1\n", "2: norun without a reason"),
+            (
+                "design d\nrun work a\nrun work a G=1\npass -\nnorun nvc run:3 x\n",
+                "5: the design has 2 run lines",
+            ),
+            (
+                "design d\nrun work a\nrun work a G=1\npass -\nnorun ghdl run:2 x\n\
+                 norun ghdl run:1 y\n",
+                "1: norun ghdl names every run; exempt the design",
             ),
         ] {
             assert_eq!(load_text(text).unwrap_err(), error, "{text:?}");

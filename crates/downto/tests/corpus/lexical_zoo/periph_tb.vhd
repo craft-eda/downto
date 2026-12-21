@@ -2,6 +2,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use work.periph_regs_pkg.all;
+use std.env.finish;
 
 entity periph_tb is
   generic (GPIO_BITS : positive := 12);
@@ -61,6 +62,8 @@ begin
     assert unsigned(rdata) > 0 report describe(\STATUS\) & " never counted" severity error;
     report describe(decode(16#14#));
     stop <= true;
-    wait;
+    wait for 10 ns;
+    report "lexical_zoo: PASS";
+    finish;
   end process stimulus;
 end architecture sim;

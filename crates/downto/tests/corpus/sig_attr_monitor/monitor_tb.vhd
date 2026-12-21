@@ -138,6 +138,7 @@ begin
     report "glitches " & integer'image(glitches) & " rises " & integer'image(raw_rises);
     report "sig_attr_monitor: PASS";
     running <= false;
-    wait;
+    wait for PERIOD + 7 ns;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

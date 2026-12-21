@@ -113,6 +113,8 @@ begin
     assert reads > 0 severity failure;
     report "cache_2way: PASS";
     done <= true;
-    wait;
+    -- Let the clock settle after it stops.
+    wait for 10 ns;
+    std.env.finish;
   end process stimulus;
 end architecture sim;

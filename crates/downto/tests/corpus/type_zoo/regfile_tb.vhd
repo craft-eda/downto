@@ -72,6 +72,8 @@ begin
     end loop;
     file_close(dump);
     done <= true;
-    wait;
+    report "type_zoo: PASS";
+    wait for period_of(BOARD.clock);
+    std.env.finish;
   end process stimulus;
 end architecture sim;

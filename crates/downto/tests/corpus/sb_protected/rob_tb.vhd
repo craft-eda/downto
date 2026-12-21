@@ -130,7 +130,8 @@ begin
     assert latency.minimum >= PERIOD report "retired faster than one cycle" severity failure;
     report "sb_protected: PASS";
     done <= true;
-    wait;
+    wait for PERIOD;
+    std.env.finish;
   end process retirer;
 
   occupancy_bound : assert occupancy <= SLOTS and occupancy <= issued

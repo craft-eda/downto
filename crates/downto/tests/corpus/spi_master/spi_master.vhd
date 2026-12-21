@@ -27,11 +27,12 @@ begin
     report "CLK_DIV must be even" severity failure;
 end entity spi_master;
 
--- Counter-based implementation: one shared divider drives both edges.
+-- Counter-based implementation: one shared divider drives both edges. After
+-- the last edge chip select stays active for another half period.
 architecture counter of spi_master is
   constant IDLE_LEVEL : std_ulogic := to_x01(CPOL);
   signal divider  : natural range 0 to CLK_DIV - 1;
-  signal edges    : natural range 0 to 2 * WIDTH;
+  signal edges    : natural range 0 to 2 * WIDTH + 1;
   signal shift_tx : std_ulogic_vector(WIDTH - 1 downto 0);
   signal shift_rx : std_ulogic_vector(WIDTH - 1 downto 0);
   signal sclk_i   : std_ulogic;
@@ -60,21 +61,25 @@ begin
         sclk_i <= IDLE_LEVEL;
         if start = '1' then
           shift_tx <= order(tx_data);
-          edges    <= 2 * WIDTH;
+          edges    <= 2 * WIDTH + 1;
           divider  <= CLK_DIV / 2 - 1;
         end if;
       elsif divider /= 0 then
         divider <= divider - 1;
       else
         divider <= CLK_DIV / 2 - 1;
-        sclk_i  <= not sclk_i;
         edges   <= edges - 1;
-        -- Even edge numbers lead with CPHA = 0, odd ones with CPHA = 1.
-        sample_edge := (edges mod 2 = 0) = (CPHA = '0');
-        if sample_edge then
-          shift_rx <= shift_rx(WIDTH - 2 downto 0) & miso;
-        elsif edges /= 2 * WIDTH or CPHA = '1' then
-          shift_tx <= shift_tx(WIDTH - 2 downto 0) & '0';
+        if edges > 1 then
+          sclk_i <= not sclk_i;
+          -- Edge edges - 1 counts down from 2 * WIDTH: even ones lead with
+          -- CPHA = 0, odd ones with CPHA = 1.
+          sample_edge := ((edges - 1) mod 2 = 0) = (CPHA = '0');
+          if sample_edge then
+            shift_rx <= shift_rx(WIDTH - 2 downto 0) & miso;
+          elsif edges - 1 /= 2 * WIDTH then
+            -- The first bit is already on mosi before the first edge.
+            shift_tx <= shift_tx(WIDTH - 2 downto 0) & '0';
+          end if;
         end if;
       end if;
     end if;

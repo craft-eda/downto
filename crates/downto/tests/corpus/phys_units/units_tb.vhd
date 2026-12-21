@@ -142,6 +142,7 @@ begin
     end if;
     report "phys_units: PASS";
     done <= true;
-    wait;
+    wait for PERIOD;
+    std.env.finish;
   end process stimulus;
 end architecture sim;
