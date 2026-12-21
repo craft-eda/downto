@@ -1309,7 +1309,7 @@ impl<'a> Ev<'a> {
         }
     }
 
-    fn object_why(&self, k: &DeclKey) -> Why {
+    pub(super) fn object_why(&self, k: &DeclKey) -> Why {
         let (file, ast, key) = crate::infer::split(k.arena);
         let table = table_query(self.db, file, ast, key);
         let Some(d) = table.find(k) else {

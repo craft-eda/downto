@@ -394,6 +394,13 @@ impl Ev<'_> {
         };
         let actuals = actuals.map_err(|g| Stop::NotStatic(why(g)))?;
         let body = self.callee_body(e, key)?;
+        for a in &actuals {
+            if let Actual::Value(x) | Actual::Place(x) = a
+                && let Some(w) = self.sure_stop(*x)
+            {
+                return Err(Stop::NotStatic(w));
+            }
+        }
         let top = self.run.site.is_none();
         if top {
             let name = self.ir(body).name.clone();
@@ -1465,4 +1472,43 @@ impl Holes {
 pub(super) struct Formals {
     params: Vec<Sub>,
     result: Option<Sub>,
+}
+
+impl Ev<'_> {
+    /// Why evaluating `x` would stop for certain, found from the names it
+    /// reads without evaluating it: a generic, a signal or a constant that
+    /// is itself deferred.
+    fn sure_stop(&mut self, x: ExprId) -> Option<Why> {
+        let cx = self.cx.clone();
+        match cx.expr_ref(x) {
+            Expr::Name(_) | Expr::Selected { .. } => {
+                let k = self.decl_of(x)?;
+                match self.decl_val(&k) {
+                    DeclVal::Deferred(w) => Some(w),
+                    DeclVal::Object(_) => Some(self.object_why(&k)),
+                    _ => None,
+                }
+            }
+            Expr::Paren(y) => self.sure_stop(*y),
+            Expr::Unary { operand, .. } => self.sure_stop(*operand),
+            // The right operand of a short-circuit operator may never run.
+            Expr::Binary { op, lhs, rhs } => {
+                let (op, rhs) = (*op, *rhs);
+                let lhs = self.sure_stop(*lhs);
+                let short = matches!(
+                    op,
+                    hir::BinaryOp::And
+                        | hir::BinaryOp::Or
+                        | hir::BinaryOp::Nand
+                        | hir::BinaryOp::Nor
+                );
+                lhs.or_else(|| if short { None } else { self.sure_stop(rhs) })
+            }
+            Expr::Apply { args, .. } => args.iter().find_map(|a| match a.actual {
+                hir::Actual::Expr(y) => self.sure_stop(y),
+                _ => None,
+            }),
+            _ => None,
+        }
+    }
 }

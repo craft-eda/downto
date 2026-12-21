@@ -4,7 +4,9 @@
 -- the actual, so its attributes defer as `generic` too, also in a call. A
 -- call of a subprogram of STD, whose body is not interpreted,
 -- is deferred as a call. A call of a declared function and an aggregate are
--- evaluated (see calls.vhd and aggregates.vhd).
+-- evaluated (see calls.vhd and aggregates.vhd); a call whose actual reads
+-- a generic defers as `generic`, unless the read is skipped by a short
+-- circuit.
 -- RUN: downto eval t.vhd | FileCheck %s
 -- CHECK: work.e entity t.vhd
 -- CHECK-NEXT: work.e(a) architecture t.vhd
@@ -14,6 +16,8 @@
 -- CHECK-NEXT:   constant work.e(a).from_signal : deferred (object)
 -- CHECK-NEXT:   constant work.e(a).from_std_call : deferred (call)
 -- CHECK-NEXT:   constant work.e(a).from_call = 1
+-- CHECK-NEXT:   constant work.e(a).generic_actual : deferred (generic)
+-- CHECK-NEXT:   constant work.e(a).short_actual = 0
 -- CHECK-NEXT:   constant work.e(a).from_aggregate = "00" (1 downto 0)
 -- CHECK-NEXT:   constant work.e(a).fine = 4
 -- CHECK-NEXT:   constant work.e(a).uses_fine = 8
@@ -39,6 +43,12 @@ architecture a of e is
   constant from_signal : natural := s;
   constant from_std_call : delay_length := now;
   constant from_call : integer := f(1);
+  constant generic_actual : integer := f(width);
+  function pick (b : boolean) return integer is
+  begin
+    if b then return 1; else return 0; end if;
+  end function;
+  constant short_actual : integer := pick(false and width > 3);
   constant from_aggregate : bit_vector(1 downto 0) := (others => '0');
   constant fine : natural := 4;
   constant uses_fine : natural := fine * 2;
