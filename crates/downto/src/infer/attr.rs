@@ -41,8 +41,14 @@ use std::collections::{HashMap, HashSet};
 enum Prefix {
     /// A type or subtype mark, or an attribute that denotes one, with
     /// whether its index ranges are defined by a constraint, when that is
-    /// known: always for scalar types.
-    Type { ty: Ty, constrained: Option<bool> },
+    /// known: always for scalar types. `base` holds when it denotes an
+    /// anonymous base type, whose composite elements are base types too
+    /// (LRM 5.3.2.1).
+    Type {
+        ty: Ty,
+        constrained: Option<bool>,
+        base: bool,
+    },
     /// A value of this type: an object or a function call.
     Value(Ty),
     /// A named entity that is not typed: a label, unit, subprogram, package
@@ -192,7 +198,11 @@ impl Engine<'_> {
             },
             _ => None,
         };
-        Prefix::Type { ty: t, constrained }
+        Prefix::Type {
+            ty: t,
+            constrained,
+            base: false,
+        }
     }
 
     fn prefix_of(&mut self, p: ExprId) -> Prefix {
@@ -247,21 +257,22 @@ impl Engine<'_> {
                     Some(TypeKind::Array { .. }) => Some(false),
                     _ => Some(true),
                 };
-                Prefix::Type { ty, constrained }
+                Prefix::Type {
+                    ty,
+                    constrained,
+                    base: true,
+                }
             }
             ("base", _) => Prefix::Error("the prefix of 'base must be a type or subtype".into()),
             // The subtype of an object is fully constrained.
             ("subtype", Prefix::Value(ty)) if self.object_prefix(prefix) => Prefix::Type {
                 ty,
                 constrained: Some(true),
+                base: false,
             },
             ("subtype", Prefix::Value(_)) => Prefix::Unknown,
             ("subtype", _) => Prefix::Error("the prefix of 'subtype must be an object".into()),
-            ("element", Prefix::Type { ty, .. }) => {
-                let base = matches!(self.expr(prefix), Expr::Attribute { designator: Some(b), .. }
-                    if b.as_str() == "base");
-                self.element_prefix(ty, false, base)
-            }
+            ("element", Prefix::Type { ty, base, .. }) => self.element_prefix(ty, false, base),
             ("element", Prefix::Value(ty)) => self.element_prefix(ty, true, false),
             ("element", _) => Prefix::Error("the prefix of 'element must be an array".into()),
             _ => Prefix::Unknown,
@@ -270,8 +281,8 @@ impl Engine<'_> {
 
     /// The element subtype of an array subtype, or the fully constrained
     /// one of an array object (LRM 16.2.3). The element of a base type
-    /// (`base`) is the base type of a composite element subtype (LRM
-    /// 5.3.2.1).
+    /// (`base`) is the base type of a composite element subtype, and so a
+    /// base type itself, at any depth (LRM 5.3.2.1).
     fn element_prefix(&mut self, ty: Ty, object: bool, base: bool) -> Prefix {
         if self.unknown(&ty) {
             return Prefix::Unknown;
@@ -292,6 +303,7 @@ impl Engine<'_> {
                 Prefix::Type {
                     ty: element.base,
                     constrained,
+                    base: base && composite,
                 }
             }
             Some(_) => Prefix::Error(format!(
@@ -1924,6 +1936,7 @@ pub(crate) fn alias_targets_query(
     key: Option<crate::hir::BodyKey>,
 ) -> std::sync::Arc<Vec<(DeclId, Target)>> {
     use super::engine::Src;
+    db.note_execution("alias_targets");
     let arena = super::join(file, unit_ast, key);
     let src = match arena {
         crate::resolve::Arena::Unit(u) => Src::Unit(crate::hir::decl_exprs(db, u)),
