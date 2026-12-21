@@ -1,6 +1,7 @@
 -- Test program for the accumulator CPU, assembled from the helper
 -- functions. Running sums of N down to 1, then a Fibonacci sequence, then
--- a few logic operations on the results.
+-- a few logic operations on the results, then conditional jumps on
+-- words whose sign bit and bit 0 differ.
 library cpu_lib;
 use cpu_lib.accum_isa_pkg.all;
 
@@ -23,6 +24,8 @@ package body accum_prog_pkg is
     constant FIB_INIT : operand_t := 15;
     constant FIB_LOOP : operand_t := 21;
     constant TAIL     : operand_t := 34;
+    constant ODD      : operand_t := 55;
+    constant EVEN     : operand_t := 60;
     constant prog : program_t := (
       -- 0: initialise counter, sum and the constant one
       ldi(sum_n), sta(CNT), ldi(0), sta(SUM), ldi(1), sta(ONE),
@@ -38,7 +41,13 @@ package body accum_prog_pkg is
       ldi(16#F0#), sta(MASK), lda(SUM), and_m(MASK), output,
       lda(SUM), or_m(MASK), shl, output, xor_m(FB), shr, output,
       ldi(0), sub(ONE), jn(50), output,
-      -- 50: final output and halt
+      -- 50: output after the jump
+      shr, output,
+      -- 52: one is odd but not negative: jn falls through to the output
+      lda(ONE), jn(ODD), output,
+      -- 55: -2 is negative but even: jn skips the output
+      ldi(0), sub(ONE), shl, jn(EVEN), output,
+      -- 60: final output and halt
       shr, output, halt);
   begin
     return prog;

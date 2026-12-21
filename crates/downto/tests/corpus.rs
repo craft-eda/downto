@@ -93,7 +93,31 @@ fn manifest_is_complete_and_consistent() {
                     .all(|(n, v)| !n.is_empty() && !v.is_empty())
             );
         }
+        // A pass line is reported by the design, and a design that reports
+        // `<design>: PASS` has its runs check for it.
+        let reports = |text: &str| {
+            design
+                .files
+                .iter()
+                .any(|f| f.text.contains(&format!("\"{text}\"")))
+        };
+        if let Some(pass) = &design.pass {
+            assert!(reports(pass), "{}: no file reports \"{pass}\"", design.name);
+        }
+        let own = format!("{}: PASS", design.name);
+        if reports(&own) {
+            assert_eq!(
+                design.pass.as_deref(),
+                Some(own.as_str()),
+                "{}: runs do not check \"{own}\"",
+                design.name
+            );
+        }
     }
+    assert!(
+        designs.iter().any(|d| d.runs().next().is_some()),
+        "no design is simulated"
+    );
     let mut on_disk = BTreeSet::new();
     vhdl_files(&corpus_dir(), &mut on_disk);
     let listed: BTreeSet<String> = listed.into_iter().map(str::to_string).collect();

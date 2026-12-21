@@ -65,6 +65,9 @@ architecture sim of tlb_cam_tb is
     return v;
   end function page_va;
 
+  -- Which pages translate for ASIDs 1 to 3.
+  type resident_t is array (0 to PAGES - 1, 1 to 3) of boolean;
+
   procedure pulse(signal s : out std_ulogic) is
   begin
     s <= '1';
@@ -99,6 +102,7 @@ begin
     variable hits    : natural := 0;
     variable misses  : natural := 0;
     variable faults  : natural := 0;
+    variable resident : resident_t;
 
     impure function rand(bound : positive) return natural is
     begin
@@ -148,16 +152,40 @@ begin
     assert hits > 0 and misses > ENTRIES and faults > 0 severity failure;
     assert occupancy = ENTRIES report "TLB should be full" severity failure;
 
-    -- Flushing ASID 2 keeps global entries and other ASIDs.
+    -- Flushing ASID 2 keeps global entries and other ASIDs. Make global
+    -- page 4 resident, record every resident translation, flush, and
+    -- check that exactly the per-ASID entries of ASID 2 are gone.
+    if PAGES > 4 then
+      va <= page_va(4);
+      asid <= 1;
+      wait for 1 ns;
+      if fault = fault_miss then
+        refill(insert, new_entry, ref_entry(1, page_va(4)));
+      end if;
+    end if;
+    for p in 0 to PAGES - 1 loop
+      for a in resident'range(2) loop
+        va <= page_va(p);
+        asid <= a;
+        wait for 1 ns;
+        resident(p, a) := fault /= fault_miss;
+      end loop;
+    end loop;
+    assert PAGES <= 4 or resident(4, 1) report "global page 4 not resident" severity failure;
     asid <= 2;
     pulse(flush_asid);
     for p in 0 to PAGES - 1 loop
       v := page_va(p);
-      next when p mod 5 = 4;
-      va <= v;
-      asid <= 2;
-      wait for 1 ns;
-      assert fault = fault_miss report "ASID 2 entry survived flush" severity failure;
+      for a in resident'range(2) loop
+        va <= v;
+        asid <= a;
+        wait for 1 ns;
+        assert (fault /= fault_miss) = (resident(p, a) and (is_super(v) or a /= 2))
+          report "page " & integer'image(p) & " ASID " & integer'image(a) & ": resident "
+            & boolean'image(resident(p, a)) & " before flushing ASID 2, "
+            & boolean'image(fault /= fault_miss) & " after"
+          severity failure;
+      end loop;
     end loop;
 
     pulse(flush_all);

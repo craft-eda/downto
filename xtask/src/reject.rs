@@ -20,34 +20,13 @@
 //! unless `ALLOW_UNPINNED=1`. Exits 2 on a malformed manifest or an unknown
 //! case name, 1 on any failure.
 use crate::util::{
-    Sink, Status, TempDir, check_versions, env, indent, root, run_logged, tool_version,
+    Installed, Sink, Status, TempDir, Tools, check_versions, crash_pattern, env, indent, root,
 };
 use downto_testdata::TOOLS;
 use downto_testdata::reject::{Case, load};
 use regex::bytes::Regex;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// Runs reference tools: the real programs, or fakes for `--self-test`.
-pub trait Tools {
-    /// First line of `tool --version`.
-    fn version(&self, tool: &str) -> String;
-    /// Runs `tool args` in `cwd`, appending its output to `log`.
-    fn run(&self, tool: &str, args: &[String], cwd: &Path, log: &Path, limit: Duration) -> Status;
-}
-
-/// The programs on `PATH`.
-struct Installed;
-
-impl Tools for Installed {
-    fn version(&self, tool: &str) -> String {
-        tool_version(tool)
-    }
-
-    fn run(&self, tool: &str, args: &[String], cwd: &Path, log: &Path, limit: Duration) -> Status {
-        run_logged(tool, args, cwd, log, true, Some(limit))
-    }
-}
 
 pub struct Options {
     pub dir: PathBuf,
@@ -247,15 +226,6 @@ fn bracket_body(body: &[char]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Crash reports of NVC and GHDL.
-fn crash_pattern() -> Regex {
-    Regex::new(
-        "Bug occurred|INTERNAL_ERROR|Please report this bug|please report|Caught signal|\
-         STORAGE_ERROR|raised [A-Z_.]+ :",
-    )
-    .unwrap()
 }
 
 /// Classifies one tool command: ok, timeout, crash or reject.
