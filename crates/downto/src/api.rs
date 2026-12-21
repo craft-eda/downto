@@ -134,6 +134,7 @@ impl Default for Database {
                 .ingredient::<resolve::resolve_unit_query>()
                 .ingredient::<resolve::resolve_body_query>()
                 .ingredient::<ty::lang_items_query>()
+                .ingredient::<ty::arena_index_query>()
                 .ingredient::<ty::arena_types_query>()
                 .ingredient::<ty::decl_type_query>()
                 .ingredient::<ty::instance_types_query>()

@@ -30,6 +30,22 @@ impl Defs for Queries<'_> {
     }
 }
 
+/// The type whose predefined operations the implicit declarations of the
+/// type `k` are: a generic type seen through an instance denotes its
+/// actual, and its `=` and `/=` are the actual's (LRM 6.5.3).
+pub fn implicit_type(db: &dyn Db, project: Project, k: &crate::resolve::DeclKey) -> Ty {
+    if k.instance.is_some()
+        && matches!(
+            crate::resolve::decl_kind_query(db, k.arena.unit().file, k.uninstantiated()),
+            Some(crate::hir::DeclKind::InterfaceType)
+        )
+        && let DeclTy::Subtype(s) = super::decl_type(db, project, k)
+    {
+        return s.base;
+    }
+    Ty::Decl(k.clone())
+}
+
 /// The predefined operations of a type, in declaration order.
 pub fn implicit_ops(db: &dyn Db, project: Project, ty: &Ty) -> Arc<[ImplicitOp]> {
     implicit_ops_query(db, project, ty.clone())

@@ -118,7 +118,7 @@ pub fn hide_by_profile_query(
                 );
             }
             Def::Implicit(k) => {
-                let ty = Ty::Decl(k.clone());
+                let ty = super::implicit::implicit_type(db, project, k);
                 for (i, op) in implicit_ops(db, project, &ty).iter().enumerate() {
                     if op.name == name {
                         push(

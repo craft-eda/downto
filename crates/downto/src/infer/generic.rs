@@ -309,6 +309,16 @@ impl Engine<'_> {
             return;
         };
         let wanted = ty::instance_types(self.db, self.project, Container::Decl(formal.key.clone()));
+        let plain = match &actual {
+            Container::Unit(u) => {
+                crate::resolve::unit_id(self.db, *u).map(|i| i.kind)
+                    == Some(crate::index::UnitKind::Package)
+            }
+            Container::Decl(k) => matches!(
+                crate::resolve::decl_kind_query(self.db, k.arena.unit().file, k.uninstantiated()),
+                Some(DeclKind::Package { .. })
+            ),
+        };
         let found = ty::instance_types(self.db, self.project, actual);
         if let (Some(w), Some(f)) = (&wanted.of, &found.of)
             && w != f
@@ -321,8 +331,9 @@ impl Engine<'_> {
                     formal.key.name
                 ),
             );
-        } else if wanted.of.is_some() && found.of.is_none() && !found.formals.is_empty() {
-            // An uninstantiated package itself.
+        } else if wanted.of.is_some() && found.of.is_none() && plain {
+            // A package that is not an instance, the uninstantiated package
+            // itself included.
             self.issue(
                 code::GENERIC_ACTUAL,
                 x,
@@ -481,7 +492,7 @@ impl Engine<'_> {
                     }
                 }
                 Def::Implicit(k) => {
-                    let t = ty::Ty::Decl(k.clone());
+                    let t = ty::implicit_type(self.db, self.project, k);
                     let ops = ty::implicit_ops(self.db, self.project, &t);
                     for (i, op) in ops.iter().enumerate() {
                         if op.name == *name {

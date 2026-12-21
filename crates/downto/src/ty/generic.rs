@@ -282,7 +282,9 @@ pub(super) fn actuals_of(t: &mut Typer<'_>, site: &Container) -> Option<Instance
 
 /// The uninstantiated subprogram a subprogram instantiation names: the one
 /// candidate with a generic list and no generic map, or the one its
-/// signature matches (LRM 4.4).
+/// signature matches (LRM 4.4). When the name denotes only ordinary
+/// subprograms, the first of them, so that the instantiation reports it is
+/// not uninstantiated (DT0354).
 fn uninstantiated_subprogram(
     t: &mut Typer<'_>,
     name: ExprId,
@@ -293,13 +295,34 @@ fn uninstantiated_subprogram(
         Some(Res::Overloaded(ds)) => ds.to_vec(),
         _ => return None,
     };
-    let mut found: Vec<DeclKey> = defs
+    let subprograms: Vec<DeclKey> = defs
         .into_iter()
         .filter_map(|d| match d {
-            Def::Decl(k) if is_uninstantiated_subprogram(t.db(), &k) => Some(k),
+            Def::Decl(k)
+                if matches!(
+                    crate::resolve::decl_kind_query(
+                        t.db(),
+                        k.arena.unit().file,
+                        k.uninstantiated()
+                    ),
+                    Some(DeclKind::Subprogram { .. })
+                ) =>
+            {
+                Some(k)
+            }
             _ => None,
         })
         .collect();
+    let mut found: Vec<DeclKey> = subprograms
+        .iter()
+        .filter(|k| is_uninstantiated_subprogram(t.db(), k))
+        .cloned()
+        .collect();
+    // A name of ordinary subprograms only: the instantiation is checked
+    // against the first, which has no generics to instantiate (LRM 4.4).
+    if found.is_empty() {
+        return subprograms.into_iter().next();
+    }
     if found.len() > 1
         && let Some(sig) = signature
     {
@@ -462,7 +485,7 @@ pub(super) fn subprogram_instance(t: &mut Typer<'_>, d: DeclId) -> DeclTy {
     let Some(types) = actuals_of(t, &Container::Decl(key)) else {
         return DeclTy::Untyped(Untyped::Unresolved);
     };
-    let Some(Uninstantiated::Subprogram(target)) = &types.of else {
+    let Some(Uninstantiated::Subprogram(target)) = types.of.clone() else {
         return DeclTy::Untyped(Untyped::Unresolved);
     };
     if types
@@ -472,10 +495,17 @@ pub(super) fn subprogram_instance(t: &mut Typer<'_>, d: DeclId) -> DeclTy {
     {
         return DeclTy::Untyped(Untyped::Generic);
     }
-    match t.type_of(target) {
-        DeclTy::Subprogram(mut p) => {
-            Subst::mapped(Arc::new(types)).profile(&mut p);
-            DeclTy::Subprogram(p)
+    // The generics of the subprogram are substituted first, then those of
+    // the package instance it is declared in, if any.
+    let (db, project) = (t.db(), t.project());
+    match t.type_of(&target.uninstantiated()) {
+        DeclTy::Subprogram(p) => {
+            let mut out = DeclTy::Subprogram(p);
+            Subst::mapped(db, project, Arc::new(types)).decl_ty(&mut out);
+            if target.instance.is_some() {
+                seen_through(db, project, &mut out, &target);
+            }
+            out
         }
         DeclTy::Untyped(u) => DeclTy::Untyped(u),
         _ => DeclTy::Untyped(Untyped::Unresolved),
@@ -502,9 +532,13 @@ pub fn formal_type(db: &dyn Db, project: Project, site: &Container, formal: &Dec
             };
             super::decl_type(db, project, &key)
         }
-        Some(Uninstantiated::Subprogram(_)) => {
+        Some(Uninstantiated::Subprogram(target)) => {
+            let target = target.clone();
             let mut t = super::decl_type(db, project, &formal.uninstantiated());
-            Subst::mapped(types).decl_ty(&mut t);
+            Subst::mapped(db, project, types).decl_ty(&mut t);
+            if target.instance.is_some() {
+                seen_through(db, project, &mut t, &target);
+            }
             t
         }
         None => DeclTy::Untyped(Untyped::Unresolved),
@@ -520,7 +554,9 @@ pub(super) fn seen_through(db: &dyn Db, project: Project, t: &mut DeclTy, seen: 
 }
 
 /// A substitution of generics by actuals.
-pub(crate) struct Subst {
+pub(crate) struct Subst<'a> {
+    db: &'a dyn Db,
+    project: Project,
     /// The instance the declarations of the uninstantiated package are
     /// seen through, the package's arena and its region path there. None
     /// for a subprogram instance, whose profile alone is substituted.
@@ -528,20 +564,24 @@ pub(crate) struct Subst {
     actuals: Arc<InstanceTypes>,
 }
 
-impl Subst {
-    fn through(db: &dyn Db, project: Project, seen: &DeclKey) -> Option<Self> {
+impl<'a> Subst<'a> {
+    fn through(db: &'a dyn Db, project: Project, seen: &DeclKey) -> Option<Self> {
         let instance = seen.instance.clone()?;
         let depth = (instance.depth as usize).min(seen.region.len());
         let prefix: Arc<[RegionSeg]> = Arc::from(&seen.region[..depth]);
         let actuals = instance_types(db, project, instance.container.clone());
         Some(Self {
+            db,
+            project,
             mark: Some((instance, seen.arena, prefix)),
             actuals,
         })
     }
 
-    fn mapped(actuals: Arc<InstanceTypes>) -> Self {
+    fn mapped(db: &'a dyn Db, project: Project, actuals: Arc<InstanceTypes>) -> Self {
         Self {
+            db,
+            project,
             mark: None,
             actuals,
         }
@@ -606,33 +646,58 @@ impl Subst {
         Container::Decl(c)
     }
 
+    /// The actual subtype a generic type `k` denotes in this substitution:
+    /// a generic of the uninstantiated unit, or, once `key` has carried it
+    /// to another instance, a generic type of that instance, as the
+    /// generic types of an interface package are those of its actual
+    /// (LRM 6.5.3, 6.5.5). `k` is rewritten by `key` otherwise.
+    fn generic(&self, k: &mut DeclKey) -> Option<Subtype> {
+        if let Some(Actual::Type(a)) = self.actual(k) {
+            return Some((**a).clone());
+        }
+        self.key(k);
+        let instance = k.instance.as_ref()?;
+        let base = k.uninstantiated();
+        if crate::resolve::decl_kind_query(self.db, base.arena.unit().file, base.clone())
+            != Some(DeclKind::InterfaceType)
+        {
+            return None;
+        }
+        match instance_types(self.db, self.project, instance.container.clone()).actual(&base) {
+            Some(Actual::Type(a)) => Some((**a).clone()),
+            _ => None,
+        }
+    }
+
     fn ty(&self, t: &mut Ty) {
-        if let Ty::Decl(k) = t {
-            if let Some(Actual::Type(s)) = self.actual(k) {
-                *t = s.base.clone();
-            } else {
-                self.key(k);
-            }
+        if let Ty::Decl(k) = t
+            && let Some(a) = self.generic(k)
+        {
+            *t = a.base;
         }
     }
 
     fn subtype(&self, s: &mut Subtype) {
-        if let Ty::Decl(k) = &s.base
-            && let Some(Actual::Type(a)) = self.actual(k)
-        {
+        let generic = match &s.base {
+            Ty::Decl(k) => Some(k.clone()),
+            _ => None,
+        };
+        let actual = match &mut s.base {
+            Ty::Decl(k) => self.generic(k),
+            _ => None,
+        };
+        if let Some(a) = actual {
             // A generic type takes no constraint or resolution (LRM 6.3):
-            // the subtype is the actual's. A subtype declared of it keeps
-            // its own mark.
-            let generic = k.clone();
-            let mark = s.mark.take().filter(|m| *m != generic);
-            *s = (**a).clone();
+            // the subtype is the actual's, its constraint included. A
+            // subtype declared of it keeps its own mark.
+            let mark = s.mark.take().filter(|m| Some(m) != generic.as_ref());
+            *s = a;
             if let Some(mut m) = mark {
                 self.key(&mut m);
                 s.mark = Some(m);
             }
             return;
         }
-        self.ty(&mut s.base);
         if let Some(m) = &mut s.mark {
             self.key(m);
         }
@@ -665,10 +730,9 @@ impl Subst {
     fn overload(&self, o: &mut Overload) {
         match o {
             Overload::Decl(k) => self.key(k),
-            // The predefined operations of a generic type stay those of the
-            // interface type: its `=` and `/=` (LRM 6.5.3).
-            Overload::Implicit(Ty::Decl(k), _) => self.key(k),
-            Overload::Implicit(..) => {}
+            // The predefined `=` and `/=` of a generic type are those of
+            // its actual in the instance (LRM 6.5.3).
+            Overload::Implicit(t, _) => self.ty(t),
         }
     }
 

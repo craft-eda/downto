@@ -803,7 +803,7 @@ impl<'a> Engine<'a> {
             match d {
                 Def::Decl(k) => out.push(Overload::Decl(k.clone())),
                 Def::Implicit(k) => {
-                    let t = Ty::Decl(k.clone());
+                    let t = ty::implicit_type(self.db, self.project, k);
                     for (i, op) in ty::implicit_ops(self.db, self.project, &t)
                         .iter()
                         .enumerate()

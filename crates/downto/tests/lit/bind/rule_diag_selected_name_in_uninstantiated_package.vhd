@@ -1,6 +1,6 @@
--- Items declared in an uninstantiated package cannot be made visible
--- outside the package (LRM 4.7), so work.gp.size in an entity names
--- nothing. NVC and GHDL reject it.
+-- Nothing declared in an uninstantiated package is visible beyond the
+-- package itself (LRM 4.7), so work.gp.size in an entity names nothing.
+-- NVC and GHDL reject it.
 -- RUN: not downto bind t.vhd 2>&1 | FileCheck %s
 -- CHECK: 280..282 gp -> work.gp@package
 -- CHECK-NEXT: 283..287 size -> unresolved

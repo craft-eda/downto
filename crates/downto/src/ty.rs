@@ -33,14 +33,15 @@ mod narrow;
 mod report;
 
 pub use arena::{
-    ArenaTypes, At, Issue, arena_types, arena_types_query, decl_type, decl_type_query, type_def,
+    ArenaIndex, ArenaTypes, At, Issue, arena_index_query, arena_types, arena_types_query,
+    decl_type, decl_type_query, type_def,
 };
 pub use generic::{
     Actual, Formal, InstanceTypes, Uninstantiated, formal_type, generics, instance_types,
     instance_types_query, instantiated_subprogram, is_uninstantiated_subprogram,
 };
 pub use hiding::{Entry, Hidden, Overloads, hide_by_profile, hide_by_profile_query, overloads_at};
-pub use implicit::{implicit_ops, implicit_ops_query, op_profile};
+pub use implicit::{implicit_ops, implicit_ops_query, implicit_type, op_profile};
 pub use lang::{Lang, LangItems, lang_items_query};
 pub use model::{
     AliasTy, Candidate, Class, ConstraintShape, DeclTy, ImplicitOp, Index, OpParam, Overload,

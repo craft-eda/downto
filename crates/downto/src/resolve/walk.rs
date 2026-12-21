@@ -1,6 +1,6 @@
 //! Resolution of every name use of a unit's declarations and of each body.
 use super::data::{Exprs, Items, exprs, items, name_path, stub, unit_kind};
-use super::imports::{conflict_message, region_imports, uninstantiated_unit};
+use super::imports::{conflict_message, region_imports, uninstantiated_decl, uninstantiated_unit};
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
 };
@@ -2560,17 +2560,17 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Whether `defs` is an uninstantiated package unit other than the one
-    /// being resolved or the package of its body (LRM 4.7).
+    /// Whether `defs` is an uninstantiated package, a unit or one declared
+    /// in another package, selected from outside the design unit that
+    /// declares it (LRM 4.7). Within that unit the place is not checked.
     fn outside_uninstantiated(&self, defs: &[Def]) -> bool {
-        let [Def::Unit(u)] = defs else {
-            return false;
+        let unit = match defs {
+            [Def::Unit(u)] if uninstantiated_unit(self.db, *u) => *u,
+            [Def::Decl(k)] if uninstantiated_decl(self.db, k) => k.arena.unit(),
+            _ => return false,
         };
-        if !uninstantiated_unit(self.db, *u) {
-            return false;
-        }
         let (Some(target), Some(here)) = (
-            super::unit_id(self.db, *u),
+            super::unit_id(self.db, unit),
             super::unit_id(self.db, self.arena.unit()),
         ) else {
             return false;

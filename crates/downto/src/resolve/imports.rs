@@ -179,6 +179,21 @@ pub(super) fn uninstantiated_unit(db: &dyn Db, u: crate::index::UnitSource) -> b
             .has_generic_map(ItemTree::ROOT)
 }
 
+/// Whether a package declared in another region is uninstantiated: it has
+/// a generic list and no generic map (LRM 4.7).
+pub(super) fn uninstantiated_decl(db: &dyn Db, k: &super::DeclKey) -> bool {
+    let base = k.uninstantiated();
+    let t = table(db, base.arena);
+    let it = items(db, base.arena);
+    let Some(d) = t.find(&base) else {
+        return false;
+    };
+    let tree = it.tree();
+    let decl = tree.decl(d);
+    matches!(decl.kind, DeclKind::Package { generic: true })
+        && decl.region.is_some_and(|r| !tree.has_generic_map(r))
+}
+
 /// Whether a package has a generic list.
 fn generic_package(db: &dyn Db, c: &Container) -> bool {
     match c {

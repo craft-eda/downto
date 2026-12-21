@@ -24,7 +24,7 @@ use crate::resolve::{
     self, Arena, DeclKey, Def, Res, Site, Table, resolve_body_query, resolve_unit_query,
     table_query,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Where a typing diagnostic points.
@@ -77,6 +77,62 @@ pub fn arena_types(db: &dyn Db, project: Project, arena: Arena) -> Arc<ArenaType
     arena_types_query(db, project, file, ast, key)
 }
 
+/// What typing reads of an arena besides its declarations: the resolution
+/// of each expression and the incomplete type declarations, by the key of
+/// the type they declare. Indexed once per arena, so every typer opened
+/// over the arena, one per instantiation in it, shares it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ArenaIndex {
+    res: HashMap<ExprId, Res>,
+    incompletes: HashMap<DeclKey, DeclId>,
+}
+
+#[salsa::tracked(returns(clone))]
+pub fn arena_index_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> Arc<ArenaIndex> {
+    db.note_execution("arena_index");
+    let arena = join(file, unit_ast, key);
+    let resolved = match arena {
+        Arena::Unit(u) => resolve_unit_query(db, project, u.file, u.ast),
+        Arena::Body(_) => resolve_body_query(
+            db,
+            project,
+            file,
+            unit_ast,
+            key.unwrap_or(BodyKey::Concurrent),
+        ),
+    };
+    let mut res = HashMap::new();
+    for u in &resolved.uses {
+        if let Site::Expr(a, e) = &u.site
+            && *a == arena
+        {
+            res.insert(*e, u.res.clone());
+        }
+    }
+    let table = table(db, arena);
+    let mut incompletes = HashMap::new();
+    let mut scan = |tree: &ItemTree| {
+        for (i, decl) in tree.decls.iter().enumerate() {
+            if matches!(decl.kind, DeclKind::Type(crate::hir::TypeKind::Incomplete))
+                && let Some(k) = table.key(DeclId(i as u32))
+            {
+                incompletes.entry(k.clone()).or_insert(DeclId(i as u32));
+            }
+        }
+    };
+    match arena {
+        Arena::Unit(u) => scan(&hir::item_tree(db, u)),
+        Arena::Body(b) => scan(&hir::body(db, b).locals),
+    }
+    Arc::new(ArenaIndex { res, incompletes })
+}
+
 pub(crate) fn table(db: &dyn Db, arena: Arena) -> Arc<Table> {
     let (file, ast, key) = split(arena);
     table_query(db, file, ast, key)
@@ -97,11 +153,7 @@ pub fn arena_types_query(
         t.get(DeclId(i as u32));
     }
     Arc::new(ArenaTypes {
-        decls: t
-            .out
-            .into_iter()
-            .map(|d| d.unwrap_or(DeclTy::Untyped(Untyped::Cycle)))
-            .collect(),
+        decls: t.out.into_dense(),
         issues: t.issues,
     })
 }
@@ -202,75 +254,44 @@ pub(crate) struct Typer<'a> {
     arena: Arena,
     holder: Holder,
     table: Arc<Table>,
-    res: HashMap<ExprId, Res>,
+    index: Arc<ArenaIndex>,
     lang: Arc<LangItems>,
-    out: Vec<Option<DeclTy>>,
-    busy: Vec<bool>,
+    out: Memo,
     issues: Vec<Issue>,
     /// The declaration being typed, innermost first.
     current: Option<DeclId>,
-    /// The incomplete type declarations of this arena, by the key of the
-    /// type they declare with their full declaration.
-    incompletes: HashMap<DeclKey, DeclId>,
 }
 
 impl<'a> Typer<'a> {
     fn new(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
-        let (holder, resolved) = match arena {
-            Arena::Unit(u) => (
-                Holder::Unit(hir::item_tree(db, u), hir::decl_exprs(db, u)),
-                resolve_unit_query(db, project, u.file, u.ast),
-            ),
-            Arena::Body(b) => {
-                let (file, ast, key) = split(arena);
-                (
-                    Holder::Body(hir::body(db, b)),
-                    resolve_body_query(db, project, file, ast, key.unwrap_or(BodyKey::Concurrent)),
-                )
-            }
+        let mut t = Self::open(db, project, arena);
+        let n = t.tree().decls.len();
+        t.out = Memo::Dense(vec![None; n], vec![false; n]);
+        t
+    }
+
+    // For generic substitution: an arena's instantiations typed on their own.
+
+    /// A typer of `arena` that types only the declarations it is asked
+    /// for: its cost does not grow with the size of the arena.
+    pub(super) fn open(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+        let holder = match arena {
+            Arena::Unit(u) => Holder::Unit(hir::item_tree(db, u), hir::decl_exprs(db, u)),
+            Arena::Body(b) => Holder::Body(hir::body(db, b)),
         };
-        let mut res = HashMap::new();
-        for u in &resolved.uses {
-            if let Site::Expr(a, e) = &u.site
-                && *a == arena
-            {
-                res.insert(*e, u.res.clone());
-            }
-        }
-        let table = table(db, arena);
-        let tree = match &holder {
-            Holder::Unit(t, _) => &**t,
-            Holder::Body(b) => &b.locals,
-        };
-        let n = tree.decls.len();
-        let mut incompletes = HashMap::new();
-        for (i, decl) in tree.decls.iter().enumerate() {
-            if matches!(decl.kind, DeclKind::Type(crate::hir::TypeKind::Incomplete))
-                && let Some(k) = table.key(DeclId(i as u32))
-            {
-                incompletes.entry(k.clone()).or_insert(DeclId(i as u32));
-            }
-        }
+        let (file, ast, key) = split(arena);
         Self {
             db,
             project,
             arena,
             holder,
-            table,
-            res,
+            table: table(db, arena),
+            index: arena_index_query(db, project, file, ast, key),
             lang: lang_items_query(db, project),
-            out: vec![None; n],
-            busy: vec![false; n],
+            out: Memo::Sparse(HashMap::new(), HashSet::new()),
             issues: Vec::new(),
             current: None,
-            incompletes,
         }
-    }
-
-    // For generic substitution: an arena's instantiations typed on their own.
-
-    pub(super) fn open(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
-        Self::new(db, project, arena)
     }
     pub(super) fn db(&self) -> &'a dyn Db {
         self.db
@@ -282,7 +303,7 @@ impl<'a> Typer<'a> {
         &self.table
     }
     pub(super) fn res_of(&self, e: ExprId) -> Option<&Res> {
-        self.res.get(&e)
+        self.index.res.get(&e)
     }
     pub(super) fn decl(&self, d: DeclId) -> &crate::hir::Decl {
         self.tree().decl(d)
@@ -350,19 +371,16 @@ impl<'a> Typer<'a> {
 
     /// The type of a declaration of this arena, computed once.
     fn get(&mut self, d: DeclId) -> DeclTy {
-        let i = d.0 as usize;
-        if let Some(Some(t)) = self.out.get(i) {
+        if let Some(t) = self.out.get(d) {
             return t.clone();
         }
-        if self.busy.get(i).copied().unwrap_or(true) {
+        if !self.out.start(d) {
             return DeclTy::Untyped(Untyped::Cycle);
         }
-        self.busy[i] = true;
         let outer = self.current.replace(d);
         let t = self.compute(d);
         self.current = outer;
-        self.busy[i] = false;
-        self.out[i] = Some(t.clone());
+        self.out.finish(d, t.clone());
         t
     }
 
@@ -543,7 +561,7 @@ impl<'a> Typer<'a> {
             Expr::Name(_) => e,
             _ => return,
         };
-        let Some(Res::Def(Def::Decl(k))) = self.res.get(&unit).cloned() else {
+        let Some(Res::Def(Def::Decl(k))) = self.index.res.get(&unit).cloned() else {
             return;
         };
         let theirs = match self.of_key(&k) {
@@ -829,7 +847,7 @@ impl<'a> Typer<'a> {
             }
             Expr::Qualified { mark, .. } => self.mark(mark).ok().map(|s| vec![s.base]),
             Expr::Name(_) | Expr::Selected { .. } | Expr::Literal(Literal::Char(_)) => {
-                let res = self.res.get(&e).cloned()?;
+                let res = self.index.res.get(&e).cloned()?;
                 let defs: Vec<Def> = match res {
                     Res::Def(d) => vec![d],
                     Res::Overloaded(ds) => ds.to_vec(),
@@ -884,7 +902,7 @@ impl<'a> Typer<'a> {
                         _ => None,
                     };
                 }
-                match self.res.get(&prefix).cloned() {
+                match self.index.res.get(&prefix).cloned() {
                     Some(Res::Def(Def::Decl(k))) if self.is_type_like(&k) => {
                         self.mark(prefix).ok().map(|s| vec![s.base])
                     }
@@ -941,7 +959,8 @@ impl<'a> Typer<'a> {
                 }
                 Def::Implicit(k) => {
                     let lang = self.lang.clone();
-                    for op in implicit::ops(self, &lang, &Ty::Decl(k.clone())) {
+                    let ty = implicit::implicit_type(self.db(), self.project(), k);
+                    for op in implicit::ops(self, &lang, &ty) {
                         if Some(&op.name) == name.as_ref()
                             && let Some(r) = op.result.clone()
                         {
@@ -997,7 +1016,7 @@ impl<'a> Typer<'a> {
     /// The subtype of the prefix of an attribute: the subtype a type mark
     /// denotes, or the subtype of an object.
     fn prefix_subtype(&mut self, prefix: ExprId) -> Option<Subtype> {
-        let Some(Res::Def(Def::Decl(k))) = self.res.get(&prefix).cloned() else {
+        let Some(Res::Def(Def::Decl(k))) = self.index.res.get(&prefix).cloned() else {
             return self.object_subtype(prefix, 0);
         };
         if self.denotes_type(&k)
@@ -1035,7 +1054,7 @@ impl<'a> Typer<'a> {
             Expr::Paren(x) => self.discrete_or_range(x),
             Expr::Subtype(_) => self.indication(e, Place::Plain).ok(),
             Expr::Name(_) | Expr::Selected { .. } => {
-                let Some(Res::Def(Def::Decl(k))) = self.res.get(&e).cloned() else {
+                let Some(Res::Def(Def::Decl(k))) = self.index.res.get(&e).cloned() else {
                     return None;
                 };
                 if self.denotes_type(&k) {
@@ -1134,7 +1153,7 @@ impl<'a> Typer<'a> {
     /// The subtype a type mark denotes.
     fn mark(&mut self, e: ExprId) -> Result<Subtype, Untyped> {
         match self.expr(e) {
-            Expr::Name(_) | Expr::Selected { .. } => match self.res.get(&e).cloned() {
+            Expr::Name(_) | Expr::Selected { .. } => match self.index.res.get(&e).cloned() {
                 Some(Res::Def(Def::Decl(k))) => self.named(&k, e),
                 Some(Res::Overloaded(defs)) => {
                     let types: Vec<DeclKey> = defs
@@ -1247,7 +1266,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         if k.arena == self.arena {
-            return self.incompletes.contains_key(k)
+            return self.index.incompletes.contains_key(k)
                 && self.table.find(k).is_none_or(|full| here < full);
         }
         // Inside a subprogram body declared, directly or through other
@@ -1667,7 +1686,7 @@ impl<'a> Typer<'a> {
     fn resolution(&mut self, r: &Resolution, target: &Ty, at: ExprId) -> Option<ResolutionInd> {
         match r {
             Resolution::Function(e) => {
-                let defs: Vec<Def> = match self.res.get(e).cloned()? {
+                let defs: Vec<Def> = match self.index.res.get(e).cloned()? {
                     Res::Def(d) => vec![d],
                     Res::Overloaded(ds) => ds.to_vec(),
                     _ => return None,
@@ -1988,7 +2007,7 @@ impl<'a> Typer<'a> {
         else {
             return DeclTy::Untyped(Untyped::Missing);
         };
-        let res = self.res.get(&target).cloned();
+        let res = self.index.res.get(&target).cloned();
         if let Some(sig) = signature {
             return self.subprogram_alias(d, target, res, &sig);
         }
@@ -2207,7 +2226,7 @@ impl<'a> Typer<'a> {
                 "transaction" => Some(Subtype::of(self.lang_ty(Lang::Bit))),
                 _ => None,
             },
-            Expr::Name(_) => match self.res.get(&e).cloned()? {
+            Expr::Name(_) => match self.index.res.get(&e).cloned()? {
                 Res::Def(Def::Decl(k)) => match self.of_key(&k) {
                     DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s)) => Some(s),
                     _ => None,
@@ -2218,7 +2237,7 @@ impl<'a> Typer<'a> {
                 prefix,
                 suffix: Some(n),
                 all: false,
-            } => match self.res.get(&e).cloned()? {
+            } => match self.index.res.get(&e).cloned()? {
                 Res::Def(Def::Decl(k)) => match self.of_key(&k) {
                     DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s)) => Some(s),
                     _ => None,
@@ -2256,7 +2275,7 @@ impl<'a> Typer<'a> {
                                 ..
                             } => matches!(d.as_str(), "range" | "reverse_range"),
                             Expr::Name(_) | Expr::Selected { .. } => {
-                                matches!(self.res.get(x), Some(Res::Def(Def::Decl(k))) if self.is_type_like(k))
+                                matches!(self.index.res.get(x), Some(Res::Def(Def::Decl(k))) if self.is_type_like(k))
                             }
                             _ => false,
                         },
@@ -2338,7 +2357,7 @@ impl<'a> Typer<'a> {
                     _ => {}
                 },
                 Def::Implicit(k) => {
-                    let ty = Ty::Decl(k.clone());
+                    let ty = implicit::implicit_type(self.db(), self.project(), k);
                     let lang = self.lang.clone();
                     let ops = implicit::ops(self, &lang, &ty);
                     for (i, op) in ops.iter().enumerate() {
@@ -2382,5 +2401,61 @@ fn plural(n: usize, word: &str) -> String {
         word.to_owned()
     } else {
         format!("{word}s")
+    }
+}
+
+/// The declaration types a typer has computed: for every declaration of
+/// the arena when it types the whole arena, or only for those asked for
+/// when it was opened for an instantiation.
+enum Memo {
+    Dense(Vec<Option<DeclTy>>, Vec<bool>),
+    Sparse(HashMap<DeclId, DeclTy>, HashSet<DeclId>),
+}
+
+impl Memo {
+    fn get(&self, d: DeclId) -> Option<&DeclTy> {
+        match self {
+            Memo::Dense(out, _) => out.get(d.0 as usize).and_then(Option::as_ref),
+            Memo::Sparse(out, _) => out.get(&d),
+        }
+    }
+
+    /// Mark `d` as being computed; false if it already is, or is not a
+    /// declaration of the arena.
+    fn start(&mut self, d: DeclId) -> bool {
+        match self {
+            Memo::Dense(_, busy) => match busy.get_mut(d.0 as usize) {
+                Some(b) if !*b => {
+                    *b = true;
+                    true
+                }
+                _ => false,
+            },
+            Memo::Sparse(_, busy) => busy.insert(d),
+        }
+    }
+
+    fn finish(&mut self, d: DeclId, t: DeclTy) {
+        match self {
+            Memo::Dense(out, busy) => {
+                let i = d.0 as usize;
+                busy[i] = false;
+                out[i] = Some(t);
+            }
+            Memo::Sparse(out, busy) => {
+                busy.remove(&d);
+                out.insert(d, t);
+            }
+        }
+    }
+
+    fn into_dense(self) -> Vec<DeclTy> {
+        match self {
+            Memo::Dense(out, _) => out
+                .into_iter()
+                .map(|d| d.unwrap_or(DeclTy::Untyped(Untyped::Cycle)))
+                .collect(),
+            Memo::Sparse(..) => Vec::new(),
+        }
     }
 }
