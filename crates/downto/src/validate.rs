@@ -202,7 +202,8 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                     );
                     d.severity = issue.severity;
                     if let Some((at, loc)) = issue.related {
-                        // Where in the called body evaluation stopped.
+                        // Where in the called body evaluation stopped, or a
+                        // warning that let it continue was raised.
                         let m = source_map(db, at);
                         let node = match loc {
                             eval::Loc::Expr(x) => m.expr_node(x),
@@ -218,7 +219,12 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                                     source: source.id(db),
                                     range: s..e,
                                 },
-                                "evaluation stopped here".to_owned(),
+                                if issue.severity == crate::eval::Severity::Warning {
+                                    "reported here"
+                                } else {
+                                    "evaluation stopped here"
+                                }
+                                .to_owned(),
                             ));
                         }
                     }

@@ -35,7 +35,7 @@ pub mod code {
     pub const INDEX: &str = "DT0406";
     /// An assertion violation or report of severity FAILURE during an
     /// interpreted call.
-    pub const FAILURE: &str = "DT0407";
+    pub const FAILURE: &str = "DT0411";
     /// A warning: an interpreted call stopped at a limit.
     pub const LIMIT: &str = "DT0408";
     /// A function that completed without a return statement.
@@ -43,6 +43,20 @@ pub mod code {
     /// Subaggregates of a multidimensional aggregate with different index
     /// ranges.
     pub const BOUNDS: &str = "DT0410";
+    /// A warning: an assertion violation or report of severity ERROR
+    /// during an interpreted call.
+    pub const ERROR_REPORT: &str = "DT0412";
+    /// A call of a subprogram whose body is certainly not elaborated yet.
+    pub const EARLY: &str = "DT0413";
+    /// An index of an array aggregate given by no choice or by more than
+    /// one.
+    pub const COVERAGE: &str = "DT0414";
+    /// A choice, or a positional element, outside the index range that the
+    /// context gives an aggregate with others.
+    pub const OUTSIDE: &str = "DT0415";
+    /// A range choice whose direction differs from the direction of the
+    /// aggregate's index range.
+    pub const DIRECTION: &str = "DT0416";
 }
 
 impl Fault {

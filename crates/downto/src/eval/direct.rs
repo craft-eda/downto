@@ -115,6 +115,9 @@ pub(crate) struct Cx {
     infer: Arc<Inferred>,
     res: FastMap<ExprId, Res>,
     table: Arc<Table>,
+    /// Expressions at which typing reported an aggregate or record element
+    /// error (DT0319, DT0316): their aggregates have no value.
+    pub(super) bad_aggregates: crate::base::FastSet<ExprId>,
 }
 
 impl Cx {
@@ -132,6 +135,14 @@ impl Cx {
         for (e, k) in &infer.choices {
             res.insert(*e, Res::Def(Def::Decl(k.clone())));
         }
+        let bad_aggregates = infer
+            .issues
+            .iter()
+            .filter(|i| {
+                i.code == crate::infer::code::AGGREGATE || i.code == crate::infer::code::NO_ELEMENT
+            })
+            .map(|i| i.expr)
+            .collect();
         let (file, ast, key) = crate::infer::split(arena);
         Self {
             arena,
@@ -139,6 +150,7 @@ impl Cx {
             infer,
             res,
             table: table_query(db, file, ast, key),
+            bad_aggregates,
         }
     }
 
@@ -341,6 +353,14 @@ impl<'a> Ev<'a> {
                 related: at.map(|l| (self.cx.arena, l)),
             },
         };
+        // A warning in a loop or a body called many times is said once.
+        if self
+            .issues
+            .iter()
+            .any(|i| i.code == issue.code && i.expr == issue.expr && i.message == issue.message)
+        {
+            return;
+        }
         self.issues.push(issue);
     }
 
@@ -2502,7 +2522,7 @@ impl<'a> Ev<'a> {
         }
     }
 
-    fn show_range(&mut self, r: &Range, ty: &Ty) -> R<String> {
+    pub(super) fn show_range(&mut self, r: &Range, ty: &Ty) -> R<String> {
         Ok(format!(
             "{} {} {}",
             self.show_num(r.left, ty)?,

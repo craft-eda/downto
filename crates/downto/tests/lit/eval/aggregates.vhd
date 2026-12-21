@@ -8,7 +8,10 @@
 -- the aggregate type. Multidimensional aggregates are written as
 -- subaggregates, or as strings for the last dimension. An aggregate as an
 -- element of an array of composites is typed as an element (decision
--- 0020). NVC 1.23.1 and GHDL 6.1.0 give the same values and bounds.
+-- 0020). A record others gives only the elements not named before it, and
+-- an element aggregate with others takes the element subtype of a
+-- constrained record as its context. NVC 1.23.1 and GHDL 6.1.0 give the
+-- same values and bounds.
 -- RUN: downto eval t.vhd | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT:   constant work.p.r_pos = (a => 3, b => "1010" (3 downto 0), c => true)
@@ -42,6 +45,9 @@
 -- CHECK-NEXT:   type work.p.bv_vec = array (0 to 1)
 -- CHECK-NEXT:   constant work.p.bvv = ("1111" (3 downto 0), "1111" (3 downto 0)) (0 to 1)
 -- CHECK-NEXT:   constant work.p.q = "111" (0 to 2)
+-- CHECK-NEXT: work.r package t.vhd
+-- CHECK-NEXT:   constant work.r.named_others = (a => 1, b => 0)
+-- CHECK-NEXT:   constant work.r.hinted = (f => "1111" (3 downto 0))
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is
@@ -84,4 +90,15 @@ package p is
   type bv_vec is array (0 to 1) of bit_vector(3 downto 0);
   constant bvv : bv_vec := (others => (others => '1'));
   constant q : bit_vector := bit_vector'(2 downto 0 => '1');
+end package;
+package r is
+  type pair is record
+    a, b : integer;
+  end record;
+  constant named_others : pair := (a => 1, others => 0);
+  type word is record
+    f : bit_vector;
+  end record;
+  subtype word4 is word(f(3 downto 0));
+  constant hinted : word4 := (f => (others => '1'));
 end package;

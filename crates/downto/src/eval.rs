@@ -78,6 +78,11 @@ pub enum Why {
     /// elaborated after the declaration being evaluated (LRM 14.4.1,
     /// 14.4.2.1).
     Order,
+    /// A call whose writable actuals denote the same object or overlapping
+    /// parts of one, or one that the called body also reaches through an
+    /// enclosing frame: copy-back order and the passing mechanism decide
+    /// the result (LRM 4.2.2.2, notes 1 and 2).
+    Overlap,
 }
 
 impl Why {
@@ -100,6 +105,7 @@ impl Why {
             Why::Protected => "protected",
             Why::Limit => "limit",
             Why::Order => "order",
+            Why::Overlap => "overlap",
         }
     }
 }

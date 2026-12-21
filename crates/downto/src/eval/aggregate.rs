@@ -55,6 +55,8 @@ struct Span {
     count: usize,
     part: usize,
     from: usize,
+    /// The choice, or the positional value, that gives these positions.
+    at: ExprId,
 }
 
 impl Ev<'_> {
@@ -94,6 +96,20 @@ impl Ev<'_> {
         ty: &Ty,
         hint: Option<&Sub>,
     ) -> R<Value> {
+        // Typing already reported this aggregate, one of its choices or an
+        // association that names no element: it has no value.
+        if !self.cx.bad_aggregates.is_empty() {
+            let bad = |x: &ExprId| self.cx.bad_aggregates.contains(x);
+            let choice_bad = list.iter().any(|a| {
+                a.choices.iter().flatten().any(|c| match c {
+                    Choice::Expr(x) => bad(x),
+                    _ => false,
+                })
+            });
+            if bad(&e) || choice_bad {
+                return Err(Stop::Failed);
+            }
+        }
         let first = self.info(ty)?.first.clone();
         match first {
             Some(Sub::Record(r)) => {
@@ -202,7 +218,7 @@ impl Ev<'_> {
         let mut parts: Vec<Part> = Vec::new();
         // Per association: its part, how many positions it covers if it is
         // positional, and its choices.
-        let mut positional: Vec<(usize, usize)> = Vec::new();
+        let mut positional: Vec<(usize, usize, ExprId)> = Vec::new();
         let mut named: Vec<(usize, ExprId, ChoiceVal)> = Vec::new();
         let mut others: Option<&ElementAssoc> = None;
         let mut inner: Option<Vec<Bounds>> = None;
@@ -243,7 +259,7 @@ impl Ev<'_> {
             };
             parts.push(part);
             match &assoc.choices {
-                None => positional.push((p, count)),
+                None => positional.push((p, count, assoc.value)),
                 Some(choices) => {
                     for c in choices {
                         let Choice::Expr(x) = c else {
@@ -283,7 +299,7 @@ impl Ev<'_> {
             };
             b
         } else if named.is_empty() {
-            let count: usize = positional.iter().map(|(_, c)| c).sum();
+            let count: usize = positional.iter().map(|(_, c, _)| c).sum();
             let (left, dir) = match here {
                 Some(b) => (b.left, b.dir),
                 None => (s_left, idx.range.dir),
@@ -363,21 +379,64 @@ impl Ev<'_> {
             }
         }
         let len = usize::try_from(bounds.len()).map_err(|_| Stop::NotStatic(Why::Limit))?;
+        // A range choice whose value has the type of the aggregate takes
+        // the direction the context gives, and every other range choice
+        // takes the direction of such a choice (LRM 9.3.3.3).
+        let mut whole_dir: Option<Dir> = None;
+        for (p, x, cv) in &named {
+            if let (ChoiceVal::Range(r), Part::Run(_)) = (cv, &parts[*p]) {
+                if let Some(h) = here
+                    && r.dir != h.dir
+                {
+                    let msg = format!(
+                        "range choice {} runs {}, but the index range that the context gives the aggregate runs {}",
+                        self.show_range(r, &idx.ty)?,
+                        r.dir.word(),
+                        h.dir.word()
+                    );
+                    return self.fail(*x, Fault::new(code::DIRECTION, msg));
+                }
+                whole_dir.get_or_insert(r.dir);
+            }
+        }
+        if let Some(d) = whole_dir {
+            for (_, x, cv) in &named {
+                if let ChoiceVal::Range(r) = cv
+                    && r.dir != d
+                {
+                    let msg = format!(
+                        "range choice {} runs {}, but a range choice whose value has the type of the aggregate runs {}",
+                        self.show_range(r, &idx.ty)?,
+                        r.dir.word(),
+                        d.word()
+                    );
+                    return self.fail(*x, Fault::new(code::DIRECTION, msg));
+                }
+            }
+        }
         // Positions covered by positional associations, then by choices.
         let mut at = 0usize;
-        for (p, count) in &positional {
+        let total: usize = positional.iter().map(|(_, c, _)| c).sum();
+        for (p, count, x) in &positional {
+            if at + count > len {
+                let msg = format!(
+                    "the aggregate has {total} positional elements, but the index range {} {} {} that the context gives it holds {len}",
+                    self.show(&Value::Int(bounds.left), &idx.ty)?,
+                    bounds.dir.word(),
+                    self.show(&Value::Int(bounds.right), &idx.ty)?
+                );
+                return self.fail(*x, Fault::new(code::OUTSIDE, msg));
+            }
             spans.push(Span {
                 start: at,
                 count: *count,
                 part: *p,
                 from: 0,
+                at: *x,
             });
             at += count;
         }
-        if at > len {
-            return Err(Stop::NotStatic(Why::Aggregate));
-        }
-        for (p, _, cv) in &named {
+        for (p, x, cv) in &named {
             let (lo, hi) = match cv {
                 ChoiceVal::Value(v) => {
                     let i = v.int().ok_or(Stop::NotStatic(Why::Typing))?;
@@ -385,14 +444,21 @@ impl Ev<'_> {
                 }
                 ChoiceVal::Range(r) => {
                     let b = r.bounds().ok_or(Stop::NotStatic(Why::Typing))?;
-                    if matches!(parts[*p], Part::Run(_)) && b.dir != bounds.dir {
-                        return Err(Stop::NotStatic(Why::Aggregate));
-                    }
                     (b.low(), b.high())
                 }
             };
             let (Some(o1), Some(o2)) = (bounds.offset(lo), bounds.offset(hi)) else {
-                return Err(Stop::NotStatic(Why::Aggregate));
+                // Only an index range from the context can leave out a
+                // choice (LRM 9.3.3.1, 9.3.3.3).
+                let v = if bounds.offset(lo).is_none() { lo } else { hi };
+                let msg = format!(
+                    "choice {} is outside the index range {} {} {} that the context gives the aggregate",
+                    self.show(&Value::Int(v), &idx.ty)?,
+                    self.show(&Value::Int(bounds.left), &idx.ty)?,
+                    bounds.dir.word(),
+                    self.show(&Value::Int(bounds.right), &idx.ty)?
+                );
+                return self.fail(*x, Fault::new(code::OUTSIDE, msg));
             };
             let start = o1.min(o2);
             spans.push(Span {
@@ -400,15 +466,25 @@ impl Ev<'_> {
                 count: o1.max(o2) - start + 1,
                 part: *p,
                 from: 0,
+                at: *x,
             });
         }
         spans.sort_by_key(|s| s.start);
-        // Each position once and only once; others covers the rest.
+        let index_at = |o: usize| match bounds.dir {
+            Dir::To => bounds.left + o as i64,
+            Dir::Downto => bounds.left - o as i64,
+        };
+        // Each position once and only once (LRM 9.3.3.1); others covers
+        // the rest.
         let mut filled = Vec::new();
         let mut pos = 0usize;
         for s in spans {
             if s.start < pos {
-                return Err(Stop::NotStatic(Why::Aggregate));
+                let msg = format!(
+                    "index {} is given by more than one choice",
+                    self.show(&Value::Int(index_at(s.start)), &idx.ty)?
+                );
+                return self.fail(s.at, Fault::new(code::COVERAGE, msg));
             }
             if s.start > pos {
                 filled.push(Span {
@@ -416,6 +492,7 @@ impl Ev<'_> {
                     count: s.start - pos,
                     part: usize::MAX,
                     from: 0,
+                    at: e,
                 });
             }
             pos = s.start + s.count;
@@ -427,16 +504,21 @@ impl Ev<'_> {
                 count: len - pos,
                 part: usize::MAX,
                 from: 0,
+                at: e,
             });
         }
-        let gaps = filled.iter().any(|s| s.part == usize::MAX && s.count > 0);
         if pos > len {
             return Err(Stop::NotStatic(Why::Aggregate));
         }
+        let gap = filled.iter().find(|s| s.part == usize::MAX && s.count > 0);
         let mut others_part = None;
-        if gaps {
+        if let Some(g) = gap {
             let Some(o) = others else {
-                return Err(Stop::NotStatic(Why::Aggregate));
+                let msg = format!(
+                    "index {} is given by no choice",
+                    self.show(&Value::Int(index_at(g.start)), &idx.ty)?
+                );
+                return self.fail(e, Fault::new(code::COVERAGE, msg));
             };
             let items = if last {
                 vec![self.element_of(o.value, &a.element)?]

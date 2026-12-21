@@ -31,6 +31,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 type R<T> = Result<T, Stop>;
+/// The body a called subprogram resolves to, the declaration of the root
+/// arena that encloses it, if any, and whether the body is in the body of
+/// the package being elaborated.
+type Callee = (BodyId, Option<DeclId>, bool);
 
 /// Operations one call evaluated from a declaration may execute.
 pub const STEPS: u64 = 10_000_000;
@@ -116,8 +120,9 @@ pub(crate) struct Run {
     irs: FastMap<BodyId, Arc<IrBody>>,
     names: FastMap<BodyId, Rc<[u32]>>,
     /// The body each called subprogram resolves to, with the declaration
-    /// that encloses it when that is a declaration of the root arena.
-    callees: FastMap<DeclKey, Result<(BodyId, Option<DeclId>), Stop>>,
+    /// that encloses it when that is a declaration of the root arena, and
+    /// whether it is in the body of the package being elaborated.
+    callees: FastMap<DeclKey, Result<Callee, Stop>>,
     /// The subtypes of the parameters (by position) and results (`None`)
     /// of bodies declared in a design unit: they cannot depend on the
     /// frame of an enclosing call.
@@ -236,11 +241,14 @@ impl Ev<'_> {
         f.holes.get(&e).cloned()
     }
 
-    /// The body that executes a call of `key`. A body declared after the
-    /// declaration being evaluated, or in the body of the package being
-    /// evaluated, is not elaborated yet, and calling it is an error (LRM
-    /// 14.4.2.1) that elaboration reports; evaluation leaves the call.
-    fn callee_body(&mut self, key: &DeclKey) -> R<BodyId> {
+    /// The body that executes a call of `key` at `at`. Calling a body that
+    /// is not elaborated yet is an error (LRM 14.4.2.1). Within one design
+    /// unit that is certain for a body declared after the declaration
+    /// being evaluated, and for a body in the package body of the package
+    /// being evaluated, which is elaborated after the package (14.4.1);
+    /// both are reported. The order of elaboration across units is left to
+    /// elaboration.
+    fn callee_body(&mut self, at: ExprId, key: &DeclKey) -> R<BodyId> {
         let found = match self.run.callees.get(key) {
             Some(r) => *r,
             None => {
@@ -249,37 +257,54 @@ impl Ev<'_> {
                 r
             }
         };
-        let (b, decl) = found?;
-        if let (Some(&cur), Some(s)) = (self.run.decls.last(), decl)
-            && s > cur
-        {
-            return Err(Stop::NotStatic(Why::Order));
+        let (b, decl, in_own_body) = found?;
+        let later = matches!(
+            (self.run.decls.last(), decl),
+            (Some(&cur), Some(s)) if s > cur
+        );
+        if in_own_body || later {
+            let what = if in_own_body {
+                "in the body of the package being elaborated"
+            } else {
+                "declared after the declaration being elaborated"
+            };
+            return self.fail(
+                at,
+                Fault::new(
+                    code::EARLY,
+                    format!(
+                        "{} is called before its body is elaborated: the body is {what}",
+                        key.name
+                    ),
+                ),
+            );
         }
         Ok(b)
     }
 
-    /// The body of the subprogram `key` declares, and the declaration of
-    /// the root arena that encloses that body, if one does.
-    fn find_callee(&mut self, key: &DeclKey) -> R<(BodyId, Option<DeclId>)> {
+    /// The body of the subprogram `key` declares, the declaration of the
+    /// root arena that encloses that body, if one does, and whether the
+    /// body is in the package body of the root package.
+    fn find_callee(&mut self, key: &DeclKey) -> R<Callee> {
         let b = ir::callee(self.db, self.project, key).map_err(|g| Stop::NotStatic(why(g)))?;
         let root = self.root_arena();
         let scope = hir::body_scope(self.db, b);
         let parent = scope.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
         let decl = if parent == root { scope.decl } else { None };
-        if let Arena::Unit(u) = root
+        let in_own_body = if let Arena::Unit(u) = root
             && b.unit() != u
             && let (Some(r), Some(c)) = (
                 crate::resolve::unit_id(self.db, u),
                 crate::resolve::unit_id(self.db, b.unit()),
-            )
-            && r.kind == UnitKind::Package
-            && c.kind == UnitKind::PackageBody
-            && r.library == c.library
-            && r.primary == c.primary
-        {
-            return Err(Stop::NotStatic(Why::Order));
-        }
-        Ok((b, decl))
+            ) {
+            r.kind == UnitKind::Package
+                && c.kind == UnitKind::PackageBody
+                && r.library == c.library
+                && r.primary == c.primary
+        } else {
+            false
+        };
+        Ok((b, decl, in_own_body))
     }
 
     /// Stop at a limit, with a warning at `at` or at the call under way.
@@ -311,7 +336,10 @@ impl Ev<'_> {
     pub(super) fn call_decl(&mut self, e: ExprId, key: &DeclKey) -> R<Value> {
         self.global = true;
         if self.run.host >= HOST {
-            return Err(Stop::NotStatic(Why::Call));
+            return self.limit(
+                e,
+                format!("more than {HOST} calls nested through expressions evaluated outside the lowered body, such as parameter defaults"),
+            );
         }
         let actuals = match self.expr(e) {
             Expr::Binary { lhs, rhs, .. } => Ok(vec![Actual::Value(lhs), Actual::Value(rhs)]),
@@ -332,7 +360,7 @@ impl Ev<'_> {
             _ => ir::actuals(self.db, self.project, key, &[], &|_| None),
         };
         let actuals = actuals.map_err(|g| Stop::NotStatic(why(g)))?;
-        let body = self.callee_body(key)?;
+        let body = self.callee_body(e, key)?;
         let top = self.run.site.is_none();
         if top {
             let name = self.ir(body).name.clone();
@@ -416,6 +444,9 @@ impl Ev<'_> {
         // The parameters of a body that completes a declaration conform
         // to those of the declaration; actuals are matched by position.
         let spec_arena = key.arena;
+        // Composite actuals of mode in that name variables, which a by
+        // reference mechanism would share with a writable formal.
+        let mut shared: Vec<Place> = Vec::new();
         for (i, p) in ir.params.iter().enumerate() {
             let actual = actuals.get(i).copied().unwrap_or(Actual::Default);
             let fsub = self.formal(&ir, Some(i), |ev| match ev.decl_data(p.decl) {
@@ -424,6 +455,11 @@ impl Ev<'_> {
             })?;
             let (value, at) = match actual {
                 Actual::Value(x) => {
+                    if !matches!(fsub, Sub::Scalar(_))
+                        && let Some(place) = self.within(caller, |ev| Ok(ev.named_place(x)))?
+                    {
+                        shared.push(place);
+                    }
                     let v = self.within(caller, |ev| ev.expr_in(x, Some(&fsub)))?;
                     (v, x)
                 }
@@ -442,9 +478,12 @@ impl Ev<'_> {
                     (v, e)
                 }
             };
-            let out_scalar = p.mode == hir::Mode::Out && matches!(fsub, Sub::Scalar(_));
-            let (value, sub) = if out_scalar {
-                (self.default_value(&fsub)?, fsub)
+            // A formal of mode out starts from the default of its subtype;
+            // an array formal takes only the index ranges of its actual
+            // (LRM 4.2.2.2, note 2; 5.3.2.2).
+            let (value, sub) = if p.mode == hir::Mode::Out {
+                let sub = shape_of(&fsub, &value);
+                (self.default_value(&sub)?, sub)
             } else {
                 self.within(caller, |ev| ev.bind(at, value, &fsub))?
             };
@@ -469,6 +508,26 @@ impl Ev<'_> {
                 .iter()
                 .rposition(|f| f.ir.arena == Arena::Body(b))
         });
+        // Several access paths to one object make the result depend on
+        // the order of copy-back or on the passing mechanism (LRM 4.2.2.2,
+        // note 1): two writable actuals that overlap, a composite one that
+        // overlaps a composite actual of mode in, or a composite one in a
+        // frame that the called body reaches as its enclosing scope.
+        let mut reach = Vec::new();
+        let mut l = link;
+        while let Some(f) = l {
+            reach.push(f);
+            l = self.run.frames[f].link;
+        }
+        for (k, (_, a, _)) in outs.iter().enumerate() {
+            let composite = !matches!(a.sub, Sub::Scalar(_));
+            if outs[k + 1..].iter().any(|(_, b, _)| overlaps(a, b))
+                || (composite && shared.iter().any(|b| overlaps(a, b)))
+                || (composite && reach.contains(&a.frame))
+            {
+                return Err(Stop::NotStatic(Why::Overlap));
+            }
+        }
         Ok(Frame {
             ir,
             names,
@@ -561,7 +620,7 @@ impl Ev<'_> {
                 }
                 Op::Call(c) => {
                     let actuals = c.actuals.clone().map_err(|g| Stop::NotStatic(why(g)))?;
-                    let body = self.callee_body(&c.callee)?;
+                    let body = self.callee_body(c.e, &c.callee)?;
                     let frame = self.enter(c.e, &c.callee, body, &actuals, c.dest)?;
                     self.run.frames.push(frame);
                 }
@@ -754,7 +813,10 @@ impl Ev<'_> {
             None if assertion => 2,
             None => 0,
         };
-        if level < 3 {
+        // NOTE and WARNING mark no error of the model and give no
+        // diagnostic; ERROR, the default of an assertion, gives a warning
+        // and execution continues; FAILURE stops it (LRM 10.3, 10.4).
+        if level < 2 {
             return Ok(());
         }
         let text = match message {
@@ -769,6 +831,20 @@ impl Ev<'_> {
         } else {
             "report"
         };
+        if level == 2 {
+            self.report(
+                Some(Loc::Stmt(at)),
+                Fault::new(
+                    code::ERROR_REPORT,
+                    format!(
+                        "{what} of severity error: \"{}\"",
+                        text.replace('\u{1}', "?")
+                    ),
+                ),
+                Severity::Warning,
+            );
+            return Ok(());
+        }
         self.report(
             Some(Loc::Stmt(at)),
             Fault::new(
@@ -1080,6 +1156,16 @@ impl Ev<'_> {
         }
     }
 
+    /// The variable, or record element of one, that `x` names without
+    /// indexing; naming evaluates nothing that can fail.
+    fn named_place(&mut self, x: ExprId) -> Option<Place> {
+        match self.expr(x) {
+            Expr::Paren(y) => self.named_place(y),
+            Expr::Name(_) | Expr::Selected { .. } => self.place(x).ok(),
+            _ => None,
+        }
+    }
+
     /// The subtype of an element or record element: its declared subtype,
     /// with the index ranges of its value when that is unconstrained.
     fn part_sub(&self, declared: &Sub, value: &Value) -> Sub {
@@ -1166,6 +1252,53 @@ impl Ev<'_> {
 
     fn cx_key(&self, d: DeclId) -> Option<DeclKey> {
         cx_table_key(&self.cx, d)
+    }
+}
+
+/// Whether two places share an element: the same object, and paths that
+/// do not part at different record elements or disjoint elements.
+fn overlaps(a: &Place, b: &Place) -> bool {
+    if a.frame != b.frame || a.slot != b.slot {
+        return false;
+    }
+    for (x, y) in a.path.iter().zip(&b.path) {
+        let (lo_a, n_a, lo_b, n_b) = match (x, y) {
+            (Step::Field(i), Step::Field(j)) if i != j => return false,
+            (Step::Field(_), Step::Field(_)) => continue,
+            (Step::Elem(i), Step::Elem(j)) if i == j => continue,
+            (Step::Elem(i), Step::Elem(j)) => (*i, 1, *j, 1),
+            (Step::Elem(i), Step::Slice { from, len }) => (*i, 1, *from, *len),
+            (Step::Slice { from, len }, Step::Elem(j)) => (*from, *len, *j, 1),
+            (Step::Slice { from: f, len: n }, Step::Slice { from: g, len: m }) => (*f, *n, *g, *m),
+            _ => return true,
+        };
+        return lo_a < lo_b + n_b && lo_b < lo_a + n_a;
+    }
+    true
+}
+
+/// `sub` with the index ranges of `value` wherever `sub` leaves them
+/// open, for an array or record and their elements (LRM 5.3.2.2).
+fn shape_of(sub: &Sub, value: &Value) -> Sub {
+    match (sub, value) {
+        (Sub::Array(a), Value::Array(x)) => {
+            let mut s = (**a).clone();
+            if s.bounds.is_none() {
+                s.bounds = Some(x.dims.clone());
+            }
+            if !x.data.is_empty() {
+                s.element = shape_of(&s.element, &x.data.get(0));
+            }
+            Sub::Array(Arc::new(s))
+        }
+        (Sub::Record(r), Value::Record(f)) => {
+            let mut s = (**r).clone();
+            for ((_, fs), fv) in s.fields.iter_mut().zip(f.iter()) {
+                *fs = shape_of(fs, fv);
+            }
+            Sub::Record(Arc::new(s))
+        }
+        _ => sub.clone(),
     }
 }
 
