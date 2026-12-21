@@ -1,7 +1,8 @@
 //! The check behind the property that unknown is contagious: taking any
-//! one operand of a complete context as unknown defers the whole context,
-//! with no fact typed and no diagnostic in it. The test that runs it over
-//! the corpus and the overload table builds its sessions in `api`.
+//! one operand of a complete context as unknown, or any one choice among
+//! interpretations in it as disputed, defers the whole context, with no
+//! fact typed and no diagnostic in it. The test that runs it over the
+//! corpus and the overload table builds its sessions in `api`.
 use super::*;
 use crate::db::Origin;
 use crate::index::{UnitSource, file_units};
@@ -33,8 +34,23 @@ fn tree(e: &Engine, x: ExprId, out: &mut Vec<ExprId>) {
     }
 }
 
+/// An expression of a context to take as unknown (false) or, for a choice
+/// among interpretations, as disputed (true).
+type Probe = (ExprId, bool);
+
+/// The nodes of a context that choose among interpretations.
+fn choices(e: &Engine, roots: &[ExprId], out: &mut Vec<ExprId>) {
+    let mut nodes = Vec::new();
+    for &r in roots {
+        tree(e, r, &mut nodes);
+    }
+    nodes.sort_unstable_by_key(|x| x.0);
+    out.extend(nodes.into_iter().filter(|x| e.interps.contains_key(x)));
+}
+
 /// Check every context of an arena with each of its leaves taken as
-/// unknown in turn. Returns the number of contexts checked with a leaf.
+/// unknown, and each of its choices among interpretations taken as
+/// disputed, in turn. Returns the number of contexts checked.
 fn arena(db: &dyn Db, project: Project, a: Arena, problems: &mut Vec<String>) -> usize {
     let mut base = super::super::run(db, project, a, |_| {});
     let mut contexts: Vec<Vec<ExprId>> = Vec::new();
@@ -43,22 +59,41 @@ fn arena(db: &dyn Db, project: Project, a: Arena, problems: &mut Vec<String>) ->
             contexts.push(c);
         }
     }
-    let mut all: Vec<(Vec<ExprId>, Vec<ExprId>)> = Vec::new();
+    // Each context with its leaves (false) and its choices (true).
+    let mut all: Vec<(Vec<ExprId>, Vec<Probe>)> = Vec::new();
     for c in contexts {
         let mut l = Vec::new();
         for &r in &c {
             leaves(&mut base, r, &mut l, 0);
         }
+        let mut ch = Vec::new();
+        choices(&base, &c, &mut ch);
+        let l: Vec<Probe> = l
+            .into_iter()
+            .map(|x| (x, false))
+            .chain(ch.into_iter().map(|x| (x, true)))
+            .collect();
         if !l.is_empty() {
             all.push((c, l));
         }
     }
     let passes = all.iter().map(|(_, l)| l.len()).max().unwrap_or(0);
     for k in 0..passes {
-        let poison: Vec<ExprId> = all.iter().filter_map(|(_, l)| l.get(k).copied()).collect();
-        let run = super::super::run(db, project, a, |e| e.poison = poison.clone());
+        let pick = |disputed: bool| -> Vec<ExprId> {
+            all.iter()
+                .filter_map(|(_, l)| l.get(k).filter(|(_, d)| *d == disputed).map(|(x, _)| *x))
+                .collect()
+        };
+        let (poison, dispute) = (pick(false), pick(true));
+        let run = super::super::run(db, project, a, |e| {
+            e.poison = poison.clone();
+            e.dispute = dispute.clone();
+        });
         for (roots, l) in &all {
-            let Some(&leaf) = l.get(k) else { continue };
+            let Some(&(leaf, disputed)) = l.get(k) else {
+                continue;
+            };
+            let how = if disputed { "disputed" } else { "unknown" };
             let mut nodes = Vec::new();
             for &r in roots {
                 tree(&run, r, &mut nodes);
@@ -67,14 +102,14 @@ fn arena(db: &dyn Db, project: Project, a: Arena, problems: &mut Vec<String>) ->
             for &x in &nodes {
                 if let Some(f @ (Fact::Typed(_) | Fact::Error)) = run.out.facts.get(x.0 as usize) {
                     problems.push(format!(
-                        "{a:?} context {roots:?} with {leaf:?} unknown: {x:?} is {f:?}"
+                        "{a:?} context {roots:?} with {leaf:?} {how}: {x:?} is {f:?}"
                     ));
                 }
             }
             for i in &run.out.issues {
                 if nodes.contains(&i.expr) {
                     problems.push(format!(
-                        "{a:?} context {roots:?} with {leaf:?} unknown: {} {}",
+                        "{a:?} context {roots:?} with {leaf:?} {how}: {} {}",
                         i.code, i.message
                     ));
                 }

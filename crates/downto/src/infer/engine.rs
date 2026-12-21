@@ -306,9 +306,15 @@ pub(super) struct Engine<'a> {
     /// The bounds of discrete ranges that are INTEGER because both bounds
     /// are universal (LRM 5.3.2.2): a universal result fits them as it is.
     universal_bounds: HashSet<ExprId>,
+    /// Whether the complete context being typed had a disputed
+    /// interpretation.
+    disputed: bool,
     /// Expressions taken as unknown, for the test of contagion.
     #[cfg(test)]
     pub poison: Vec<ExprId>,
+    /// Choices taken as disputed, for the same test.
+    #[cfg(test)]
+    pub dispute: Vec<ExprId>,
     /// The roots of each complete context typed, for the same test.
     #[cfg(test)]
     pub contexts: Vec<Vec<ExprId>>,
@@ -356,8 +362,11 @@ impl<'a> Engine<'a> {
             opaques: HashMap::new(),
             sums: HashMap::new(),
             universal_bounds: HashSet::new(),
+            disputed: false,
             #[cfg(test)]
             poison: Vec::new(),
+            #[cfg(test)]
+            dispute: Vec::new(),
             #[cfg(test)]
             contexts: Vec::new(),
         }
@@ -1557,9 +1566,41 @@ impl<'a> Engine<'a> {
             return None;
         }
         self.ctx += 1;
+        let issues = self.out.issues.len();
+        self.disputed = false;
         let out = f(self);
         self.ctx -= 1;
+        // A disputed interpretation is unknown like any other: the whole
+        // context is deferred, and nothing in it typed or diagnosed.
+        if std::mem::take(&mut self.disputed) {
+            self.out.issues.truncate(issues);
+            for &r in roots {
+                self.forget(r);
+                self.defer_tree(r, Deferral::Disputed);
+            }
+            return None;
+        }
         Some(out)
+    }
+
+    /// An interpretation the reference tools choose differently: the
+    /// complete context around `e` is deferred.
+    fn dispute(&mut self, e: ExprId) {
+        self.defer_tree(e, Deferral::Disputed);
+        self.disputed = true;
+    }
+
+    /// Clear the facts of `e` and everything inside it.
+    fn forget(&mut self, e: ExprId) {
+        let mut stack = vec![e];
+        while let Some(x) = stack.pop() {
+            self.set_fact(x, Fact::None);
+            match self.expr(x) {
+                Expr::Range { left, right, .. } => stack.extend([left, right]),
+                Expr::Subtype(_) | Expr::Missing => {}
+                ref other => children(other, &mut stack),
+            }
+        }
     }
 
     /// Why `e` or an operand inside it has a type this stage does not
@@ -1993,6 +2034,10 @@ impl<'a> Engine<'a> {
         args: &[Assoc],
         want: &Want,
     ) -> Result<usize, Fail> {
+        #[cfg(test)]
+        if self.dispute.contains(&e) {
+            return Err(Fail::Disputed);
+        }
         let ranked = self.rank(e, list, args, want);
         if ranked.is_empty() {
             let fit: Vec<usize> = (0..list.len())
@@ -2016,14 +2061,52 @@ impl<'a> Engine<'a> {
             .filter(|r| r.count > 0)
             .map(|r| r.index)
             .collect();
-        match (legal.as_slice(), counted.as_slice()) {
+        let out = match (legal.as_slice(), counted.as_slice()) {
             // One legal interpretation here; an operand reports any
-            // ambiguity of its own.
-            (_, [one]) | ([Ranked { index: one, .. }], []) => Ok(*one),
-            ([], _) if converts_different_operands(&ranked) => Err(Fail::Disputed),
-            ([], _) => Err(Fail::Ambiguous(ranked.iter().map(|r| r.index).collect())),
+            // ambiguity of its own. A call of a declared subprogram that
+            // leaves universal an operand another candidate converts is
+            // disputed (decision 0016).
+            (_, [one]) | ([Ranked { index: one, .. }], []) => {
+                let declared =
+                    matches!(&list[*one], Interp::Call(c, _) if matches!(c.ov, Overload::Decl(_)));
+                match disputed(&ranked, Some(*one)) {
+                    Some(tie) if declared => Err(tie.map_or(Fail::Disputed, Fail::Ambiguous)),
+                    _ => Ok(*one),
+                }
+            }
+            ([], _) => match disputed(&ranked, None) {
+                Some(tie) => Err(tie.map_or(Fail::Disputed, Fail::Ambiguous)),
+                None => Err(Fail::Ambiguous(ranked.iter().map(|r| r.index).collect())),
+            },
             (_, []) => Err(Fail::Ambiguous(legal.iter().map(|r| r.index).collect())),
             (_, many) => Err(Fail::Ambiguous(many.to_vec())),
+        };
+        // GHDL 6.1.0 converts an attribute value to any integer type, NVC
+        // 1.23.1 only to INTEGER (decision 0016). An ambiguity that only
+        // the conversions NVC does not make cause is disputed.
+        if matches!(out, Err(Fail::Ambiguous(_))) {
+            let integer = self.lang_ty(Lang::Integer);
+            let narrow = ranked
+                .iter()
+                .filter(|r| {
+                    r.conv
+                        .iter()
+                        .all(|(x, t)| *t == integer || !self.attribute_value(*x))
+                })
+                .count();
+            if narrow == 1 {
+                return Err(Fail::Disputed);
+            }
+        }
+        out
+    }
+
+    /// Whether `x` is the value of an attribute.
+    fn attribute_value(&self, x: ExprId) -> bool {
+        match self.expr(x) {
+            Expr::Attribute { .. } => true,
+            Expr::Apply { prefix, .. } => matches!(self.expr(prefix), Expr::Attribute { .. }),
+            _ => false,
         }
     }
 
@@ -2123,7 +2206,7 @@ impl<'a> Engine<'a> {
                 self.mismatch(e, &s, want);
             }
             Fail::Disputed => {
-                self.defer_tree(e, Deferral::Disputed);
+                self.dispute(e);
                 return true;
             }
             Fail::Ambiguous(which) => {
@@ -2135,7 +2218,7 @@ impl<'a> Engine<'a> {
                     .iter()
                     .any(|&i| matches!(list[i], Interp::ResultIndex { .. }));
                 if call && indexed {
-                    self.defer_tree(e, Deferral::Disputed);
+                    self.dispute(e);
                     return true;
                 }
                 if *want == Want::Unknown {
@@ -2362,14 +2445,20 @@ impl<'a> Engine<'a> {
             self.mismatch(e, &s, want);
             return None;
         };
-        let element = match self.def(&t) {
+        let base = match self.def(&t) {
             Some(TypeDef {
                 kind: TypeKind::Array { element, .. },
                 ..
-            }) => self.ty_name(&element.base),
-            _ => String::new(),
+            }) => Some(element.base),
+            _ => None,
         };
+        let element = base.as_ref().map(|b| self.ty_name(b)).unwrap_or_default();
+        let mut seen: Vec<char> = Vec::new();
         for c in text.chars() {
+            if seen.contains(&c) {
+                continue;
+            }
+            seen.push(c);
             let n = Name::character(&format!("'{c}'"));
             if !literals.contains(&n) {
                 self.issue(
@@ -2382,8 +2471,35 @@ impl<'a> Engine<'a> {
                 );
                 return None;
             }
+            // Each character must be visible as a literal of the element
+            // type at the place (LRM 9.3.2), as NVC 1.23.1 and GHDL 6.1.0
+            // both require.
+            if let Some(b) = &base
+                && !self.literal_visible(&n, b)
+            {
+                self.issue(
+                    code::LITERAL,
+                    e,
+                    format!("'{c}' of {element} is not visible here"),
+                );
+                return None;
+            }
         }
         self.typed(e, t, want, Via::Value)
+    }
+
+    /// Whether the character literal `n` of type `t` is visible at the
+    /// place.
+    fn literal_visible(&mut self, n: &Name, t: &Ty) -> bool {
+        let (scope, pos) = self.place;
+        crate::resolve::candidates_at(self.db, self.project, scope, pos, n)
+            .iter()
+            .any(|c| match &c.def {
+                Def::Decl(k) => {
+                    matches!(ty::decl_type(self.db, self.project, k), DeclTy::Literal(l) if l == *t)
+                }
+                _ => false,
+            })
     }
 
     /// A simple or expanded name, or a character literal.
@@ -3297,21 +3413,47 @@ fn explicit_over_implicit(list: Vec<Rc<Callee>>) -> Vec<Rc<Callee>> {
         .collect()
 }
 
-/// Whether some interpretations convert an operand that others leave
-/// universal: the operands converted differ, not only the types they
-/// convert to.
-fn converts_different_operands(ranked: &[Ranked]) -> bool {
+/// Whether the choice among `ranked` is one the reference tools make
+/// differently (decision 0016): some interpretation converts an operand
+/// that `legal`, or with no legal interpretation another one, leaves
+/// universal. Then the interpretations that convert the most operands,
+/// those whose converted operands no other interpretation's include, are
+/// what NVC 1.23.1 chooses among, and GHDL 6.1.0 reports an ambiguity. If
+/// two of them convert the same operands, both tools reject the
+/// expression: returns `Some(Some(them))`, an ambiguity. Otherwise returns
+/// `Some(None)`, disputed. `None` if the interpretations do not differ so.
+fn disputed(ranked: &[Ranked], legal: Option<usize>) -> Option<Option<Vec<usize>>> {
     let operands = |r: &Ranked| {
         let mut v: Vec<ExprId> = r.conv.iter().map(|(x, _)| *x).collect();
         v.sort_unstable_by_key(|x| x.0);
         v.dedup();
         v
     };
-    let mut all = ranked.iter().map(operands);
-    let Some(first) = all.next() else {
-        return false;
+    let ops: Vec<Vec<ExprId>> = ranked.iter().map(operands).collect();
+    let within = |a: &[ExprId], b: &[ExprId]| a.iter().all(|x| b.contains(x));
+    let differ = match legal {
+        Some(one) => {
+            let mine = ranked.iter().position(|r| r.index == one)?;
+            ops.iter().any(|o| !within(o, &ops[mine]))
+        }
+        None => ops.iter().any(|o| *o != ops[0]),
     };
-    all.any(|o| o != first)
+    if !differ {
+        return None;
+    }
+    let most: Vec<usize> = (0..ops.len())
+        .filter(|&i| {
+            !ops.iter()
+                .any(|o| o.len() > ops[i].len() && within(&ops[i], o))
+        })
+        .collect();
+    let tie: Vec<usize> = most
+        .iter()
+        .copied()
+        .filter(|&i| most.iter().any(|&j| j != i && ops[j] == ops[i]))
+        .map(|i| ranked[i].index)
+        .collect();
+    Some((!tie.is_empty()).then_some(tie))
 }
 
 /// The interpretations of a node: the conversions all of `ranked` apply,

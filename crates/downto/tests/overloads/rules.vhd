@@ -1248,7 +1248,7 @@ begin
   end process;
 end;
 
--- CASE: rb1 the bounds of a discrete range are universal when both can be, and evaluate without INTEGER overflow
+-- CASE: rb1 the bounds of a discrete range are universal when both can be; both tools evaluate them without overflow, which NVC also does in an INTEGER context, so the values do not show its choice (see d11)
 -- TOOLS: accept
 -- RUN: rb1 high=2147483647 k=2147483647
 -- ROW: 0 to 2 ** n - 1 => std.standard.integer range
@@ -1337,4 +1337,98 @@ begin
     report "m=" & integer'image(to_integer(m));
     wait;
   end process;
+end;
+
+-- CASE: ra1 candidates that convert the same operands as the call they tie with: ambiguous
+-- TOOLS: reject
+-- ERROR: DT0305 f((1 + 2 = 3), 4)
+entity ra1 is end;
+architecture t of ra1 is
+  type my_int is range 0 to 100;
+  function "=" (l, r : integer) return integer is begin return 7; end;
+  function f (a : boolean; b : my_int) return integer is begin return 1; end;
+  function f (a : integer; b : integer) return integer is begin return 2; end;
+  function f (a : integer; b : my_int) return integer is begin return 3; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f((1 + 2 = 3), 4);
+    wait;
+  end process;
+end;
+
+-- CASE: ra2 a candidate that leaves the relation universal against two that convert the same operands: ambiguous
+-- TOOLS: reject
+-- ERROR: DT0305 f(4, (1 + 2 = 3))
+entity ra2 is end;
+architecture t of ra2 is
+  type my_int is range 0 to 100;
+  function "=" (l, r : integer) return integer is begin return 7; end;
+  function f (a : boolean; b : boolean) return integer is begin return 1; end;
+  function f (a : integer; b : boolean) return integer is begin return 2; end;
+  function f (a : integer; b : integer) return integer is begin return 3; end;
+  function f (a : my_int; b : integer) return integer is begin return 4; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f(4, (1 + 2 = 3));
+    wait;
+  end process;
+end;
+
+
+-- CASE: rv1 the characters of a string literal must be visible as literals of its element type
+-- TOOLS: reject
+-- ERROR: DT0318 "0101"
+library ieee;
+use ieee.numeric_std.all;
+entity rv1 is end;
+architecture t of rv1 is
+  signal a : unsigned(3 downto 0);
+  signal b : boolean;
+begin
+  b <= a = "0101";
+end;
+
+-- CASE: rv2 the characters of a bit string literal must be visible as literals of its element type
+-- TOOLS: reject
+-- ERROR: DT0318 x"5"
+library ieee;
+use ieee.numeric_std.all;
+entity rv2 is end;
+architecture t of rv2 is
+  signal a : unsigned(3 downto 0);
+  signal b : boolean;
+begin
+  b <= a = x"5";
+end;
+
+-- CASE: rv3 the characters of a string literal in a qualified expression must be visible
+-- TOOLS: reject
+-- ERROR: DT0318 "0101"
+library ieee;
+use ieee.numeric_std.all;
+entity rv3 is end;
+architecture t of rv3 is
+  signal a : unsigned(3 downto 0);
+  signal b : boolean;
+begin
+  b <= a = ieee.numeric_std.unsigned'("0101");
+end;
+
+-- CASE: rv4 character literals made visible one by one are enough for a string literal
+-- TOOLS: accept
+-- ROW: "0101" => ieee.numeric_std.unresolved_unsigned
+library ieee;
+use ieee.numeric_std.all;
+use ieee.std_logic_1164.'0';
+use ieee.std_logic_1164.'1';
+entity rv4 is end;
+architecture t of rv4 is
+  signal a : unsigned(3 downto 0);
+  signal b : boolean;
+begin
+  b <= a = "0101";
 end;

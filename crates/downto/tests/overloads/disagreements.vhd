@@ -47,11 +47,11 @@ begin
   end process;
 end;
 
--- CASE: d03 a relation argument left universal is the one legal interpretation; NVC takes it, GHDL reports the call ambiguous
+-- CASE: d03 the one legal call leaves a relation argument universal that another candidate converts; NVC takes the legal one, GHDL reports the call ambiguous
 -- TOOLS: nvc=accept ghdl=reject
 -- RUN: d03 nvc=i=1 ghdl=(rejected)
--- UNDECIDED: f(1 + 2 = 3) => std.standard.integer via work.d03(t).f[1]
--- UNDECIDED: 1 + 2 = 3 => std.standard.boolean via implicit "=" [universal_integer, universal_integer] of universal_integer
+-- DEFERRED: f(1 + 2 = 3)
+-- DEFERRED: 1 + 2 = 3
 entity d03 is end;
 architecture t of d03 is
   function "=" (l, r : integer) return integer is begin return 7; end;
@@ -67,12 +67,12 @@ begin
   end process;
 end;
 
--- CASE: d04 a relation argument left universal is the one legal interpretation; NVC takes the other, GHDL reports the call ambiguous
+-- CASE: d04 the one legal call leaves a relation argument universal that another candidate converts; NVC takes the other, GHDL reports the call ambiguous
 -- TOOLS: nvc=accept ghdl=reject
 -- RUN: d04 nvc=i=2 ghdl=(rejected)
--- UNDECIDED: f(1 + 2 = 3, 4) => std.standard.integer via work.d04(t).f[1]
--- UNDECIDED: 1 + 2 = 3 => std.standard.boolean via implicit "=" [universal_integer, universal_integer] of universal_integer
--- UNDECIDED: 4 => work.d04(t).my_int (from universal_integer)
+-- DEFERRED: f(1 + 2 = 3, 4)
+-- DEFERRED: 1 + 2 = 3
+-- DEFERRED: 4
 entity d04 is end;
 architecture t of d04 is
   type my_int is range 0 to 100;
@@ -157,6 +157,139 @@ begin
     variable b : boolean;
   begin
     b := f = green; report "b=" & boolean'image(b);
+    wait;
+  end process;
+end;
+
+-- CASE: d08 three candidates, one converting the relation argument: NVC calls it, GHDL reports the call ambiguous
+-- TOOLS: nvc=accept ghdl=reject
+-- RUN: d08 nvc=i=4 ghdl=(rejected)
+-- DEFERRED: f((1 + 2 = 3), 4)
+-- DEFERRED: 4 @2
+entity d08 is end;
+architecture t of d08 is
+  type my_int is range 0 to 100;
+  function "=" (l, r : integer) return integer is begin return 7; end;
+  function f (a : boolean; b : integer) return integer is begin return 1; end;
+  function f (a : boolean; b : my_int) return integer is begin return 2; end;
+  function f (a : integer; b : boolean) return integer is begin return 3; end;
+  function f (a : integer; b : integer) return integer is begin return 4; end;
+begin
+  process
+    variable i : integer;
+  begin
+    i := f((1 + 2 = 3), 4);
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: d09 a disputed call defers its whole complete context: the operator above it, the relation around it and the target's value
+-- TOOLS: nvc=accept ghdl=reject
+-- RUN: d09 nvc=i=3 b=false ghdl=(rejected)
+-- DEFERRED: f((1 + 2 = 3), 4) + 1
+-- DEFERRED: f((1 + 2 = 3), 4) @1
+-- DEFERRED: 1 @3
+-- DEFERRED: i < f((1 + 2 = 3), 4)
+-- DEFERRED: i @2
+-- DEFERRED: f((1 + 2 = 3), 4) @2
+entity d09 is end;
+architecture t of d09 is
+  type my_int is range 0 to 100;
+  function "=" (l, r : integer) return integer is begin return 7; end;
+  function f (a : boolean; b : my_int) return integer is begin return 1; end;
+  function f (a : integer; b : integer) return integer is begin return 2; end;
+begin
+  process
+    variable i : integer;
+    variable b : boolean;
+  begin
+    i := f((1 + 2 = 3), 4) + 1;
+    b := i < f((1 + 2 = 3), 4);
+    report "i=" & integer'image(i) & " b=" & boolean'image(b);
+    wait;
+  end process;
+end;
+
+-- CASE: d10 an attribute value against INTEGER and a user integer type: NVC converts it to INTEGER only, GHDL to both
+-- TOOLS: nvc=accept ghdl=reject
+-- RUN: d10 nvc=i=1 ghdl=(rejected)
+-- DEFERRED: f(s'length)
+-- DEFERRED: s'length @1
+-- DEFERRED: f(s'length + 1)
+-- DEFERRED: s'length + 1
+entity d10 is end;
+architecture t of d10 is
+  type my_int is range 0 to 100;
+  signal s : bit_vector(0 to 7);
+  function f (x : integer) return integer is begin return 1; end;
+  function f (x : my_int) return integer is begin return 2; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f(s'length);
+    i := f(s'length + 1);
+    report "i=" & integer'image(i);
+    wait;
+  end process;
+end;
+
+-- CASE: d11 imported INTEGER "+", "-" and "**" in the bounds of discrete ranges of universal bounds
+-- TOOLS: accept
+-- RUN: d11 nvc=a1=5:5 a2=3 a3=4 a4=4 n=5 ghdl=a1=2:6 a2=4 a3=9 a4=7 n=6
+-- UNDECIDED: 1 + 1 to 3 + 3 @1 => std.standard.integer range
+-- UNDECIDED: 1 + 1 @1 => std.standard.integer (from universal_integer) via implicit "+" [universal_integer, universal_integer] of universal_integer
+-- UNDECIDED: 3 + 3 @1 => std.standard.integer (from universal_integer) via implicit "+" [universal_integer, universal_integer] of universal_integer
+-- UNDECIDED: 2 ** 2 => std.standard.integer (from universal_integer) via implicit "**" [universal_integer, std.standard.integer] of universal_integer
+-- UNDECIDED: 10 - 1 => std.standard.integer (from universal_integer) via implicit "-" [universal_integer, universal_integer] of universal_integer
+-- UNDECIDED: s'length - 1 => std.standard.integer (from universal_integer) via implicit "-" [universal_integer, universal_integer] of universal_integer
+-- UNDECIDED: 1 + 1 @2 => std.standard.integer (from universal_integer) via implicit "+" [universal_integer, universal_integer] of universal_integer
+-- UNDECIDED: 3 + 3 @2 => std.standard.integer (from universal_integer) via implicit "+" [universal_integer, universal_integer] of universal_integer
+package d11p is
+  function "+" (l, r : integer) return integer;
+  function "-" (l, r : integer) return integer;
+  function "**" (l, r : integer) return integer;
+end package;
+package body d11p is
+  function "+" (l, r : integer) return integer is begin return 5; end;
+  function "-" (l, r : integer) return integer is begin return 4; end;
+  function "**" (l, r : integer) return integer is begin return 3; end;
+end package body;
+use work.d11p.all;
+entity d11 is end;
+architecture t of d11 is
+  signal s : bit_vector(0 to 7);
+  type a1 is array (1 + 1 to 3 + 3) of bit;
+  type a2 is array (2 ** 2 to 9) of bit;
+  type a3 is array (0 to 10 - 1) of bit;
+  type a4 is array (0 to s'length - 1) of bit;
+begin
+  process
+    variable n : integer := 0;
+  begin
+    for k in 1 + 1 to 3 + 3 loop n := k; end loop;
+    report "a1=" & integer'image(a1'left) & ":" & integer'image(a1'right) & " a2=" & integer'image(a2'left) & " a3=" & integer'image(a3'right) & " a4=" & integer'image(a4'right) & " n=" & integer'image(n);
+    wait;
+  end process;
+end;
+
+-- CASE: d12 one candidate fits, and NVC resolves the relation argument for another that does not
+-- TOOLS: nvc=reject ghdl=accept
+-- RUN: d12 nvc=(rejected) ghdl=i=1
+-- UNDECIDED: f((1 + 2 = 3), 4) => std.standard.integer via work.d12(t).f[1]
+-- UNDECIDED: 1 + 2 = 3 => std.standard.boolean via implicit "=" [universal_integer, universal_integer] of universal_integer
+entity d12 is end;
+architecture t of d12 is
+  function "=" (l, r : integer) return integer is begin return 7; end;
+  function f (a : boolean; b : integer) return integer is begin return 1; end;
+  function f (a : integer; b : boolean) return integer is begin return 2; end;
+begin
+  process
+    variable i : integer := 0;
+  begin
+    i := f((1 + 2 = 3), 4);
+    report "i=" & integer'image(i);
     wait;
   end process;
 end;
