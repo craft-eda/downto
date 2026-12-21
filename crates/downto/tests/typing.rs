@@ -620,6 +620,120 @@ fn edits_inside_a_body_retype_only_its_expressions() {
     assert_ne!(dump::exprs(&edited, None), dump::exprs(&first, None));
 }
 
+/// Procedures whose summaries the statement rules read: a chain
+/// `top -> mid -> leaf`, a three-way recursion `ra -> rb -> rc -> ra` whose
+/// `ra` waits, and `other`, all called from a process with a sensitivity
+/// list.
+const CALLS: &str = "\
+entity e is
+end entity e;
+
+architecture a of e is
+  signal s : bit;
+  procedure leaf(n : natural) is
+    variable x : natural;
+  begin
+    x := n;
+  end procedure;
+  procedure mid(n : natural) is
+  begin
+    leaf(n);
+  end procedure;
+  procedure top(n : natural) is
+  begin
+    mid(n);
+  end procedure;
+  procedure ra(n : natural);
+  procedure rc(n : natural) is
+  begin
+    if n > 0 then
+      ra(n - 1);
+    end if;
+  end procedure;
+  procedure rb(n : natural) is
+  begin
+    rc(n);
+  end procedure;
+  procedure ra(n : natural) is
+  begin
+    rb(n);
+    wait for 1 ns;
+  end procedure;
+  procedure other is
+    variable y : natural;
+  begin
+    y := 1;
+  end procedure;
+begin
+  p : process (s) is
+  begin
+    top(1);
+    ra(2);
+    other;
+  end process p;
+end architecture a;
+";
+
+fn wait_messages(r: &downto::api::ExprsReport) -> Vec<String> {
+    r.types
+        .diagnostics
+        .iter()
+        .map(|(_, d)| format!("{} {}", d.code, d.message))
+        .collect()
+}
+
+/// A procedure's summary is recomputed when its body changes, and its
+/// callers' summaries only when it comes out different: an edit that
+/// keeps a leaf's summary recomputes the leaf alone, a wait added to the
+/// leaf recomputes it and its two callers, and an edit of a body no
+/// summary depends on recomputes that body alone. Recursion through three
+/// procedures converges, and removing its wait clears the diagnostic.
+#[test]
+fn edits_inside_a_procedure_recompute_only_the_summaries_that_change() {
+    let mut s = session(&[("t.vhd", "work", CALLS)]);
+    let first = s.exprs(false, &[]);
+    let waits = wait_messages(&first);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert!(waits[0].contains("procedure ra"), "{waits:?}");
+    s.take_executions();
+
+    let edit = |s: &mut Session, text: String| {
+        s.set_file(SourceId(0), "t.vhd", "work", text);
+        let r = s.exprs(false, &[]);
+        (r, s.take_executions())
+    };
+
+    let (r, runs) = edit(&mut s, CALLS.replace("x := n;", "x := n + 0;"));
+    assert_eq!(runs.get("effects"), Some(&1), "{runs:?}");
+    assert_eq!(wait_messages(&r), waits);
+
+    let (r, runs) = edit(
+        &mut s,
+        CALLS.replace("x := n;", "x := n;\n    wait for 1 ns;"),
+    );
+    assert_eq!(runs.get("effects"), Some(&3), "{runs:?}");
+    let now = wait_messages(&r);
+    assert_eq!(now.len(), 2, "{now:?}");
+    assert!(
+        now.iter()
+            .any(|m| m.contains("procedure top, through procedure leaf")),
+        "{now:?}"
+    );
+
+    let (r, _) = edit(&mut s, CALLS.to_string());
+    assert_eq!(wait_messages(&r), waits);
+
+    let (r, runs) = edit(&mut s, CALLS.replace("y := 1;", "y := 2;"));
+    assert_eq!(runs.get("effects"), Some(&1), "{runs:?}");
+    assert_eq!(wait_messages(&r), waits);
+
+    let (r, _) = edit(
+        &mut s,
+        CALLS.replace("    rb(n);\n    wait for 1 ns;", "    rb(n);"),
+    );
+    assert!(wait_messages(&r).is_empty(), "{:?}", wait_messages(&r));
+}
+
 /// Changing a type that users name retypes them, and the change shows.
 #[test]
 fn interface_edits_retype_users() {

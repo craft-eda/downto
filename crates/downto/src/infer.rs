@@ -23,7 +23,7 @@ mod report;
 mod stmt;
 mod walk;
 
-pub use effects::{call_rules_query, effects_query, procedure_body_query};
+pub use effects::{call_rules_query, effects_query, procedure_bodies_query, procedure_body_query};
 #[cfg(test)]
 pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Inferred};

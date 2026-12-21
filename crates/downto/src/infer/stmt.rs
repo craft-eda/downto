@@ -45,8 +45,8 @@ pub(super) struct Owner {
     pub sensitized: bool,
     /// A pure function (LRM 4.2.1, 4.3).
     pub pure: bool,
-    /// A subprogram whose body is declared within a protected type body,
-    /// directly or inside another subprogram (LRM 10.2).
+    /// A subprogram that stands inside a protected type body, as a method
+    /// or nested in one (LRM 10.2).
     pub protected: bool,
     /// A subprogram declared within a process statement (LRM 10.5.2.2).
     pub in_process: bool,
@@ -236,6 +236,26 @@ pub enum Denotes {
 }
 
 const SIGNAL_ATTRIBUTES: [&str; 4] = ["delayed", "stable", "quiet", "transaction"];
+
+/// The attributes of a signal whose value reading reads the signal (LRM
+/// 6.5.2); the first four are implicit signals whose explicit ancestor is
+/// the prefix (LRM 4.3).
+pub(super) const READ_ATTRIBUTES: [&str; 9] = [
+    "delayed",
+    "stable",
+    "quiet",
+    "transaction",
+    "event",
+    "active",
+    "last_event",
+    "last_active",
+    "last_value",
+];
+
+/// Whether an attribute name reads its prefix (see [`READ_ATTRIBUTES`]).
+pub(super) fn reads_prefix(designator: Option<&Name>) -> bool {
+    designator.is_some_and(|n| READ_ATTRIBUTES.contains(&n.as_str()))
+}
 
 fn interface_class(c: ObjectClass) -> ObjClass {
     match c {
@@ -572,6 +592,14 @@ impl Engine<'_> {
                 Expr::Selected { prefix, .. }
                 | Expr::Apply { prefix, .. }
                 | Expr::Attribute { prefix, .. } => e = *prefix,
+                // The object an external name denotes, by the last name of
+                // its path.
+                Expr::External { path, .. } => {
+                    return match path.segments.last().and_then(|s| s.name.as_ref()) {
+                        Some(n) => format!("the external name of {n}"),
+                        None => "the external name".into(),
+                    };
+                }
                 _ => break,
             }
         }
@@ -739,7 +767,7 @@ impl Engine<'_> {
                 if owner.kind == Kind::Procedure
                     && !owner.in_process
                     && o.origin != Origin::Parameter
-                    && o.key.is_some()
+                    && o.origin != Origin::Implicit
                 {
                     self.stmt_issue(
                         code::DRIVER,
@@ -1067,12 +1095,14 @@ impl Engine<'_> {
         let message = match self.denotes(x) {
             Denotes::Unknown | Denotes::Aggregate => return,
             // An actual part of the form of a conversion function or a type
-            // conversion of one actual designator (LRM 6.5.7.1) is left
-            // undecided for a variable parameter.
+            // conversion whose operand is a variable name, for a variable
+            // formal of mode in or inout: its actual designator is that
+            // variable name (LRM 6.5.7.1, 4.2.2.1).
             Denotes::Value
                 if f.class == ObjClass::Variable
-                    && matches!(self.src.expr(x), Expr::Apply { args, .. } if args.len() == 1)
-                    && matches!(self.fact(x), Fact::Typed(t) if matches!(t.via, Via::Overload(_) | Via::Conversion)) =>
+                    && matches!(f.mode, Mode::In | Mode::Inout)
+                    && matches!(self.fact(x), Fact::Typed(t) if matches!(t.via, Via::Overload(_) | Via::Conversion))
+                    && self.conversion_of_variable(x) =>
             {
                 return;
             }
@@ -1109,7 +1139,7 @@ impl Engine<'_> {
                     && owner.kind == Kind::Procedure
                     && !owner.in_process
                     && o.origin != Origin::Parameter
-                    && o.key.is_some()
+                    && o.origin != Origin::Implicit
                 {
                     let name = self.root_name(x);
                     self.expr_issue(
@@ -1376,10 +1406,13 @@ impl Engine<'_> {
 
     /// Reading the value of an object whose mode forbids it (LRM 6.5.2): a
     /// signal parameter of mode out, or a port or signal parameter of mode
-    /// linkage. A name read is one in an expression other than the target
-    /// of an assignment, the prefix of an attribute, a sensitivity list
-    /// (judged by its own rule), an alias declaration, a formal part, or
-    /// the actual for a procedure parameter of a mode other than in.
+    /// linkage. A name is read where it is evaluated, where it is the
+    /// actual for a formal of mode in or inout, and where it is the prefix
+    /// of an attribute in [`READ_ATTRIBUTES`]; not where it is the target of
+    /// an assignment, the prefix of another attribute, a name of a
+    /// sensitivity list (judged by its own rule), an alias declaration's
+    /// name, a formal part, or the actual for a formal of mode out, nor
+    /// where the formals of a call are not known.
     fn reads(&mut self, owner: &Owner) {
         if !owner.sequential() {
             return;
@@ -1392,7 +1425,9 @@ impl Engine<'_> {
         let mut roots = Vec::new();
         for i in 0..n {
             match self.src.expr(ExprId(i as u32)) {
-                Expr::Attribute { prefix, .. } => roots.push(*prefix),
+                Expr::Attribute {
+                    prefix, designator, ..
+                } if !reads_prefix(designator.as_ref()) => roots.push(*prefix),
                 Expr::Apply { args, .. } => {
                     roots.extend(args.iter().filter_map(|a| a.formal));
                 }
@@ -1415,7 +1450,11 @@ impl Engine<'_> {
                 | StmtKind::VariableAssign { target, .. } => roots.push(*target),
                 StmtKind::Wait { on, .. } => roots.extend(on.iter().copied()),
                 StmtKind::Call(e) | StmtKind::InstanceOrCall(e) => {
-                    roots.extend(self.unread_actuals(*e));
+                    let (unread, updated) = self.unread_actuals(*e);
+                    roots.extend(unread);
+                    for x in updated {
+                        self.linkage_update(x);
+                    }
                 }
                 _ => {}
             }
@@ -1462,13 +1501,15 @@ impl Engine<'_> {
         }
     }
 
-    /// The actuals of a procedure call that are not read: those for a
-    /// formal of a mode other than in, and all of them when the formals are
-    /// not known.
-    fn unread_actuals(&mut self, e: ExprId) -> Vec<ExprId> {
+    /// The actuals of a procedure call that are not read, and those of
+    /// them that are updated. Association with a formal of mode in or inout
+    /// reads the actual, with one of mode out or inout updates it (LRM
+    /// 6.5.2): an actual for a formal of mode out is updated and not read.
+    /// When the formals are not known, no actual is taken as read.
+    fn unread_actuals(&mut self, e: ExprId) -> (Vec<ExprId>, Vec<ExprId>) {
         let args = match self.src.expr(e) {
             Expr::Apply { args, .. } => args.clone(),
-            _ => return Vec::new(),
+            _ => return (Vec::new(), Vec::new()),
         };
         let all = || {
             args.iter()
@@ -1481,21 +1522,67 @@ impl Engine<'_> {
         let k = match self.fact(e) {
             Fact::Typed(t) => match &t.via {
                 Via::Overload(Overload::Decl(k)) => k.clone(),
-                _ => return all(),
+                _ => return (all(), Vec::new()),
             },
-            _ => return all(),
+            _ => return (all(), Vec::new()),
         };
         let formals = self.formals(&k);
-        let read: Vec<ExprId> = self
-            .associate_formals(&formals, &args)
-            .into_iter()
-            .filter(|(_, f)| formals[*f].mode == Mode::In)
-            .filter_map(|(a, _)| match a.actual {
-                Actual::Expr(x) => Some(x),
-                _ => None,
-            })
-            .collect();
-        all().into_iter().filter(|x| !read.contains(x)).collect()
+        let mut read = Vec::new();
+        let mut out = Vec::new();
+        for (a, f) in self.associate_formals(&formals, &args) {
+            let Actual::Expr(x) = a.actual else { continue };
+            match formals[f].mode {
+                Mode::Out => out.push(x),
+                _ => read.push(x),
+            }
+        }
+        let unread = all().into_iter().filter(|x| !read.contains(x)).collect();
+        (unread, out)
+    }
+
+    /// Whether `x` is a call of one positional argument, or a type
+    /// conversion, whose operand is a name of a variable (LRM 6.5.7.1).
+    /// An operand typing does not know counts as one.
+    fn conversion_of_variable(&mut self, x: ExprId) -> bool {
+        let Expr::Apply { args, .. } = self.src.expr(x).clone() else {
+            return false;
+        };
+        let [a] = args.as_slice() else {
+            return false;
+        };
+        let Actual::Expr(operand) = a.actual else {
+            return false;
+        };
+        if a.formal.is_some() {
+            return false;
+        }
+        match self.denotes(operand) {
+            Denotes::Object(o) => o.class == ObjClass::Variable,
+            Denotes::Unknown => true,
+            _ => false,
+        }
+    }
+
+    /// An object of mode linkage updated by association with a formal of
+    /// mode out: it may be updated only as the actual for a formal of mode
+    /// linkage (LRM 6.5.2), which no subprogram parameter is (LRM 4.2.2.1).
+    fn linkage_update(&mut self, x: ExprId) {
+        if matches!(self.fact(x), Fact::Error) {
+            return;
+        }
+        if let Denotes::Object(o) = self.denotes(x)
+            && o.mode == Some(Mode::Linkage)
+        {
+            let name = self.root_name(x);
+            self.expr_issue(
+                code::MODE,
+                x,
+                format!(
+                    "{name} is {} of mode linkage, which can be updated only as the actual for a formal of mode linkage (LRM 6.5.2)",
+                    what(&o)
+                ),
+            );
+        }
     }
 
     /// Marks a name and the prefixes it names an object through, but not
@@ -1529,11 +1616,13 @@ impl Engine<'_> {
 
     /// A pure function references no signal, variable or file declared
     /// outside it, and calls no impure function (LRM 4.3). Each object is
-    /// reported once, at its first reference. Calls through the procedures
-    /// a pure function calls are not followed. The prefix of an attribute
-    /// name is not taken as a reference: whether `s'LENGTH` of an outer
-    /// signal references it, the text leaves open, and NVC 1.23.1 and GHDL
-    /// 6.1.0 both accept it.
+    /// reported once, at its first reference; the procedures it calls are
+    /// judged from their summaries (see [`super::effects`]). The prefix of
+    /// an attribute in [`READ_ATTRIBUTES`] is a reference: the attribute
+    /// reads it (LRM 6.5.2), and the rule holds for the explicit ancestor
+    /// of an implicit signal (LRM 4.3). The prefix of another attribute,
+    /// such as `s'LENGTH`, is not taken as a reference to the object: such
+    /// an attribute's value is that of the object's subtype.
     fn purity(&mut self, owner: &Owner) {
         if !owner.pure {
             return;
@@ -1541,7 +1630,11 @@ impl Engine<'_> {
         let n = self.src.len();
         let mut attribute_prefix = vec![false; n];
         for i in 0..n {
-            if let Expr::Attribute { prefix, .. } = self.src.expr(ExprId(i as u32)) {
+            if let Expr::Attribute {
+                prefix, designator, ..
+            } = self.src.expr(ExprId(i as u32))
+                && !reads_prefix(designator.as_ref())
+            {
                 // Every name along the prefix: an expanded name resolves at
                 // its last selected name, a simple name at itself.
                 let mut p = *prefix;

@@ -25,7 +25,7 @@ use crate::base::Name;
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, DeclKind, Expr, ExprId, Purity, StmtKind, SubprogramForm};
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup};
-use crate::resolve::{Arena, DeclKey, Def, Res, Site};
+use crate::resolve::{Arena, DeclKey, Def, RegionSeg, Res, Site};
 use crate::ty::Overload;
 
 /// What a procedure body references that a pure function, as a parent of
@@ -68,12 +68,16 @@ pub struct Effects {
 /// The body of the procedure a declaration denotes: the declaration
 /// itself when it has a body, else the body that completes it in the same
 /// declarative part or in the package body of its package (LRM 4.3, 4.8).
-/// None for a procedure of an instance or a protected type, and for one
-/// whose body is not found.
-#[salsa::tracked(returns(clone))]
+/// A procedure of a package instance has the body of the procedure of the
+/// uninstantiated package, and a procedure instance that of its
+/// uninstantiated procedure: an instance's body holds the statements of
+/// the uninstantiated body (LRM 4.4, 4.9), and an instantiated subprogram
+/// is a parent where its uninstantiated subprogram is (LRM 4.3). None for a
+/// method of a protected type and for a procedure whose body is not found.
+#[salsa::tracked(returns(clone), cycle_result = body_cycle)]
 pub fn procedure_body_query(db: &dyn Db, project: Project, key: DeclKey) -> Option<BodyId> {
     if key.instance.is_some() {
-        return None;
+        return procedure_body_query(db, project, key.uninstantiated());
     }
     let Some(DeclKind::Subprogram {
         function: false,
@@ -83,6 +87,10 @@ pub fn procedure_body_query(db: &dyn Db, project: Project, key: DeclKey) -> Opti
     else {
         return None;
     };
+    if form == SubprogramForm::Instance {
+        let generic = uninstantiated_procedure(db, project, &key)?;
+        return procedure_body_query(db, project, generic);
+    }
     let mut arenas = vec![key.arena];
     if form == SubprogramForm::Declaration
         && let Arena::Unit(u) = key.arena
@@ -99,41 +107,92 @@ pub fn procedure_body_query(db: &dyn Db, project: Project, key: DeclKey) -> Opti
     {
         arenas.push(Arena::Unit(body));
     }
-    for arena in arenas {
-        let tree = stmt::arena_tree(db, arena);
+    let wanted = (
+        key.region.clone(),
+        key.name.clone(),
+        key.which.profile.clone(),
+    );
+    arenas.into_iter().find_map(|arena| {
         let (file, ast, k) = super::split(arena);
-        let table = crate::resolve::table_query(db, file, ast, k);
-        for (i, decl) in tree.decls.iter().enumerate() {
-            let d = hir::DeclId(i as u32);
-            let (
-                DeclKind::Subprogram {
-                    function: false,
-                    form: SubprogramForm::Body,
-                    ..
-                },
-                hir::Src::Ast(ast),
-            ) = (&decl.kind, &decl.src)
-            else {
-                continue;
-            };
-            if decl.name.as_ref() != Some(&key.name) {
-                continue;
-            }
-            let Some(found) = table.key(d) else {
-                continue;
-            };
-            if found.region != key.region || found.which.profile != key.which.profile {
-                continue;
-            }
-            let id = BodyId::Subprogram(arena.unit(), *ast);
-            let scope = hir::body_scope(db, id);
-            let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
-            if parent == arena && scope.decl == Some(d) {
-                return Some(id);
-            }
+        procedure_bodies_query(db, file, ast, k)
+            .get(&wanted)
+            .copied()
+    })
+}
+
+fn body_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> Option<BodyId> {
+    None
+}
+
+/// Where a procedure body is found: its region, designator and profile.
+type BodyAt = (Arc<[RegionSeg]>, Name, Arc<str>);
+
+/// The procedure bodies declared in an arena, by region, designator and
+/// profile, so that a declaration finds its body with one lookup. A body
+/// that completes a specification shares its region, designator and
+/// profile.
+#[salsa::tracked(returns(clone))]
+pub fn procedure_bodies_query(
+    db: &dyn Db,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> Arc<HashMap<BodyAt, BodyId>> {
+    let arena = super::join(file, unit_ast, key);
+    let tree = stmt::arena_tree(db, arena);
+    let table = crate::resolve::table_query(db, file, unit_ast, key);
+    let mut out = HashMap::new();
+    for (i, decl) in tree.decls.iter().enumerate() {
+        let d = hir::DeclId(i as u32);
+        let (
+            DeclKind::Subprogram {
+                function: false,
+                form: SubprogramForm::Body,
+                ..
+            },
+            hir::Src::Ast(ast),
+        ) = (&decl.kind, &decl.src)
+        else {
+            continue;
+        };
+        let Some(found) = table.key(d) else {
+            continue;
+        };
+        let id = BodyId::Subprogram(arena.unit(), *ast);
+        let scope = hir::body_scope(db, id);
+        let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
+        if parent == arena && scope.decl == Some(d) {
+            out.entry((
+                found.region.clone(),
+                found.name.clone(),
+                found.which.profile.clone(),
+            ))
+            .or_insert(id);
         }
     }
-    None
+    Arc::new(out)
+}
+
+/// The uninstantiated procedure a procedure instance names (LRM 4.4), as
+/// name resolution found it.
+fn uninstantiated_procedure(db: &dyn Db, project: Project, key: &DeclKey) -> Option<DeclKey> {
+    let (file, ast, k) = super::split(key.arena);
+    let d = crate::resolve::table_query(db, file, ast, k).find(key)?;
+    let data = match key.arena {
+        Arena::Unit(u) => hir::decl_exprs(db, u).decls.get(d.0 as usize).cloned(),
+        Arena::Body(b) => hir::body(db, b).decl_data.get(d.0 as usize).cloned(),
+    };
+    let Some(hir::DeclData::Subprogram {
+        uninstantiated: Some(e),
+        ..
+    }) = data
+    else {
+        return None;
+    };
+    match resolution(db, project, key.arena).remove(&e) {
+        Some(Res::Def(Def::Decl(g))) => Some(g),
+        _ => None,
+    }
 }
 
 /// The summary of a procedure body (see [`Effects`]).
@@ -168,7 +227,13 @@ pub fn effects_query(
     // for the pure function itself (see `Engine::purity`).
     let mut prefix = vec![false; body.exprs.len()];
     for x in &body.exprs {
-        if let Expr::Attribute { prefix: p, .. } = x {
+        if let Expr::Attribute {
+            prefix: p,
+            designator,
+            ..
+        } = x
+            && !stmt::reads_prefix(designator.as_ref())
+        {
             let mut p = *p;
             loop {
                 if let Some(slot) = prefix.get_mut(p.0 as usize) {
@@ -229,7 +294,9 @@ pub fn effects_query(
         let (StmtKind::Call(e) | StmtKind::InstanceOrCall(e)) = &s.kind else {
             continue;
         };
-        let Some(callee) = called(db, project, fact(*e)) else {
+        let Some(callee) = callee(db, fact(*e), &res, &body, *e)
+            .and_then(|k| procedure_body_query(db, project, k))
+        else {
             continue;
         };
         let (file, ast, Some(key)) = super::split(Arena::Body(callee)) else {
@@ -297,17 +364,41 @@ fn resolution(db: &dyn Db, project: Project, arena: Arena) -> HashMap<ExprId, Re
     res
 }
 
-/// The body of the procedure a call statement calls, as typing chose it.
-fn called(db: &dyn Db, project: Project, fact: Option<&Fact>) -> Option<BodyId> {
-    let Some(Fact::Typed(t)) = fact else {
-        return None;
+/// The procedure a call statement calls: as typing chose it, or, for a
+/// procedure instance, whose calls typing defers, as name resolution found
+/// it.
+fn callee(
+    db: &dyn Db,
+    fact: Option<&Fact>,
+    res: &HashMap<ExprId, Res>,
+    body: &hir::Body,
+    e: ExprId,
+) -> Option<DeclKey> {
+    if let Some(Fact::Typed(t)) = fact
+        && let Via::Overload(Overload::Decl(k)) = &t.via
+    {
+        return Some(k.clone());
+    }
+    let name = match body.expr(e) {
+        Expr::Apply { prefix, .. } => *prefix,
+        _ => e,
     };
-    let Via::Overload(Overload::Decl(k)) = &t.via else {
-        return None;
-    };
-    procedure_body_query(db, project, k.clone())
+    match res.get(&name) {
+        Some(Res::Def(Def::Decl(k)))
+            if matches!(
+                stmt::kind_of(db, k),
+                Some(DeclKind::Subprogram {
+                    function: false,
+                    form: SubprogramForm::Instance,
+                    ..
+                })
+            ) =>
+        {
+            Some(k.clone())
+        }
+        _ => None,
+    }
 }
-
 /// The rules of a body that follow its procedure calls: no wait statement
 /// where none may be executed, through any procedure the body is a parent
 /// of (LRM 10.2, 11.3), and in a pure function no procedure it is a parent
@@ -334,6 +425,7 @@ pub fn call_rules_query(
         return Arc::from([]);
     }
     let inferred = super::infer_arena(db, project, arena);
+    let res = resolution(db, project, arena);
     let mut out = Vec::new();
     let mut reported: Vec<DeclKey> = Vec::new();
     for (i, s) in body.stmts.iter().enumerate() {
@@ -341,13 +433,10 @@ pub fn call_rules_query(
             continue;
         };
         let fact = inferred.facts.get(e.0 as usize);
-        let Some(Fact::Typed(t)) = fact else {
+        let Some(k) = callee(db, fact, &res, &body, *e) else {
             continue;
         };
-        let Via::Overload(Overload::Decl(k)) = &t.via else {
-            continue;
-        };
-        let Some(callee) = called(db, project, fact) else {
+        let Some(callee) = procedure_body_query(db, project, k.clone()) else {
             continue;
         };
         let (file, ast, Some(key)) = super::split(Arena::Body(callee)) else {
