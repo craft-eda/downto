@@ -720,6 +720,7 @@ impl<'a> Stat<'a> {
 
     /// Another declaration of this arena: through the query when this
     /// classifier serves it, so that each is classified once.
+    #[inline(never)]
     fn same(&mut self, d: DeclId) -> DeclStatic {
         if !self.query {
             return self.own(d);
@@ -739,6 +740,7 @@ impl<'a> Stat<'a> {
     /// first and with a stack of its own, so that a chain of declarations
     /// of any length is classified without deep recursion. The walk stops
     /// at declarations classified already.
+    #[inline(never)]
     fn prepare(&mut self, d: DeclId) {
         let mut seen: FastSet<DeclId> = FastSet::default();
         seen.insert(d);
