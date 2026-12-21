@@ -387,6 +387,7 @@ const TYPES_CAUGHT: &[&str] = &[
     "port-map-mismatch-unknown-formal",
     "port-map-mismatch-whole-and-partial",
     "port-mode-violation-generate-writes-in-port",
+    "port-mode-violation-in-port-signal-parameter",
     "port-mode-violation-inout-formal-to-in-port",
     "port-mode-violation-linkage-read",
     "port-mode-violation-out-formal-to-in-port",
@@ -478,7 +479,10 @@ const TYPES_CAUGHT: &[&str] = &[
 /// meant for; string choices of a matching case on an integer selector; a
 /// protected type body of a misspelt name, which name resolution reports
 /// at the body and at the type left without one. Two more carry a
-/// diagnostic of an earlier stage beside their own.
+/// diagnostic of an earlier stage beside their own. A port associated
+/// twice where another port of mode in without a default has no actual is
+/// two errors of the text (LRM 6.5.7.3, 6.5.6.3); NVC reports both, GHDL
+/// the first.
 const TYPES_MANY_ERRORS: &[&str] = &[
     "protected-type-misuse-body-name",
     "alias-misuse-element-type",
@@ -486,6 +490,7 @@ const TYPES_MANY_ERRORS: &[&str] = &[
     "matching-op-misuse-case-integer",
     "protected-type-misuse-in-parameter",
     "resolution-function-misuse-constrained-parameter",
+    "port-map-mismatch-formal-twice",
 ];
 
 /// The type stage gate on the reject corpus: every listed case is rejected
@@ -1268,4 +1273,36 @@ fn wide_aggregates_type_on_a_small_stack() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// A record port associated element by element types each association
+/// without copying the record's definition: the copies do not grow with
+/// the number of elements, so the work stays linear in the associations.
+#[test]
+fn individual_associations_of_a_record_do_not_copy_it() {
+    let mut copies = Vec::new();
+    for n in [100usize, 1_000] {
+        let mut src = String::from("package p is\n  type r is record\n");
+        for i in 0..n {
+            src.push_str(&format!("    e{i} : bit;\n"));
+        }
+        src.push_str("  end record;\nend package;\n");
+        src.push_str("use work.p.all;\nentity e is port (o : out r; i : in r); end entity;\n");
+        src.push_str("architecture a of e is begin end architecture;\n");
+        src.push_str("use work.p.all;\nentity top is end entity;\narchitecture a of top is\n");
+        src.push_str("  signal s : bit;\n  signal v : r;\nbegin\n  u : entity work.e port map (");
+        let assocs: Vec<String> = (0..n)
+            .map(|i| format!("o.e{i} => s"))
+            .chain((0..n).map(|i| format!("i.e{i} => v.e{i}")))
+            .collect();
+        src.push_str(&assocs.join(", "));
+        src.push_str(");\nend architecture;\n");
+        let s = session(&[("t.vhd", "work", &src)]);
+        s.take_executions();
+        let out = text(&s.types(false, &[]));
+        assert!(!out.contains(": DT0"), "{n}: {out}");
+        let runs = s.take_executions();
+        copies.push(runs.get("record_def_copy").copied().unwrap_or(0));
+    }
+    assert!(copies[1] <= copies[0] + 8, "{copies:?}");
 }

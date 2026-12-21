@@ -51,6 +51,9 @@ pub(super) struct Owner {
     pub protected: bool,
     /// A subprogram declared within a process statement (LRM 10.5.2.2).
     pub in_process: bool,
+    /// Statements of the statement part of an entity declaration,
+    /// directly or in a process there, which must be passive (LRM 3.2.4).
+    pub entity: bool,
     /// The formal parameters of the subprogram.
     pub params: Vec<DeclKey>,
 }
@@ -81,11 +84,19 @@ impl Owner {
 /// The owner of a body's statements.
 pub(super) fn owner_of(db: &dyn Db, id: BodyId, body: &Body) -> Owner {
     let mut owner = Owner::default();
+    let entity = || {
+        crate::resolve::unit_id(db, id.unit()).map(|u| u.kind)
+            == Some(crate::index::UnitKind::Entity)
+    };
     match id {
-        BodyId::Concurrent(_) => return owner,
+        BodyId::Concurrent(_) => {
+            owner.entity = entity();
+            return owner;
+        }
         BodyId::Process(..) => {
             owner.kind = Kind::Process;
             owner.sensitized = body.sensitivity.is_some();
+            owner.entity = entity();
             return owner;
         }
         BodyId::Subprogram(..) => {}
@@ -218,6 +229,14 @@ pub struct Object {
     /// The declaration of the root object: of the object an alias denotes,
     /// not of the alias.
     pub key: Option<DeclKey>,
+}
+
+impl Object {
+    /// Whether this is the signal GUARD a guard condition declares (LRM
+    /// 11.2): the one implicit signal with a declaration.
+    pub fn implicit_guard(&self) -> bool {
+        self.origin == Origin::Implicit && self.key.is_some()
+    }
 }
 
 /// What a name or expression denotes, for the statement rules.
@@ -724,6 +743,17 @@ impl Engine<'_> {
             StmtKind::Release { target, .. } => (*target, "a release assignment"),
             _ => return,
         };
+        // A process in an entity statement part is passive: it contains no
+        // signal assignment, of which force and release are forms (LRM
+        // 11.3, 3.2.4, 10.5.2.1).
+        if owner.entity && owner.kind == Kind::Process {
+            self.stmt_issue(
+                code::PASSIVE,
+                stmt,
+                format!("a process in an entity statement part must be passive, so it cannot contain {words} (LRM 11.3, 3.2.4)"),
+            );
+            return;
+        }
         let o = match self.denotes(target) {
             // An aggregate target follows the rules of aggregate targets
             // (DT0321), checked where aggregates are typed.
@@ -753,6 +783,14 @@ impl Engine<'_> {
         }
         match kind {
             StmtKind::SignalAssign { value, .. } => {
+                if o.implicit_guard() {
+                    self.stmt_issue(
+                        code::GUARD_SOURCE,
+                        stmt,
+                        format!("{name} is the implicit signal GUARD of a block, which has no source, so no signal assignment may drive it (LRM 11.2, 14.7.2)"),
+                    );
+                    return;
+                }
                 if let Some(m @ (Mode::In | Mode::Linkage)) = o.mode {
                     self.stmt_issue(
                         code::MODE,
@@ -1128,6 +1166,31 @@ impl Engine<'_> {
                         x,
                         format!(
                             "this name of signal {name} is not static, as {why}: the actual for signal parameter{formal} must be a static signal name (LRM 4.2.2.3)"
+                        ),
+                    );
+                    return;
+                }
+                if o.implicit_guard() && matches!(f.mode, Mode::Out | Mode::Inout) {
+                    let name = self.root_name(x);
+                    self.expr_issue(
+                        code::GUARD_SOURCE,
+                        x,
+                        format!("{name} is the implicit signal GUARD of a block, which has no source, so it cannot be the actual for signal parameter{formal} of mode {} (LRM 11.2, 14.7.2)", mode_word(f.mode)),
+                    );
+                    return;
+                }
+                // Association with a formal of mode out or inout updates
+                // the actual (LRM 6.5.2), which an object of mode in does
+                // not allow.
+                if matches!(f.mode, Mode::Out | Mode::Inout) && o.mode == Some(Mode::In) {
+                    let name = self.root_name(x);
+                    self.expr_issue(
+                        code::MODE,
+                        x,
+                        format!(
+                            "{name} is {} of mode in: it cannot be the actual for {class} parameter{formal} of mode {}, which updates it (LRM 6.5.2)",
+                            what(&o),
+                            mode_word(f.mode)
                         ),
                     );
                     return;

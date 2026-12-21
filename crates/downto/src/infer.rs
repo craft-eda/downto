@@ -165,6 +165,16 @@ pub mod code {
     /// A null waveform element in a concurrent signal assignment (LRM
     /// 11.6).
     pub const CONCURRENT_NULL: &str = "DT0372";
+    /// A source of an implicit signal GUARD: a signal assignment to it, or
+    /// the GUARD as the actual of an out or inout signal parameter, or of a
+    /// port whose mode is out, inout, buffer or linkage (LRM 11.2, 6.4.2.3,
+    /// 14.7.2).
+    pub const GUARD_SOURCE: &str = "DT0373";
+    /// A statement of an entity statement part that is not passive: a
+    /// process that contains a signal assignment, or that or a concurrent
+    /// procedure call calling a procedure that contains one, directly or
+    /// through the procedures it calls (LRM 3.2.4, 11.3, 11.4).
+    pub const PASSIVE: &str = "DT0374";
     /// An aggregate that breaks the rules of its associations or choices.
     pub const AGGREGATE: &str = "DT0319";
     /// An allocator whose subtype indication breaks the rules of allocators.

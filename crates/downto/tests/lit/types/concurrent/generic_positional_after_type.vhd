@@ -1,6 +1,9 @@
--- Positional generic actuals after a generic type: the type declares no
--- other generics (LRM 6.5.3, 6.5.7.2). GHDL 6.1.0 accepts it; NVC 1.23.1
--- takes the second actual for an implicit "=" of the type and rejects it.
+-- Positional generic actuals after a generic type. LRM 6.5.3 declares "="
+-- and "/=" of the type implicitly as formal generic subprograms right after
+-- it, but leaves open whether they take positions in a positional map
+-- (LRM 6.5.7.2). downto, like GHDL 6.1.0, does not count them and accepts
+-- the map; NVC 1.23.1 counts them, takes id for "=" and rejects it. The
+-- reading is disputed (decision 0026).
 -- RUN: downto types t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.sub(a) architecture t.vhd
 -- CHECK-NOT: error

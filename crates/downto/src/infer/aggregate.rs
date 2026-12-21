@@ -692,6 +692,16 @@ impl Engine<'_> {
         }
     }
 
+    /// The actual `x` associated in whole with a generic or port of the
+    /// declared subtype `s` in a map: an aggregate with others needs a
+    /// fully constrained array subtype there (LRM 9.3.3.3 a).
+    pub(super) fn map_aggregate(&mut self, s: &Subtype, x: ExprId) {
+        if matches!(self.expr(x), Expr::Aggregate(_)) {
+            let bound = self.array_bound(s);
+            self.others_in(x, bound);
+        }
+    }
+
     /// The operand of the qualified expression `mark'operand`: an aggregate
     /// with others needs a constrained array subtype (LRM 9.3.3.3 i).
     pub(super) fn qualified_aggregate(&mut self, mark: ExprId, operand: ExprId) {

@@ -73,9 +73,10 @@ enum Owner {
 enum Part {
     /// No formal part, or the name of the formal.
     Whole,
-    /// A subelement or slice of the formal. `path` lists the record
-    /// elements it selects, when it selects elements only.
-    Member { path: Option<Vec<Name>> },
+    /// A subelement or slice of the formal: `path` lists the record
+    /// elements it selects up to the first index or slice, and `indexed`
+    /// tells whether an index or slice of that element follows.
+    Member { path: Vec<Name>, indexed: bool },
 }
 
 /// The formal part of an association: the simple name of the formal at
@@ -100,15 +101,20 @@ struct Slot {
 }
 
 /// What the associations so far give of one formal, to tell in constant
-/// time per association whether a new one associates a part again.
+/// time per association, for a bounded depth of record elements, whether a
+/// new one associates a part again. Which indices of an array element are
+/// given is not tracked.
 #[derive(Debug, Default)]
 struct Given {
     any: bool,
     whole: bool,
-    /// The record element paths given.
+    /// The record elements given wholly.
     paths: HashSet<Vec<Name>>,
-    /// The proper prefixes of the paths given.
+    /// The proper prefixes of the elements given wholly.
     prefixes: HashSet<Vec<Name>>,
+    /// The elements of which an index or slice is given, and their
+    /// prefixes.
+    indexed: HashSet<Vec<Name>>,
 }
 
 impl Given {
@@ -116,25 +122,43 @@ impl Given {
     /// already associated: the whole formal, the same element, or an
     /// element within or around one given (LRM 6.5.7.1).
     fn add(&mut self, part: &Part) -> bool {
+        let covered = |s: &Self, q: &[Name]| (1..=q.len()).any(|i| s.paths.contains(&q[..i]));
         let clash = match part {
             Part::Whole => self.any,
-            Part::Member { path: None } => self.whole,
-            Part::Member { path: Some(q) } => {
+            Part::Member {
+                path,
+                indexed: true,
+            } => self.whole || covered(self, path),
+            Part::Member {
+                path,
+                indexed: false,
+            } => {
                 self.whole
-                    || self.prefixes.contains(q)
-                    || (1..=q.len()).any(|i| self.paths.contains(&q[..i]))
+                    || covered(self, path)
+                    || self.prefixes.contains(path)
+                    || self.indexed.contains(path)
             }
         };
         self.any = true;
         match part {
             Part::Whole => self.whole = true,
-            Part::Member { path: Some(q) } => {
-                for i in 1..q.len() {
-                    self.prefixes.insert(q[..i].to_vec());
+            Part::Member {
+                path,
+                indexed: true,
+            } => {
+                for i in 1..=path.len() {
+                    self.indexed.insert(path[..i].to_vec());
                 }
-                self.paths.insert(q.clone());
             }
-            Part::Member { path: None } => {}
+            Part::Member {
+                path,
+                indexed: false,
+            } => {
+                for i in 1..path.len() {
+                    self.prefixes.insert(path[..i].to_vec());
+                }
+                self.paths.insert(path.clone());
+            }
         }
         clash
     }
@@ -261,7 +285,11 @@ impl Engine<'_> {
     }
 
     /// `label : name ;` that names a component: an instance without maps.
+    /// Any other unit named so is reported by name resolution.
     pub(super) fn conc_bare_instance(&mut self, name: ExprId) {
+        if !matches!(self.res.get(&name), Some(Res::Def(Def::Decl(_)))) {
+            return;
+        }
         if let Some((arena, region)) = self.conc_interface_region(name) {
             self.conc_maps(arena, region, None, None, Owner::Instance(name));
         }
@@ -369,7 +397,8 @@ impl Engine<'_> {
     /// A formal designator: the name of a formal, or a subelement or slice
     /// of it, followed through its prefixes to the name of the formal.
     fn conc_designator_of(&self, f: ExprId) -> Option<(ExprId, Part)> {
-        let mut path = Some(Vec::new());
+        let mut path = Vec::new();
+        let mut indexed = false;
         let mut e = f;
         for _ in 0..64 {
             match self.src.expr(e) {
@@ -380,23 +409,22 @@ impl Engine<'_> {
                     if e == f {
                         return Some((e, Part::Whole));
                     }
-                    if let Some(p) = &mut path {
-                        p.reverse();
-                    }
-                    return Some((e, Part::Member { path }));
+                    path.reverse();
+                    return Some((e, Part::Member { path, indexed }));
                 }
                 Expr::Selected {
                     prefix,
                     suffix: Some(n),
                     all: false,
                 } => {
-                    if let Some(p) = &mut path {
-                        p.push(n.clone());
-                    }
+                    path.push(n.clone());
                     e = *prefix;
                 }
+                // The elements selected beyond an index or slice are
+                // not tracked.
                 Expr::Apply { prefix, .. } => {
-                    path = None;
+                    path.clear();
+                    indexed = true;
                     e = *prefix;
                 }
                 _ => return None,
@@ -408,15 +436,17 @@ impl Engine<'_> {
     /// The associations of each formal of a map, and the diagnostics of
     /// associating more than once, of a positional actual left over and
     /// of individual associations out of sequence, each formal reported at
-    /// most once. Returns the slots and whether the map has a fault already
-    /// reported, here or by name resolution, after which a formal left
-    /// without an actual is not reported.
+    /// most once. Returns the slots; whether a formal name did not resolve or
+    /// a positional actual was left over, after which a formal left without
+    /// an actual is not reported, as the fault may have been meant for it;
+    /// and, per formal, whether its own associations are at fault, after
+    /// which its coverage is not judged.
     fn conc_associate(
         &mut self,
         formals: &[Iface],
         map: &[Assoc],
         list: ListKind,
-    ) -> (Vec<Vec<Slot>>, bool) {
+    ) -> (Vec<Vec<Slot>>, bool, Vec<bool>) {
         let (twice, words, clause) = match list {
             ListKind::Generic => (code::ASSOCIATION, "generic", "6.5.7.2"),
             _ => (code::PORT_ASSOCIATION, "port", "6.5.7.3"),
@@ -427,6 +457,7 @@ impl Engine<'_> {
         let first_named = map.iter().find_map(|x| x.formal);
         let mut named_seen = false;
         let mut faulty = false;
+        let mut bad = vec![false; formals.len()];
         let mut reported = vec![false; formals.len()];
         // The formal of the previous association, for contiguity.
         let mut previous: Option<usize> = None;
@@ -479,12 +510,13 @@ impl Engine<'_> {
                         let f = *index.get(&k)?;
                         Some((f, named))
                     });
+                    // A formal that did not resolve leaves the sequence of the
+                    // formal before it unbroken: it may name a part of it.
                     let Some((f, named)) = found else {
                         faulty = true;
                         if let Some(x) = actual {
                             self.defer_tree(x, Deferral::Context);
                         }
-                        previous = None;
                         continue;
                     };
                     (f, Some(named), Some(fx))
@@ -502,7 +534,7 @@ impl Engine<'_> {
                     && !slots[f].is_empty()
                     && previous != Some(f))
             {
-                faulty = true;
+                bad[f] = true;
             }
             if clash {
                 if let Some(at) = at
@@ -536,7 +568,7 @@ impl Engine<'_> {
                 root,
             });
         }
-        (slots, faulty)
+        (slots, faulty, bad)
     }
 
     /// Where a formal without an actual is reported: at the association
@@ -587,41 +619,64 @@ impl Engine<'_> {
         }
     }
 
-    /// Whether the individual associations of a record formal leave an
-    /// element out: the first element not associated, when every
-    /// association names one element of it.
-    fn conc_uncovered(&mut self, t: &Ty, slots: &[Slot]) -> Option<Name> {
-        let mut given: HashSet<&Name> = HashSet::new();
+    /// Whether the individual associations of a record formal leave a
+    /// subelement out: the first one, written as its element path, when
+    /// every association names a record element of the formal. An element
+    /// with indexed or sliced associations counts as given, since whether
+    /// they cover it is not judged here.
+    fn conc_uncovered(&mut self, t: &Ty, slots: &[Slot]) -> Option<String> {
+        let mut given: HashSet<&[Name]> = HashSet::new();
+        let mut through: HashSet<&[Name]> = HashSet::new();
         for s in slots {
             match &s.part {
-                Part::Member {
-                    path: Some(path), ..
-                } if !path.is_empty() => {
-                    given.insert(&path[0]);
+                Part::Member { path, .. } if !path.is_empty() => {
+                    given.insert(path);
+                    for k in 1..path.len() {
+                        through.insert(&path[..k]);
+                    }
                 }
                 _ => return None,
             }
         }
-        let Some(ty::TypeDef {
-            kind: TypeKind::Record { fields },
-            ..
-        }) = self.def(t)
-        else {
-            return None;
+        let mut path = Vec::new();
+        self.conc_uncovered_in(t, &given, &through, &mut path)
+            .then(|| {
+                path.iter()
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(".")
+            })
+    }
+
+    /// Whether some subelement of record type `t`, reached by `path`, is
+    /// neither given nor passed through; `path` then names it.
+    fn conc_uncovered_in(
+        &mut self,
+        t: &Ty,
+        given: &HashSet<&[Name]>,
+        through: &HashSet<&[Name]>,
+        path: &mut Vec<Name>,
+    ) -> bool {
+        let Some(def) = self.shared_def(t) else {
+            return false;
         };
-        // A path deeper than one element covers its element only if every
-        // scalar subelement below is given, which is not judged here.
-        if slots.iter().any(|s| match &s.part {
-            Part::Member { path: Some(p), .. } => p.len() > 1,
-            _ => true,
-        }) {
-            return None;
+        let TypeKind::Record { fields } = &def.kind else {
+            return false;
+        };
+        for (n, s) in fields {
+            path.push(n.clone());
+            if given.contains(path.as_slice()) {
+                path.pop();
+                continue;
+            }
+            if !through.contains(path.as_slice())
+                || self.conc_uncovered_in(&s.base, given, through, path)
+            {
+                return true;
+            }
+            path.pop();
         }
-        fields
-            .iter()
-            .map(|(n, _)| n)
-            .find(|n| !given.contains(n))
-            .cloned()
+        false
     }
 
     /// Type the formal part of an individual association or conversion,
@@ -665,6 +720,18 @@ impl Engine<'_> {
         Some(s)
     }
 
+    /// An aggregate associated in whole with the generic or port `f`:
+    /// with others it needs a formal declared of a fully constrained array
+    /// subtype (LRM 9.3.3.3 a). A formal declared of a generic type of the
+    /// instance is not judged.
+    fn conc_whole_aggregate(&mut self, f: &Iface, actuals: &Actuals, x: ExprId) {
+        if let DeclTy::Object(s) = ty::decl_type(self.db, self.project, &f.key)
+            && actuals.ty(&s.base).as_ref() == Some(&s.base)
+        {
+            self.map_aggregate(&s, x);
+        }
+    }
+
     // Generic maps.
 
     fn conc_generic_map(
@@ -675,7 +742,7 @@ impl Engine<'_> {
         actuals: &mut Actuals,
     ) {
         let list = map.unwrap_or(&[]);
-        let (slots, faulty) = self.conc_associate(formals, list, ListKind::Generic);
+        let (slots, faulty, bad) = self.conc_associate(formals, list, ListKind::Generic);
         for f in formals {
             match f.kind {
                 DeclKind::InterfaceType => {
@@ -740,6 +807,7 @@ impl Engine<'_> {
                     match self.conc_formal_subtype(f, actuals) {
                         Some(t) => {
                             self.check(x, &Want::Ty(t.base));
+                            self.conc_whole_aggregate(f, actuals, x);
                         }
                         None => self.defer_tree(x, Deferral::Generic),
                     }
@@ -790,6 +858,7 @@ impl Engine<'_> {
                 .any(|s| matches!(s.part, Part::Member { .. }))
             {
                 if !faulty
+                    && !bad[i]
                     && let Some(t) = self.conc_formal_subtype(f, actuals)
                     && let Some(e) = self.conc_uncovered(&t.base, &slots[i])
                 {
@@ -900,7 +969,7 @@ impl Engine<'_> {
         actuals: &Actuals,
     ) {
         let list = map.unwrap_or(&[]);
-        let (slots, faulty) = self.conc_associate(formals, list, ListKind::Port);
+        let (slots, faulty, bad) = self.conc_associate(formals, list, ListKind::Port);
         for (i, f) in formals.iter().enumerate() {
             let DeclKind::InterfaceObject { mode, .. } = f.kind else {
                 continue;
@@ -935,6 +1004,7 @@ impl Engine<'_> {
                     continue;
                 }
                 if !faulty
+                    && !bad[i]
                     && let Some(t) = self.conc_formal_subtype(f, actuals)
                     && let Some(e) = self.conc_uncovered(&t.base, &slots[i])
                 {
@@ -1048,6 +1118,7 @@ impl Engine<'_> {
         match (s.conversion, &s.part, s.root, fx) {
             (false, Part::Whole, _, _) => {
                 self.check(x, &Want::Ty(subtype.base.clone()));
+                self.conc_whole_aggregate(f, actuals, x);
             }
             (false, Part::Member { .. }, Some(root), Some(fx)) => {
                 match self.conc_formal_part(root, fx, f, actuals, &Want::Unknown) {
@@ -1179,6 +1250,15 @@ impl Engine<'_> {
                         code::PORT_ACTUAL,
                         d,
                         format!("this name of signal {name} is not static, as {why}: the actual of port {n} of mode {m} must be a static signal name (LRM 6.5.6.3)"),
+                    );
+                    return;
+                }
+                if o.implicit_guard() {
+                    let name = self.root_name(d);
+                    self.conc_issue(
+                        code::GUARD_SOURCE,
+                        d,
+                        format!("{name} is the implicit signal GUARD of a block, which has no source, so it cannot be the actual of port {n} of mode {m} (LRM 11.2, 6.4.2.3)"),
                     );
                     return;
                 }
@@ -1344,7 +1424,8 @@ impl Engine<'_> {
 
     /// A guarded assignment needs a signal GUARD visible: the implicit
     /// signal of a block with a guard condition, or an explicitly declared
-    /// signal of type BOOLEAN (LRM 11.6).
+    /// signal of type BOOLEAN, or an alias of one (LRM 11.6). A statement
+    /// label named GUARD is reported by name resolution.
     fn conc_guard(&mut self, id: StmtId) {
         let v = crate::resolve::resolve_name_query(
             self.db,
@@ -1360,17 +1441,21 @@ impl Engine<'_> {
             let Def::Decl(k) = d else { continue };
             found = true;
             match super::stmt::kind_of(self.db, k) {
-                Some(DeclKind::Guard) => return,
-                Some(DeclKind::Signal(_) | DeclKind::InterfaceObject { .. }) => {
-                    match ty::decl_type(self.db, self.project, k) {
-                        DeclTy::Object(s) if s.base == boolean || self.unknown(&s.base) => return,
-                        DeclTy::Object(_) => {}
+                Some(DeclKind::Guard) | Some(DeclKind::Label(_)) | None => return,
+                _ => {}
+            }
+            match super::stmt::decl_denotes(self.db, self.project, k) {
+                Denotes::Object(o) if o.class == ObjClass::Signal => {
+                    let subtype = match ty::decl_type(self.db, self.project, k) {
+                        DeclTy::Object(s) | DeclTy::Alias(ty::AliasTy::Object(s)) => s,
                         _ => return,
+                    };
+                    if subtype.base == boolean || self.unknown(&subtype.base) {
+                        return;
                     }
                 }
-                // An alias: whether it denotes a signal is not judged here.
-                Some(DeclKind::Alias { .. }) | None => return,
-                Some(_) => {}
+                Denotes::Unknown => return,
+                _ => {}
             }
         }
         let message = if found {

@@ -2857,12 +2857,30 @@ impl<'a> Walker<'a> {
                 }
             }
             Expr::Apply { prefix, args } => {
-                let prefix_name = match self.exprs.expr(prefix) {
+                // The simple name at the root of the prefix, and whether the
+                // prefix is that name alone.
+                let mut root = prefix;
+                while let Expr::Selected { prefix: p, .. } | Expr::Apply { prefix: p, .. } =
+                    self.exprs.expr(root)
+                {
+                    root = *p;
+                }
+                let prefix_name = match self.exprs.expr(root) {
                     Expr::Name(n) => Some(n.clone()),
                     _ => None,
                 };
+                let simple = root == prefix;
                 let is_formal = prefix_name.as_ref().is_some_and(|n| match formals {
                     Formals::Known(list, _) => list.iter().any(|(x, _)| x == n),
+                    // A member of a formal, as `o.v(1)`, unless its root
+                    // names a library or a unit, as an expanded name of a
+                    // conversion function does.
+                    Formals::Deferred | Formals::Unknown if !simple => {
+                        let v = resolve_name(self.db, self.project, f, n);
+                        !v.candidates()
+                            .iter()
+                            .any(|d| matches!(d, Def::Library(_) | Def::Unit(_)))
+                    }
                     Formals::Deferred | Formals::Unknown => {
                         // A conversion names a visible function or type;
                         // anything else is an indexed or sliced formal.
