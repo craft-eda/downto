@@ -148,6 +148,7 @@ impl Default for Database {
                 .ingredient::<resolve::subtype_mark_query>()
                 .ingredient::<resolve::resolve_unit_query>()
                 .ingredient::<resolve::resolve_body_query>()
+                .ingredient::<resolve::alias_attribute_specs_query>()
                 .ingredient::<resolve::unit_report_query>()
                 .ingredient::<ty::lang_items_query>()
                 .ingredient::<ty::arena_index_query>()

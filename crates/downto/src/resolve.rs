@@ -60,7 +60,7 @@ pub use visible::{
     imported_query, providers_index_query, providers_query, resolve_name_at_query,
     resolve_name_query, subtype_mark_query,
 };
-pub use walk::{resolve_body_query, resolve_unit_query};
+pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};
 
 use crate::base::Name;
 use crate::hir::{BodyId, ExprId, RegionId, StmtId};

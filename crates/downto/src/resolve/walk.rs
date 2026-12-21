@@ -2705,44 +2705,24 @@ impl<'a> Walker<'a> {
             }
             _ => {}
         }
-        // The earliest specification of `a` naming the entity, or naming
-        // `others` or `all`.
+        // The earliest specification of `a` naming the entity, naming
+        // `others` or `all`, or naming an alias that denotes the entity
+        // (LRM 7.2). The last is looked up only when the first two find
+        // none that decorates the use.
+        let here = f.scope.arena == k.arena && f.scope.region == region;
         let mut found: Vec<Pos> = [Some(k.name.clone()), None]
             .into_iter()
             .filter_map(|entity| t.attribute_specs.get(&(region, a.clone(), entity)).copied())
             .collect();
-        self.db.note_steps("attribute specification", found.len());
-        let here = f.scope.arena == k.arena && f.scope.region == region;
-        // An alias of the object in the entity name list decorates the
-        // object (LRM 7.2). The index has no entry for it under the
-        // object's designator, so the other specifications of `a` are read
-        // only when the index finds none that decorates the use.
+        let mut lookups = 2;
         if !found.iter().any(|&p| !here || p < f.pos) {
-            for e in &tree.region(region).entries {
-                let EntryKind::Decl(s) = e.kind else { continue };
-                let sd = tree.decl(s);
-                let DeclKind::AttributeSpec {
-                    entities: Entities::List(list),
-                    ..
-                } = &sd.kind
-                else {
-                    continue;
-                };
-                if sd.name.as_ref() != Some(a) {
-                    continue;
-                }
-                let Some((r, pos)) = t.at.get(s.0 as usize).copied() else {
-                    continue;
-                };
-                let names = list.iter().any(|(n, _)| match n {
-                    Some(n) if *n != k.name => self.alias_names(n, Frame::new(k.arena, r, pos), k),
-                    _ => false,
-                });
-                if names {
-                    found.push(pos);
-                }
-            }
+            lookups += 1;
+            let by_alias = alias_attribute_specs_query(self.db, self.project, k.arena);
+            found.extend(by_alias.get(&(region, a.clone(), k.clone())).copied());
         }
+        self.db.note_steps("attribute specification", found.len());
+        self.db
+            .note_steps("attribute specification lookup", lookups);
         let Some(first) = found.into_iter().min() else {
             return Decorated::No;
         };
@@ -2751,33 +2731,6 @@ impl<'a> Walker<'a> {
         } else {
             Decorated::Later
         }
-    }
-
-    /// Whether the entity designator `n`, read at `f`, names an alias that
-    /// denotes the declaration `k`, through any number of aliases (LRM
-    /// 6.6, 7.2). Only aliases without a signature can denote an object.
-    fn alias_names(&self, n: &Name, f: Frame, k: &super::DeclKey) -> bool {
-        let v = resolve_name(self.db, self.project, f, n);
-        v.candidates().into_iter().any(|mut def| {
-            for _ in 0..16 {
-                if !matches!(
-                    decl_kind(self.db, &def),
-                    Some(DeclKind::Alias {
-                        signature: false,
-                        ..
-                    })
-                ) {
-                    return false;
-                }
-                let Def::Decl(a) = &def else { return false };
-                match super::visible::alias_target(self.db, self.project, a) {
-                    Some(Def::Decl(t)) if t == *k => return true,
-                    Some(next) => def = next,
-                    None => return false,
-                }
-            }
-            false
-        })
     }
 
     fn external(&mut self, e: ExprId, path: &crate::hir::ExternalPath, f: Frame) {
@@ -3166,4 +3119,85 @@ fn spec_tokens(db: &dyn Db, key: &super::DeclKey) -> Option<Arc<[String]>> {
         return None;
     };
     crate::hir::spec_tokens_query(db, key.arena.unit().file, ast)
+}
+
+/// The attribute specifications of each region of an arena that name an
+/// object through an alias, by attribute and by the object the alias
+/// denotes, through any number of aliases: the earliest position among
+/// them (LRM 6.6, 7.2). Each entity designator is resolved once, so that
+/// reading an attribute looks its specifications up instead of resolving
+/// the designators of the region again. Only aliases without a signature
+/// can denote an object, and a designator that is the object's own simple
+/// name is left to the name table's index.
+#[salsa::tracked(returns(clone))]
+pub fn alias_attribute_specs_query(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+) -> Arc<FastMap<(RegionId, Name, super::DeclKey), Pos>> {
+    db.note_execution("alias_attribute_specs");
+    let items = items(db, arena);
+    let tree = items.tree();
+    let t = table(db, arena);
+    let mut specs: FastMap<(RegionId, Name, super::DeclKey), Pos> = FastMap::default();
+    for (r, region) in tree.regions.iter().enumerate() {
+        for e in &region.entries {
+            let EntryKind::Decl(s) = e.kind else { continue };
+            let sd = tree.decl(s);
+            let DeclKind::AttributeSpec {
+                entities: Entities::List(list),
+                ..
+            } = &sd.kind
+            else {
+                continue;
+            };
+            let Some(a) = &sd.name else { continue };
+            let Some((at, pos)) = t.at.get(s.0 as usize).copied() else {
+                continue;
+            };
+            for n in list.iter().filter_map(|(n, _)| n.as_ref()) {
+                db.note_steps("alias designator", 1);
+                for k in alias_objects(db, project, n, Frame::new(arena, at, pos)) {
+                    if k.name == *n {
+                        continue;
+                    }
+                    specs
+                        .entry((RegionId(r as u32), a.clone(), k))
+                        .and_modify(|p| *p = (*p).min(pos))
+                        .or_insert(pos);
+                }
+            }
+        }
+    }
+    Arc::new(specs)
+}
+
+/// The declarations that the entity designator `n`, read at `f`, denotes
+/// through an alias without a signature, following aliases of aliases.
+fn alias_objects(db: &dyn Db, project: Project, n: &Name, f: Frame) -> Vec<super::DeclKey> {
+    let mut out = Vec::new();
+    for mut def in resolve_name(db, project, f, n).candidates() {
+        for _ in 0..16 {
+            if !matches!(
+                decl_kind(db, &def),
+                Some(DeclKind::Alias {
+                    signature: false,
+                    ..
+                })
+            ) {
+                break;
+            }
+            let Def::Decl(a) = &def else { break };
+            match super::visible::alias_target(db, project, a) {
+                Some(next) => {
+                    if let Def::Decl(t) = &next {
+                        out.push(t.clone());
+                    }
+                    def = next;
+                }
+                None => break,
+            }
+        }
+    }
+    out
 }
