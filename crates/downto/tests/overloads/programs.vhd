@@ -1785,20 +1785,18 @@ end;
 -- ROW: 3 @2 => std.standard.integer (from universal_integer)
 -- ROW: -4 @2 => std.standard.integer via implicit "-" [std.standard.integer] of std.standard.integer
 -- ROW: 4 @2 => std.standard.integer (from universal_integer)
--- DEFERRED: twice(3) + M
--- DEFERRED: twice(3)
+-- ROW: twice(3) + M => std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: twice(3) => std.standard.integer via work.gpi.twice
 -- ROW: resize(a * a, a) => work.my_fixed.unresolved_sfixed via work.my_fixed.resize[4]
 -- ROW: a * a => work.my_fixed.unresolved_sfixed via work.my_fixed."*"[2]
 -- ROW: to_ufixed(1.25, b) => work.my_fixed.unresolved_ufixed via work.my_fixed.to_ufixed[4]
 -- ROW: 1.25 => std.standard.real (from universal_real)
 -- ROW: l + r => work.g1(t).process#1.sum.e via work.g1(t).process#1.sum."+"
--- DEFERRED: integer
--- DEFERRED: isum(1, 2) + twice(i)
--- DEFERRED: isum(1, 2)
--- DEFERRED: isum
--- DEFERRED: 1 @2
--- DEFERRED: 2 @2
--- DEFERRED: twice(i)
+-- ROW: isum(1, 2) + twice(i) => std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: isum(1, 2) => std.standard.integer via work.g1(t).process#1.isum
+-- ROW: 1 @2 => std.standard.integer (from universal_integer)
+-- ROW: 2 @2 => std.standard.integer (from universal_integer)
+-- ROW: twice(i) => std.standard.integer via work.gpi.twice
 -- ROW: N * 2 => std.standard.integer via implicit "*" [std.standard.integer, std.standard.integer] of std.standard.integer
 -- ROW: 2 @1 => std.standard.integer (from universal_integer)
 -- ROW: f(f(x)) => work.gp.t via work.gp.f

@@ -135,7 +135,7 @@ pub fn decl_type_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclTy {
         None => t,
         Some(_) => {
             let mut t = t;
-            within_instance(&mut t, &key);
+            super::generic::seen_through(db, project, &mut t, &key);
             t
         }
     }
@@ -158,103 +158,6 @@ pub fn type_def(db: &dyn Db, project: Project, ty: &Ty) -> Option<TypeDef> {
             _ => None,
         },
         _ => None,
-    }
-}
-
-/// Give every key of the uninstantiated package of `seen` that `t`
-/// mentions the instance `seen` is seen through.
-fn within_instance(t: &mut DeclTy, seen: &DeclKey) {
-    let Some(instance) = &seen.instance else {
-        return;
-    };
-    let depth = instance.depth as usize;
-    let prefix = &seen.region[..depth.min(seen.region.len())];
-    let fix = |k: &mut DeclKey| {
-        if k.instance.is_none() && k.arena == seen.arena && k.region.starts_with(prefix) {
-            k.instance = Some(instance.clone());
-        }
-    };
-    map_keys(t, &fix);
-}
-
-fn map_ty(t: &mut Ty, f: &dyn Fn(&mut DeclKey)) {
-    if let Ty::Decl(k) = t {
-        f(k);
-    }
-}
-
-fn map_subtype(s: &mut Subtype, f: &dyn Fn(&mut DeclKey)) {
-    map_ty(&mut s.base, f);
-    if let Some(m) = &mut s.mark {
-        f(m);
-    }
-    if let Some(r) = &mut s.resolution {
-        map_resolution(r, f);
-    }
-}
-
-fn map_resolution(r: &mut ResolutionInd, f: &dyn Fn(&mut DeclKey)) {
-    match r {
-        ResolutionInd::Function(k) => f(k),
-        ResolutionInd::Element(r) => map_resolution(r, f),
-        ResolutionInd::Record(list) => {
-            for (_, r) in list {
-                map_resolution(r, f);
-            }
-        }
-    }
-}
-
-fn map_profile(p: &mut Profile, f: &dyn Fn(&mut DeclKey)) {
-    for param in &mut p.params {
-        map_subtype(&mut param.subtype, f);
-    }
-    if let Some(r) = &mut p.result {
-        map_subtype(r, f);
-    }
-}
-
-fn map_keys(t: &mut DeclTy, f: &dyn Fn(&mut DeclKey)) {
-    match t {
-        DeclTy::Type(td) => {
-            map_ty(&mut td.ty, f);
-            match &mut td.kind {
-                TypeKind::Array {
-                    indices, element, ..
-                } => {
-                    for i in indices {
-                        if let Some(s) = &mut i.subtype {
-                            map_subtype(s, f);
-                        }
-                    }
-                    map_subtype(element, f);
-                }
-                TypeKind::Record { fields } => {
-                    for (_, s) in fields {
-                        map_subtype(s, f);
-                    }
-                }
-                TypeKind::Access { designated: s } | TypeKind::File { of: s, .. } => {
-                    map_subtype(s, f)
-                }
-                _ => {}
-            }
-        }
-        DeclTy::Subtype(s) | DeclTy::Object(s) | DeclTy::Attribute(s) => map_subtype(s, f),
-        DeclTy::Subprogram(p) => map_profile(p, f),
-        DeclTy::Literal(t) | DeclTy::Unit(t) => map_ty(t, f),
-        DeclTy::Alias(a) => match a {
-            AliasTy::Object(s) | AliasTy::Type { subtype: s, .. } => map_subtype(s, f),
-            AliasTy::Subprogram { target, profile } => {
-                match target {
-                    Overload::Decl(k) => f(k),
-                    Overload::Implicit(t, _) => map_ty(t, f),
-                }
-                map_profile(profile, f);
-            }
-            AliasTy::Other => {}
-        },
-        DeclTy::Untyped(_) | DeclTy::None => {}
     }
 }
 
@@ -364,6 +267,56 @@ impl<'a> Typer<'a> {
         }
     }
 
+    // For generic substitution: an arena's instantiations typed on their own.
+
+    pub(super) fn open(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+        Self::new(db, project, arena)
+    }
+    pub(super) fn db(&self) -> &'a dyn Db {
+        self.db
+    }
+    pub(super) fn project(&self) -> Project {
+        self.project
+    }
+    pub(super) fn table(&self) -> &Table {
+        &self.table
+    }
+    pub(super) fn res_of(&self, e: ExprId) -> Option<&Res> {
+        self.res.get(&e)
+    }
+    pub(super) fn decl(&self, d: DeclId) -> &crate::hir::Decl {
+        self.tree().decl(d)
+    }
+    pub(super) fn decl_data(&self, d: DeclId) -> DeclData {
+        self.data(d)
+    }
+    pub(super) fn region_data(&self, r: crate::hir::RegionId) -> crate::hir::RegionData {
+        match &self.holder {
+            Holder::Unit(_, e) => e.regions.get(r.0 as usize).cloned().unwrap_or_default(),
+            Holder::Body(_) => crate::hir::RegionData::None,
+        }
+    }
+    /// The subtype the actual of a generic type denotes.
+    pub(super) fn type_actual(&mut self, e: ExprId) -> Result<Subtype, Untyped> {
+        self.indication(e, Place::Plain)
+    }
+    pub(super) fn type_of(&mut self, k: &DeclKey) -> DeclTy {
+        self.of_key(k)
+    }
+    /// The base types a signature's type marks denote.
+    pub(super) fn signature_of(&mut self, sig: &hir::Signature) -> Option<Signature> {
+        let params = sig
+            .params
+            .iter()
+            .map(|&p| self.mark(p).ok().map(|s| s.base))
+            .collect::<Option<Vec<_>>>()?;
+        let result = match sig.result {
+            Some(r) => Some(self.mark(r).ok()?.base),
+            None => None,
+        };
+        Some(Signature { params, result })
+    }
+
     fn tree(&self) -> &ItemTree {
         match &self.holder {
             Holder::Unit(t, _) => t,
@@ -440,8 +393,8 @@ impl<'a> Typer<'a> {
     }
 
     /// The class of a type, or None when it is not known: an untyped
-    /// declaration, or a generic type seen through a package instance,
-    /// which stands for an actual this stage does not substitute. Checks
+    /// declaration, or a generic type seen through an interface package or
+    /// an instance that gives it no actual. Checks
     /// that depend on the class skip such types and never report them.
     fn class_of(&mut self, ty: &Ty) -> Option<Class> {
         match ty {
@@ -524,7 +477,7 @@ impl<'a> Typer<'a> {
             DeclKind::Subprogram {
                 form: SubprogramForm::Instance,
                 ..
-            } => DeclTy::Untyped(Untyped::Generic),
+            } => super::generic::subprogram_instance(self, d),
             DeclKind::Subprogram { function, .. }
             | DeclKind::InterfaceSubprogram { function, .. } => {
                 let result = match data {
@@ -1235,6 +1188,22 @@ impl<'a> Typer<'a> {
     fn named(&mut self, k: &DeclKey, at: ExprId) -> Result<Subtype, Untyped> {
         let kind = self.kind_of(k);
         match kind {
+            // A generic type seen through an instance denotes its actual
+            // subtype (LRM 6.5.3).
+            Some(DeclKind::InterfaceType)
+                if k.instance.is_none()
+                    && let Some(s) =
+                        super::generic::mapped_actual(self.db(), self.project(), k) =>
+            {
+                Ok(s)
+            }
+            Some(DeclKind::InterfaceType) if k.instance.is_some() => match self.of_key(k) {
+                DeclTy::Subtype(s) => Ok(s),
+                _ => Ok(Subtype::of(Ty::Decl(k.clone()))).map(|mut s| {
+                    s.mark = Some(k.clone());
+                    s
+                }),
+            },
             Some(DeclKind::Type(_) | DeclKind::InterfaceType) => Ok(Subtype {
                 base: Ty::Decl(k.clone()),
                 mark: Some(k.clone()),

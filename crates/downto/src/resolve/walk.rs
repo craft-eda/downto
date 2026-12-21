@@ -1,6 +1,6 @@
 //! Resolution of every name use of a unit's declarations and of each body.
 use super::data::{Exprs, Items, exprs, items, name_path, stub, unit_kind};
-use super::imports::{conflict_message, region_imports};
+use super::imports::{conflict_message, region_imports, uninstantiated_unit};
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
 };
@@ -2501,6 +2501,17 @@ impl<'a> Walker<'a> {
                 self.record(site, s, Res::Deferred(Defer::Field));
                 Den::Value
             }
+            Den::Defs(defs) if self.outside_uninstantiated(&defs) => {
+                self.record(site.clone(), s, Res::Unresolved);
+                self.issue(
+                    code::NOT_SELECTABLE,
+                    site,
+                    format!(
+                        "{s} is declared in an uninstantiated package, which makes nothing visible outside itself (LRM 4.7)"
+                    ),
+                );
+                Den::Silent
+            }
             Den::Defs(defs) => {
                 let frames = chain(self.db, self.project, f);
                 match select(self.db, self.project, &frames, &defs, s) {
@@ -2547,6 +2558,24 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+    }
+
+    /// Whether `defs` is an uninstantiated package unit other than the one
+    /// being resolved or the package of its body (LRM 4.7).
+    fn outside_uninstantiated(&self, defs: &[Def]) -> bool {
+        let [Def::Unit(u)] = defs else {
+            return false;
+        };
+        if !uninstantiated_unit(self.db, *u) {
+            return false;
+        }
+        let (Some(target), Some(here)) = (
+            super::unit_id(self.db, *u),
+            super::unit_id(self.db, self.arena.unit()),
+        ) else {
+            return false;
+        };
+        !(here.library == target.library && here.primary == target.primary)
     }
 
     fn attribute(&mut self, e: ExprId, d: &Name, f: Frame, prefix: &Den) {

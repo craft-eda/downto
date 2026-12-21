@@ -136,6 +136,7 @@ impl Default for Database {
                 .ingredient::<ty::lang_items_query>()
                 .ingredient::<ty::arena_types_query>()
                 .ingredient::<ty::decl_type_query>()
+                .ingredient::<ty::instance_types_query>()
                 .ingredient::<ty::implicit_ops_query>()
                 .ingredient::<ty::hide_by_profile_query>()
                 .ingredient::<ty::narrowed_query>()

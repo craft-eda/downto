@@ -16,6 +16,7 @@ impl Engine<'_> {
 
     /// Type the expressions of every declaration of the arena.
     pub(super) fn declarations(&mut self, tree: &ItemTree, types: &[DeclTy]) {
+        self.unit_instance();
         for (i, decl) in tree.decls.iter().enumerate() {
             let d = DeclId(i as u32);
             // The names of an identifier list share their expressions.
@@ -100,15 +101,29 @@ impl Engine<'_> {
                 let w = self.attribute_type(d);
                 self.check(*value, &w);
             }
-            DeclData::Subprogram { generic_map, .. } => {
-                if let Some(map) = generic_map {
-                    self.defer_map(map);
-                }
+            DeclData::Subprogram {
+                generic_map,
+                uninstantiated,
+                ..
             }
-            DeclData::InterfaceSubprogram { .. } => {}
-            DeclData::Package { generic_map, .. } => {
-                if let Some(map) = generic_map {
-                    self.defer_map(map);
+            | DeclData::Package {
+                generic_map,
+                uninstantiated,
+            } => match (uninstantiated, self.instantiated(d)) {
+                // An instantiation (LRM 4.4, 4.9).
+                (Some(u), true) => {
+                    let map = generic_map.clone().unwrap_or_default();
+                    self.instantiation(super::generic::Site::Decl(d), *u, &map);
+                }
+                _ => {
+                    if let Some(map) = generic_map {
+                        self.defer_map(map);
+                    }
+                }
+            },
+            DeclData::InterfaceSubprogram { default, .. } => {
+                if let Some(e) = default {
+                    self.interface_default(d, *e);
                 }
             }
             DeclData::Disconnection { after, .. } => {

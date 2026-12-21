@@ -346,7 +346,7 @@ begin
   end process;
 end;
 
--- CASE: w4 an operand of an unsubstituted generic type defers the context
+-- CASE: w4 a call through a generic instance takes the explicit operator in its context
 -- TOOLS: accept
 -- RUN: w4 b=true
 -- ROW: 1 @1 => std.standard.integer (from universal_integer)
@@ -354,9 +354,9 @@ end;
 -- ROW: 42 => std.standard.integer (from universal_integer)
 -- ROW: "b=" & boolean'image(b) => std.standard.string via implicit "&" [std.standard.string, std.standard.string] of std.standard.string
 -- ROW: boolean'image(b) => std.standard.string attribute image
--- DEFERRED: f(2) < 1 + 1
--- DEFERRED: f(2)
--- DEFERRED: 1 + 1
+-- ROW: f(2) < 1 + 1 => std.standard.boolean via implicit "<" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: f(2) => std.standard.integer via work.gqi4.f[2]
+-- ROW: 1 + 1 => std.standard.integer via work.plus4."+"
 package gq4 is
   generic (type t);
   function f (x : t) return integer;
@@ -968,7 +968,7 @@ begin
   end process;
 end;
 
--- CASE: w3 a candidate with an unsubstituted generic parameter type
+-- CASE: w3 a candidate whose parameter type is the generic type of the instance
 -- TOOLS: accept
 -- RUN: w3 i=2 i=1 i=2 b=false b=false
 -- ROW: "i=" & integer'image(i) @1 => std.standard.string via implicit "&" [std.standard.string, std.standard.string] of std.standard.string
@@ -981,18 +981,18 @@ end;
 -- ROW: boolean'image(b) @1 => std.standard.string attribute image
 -- ROW: "b=" & boolean'image(b) @2 => std.standard.string via implicit "&" [std.standard.string, std.standard.string] of std.standard.string
 -- ROW: boolean'image(b) @2 => std.standard.string attribute image
--- DEFERRED: f(1) @1
--- DEFERRED: f(1.5)
--- DEFERRED: f(1 + 2)
--- DEFERRED: 1 + 2
--- DEFERRED: f(i) = f(1) + 1
--- DEFERRED: f(i)
--- DEFERRED: f(1) + 1
--- DEFERRED: f(1) @2
--- DEFERRED: f(2 * 3) > 1 + 1
--- DEFERRED: f(2 * 3)
--- DEFERRED: 2 * 3
--- DEFERRED: 1 + 1
+-- ROW: f(1) @1 => std.standard.integer via work.gqi.f[2]
+-- ROW: f(1.5) => std.standard.integer via work.gqi.f[1]
+-- ROW: f(1 + 2) => std.standard.integer via work.gqi.f[2]
+-- ROW: 1 + 2 => std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: f(i) = f(1) + 1 => std.standard.boolean via implicit "=" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: f(i) => std.standard.integer via work.gqi.f[2]
+-- ROW: f(1) + 1 => std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: f(1) @2 => std.standard.integer via work.gqi.f[2]
+-- ROW: f(2 * 3) > 1 + 1 => std.standard.boolean via implicit ">" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: f(2 * 3) => std.standard.integer via work.gqi.f[2]
+-- ROW: 2 * 3 => std.standard.integer via implicit "*" [std.standard.integer, std.standard.integer] of std.standard.integer
+-- ROW: 1 + 1 => std.standard.integer via implicit "+" [std.standard.integer, std.standard.integer] of std.standard.integer
 package gq is
   generic (type t);
   function f (x : t) return integer;

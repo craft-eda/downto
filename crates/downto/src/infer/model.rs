@@ -23,8 +23,8 @@ pub enum Deferral {
     Protected,
     /// An external name's object.
     External,
-    /// A type or operation that depends on a generic of an instance, which
-    /// this slice does not substitute.
+    /// A type or operation that depends on a generic type of an instance
+    /// without an actual, as through an interface package with `<>`.
     Generic,
     /// A formal written as a conversion, an indexed name or a slice.
     Formal,
