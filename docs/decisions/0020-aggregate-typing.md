@@ -29,7 +29,7 @@ Plan: the coverage and overlap of array choices, the direction of discrete range
 
 Consequences:
 
-- Aggregates are no longer a reason to defer: on the corpus the `aggregate` count falls from 6343 to 0 and on the bundled sources from 2101 to 0. `aggregate` now counts only the parts of an aggregate of a type typing does not know and subaggregates that are neither aggregates nor string literals.
-- New diagnostics: DT0319, DT0320 and DT0321. DT0316 also covers a record aggregate choice that names no element.
+- Aggregates are not a reason to defer: the `aggregate` count is 0 on the corpus and on the bundled sources. `aggregate` counts only the parts of an aggregate of a type typing does not know and subaggregates that are neither aggregates nor string literals.
+- Diagnostics: DT0319, DT0320 and DT0321. DT0316 also covers a record aggregate choice that names no element.
 - Where the tools differ from the text, the text decides: a range constraint in an allocator and an object named both whole and in part in an aggregate target are reported although both tools accept them; a partially constrained formal with an `others` actual is reported, as NVC does and GHDL does not; a discrete range choice in an aggregate target is accepted, as NVC does and GHDL does not.
 - This record extends 0016 and supersedes its deferral of aggregate elements.

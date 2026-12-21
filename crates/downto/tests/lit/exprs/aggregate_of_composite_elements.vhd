@@ -1,7 +1,10 @@
--- An aggregate of composite elements: a positional aggregate value fits
--- both the element type and the type of the aggregate, and is typed as an
--- element, as both reference tools type it (LRM 9.3.3.3 allows either;
--- 12.5 d does not decide); string and bit string literals are elements.
+-- An aggregate of composite elements. A positional aggregate value fits
+-- both the element type and the type of the aggregate (LRM 9.3.3.3), which
+-- the text rejects as two interpretations (LRM 9.3.3.1, 12.5 d, 12.5), and
+-- an aggregate with others as an element is in no context 9.3.3.3 lists;
+-- downto accepts both as deliberate deviations (decision 0020), typing
+-- the value as an element, as both reference tools do. String and bit
+-- string literals are elements.
 -- RUN: downto exprs t.vhd | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT: 77..83 0 to 2 : std.standard.integer range

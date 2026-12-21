@@ -16,13 +16,22 @@
 //!   itself; the associations of a multidimensional aggregate are
 //!   subaggregates of the next dimension, or string literals for the last.
 //!
-//! Three forms both reference tools accept and the text rejects, or may
-//! reject, are accepted as deliberate deviations (decision 0020): an
-//! aggregate given as a positional element of an array of composites, which
-//! fits both the element type and the type of the aggregate, is typed as an
-//! element; an aggregate with others as the element of another aggregate,
-//! a context 9.3.3.3 does not list, is not reported; nor is one as the
-//! default of a subprogram parameter of a fully constrained subtype.
+//! Three forms both reference tools accept are accepted as deliberate
+//! deviations from the text (decision 0020); a strict conformance mode may
+//! flag them:
+//!
+//! - an aggregate given as a positional element of an array of composites
+//!   fits both the element type and the type of the aggregate (9.3.3.3), so
+//!   the text leaves two interpretations and rejects it (9.3.3.1, 12.5 d,
+//!   12.5); it is typed as an element;
+//! - an aggregate with others as the element of another aggregate is in no
+//!   context of the exhaustive list of 9.3.3.3, whose item k covers only
+//!   subaggregates of multidimensional arrays; it is not reported;
+//! - an aggregate with others as the default of a subprogram parameter of a
+//!   fully constrained subtype is rejected by items b and c of 9.3.3.3,
+//!   which name only port and generic defaults, and permitted under item a
+//!   when the default is read as the actual (9.3.4, 10.7); it is not
+//!   reported.
 use super::code;
 use super::engine::{Engine, Want};
 use super::model::{Deferral, Fact, Via};
