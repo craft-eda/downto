@@ -61,6 +61,9 @@ enum Yields {
     Value(Ty),
     /// A range of this index or scalar type, when known.
     Range(Option<Ty>),
+    /// A subtype of this type, when known: `O'SUBTYPE` and `A'ELEMENT`
+    /// (LRM 16.2.2, 16.2.3), a discrete range but no value.
+    Subtype(Option<Ty>),
     Defer,
     /// An illegal attribute name, with the message; None when an earlier
     /// stage reported it.
@@ -71,6 +74,9 @@ struct Info {
     yields: Yields,
     /// What the first argument must be.
     argument: Option<Want>,
+    /// Whether the argument is the operand of a conversion to the
+    /// yielded type.
+    convert: bool,
     /// Whether the prefix is a value expression to type.
     prefix_value: Option<Ty>,
 }
@@ -80,6 +86,7 @@ impl Info {
         Self {
             yields,
             argument: None,
+            convert: false,
             prefix_value: None,
         }
     }
@@ -376,6 +383,38 @@ impl Engine<'_> {
         }
     }
 
+    /// Why `'DRIVING` or `'DRIVING_VALUE` cannot appear where it is being
+    /// typed (LRM 16.2.4): outside processes, concurrent statements and
+    /// subprograms, or in a subprogram outside any process with a prefix
+    /// that is no formal parameter. Concurrent statements are not told
+    /// apart from component instantiations here, so nothing is said there.
+    fn driving_place(&mut self, word: &str, signal: &Signal) -> Option<String> {
+        use crate::hir::BodyId;
+        let mut body = match self.arena {
+            crate::resolve::Arena::Unit(_) => {
+                return Some(format!(
+                    "attribute '{word} is available only within a process, a concurrent statement or a subprogram"
+                ));
+            }
+            crate::resolve::Arena::Body(b) => b,
+        };
+        loop {
+            match body {
+                BodyId::Concurrent(_) | BodyId::Process(..) => return None,
+                BodyId::Subprogram(..) => match crate::hir::body_scope(self.db, body).parent {
+                    Some(p) => body = p,
+                    None => break,
+                },
+            }
+        }
+        match signal {
+            Signal::Yes(Some((ListKind::Parameter, _))) | Signal::Unknown => None,
+            _ => Some(format!(
+                "in a subprogram outside a process, the prefix of '{word} must be a formal parameter"
+            )),
+        }
+    }
+
     /// The index subtype of dimension `n` (from 1) of an array type, or of
     /// the array an access type designates: None when `t` is no array,
     /// Some(None) when the index type is not known.
@@ -492,6 +531,9 @@ impl Engine<'_> {
         };
         match word {
             "simple_name" | "path_name" | "instance_name" => {
+                if let Some(m) = self.overloaded_prefix(a, prefix) {
+                    return Info::error(m);
+                }
                 return if args.is_empty() {
                     Info::of(Yields::Value(self.lang_ty(Lang::String)))
                 } else {
@@ -506,9 +548,24 @@ impl Engine<'_> {
                     _ => Info::error("the prefix of 'base must be a type or subtype".into()),
                 };
             }
-            // A subtype in a value position, or an element subtype
-            // converted: left to a later slice.
-            "subtype" | "element" => return defer,
+            // A subtype name: a discrete range, the type mark of a
+            // conversion, or no value at all.
+            "subtype" | "element" => {
+                let ty = match self.subtype_attribute(a, prefix, &d) {
+                    Prefix::Type { ty, .. } => Some(ty),
+                    Prefix::Error(m) => return Info::error(m),
+                    _ => None,
+                };
+                return match (args, ty) {
+                    ([], ty) => Info::of(Yields::Subtype(ty)),
+                    // Type conversion (LRM 9.3.6).
+                    (_, Some(ty)) if !self.unknown(&ty) => Info {
+                        convert: true,
+                        ..Info::of(Yields::Value(ty))
+                    },
+                    _ => defer,
+                };
+            }
             _ => {}
         }
         let Some(t) = t else {
@@ -559,6 +616,7 @@ impl Engine<'_> {
                     t.clone()
                 }),
                 argument: Some(Want::Ty(if word == "image" { t.clone() } else { string })),
+                convert: false,
                 prefix_value: None,
             },
             (Prefix::Type { .. }, "image" | "value") => {
@@ -576,6 +634,7 @@ impl Engine<'_> {
                     "pos" => Info {
                         yields: Yields::Value(Ty::UniversalInteger),
                         argument: Some(Want::Ty(t.clone())),
+                        convert: false,
                         prefix_value: None,
                     },
                     "val" if !self.integer_argument(args) => {
@@ -586,11 +645,13 @@ impl Engine<'_> {
                     "val" => Info {
                         yields: Yields::Value(t.clone()),
                         argument: Some(Want::Unknown),
+                        convert: false,
                         prefix_value: None,
                     },
                     _ => Info {
                         yields: Yields::Value(t.clone()),
                         argument: Some(Want::Ty(t.clone())),
+                        convert: false,
                         prefix_value: None,
                     },
                 }
@@ -648,6 +709,11 @@ impl Engine<'_> {
                     ));
                 }
                 if matches!(w, "driving" | "driving_value")
+                    && let Some(m) = self.driving_place(word, &signal)
+                {
+                    return Info::error(m);
+                }
+                if matches!(w, "driving" | "driving_value")
                     && let Signal::Yes(Some((list, mode))) = signal
                 {
                     let bad = match list {
@@ -671,11 +737,13 @@ impl Engine<'_> {
                     "delayed" => Info {
                         yields: Yields::Value(t.clone()),
                         argument: Some(Want::Ty(time)),
+                        convert: false,
                         prefix_value: None,
                     },
                     "stable" | "quiet" => Info {
                         yields: Yields::Value(boolean),
                         argument: Some(Want::Ty(time)),
+                        convert: false,
                         prefix_value: None,
                     },
                     "transaction" => Info::of(Yields::Value(self.lang_ty(Lang::Bit))),
@@ -712,11 +780,13 @@ impl Engine<'_> {
             ("image", Prefix::Type { .. }) if args.len() == 1 => Info {
                 yields: Yields::Value(self.lang_ty(Lang::String)),
                 argument: Some(Want::Ty(t.clone())),
+                convert: false,
                 prefix_value: None,
             },
             ("value", Prefix::Type { .. }) if args.len() == 1 => Info {
                 yields: Yields::Value(t.clone()),
                 argument: Some(Want::Ty(self.lang_ty(Lang::String))),
+                convert: false,
                 prefix_value: None,
             },
             ("event" | "active" | "driving", Prefix::Value(_)) if args.is_empty() => {
@@ -761,6 +831,109 @@ impl Engine<'_> {
         })
     }
 
+    /// The prefix of an attribute name means what it means alone (LRM
+    /// 8.6): a name of several subprograms or enumeration literals denotes
+    /// none of them unless a signature picks one.
+    fn overloaded_prefix(&mut self, attr: ExprId, prefix: ExprId) -> Option<String> {
+        if let Expr::Attribute {
+            signature: Some(sig),
+            ..
+        } = self.expr(attr)
+        {
+            return self.signature_prefix(prefix, &sig);
+        }
+        self.unsigned_prefix(attr, prefix)
+    }
+
+    /// A signature after the prefix of an attribute name: the prefix
+    /// denotes subprograms or enumeration literals, and the signature
+    /// matches exactly one of them (LRM 8.6, 4.5.3).
+    fn signature_prefix(&mut self, prefix: ExprId, sig: &crate::hir::Signature) -> Option<String> {
+        let defs: Vec<Def> = match self.res.get(&prefix) {
+            Some(Res::Def(def)) => vec![def.clone()],
+            Some(Res::Overloaded(defs)) => defs.to_vec(),
+            _ => return None,
+        };
+        let name = defs_name(&defs[0]);
+        let mut overloadable = false;
+        for def in &defs {
+            let kind = match def {
+                Def::Decl(k) => crate::resolve::decl_kind_query(
+                    self.db,
+                    k.arena.unit().file,
+                    k.uninstantiated(),
+                ),
+                Def::Implicit(_) => return None,
+                _ => None,
+            };
+            match kind {
+                Some(
+                    DeclKind::Subprogram { .. }
+                    | DeclKind::InterfaceSubprogram { .. }
+                    | DeclKind::EnumLiteral,
+                ) => overloadable = true,
+                Some(DeclKind::Alias { .. }) | None => return None,
+                Some(_) => {}
+            }
+        }
+        if !overloadable {
+            let what = kind_word(self.db, &defs[0]);
+            return Some(format!(
+                "a signature follows {what} {name}, which is no subprogram or enumeration literal"
+            ));
+        }
+        let want = self.signature_types(sig)?;
+        if want
+            .params
+            .iter()
+            .chain(&want.result)
+            .any(|t| self.unknown(t))
+        {
+            return None;
+        }
+        let mut matched = HashSet::new();
+        for def in &defs {
+            match self.profile_of(def) {
+                Some(p) if p == want => {
+                    matched.insert(def.clone());
+                }
+                Some(_) => {}
+                None => return None,
+            }
+        }
+        match matched.len() {
+            1 => None,
+            0 => Some(format!(
+                "no visible subprogram or enumeration literal {name} matches the signature"
+            )),
+            _ => Some(format!(
+                "the signature matches more than one subprogram or enumeration literal {name}"
+            )),
+        }
+    }
+
+    fn unsigned_prefix(&mut self, attr: ExprId, prefix: ExprId) -> Option<String> {
+        let Expr::Attribute {
+            signature: None,
+            designator: Some(word),
+            ..
+        } = self.expr(attr)
+        else {
+            return None;
+        };
+        let Some(Res::Overloaded(defs)) = self.res.get(&prefix) else {
+            return None;
+        };
+        let distinct: HashSet<&Def> = defs.iter().collect();
+        (distinct.len() > 1).then(|| {
+            format!(
+                "the prefix of attribute {} names {} overloaded subprograms or enumeration literals; a signature must select one",
+                word.as_str(),
+                distinct.len()
+            )
+        })
+    }
+
     /// A user-defined attribute: its value has the attribute's type,
     /// whatever the prefix (LRM 7.2). Its prefix is not a subelement or
     /// slice of an object (LRM 8.6).
@@ -783,30 +956,48 @@ impl Engine<'_> {
                     .into(),
             );
         }
-        // The prefix means what it means without the attribute (LRM 8.6):
-        // a name of several subprograms or enumeration literals denotes
-        // none of them unless a signature picks one.
-        let Expr::Attribute {
-            signature,
-            designator: Some(word),
-            ..
-        } = self.expr(attr)
-        else {
-            return defer;
-        };
-        let unsigned = signature.is_none();
-        if let (true, Some(Res::Overloaded(defs))) = (unsigned, self.res.get(&prefix)) {
-            let distinct: HashSet<&Def> = defs.iter().collect();
-            if distinct.len() > 1 {
-                return Info::error(format!(
-                    "the prefix of attribute {} names {} overloaded subprograms or enumeration literals; a signature must select one",
-                    word.as_str(),
-                    distinct.len()
-                ));
-            }
+        if let Some(m) = self.overloaded_prefix(attr, prefix) {
+            return Info::error(m);
         }
         match ty::decl_type(self.db, self.project, k) {
             DeclTy::Attribute(s) if args.is_empty() => Info::of(Yields::Value(s.base)),
+            // No expression follows a user-defined attribute (LRM 8.6): a
+            // parenthesized one indexes its value. A one-dimensional array
+            // indexed by a single expression is typed; slices and other
+            // forms are left to the engine's indexing.
+            DeclTy::Attribute(s) => {
+                let [
+                    Assoc {
+                        formal: None,
+                        actual: Actual::Expr(x),
+                    },
+                ] = args
+                else {
+                    return defer;
+                };
+                if matches!(self.expr(*x), Expr::Range { .. } | Expr::Subtype(_))
+                    || (matches!(self.expr(*x), Expr::Name(_) | Expr::Selected { .. })
+                        && matches!(&*self.meaning(*x), Meaning::Type(_)))
+                    || matches!(self.expr(*x), Expr::Attribute { designator: Some(d), .. }
+                        if matches!(d.as_str(), "range" | "reverse_range"))
+                {
+                    return defer;
+                }
+                if self.unknown(&s.base) || self.dimensions(&s.base) != Some(1) {
+                    return defer;
+                }
+                let element = match self.def(&s.base).map(|d| d.kind) {
+                    Some(TypeKind::Array { element, .. }) => element.base,
+                    _ => return defer,
+                };
+                match self.index_of(&s.base, 1).flatten() {
+                    Some(i) if !self.unknown(&element) => Info {
+                        argument: Some(Want::Ty(i)),
+                        ..Info::of(Yields::Value(element))
+                    },
+                    _ => defer,
+                }
+            }
             _ => defer,
         }
     }
@@ -820,7 +1011,11 @@ impl Engine<'_> {
                 Some(Deferral::Generic)
             }
             Yields::Value(_) | Yields::Range(Some(_)) | Yields::Error(_) => None,
-            Yields::Range(None) | Yields::Defer => Some(Deferral::Attribute),
+            Yields::Subtype(Some(t)) if self.unknown(&t) => Some(Deferral::Generic),
+            Yields::Subtype(Some(_)) => None,
+            Yields::Range(None) | Yields::Subtype(None) | Yields::Defer => {
+                Some(Deferral::Attribute)
+            }
         }
     }
 
@@ -839,7 +1034,7 @@ impl Engine<'_> {
         match self.info(a, args).yields {
             Yields::Value(t) => self.of(&t),
             // An illegal attribute name fits nothing and taints its parent.
-            Yields::Error(_) => Set::default(),
+            Yields::Error(_) | Yields::Subtype(_) => Set::default(),
             Yields::Range(_) | Yields::Defer => Set {
                 any: true,
                 ..Set::default()
@@ -848,6 +1043,21 @@ impl Engine<'_> {
     }
 
     fn attr_parts(&mut self, a: ExprId, args: &[Assoc], info: &Info) {
+        if let (
+            true,
+            Yields::Value(t),
+            [
+                Assoc {
+                    actual: Actual::Expr(x),
+                    ..
+                },
+            ],
+        ) = (info.convert, &info.yields, args)
+        {
+            let t = t.clone();
+            self.conversion(*x, &t);
+            return;
+        }
         if let (Some(t), Expr::Attribute { prefix, .. }) = (&info.prefix_value, self.expr(a)) {
             let t = t.clone();
             self.check(prefix, &Want::Ty(t));
@@ -934,6 +1144,15 @@ impl Engine<'_> {
                 self.attr_range(e, a, args);
                 None
             }
+            Yields::Subtype(_) => {
+                let word = self.attr_name(a);
+                let m = format!(
+                    "attribute '{} denotes a subtype, not a value",
+                    word.as_str()
+                );
+                self.attr_error(e, a, args, Some(m));
+                None
+            }
             Yields::Defer => {
                 self.defer_tree(e, Deferral::Attribute);
                 None
@@ -959,6 +1178,12 @@ impl Engine<'_> {
                     None => self.set_fact(e, Fact::Deferred(Deferral::Attribute)),
                 }
                 t
+            }
+            // A discrete subtype as a discrete range (LRM 5.3.2.1).
+            Yields::Subtype(Some(t)) if self.class(&t).is_some_and(|c| c.is_discrete()) => {
+                let name = self.attr_name(a);
+                self.set_fact(e, Fact::typed(t.clone(), None, Via::Attribute(name)));
+                Some(t)
             }
             Yields::Error(m) => {
                 self.attr_error(e, a, args, m);
@@ -1071,7 +1296,7 @@ impl Engine<'_> {
         let mut items: HashMap<(DeclId, u32), Res> = HashMap::new();
         let mut specs: HashMap<DeclId, Def> = HashMap::new();
         let mut keys: HashMap<crate::resolve::DeclKey, DeclId> = HashMap::new();
-        let interesting = tree.decls.iter().enumerate().any(|(_, d)| {
+        let interesting = tree.decls.iter().any(|d| {
             matches!(
                 d.kind,
                 DeclKind::AttributeSpec { .. } | DeclKind::Group | DeclKind::GroupTemplate { .. }
@@ -1532,29 +1757,28 @@ impl Engine<'_> {
             return;
         }
         let text = name.as_str();
-        let (must, fits): (&str, fn(&Def, &Option<DeclKind>) -> Option<bool>) =
-            if text.starts_with('\'') {
-                ("an enumeration literal", |_, k| match k {
-                    Some(DeclKind::EnumLiteral) => Some(true),
-                    Some(DeclKind::Alias { .. }) | None => None,
-                    Some(_) => Some(false),
-                })
-            } else if text.starts_with('"') {
-                ("a function", |def, k| match (def, k) {
-                    (Def::Implicit(_), _) => Some(true),
-                    (
-                        _,
-                        Some(
-                            DeclKind::Subprogram { function, .. }
-                            | DeclKind::InterfaceSubprogram { function, .. },
-                        ),
-                    ) => Some(*function),
-                    (_, Some(DeclKind::Alias { .. }) | None) => None,
-                    _ => Some(false),
-                })
-            } else {
-                return;
-            };
+        let (must, fits): (&str, Verdict) = if text.starts_with('\'') {
+            ("an enumeration literal", |_, k| match k {
+                Some(DeclKind::EnumLiteral) => Some(true),
+                Some(DeclKind::Alias { .. }) | None => None,
+                Some(_) => Some(false),
+            })
+        } else if text.starts_with('"') {
+            ("a function", |def, k| match (def, k) {
+                (Def::Implicit(_), _) => Some(true),
+                (
+                    _,
+                    Some(
+                        DeclKind::Subprogram { function, .. }
+                        | DeclKind::InterfaceSubprogram { function, .. },
+                    ),
+                ) => Some(*function),
+                (_, Some(DeclKind::Alias { .. }) | None) => None,
+                _ => Some(false),
+            })
+        } else {
+            return;
+        };
         let verdicts: Vec<Option<bool>> =
             defs.iter().zip(&kinds).map(|(x, k)| fits(x, k)).collect();
         if !verdicts.is_empty() && verdicts.iter().all(|v| *v == Some(false)) {
@@ -1564,9 +1788,52 @@ impl Engine<'_> {
                 d,
                 format!("alias {name} must denote {must}, not a {what}"),
             );
+            return;
+        }
+        // The function an operator symbol denotes meets LRM 4.5.2: one
+        // parameter for a unary operator, two for a binary one. A method of
+        // a protected type, named through its object, has one fewer.
+        let method = matches!(self.expr(target), Expr::Selected { prefix, .. }
+            if matches!(&*self.meaning(prefix), Meaning::Object(_)));
+        if !text.starts_with('"') || method {
+            return;
+        }
+        let [def] = defs.as_slice() else { return };
+        let Some(profile) = self.profile_of(def) else {
+            return;
+        };
+        let op = text.trim_matches('"').to_ascii_lowercase();
+        let arities: &[usize] = match op.as_str() {
+            "not" | "abs" | "??" => &[1],
+            "+" | "-" | "and" | "or" | "xor" | "nand" | "nor" | "xnor" => &[1, 2],
+            "=" | "/=" | "<" | "<=" | ">" | ">=" | "?=" | "?/=" | "?<" | "?<=" | "?>" | "?>="
+            | "sll" | "srl" | "sla" | "sra" | "rol" | "ror" | "&" | "*" | "/" | "mod" | "rem"
+            | "**" => &[2],
+            // Not an operator: an earlier stage reports it.
+            _ => return,
+        };
+        let n = profile.params.len();
+        if !arities.contains(&n) {
+            let takes = match arities {
+                [1] => "one parameter",
+                [2] => "two parameters",
+                _ => "one or two parameters",
+            };
+            self.decl_issue(
+                code::ALIAS,
+                d,
+                format!(
+                    "alias {name} denotes a function of {n} parameter{}, but operator {name} takes {takes}",
+                    if n == 1 { "" } else { "s" }
+                ),
+            );
         }
     }
 }
+
+/// Whether a definition, with its declaration kind when known, is what an
+/// alias designator must denote; None when that is not known.
+type Verdict = fn(&Def, &Option<DeclKind>) -> Option<bool>;
 
 /// The kind of declaration a definition is, as name resolution describes
 /// it: `signal`, `port`, `function`, ...

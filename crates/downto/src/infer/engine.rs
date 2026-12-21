@@ -2938,7 +2938,7 @@ impl<'a> Engine<'a> {
 
     /// The operand of a type conversion to `t`: typed on its own, then its
     /// type must be closely related to `t` (LRM 9.3.6).
-    fn conversion(&mut self, x: ExprId, t: &Ty) {
+    pub(super) fn conversion(&mut self, x: ExprId, t: &Ty) {
         let s = self.cands(x);
         if s.any {
             self.check(x, &Want::Unknown);
