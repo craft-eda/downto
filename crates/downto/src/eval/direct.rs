@@ -225,6 +225,10 @@ pub(crate) struct Ev<'a> {
     conditional: Vec<Option<Why>>,
     /// The state of the interpreter: frames, limits, caches.
     pub(super) run: super::interp::Run,
+    /// Set while computing only the index ranges of an array type or
+    /// subtype for display: an element subtype that cannot be evaluated is
+    /// left opaque instead of stopping.
+    pub(super) shape: bool,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -256,6 +260,7 @@ impl<'a> Ev<'a> {
             global: false,
             conditional,
             run: super::interp::Run::default(),
+            shape: false,
         }
     }
 
@@ -660,7 +665,15 @@ impl<'a> Ev<'a> {
                         }
                     }
                 }
-                let element = self.indication(*element)?;
+                let element = match self.indication(*element) {
+                    Err(Stop::NotStatic(_)) if self.shape => match &td.kind {
+                        TypeKind::Array { element, .. } => {
+                            Sub::Other(Arc::new(element.base.clone()))
+                        }
+                        _ => return Err(Stop::NotStatic(Why::Typing)),
+                    },
+                    s => s?,
+                };
                 Ok(Sub::Array(Arc::new(ArraySub {
                     name: None,
                     ty,
@@ -926,7 +939,12 @@ impl<'a> Ev<'a> {
                     a.name = None;
                 }
                 if let Some(el) = element {
-                    a.element = self.constrain(a.element.clone(), el)?;
+                    a.element = match self.constrain(a.element.clone(), el) {
+                        Err(Stop::NotStatic(_)) if self.shape => {
+                            Sub::Other(Arc::new(a.element.ty().clone()))
+                        }
+                        s => s?,
+                    };
                 }
                 Ok(Sub::Array(Arc::new(a)))
             }

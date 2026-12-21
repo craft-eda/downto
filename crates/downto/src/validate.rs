@@ -279,7 +279,18 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                                     None => continue,
                                 },
                                 Err(Stop::NotStatic(w)) => {
-                                    format!("{kind} {p} : deferred ({})", w.word())
+                                    // The index ranges, when only the
+                                    // element subtype is unknown.
+                                    let d = DeclId(i as u32);
+                                    let shape = values
+                                        .shapes
+                                        .iter()
+                                        .find(|(x, _)| *x == d)
+                                        .and_then(|(_, s)| printer.sub(s));
+                                    match shape {
+                                        Some(text) => format!("{kind} {p} = {text}"),
+                                        None => format!("{kind} {p} : deferred ({})", w.word()),
+                                    }
                                 }
                                 Err(Stop::Failed) => format!("{kind} {p} : error"),
                             }

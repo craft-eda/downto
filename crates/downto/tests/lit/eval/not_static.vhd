@@ -1,8 +1,10 @@
 -- Constants whose initial values read a generic or a signal are not locally
 -- static (LRM 9.4.2); evaluation defers them with the reason and reports no
 -- diagnostic. The bounds of a generic of an unconstrained type come from
--- the actual, so its attributes defer as `generic` too, also in a call. A
--- call of a subprogram of STD, whose body is not interpreted,
+-- the actual, so its attributes defer as `generic` too, also in a call. An
+-- array type or subtype whose element subtype reads a generic prints its
+-- index ranges.
+-- A call of a subprogram of STD, whose body is not interpreted,
 -- is deferred as a call. A call of a declared function and an aggregate are
 -- evaluated (see calls.vhd and aggregates.vhd); a call whose actual reads
 -- a generic defers as `generic`, unless the read is skipped by a short
@@ -10,6 +12,10 @@
 -- RUN: downto eval t.vhd | FileCheck %s
 -- CHECK: work.e entity t.vhd
 -- CHECK-NEXT: work.e(a) architecture t.vhd
+-- CHECK-NEXT:   type work.e(a).cells = array (0 to 1)
+-- CHECK-NEXT:   type work.e(a).open_cells = array (<>)
+-- CHECK-NEXT:   type work.e(a).any_cells = array (<>)
+-- CHECK-NEXT:   subtype work.e(a).sized_cells = array (0 to 3)
 -- CHECK-NEXT:   constant work.e(a).from_generic : deferred (generic)
 -- CHECK-NEXT:   constant work.e(a).generic_length : deferred (generic)
 -- CHECK-NEXT:   constant work.e(a).generic_in_call : deferred (generic)
@@ -28,6 +34,13 @@ entity e is
 end entity;
 architecture a of e is
   signal s : natural := 3;
+  type cell is record
+    v : bit_vector;
+  end record;
+  type cells is array (0 to 1) of cell(v(width - 1 downto 0));
+  type open_cells is array (natural range <>) of cell(v(width - 1 downto 0));
+  type any_cells is array (natural range <>) of cell;
+  subtype sized_cells is any_cells(0 to 3)(v(width - 1 downto 0));
   function f (x : integer) return integer is
   begin
     return x;

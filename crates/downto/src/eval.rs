@@ -174,6 +174,10 @@ pub struct Issue {
 pub struct ArenaValues {
     pub decls: Vec<DeclVal>,
     pub issues: Vec<Issue>,
+    /// For an array type or subtype that is deferred only because of its
+    /// element subtype, its index ranges, for display; the element is
+    /// left opaque.
+    pub shapes: Vec<(DeclId, Sub)>,
 }
 
 /// Evaluate the declarations of an arena.
@@ -193,12 +197,29 @@ pub fn arena_values_query(
     db.note_execution("arena_values");
     let arena = join(file, unit_ast, key);
     let mut ev = Ev::lazy(db, project, arena);
-    let decls = (0..ev.decl_count())
+    let decls: Vec<DeclVal> = (0..ev.decl_count())
         .map(|i| ev.own_decl(DeclId(i as u32)))
         .collect();
+    let mut shapes = Vec::new();
+    let mut shaper: Option<Ev> = None;
+    for (i, v) in decls.iter().enumerate() {
+        if !matches!(v, DeclVal::Subtype(Err(Stop::NotStatic(_)))) {
+            continue;
+        }
+        let s = shaper.get_or_insert_with(|| {
+            let mut s = Ev::lazy(db, project, arena);
+            s.shape = true;
+            s
+        });
+        let d = DeclId(i as u32);
+        if let DeclVal::Subtype(Ok(a @ Sub::Array(_))) = s.own_decl(d) {
+            shapes.push((d, a));
+        }
+    }
     Arc::new(ArenaValues {
         decls,
         issues: std::mem::take(&mut ev.issues),
+        shapes,
     })
 }
 
