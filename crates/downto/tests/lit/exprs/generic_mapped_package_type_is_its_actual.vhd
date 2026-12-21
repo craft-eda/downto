@@ -1,7 +1,7 @@
--- In a package whose header has both a generic clause and a generic map,
--- a generic type denotes its actual (LRM 4.7, 6.5.3): inner.z is a REAL,
--- so it is no INTEGER. GHDL 6.1.0 agrees; NVC 1.23.1 keeps t a type of
--- its own and also rejects the two lines before.
+-- In a package whose header carries a generic clause together with a
+-- generic map, a generic type denotes its actual (LRM 4.7, 6.5.3):
+-- inner.z is a REAL, so it is no INTEGER. GHDL 6.1.0 agrees; NVC 1.23.1
+-- keeps t a type of its own and also rejects the two lines before.
 -- RUN: not downto exprs t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.u package t.vhd
 -- CHECK-NEXT: 76..80 real : deferred (association)

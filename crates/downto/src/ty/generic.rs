@@ -128,8 +128,8 @@ fn instance_types_cycle(
 }
 
 /// What an instantiation instantiates: a package or subprogram named in it,
-/// or, for a package or subprogram with both a generic clause and a generic
-/// map, the declaration itself (LRM 4.2.1, 4.7).
+/// or, for a package or subprogram whose header carries a generic clause
+/// together with a generic map, the declaration itself (LRM 4.2.1, 4.7).
 enum Target {
     Named {
         name: ExprId,
@@ -575,14 +575,19 @@ pub fn interface_map_mismatch(
             };
             instance_types(db, project, Container::Decl(key))
         }
-        Some(Uninstantiated::Subprogram(target)) if target.instance.is_none() => {
+        Some(Uninstantiated::Subprogram(target)) => {
+            // The generics of the subprogram, then, for a subprogram named
+            // through a package instance, those of its package (LRM 4.4).
             let inner = instance_types(db, project, Container::Decl(formal.uninstantiated()));
-            let s = Subst::mapped(db, project, types.clone());
+            let mapped = Subst::mapped(db, project, types.clone());
+            let through = Subst::through(db, project, target);
             let mut out = (*inner).clone();
-            for (_, a) in &mut out.actuals {
-                match a {
-                    Actual::Type(t) => s.subtype(t),
-                    Actual::Package(c) => s.container(c),
+            for s in std::iter::once(&mapped).chain(through.as_ref()) {
+                for (_, a) in &mut out.actuals {
+                    match a {
+                        Actual::Type(t) => s.subtype(t),
+                        Actual::Package(c) => s.container(c),
+                    }
                 }
             }
             Arc::new(out)
