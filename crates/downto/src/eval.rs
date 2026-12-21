@@ -15,6 +15,8 @@
 //! function calls and aggregates are not evaluated, and whatever depends on
 //! them is deferred with a reason ([`Why`]), never diagnosed.
 mod aggregate;
+#[cfg(test)]
+pub(crate) mod agree;
 mod direct;
 mod interp;
 mod literal;
@@ -174,6 +176,9 @@ pub struct Issue {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ArenaValues {
     pub decls: Vec<DeclVal>,
+    /// Per declaration, whether it is a type or subtype that is not
+    /// locally static because evaluating it met a globally static part.
+    pub global_subtypes: Vec<bool>,
     pub issues: Vec<Issue>,
     /// For an array type or subtype that is deferred only because of its
     /// element subtype, its index ranges, for display; the element is
@@ -219,6 +224,7 @@ pub fn arena_values_query(
     }
     Arc::new(ArenaValues {
         decls,
+        global_subtypes: std::mem::take(&mut ev.global_subtypes),
         issues: std::mem::take(&mut ev.issues),
         shapes,
     })

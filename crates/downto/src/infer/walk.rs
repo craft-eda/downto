@@ -40,6 +40,7 @@ impl Engine<'_> {
             self.declaration(d, &data, &t);
         }
         self.declaration_rules(tree);
+        self.prot_rules(tree, types);
     }
 
     fn want_of(&mut self, t: &DeclTy) -> Want {
@@ -54,9 +55,12 @@ impl Engine<'_> {
             DeclData::None | DeclData::Mark(_) | DeclData::Group { .. } => {}
             DeclData::Object { subtype, init } => {
                 self.subtype(*subtype);
-                if let Some(e) = init {
+                if let Some(e) = init
+                    && !self.prot_init(d, *e, t)
+                {
                     let w = self.want_of(t);
                     self.check(*e, &w);
+                    self.dflt_check(d, *e);
                     self.object_aggregate(d, *e, t);
                 }
             }
@@ -79,9 +83,15 @@ impl Engine<'_> {
             DeclData::Type(def) => match def {
                 HirTypeDef::Range(e) | HirTypeDef::Physical(e) => self.type_range(*e),
                 HirTypeDef::Array { indices, element } => {
-                    for i in indices {
+                    for (n, i) in indices.iter().enumerate() {
                         if let Index::Constrained(e) = i {
-                            self.range(*e, None);
+                            let found = self.range(*e, None);
+                            if let (Some(found), DeclTy::Type(def)) = (found, t)
+                                && let ty::TypeKind::Array { indices, .. } = &def.kind
+                                && indices.get(n).is_some_and(|i| i.subtype.is_none())
+                            {
+                                self.idx_found(d, n as u32, found);
+                            }
                         }
                     }
                     self.subtype(*element);

@@ -183,11 +183,11 @@ fn compute_source(db: &dyn Db, project: Project, c: &Container) -> Option<Export
             let it = items(db, k.arena);
             let decl = it.tree().decl(d);
             match decl.kind {
-                DeclKind::Package { .. } => Some(ExportSource::Region(
-                    k.arena,
-                    decl.region?,
-                    k.instance.clone(),
-                )),
+                // The methods of a protected type, selected from an object
+                // of the type (LRM 8.3); never a container of use clauses.
+                DeclKind::Package { .. } | DeclKind::Type(crate::hir::TypeKind::Protected) => Some(
+                    ExportSource::Region(k.arena, decl.region?, k.instance.clone()),
+                ),
                 DeclKind::PackageInstance
                 | DeclKind::InterfacePackage { .. }
                 | DeclKind::Alias { .. } => {

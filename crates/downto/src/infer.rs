@@ -19,16 +19,22 @@
 //! are checked against their generic lists (`generic`), and the generic and
 //! port maps of component instances, entity instances and blocks against
 //! their interface lists (`conc`).
+mod access;
 mod aggregate;
 mod attr;
 mod conc;
+mod defaults;
 pub(crate) use attr::alias_targets_query;
 mod effects;
 mod engine;
 mod formal;
 mod generic;
+mod indexes;
 mod model;
+mod protected;
 mod report;
+mod static_rules;
+mod staticness;
 mod stmt;
 mod walk;
 
@@ -36,7 +42,12 @@ pub use effects::{call_rules_query, effects_query, procedure_bodies_query, proce
 #[cfg(test)]
 pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
+pub(crate) use report::arenas;
 pub use report::{ExprsReport, ExprsUnit, report};
+pub(crate) use staticness::static_package;
+#[cfg(test)]
+pub(crate) use staticness::{Static, arena_static};
+pub use staticness::{report as static_report, stat_decl_query, stat_res_query};
 pub use stmt::alias_query;
 
 use crate::db::{Db, Project, SourceFile};
@@ -180,6 +191,27 @@ pub mod code {
     pub const AGGREGATE: &str = "DT0319";
     /// An allocator whose subtype indication breaks the rules of allocators.
     pub const ALLOCATOR: &str = "DT0320";
+    /// An expression, range or subtype that is not static, or not locally
+    /// static, where the language requires it (LRM 9.4).
+    pub const NOT_STATIC: &str = "DT0386";
+    /// A declaration that breaks a rule of protected types: a method
+    /// parameter or result of an access or file type, an initial value or
+    /// default of a protected type, a variable of a protected type inside
+    /// its own body (LRM 5.6.2, 6.4.2.4, 6.5.2).
+    pub const PROTECTED: &str = "DT0387";
+    /// A suffix selected from an object of a protected type that names no
+    /// method of the type (LRM 8.3).
+    pub const METHOD: &str = "DT0385";
+    /// `.all` selected from a prefix that is not of an access type
+    /// (LRM 8.3).
+    pub const DEREFERENCE: &str = "DT0388";
+    /// A default expression of an interface object of mode linkage, of a
+    /// signal parameter or of a variable parameter of mode out or inout
+    /// (LRM 6.5.2).
+    pub const DEFAULT: &str = "DT0389";
+    /// A pure function whose result subtype is of an access type or has a
+    /// subelement of one (LRM 4.2.1).
+    pub const PURE_ACCESS: &str = "DT0390";
 }
 
 pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {
@@ -251,6 +283,7 @@ fn run<'a>(
             prepare(&mut e);
             e.declarations(&tree, &types.decls);
             e.formal_conversions();
+            e.stat_rules();
             e
         }
         Arena::Body(b) => {
@@ -261,6 +294,7 @@ fn run<'a>(
             e.declarations(&body.locals, &types.decls);
             e.body(b, &body);
             e.formal_conversions();
+            e.stat_rules();
             e
         }
     }

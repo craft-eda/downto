@@ -365,9 +365,14 @@ impl Ev<'_> {
 
     /// A call of the declared subprogram `key` in expression `e`, from the
     /// direct evaluator: the actuals are evaluated here, then the body runs.
-    /// The result is globally static, not locally (LRM 9.4.2, 9.4.3).
+    /// The result is globally static (LRM 9.4.3 i), unless the function is
+    /// an operation of one of the IEEE packages of LRM 9.4.2 e: then it is
+    /// as static as its actuals, whatever the body reads.
     pub(super) fn call_decl(&mut self, e: ExprId, key: &DeclKey) -> R<Value> {
-        self.global = true;
+        let listed = crate::infer::static_package(self.db, key);
+        if !listed {
+            self.global = true;
+        }
         if self.run.host >= HOST {
             return self.limit(
                 e,
@@ -408,10 +413,14 @@ impl Ev<'_> {
         let saved_cx = self.cx.clone();
         let r = match self.enter(e, key, body, &actuals, Dest::Hole) {
             Ok(frame) => {
+                let actuals_global = self.global;
                 self.run.frames.push(frame);
                 self.run.host += 1;
                 let r = self.exec(base);
                 self.run.host -= 1;
+                if listed {
+                    self.global = actuals_global;
+                }
                 r
             }
             Err(s) => Err(s),

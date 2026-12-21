@@ -129,6 +129,10 @@ pub(crate) struct Cx {
     /// Expressions at which typing reported an aggregate or record element
     /// error (DT0319, DT0316): their aggregates have no value.
     pub(super) bad_aggregates: crate::base::FastSet<ExprId>,
+    /// Expressions, ranges and subtypes that typing reported as not static
+    /// enough for their place (DT0386, LRM 9.4): they are not evaluated
+    /// there, so the evaluator reports nothing about them.
+    pub(super) not_static: crate::base::FastSet<ExprId>,
 }
 
 impl Cx {
@@ -154,6 +158,12 @@ impl Cx {
             })
             .map(|i| i.expr)
             .collect();
+        let not_static = infer
+            .issues
+            .iter()
+            .filter(|i| i.code == crate::infer::code::NOT_STATIC)
+            .map(|i| i.expr)
+            .collect();
         let (file, ast, key) = crate::infer::split(arena);
         Self {
             arena,
@@ -162,6 +172,7 @@ impl Cx {
             res,
             table: table_query(db, file, ast, key),
             bad_aggregates,
+            not_static,
         }
     }
 
@@ -223,6 +234,11 @@ pub(crate) struct Ev<'a> {
     /// Per declaration, why its elaboration depends on more than the
     /// elaboration of its design unit; see [`conditional`].
     conditional: Vec<Option<Why>>,
+    /// Per declaration of this arena, whether it is a type or subtype
+    /// whose evaluation met a globally static part, as a bound of type
+    /// TIME: such a subtype is not locally static (LRM 9.4.2), and neither
+    /// is a primary that reads it.
+    pub(super) global_subtypes: Vec<bool>,
     /// The state of the interpreter: frames, limits, caches.
     pub(super) run: super::interp::Run,
     /// Set while computing only the index ranges of an array type or
@@ -259,6 +275,7 @@ impl<'a> Ev<'a> {
             issues: Vec::new(),
             global: false,
             conditional,
+            global_subtypes: Vec::new(),
             run: super::interp::Run::default(),
             shape: false,
         }
@@ -293,7 +310,9 @@ impl<'a> Ev<'a> {
     /// An evaluator that computes the arena's declarations on demand.
     pub(super) fn lazy(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
         let n = arena_parts(db, arena).tree().decls.len();
-        Self::base(db, project, arena, Own::Lazy(vec![Slot::Todo; n]))
+        let mut ev = Self::base(db, project, arena, Own::Lazy(vec![Slot::Todo; n]));
+        ev.global_subtypes = vec![false; n];
+        ev
     }
 
     /// An evaluator over an arena whose declarations are evaluated.
@@ -327,6 +346,15 @@ impl<'a> Ev<'a> {
             Some(Fact::Typed(t)) => Some(t),
             _ => None,
         }
+    }
+
+    /// Whether typing reported `e` as not static enough for its place:
+    /// it is then left unevaluated, without a diagnostic of its own.
+    fn rejected(&self, e: ExprId) -> R<()> {
+        if !self.cx.not_static.is_empty() && self.cx.not_static.contains(&e) {
+            return Err(Stop::NotStatic(Why::Typing));
+        }
+        Ok(())
     }
 
     pub(super) fn untyped(&self, e: ExprId) -> Stop {
@@ -426,17 +454,30 @@ impl<'a> Ev<'a> {
             let Some(d) = self.root_cx.table.find(key) else {
                 return DeclVal::Deferred(Why::Typing);
             };
-            return self.own_decl(d);
+            let v = self.own_decl(d);
+            let global = match &self.own {
+                Own::Done(values) => values.global_subtypes.get(d.0 as usize),
+                Own::Lazy(_) => self.global_subtypes.get(d.0 as usize),
+            };
+            if global == Some(&true) {
+                self.global = true;
+            }
+            return v;
         }
         let values = super::arena_values(self.db, self.project, key.arena);
         let (file, ast, k) = crate::infer::split(key.arena);
         let table = table_query(self.db, file, ast, k);
         match table.find(key) {
-            Some(d) => values
-                .decls
-                .get(d.0 as usize)
-                .cloned()
-                .unwrap_or(DeclVal::Deferred(Why::Typing)),
+            Some(d) => {
+                if values.global_subtypes.get(d.0 as usize) == Some(&true) {
+                    self.global = true;
+                }
+                values
+                    .decls
+                    .get(d.0 as usize)
+                    .cloned()
+                    .unwrap_or(DeclVal::Deferred(Why::Typing))
+            }
             None => DeclVal::Deferred(Why::Typing),
         }
     }
@@ -459,6 +500,12 @@ impl<'a> Ev<'a> {
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
         let run = self.run.enter_decl(d);
         let v = self.compute_decl(d);
+        if self.global
+            && matches!(v, DeclVal::Subtype(Ok(_)))
+            && let Some(g) = self.global_subtypes.get_mut(i)
+        {
+            *g = true;
+        }
         self.run.leave_decl(run);
         self.cx = cx;
         self.global = outer;
@@ -866,6 +913,7 @@ impl<'a> Ev<'a> {
 
     /// The subtype a type mark denotes.
     fn mark(&mut self, e: ExprId) -> R<Sub> {
+        self.rejected(e)?;
         match self.expr(e) {
             Expr::Name(_) | Expr::Selected { .. } => {
                 let Some(k) = self.decl_of(e) else {
@@ -908,6 +956,7 @@ impl<'a> Ev<'a> {
     /// The subtype a subtype indication denotes, with the compatibility of
     /// its constraint checked (LRM 5.2.1, 5.3.2.2, 14.4.2.4).
     pub(crate) fn indication(&mut self, e: ExprId) -> R<Sub> {
+        self.rejected(e)?;
         match self.expr(e) {
             Expr::Subtype(ind) => {
                 let base = self.mark(ind.mark)?;
@@ -1005,6 +1054,7 @@ impl<'a> Ev<'a> {
     /// A range: `L to R`, `L downto R`, a range attribute or a subtype;
     /// with the type of its bounds.
     pub(super) fn range(&mut self, e: ExprId) -> R<(Range, Ty)> {
+        self.rejected(e)?;
         match self.expr(e) {
             Expr::Range {
                 left,
@@ -1112,6 +1162,7 @@ impl<'a> Ev<'a> {
     /// The value of an expression whose context requires `hint`, when the
     /// context gives a subtype.
     pub(crate) fn expr_in(&mut self, e: ExprId, hint: Option<&Sub>) -> R<Value> {
+        self.rejected(e)?;
         if !self.run.frames.is_empty()
             && let Some(v) = self.ready(e)
         {
