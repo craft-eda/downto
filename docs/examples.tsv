@@ -220,3 +220,4 @@ DT-06	hiding_by_profile_is_linear_in_the_candidates
 DT-06	long_declaration_chains_type_on_a_small_stack
 DT-06	reject_corpus_types_cases_report
 DT-03	layering_check_places_types_between_resolution_and_inference
+DT-06	self_test_reports_the_fake_stage_as_table_and_json
