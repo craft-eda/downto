@@ -1,0 +1,18 @@
+# 0024 • Static evaluation of locally static expressions
+
+Context: the eval stage must compute the values of locally static expressions (LRM 9.4.2) before elaboration, without a body interpreter, and report the static errors the standard defines: values outside a subtype, array lengths that do not match, division by zero, negative integer exponents, results outside a base range, attribute restrictions and indices outside an index range. The standard leaves several choices to the implementation: the base range of each integer and physical type (5.2.3.1, 5.2.4.1), the range of INTEGER, how a REAL halfway between two integers converts (9.3.6) and the accuracy of floating-point results. NVC 1.23.1 and GHDL 6.1.0 differ from each other and from the text on some of these cases.
+
+Alternatives: evaluate in f64 or i128 throughout, which loses exactness or hides overflow; wrap on overflow as a host machine would; give every integer type a 64-bit base; follow the reference tools where they agree, even against the text; read the equivalence formulas of 9.2.7 for physical times REAL literally, with a 32-bit INTEGER in the middle.
+
+Decision:
+
+- Values are exact. An integer, enumeration or physical value is an `i64` position computed in checked `i128`; a floating value is an IEEE binary64 with one zero; an array value has its bounds and direction per dimension and packed elements. Arithmetic never wraps: a result outside the base range of its type is DT0403.
+- An integer type whose declared range fits 32 bits has a 32-bit base range, like INTEGER (decision 0009); a wider one has a 64-bit base. Physical types have a 64-bit base. A universal_integer value must lie within the widest integer type, 64-bit (9.5). A floating result that is not finite is DT0403.
+- A REAL halfway between two integers converts away from zero (`integer(2.5)` is 3, `integer(-2.5)` is -3), as both reference tools do.
+- A physical literal is the largest integer not greater than the literal times its unit (5.2.4.1), computed exactly from the shortest decimal that reads back as the literal's binary64 value. So `0.15 nm` with `nm = 10 a` is `1 a`; both reference tools give `2 a`. Literals of up to 15 significant digits are exact.
+- A physical value times or divided by a REAL rounds as INTEGER conversion does, and only the result is checked against the base range of the physical type. Read literally with a 32-bit INTEGER, 9.2.7 makes `Tp'Pos(P)` an INTEGER, so `1 ms * 2` would be an error too; that is not the evident purpose of the equivalence, and both reference tools accept `1 ms * 2.5`. The text is unclear here, so evaluation emits no diagnostic for an intermediate outside INTEGER.
+- A TIME literal, and any value computed from one, is globally static, not locally static (9.4.2); it is evaluated and counted as global. A deferred constant is not locally static.
+- What evaluation cannot compute yet is deferred with a reason and never diagnosed: `call`, `aggregate`, `generic`, `object`, `deferred-constant`, `alias`, `instance`, `attribute`, `access`, `typing`, `unsupported` and `cycle`. A deferred operand defers the whole expression.
+- `'IMAGE` of a floating value is deferred: its format is implementation-defined (5.7).
+
+Consequences: the eval stage reports DT0400 to DT0406 for locally static constants, subtype bounds, physical units and the initial values of signals, variables and interface objects. `integer'high + 1 - 1` is an error, as GHDL reports and NVC does not. Values that need function calls, aggregates or instance generics wait for later slices and give no diagnostic until then. Supersedes no decision.

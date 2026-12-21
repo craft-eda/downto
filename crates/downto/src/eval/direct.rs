@@ -1,0 +1,2328 @@
+//! The direct evaluator in static mode: it walks typed HIR and computes the
+//! value of static expressions built from literals, constants, predefined
+//! operators, conversions, qualified expressions, indexed names, slices and
+//! the predefined attributes of scalar and array subtypes (LRM 9.4).
+//!
+//! Static mode is pure and knows constants only. A generic, a signal, a
+//! variable, a deferred constant, a function call, an aggregate or an
+//! access value is not static here: the expression that names one is
+//! deferred with that reason, never diagnosed. A constant is evaluated in
+//! the arena that declares it, once ([`super::arena_values`]); other arenas
+//! read its value, so an error in an initial value is reported once, where
+//! it is.
+use super::ops::{self, Arith, Fault, Logic, Matching, Shift, code};
+use super::subtype::{ArraySub, Kind, Num, Range, Scalar, Sub};
+use super::value::{ArrayData, ArrayVal, Bounds, Dir, Real, Value};
+use super::{ArenaValues, Const, DeclVal, Issue, Stop, Why};
+use crate::base::Name;
+use crate::db::{Db, Project};
+use crate::hir::{
+    self, Actual, Assoc, BinaryOp, Constraint, DeclData, DeclId, DeclKind, Direction, Expr, ExprId,
+    ItemTree, Literal, TypeDef as HirTypeDef, UnaryOp,
+};
+use crate::infer::{Fact, Inferred, Typed, Via, infer_arena};
+use crate::resolve::{Arena, DeclKey, Def, Res, Site, Table, table_query};
+use crate::ty::{self, DeclTy, Lang, LangItems, Overload, Ty, TypeDef, TypeKind};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+type R<T> = Result<T, Stop>;
+
+/// The expressions and declarations of the arena being evaluated.
+enum Src {
+    Unit(Arc<hir::DeclExprs>, Arc<ItemTree>),
+    Body(Arc<hir::Body>),
+}
+
+impl Src {
+    fn expr(&self, e: ExprId) -> &Expr {
+        static MISSING: Expr = Expr::Missing;
+        let list = match self {
+            Src::Unit(x, _) => &x.exprs,
+            Src::Body(b) => &b.exprs,
+        };
+        list.get(e.0 as usize).unwrap_or(&MISSING)
+    }
+
+    fn tree(&self) -> &ItemTree {
+        match self {
+            Src::Unit(_, t) => t,
+            Src::Body(b) => &b.locals,
+        }
+    }
+
+    fn data(&self, d: DeclId) -> Option<&DeclData> {
+        match self {
+            Src::Unit(x, _) => x.decls.get(d.0 as usize),
+            Src::Body(b) => b.decl_data.get(d.0 as usize),
+        }
+    }
+}
+
+/// What static evaluation knows of a type.
+#[derive(Debug, Clone)]
+pub(crate) struct TypeInfo {
+    pub def: Option<TypeDef>,
+    pub kind: Option<Kind>,
+    /// The range of the anonymous base type of a discrete or physical type.
+    pub base: (i64, i64),
+    /// The first subtype: the range of a scalar type, the index subtypes
+    /// and element subtype of an array type.
+    pub first: Option<Sub>,
+    pub literals: Vec<Name>,
+    positions: HashMap<Name, u32>,
+}
+
+impl TypeInfo {
+    fn lang(&self) -> Option<Lang> {
+        self.def.as_ref().and_then(|d| d.lang)
+    }
+}
+
+/// The memo of the arena's own declarations.
+enum Own {
+    /// Evaluated on demand, inside [`super::arena_values`].
+    Lazy(Vec<Slot>),
+    /// The finished result of the arena.
+    Done(Arc<ArenaValues>),
+}
+
+#[derive(Clone)]
+enum Slot {
+    Todo,
+    Busy,
+    Done(DeclVal),
+}
+
+pub(crate) struct Ev<'a> {
+    db: &'a dyn Db,
+    project: Project,
+    arena: Arena,
+    src: Src,
+    infer: Arc<Inferred>,
+    res: HashMap<ExprId, Res>,
+    table: Arc<Table>,
+    lang: Arc<LangItems>,
+    own: Own,
+    types: HashMap<Ty, R<Arc<TypeInfo>>>,
+    pub issues: Vec<Issue>,
+    /// Set while evaluating an expression that is globally but not
+    /// locally static, such as a literal of type TIME (LRM 9.4.2 a).
+    pub global: bool,
+}
+
+fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
+    match arena {
+        Arena::Unit(u) => Src::Unit(hir::decl_exprs(db, u), hir::item_tree(db, u)),
+        Arena::Body(b) => Src::Body(hir::body(db, b)),
+    }
+}
+
+impl<'a> Ev<'a> {
+    fn base(db: &'a dyn Db, project: Project, arena: Arena, own: Own) -> Self {
+        let resolved = ty::narrowed(db, project, arena);
+        let mut res = HashMap::new();
+        for u in &resolved.uses {
+            if let Site::Expr(a, e) = &u.site
+                && *a == arena
+            {
+                res.entry(*e).or_insert_with(|| u.res.clone());
+            }
+        }
+        let (file, ast, key) = crate::infer::split(arena);
+        Self {
+            db,
+            project,
+            arena,
+            src: arena_parts(db, arena),
+            infer: infer_arena(db, project, arena),
+            res,
+            table: table_query(db, file, ast, key),
+            lang: ty::lang_items_query(db, project),
+            own,
+            types: HashMap::new(),
+            issues: Vec::new(),
+            global: false,
+        }
+    }
+
+    /// An evaluator that computes the arena's declarations on demand.
+    pub(super) fn lazy(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+        let n = arena_parts(db, arena).tree().decls.len();
+        Self::base(db, project, arena, Own::Lazy(vec![Slot::Todo; n]))
+    }
+
+    /// An evaluator over an arena whose declarations are evaluated.
+    pub(crate) fn reading(
+        db: &'a dyn Db,
+        project: Project,
+        arena: Arena,
+        values: Arc<ArenaValues>,
+    ) -> Self {
+        Self::base(db, project, arena, Own::Done(values))
+    }
+
+    pub(super) fn decl_count(&self) -> usize {
+        self.src.tree().decls.len()
+    }
+
+    pub(crate) fn tree_decl(&self, d: DeclId) -> &hir::Decl {
+        self.src.tree().decl(d)
+    }
+
+    pub(crate) fn decl_data(&self, d: DeclId) -> Option<DeclData> {
+        self.src.data(d).cloned()
+    }
+
+    fn expr(&self, e: ExprId) -> Expr {
+        self.src.expr(e).clone()
+    }
+
+    fn fact(&self, e: ExprId) -> Option<&Typed> {
+        match self.infer.facts.get(e.0 as usize) {
+            Some(Fact::Typed(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn untyped(&self, e: ExprId) -> Stop {
+        match self.infer.facts.get(e.0 as usize) {
+            Some(Fact::Error) => Stop::Failed,
+            _ => Stop::NotStatic(Why::Typing),
+        }
+    }
+
+    pub(super) fn fail<T>(&mut self, e: ExprId, f: Fault) -> R<T> {
+        self.issues.push(Issue {
+            code: f.code,
+            expr: e,
+            message: f.message,
+        });
+        Err(Stop::Failed)
+    }
+
+    fn at<T>(&mut self, e: ExprId, r: ops::Out<T>) -> R<T> {
+        match r {
+            Ok(v) => Ok(v),
+            Err(f) => self.fail(e, f),
+        }
+    }
+
+    fn decl_of(&self, e: ExprId) -> Option<DeclKey> {
+        match self.res.get(&e) {
+            Some(Res::Def(Def::Decl(k))) => Some(k.clone()),
+            _ => None,
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Declarations
+
+    /// The evaluated declaration of `key`, in this arena or another.
+    fn decl_val(&mut self, key: &DeclKey) -> DeclVal {
+        if key.instance.is_some() {
+            return DeclVal::Deferred(Why::Instance);
+        }
+        if key.arena == self.arena {
+            let Some(d) = self.table.find(key) else {
+                return DeclVal::Deferred(Why::Typing);
+            };
+            return self.own_decl(d);
+        }
+        let values = super::arena_values(self.db, self.project, key.arena);
+        let (file, ast, k) = crate::infer::split(key.arena);
+        let table = table_query(self.db, file, ast, k);
+        match table.find(key) {
+            Some(d) => values
+                .decls
+                .get(d.0 as usize)
+                .cloned()
+                .unwrap_or(DeclVal::Deferred(Why::Typing)),
+            None => DeclVal::Deferred(Why::Typing),
+        }
+    }
+
+    /// The evaluated declaration `d` of this arena.
+    pub(super) fn own_decl(&mut self, d: DeclId) -> DeclVal {
+        let i = d.0 as usize;
+        match &mut self.own {
+            Own::Done(v) => return v.decls.get(i).cloned().unwrap_or(DeclVal::None),
+            Own::Lazy(slots) => match slots.get(i) {
+                Some(Slot::Done(v)) => return v.clone(),
+                Some(Slot::Busy) => return DeclVal::Deferred(Why::Cycle),
+                Some(Slot::Todo) => slots[i] = Slot::Busy,
+                None => return DeclVal::None,
+            },
+        }
+        let outer = std::mem::replace(&mut self.global, false);
+        let v = self.compute_decl(d);
+        self.global = outer;
+        if let Own::Lazy(slots) = &mut self.own {
+            slots[i] = Slot::Done(v.clone());
+        }
+        v
+    }
+
+    fn compute_decl(&mut self, d: DeclId) -> DeclVal {
+        let decl = self.src.tree().decl(d).clone();
+        let data = self.src.data(d).cloned().unwrap_or_default();
+        match (&decl.kind, &data) {
+            (DeclKind::Constant { deferred: true }, _) => DeclVal::Deferred(Why::DeferredConstant),
+            (
+                DeclKind::Constant { deferred: false },
+                DeclData::Object {
+                    subtype,
+                    init: Some(init),
+                },
+            ) => DeclVal::Constant(self.constant(*subtype, *init)),
+            (DeclKind::Subtype, DeclData::Subtype(e)) => {
+                DeclVal::Subtype(self.indication(*e).map(|s| named(s, decl.name.clone())))
+            }
+            (DeclKind::Type(hir::TypeKind::ProtectedBody | hir::TypeKind::Incomplete), _) => {
+                DeclVal::None
+            }
+            (DeclKind::Type(_), DeclData::Type(def)) => {
+                let key = self.table.key(d).cloned();
+                match key {
+                    Some(k) => DeclVal::Subtype(
+                        self.type_decl(&k, def).map(|s| named(s, decl.name.clone())),
+                    ),
+                    None => DeclVal::None,
+                }
+            }
+            (DeclKind::PhysicalUnit { primary: true }, _) => DeclVal::Unit(Ok(1)),
+            (DeclKind::PhysicalUnit { primary: false }, DeclData::Unit(e)) => {
+                DeclVal::Unit(self.unit_value(*e))
+            }
+            (
+                DeclKind::Alias { .. },
+                DeclData::Alias {
+                    subtype, target, ..
+                },
+            ) => {
+                let object = self.table.key(d).is_some_and(|k| {
+                    matches!(
+                        ty::decl_type(self.db, self.project, k),
+                        DeclTy::Alias(ty::AliasTy::Object(_))
+                    )
+                });
+                if object {
+                    // An alias of a signal or variable is no constant.
+                    match self.alias(*subtype, *target) {
+                        Err(Stop::NotStatic(Why::Object | Why::Generic)) => DeclVal::None,
+                        c => DeclVal::Constant(c),
+                    }
+                } else {
+                    DeclVal::None
+                }
+            }
+            (
+                DeclKind::Signal(_)
+                | DeclKind::Variable { .. }
+                | DeclKind::InterfaceObject { .. }
+                | DeclKind::Constant { .. },
+                DeclData::Object { subtype, .. },
+            ) => DeclVal::Object(self.indication(*subtype)),
+            _ => DeclVal::None,
+        }
+    }
+
+    fn constant(&mut self, subtype: ExprId, init: ExprId) -> R<Const> {
+        let sub = self.indication(subtype)?;
+        let v = self.expr_in(init, Some(&sub))?;
+        let (value, sub) = self.convert_to(init, v, &sub)?;
+        Ok(Const {
+            value,
+            sub,
+            global: self.global,
+        })
+    }
+
+    /// An object alias without a subtype indication denotes the value of
+    /// its object (LRM 6.6.2); with one, the value seen through it.
+    fn alias(&mut self, subtype: Option<ExprId>, target: ExprId) -> R<Const> {
+        let v = self.expr_in(target, None)?;
+        let sub = match subtype {
+            Some(s) => self.indication(s)?,
+            None => match self.sub_of_expr(target)? {
+                Some(s) => s,
+                None => return Err(Stop::NotStatic(Why::Alias)),
+            },
+        };
+        let (value, sub) = self.convert_to(target, v, &sub)?;
+        Ok(Const {
+            value,
+            sub,
+            global: self.global,
+        })
+    }
+
+    /// The subtype of a constant name, for an alias of it.
+    fn sub_of_expr(&mut self, e: ExprId) -> R<Option<Sub>> {
+        match self.expr(e) {
+            Expr::Name(_) | Expr::Selected { .. } => match self.decl_of(e) {
+                Some(k) => match self.decl_val(&k) {
+                    DeclVal::Constant(c) => Ok(Some(c?.sub)),
+                    DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
+                    _ => Ok(None),
+                },
+                None => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// The position number of a secondary physical unit (LRM 5.2.4.1).
+    fn unit_value(&mut self, e: ExprId) -> R<i64> {
+        match self.expr_in(e, None)? {
+            Value::Int(i) => Ok(i),
+            _ => Err(Stop::NotStatic(Why::Unsupported)),
+        }
+    }
+
+    /// The first subtype of a type declaration.
+    fn type_decl(&mut self, key: &DeclKey, def: &HirTypeDef) -> R<Sub> {
+        let ty = Ty::Decl(key.clone());
+        let td = match ty::decl_type(self.db, self.project, key) {
+            DeclTy::Type(td) => td,
+            _ => return Err(Stop::NotStatic(Why::Typing)),
+        };
+        match (&td.kind, def) {
+            (TypeKind::Enumeration { literals }, _) => {
+                let n = literals.len() as u32;
+                Ok(Sub::Scalar(Scalar {
+                    name: None,
+                    ty,
+                    kind: Kind::Enum(n),
+                    range: Range::ints(0, Dir::To, i64::from(n) - 1),
+                }))
+            }
+            (TypeKind::Integer | TypeKind::Floating | TypeKind::Physical { .. }, _) => {
+                let e = match def {
+                    HirTypeDef::Range(e) | HirTypeDef::Physical(e) => *e,
+                    _ => return Err(Stop::NotStatic(Why::Typing)),
+                };
+                let kind = match td.kind {
+                    TypeKind::Integer => Kind::Int,
+                    TypeKind::Floating => Kind::Real,
+                    _ => Kind::Phys,
+                };
+                let (range, _) = self.range(e)?;
+                // The bounds of an integer or physical type definition are
+                // of some integer type, those of a floating type of some
+                // floating type (LRM 5.2.3.1, 5.2.4.1, 5.2.5.1).
+                let range = match (kind, range.left, range.right) {
+                    (Kind::Real, Num::R(_), Num::R(_)) => range,
+                    (Kind::Int | Kind::Phys, Num::I(_), Num::I(_)) => range,
+                    _ => return Err(Stop::NotStatic(Why::Typing)),
+                };
+                Ok(Sub::Scalar(Scalar {
+                    name: None,
+                    ty,
+                    kind,
+                    range,
+                }))
+            }
+            (TypeKind::Array { .. }, HirTypeDef::Array { indices, element }) => {
+                let mut index = Vec::new();
+                let mut bounds = Vec::new();
+                let mut constrained = true;
+                for i in indices {
+                    match i {
+                        hir::Index::Unbounded(m) => {
+                            constrained = false;
+                            match self.mark(*m)? {
+                                Sub::Scalar(s) => index.push(s),
+                                _ => return Err(Stop::NotStatic(Why::Typing)),
+                            }
+                        }
+                        hir::Index::Constrained(r) => {
+                            let s = self.discrete(*r)?;
+                            bounds.push(s.range.bounds().ok_or(Stop::NotStatic(Why::Typing))?);
+                            index.push(s);
+                        }
+                    }
+                }
+                let element = self.indication(*element)?;
+                Ok(Sub::Array(Arc::new(ArraySub {
+                    name: None,
+                    ty,
+                    index,
+                    bounds: constrained.then_some(bounds),
+                    element,
+                })))
+            }
+            _ => Ok(Sub::Other(ty)),
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Types and subtypes
+
+    pub(super) fn info(&mut self, ty: &Ty) -> R<Arc<TypeInfo>> {
+        if let Some(i) = self.types.get(ty) {
+            return i.clone();
+        }
+        let i = self.compute_info(ty).map(Arc::new);
+        self.types.insert(ty.clone(), i.clone());
+        i
+    }
+
+    fn compute_info(&mut self, ty: &Ty) -> R<TypeInfo> {
+        let blank = |kind: Kind, base: (i64, i64), first: Option<Sub>| TypeInfo {
+            def: None,
+            kind: Some(kind),
+            base,
+            first,
+            literals: Vec::new(),
+            positions: HashMap::new(),
+        };
+        match ty {
+            Ty::UniversalInteger => Ok(blank(
+                Kind::Int,
+                ops::I64,
+                Some(Sub::Scalar(Scalar {
+                    name: None,
+                    ty: Ty::UniversalInteger,
+                    kind: Kind::Int,
+                    range: Range::ints(i64::MIN, Dir::To, i64::MAX),
+                })),
+            )),
+            Ty::UniversalReal => Ok(blank(
+                Kind::Real,
+                ops::I64,
+                Some(Sub::Scalar(Scalar {
+                    name: None,
+                    ty: Ty::UniversalReal,
+                    kind: Kind::Real,
+                    range: real_range(),
+                })),
+            )),
+            Ty::Error => Err(Stop::Failed),
+            Ty::Decl(k) => {
+                let def =
+                    ty::type_def(self.db, self.project, ty).ok_or(Stop::NotStatic(Why::Typing))?;
+                let first = match self.decl_val(k) {
+                    DeclVal::Subtype(s) => s?,
+                    DeclVal::Deferred(w) => return Err(Stop::NotStatic(w)),
+                    _ => return Err(Stop::NotStatic(Why::Typing)),
+                };
+                let (kind, base) = match (&def.kind, first.scalar()) {
+                    (TypeKind::Enumeration { literals }, _) => (
+                        Some(Kind::Enum(literals.len() as u32)),
+                        (0, literals.len() as i64 - 1),
+                    ),
+                    (TypeKind::Integer, Some(s)) => {
+                        let fits = |n: Num| matches!(n, Num::I(i) if i32::try_from(i).is_ok());
+                        let base = if fits(s.range.left) && fits(s.range.right) {
+                            ops::I32
+                        } else {
+                            ops::I64
+                        };
+                        (Some(Kind::Int), base)
+                    }
+                    (TypeKind::Physical { .. }, _) => (Some(Kind::Phys), ops::I64),
+                    (TypeKind::Floating, _) => (Some(Kind::Real), ops::I64),
+                    _ => (None, ops::I64),
+                };
+                let literals = match &def.kind {
+                    TypeKind::Enumeration { literals } => literals.clone(),
+                    _ => Vec::new(),
+                };
+                let positions = literals
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.clone(), i as u32))
+                    .collect();
+                Ok(TypeInfo {
+                    def: Some(def),
+                    kind,
+                    base,
+                    first: Some(first),
+                    literals,
+                    positions,
+                })
+            }
+        }
+    }
+
+    /// The scalar subtype that is the base type of `ty`: its whole range.
+    fn base_sub(&mut self, ty: &Ty) -> R<Sub> {
+        let info = self.info(ty)?;
+        match (info.kind, &info.first) {
+            (Some(Kind::Real), _) => Ok(Sub::Scalar(Scalar {
+                name: None,
+                ty: ty.clone(),
+                kind: Kind::Real,
+                range: real_range(),
+            })),
+            (Some(k), _) => Ok(Sub::Scalar(Scalar {
+                name: None,
+                ty: ty.clone(),
+                kind: k,
+                range: Range::ints(info.base.0, Dir::To, info.base.1),
+            })),
+            (None, Some(Sub::Array(a))) => Ok(Sub::Array(Arc::new(ArraySub {
+                bounds: None,
+                ..(**a).clone()
+            }))),
+            (None, Some(s)) => Ok(s.clone()),
+            (None, None) => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    /// The subtype a type mark denotes.
+    fn mark(&mut self, e: ExprId) -> R<Sub> {
+        match self.expr(e) {
+            Expr::Name(_) | Expr::Selected { .. } => {
+                let Some(k) = self.decl_of(e) else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                match self.decl_val(&k) {
+                    DeclVal::Subtype(s) => s,
+                    DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
+                    _ => match ty::decl_type(self.db, self.project, &k) {
+                        // An alias of a type or subtype denotes it.
+                        DeclTy::Alias(ty::AliasTy::Type { subtype, .. }) => match subtype.mark {
+                            Some(m) => match self.decl_val(&m) {
+                                DeclVal::Subtype(s) => s,
+                                _ => Err(Stop::NotStatic(Why::Alias)),
+                            },
+                            None => Err(Stop::NotStatic(Why::Alias)),
+                        },
+                        DeclTy::Type(td) if matches!(td.kind, TypeKind::Interface) => {
+                            Err(Stop::NotStatic(Why::Generic))
+                        }
+                        _ => Err(Stop::NotStatic(Why::Typing)),
+                    },
+                }
+            }
+            Expr::Attribute {
+                prefix,
+                designator: Some(d),
+                ..
+            } if d.as_str() == "base" => {
+                let s = self.mark(prefix)?;
+                let t = s.ty().clone();
+                self.base_sub(&t)
+            }
+            Expr::Subtype(_) => self.indication(e),
+            Expr::Paren(x) => self.mark(x),
+            _ => Err(Stop::NotStatic(Why::Attribute)),
+        }
+    }
+
+    /// The subtype a subtype indication denotes, with the compatibility of
+    /// its constraint checked (LRM 5.2.1, 5.3.2.2, 14.4.2.4).
+    pub(super) fn indication(&mut self, e: ExprId) -> R<Sub> {
+        match self.expr(e) {
+            Expr::Subtype(ind) => {
+                let base = self.mark(ind.mark)?;
+                match &ind.constraint {
+                    None => Ok(base),
+                    Some(c) => self.constrain(base, c),
+                }
+            }
+            Expr::Missing => Err(Stop::Failed),
+            _ => self.mark(e),
+        }
+    }
+
+    fn constrain(&mut self, base: Sub, c: &Constraint) -> R<Sub> {
+        match (base, c) {
+            (Sub::Scalar(s), Constraint::Range(r)) => {
+                let (range, _) = self.range(*r)?;
+                self.compatible(*r, &range, &s)?;
+                Ok(Sub::Scalar(Scalar {
+                    name: None,
+                    ty: s.ty,
+                    kind: s.kind,
+                    range,
+                }))
+            }
+            (Sub::Array(a), Constraint::Array { index, element }) => {
+                let mut a = (*a).clone();
+                if let Some(list) = index {
+                    if list.len() != a.index.len() {
+                        return Err(Stop::NotStatic(Why::Typing));
+                    }
+                    let mut dims = Vec::new();
+                    for (r, idx) in list.iter().zip(a.index.clone()) {
+                        let s = self.discrete(*r)?;
+                        self.compatible(*r, &s.range, &idx)?;
+                        dims.push(s.range.bounds().ok_or(Stop::NotStatic(Why::Typing))?);
+                    }
+                    a.bounds = Some(dims);
+                    a.name = None;
+                }
+                if let Some(el) = element {
+                    a.element = self.constrain(a.element.clone(), el)?;
+                }
+                Ok(Sub::Array(Arc::new(a)))
+            }
+            (s @ Sub::Other(_), _) => Ok(s),
+            _ => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    /// A range constraint is compatible with a subtype if it is null or
+    /// both its bounds belong to the subtype (LRM 5.2.1).
+    fn compatible(&mut self, at: ExprId, range: &Range, s: &Scalar) -> R<()> {
+        if range.is_null() {
+            return Ok(());
+        }
+        for b in [range.left, range.right] {
+            if !s.range.contains(&b.value()) {
+                let shown = self.show_num(b, &s.ty)?;
+                let of = self.show_range(&s.range, &s.ty)?;
+                return self.fail(
+                    at,
+                    Fault::new(
+                        code::RANGE,
+                        format!(
+                            "bound {shown} is outside the range {of} of {}",
+                            self.scalar_name(s)
+                        ),
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A range: `L to R`, `L downto R`, a range attribute or a subtype;
+    /// with the type of its bounds.
+    pub(super) fn range(&mut self, e: ExprId) -> R<(Range, Ty)> {
+        match self.expr(e) {
+            Expr::Range {
+                left,
+                direction,
+                right,
+            } => {
+                let l = self.expr_in(left, None)?;
+                let r = self.expr_in(right, None)?;
+                let ty = self
+                    .fact(left)
+                    .map(|t| t.ty.clone())
+                    .ok_or(Stop::NotStatic(Why::Typing))?;
+                let dir = match direction {
+                    Direction::To => Dir::To,
+                    Direction::Downto => Dir::Downto,
+                };
+                let (Some(left), Some(right)) = (Num::of(&l), Num::of(&r)) else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                Ok((Range { left, right, dir }, ty))
+            }
+            Expr::Paren(x) => self.range(x),
+            Expr::Attribute {
+                prefix,
+                designator: Some(d),
+                ..
+            } if matches!(d.as_str(), "range" | "reverse_range") => {
+                self.range_attr(prefix, d.as_str() == "reverse_range", 1)
+            }
+            Expr::Apply { prefix, args } => match self.expr(prefix) {
+                Expr::Attribute {
+                    prefix: p,
+                    designator: Some(d),
+                    ..
+                } if matches!(d.as_str(), "range" | "reverse_range") => {
+                    let n = self.dimension(&args)?;
+                    self.range_attr(p, d.as_str() == "reverse_range", n)
+                }
+                _ => Err(Stop::NotStatic(Why::Unsupported)),
+            },
+            _ => {
+                let s = self.indication(e)?;
+                match s {
+                    Sub::Scalar(s) => Ok((s.range, s.ty)),
+                    _ => Err(Stop::NotStatic(Why::Typing)),
+                }
+            }
+        }
+    }
+
+    /// A discrete range as a scalar subtype of the type of its bounds.
+    fn discrete(&mut self, e: ExprId) -> R<Scalar> {
+        let (range, ty) = self.range(e)?;
+        // A discrete range whose bounds are universal is of type INTEGER
+        // (LRM 5.3.2.2); typing has converted its bounds already.
+        let info = self.info(&ty)?;
+        let kind = info.kind.ok_or(Stop::NotStatic(Why::Typing))?;
+        Ok(Scalar {
+            name: None,
+            ty,
+            kind,
+            range,
+        })
+    }
+
+    fn range_attr(&mut self, prefix: ExprId, reverse: bool, n: usize) -> R<(Range, Ty)> {
+        let a = self.prefix_array(prefix)?;
+        let Some(b) = a.dims.get(n - 1).copied() else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let idx = a
+            .index
+            .get(n - 1)
+            .cloned()
+            .ok_or(Stop::NotStatic(Why::Typing))?;
+        let b = if reverse {
+            Bounds::new(b.right, flip(b.dir), b.left)
+        } else {
+            b
+        };
+        Ok((Range::ints(b.left, b.dir, b.right), idx.ty))
+    }
+
+    /// The dimension argument of an array attribute: a locally static
+    /// universal integer, 1 when absent (LRM 16.2.3).
+    fn dimension(&mut self, args: &[Assoc]) -> R<usize> {
+        match args {
+            [] => Ok(1),
+            [
+                Assoc {
+                    formal: None,
+                    actual: Actual::Expr(x),
+                },
+            ] => match self.expr_in(*x, None)? {
+                Value::Int(n) if n >= 1 => Ok(n as usize),
+                _ => Err(Stop::NotStatic(Why::Typing)),
+            },
+            _ => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Expressions
+
+    /// The value of an expression whose context requires `hint`, when the
+    /// context gives a subtype.
+    pub(crate) fn expr_in(&mut self, e: ExprId, hint: Option<&Sub>) -> R<Value> {
+        let Some(t) = self.fact(e).cloned() else {
+            return Err(self.untyped(e));
+        };
+        let v = self.value(e, &t, hint)?;
+        // An implicitly converted universal operand (LRM 9.3.6) must be a
+        // value of its target type.
+        if t.universal.is_some() && t.universal.as_ref() != Some(&t.ty) {
+            return self.implicit(e, v, &t.ty);
+        }
+        Ok(v)
+    }
+
+    fn implicit(&mut self, e: ExprId, v: Value, to: &Ty) -> R<Value> {
+        let info = self.info(to)?;
+        match (info.kind, &v) {
+            (Some(Kind::Int), Value::Int(i)) => {
+                let r = ops::fit(i128::from(*i), info.base, "the implicit conversion");
+                self.at(e, r).map(Value::Int)
+            }
+            _ => Ok(v),
+        }
+    }
+
+    fn value(&mut self, e: ExprId, t: &Typed, hint: Option<&Sub>) -> R<Value> {
+        match self.expr(e) {
+            Expr::Paren(x) => self.expr_in(x, hint),
+            Expr::Literal(l) => self.literal(e, &l, t, hint),
+            Expr::Physical { value, unit } => self.physical(e, &value, unit, &t.ty),
+            Expr::Name(_) | Expr::Selected { .. } => self.name(e, t),
+            Expr::Unary { op, operand } => self.unary(e, op, operand, t),
+            Expr::Binary { op, lhs, rhs } => self.binary(e, op, lhs, rhs, t),
+            Expr::Apply { prefix, args } => self.apply(e, prefix, &args, t, hint),
+            Expr::Attribute { .. } => self.attribute(e, e, &[], t),
+            Expr::Qualified { mark, operand } => {
+                let sub = self.mark(mark)?;
+                let v = self.expr_in(operand, Some(&sub))?;
+                // A qualified expression converts its operand to the
+                // subtype of its type mark (LRM 9.3.5).
+                Ok(self.convert_to(operand, v, &sub)?.0)
+            }
+            Expr::Aggregate(_) => Err(Stop::NotStatic(Why::Aggregate)),
+            Expr::Allocator(_) => Err(Stop::NotStatic(Why::Access)),
+            Expr::External { .. } => Err(Stop::NotStatic(Why::Object)),
+            Expr::Missing => Err(Stop::Failed),
+            _ => Err(Stop::NotStatic(Why::Unsupported)),
+        }
+    }
+
+    fn literal(&mut self, e: ExprId, l: &Literal, t: &Typed, hint: Option<&Sub>) -> R<Value> {
+        match l {
+            Literal::Integer(n) => {
+                let r = ops::fit(*n, ops::I64, "the literal");
+                self.at(e, r).map(Value::Int)
+            }
+            Literal::Real(r) => Ok(Value::Real(Real::new(r.value()))),
+            Literal::Char(_) => {
+                let d = l.designator().ok_or(Stop::Failed)?;
+                let info = self.info(&t.ty)?;
+                match info.positions.get(&d) {
+                    Some(p) => Ok(Value::Int(i64::from(*p))),
+                    None => Err(Stop::Failed),
+                }
+            }
+            Literal::String(s) | Literal::BitString(s) => self.string(&t.ty, s, hint),
+            Literal::Null => Err(Stop::NotStatic(Why::Access)),
+            Literal::Error => Err(Stop::Failed),
+        }
+    }
+
+    /// A string or bit string literal: a one-dimensional array of
+    /// characters whose index range follows the rules of a positional
+    /// aggregate (LRM 9.3.2, 9.3.3.3).
+    fn string(&mut self, ty: &Ty, s: &str, hint: Option<&Sub>) -> R<Value> {
+        let info = self.info(ty)?;
+        let Some(Sub::Array(a)) = &info.first else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let el_ty = a.element.ty().clone();
+        let el = self.info(&el_ty)?;
+        let mut items = Vec::with_capacity(s.len());
+        for c in s.chars() {
+            let d = Name::character(&format!("'{c}'"));
+            match el.positions.get(&d) {
+                Some(p) => items.push(Value::Int(i64::from(*p))),
+                None => return Err(Stop::Failed),
+            }
+        }
+        let idx = a
+            .index
+            .first()
+            .cloned()
+            .ok_or(Stop::NotStatic(Why::Typing))?;
+        let (left, dir) = match hint.and_then(Sub::array) {
+            Some(h) if h.ty == *ty && h.bounds.as_ref().is_some_and(|b| b.len() == 1) => {
+                let b = h
+                    .bounds
+                    .as_ref()
+                    .map(|b| b[0])
+                    .unwrap_or(Bounds::new(0, Dir::To, 0));
+                (b.left, b.dir)
+            }
+            _ => match idx.range.left {
+                Num::I(l) => (l, idx.range.dir),
+                Num::R(_) => return Err(Stop::NotStatic(Why::Typing)),
+            },
+        };
+        let base = self.info(&idx.ty)?.base;
+        let bounds = match ops::positional(left, dir, items.len(), base) {
+            Ok(b) => b,
+            Err(_) => return Err(Stop::NotStatic(Why::Unsupported)),
+        };
+        Ok(Value::array1(
+            bounds,
+            ArrayData::pack(a.element.packing(), items),
+        ))
+    }
+
+    fn physical(&mut self, e: ExprId, value: &Literal, unit: ExprId, ty: &Ty) -> R<Value> {
+        let pos = self.unit_pos(unit)?;
+        let info = self.info(ty)?;
+        let r = match value {
+            Literal::Integer(n) => ops::fit(
+                n.saturating_mul(i128::from(pos)),
+                info.base,
+                "the physical literal",
+            ),
+            Literal::Real(r) => ops::physical_real(r.value(), pos, info.base),
+            _ => return Err(Stop::Failed),
+        };
+        self.time_literal(ty);
+        self.at(e, r).map(Value::Int)
+    }
+
+    /// A literal of type TIME is globally static, not locally (LRM 9.4.2 a).
+    fn time_literal(&mut self, ty: &Ty) {
+        if matches!(ty, Ty::Decl(k) if self.lang.of(k) == Some(Lang::Time)) {
+            self.global = true;
+        }
+    }
+
+    fn unit_pos(&mut self, unit: ExprId) -> R<i64> {
+        let k = self.decl_of(unit).ok_or(Stop::NotStatic(Why::Typing))?;
+        match self.decl_val(&k) {
+            DeclVal::Unit(u) => u,
+            DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
+            _ => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    fn name(&mut self, e: ExprId, t: &Typed) -> R<Value> {
+        if let Via::Overload(o) = &t.via {
+            return match o {
+                Overload::Decl(k) => match ty::decl_type(self.db, self.project, k) {
+                    DeclTy::Literal(lt) => {
+                        let info = self.info(&lt)?;
+                        match info.positions.get(&k.name) {
+                            Some(p) => Ok(Value::Int(i64::from(*p))),
+                            None => Err(Stop::NotStatic(Why::Typing)),
+                        }
+                    }
+                    DeclTy::Alias(_) => Err(Stop::NotStatic(Why::Alias)),
+                    _ => Err(Stop::NotStatic(Why::Call)),
+                },
+                Overload::Implicit(..) => Err(Stop::NotStatic(Why::Call)),
+            };
+        }
+        if let Via::Element(_) = &t.via {
+            return Err(Stop::NotStatic(Why::Aggregate));
+        }
+        let Some(k) = self.decl_of(e) else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        if let DeclTy::Unit(ut) = ty::decl_type(self.db, self.project, &k) {
+            self.time_literal(&ut);
+            return match self.decl_val(&k) {
+                DeclVal::Unit(u) => u.map(Value::Int),
+                _ => Err(Stop::NotStatic(Why::Typing)),
+            };
+        }
+        match self.decl_val(&k) {
+            DeclVal::Constant(c) => {
+                let c = c?;
+                self.global |= c.global;
+                Ok(c.value)
+            }
+            DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
+            DeclVal::Object(_) => Err(Stop::NotStatic(self.object_why(&k))),
+            _ => Err(Stop::NotStatic(self.object_why(&k))),
+        }
+    }
+
+    fn object_why(&self, k: &DeclKey) -> Why {
+        let (file, ast, key) = crate::infer::split(k.arena);
+        let table = table_query(self.db, file, ast, key);
+        let Some(d) = table.find(k) else {
+            return Why::Object;
+        };
+        let tree = match k.arena {
+            Arena::Unit(u) => hir::item_tree(self.db, u),
+            Arena::Body(b) => Arc::new(hir::body(self.db, b).locals.clone()),
+        };
+        match tree.decl(d).kind {
+            DeclKind::InterfaceObject {
+                class: hir::ObjectClass::Constant,
+                ..
+            } => Why::Generic,
+            DeclKind::GenerateParameter => Why::Generic,
+            DeclKind::Subprogram { .. } => Why::Call,
+            _ => Why::Object,
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Operators
+
+    /// The predefined operation an operator or call denotes, if it is one.
+    fn implicit_op(&mut self, t: &Typed) -> R<(Name, Vec<Ty>, Ty)> {
+        match &t.via {
+            Via::Overload(Overload::Implicit(ty, i)) => {
+                let ops = ty::implicit_ops(self.db, self.project, ty);
+                let op = ops.get(*i as usize).ok_or(Stop::NotStatic(Why::Typing))?;
+                let params = op.params.iter().map(|p| p.ty.clone()).collect();
+                let result = op.result.clone().ok_or(Stop::NotStatic(Why::Call))?;
+                Ok((op.name.clone(), params, result))
+            }
+            Via::Overload(Overload::Decl(_)) => Err(Stop::NotStatic(Why::Call)),
+            _ => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    fn unary(&mut self, e: ExprId, op: UnaryOp, operand: ExprId, t: &Typed) -> R<Value> {
+        let (name, params, result) = self.implicit_op(t)?;
+        let _ = op;
+        let v = self.expr_in(operand, None)?;
+        self.apply_unary(e, name.as_str(), &params[0], &result, v)
+    }
+
+    fn binary(&mut self, e: ExprId, op: BinaryOp, lhs: ExprId, rhs: ExprId, t: &Typed) -> R<Value> {
+        let (name, params, result) = self.implicit_op(t)?;
+        let _ = op;
+        self.apply_binary(e, name.as_str(), &params, &result, lhs, rhs)
+    }
+
+    fn apply_unary(&mut self, e: ExprId, name: &str, p: &Ty, result: &Ty, v: Value) -> R<Value> {
+        let info = self.info(p)?;
+        match (name, &v) {
+            ("\"+\"", _) => Ok(v),
+            ("\"-\"", Value::Int(i)) => {
+                let r = ops::int_neg(*i, info.base);
+                self.at(e, r).map(Value::Int)
+            }
+            ("\"-\"", Value::Real(r)) => Ok(Value::Real(Real::new(-r.get()))),
+            ("\"abs\"", Value::Int(i)) => {
+                let r = ops::int_abs(*i, info.base);
+                self.at(e, r).map(Value::Int)
+            }
+            ("\"abs\"", Value::Real(r)) => Ok(Value::Real(Real::new(r.get().abs()))),
+            ("\"not\"", Value::Int(i)) => Ok(self.not(p, *i)),
+            ("\"not\"", Value::Array(a)) => {
+                let el = self.element_ty(p)?;
+                let items: Vec<Value> = a
+                    .data
+                    .iter()
+                    .map(|x| self.not(&el, x.int().unwrap_or(0)))
+                    .collect();
+                Ok(ops::array(ArrayVal {
+                    dims: a.dims.clone(),
+                    data: ArrayData::pack(a.data.packing(), items),
+                }))
+            }
+            ("\"??\"", Value::Int(i)) => Ok(Value::boolean(*i == 1)),
+            (_, Value::Array(a)) if logic_op(name).is_some() => {
+                // A logical reduction (LRM 9.2.2) of BIT or BOOLEAN.
+                let op = logic_op(name).unwrap_or(Logic::And);
+                let r = ops::reduce(op, a.data.iter().map(|x| x.int() == Some(1)));
+                let _ = result;
+                Ok(Value::boolean(r))
+            }
+            _ => Err(Stop::NotStatic(Why::Unsupported)),
+        }
+    }
+
+    fn not(&mut self, ty: &Ty, i: i64) -> Value {
+        if self.is(ty, Lang::StdUlogic) {
+            Value::Int(ops::not_ulogic(i))
+        } else {
+            Value::boolean(i != 1)
+        }
+    }
+
+    fn is(&mut self, ty: &Ty, lang: Lang) -> bool {
+        matches!(self.info(ty), Ok(i) if i.lang() == Some(lang))
+    }
+
+    fn element_ty(&mut self, ty: &Ty) -> R<Ty> {
+        let info = self.info(ty)?;
+        match &info.first {
+            Some(Sub::Array(a)) => Ok(a.element.ty().clone()),
+            _ => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    fn apply_binary(
+        &mut self,
+        e: ExprId,
+        name: &str,
+        params: &[Ty],
+        result: &Ty,
+        lhs: ExprId,
+        rhs: ExprId,
+    ) -> R<Value> {
+        let l = self.expr_in(lhs, None)?;
+        // The short-circuit operations of BIT and BOOLEAN (LRM 9.2.1).
+        if let (Some(op), Value::Int(a)) = (logic_op(name), &l)
+            && let Some(r) = ops::short_circuit(op, *a == 1)
+        {
+            return Ok(Value::boolean(r));
+        }
+        let r = self.expr_in(rhs, None)?;
+        self.binary_values(e, name, params, result, l, r)
+    }
+
+    fn binary_values(
+        &mut self,
+        e: ExprId,
+        name: &str,
+        params: &[Ty],
+        result: &Ty,
+        l: Value,
+        r: Value,
+    ) -> R<Value> {
+        let [p0, p1] = params else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let k0 = self.info(p0)?.kind;
+        let k1 = self.info(p1)?.kind;
+        let rbase = self.info(result)?.base;
+        let arith = match name {
+            "\"+\"" => Some(Arith::Add),
+            "\"-\"" => Some(Arith::Sub),
+            "\"*\"" => Some(Arith::Mul),
+            "\"/\"" => Some(Arith::Div),
+            "\"mod\"" => Some(Arith::Mod),
+            "\"rem\"" => Some(Arith::Rem),
+            "\"**\"" => Some(Arith::Pow),
+            _ => None,
+        };
+        if let Some(op) = arith {
+            return self.arith(e, op, (k0, k1), rbase, l, r);
+        }
+        match name {
+            "\"=\"" => return Ok(Value::boolean(ops::equal(&l, &r))),
+            "\"/=\"" => return Ok(Value::boolean(!ops::equal(&l, &r))),
+            "\"<\"" => return Ok(Value::boolean(ops::order(&l, &r).is_lt())),
+            "\"<=\"" => return Ok(Value::boolean(ops::order(&l, &r).is_le())),
+            "\">\"" => return Ok(Value::boolean(ops::order(&l, &r).is_gt())),
+            "\">=\"" => return Ok(Value::boolean(ops::order(&l, &r).is_ge())),
+            "\"&\"" => return self.concat(e, p0, p1, result, l, r),
+            "minimum" | "maximum" => {
+                let lt = ops::order(&l, &r).is_lt();
+                return Ok(if (name == "minimum") == lt { l } else { r });
+            }
+            _ => {}
+        }
+        if let Some(op) = matching_op(name) {
+            return self.matching(e, op, p0, l, r);
+        }
+        if let Some(op) = logic_op(name) {
+            return self.logical(e, op, l, r);
+        }
+        if let Some(op) = shift_op(name) {
+            let (Value::Array(a), Value::Int(n)) = (&l, &r) else {
+                return Err(Stop::NotStatic(Why::Typing));
+            };
+            return Ok(ops::array(ops::shift(op, a, *n, Value::Int(0))));
+        }
+        Err(Stop::NotStatic(Why::Unsupported))
+    }
+
+    fn arith(
+        &mut self,
+        e: ExprId,
+        op: Arith,
+        kinds: (Option<Kind>, Option<Kind>),
+        rbase: (i64, i64),
+        l: Value,
+        r: Value,
+    ) -> R<Value> {
+        use Kind::*;
+        let out = match (kinds, &l, &r) {
+            ((Some(Real), Some(Int)), Value::Real(a), Value::Int(b)) if op == Arith::Pow => {
+                ops::real_pow(a.get(), *b).map(Value::Real)
+            }
+            ((_, _), Value::Int(a), Value::Int(b)) => {
+                // Integer and physical arithmetic, and the quotient of two
+                // physical values, a universal integer (LRM 9.2.7).
+                ops::int(op, *a, *b, rbase).map(Value::Int)
+            }
+            ((_, _), Value::Real(a), Value::Real(b)) => {
+                ops::real(op, a.get(), b.get()).map(Value::Real)
+            }
+            // Physical times and divided by REAL (LRM 9.2.7); see phys_real.
+            ((Some(Phys), Some(Real)), Value::Int(p), Value::Real(f)) => {
+                phys_real(op, *p, f.get(), rbase)
+            }
+            ((Some(Real), Some(Phys)), Value::Real(f), Value::Int(p)) if op == Arith::Mul => {
+                phys_real(op, *p, f.get(), rbase)
+            }
+            // The mixed universal operators (LRM 9.5).
+            ((_, _), Value::Real(a), Value::Int(b)) => {
+                ops::real(op, a.get(), *b as f64).map(Value::Real)
+            }
+            ((_, _), Value::Int(a), Value::Real(b)) if op == Arith::Mul => {
+                ops::real(op, *a as f64, b.get()).map(Value::Real)
+            }
+            _ => return Err(Stop::NotStatic(Why::Typing)),
+        };
+        self.at(e, out)
+    }
+
+    fn logical(&mut self, e: ExprId, op: Logic, l: Value, r: Value) -> R<Value> {
+        let b = |v: &Value| v.int() == Some(1);
+        match (&l, &r) {
+            (Value::Int(_), Value::Int(_)) => Ok(Value::boolean(ops::logic(op, b(&l), b(&r)))),
+            (Value::Array(x), Value::Array(y)) => {
+                if x.len() != y.len() {
+                    return self.fail(
+                        e,
+                        Fault::new(
+                            code::LENGTH,
+                            format!(
+                                "the operands of {} have lengths {} and {}",
+                                logic_word(op),
+                                x.len(),
+                                y.len()
+                            ),
+                        ),
+                    );
+                }
+                let items = x
+                    .data
+                    .iter()
+                    .zip(y.data.iter())
+                    .map(|(p, q)| Value::boolean(ops::logic(op, b(&p), b(&q))));
+                Ok(ops::array(ArrayVal {
+                    dims: x.dims.clone(),
+                    data: ArrayData::pack(x.data.packing(), items),
+                }))
+            }
+            (Value::Array(x), Value::Int(_)) | (Value::Int(_), Value::Array(x)) => {
+                let scalar_left = matches!(l, Value::Int(_));
+                let s = if scalar_left { b(&l) } else { b(&r) };
+                let items = x.data.iter().map(|p| {
+                    let v = if scalar_left {
+                        ops::logic(op, s, b(&p))
+                    } else {
+                        ops::logic(op, b(&p), s)
+                    };
+                    Value::boolean(v)
+                });
+                Ok(ops::array(ArrayVal {
+                    dims: x.dims.clone(),
+                    data: ArrayData::pack(x.data.packing(), items),
+                }))
+            }
+            _ => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    fn matching(&mut self, e: ExprId, op: Matching, p: &Ty, l: Value, r: Value) -> R<Value> {
+        let (el, is_array) = match self.info(p)?.first.clone() {
+            Some(Sub::Array(a)) => (a.element.ty().clone(), true),
+            _ => (p.clone(), false),
+        };
+        let ulogic = self.is(&el, Lang::StdUlogic);
+        let one = |op: Matching, a: i64, b: i64| {
+            if ulogic {
+                ops::match_ulogic(op, a, b)
+            } else {
+                ops::match_bit(op, a, b)
+            }
+        };
+        if !is_array {
+            let (Value::Int(a), Value::Int(b)) = (&l, &r) else {
+                return Err(Stop::NotStatic(Why::Typing));
+            };
+            return Ok(Value::Int(one(op, *a, *b)));
+        }
+        let (Value::Array(x), Value::Array(y)) = (&l, &r) else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        if x.len() != y.len() {
+            return self.fail(
+                e,
+                Fault::new(
+                    code::LENGTH,
+                    format!(
+                        "the operands of a matching operator have lengths {} and {}",
+                        x.len(),
+                        y.len()
+                    ),
+                ),
+            );
+        }
+        // Array forms: the unary `and` of the elementwise `?=`, negated for
+        // `?/=` (LRM 9.2.3).
+        let mut eqs = x
+            .data
+            .iter()
+            .zip(y.data.iter())
+            .map(|(p, q)| one(Matching::Eq, p.int().unwrap_or(0), q.int().unwrap_or(0)));
+        let all = if ulogic {
+            ops::and_ulogic(eqs)
+        } else {
+            i64::from(eqs.all(|v| v == 1))
+        };
+        Ok(Value::Int(match op {
+            Matching::Eq => all,
+            Matching::Ne if ulogic => ops::not_ulogic(all),
+            Matching::Ne => 1 - all,
+            _ => return Err(Stop::NotStatic(Why::Typing)),
+        }))
+    }
+
+    /// Concatenation (LRM 9.2.5).
+    fn concat(&mut self, e: ExprId, p0: &Ty, p1: &Ty, result: &Ty, l: Value, r: Value) -> R<Value> {
+        let info = self.info(result)?;
+        let Some(Sub::Array(a)) = info.first.clone() else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let s = a
+            .index
+            .first()
+            .cloned()
+            .ok_or(Stop::NotStatic(Why::Typing))?;
+        let Some(sb) = s.range.bounds() else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let base = self.info(&s.ty)?.base;
+        let packing = a.element.packing();
+        let one = Bounds::new(sb.left, sb.dir, sb.left);
+        let as_array = |v: Value, is_array: bool| -> Option<Arc<ArrayVal>> {
+            if is_array {
+                match v {
+                    Value::Array(x) => Some(x),
+                    _ => None,
+                }
+            } else {
+                Some(Arc::new(ops::single(v, one, packing)))
+            }
+        };
+        let (Some(x), Some(y)) = (as_array(l, p0 == result), as_array(r, p1 == result)) else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        if x.is_empty() && y.is_empty() {
+            return Ok(Value::Array(y));
+        }
+        let n = x.len() + y.len();
+        let bounds = match ops::positional(sb.left, sb.dir, n, base) {
+            Ok(b) => b,
+            Err(f) => return self.fail(e, f),
+        };
+        // The bounds of a non-null result must belong to S.
+        if !s.range.contains(&Value::Int(bounds.right)) {
+            let msg = format!(
+                "the concatenation of {n} elements has index range {} {} {}, outside the index subtype {}",
+                bounds.left,
+                bounds.dir.word(),
+                bounds.right,
+                self.scalar_name(&s)
+            );
+            return self.fail(e, Fault::new(code::RANGE, msg));
+        }
+        Ok(ops::array(ops::concat(&x, &y, bounds, packing)))
+    }
+
+    // ---------------------------------------------------------------
+    // Applications: calls, conversions, indexed names and slices
+
+    fn apply(
+        &mut self,
+        e: ExprId,
+        prefix: ExprId,
+        args: &[Assoc],
+        t: &Typed,
+        hint: Option<&Sub>,
+    ) -> R<Value> {
+        let _ = hint;
+        match &t.via {
+            Via::Conversion => {
+                let [
+                    Assoc {
+                        formal: None,
+                        actual: Actual::Expr(x),
+                    },
+                ] = args
+                else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                let sub = self.mark(prefix)?;
+                let from = self
+                    .fact(*x)
+                    .map(|f| f.ty.clone())
+                    .ok_or(self.untyped(*x))?;
+                let v = self.expr_in(*x, None)?;
+                self.conversion(e, v, &from, &sub)
+            }
+            Via::Index => self.index(prefix, args),
+            Via::Slice => self.slice(e, prefix, args),
+            Via::Attribute(_) => self.attribute(e, prefix, args, t),
+            Via::Overload(Overload::Implicit(..)) => {
+                let (name, params, result) = self.implicit_op(t)?;
+                let mut xs = Vec::new();
+                for a in args {
+                    match a {
+                        Assoc {
+                            formal: None,
+                            actual: Actual::Expr(x),
+                        } => xs.push(*x),
+                        _ => return Err(Stop::NotStatic(Why::Unsupported)),
+                    }
+                }
+                match (xs.as_slice(), params.as_slice()) {
+                    ([x], [p]) => {
+                        if name.as_str() == "to_string" {
+                            let v = self.expr_in(*x, None)?;
+                            return self.string_of(p, &result, v);
+                        }
+                        let v = self.expr_in(*x, None)?;
+                        self.apply_unary(e, name.as_str(), p, &result, v)
+                    }
+                    ([l, r], [_, _]) => {
+                        self.apply_binary(e, name.as_str(), &params, &result, *l, *r)
+                    }
+                    _ => Err(Stop::NotStatic(Why::Unsupported)),
+                }
+            }
+            Via::Overload(Overload::Decl(_)) => Err(Stop::NotStatic(Why::Call)),
+            _ => Err(Stop::NotStatic(Why::Unsupported)),
+        }
+    }
+
+    fn index(&mut self, prefix: ExprId, args: &[Assoc]) -> R<Value> {
+        let p = self.expr_in(prefix, None)?;
+        let Value::Array(a) = p else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        if args.len() != a.dims.len() {
+            return Err(Stop::NotStatic(Why::Typing));
+        }
+        let mut offset = 0usize;
+        for (i, (arg, b)) in args.iter().zip(a.dims.clone()).enumerate() {
+            let Actual::Expr(x) = arg.actual else {
+                return Err(Stop::NotStatic(Why::Typing));
+            };
+            let v = self
+                .expr_in(x, None)?
+                .int()
+                .ok_or(Stop::NotStatic(Why::Typing))?;
+            let Some(o) = b.offset(v) else {
+                let ty = self.index_ty(prefix, i);
+                let shown = match &ty {
+                    Some(t) => self.show(&Value::Int(v), t)?,
+                    None => v.to_string(),
+                };
+                let msg = format!(
+                    "index {shown} is outside the index range {} {} {}",
+                    self.show_pos(b.left, ty.as_ref())?,
+                    b.dir.word(),
+                    self.show_pos(b.right, ty.as_ref())?
+                );
+                return self.fail(x, Fault::new(code::INDEX, msg));
+            };
+            let stride: usize = a.dims[i + 1..].iter().map(|d| d.len() as usize).product();
+            offset += o * stride;
+        }
+        Ok(a.data.get(offset))
+    }
+
+    fn index_ty(&mut self, prefix: ExprId, i: usize) -> Option<Ty> {
+        let t = self.fact(prefix)?.ty.clone();
+        match &self.info(&t).ok()?.first {
+            Some(Sub::Array(a)) => a.index.get(i).map(|s| s.ty.clone()),
+            _ => None,
+        }
+    }
+
+    fn slice(&mut self, e: ExprId, prefix: ExprId, args: &[Assoc]) -> R<Value> {
+        let _ = e;
+        let p = self.expr_in(prefix, None)?;
+        let Value::Array(a) = p else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let [
+            Assoc {
+                actual: Actual::Expr(r),
+                ..
+            },
+        ] = args
+        else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let (range, _) = self.range(*r)?;
+        let s = range.bounds().ok_or(Stop::NotStatic(Why::Typing))?;
+        let b = a.dims[0];
+        if s.is_null() {
+            return Ok(Value::array1(s, ArrayData::pack(a.data.packing(), [])));
+        }
+        // A slice has the direction of its prefix and bounds inside the
+        // prefix's index range (LRM 8.5).
+        if s.dir != b.dir || !b.contains(s.left) || !b.contains(s.right) {
+            let msg = format!(
+                "slice {} {} {} is outside the index range {} {} {}",
+                s.left,
+                s.dir.word(),
+                s.right,
+                b.left,
+                b.dir.word(),
+                b.right
+            );
+            return self.fail(*r, Fault::new(code::INDEX, msg));
+        }
+        let from = b.offset(s.left).unwrap_or(0);
+        let n = s.len() as usize;
+        let items = (from..from + n).map(|i| a.data.get(i));
+        Ok(Value::array1(s, ArrayData::pack(a.data.packing(), items)))
+    }
+
+    /// A type conversion (LRM 9.3.6).
+    fn conversion(&mut self, e: ExprId, v: Value, from: &Ty, sub: &Sub) -> R<Value> {
+        match (sub, &v) {
+            (Sub::Scalar(s), _) => {
+                let info = self.info(&s.ty)?;
+                let converted = match (info.kind, &v) {
+                    (Some(Kind::Int), Value::Int(_)) => v.clone(),
+                    (Some(Kind::Int), Value::Real(r)) => {
+                        let r = ops::round(r.get(), info.base);
+                        Value::Int(self.at(e, r)?)
+                    }
+                    (Some(Kind::Real), Value::Int(i)) => Value::Real(ops::to_real(*i)),
+                    (Some(Kind::Real), Value::Real(_)) => v.clone(),
+                    (Some(_), Value::Int(_)) => v.clone(),
+                    _ => return Err(Stop::NotStatic(Why::Typing)),
+                };
+                if let Value::Int(i) = converted
+                    && matches!(info.kind, Some(Kind::Int))
+                {
+                    let r = ops::fit(i128::from(i), info.base, "the conversion");
+                    self.at(e, r)?;
+                }
+                Ok(self.convert_to(e, converted, sub)?.0)
+            }
+            (Sub::Array(a), Value::Array(x)) => {
+                let from_info = self.info(from)?;
+                let Some(Sub::Array(fa)) = from_info.first.clone() else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                // Elements of a closely related element type convert one
+                // by one; elements of the same type keep their values.
+                let el_same = fa.element.ty() == a.element.ty();
+                let data = if el_same {
+                    x.data.clone()
+                } else {
+                    let mut items = Vec::new();
+                    for item in x.data.iter() {
+                        let el_from = fa.element.ty().clone();
+                        items.push(self.conversion(e, item, &el_from, &a.element)?);
+                    }
+                    ArrayData::pack(a.element.packing(), items)
+                };
+                let dims = match &a.bounds {
+                    Some(_) => x.dims.clone(),
+                    None => {
+                        let mut dims = Vec::new();
+                        for (i, b) in x.dims.iter().enumerate() {
+                            let ti = a
+                                .index
+                                .get(i)
+                                .cloned()
+                                .ok_or(Stop::NotStatic(Why::Typing))?;
+                            let fi = fa
+                                .index
+                                .get(i)
+                                .cloned()
+                                .ok_or(Stop::NotStatic(Why::Typing))?;
+                            let related = ti.ty == fi.ty
+                                || (matches!(ti.kind, Kind::Int) && matches!(fi.kind, Kind::Int));
+                            if related {
+                                dims.push(*b);
+                            } else {
+                                let Some(tb) = ti.range.bounds() else {
+                                    return Err(Stop::NotStatic(Why::Typing));
+                                };
+                                let base = self.info(&ti.ty)?.base;
+                                let nb = ops::positional(tb.left, tb.dir, b.len() as usize, base);
+                                dims.push(self.at(e, nb)?);
+                            }
+                        }
+                        dims
+                    }
+                };
+                let v = ops::array(ArrayVal { dims, data });
+                Ok(self.convert_to(e, v, sub)?.0)
+            }
+            _ => Err(Stop::NotStatic(Why::Unsupported)),
+        }
+    }
+
+    /// The implicit subtype conversion of a value to `sub` (LRM 5.3.2.2,
+    /// 9.3.6, 10.6.2.1): a scalar must belong to the range, an array of a
+    /// constrained subtype must have the same length in each dimension and
+    /// takes the subtype's index ranges, and each element must belong to
+    /// the element subtype. Returns the value and the subtype it now has.
+    pub(crate) fn convert_to(&mut self, e: ExprId, v: Value, sub: &Sub) -> R<(Value, Sub)> {
+        match (sub, &v) {
+            (Sub::Scalar(s), _) => {
+                if !s.range.contains(&v) {
+                    let shown = self.show(&v, &s.ty)?;
+                    let of = self.show_range(&s.range, &s.ty)?;
+                    return self.fail(
+                        e,
+                        Fault::new(
+                            code::RANGE,
+                            format!(
+                                "value {shown} is outside the range {of} of {}",
+                                self.sub_name(sub)
+                            ),
+                        ),
+                    );
+                }
+                Ok((v, sub.clone()))
+            }
+            (Sub::Array(a), Value::Array(x)) => {
+                let dims = match &a.bounds {
+                    Some(dims) => {
+                        if dims.len() != x.dims.len() {
+                            return Err(Stop::NotStatic(Why::Typing));
+                        }
+                        for (d, have) in dims.iter().zip(&x.dims) {
+                            if d.len() != have.len() {
+                                return self.fail(
+                                    e,
+                                    Fault::new(
+                                        code::LENGTH,
+                                        format!(
+                                            "value of length {} does not match the length {} of {}",
+                                            have.len(),
+                                            d.len(),
+                                            self.sub_name(sub)
+                                        ),
+                                    ),
+                                );
+                            }
+                        }
+                        dims.clone()
+                    }
+                    None => {
+                        for (b, idx) in x.dims.iter().zip(&a.index) {
+                            if !b.is_null()
+                                && !(idx.range.contains(&Value::Int(b.left))
+                                    && idx.range.contains(&Value::Int(b.right)))
+                            {
+                                let msg = format!(
+                                    "index range {} {} {} is outside the index subtype {}",
+                                    b.left,
+                                    b.dir.word(),
+                                    b.right,
+                                    self.ty_name(&idx.ty)
+                                );
+                                return self.fail(e, Fault::new(code::RANGE, msg));
+                            }
+                        }
+                        x.dims.clone()
+                    }
+                };
+                if let Sub::Scalar(es) = &a.element {
+                    let whole = self.base_sub(&es.ty).ok();
+                    if whole.as_ref() != Some(&a.element) {
+                        for item in x.data.iter() {
+                            if !es.range.contains(&item) {
+                                let shown = self.show(&item, &es.ty)?;
+                                let msg = format!(
+                                    "element {shown} is outside the element subtype {}",
+                                    self.sub_name(&a.element)
+                                );
+                                return self.fail(e, Fault::new(code::RANGE, msg));
+                            }
+                        }
+                    }
+                }
+                let out = Sub::constrained(a, dims.clone());
+                let v = if dims == x.dims {
+                    v
+                } else {
+                    ops::array(ArrayVal {
+                        dims,
+                        data: x.data.clone(),
+                    })
+                };
+                Ok((v, out))
+            }
+            (Sub::Other(_), _) => Err(Stop::NotStatic(Why::Unsupported)),
+            _ => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Attributes (LRM 16.2.2, 16.2.3)
+
+    /// The subtype an attribute prefix denotes: a type mark, or the
+    /// subtype of an object of a static subtype (LRM 9.4.2 f, g).
+    fn prefix_sub(&mut self, p: ExprId) -> R<Sub> {
+        match self.expr(p) {
+            Expr::Name(_) | Expr::Selected { .. } => {
+                let Some(k) = self.decl_of(p) else {
+                    return Err(Stop::NotStatic(Why::Attribute));
+                };
+                match self.decl_val(&k) {
+                    DeclVal::Subtype(s) => s,
+                    DeclVal::Constant(c) => c.map(|c| {
+                        self.global |= c.global;
+                        c.sub
+                    }),
+                    DeclVal::Object(s) => s,
+                    DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
+                    _ => self.mark(p),
+                }
+            }
+            Expr::Attribute { .. } => self.mark(p),
+            _ => Err(Stop::NotStatic(Why::Attribute)),
+        }
+    }
+
+    /// The index ranges of an array prefix.
+    fn prefix_array(&mut self, p: ExprId) -> R<Arc<ArrayFacts>> {
+        let s = self.prefix_sub(p)?;
+        match s {
+            Sub::Array(a) => match &a.bounds {
+                Some(dims) => Ok(Arc::new(ArrayFacts {
+                    dims: dims.clone(),
+                    index: a.index.clone(),
+                })),
+                None => Err(Stop::NotStatic(Why::Attribute)),
+            },
+            _ => Err(Stop::NotStatic(Why::Attribute)),
+        }
+    }
+
+    /// An attribute name `e`, whose attribute is `a`, with arguments.
+    fn attribute(&mut self, e: ExprId, a: ExprId, args: &[Assoc], t: &Typed) -> R<Value> {
+        let Expr::Attribute {
+            prefix,
+            designator: Some(d),
+            ..
+        } = self.expr(a)
+        else {
+            return Err(Stop::NotStatic(Why::Attribute));
+        };
+        let name = d.as_str().to_owned();
+        let array_attr = matches!(
+            name.as_str(),
+            "left" | "right" | "high" | "low" | "length" | "ascending"
+        ) && matches!(self.prefix_sub(prefix), Ok(Sub::Array(_)));
+        if array_attr {
+            let n = self.dimension(args)?;
+            let facts = self.prefix_array(prefix)?;
+            let Some(b) = facts.dims.get(n - 1).copied() else {
+                return Err(Stop::NotStatic(Why::Typing));
+            };
+            return Ok(match name.as_str() {
+                "left" => Value::Int(b.left),
+                "right" => Value::Int(b.right),
+                "high" => Value::Int(b.high()),
+                "low" => Value::Int(b.low()),
+                "ascending" => Value::boolean(b.dir == Dir::To),
+                _ => {
+                    let r = ops::fit(b.len() as i128, ops::I64, "'length");
+                    Value::Int(self.at(e, r)?)
+                }
+            });
+        }
+        let sub = self.prefix_sub(prefix)?;
+        let Sub::Scalar(s) = sub else {
+            return Err(Stop::NotStatic(Why::Attribute));
+        };
+        let arg = |ev: &mut Self| -> R<(ExprId, Value)> {
+            match args {
+                [
+                    Assoc {
+                        formal: None,
+                        actual: Actual::Expr(x),
+                    },
+                ] => Ok((*x, ev.expr_in(*x, None)?)),
+                _ => Err(Stop::NotStatic(Why::Typing)),
+            }
+        };
+        let r = s.range;
+        let is_null = r.is_null();
+        match name.as_str() {
+            "left" => Ok(r.left.value()),
+            "right" => Ok(r.right.value()),
+            "high" => Ok(r.high().value()),
+            "low" => Ok(r.low().value()),
+            "ascending" => Ok(Value::boolean(r.dir == Dir::To)),
+            "pos" => {
+                let (x, v) = arg(self)?;
+                self.restrict(x, &v, &s, "'pos")?;
+                Ok(v)
+            }
+            "val" => {
+                let (x, v) = arg(self)?;
+                let _ = x;
+                if !r.contains(&v) {
+                    let shown = match &v {
+                        Value::Int(i) => i.to_string(),
+                        _ => "?".into(),
+                    };
+                    let msg = format!(
+                        "{}'val({shown}) has no value: the position is outside {}",
+                        self.scalar_name(&s),
+                        self.show_range(&r, &s.ty)?
+                    );
+                    return self.fail(e, Fault::new(code::ATTRIBUTE, msg));
+                }
+                Ok(v)
+            }
+            "succ" | "pred" | "leftof" | "rightof" => {
+                let (x, v) = arg(self)?;
+                let Value::Int(i) = v else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                self.restrict(x, &v, &s, &format!("'{name}"))?;
+                let up = match name.as_str() {
+                    "succ" => true,
+                    "pred" => false,
+                    "rightof" => r.dir == Dir::To,
+                    _ => r.dir == Dir::Downto,
+                };
+                let edge = match name.as_str() {
+                    "succ" => r.high(),
+                    "pred" => r.low(),
+                    "rightof" => r.right,
+                    _ => r.left,
+                };
+                if is_null || Num::I(i) == edge {
+                    let shown = self.show(&v, &s.ty)?;
+                    return self.fail(
+                        e,
+                        Fault::new(
+                            code::ATTRIBUTE,
+                            format!("{}'{name}({shown}) has no value", self.scalar_name(&s)),
+                        ),
+                    );
+                }
+                Ok(Value::Int(if up { i + 1 } else { i - 1 }))
+            }
+            "image" => {
+                let (x, v) = arg(self)?;
+                self.restrict(x, &v, &s, "'image")?;
+                let text = self.image(&v, &s.ty)?;
+                let result = t.ty.clone();
+                self.string(&result, &text, None)
+            }
+            "value" => {
+                let (x, v) = arg(self)?;
+                let Some(text) = self.text_of(&v) else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                let parsed = self.parse_value(&text, &s.ty)?;
+                match parsed {
+                    Some(p) => {
+                        if !r.contains(&p) {
+                            let shown = self.show(&p, &s.ty)?;
+                            let msg = format!(
+                                "{}'value(\"{text}\") is {shown}, outside the range {}",
+                                self.scalar_name(&s),
+                                self.show_range(&r, &s.ty)?
+                            );
+                            return self.fail(x, Fault::new(code::ATTRIBUTE, msg));
+                        }
+                        Ok(p)
+                    }
+                    None => {
+                        let msg = format!(
+                            "\"{text}\" is not the string representation of a value of {}",
+                            self.scalar_name(&s)
+                        );
+                        self.fail(x, Fault::new(code::ATTRIBUTE, msg))
+                    }
+                }
+            }
+            _ => Err(Stop::NotStatic(Why::Attribute)),
+        }
+    }
+
+    /// The argument of 'POS, 'SUCC, 'IMAGE and their kind must belong to
+    /// the subtype of the prefix (LRM 16.2.2).
+    fn restrict(&mut self, x: ExprId, v: &Value, s: &Scalar, what: &str) -> R<()> {
+        if s.range.contains(v) {
+            return Ok(());
+        }
+        let shown = self.show(v, &s.ty)?;
+        let msg = format!(
+            "the argument {shown} of {}{what} is outside its range {}",
+            self.scalar_name(s),
+            self.show_range(&s.range, &s.ty)?
+        );
+        self.fail(x, Fault::new(code::ATTRIBUTE, msg))
+    }
+
+    /// The string representation of a scalar for 'IMAGE (LRM 5.7, 16.2.2).
+    /// A floating value has an implementation-defined form here and is not
+    /// evaluated.
+    fn image(&mut self, v: &Value, ty: &Ty) -> R<String> {
+        let info = self.info(ty)?;
+        match (info.kind, v) {
+            (Some(Kind::Enum(_)), Value::Int(i)) => {
+                let n = info.literals.get(*i as usize).ok_or(Stop::Failed)?;
+                Ok(n.as_str().to_owned())
+            }
+            (Some(Kind::Int), Value::Int(i)) => Ok(i.to_string()),
+            (Some(Kind::Phys), Value::Int(i)) => {
+                let unit = self.primary_unit(ty)?;
+                Ok(format!("{i} {unit}"))
+            }
+            _ => Err(Stop::NotStatic(Why::Unsupported)),
+        }
+    }
+
+    /// TO_STRING of a scalar: its string representation (LRM 5.2.6, 5.7).
+    fn string_of(&mut self, p: &Ty, result: &Ty, v: Value) -> R<Value> {
+        let info = self.info(p)?;
+        let text = match (info.kind, &v) {
+            (Some(Kind::Enum(_)), Value::Int(i)) => {
+                let n = info.literals.get(*i as usize).ok_or(Stop::Failed)?;
+                let s = n.as_str();
+                // A character literal is represented by its character.
+                match s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+                    Some(c) => c.to_owned(),
+                    None => s.trim_matches('\\').replace("\\\\", "\\"),
+                }
+            }
+            (Some(Kind::Int | Kind::Phys), Value::Int(_)) => self.image(&v, p)?,
+            _ => return Err(Stop::NotStatic(Why::Unsupported)),
+        };
+        self.string(result, &text, None)
+    }
+
+    /// The declaration of the unit `name` of physical type `ty`.
+    fn unit_key(&self, ty: &Ty, name: &Name) -> Option<DeclKey> {
+        let Ty::Decl(tk) = ty else {
+            return None;
+        };
+        let (file, ast, key) = crate::infer::split(tk.arena);
+        let table = table_query(self.db, file, ast, key);
+        table.keys.iter().flatten().find_map(|k| {
+            (k.name == *name
+                && k.region == tk.region
+                && ty::decl_type(self.db, self.project, k) == DeclTy::Unit(ty.clone()))
+            .then(|| k.clone())
+        })
+    }
+
+    fn primary_unit(&mut self, ty: &Ty) -> R<String> {
+        let info = self.info(ty)?;
+        match info.def.as_ref().map(|d| &d.kind) {
+            Some(TypeKind::Physical { units }) => units
+                .first()
+                .map(|u| u.as_str().to_owned())
+                .ok_or(Stop::Failed),
+            _ => Err(Stop::Failed),
+        }
+    }
+
+    /// The characters of a STRING value.
+    fn text_of(&mut self, v: &Value) -> Option<String> {
+        let a = v.array()?;
+        let ch = self.lang.key(Lang::Character).cloned()?;
+        let info = self.info(&Ty::Decl(ch)).ok()?;
+        let mut out = String::new();
+        for x in a.data.iter() {
+            let n = info.literals.get(x.int()? as usize)?;
+            let s = n.as_str();
+            match s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+                Some(c) => out.push_str(c),
+                // A non-graphic character: not part of any literal.
+                None => out.push('\u{1}'),
+            }
+        }
+        Some(out)
+    }
+
+    /// T'VALUE: the value of `ty` whose string representation is `text`
+    /// (LRM 16.2.2, 5.7), ignoring leading and trailing whitespace.
+    fn parse_value(&mut self, text: &str, ty: &Ty) -> R<Option<Value>> {
+        let info = self.info(ty)?;
+        let s = text.trim_matches(|c: char| c == ' ' || c == '\u{a0}' || c == '\t');
+        match info.kind {
+            Some(Kind::Enum(_)) => {
+                let key = if s.starts_with('\'') {
+                    Name::character(s)
+                } else if s.starts_with('\\') || valid_identifier(s) {
+                    Name::new(s)
+                } else {
+                    return Ok(None);
+                };
+                Ok(info.positions.get(&key).map(|p| Value::Int(i64::from(*p))))
+            }
+            Some(Kind::Int) => Ok(parse_integer(s).map(Value::Int)),
+            Some(Kind::Real) => Ok(parse_real(s).map(|r| Value::Real(Real::new(r)))),
+            Some(Kind::Phys) => {
+                if matches!(ty, Ty::Decl(k) if self.lang.of(k) == Some(Lang::Time)) {
+                    // T'VALUE of TIME is not locally static (LRM 9.4.2 g).
+                    self.global = true;
+                }
+                let (num, unit) = match s.rsplit_once([' ', '\t']) {
+                    Some((n, u)) => (Some(n.trim_end()), u),
+                    None => (None, s),
+                };
+                let Some(units) = info.def.as_ref().and_then(|d| match &d.kind {
+                    TypeKind::Physical { units } => Some(units.clone()),
+                    _ => None,
+                }) else {
+                    return Ok(None);
+                };
+                if !valid_identifier(unit) {
+                    return Ok(None);
+                }
+                let un = Name::new(unit);
+                if !units.contains(&un) {
+                    return Ok(None);
+                }
+                let Some(unit_key) = self.unit_key(ty, &un) else {
+                    return Ok(None);
+                };
+                let pos = match self.decl_val(&unit_key) {
+                    DeclVal::Unit(Ok(p)) => p,
+                    _ => return Err(Stop::NotStatic(Why::Unsupported)),
+                };
+                let v = match num {
+                    None => Some(i128::from(pos)),
+                    Some(n) => match parse_integer(n) {
+                        Some(i) => Some(i128::from(i) * i128::from(pos)),
+                        None => match parse_real(n) {
+                            Some(r) => ops::physical_real(r, pos, info.base).ok().map(i128::from),
+                            None => return Ok(None),
+                        },
+                    },
+                };
+                Ok(v.and_then(|v| ops::fit(v, info.base, "'value").ok())
+                    .map(Value::Int))
+            }
+            None => Err(Stop::NotStatic(Why::Unsupported)),
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Printing values for messages
+
+    pub(super) fn ty_name(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::Decl(k) => k.name.to_string(),
+            Ty::UniversalInteger => "universal_integer".into(),
+            Ty::UniversalReal => "universal_real".into(),
+            Ty::Error => "?".into(),
+        }
+    }
+
+    fn scalar_name(&self, s: &Scalar) -> String {
+        s.name
+            .as_ref()
+            .map_or_else(|| self.ty_name(&s.ty), ToString::to_string)
+    }
+
+    fn sub_name(&self, s: &Sub) -> String {
+        let name = match s {
+            Sub::Scalar(x) => x.name.as_ref(),
+            Sub::Array(a) => a.name.as_ref(),
+            Sub::Other(_) => None,
+        };
+        name.map_or_else(|| self.ty_name(s.ty()), ToString::to_string)
+    }
+
+    pub(super) fn show(&mut self, v: &Value, ty: &Ty) -> R<String> {
+        let info = self.info(ty)?;
+        Ok(match (info.kind, v) {
+            (Some(Kind::Enum(_)), Value::Int(i)) => info
+                .literals
+                .get(*i as usize)
+                .map_or_else(|| i.to_string(), |n| n.to_string()),
+            (Some(Kind::Phys), Value::Int(i)) => {
+                let unit = self.primary_unit(ty).unwrap_or_default();
+                format!("{i} {unit}")
+            }
+            (_, Value::Int(i)) => i.to_string(),
+            (_, Value::Real(r)) => format!("{:?}", r.get()),
+            _ => "?".into(),
+        })
+    }
+
+    fn show_num(&mut self, n: Num, ty: &Ty) -> R<String> {
+        self.show(&n.value(), ty)
+    }
+
+    fn show_pos(&mut self, i: i64, ty: Option<&Ty>) -> R<String> {
+        match ty {
+            Some(t) => self.show(&Value::Int(i), t),
+            None => Ok(i.to_string()),
+        }
+    }
+
+    fn show_range(&mut self, r: &Range, ty: &Ty) -> R<String> {
+        Ok(format!(
+            "{} {} {}",
+            self.show_num(r.left, ty)?,
+            r.dir.word(),
+            self.show_num(r.right, ty)?
+        ))
+    }
+}
+
+/// The index ranges of an array prefix, with the index subtypes.
+struct ArrayFacts {
+    dims: Vec<Bounds>,
+    index: Vec<Scalar>,
+}
+
+/// The subtype with the name of the declaration that declares it.
+fn named(s: Sub, name: Option<Name>) -> Sub {
+    match s {
+        Sub::Scalar(mut x) => {
+            x.name = name;
+            Sub::Scalar(x)
+        }
+        Sub::Array(a) => {
+            let mut a = (*a).clone();
+            a.name = name;
+            Sub::Array(Arc::new(a))
+        }
+        other => other,
+    }
+}
+
+/// A physical value times or divided by a REAL. LRM 9.2.7 gives the result as
+/// Tp'Val(INTEGER(REAL(Tp'Pos(P)) * F)). Read with a 32-bit INTEGER, the
+/// same clause's Tp'Val(Tp'Pos(P) * I) would reject `1 ms * 2`, which is not
+/// the evident purpose of the equivalence, so the intermediate is taken as
+/// exact and only the rounded result is checked against the base range of
+/// Tp (see decision 0024).
+fn phys_real(op: Arith, p: i64, f: f64, base: (i64, i64)) -> ops::Out<Value> {
+    let x = ops::real(op, p as f64, f)?;
+    ops::round(x.get(), base)
+        .map(Value::Int)
+        .map_err(|_| Fault::overflow(op.word()))
+}
+
+fn flip(d: Dir) -> Dir {
+    match d {
+        Dir::To => Dir::Downto,
+        Dir::Downto => Dir::To,
+    }
+}
+
+fn real_range() -> Range {
+    Range {
+        left: Num::R(Real::new(f64::MIN)),
+        right: Num::R(Real::new(f64::MAX)),
+        dir: Dir::To,
+    }
+}
+
+fn logic_op(name: &str) -> Option<Logic> {
+    Some(match name {
+        "\"and\"" => Logic::And,
+        "\"or\"" => Logic::Or,
+        "\"nand\"" => Logic::Nand,
+        "\"nor\"" => Logic::Nor,
+        "\"xor\"" => Logic::Xor,
+        "\"xnor\"" => Logic::Xnor,
+        _ => return None,
+    })
+}
+
+fn logic_word(op: Logic) -> &'static str {
+    match op {
+        Logic::And => "and",
+        Logic::Or => "or",
+        Logic::Nand => "nand",
+        Logic::Nor => "nor",
+        Logic::Xor => "xor",
+        Logic::Xnor => "xnor",
+    }
+}
+
+fn matching_op(name: &str) -> Option<Matching> {
+    Some(match name {
+        "\"?=\"" => Matching::Eq,
+        "\"?/=\"" => Matching::Ne,
+        "\"?<\"" => Matching::Lt,
+        "\"?<=\"" => Matching::Le,
+        "\"?>\"" => Matching::Gt,
+        "\"?>=\"" => Matching::Ge,
+        _ => return None,
+    })
+}
+
+fn shift_op(name: &str) -> Option<Shift> {
+    Some(match name {
+        "\"sll\"" => Shift::Sll,
+        "\"srl\"" => Shift::Srl,
+        "\"sla\"" => Shift::Sla,
+        "\"sra\"" => Shift::Sra,
+        "\"rol\"" => Shift::Rol,
+        "\"ror\"" => Shift::Ror,
+        _ => return None,
+    })
+}
+
+/// A basic identifier (LRM 15.4.2): a letter, then letters and digits with
+/// single underlines between them.
+fn valid_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    if !chars.next().is_some_and(|c| c.is_alphabetic()) {
+        return false;
+    }
+    !s.ends_with('_') && !s.contains("__") && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// Digits with single underlines between them, in `base`.
+fn digits(s: &str, base: u32) -> Option<i128> {
+    if s.is_empty() || s.starts_with('_') || s.ends_with('_') || s.contains("__") {
+        return None;
+    }
+    let mut v: i128 = 0;
+    for c in s.chars().filter(|c| *c != '_') {
+        let d = c.to_digit(16).filter(|d| *d < base)?;
+        v = v
+            .checked_mul(i128::from(base))?
+            .checked_add(i128::from(d))?;
+    }
+    Some(v)
+}
+
+/// The value of an integer literal with an optional leading sign: a
+/// decimal literal or a based literal, with an optional non-negative
+/// exponent (LRM 15.5).
+fn parse_integer(s: &str) -> Option<i64> {
+    let (neg, s) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let lower = s.to_ascii_lowercase();
+    let (body, exp) = match lower.find('#').map_or(lower.find('e'), |_| None) {
+        Some(i) => (&lower[..i], Some(&lower[i + 1..])),
+        None => match lower.rfind("#e") {
+            Some(i) => (&lower[..=i], Some(&lower[i + 2..])),
+            None => (lower.as_str(), None),
+        },
+    };
+    let (mut v, base) = match body.split_once('#') {
+        Some((b, rest)) => {
+            let base = u32::try_from(digits(b, 10)?)
+                .ok()
+                .filter(|b| (2..=16).contains(b))?;
+            let inner = rest.strip_suffix('#')?;
+            (digits(inner, base)?, i128::from(base))
+        }
+        None => (digits(body, 10)?, 10),
+    };
+    if let Some(e) = exp {
+        let e = e.strip_prefix('+').unwrap_or(e);
+        let n = digits(e, 10)?;
+        for _ in 0..n {
+            v = v.checked_mul(base)?;
+        }
+    }
+    let v = if neg { -v } else { v };
+    i64::try_from(v).ok()
+}
+
+/// The value of a decimal real literal with an optional leading sign.
+fn parse_real(s: &str) -> Option<f64> {
+    let t = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let (mantissa, exp) = match t.find(['e', 'E']) {
+        Some(i) => (&t[..i], Some(&t[i + 1..])),
+        None => (t, None),
+    };
+    let (int, frac) = mantissa.split_once('.')?;
+    digits(int, 10)?;
+    digits(frac, 10)?;
+    if let Some(e) = exp {
+        let e = e.strip_prefix(['-', '+']).unwrap_or(e);
+        digits(e, 10)?;
+    }
+    s.replace('_', "")
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integer_strings() {
+        assert_eq!(parse_integer("10"), Some(10));
+        assert_eq!(parse_integer("-1_000"), Some(-1000));
+        assert_eq!(parse_integer("16#FF#"), Some(255));
+        assert_eq!(parse_integer("2#1010#e2"), Some(40));
+        assert_eq!(parse_integer("1e3"), Some(1000));
+        assert_eq!(parse_integer("1O"), None);
+        assert_eq!(parse_integer("1__0"), None);
+        assert_eq!(parse_integer("- 1"), None);
+        assert_eq!(parse_integer(""), None);
+    }
+
+    #[test]
+    fn real_strings() {
+        assert_eq!(parse_real("1.5"), Some(1.5));
+        assert_eq!(parse_real("-2.5e-1"), Some(-0.25));
+        assert_eq!(parse_real("1"), None);
+        assert_eq!(parse_real("1.x"), None);
+    }
+}
