@@ -5,7 +5,8 @@
 //! of the eval stage, over the corpus and the bundled libraries, and over
 //! generated calls of every function that has an intrinsic. Evaluations
 //! that reach a limit of the interpreter are exempt, since an intrinsic
-//! takes fewer steps than its body; none of the inputs here reaches one.
+//! and its body may reach it at different points; only the inputs that
+//! test the limits reach one.
 //! So are the arguments on which the guideline body of a MATH_REAL
 //! function departs from the definition the intrinsic follows (LRM 16.6 b,
 //! G.1.2).
@@ -782,4 +783,103 @@ end package;
     );
     assert_eq!(on.lowered, 1, "{on:?} {off:?}");
     assert!(off.lowered > 1, "{on:?} {off:?}");
+}
+
+/// Work on array operands is charged to the step limit, in proportion to
+/// their lengths and before the work is done: a loop that compares two
+/// vectors of 1,000,000 elements 2,000 times stops at the limit on steps
+/// after a few iterations, whether the comparison is a call answered by an
+/// intrinsic, a call of the package body, or the predefined operator of
+/// BIT_VECTOR (LRM 9.2.3). A product of two vectors of 4,000 elements is
+/// charged the product of their lengths, and two conversions to vectors
+/// of 2**23 elements the length of each result, so both pass the limit
+/// on steps before either is computed. A reduction of a BIT_VECTOR is
+/// charged its length too, but no step is counted for a
+/// comparison outside any call.
+#[test]
+fn array_work_is_charged_to_steps() {
+    let text = "library ieee;
+use ieee.numeric_std.all;
+package g_spin is
+  function spin(v : unsigned; n : natural) return natural;
+  function spin_bits(v : bit_vector; n : natural) return natural;
+  function spin_xor(v : bit_vector; n : natural) return natural;
+  function square(v : unsigned) return natural;
+  function twice return natural;
+end package;
+package body g_spin is
+  function spin(v : unsigned; n : natural) return natural is
+    variable c : natural := 0;
+  begin
+    for i in 1 to n loop
+      if v < v then
+        c := c + 1;
+      end if;
+    end loop;
+    return c;
+  end function;
+  function spin_bits(v : bit_vector; n : natural) return natural is
+    variable c : natural := 0;
+  begin
+    for i in 1 to n loop
+      if v < v then
+        c := c + 1;
+      end if;
+    end loop;
+    return c;
+  end function;
+  function spin_xor(v : bit_vector; n : natural) return natural is
+    variable c : natural := 0;
+  begin
+    for i in 1 to n loop
+      if (xor v) = '1' then
+        c := c + 1;
+      end if;
+    end loop;
+    return c;
+  end function;
+  function square(v : unsigned) return natural is
+    constant p : unsigned := v * v;
+  begin
+    return p'length;
+  end function;
+  function twice return natural is
+    constant a : unsigned := to_unsigned(0, 2**23);
+    constant b : unsigned := to_unsigned(0, 2**23);
+  begin
+    return a'length + b'length;
+  end function;
+end package body;
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use work.g_spin.all;
+package g_use is
+  constant big : unsigned(999999 downto 0) := (others => '1');
+  constant bits : bit_vector(999999 downto 0) := (others => '1');
+  constant r : natural := spin(big, 2000);
+  constant r_bits : natural := spin_bits(bits, 2000);
+  constant wide : unsigned(3999 downto 0) := (others => '1');
+  constant r_square : natural := square(wide);
+  constant r_twice : natural := twice;
+  constant r_xor : natural := spin_xor(bits, 100);
+  -- Outside a call no step is counted.
+  constant huge : bit_vector(5999999 downto 0) := (others => '1');
+  constant r_top : boolean := huge < huge;
+end package;
+";
+    let files = vec![("g_spin.vhd".to_owned(), "work".to_owned(), text.to_owned())];
+    for mode in [Intrinsics::On, Intrinsics::Off] {
+        let (text, _) = evaluate(&files, false, mode);
+        for c in ["r", "r_bits", "r_square", "r_twice", "r_xor"] {
+            let line = format!("constant work.g_use.{c} : deferred (limit)");
+            assert!(text.contains(&line), "{mode:?}: {line}\n{text}");
+        }
+        let stops = text
+            .lines()
+            .filter(|l| l.contains("DT0408") && l.contains("evaluation stopped"))
+            .count();
+        assert_eq!(stops, 5, "{mode:?}\n{text}");
+        assert!(text.contains("constant work.g_use.r_top = false"), "{text}");
+    }
 }

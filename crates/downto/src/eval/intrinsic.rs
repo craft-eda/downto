@@ -19,18 +19,20 @@
 //! A call that an intrinsic answers is evaluated as the body would be:
 //! actuals are evaluated in the caller and converted to the subtypes of the
 //! formals of the declaration, defaults come from the declaration, and the
-//! result is globally static, not locally (LRM 9.4.2, 9.4.3). The package
-//! body is neither parsed nor lowered for it.
+//! result is as static as a call of the body (LRM 9.4.2 e, 9.4.3). The
+//! package body is neither parsed nor lowered for it. The call is charged
+//! steps in proportion to the elements it reads and writes, before its
+//! kernel runs, so the limit on steps bounds its work.
 //!
-//! [`crate::db::Intrinsics::Off`] turns intrinsics off, so every body runs:
-//! the reference the intrinsics are tested against.
+//! [`crate::db::Intrinsics::Off`] turns intrinsics off, so the package
+//! bodies run; the intrinsics are tested against them.
 mod logic;
 mod numeric;
 mod real;
 pub(crate) mod table;
 
 use super::direct::Ev;
-use super::interp::{DEPTH, ELEMENTS, Site};
+use super::interp::{DEPTH, ELEMENTS, STEPS, Site};
 use super::subtype::Sub;
 use super::value::{ArrayData, Bounds, Value};
 use super::{Stop, Why};
@@ -41,7 +43,7 @@ use crate::index::UnitKind;
 use crate::ir::Actual;
 use crate::resolve::{Arena, DeclKey};
 use std::rc::Rc;
-use table::Op;
+use table::{NumOp, Op, Operands};
 
 type R<T> = Result<T, Stop>;
 
@@ -75,6 +77,42 @@ pub(super) fn vector(bounds: Bounds, data: Vec<u8>) -> Value {
 
 pub(super) fn boolean(b: bool) -> Value {
     Value::boolean(b)
+}
+
+/// The steps a call of `op` with the converted actuals `args` is charged:
+/// one per element of each array actual, plus the length a SIZE or NEW_SIZE
+/// integer actual gives the result, plus, for a multiplication, the
+/// product of the lengths of its operands, an integer operand counting
+/// as long as the vector operand. Every result has at most this many
+/// elements, and no kernel reads or writes more than this many.
+fn cost(op: Op, args: &[Value]) -> u64 {
+    let len = |i: usize| args.get(i).map_or(0, super::direct::elements);
+    let read = args
+        .iter()
+        .map(super::direct::elements)
+        .fold(0u64, u64::saturating_add);
+    let extra = match op {
+        Op::Num {
+            op: NumOp::ToVector { size_res: false } | NumOp::Resize { size_res: false },
+            ..
+        } => args
+            .get(1)
+            .and_then(Value::int)
+            .map_or(0, |s| u64::try_from(s).unwrap_or(0)),
+        Op::Num {
+            op: NumOp::Mul(o), ..
+        } => {
+            let (a, b) = match o {
+                Operands::Vv => (len(0), len(1)),
+                Operands::Vi => (len(0), len(0)),
+                Operands::Iv => (len(1), len(1)),
+                Operands::Ve | Operands::Ev => (len(0).max(len(1)), 1),
+            };
+            a.saturating_mul(b)
+        }
+        _ => 0,
+    };
+    read.saturating_add(extra)
 }
 
 /// The value `op` gives for the converted actuals `args`, or nothing when
@@ -129,32 +167,10 @@ impl Ev<'_> {
         if let Some(op) = self.run.intrinsics.ops.get(key) {
             return *op;
         }
-        let op = table::lookup(self.db, key).filter(|_| !self.in_own_package(key));
+        let root = self.root_arena();
+        let op = table::lookup(self.db, key).filter(|_| !in_own_package(self.db, root, key));
         self.run.intrinsics.ops.insert(key.clone(), op);
         op
-    }
-
-    /// Whether the arena being evaluated is in the package that declares
-    /// `key`, or in its body.
-    fn in_own_package(&self, key: &DeclKey) -> bool {
-        let root = match self.root_arena() {
-            Arena::Unit(u) => u,
-            Arena::Body(b) => b.unit(),
-        };
-        let Arena::Unit(own) = key.arena else {
-            return false;
-        };
-        match (
-            crate::resolve::unit_id(self.db, root),
-            crate::resolve::unit_id(self.db, own),
-        ) {
-            (Some(r), Some(o)) => {
-                matches!(r.kind, UnitKind::Package | UnitKind::PackageBody)
-                    && r.library == o.library
-                    && r.primary == o.primary
-            }
-            _ => true,
-        }
     }
 
     /// The subtypes of the formals of the declaration `key`, evaluated
@@ -263,7 +279,16 @@ impl Ev<'_> {
             let (value, _) = self.within(caller, |ev| ev.bind(at, value, fsub.clone()))?;
             args.push(value);
         }
+        // The work is charged to the limit on steps before it is done; at
+        // the limit, the body reports it.
+        let before = self.run.steps;
+        let charged = before.saturating_add(cost(op, &args));
+        if charged > STEPS {
+            return Ok(None);
+        }
+        self.run.steps = charged;
         let Some(v) = eval(op, &args) else {
+            self.run.steps = before;
             return Ok(None);
         };
         // The elements of the result count against the limit as those the
@@ -276,5 +301,28 @@ impl Ev<'_> {
             self.run.elements = total;
         }
         Ok(Some(v))
+    }
+}
+
+/// Whether `root`, the arena being evaluated, is in the package that
+/// declares `key`, or in its body.
+pub(crate) fn in_own_package(db: &dyn crate::db::Db, root: Arena, key: &DeclKey) -> bool {
+    let root = match root {
+        Arena::Unit(u) => u,
+        Arena::Body(b) => b.unit(),
+    };
+    let Arena::Unit(own) = key.arena else {
+        return false;
+    };
+    match (
+        crate::resolve::unit_id(db, root),
+        crate::resolve::unit_id(db, own),
+    ) {
+        (Some(r), Some(o)) => {
+            matches!(r.kind, UnitKind::Package | UnitKind::PackageBody)
+                && r.library == o.library
+                && r.primary == o.primary
+        }
+        _ => true,
     }
 }

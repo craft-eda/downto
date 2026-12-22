@@ -248,3 +248,6 @@ DT-05	eval_fixtures_agree_without_intrinsics
 DT-05	corpus_agrees_without_intrinsics
 DT-05	generated_calls_agree_without_intrinsics
 DT-05	failing_calls_agree_without_intrinsics
+DT-05	calls_in_bodies_agree_without_intrinsics
+DT-05	array_work_is_charged_to_steps
+DT-05	api::tests::no_intrinsic_applies_within_its_own_package

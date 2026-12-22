@@ -3,7 +3,7 @@ use super::Session;
 use crate::SourceId as FileId;
 use crate::hir::{DeclId, DeclKind, item_tree};
 use crate::index::{Declared, UnitSource, file_units, from_manifest};
-use crate::resolve::{DeclKey, table_query};
+use crate::resolve::{Arena, DeclKey, table_query};
 use std::collections::BTreeMap;
 
 /// Every named declaration of the first unit of a file, described by its
@@ -350,6 +350,61 @@ fn intrinsics_bind_to_bundled_declarations() {
     ];
     let got: Vec<(&str, usize)> = found.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     assert_eq!(got, expected);
+}
+
+/// A call evaluated within the package that declares the called function,
+/// or within its body, runs the body, which is not elaborated yet when the
+/// package is (LRM 14.4.2.1): no intrinsic applies there, and only there.
+#[test]
+fn no_intrinsic_applies_within_its_own_package() {
+    let mut s = Session::default();
+    s.set_file(
+        FileId(0),
+        "p.vhd",
+        "work",
+        "library ieee; use ieee.numeric_std.all;
+        package p is constant c : unsigned := to_unsigned(1, 4); end package;",
+    );
+    let db = &s.db;
+    let mut units = BTreeMap::new();
+    let mut key = None;
+    let files: Vec<_> = s
+        .bundled
+        .iter()
+        .copied()
+        .chain([s.files[&FileId(0)]])
+        .collect();
+    for file in files {
+        for stub in file_units(db, file).units().iter() {
+            let unit = UnitSource {
+                file,
+                ast: stub.ast,
+            };
+            let Some(id) = crate::resolve::unit_id(db, unit) else {
+                continue;
+            };
+            let name = format!("{}.{} {:?}", id.library, id.primary, id.kind);
+            if name == "ieee.numeric_std Package" {
+                let t = table_query(db, file, stub.ast, None);
+                let tree = item_tree(db, unit);
+                key = (0..tree.decls.len())
+                    .filter_map(|i| t.key(DeclId(i as u32)))
+                    .find(|k| {
+                        k.name.as_str() == "to_unsigned"
+                            && crate::eval::intrinsic_of(db, k).is_some()
+                    })
+                    .cloned();
+            }
+            units.insert(name, Arena::Unit(unit));
+        }
+    }
+    let key = key.expect("TO_UNSIGNED of NUMERIC_STD");
+    let within = |name: &str| crate::eval::in_own_package(db, units[name], &key);
+    assert!(within("ieee.numeric_std Package"));
+    assert!(within("ieee.numeric_std PackageBody"));
+    assert!(!within("ieee.std_logic_1164 Package"));
+    assert!(!within("ieee.numeric_bit PackageBody"));
+    assert!(!within("work.p Package"));
 }
 /// Static evaluation and the static classification of typing agree (LRM
 /// 9.4): every constant evaluation computes is classified as static, and

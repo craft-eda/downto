@@ -351,6 +351,20 @@ impl Ev<'_> {
         Err(Stop::NotStatic(Why::Limit))
     }
 
+    /// Charge `n` steps for the array elements an operation at `at` reads,
+    /// before it reads them, when a call evaluated from a declaration is
+    /// under way; outside one no step is counted.
+    pub(super) fn charge(&mut self, at: ExprId, n: u64) -> R<()> {
+        if self.run.site.is_none() {
+            return Ok(());
+        }
+        self.run.steps = self.run.steps.saturating_add(n);
+        if self.run.steps > STEPS {
+            return self.limit(at, format!("more than {STEPS} steps"));
+        }
+        Ok(())
+    }
+
     /// Count `n` array elements that `at` creates against the limit.
     pub(super) fn allocate(&mut self, at: ExprId, n: u128) -> R<()> {
         let total = u128::from(self.run.elements).saturating_add(n);

@@ -8,8 +8,11 @@
 -- those of binary64 and so the same on every platform. An argument outside
 -- a function's domain is reported by an assertion of severity ERROR
 -- (16.6 f), a warning (DT0412), and the call returns what the body
--- returns. "MOD" has the sign of its divisor. With --no-intrinsics the
--- bodies give the same output.
+-- returns. "MOD" has the sign of its divisor. "MOD"(-5.0e-324, 1.0) is 1.0,
+-- the binary64 value nearest the exact result, though the declaration
+-- gives the range ABS(MOD(X, Y)) < ABS(Y); the text does not say which
+-- of the two governs (16.6 b, d, e), and the body's value is kept. With
+-- --no-intrinsics the bodies give the same output.
 -- RUN: downto eval t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.m package t.vhd
 -- CHECK-NEXT:   constant work.m.floor0 = 0.0
@@ -77,14 +80,15 @@
 -- CHECK-NEXT:   constant work.m.mod_pos = 1.5
 -- CHECK-NEXT:   constant work.m.mod_neg = 0.5
 -- CHECK-NEXT:   constant work.m.mod_negy = -0.5
+-- CHECK-NEXT:   constant work.m.mod_tiny = 1.0
 -- CHECK-NEXT:   constant work.m.e_sqrt = 0.0
 -- CHECK-NEXT:   constant work.m.e_log = -1.7976931348623157e308
 -- CHECK-NEXT:   constant work.m.e_mod = 0.0
--- CHECK-NEXT: t.vhd:2946..2956: warning[DT0412]: assertion violation of severity error: "X < 0.0 in SQRT(X)", in the call of sqrt
+-- CHECK-NEXT: t.vhd:2999..3009: warning[DT0412]: assertion violation of severity error: "X < 0.0 in SQRT(X)", in the call of sqrt
 -- CHECK-NEXT: <ieee>/math_real-body.vhdl:16597..16701: note: reported here
--- CHECK-NEXT: t.vhd:2985..2993: warning[DT0412]: assertion violation of severity error: "X <= 0.0 in LOG(X)", in the call of log
+-- CHECK-NEXT: t.vhd:3038..3046: warning[DT0412]: assertion violation of severity error: "X <= 0.0 in LOG(X)", in the call of log
 -- CHECK-NEXT: <ieee>/math_real-body.vhdl:40955..41059: note: reported here
--- CHECK-NEXT: t.vhd:3022..3037: warning[DT0412]: assertion violation of severity error: "MOD(X, 0.0) is undefined", in the call of "mod"
+-- CHECK-NEXT: t.vhd:3075..3090: warning[DT0412]: assertion violation of severity error: "MOD(X, 0.0) is undefined", in the call of "mod"
 -- CHECK-NEXT: <ieee>/math_real-body.vhdl:12866..12976: note: reported here
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
@@ -156,6 +160,7 @@ package m is
   constant mod_pos : real := "mod"(7.5, 2.0);
   constant mod_neg : real := "mod"(-7.5, 2.0);
   constant mod_negy : real := "mod"(7.5, -2.0);
+  constant mod_tiny : real := "mod"(-5.0e-324, 1.0);
   constant e_sqrt : real := sqrt(-1.0);
   constant e_log : real := log(0.0);
   constant e_mod : real := "mod"(1.0, 0.0);
