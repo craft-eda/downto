@@ -90,6 +90,11 @@ pub struct Project {
     /// read only by evaluation, so changing them re-runs nothing else.
     #[returns(clone)]
     pub virtual_files: VirtualFiles,
+    /// Strict mode: report every deviation of the table in
+    /// [`crate::base::strict`] as an error. Only the reports read it, so
+    /// changing it recomputes no other query.
+    #[returns(copy)]
+    pub strict: bool,
 }
 
 /// The files a host supplies to static evaluation, by file logical name

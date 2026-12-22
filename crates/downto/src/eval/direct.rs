@@ -130,8 +130,10 @@ pub(crate) struct Cx {
     /// error (DT0319, DT0316): their aggregates have no value.
     pub(super) bad_aggregates: crate::base::FastSet<ExprId>,
     /// Expressions, ranges and subtypes that typing reported as not static
-    /// enough for their place (DT0386, LRM 9.4): they are not evaluated
-    /// there, so the evaluator reports nothing about them.
+    /// enough for their place (DT0386, LRM 9.4), and default expressions
+    /// of interface objects that cannot have one (DT0389, LRM 6.5.2): they
+    /// are not evaluated there, so the evaluator reports nothing about them
+    /// and a call that omits such an actual is deferred.
     pub(super) not_static: crate::base::FastSet<ExprId>,
 }
 
@@ -161,7 +163,9 @@ impl Cx {
         let not_static = infer
             .issues
             .iter()
-            .filter(|i| i.code == crate::infer::code::NOT_STATIC)
+            .filter(|i| {
+                i.code == crate::infer::code::NOT_STATIC || i.code == crate::infer::code::DEFAULT
+            })
             .map(|i| i.expr)
             .collect();
         let (file, ast, key) = crate::infer::split(arena);
@@ -617,7 +621,9 @@ impl<'a> Ev<'a> {
                 if object {
                     // An alias of a signal or variable is no constant.
                     match self.alias_value(*subtype, *target) {
-                        Err(Stop::NotStatic(Why::Object | Why::Generic)) => DeclVal::None,
+                        Err(Stop::NotStatic(Why::Object | Why::Generic | Why::Subprogram)) => {
+                            DeclVal::None
+                        }
                         c => DeclVal::Constant(c),
                     }
                 } else {
@@ -1441,6 +1447,11 @@ impl<'a> Ev<'a> {
             Arena::Body(b) => Arc::new(hir::body(self.db, b).locals.clone()),
         };
         match tree.decl(d).kind {
+            // A parameter, read where a default expression is evaluated.
+            DeclKind::InterfaceObject {
+                list: hir::ListKind::Parameter,
+                ..
+            } => Why::Subprogram,
             DeclKind::InterfaceObject {
                 class: hir::ObjectClass::Constant,
                 ..
@@ -2349,7 +2360,9 @@ impl<'a> Ev<'a> {
                 // A generic of an unconstrained type takes its bounds from
                 // the actual, so they wait for elaboration.
                 None => Err(Stop::NotStatic(match self.decl_of(p) {
-                    Some(k) if self.object_why(&k) == Why::Generic => Why::Generic,
+                    Some(k) if matches!(self.object_why(&k), Why::Generic | Why::Subprogram) => {
+                        self.object_why(&k)
+                    }
                     _ => Why::Attribute,
                 })),
             },

@@ -27,6 +27,7 @@ use super::code;
 use super::engine::{Engine, Meaning, Set, Want};
 use super::model::{DeclIssue, Deferral, Fact, Via};
 use crate::base::Name;
+use crate::base::strict;
 use crate::hir::{
     Actual, Assoc, DeclData, DeclId, DeclKind, Entities, EntityClass, Expr, ExprId, ExternalClass,
     ItemTree, ListKind, Mode, ObjectClass, RegionId,
@@ -1681,6 +1682,7 @@ impl Engine<'_> {
             // The entity designator decorates the named entity in the
             // declarative part of its declaration only (LRM 7.2).
             let own = self.arena.unit();
+            let mut interface = false;
             let foreign = defs.iter().find(|def| match def {
                 Def::Decl(k) => k.arena.unit() != own,
                 Def::Unit(u) => *u != own,
@@ -1688,14 +1690,40 @@ impl Engine<'_> {
             });
             if let Some(f) = foreign {
                 let what = format!("{} {designator}", kind_word(self.db, f));
-                self.decl_issue(
-                    code::SPECIFICATION,
-                    d,
-                    format!(
-                        "attribute {attr_name} of {what} must be specified in the declarative part that declares it"
-                    ),
-                );
-                continue;
+                if self.spec_entity_interface(d, f) {
+                    // A port or generic of the entity decorated in the
+                    // declarative part of its architecture, another design
+                    // unit: a deviation (decision 0033). The specification
+                    // decorates the interface object as if it stood in the
+                    // entity.
+                    self.decl_issue(
+                        strict::PORT_SPEC_IN_ARCHITECTURE,
+                        d,
+                        format!(
+                            "attribute {attr_name} of {what} is specified in the architecture; it must be specified in the declarative part of the entity, the design unit that declares it (LRM 7.1, 7.2)"
+                        ),
+                    );
+                    interface = true;
+                    if self.entity_specifies(f, &attr_name, class) {
+                        self.decl_issue(
+                            code::SPECIFICATION,
+                            d,
+                            format!(
+                                "{what} already has a value of attribute {attr_name} from a specification in the entity (LRM 7.2)"
+                            ),
+                        );
+                        continue;
+                    }
+                } else {
+                    self.decl_issue(
+                        code::SPECIFICATION,
+                        d,
+                        format!(
+                            "attribute {attr_name} of {what} must be specified in the declarative part that declares it"
+                        ),
+                    );
+                    continue;
+                }
             }
             let mut decorated = defs.clone();
             if let Some(Some(sig)) = signatures.get(i) {
@@ -1746,7 +1774,11 @@ impl Engine<'_> {
                     }
                 }
             }
-            part.classes.insert((attribute.clone(), class));
+            // `others` and `all` of this declarative part do not cover a
+            // port or generic of the entity (LRM 7.2).
+            if !interface {
+                part.classes.insert((attribute.clone(), class));
+            }
             // A specification through an object alias decorates the
             // object, and the alias denotes all of it (LRM 7.2).
             let mut objects = Vec::new();
@@ -1789,6 +1821,65 @@ impl Engine<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the entity that declares the port or generic `f` also gives
+    /// it attribute `attr` of `class`: by a specification naming it or by
+    /// one for `others` or `all` of the class in the entity's declarative
+    /// part. A named entity has at most one value of an attribute (LRM 7.2).
+    fn entity_specifies(&self, f: &Def, attr: &Name, class: EntityClass) -> bool {
+        let Def::Decl(k) = f else { return false };
+        let tree = crate::hir::item_tree(self.db, k.arena.unit());
+        tree.region(ItemTree::ROOT).entries.iter().any(|e| {
+            let crate::hir::EntryKind::Decl(s) = e.kind else {
+                return false;
+            };
+            let sd = tree.decl(s);
+            let DeclKind::AttributeSpec {
+                class: Some(c),
+                entities,
+            } = &sd.kind
+            else {
+                return false;
+            };
+            sd.name.as_ref() == Some(attr)
+                && *c == class
+                && match entities {
+                    Entities::Others | Entities::All => true,
+                    Entities::List(list) => list.iter().any(|(n, _)| n.as_ref() == Some(&k.name)),
+                }
+        })
+    }
+
+    /// Whether the attribute specification `d` stands immediately in the
+    /// declarative part of an architecture and `f` is a port or generic of
+    /// the architecture's entity: LRM 7.2 places such a specification in
+    /// the entity, a separate design unit (LRM 7.1, 13.1).
+    fn spec_entity_interface(&self, d: DeclId, f: &Def) -> bool {
+        use crate::resolve::{Arena, unit_id};
+        let Def::Decl(k) = f else { return false };
+        let Arena::Unit(own) = self.arena else {
+            return false;
+        };
+        let Arena::Unit(owner) = k.arena else {
+            return false;
+        };
+        let kind = |u| unit_id(self.db, u).map(|id| id.kind);
+        let root = self
+            .table
+            .at
+            .get(d.0 as usize)
+            .is_some_and(|&(r, _)| r == ItemTree::ROOT);
+        root && k.instance.is_none()
+            && kind(own) == Some(UnitKind::Architecture)
+            && kind(owner) == Some(UnitKind::Entity)
+            && matches!(
+                super::stmt::kind_of(self.db, k),
+                Some(DeclKind::InterfaceObject {
+                    list: ListKind::Generic | ListKind::Port,
+                    ..
+                })
+            )
     }
 
     /// Whether the object `o` is declared outside the declarative part of

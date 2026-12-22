@@ -702,7 +702,11 @@ impl<'a> Walker<'a> {
     /// Whether a completion `b` of this arena conforms to `spec`.
     fn conforming(&self, b: DeclId, spec: &super::DeclKey) -> bool {
         let key = self.key(b);
-        spec_tokens(self.db, &key) == spec_tokens(self.db, spec)
+        let (ours, theirs) = (spec_tokens(self.db, &key), spec_tokens(self.db, spec));
+        match (&ours, &theirs) {
+            (Some(a), Some(b)) => same_but_pure(a, b),
+            _ => ours == theirs,
+        }
     }
 
     /// The base types the parameter and result type marks of subprogram
@@ -746,10 +750,22 @@ impl<'a> Walker<'a> {
             return;
         };
         if ours != theirs {
+            let (code, message) = if same_but_pure(&ours, &theirs) {
+                (
+                    crate::base::strict::PURE_CONFORMANCE,
+                    format!(
+                        "the body of {} differs from its declaration only by the reserved \
+                         word pure, so the two specifications do not conform (LRM 4.3, 4.10)",
+                        key.name
+                    ),
+                )
+            } else {
+                (code::NONCONFORMING, message())
+            };
             self.out.issues.push(Issue {
-                code: code::NONCONFORMING,
+                code,
                 site: Site::Decl(key),
-                message: message(),
+                message,
                 related: vec![(Site::Decl(spec.clone()), "declared here".to_owned())],
             });
         }
@@ -2724,13 +2740,55 @@ impl<'a> Walker<'a> {
         self.db
             .note_steps("attribute specification lookup", lookups);
         let Some(first) = found.into_iter().min() else {
-            return Decorated::No;
+            let interface = matches!(
+                tree.decl(d).kind,
+                DeclKind::InterfaceObject {
+                    list: ListKind::Generic | ListKind::Port,
+                    ..
+                }
+            );
+            return interface
+                .then(|| self.architecture_spec(k, a, f))
+                .flatten()
+                .unwrap_or(Decorated::No);
         };
         if !here || first < f.pos {
             Decorated::Yes
         } else {
             Decorated::Later
         }
+    }
+
+    /// A specification of `a` for the port or generic `k` of an entity
+    /// that stands in the declarative part of an architecture of that
+    /// entity, seen from within the architecture. LRM 7.2 places it in the
+    /// entity; it is accepted as a deviation (`DT0904`) and decorates the
+    /// interface object for uses within that architecture.
+    fn architecture_spec(&self, k: &super::DeclKey, a: &Name, f: Frame) -> Option<Decorated> {
+        let own = f.scope.arena.unit();
+        let (Some(arch), Some(entity)) = (
+            super::unit_id(self.db, own),
+            super::unit_id(self.db, k.arena.unit()),
+        ) else {
+            return None;
+        };
+        if !(arch.kind == UnitKind::Architecture
+            && entity.kind == UnitKind::Entity
+            && arch.library == entity.library
+            && arch.primary == entity.primary)
+        {
+            return None;
+        }
+        let t = table(self.db, Arena::Unit(own));
+        let pos = *t
+            .attribute_specs
+            .get(&(ItemTree::ROOT, a.clone(), Some(k.name.clone())))?;
+        let here = f.scope.arena == Arena::Unit(own) && f.scope.region == ItemTree::ROOT;
+        Some(if !here || pos < f.pos {
+            Decorated::Yes
+        } else {
+            Decorated::Later
+        })
     }
 
     fn external(&mut self, e: ExprId, path: &crate::hir::ExternalPath, f: Frame) {
@@ -3138,6 +3196,18 @@ fn class_word(c: crate::hir::EntityClass) -> &'static str {
         C::Property => "property",
         C::Sequence => "sequence",
     }
+}
+
+/// Whether two specifications are the same sequence of lexical elements
+/// once the reserved word `pure` is left out of both.
+fn same_but_pure(a: &[String], b: &[String]) -> bool {
+    let plain = |t: &[String]| {
+        t.iter()
+            .filter(|s| *s != "pure")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    a == b || plain(a) == plain(b)
 }
 
 /// The specification tokens the HIR records for a declaration.

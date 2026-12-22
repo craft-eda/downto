@@ -19,6 +19,14 @@ fn session(files: &[(&str, &str, &str)]) -> Session {
     s
 }
 
+/// A session in strict mode for a reject case whose defect is a deviation
+/// (decision 0033).
+fn strict_session(files: &[(&str, &str, &str)], strict: bool) -> Session {
+    let mut s = session(files);
+    s.set_strict(strict);
+    s
+}
+
 fn design_files(design: &Design) -> Vec<(&str, &str, &str)> {
     design
         .files
@@ -169,7 +177,7 @@ fn reject_corpus_types_cases_report() {
             .iter()
             .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
             .collect();
-        let report = session(&files).types(false, &[]);
+        let report = strict_session(&files, case.strict).types(false, &[]);
         let on_line = |path: &str, start: usize, end: usize| case.at_defect(path, start..end);
         let at_line = report
             .diagnostics
@@ -524,7 +532,7 @@ fn types_stage_reject_cases_are_diagnosed_at_their_defect() {
             .iter()
             .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
             .collect();
-        let report = session(&files).types(false, &[]);
+        let report = strict_session(&files, case.strict).types(false, &[]);
         let at_line = report
             .diagnostics
             .iter()
