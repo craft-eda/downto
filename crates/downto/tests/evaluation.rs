@@ -604,11 +604,19 @@ fn a_line_grows_in_linear_time() {
         elapsed
     };
     let _ = time(1000);
-    let small = time(50_000);
-    let large = time(500_000);
+    // The small size is timed ten times over, so that both sizes run about
+    // as long and meet the same load from other tests: a short run escapes
+    // preemption that a long one cannot. Twice ten small runs is the twenty
+    // times one small run the bound allows. Of three interleaved rounds the
+    // least of each is kept, as load only lengthens a run.
+    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..3 {
+        small = small.min((0..10).map(|_| time(50_000)).sum());
+        large = large.min(time(500_000));
+    }
     assert!(
-        large < small * 20,
-        "{small:?} for 50,000 characters, {large:?} for 500,000"
+        large < small * 2,
+        "{small:?} for ten runs of 50,000 characters, {large:?} for one of 500,000"
     );
 }
 
