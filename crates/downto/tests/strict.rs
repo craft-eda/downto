@@ -115,7 +115,11 @@ fn compare(
             None => problems.push(format!("{what}: {k:?} is missing in strict mode")),
         }
     }
-    for (k, _) in &strict_run.diagnostics {
+    // Each report repeats the diagnostics of the stages before it: count
+    // each place once.
+    let distinct: std::collections::BTreeSet<&Key> =
+        strict_run.diagnostics.iter().map(|(k, _)| k).collect();
+    for k in distinct {
         if strict::row(k.3).is_some() {
             *counts.entry(k.3).or_default() += 1;
         }
@@ -305,6 +309,7 @@ fn toggling_strict_mode_recomputes_only_the_reports() {
     let text = "package p is
   type mem is array (0 to 1) of bit_vector(0 to 3);
   constant m : mem := ((others => '0'), x\"A\");
+  constant q : bit_vector(0 to 3) := ((others => '0'));
   impure function seed return integer;
   procedure step (n : integer := seed);
 end;

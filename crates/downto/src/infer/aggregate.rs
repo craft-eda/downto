@@ -207,6 +207,7 @@ impl Engine<'_> {
             }
             _ => element.clone(),
         };
+        self.mark_element(v);
         self.check(v, &Want::Ty(want));
         if nested
             && matches!(
@@ -454,6 +455,7 @@ impl Engine<'_> {
             self.defer_tree(v, d);
             return;
         }
+        self.mark_element(v);
         self.check(v, &Want::Ty(t.clone()));
         self.element_others(v);
     }
@@ -702,8 +704,10 @@ impl Engine<'_> {
     /// 9.3.3.3 a to k, whose item k admits subaggregates only. Accepted as
     /// a deviation (decision 0033).
     fn element_others(&mut self, v: ExprId) {
+        let v = self.unparen(v);
         if matches!(self.expr(v), Expr::Aggregate(_))
             && let Some(x) = self.others_at(v)
+            && self.array_others(x)
         {
             self.deviation(
                 strict::ELEMENT_OTHERS,
@@ -1557,4 +1561,75 @@ fn first_choice(choices: &[Choice]) -> Option<ExprId> {
         Choice::Expr(x) => Some(*x),
         Choice::Others => None,
     })
+}
+
+impl Engine<'_> {
+    /// `e` without the parentheses around it.
+    fn unparen(&self, mut e: ExprId) -> ExprId {
+        while let Expr::Paren(x) = self.expr(e) {
+            e = x;
+        }
+        e
+    }
+
+    /// Whether `x` is a typed array aggregate with an `others` choice.
+    fn array_others(&mut self, x: ExprId) -> bool {
+        let Expr::Aggregate(list) = self.expr(x) else {
+            return false;
+        };
+        let Some(Fact::Typed(t)) = self.out.facts.get(x.0 as usize).cloned() else {
+            return false;
+        };
+        matches!(t.via, Via::Value | Via::Subaggregate)
+            && matches!(
+                self.def(&t.ty).map(|d| d.kind),
+                Some(TypeKind::Array { .. })
+            )
+            && list.iter().any(|a| {
+                a.choices
+                    .as_ref()
+                    .is_some_and(|c| c.contains(&Choice::Others))
+            })
+    }
+
+    /// An array aggregate with `others` enclosed in the parentheses `x`
+    /// stands for: LRM 9.3.3.3 lists the places where the aggregate itself
+    /// determines its index range, and a parenthesised expression is none
+    /// of them (decision 0033). An element of another aggregate is
+    /// reported by DT0901 instead.
+    pub(super) fn paren_others_check(&mut self, x: ExprId) {
+        let inner = self.unparen(x);
+        if self.array_others(inner) && self.paren_others.insert(inner) {
+            self.deviation(
+                strict::PAREN_OTHERS,
+                inner,
+                "an aggregate with others enclosed in parentheses is in no context that determines its index range: LRM 9.3.3.3 names the aggregate itself, not an expression around it"
+                    .to_owned(),
+            );
+        }
+    }
+}
+
+impl Engine<'_> {
+    /// The element value `v` of another aggregate: an aggregate with
+    /// `others` in parentheses there is reported by DT0901, not DT0906.
+    fn mark_element(&mut self, v: ExprId) {
+        let inner = self.unparen(v);
+        if inner != v {
+            self.paren_others.insert(inner);
+        }
+    }
+}
+
+impl Engine<'_> {
+    /// The operand `x` of a qualified expression: in `T'((others => v))`
+    /// the outer parentheses belong to the qualified expression, whose
+    /// operand is the aggregate itself (LRM 9.3.3.3 i).
+    pub(super) fn qualified_operand(&mut self, x: ExprId) {
+        if let Expr::Paren(y) = self.expr(x)
+            && matches!(self.expr(y), Expr::Aggregate(_))
+        {
+            self.paren_others.insert(y);
+        }
+    }
 }

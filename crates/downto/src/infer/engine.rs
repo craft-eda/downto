@@ -315,6 +315,9 @@ pub(super) struct Engine<'a> {
     /// The bounds of discrete ranges that are INTEGER because both bounds
     /// are universal (LRM 5.3.2.2): a universal result fits them as it is.
     universal_bounds: HashSet<ExprId>,
+    /// Aggregates with `others` enclosed in parentheses that a deviation
+    /// already covers, so that each is reported once (decision 0033).
+    pub(super) paren_others: HashSet<ExprId>,
     /// Whether the complete context being typed had a disputed
     /// interpretation.
     disputed: bool,
@@ -375,6 +378,7 @@ impl<'a> Engine<'a> {
             prot_prefixes: HashMap::new(),
             idx_local: HashMap::new(),
             universal_bounds: HashSet::new(),
+            paren_others: HashSet::new(),
             disputed: false,
             #[cfg(test)]
             poison: Vec::new(),
@@ -2426,6 +2430,7 @@ impl<'a> Engine<'a> {
                     self.set_fact(e, Fact::Error);
                     return None;
                 };
+                self.qualified_operand(operand);
                 self.check(operand, &Want::Ty(t.clone()));
                 self.qualified_aggregate(mark, operand);
                 if self.fits(&t, want) {
@@ -2440,6 +2445,7 @@ impl<'a> Engine<'a> {
             Expr::Aggregate(list) => self.aggregate(e, &list, want),
             Expr::Paren(x) => {
                 let r = self.check(x, want);
+                self.paren_others_check(x);
                 let f = self
                     .out
                     .facts

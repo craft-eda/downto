@@ -592,7 +592,9 @@ impl<'a> Ev<'a> {
                 if object {
                     // An alias of a signal or variable is no constant.
                     match self.alias_value(*subtype, *target) {
-                        Err(Stop::NotStatic(Why::Object | Why::Generic)) => DeclVal::None,
+                        Err(Stop::NotStatic(Why::Object | Why::Generic | Why::Subprogram)) => {
+                            DeclVal::None
+                        }
                         c => DeclVal::Constant(c),
                     }
                 } else {
@@ -1403,6 +1405,11 @@ impl<'a> Ev<'a> {
             Arena::Body(b) => Arc::new(hir::body(self.db, b).locals.clone()),
         };
         match tree.decl(d).kind {
+            // A parameter, read where a default expression is evaluated.
+            DeclKind::InterfaceObject {
+                list: hir::ListKind::Parameter,
+                ..
+            } => Why::Subprogram,
             DeclKind::InterfaceObject {
                 class: hir::ObjectClass::Constant,
                 ..
@@ -2257,7 +2264,9 @@ impl<'a> Ev<'a> {
                 // A generic of an unconstrained type takes its bounds from
                 // the actual, so they wait for elaboration.
                 None => Err(Stop::NotStatic(match self.decl_of(p) {
-                    Some(k) if self.object_why(&k) == Why::Generic => Why::Generic,
+                    Some(k) if matches!(self.object_why(&k), Why::Generic | Why::Subprogram) => {
+                        self.object_why(&k)
+                    }
                     _ => Why::Attribute,
                 })),
             },

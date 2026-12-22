@@ -1682,6 +1682,7 @@ impl Engine<'_> {
             // The entity designator decorates the named entity in the
             // declarative part of its declaration only (LRM 7.2).
             let own = self.arena.unit();
+            let mut interface = false;
             let foreign = defs.iter().find(|def| match def {
                 Def::Decl(k) => k.arena.unit() != own,
                 Def::Unit(u) => *u != own,
@@ -1702,6 +1703,17 @@ impl Engine<'_> {
                             "attribute {attr_name} of {what} is specified in the architecture; it must be specified in the declarative part of the entity, the design unit that declares it (LRM 7.1, 7.2)"
                         ),
                     );
+                    interface = true;
+                    if self.entity_specifies(f, &attr_name, class) {
+                        self.decl_issue(
+                            code::SPECIFICATION,
+                            d,
+                            format!(
+                                "{what} already has a value of attribute {attr_name} from a specification in the entity (LRM 7.2)"
+                            ),
+                        );
+                        continue;
+                    }
                 } else {
                     self.decl_issue(
                         code::SPECIFICATION,
@@ -1762,7 +1774,11 @@ impl Engine<'_> {
                     }
                 }
             }
-            part.classes.insert((attribute.clone(), class));
+            // `others` and `all` of this declarative part do not cover a
+            // port or generic of the entity (LRM 7.2).
+            if !interface {
+                part.classes.insert((attribute.clone(), class));
+            }
             // A specification through an object alias decorates the
             // object, and the alias denotes all of it (LRM 7.2).
             let mut objects = Vec::new();
@@ -1805,6 +1821,34 @@ impl Engine<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the entity that declares the port or generic `f` also gives
+    /// it attribute `attr` of `class`: by a specification naming it or by
+    /// one for `others` or `all` of the class in the entity's declarative
+    /// part. A named entity has at most one value of an attribute (LRM 7.2).
+    fn entity_specifies(&self, f: &Def, attr: &Name, class: EntityClass) -> bool {
+        let Def::Decl(k) = f else { return false };
+        let tree = crate::hir::item_tree(self.db, k.arena.unit());
+        tree.region(ItemTree::ROOT).entries.iter().any(|e| {
+            let crate::hir::EntryKind::Decl(s) = e.kind else {
+                return false;
+            };
+            let sd = tree.decl(s);
+            let DeclKind::AttributeSpec {
+                class: Some(c),
+                entities,
+            } = &sd.kind
+            else {
+                return false;
+            };
+            sd.name.as_ref() == Some(attr)
+                && *c == class
+                && match entities {
+                    Entities::Others | Entities::All => true,
+                    Entities::List(list) => list.iter().any(|(n, _)| n.as_ref() == Some(&k.name)),
+                }
+        })
     }
 
     /// Whether the attribute specification `d` stands immediately in the

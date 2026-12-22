@@ -57,7 +57,7 @@ cargo run --quiet -- units \
   crates/downto/tests/corpus/context_lib/panel.vhd
 ```
 
-`downto units [--std=bundled|none] [--list-bundled] [--assume-lib LIB]... [--] [LIB=]PATH...` indexes the design units of several files at once, against the bundled STD and IEEE libraries. Each path may carry a logical library, `work` by default. After `--` every argument is a path. A file named again for the same library, under any spelling of its path, is read once. Library and unit names are printed folded to lower case. Output is sorted by library and unit name, so it does not depend on the order of the arguments:
+`downto units [--std=bundled|none] [--list-bundled] [--assume-lib LIB]... [--strict] [--] [LIB=]PATH...` indexes the design units of several files at once, against the bundled STD and IEEE libraries. Each path may carry a logical library, `work` by default. After `--` every argument is a path. A file named again for the same library, under any spelling of its path, is read once. Library and unit names are printed folded to lower case. Output is sorted by library and unit name, so it does not depend on the order of the arguments:
 
 ```text
 bundled ieee.numeric_std
@@ -86,7 +86,7 @@ cargo run --quiet -- hir --bodies --unit work.debouncer \
   crates/downto/tests/corpus/context_lib/panel.vhd
 ```
 
-`downto hir [--unit LIB.NAME] [--bodies] [--digest] [--] [LIB=]PATH...` lowers every indexed design unit to its HIR and prints it, sorted by library and unit name. `--unit` keeps the units of one library and primary name, secondary units included. Paths, `--` and source decoding work as for `downto units`. Each unit lists its item tree: numbered entries for its library and use clauses, interface lists, statement labels and declarations, each with its declaration expressions as s-expressions, and the regions of labelled processes, blocks, generates and configurations. `implicit T` marks where the predefined operations of type `T` are declared. Bracketed notes show further item-tree facts: `[mark P]` is the type mark path of an interface object or a function result, `[mapped]` a generic map in a package or subprogram header, `[signature P, Q return R]` the marks of an alias or instantiation signature, `[name k of n]` a name's position in an identifier list, and `[k of if-generate G]` a generate alternative's statement. `--digest` adds a hash of each unit's lowered form, equal for units with equal text wherever they sit. `--bodies` adds the concurrent body of each entity and architecture and the bodies of processes and subprograms:
+`downto hir [--unit LIB.NAME] [--bodies] [--digest] [--strict] [--] [LIB=]PATH...` lowers every indexed design unit to its HIR and prints it, sorted by library and unit name. `--unit` keeps the units of one library and primary name, secondary units included. Paths, `--` and source decoding work as for `downto units`. Each unit lists its item tree: numbered entries for its library and use clauses, interface lists, statement labels and declarations, each with its declaration expressions as s-expressions, and the regions of labelled processes, blocks, generates and configurations. `implicit T` marks where the predefined operations of type `T` are declared. Bracketed notes show further item-tree facts: `[mark P]` is the type mark path of an interface object or a function result, `[mapped]` a generic map in a package or subprogram header, `[signature P, Q return R]` the marks of an alias or instantiation signature, `[name k of n]` a name's position in an identifier list, and `[k of if-generate G]` a generate alternative's statement. `--digest` adds a hash of each unit's lowered form, equal for units with equal text wherever they sit. `--bodies` adds the concurrent body of each entity and architecture and the bodies of processes and subprograms:
 
 ```text
 work.debouncer(rtl) architecture crates/downto/tests/corpus/context_lib/panel.vhd
@@ -114,7 +114,7 @@ cargo run --quiet -- bind --unit work.debouncer \
   crates/downto/tests/corpus/context_lib/panel.vhd
 ```
 
-`downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...` resolves every name of every unit and prints one line per name use, in source order, with the byte range and what the name denotes:
+`downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--strict] [--] [LIB=]PATH...` resolves every name of every unit and prints one line per name use, in source order, with the byte range and what the name denotes:
 
 ```text
 work.debouncer(rtl) architecture crates/downto/tests/corpus/context_lib/panel.vhd

@@ -187,3 +187,20 @@ fn paths_need_not_be_utf8() {
         assert!(out.status.success(), "{command}: {out:?}");
     }
 }
+
+/// `--strict` is an option only before `--`; after it, it names a file,
+/// which does not exist here, so the action fails with status 2.
+#[test]
+fn strict_after_the_separator_is_a_file_name() {
+    for action in ["units", "hir", "bind", "types", "exprs", "eval", "static"] {
+        let out = cli(&[action, "--strict", "tests/fixtures/entity.vhd"]);
+        assert_eq!(out.status.code(), Some(0), "{action}");
+        let out = cli(&[action, "--", "--strict", "tests/fixtures/entity.vhd"]);
+        assert_eq!(out.status.code(), Some(2), "{action}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("--strict"),
+            "{action}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

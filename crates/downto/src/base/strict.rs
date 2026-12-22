@@ -44,6 +44,9 @@ pub const PORT_SPEC_IN_ARCHITECTURE: &str = "DT0904";
 /// The reserved word `pure` in one of a subprogram declaration and its
 /// body only.
 pub const PURE_CONFORMANCE: &str = "DT0905";
+/// An array aggregate with an `others` choice enclosed in parentheses, in
+/// a place where the aggregate itself would determine its index range.
+pub const PAREN_OTHERS: &str = "DT0906";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -81,6 +84,12 @@ pub const TABLE: &[Deviation] = &[
         code: PURE_CONFORMANCE,
         name: "pure-in-one-specification",
         clause: "4.3, 4.10",
+        default: None,
+    },
+    Deviation {
+        code: PAREN_OTHERS,
+        name: "parenthesised-others-aggregate",
+        clause: "9.3.3.3",
         default: None,
     },
 ];
