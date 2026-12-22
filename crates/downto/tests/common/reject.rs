@@ -37,3 +37,12 @@ pub fn disputed() -> Vec<Case> {
 pub fn cases_at(stage: Stage) -> impl Iterator<Item = Case> {
     cases().into_iter().filter(move |c| c.stage == Some(stage))
 }
+
+/// The twin of every gated case that has one, with the case's name, in
+/// manifest order.
+pub fn twins() -> Vec<(String, Twin)> {
+    cases()
+        .into_iter()
+        .filter_map(|c| c.twin().map(|t| (c.name, t)))
+        .collect()
+}

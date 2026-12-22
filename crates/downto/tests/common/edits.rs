@@ -84,3 +84,41 @@ pub fn body_edits(text: &str, rng: &mut Rng, count: usize) -> Vec<String> {
     }
     out
 }
+
+/// Steps of edits of one design: the file each step edits and the texts of
+/// all files after the step.
+pub type Steps = Vec<(usize, Vec<String>)>;
+
+/// `count` steps of random edits of a design for the tests of incremental
+/// against fresh sessions: each step picks a file and mutates it, edits a
+/// body or restores the original, which repairs earlier mutations. Returns
+/// the file each step edits and the texts of all files after the step.
+pub fn edit_steps(design: &super::corpus::Design, rng: &mut Rng, count: usize) -> Steps {
+    let mut texts: Vec<String> = design.files.iter().map(|f| f.text.clone()).collect();
+    (0..count)
+        .map(|_| {
+            let i = rng.below(texts.len());
+            texts[i] = match rng.below(3) {
+                0 => super::mutate::mutations(&texts[i], rng, 1).remove(0),
+                1 => body_edits(&texts[i], rng, 1)
+                    .pop()
+                    .unwrap_or_else(|| texts[i].clone()),
+                _ => design.files[i].text.clone(),
+            };
+            (i, texts.clone())
+        })
+        .collect()
+}
+
+/// `count` random permutations of `0..len`, each drawn from the identity.
+pub fn permutations(len: usize, rng: &mut Rng, count: usize) -> Vec<Vec<usize>> {
+    (0..count)
+        .map(|_| {
+            let mut order: Vec<usize> = (0..len).collect();
+            for k in (1..len).rev() {
+                order.swap(k, rng.below(k + 1));
+            }
+            order
+        })
+        .collect()
+}

@@ -6,6 +6,7 @@
 //! - [`reject`]: the reject corpus, `crates/downto/tests/reject/manifest.txt`
 //!   and `disputed.txt`.
 //! - [`sha256`]: SHA-256, which pins the vendored IEEE sources.
+//! - [`pool`]: a worker pool for tests that run many independent inputs.
 //!
 //! A loader validates the whole manifest and reports the first malformed
 //! line as a [`ManifestError`]; nothing is run before that.
@@ -13,6 +14,7 @@ use std::fmt;
 use std::path::Path;
 
 pub mod corpus;
+pub mod pool;
 pub mod reject;
 pub mod sha256;
 

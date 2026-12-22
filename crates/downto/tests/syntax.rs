@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 mod common;
 use common::mutate::{Rng, mutations};
+use common::pool;
 
 fn parsed(text: &str) -> Parsed<'_> {
     parse(Source {
@@ -115,25 +116,41 @@ fn tree_fixtures_parse_without_unexpected_diagnostics() {
 #[test]
 fn mutated_inputs_reprint_and_terminate() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    let mut total = 0;
-    for (_, text) in fixtures() {
-        for m in mutations(&text, &mut rng, 30) {
-            check_invariants(&m);
-            total += 1;
-        }
-    }
+    // The mutations of each fixture, drawn in fixture order, then checked
+    // on the workers of the pool.
+    let inputs: Vec<(PathBuf, Vec<String>)> = fixtures()
+        .into_iter()
+        .map(|(path, text)| (path, mutations(&text, &mut rng, 30)))
+        .collect();
+    let total: usize = pool::map(
+        &inputs,
+        |(path, _)| path.display().to_string(),
+        || (),
+        |_, (_, mutated)| {
+            for m in mutated {
+                check_invariants(m);
+            }
+            mutated.len()
+        },
+    )
+    .into_iter()
+    .sum();
     assert!(total >= 3000, "only {total} mutated inputs");
 }
 
 #[test]
 fn every_prefix_of_a_design_reprints() {
     let text = include_str!("lit/tree/realistic_design.vhd");
-    for end in (0..text.len())
+    let ends: Vec<usize> = (0..text.len())
         .filter(|&i| text.is_char_boundary(i))
         .step_by(7)
-    {
-        check_invariants(&text[..end]);
-    }
+        .collect();
+    let runs = pool::chunks(ends.len(), 4 * pool::workers());
+    pool::map(&runs, |r| format!("prefixes {r:?}"), || (), |_, run| {
+        for &end in &ends[run.clone()] {
+            check_invariants(&text[..end]);
+        }
+    });
 }
 
 /// Run `f` on a thread with a small stack to show recursion is bounded.
