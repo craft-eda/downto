@@ -597,3 +597,251 @@ fn a_line_grows_in_linear_time() {
         "{small:?} for 50,000 characters, {large:?} for 500,000"
     );
 }
+
+/// The dump of package `u` of a single file, and its diagnostics.
+fn dump_one(src: &str, files: &[(&str, &[u8])]) -> (String, Vec<String>) {
+    let mut s = session(&[("p.vhd", "work", src)]);
+    for (name, data) in files {
+        s.set_virtual_file(name, Some((*data).into()));
+    }
+    let report = s.eval(false);
+    (
+        downto::dump::eval(&report, Some(("work", "u"))),
+        diagnostics(&report),
+    )
+}
+
+const SPAM: &str = "\
+use std.textio.all;
+package p is
+  impure function spam(n : natural) return natural;
+  impure function wide(n : natural) return natural;
+end package;
+package body p is
+  impure function spam(n : natural) return natural is
+    variable l : line;
+  begin
+    for i in 1 to n loop
+      writeline(output, l);
+    end loop;
+    return n;
+  end function;
+  -- Holds 14 copies of the 1,001,000 characters of w.txt open at once,
+  -- then writes n lines of 1,000 characters to OUTPUT.
+  impure function hog(depth, n : natural) return natural is
+    file f : text open read_mode is \"w.txt\";
+    variable l : line;
+  begin
+    if depth > 0 then
+      return hog(depth - 1, n);
+    end if;
+    for i in 1 to n loop
+      write(l, string'(1 to 1000 => 'x'));
+      writeline(output, l);
+    end loop;
+    return n;
+  end function;
+  impure function wide(n : natural) return natural is
+    file fo : text open write_mode is \"w.txt\";
+    variable l : line;
+  begin
+    for i in 1 to 1000 loop
+      write(l, string'(1 to 1000 => 'x'));
+      writeline(fo, l);
+    end loop;
+    return hog(13, n);
+  end function;
+end package body;
+use work.p.all;
+package u is
+  constant few : natural := spam(65536);
+  constant many : natural := spam(65537);
+  constant short : natural := wide(500);
+  constant long : natural := wide(1000);
+end package;
+";
+
+/// Collected effects are bounded: at most 65,536 per declaration, and
+/// their text counts against the 2**24 elements of storage, each with a
+/// DT0408 at the call that would exceed it.
+#[test]
+fn collected_effects_are_bounded() {
+    let (text, diags) = dump_one(SPAM, &[]);
+    assert!(text.contains("constant work.u.few = 65536"), "{diags:?}");
+    assert!(text.contains("many : deferred (limit)"), "{diags:?}");
+    assert!(text.contains("constant work.u.short = 500"), "{diags:?}");
+    assert!(text.contains("long : deferred (limit)"), "{diags:?}");
+    assert_eq!(diags.len(), 2, "{diags:?}");
+    assert!(
+        diags[0].contains("DT0408") && diags[0].contains("more than 65536 effects"),
+        "{diags:?}"
+    );
+    assert!(
+        diags[1].contains("DT0408") && diags[1].contains("would hold more than 16777216"),
+        "{diags:?}"
+    );
+}
+
+/// The storage a protected object or a file object holds is given back
+/// when the scope that declares it ends: a call that creates one, made
+/// more times than the storage limit could hold them all at once,
+/// evaluates; holding them all at once stops at the limit.
+#[test]
+fn protected_and_file_objects_are_released_at_scope_exit() {
+    let fields: String = (0..100).map(|i| format!("    f{i} : integer;\n")).collect();
+    let src = format!(
+        "use std.textio.all;
+package p is
+  type rec is record
+{fields}  end record;
+  type box is protected
+    impure function get return integer;
+  end protected;
+  type recs is array (1 to 200) of rec;
+  type big is protected
+    impure function get return integer;
+  end protected;
+  impure function make(n : natural) return natural;
+  impure function keep(n : natural) return natural;
+  impure function open_it(n : natural) return natural;
+end package;
+package body p is
+  type box is protected body
+    variable r : rec;
+    impure function get return integer is
+    begin
+      return boolean'pos(r.f0 = integer'left) - 1;
+    end function;
+  end protected body;
+  type big is protected body
+    variable r : recs;
+    impure function get return integer is
+    begin
+      return 0;
+    end function;
+  end protected body;
+  impure function one return integer is
+    variable b : box;
+  begin
+    return b.get;
+  end function;
+  impure function make(n : natural) return natural is
+    variable s : natural := 0;
+  begin
+    for i in 1 to n loop
+      s := s + 1 + one;
+    end loop;
+    return s;
+  end function;
+  impure function keep(n : natural) return natural is
+    variable b : big;
+  begin
+    if n = 0 then
+      return 0;
+    end if;
+    return keep(n - 1) + 1;
+  end function;
+  impure function width return natural is
+    file f : text open read_mode is \"w.txt\";
+    variable l : line;
+  begin
+    readline(f, l);
+    return l'length;
+  end function;
+  impure function open_it(n : natural) return natural is
+    file fo : text open write_mode is \"w.txt\";
+    variable l : line;
+    variable s : natural := 0;
+  begin
+    for i in 1 to 1000 loop
+      write(l, string'(1 to 1000 => 'x'));
+      writeline(fo, l);
+    end loop;
+    for i in 1 to n loop
+      s := s + width;
+    end loop;
+    return s;
+  end function;
+end package body;
+use work.p.all;
+package u is
+  constant made : natural := make(200000);
+  constant kept : natural := keep(900);
+  constant opened : natural := open_it(20);
+end package;
+"
+    );
+    let (text, diags) = dump_one(&src, &[]);
+    assert!(
+        text.contains("constant work.u.made = 200000"),
+        "{text}\n{diags:?}"
+    );
+    assert!(
+        text.contains("constant work.u.opened = 20000"),
+        "{text}\n{diags:?}"
+    );
+    assert!(
+        text.contains("kept : deferred (limit)"),
+        "{text}\n{diags:?}"
+    );
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(
+        diags[0].contains("would hold more than 16777216"),
+        "{diags:?}"
+    );
+}
+
+/// READ consumes from the front of a line in time linear in what it
+/// consumes: reading a line one character at a time stays within the step
+/// limit, and twenty times the characters may take at most forty times
+/// as long. What is left of the line keeps index range 1 to its length.
+#[test]
+fn reading_a_line_takes_linear_time() {
+    let time = |n: usize| {
+        let src = format!(
+            "use std.textio.all;
+package p is
+  impure function eat(n : natural) return natural;
+end package;
+package body p is
+  impure function eat(n : natural) return natural is
+    variable l : line;
+    variable c : character;
+    variable s : natural := 0;
+  begin
+    write(l, string'(1 to n => 'x'));
+    write(l, string'(\"ab\"));
+    for i in 1 to n loop
+      read(l, c);
+      if c = 'x' then
+        s := s + 1;
+      end if;
+    end loop;
+    if l'length /= 2 or l(1) /= 'a' or l'right /= 2 then
+      return 0;
+    end if;
+    return s;
+  end function;
+end package body;
+use work.p.all;
+package u is
+  constant c : natural := eat({n});
+end package;
+"
+        );
+        let s = session(&[("p.vhd", "work", &src)]);
+        let start = Instant::now();
+        let report = s.eval(false);
+        let elapsed = start.elapsed();
+        let text = downto::dump::eval(&report, Some(("work", "u")));
+        assert!(text.contains(&format!("c = {n}")), "{text}");
+        elapsed
+    };
+    let _ = time(1000);
+    let small = time(20_000);
+    let large = time(400_000);
+    assert!(
+        large < small * 40,
+        "{small:?} for 20,000 characters, {large:?} for 400,000"
+    );
+}

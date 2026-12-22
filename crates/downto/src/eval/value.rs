@@ -172,6 +172,24 @@ impl ArrayData {
         }
     }
 
+    /// Remove the first `n` elements.
+    pub fn drop_front(&mut self, n: usize) {
+        match self {
+            Self::Bytes(v) => drop(v.drain(..n)),
+            Self::Ints(v) => drop(v.drain(..n)),
+            Self::Reals(v) => drop(v.drain(..n)),
+            Self::Boxed(v) => drop(v.drain(..n)),
+        }
+    }
+
+    /// The elements as bytes, when they are packed as bytes.
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Bytes(v) => Some(v),
+            _ => None,
+        }
+    }
+
     /// The elements `from..from + len`.
     pub fn range(&self, from: usize, len: usize) -> Self {
         match self {

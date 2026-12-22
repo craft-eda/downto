@@ -38,7 +38,7 @@
 -- CHECK-NEXT: t.vhd:1136..1137: note: evaluation stopped here
 -- CHECK-NEXT: t.vhd:2507..2524: error[DT0450]: the access value is null, so it designates no object, in the call of null_write
 -- CHECK-NEXT: t.vhd:1297..1298: note: evaluation stopped here
--- CHECK-NEXT: t.vhd:2808..2817: warning[DT0408]: evaluation stopped: objects created by allocators would hold more than 16777216 scalar elements, in the call of hoard
+-- CHECK-NEXT: t.vhd:2808..2817: warning[DT0408]: evaluation stopped: allocated objects, protected and file objects and effects would hold more than 16777216 scalar elements, in the call of hoard
 -- CHECK-NEXT: t.vhd:1963..1981: note: reported here
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd

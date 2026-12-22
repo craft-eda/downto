@@ -12,7 +12,10 @@
 //!
 //! The objects held at once are charged against [`HEAP`] scalar elements
 //! before each is created; DEALLOCATE returns the charge, and the end of
-//! the evaluation returns the rest.
+//! the evaluation returns the rest. The same budget holds the state of
+//! protected objects and file objects, returned when the scope that
+//! declares them ends, and the text of collected effects, which stays.
+//! At most [`EFFECTS`] effects are collected.
 use super::subtype::Sub;
 use super::value::{Ptr, Value};
 use std::collections::BTreeMap;
@@ -21,6 +24,9 @@ use std::sync::Arc;
 /// Scalar elements the objects created by allocators of one evaluation
 /// may hold at once.
 pub const HEAP: u64 = 1 << 24;
+
+/// Effects one evaluation may collect.
+pub const EFFECTS: usize = 1 << 16;
 
 /// The number of scalar elements of a value: what holding it costs.
 pub fn scalars(v: &Value) -> u64 {
@@ -43,6 +49,10 @@ pub(super) struct Obj {
     pub value: Value,
     pub sub: Sub,
     size: u64,
+    /// Elements at the front of a line that READ has consumed but not yet
+    /// removed; [`Heap::settle`] removes them before the object is read
+    /// in any other way.
+    pub front: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -104,7 +114,12 @@ impl Heap {
     pub(super) fn alloc(&mut self, value: Value, sub: Sub) -> Ptr {
         let size = scalars(&value);
         self.held = self.held.saturating_add(size);
-        let obj = Some(Obj { value, sub, size });
+        let obj = Some(Obj {
+            value,
+            sub,
+            size,
+            front: 0,
+        });
         match self.free.pop() {
             Some(slot) => {
                 let c = &mut self.cells[slot as usize];
@@ -146,6 +161,7 @@ impl Heap {
             obj.value = value;
             obj.sub = sub;
             obj.size = size;
+            obj.front = 0;
             self.held = self.held.saturating_sub(old).saturating_add(size);
         }
     }
@@ -153,6 +169,33 @@ impl Heap {
     /// The charge of the object `p` designates, 0 if none.
     pub(super) fn size(&self, p: Ptr) -> u64 {
         self.get(Some(p)).map_or(0, |o| o.size)
+    }
+
+    /// Remove the consumed front of the line `p` designates, so its value
+    /// has index range 1 to its length.
+    pub(super) fn settle(&mut self, p: Ptr) {
+        if let Ok(obj) = self.get_mut(Some(p))
+            && obj.front > 0
+        {
+            if let Value::Array(a) = &mut obj.value {
+                let a = Arc::make_mut(a);
+                a.data.drop_front(obj.front);
+                let n = a.data.len() as i64;
+                a.dims = vec![super::value::Bounds::new(1, super::value::Dir::To, n)];
+            }
+            obj.front = 0;
+        }
+    }
+
+    /// Hold `n` scalar elements of storage that is not an allocated
+    /// object; the caller has checked [`Self::fits`].
+    pub(super) fn reserve(&mut self, n: u64) {
+        self.held = self.held.saturating_add(n);
+    }
+
+    /// Give back storage held by [`Self::reserve`].
+    pub(super) fn unreserve(&mut self, n: u64) {
+        self.held = self.held.saturating_sub(n);
     }
 
     /// Set the charge of a live object whose value grew or shrank in place.
@@ -182,6 +225,8 @@ pub(super) struct FileState {
     /// For reading: the contents and the position of the next value.
     pub data: Arc<[u8]>,
     pub pos: usize,
+    /// The storage this file object holds against [`HEAP`].
+    pub held: u64,
 }
 
 /// An effect of an evaluation, in the order it happened. Effects are
@@ -199,6 +244,8 @@ pub enum Effect {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Io {
     pub(super) files: Vec<FileState>,
+    /// File objects whose scope has ended, free to be used again.
+    pub(super) free: Vec<u32>,
     pub(super) effects: Vec<Effect>,
     /// What the evaluation wrote to each external name it opened for
     /// writing, read back by a later READ_MODE open of that name.

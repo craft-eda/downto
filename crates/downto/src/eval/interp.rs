@@ -94,6 +94,11 @@ pub(super) struct Frame {
     /// A method call through an object name: the frame below this one is
     /// the state of the object, parked again when this frame returns.
     release: bool,
+    /// The protected objects and file objects the declarations of this
+    /// frame created, released when it returns.
+    owns: Vec<Value>,
+    /// For the state of a protected object: the storage it holds.
+    held: u64,
 }
 
 /// The frame of a [`Place`] in an object an allocator created, whose slot
@@ -151,6 +156,8 @@ pub(crate) struct Run {
     /// created, by [`Value::Protected`] index: parked while none of its
     /// methods runs, taken while one does.
     pub(super) objects: Vec<Option<Frame>>,
+    /// Indexes of [`Self::objects`] whose scope has ended, free for reuse.
+    pub(super) free_objects: Vec<u32>,
     /// The designated subtype of each access type declared in a design
     /// unit.
     pub(super) designated: FastMap<crate::ty::Ty, R<Sub>>,
@@ -168,6 +175,7 @@ pub(super) struct Saved {
     elements: u64,
     store: super::store::Store,
     objects: Vec<Option<Frame>>,
+    free_objects: Vec<u32>,
 }
 
 impl Run {
@@ -182,6 +190,7 @@ impl Run {
             elements: std::mem::take(&mut self.elements),
             store: std::mem::take(&mut self.store),
             objects: std::mem::take(&mut self.objects),
+            free_objects: std::mem::take(&mut self.free_objects),
         }
     }
 
@@ -193,6 +202,7 @@ impl Run {
         self.elements = saved.elements;
         self.store = saved.store;
         self.objects = saved.objects;
+        self.free_objects = saved.free_objects;
     }
 }
 
@@ -370,7 +380,7 @@ impl Ev<'_> {
     }
 
     /// Stop at a limit, with a warning at `at` or at the call under way.
-    fn limit<T>(&mut self, at: ExprId, what: String) -> R<T> {
+    pub(super) fn limit<T>(&mut self, at: ExprId, what: String) -> R<T> {
         self.report(
             self.run.frames.is_empty().then_some(Loc::Expr(at)),
             Fault::new(code::LIMIT, format!("evaluation stopped: {what}")),
@@ -511,6 +521,8 @@ impl Ev<'_> {
             outs: Vec::new(),
             object: None,
             release: false,
+            owns: Vec::new(),
+            held: 0,
         });
         let r = self.exec(base);
         self.run.frames.truncate(base);
@@ -632,6 +644,8 @@ impl Ev<'_> {
             outs,
             object: None,
             release: false,
+            owns: Vec::new(),
+            held: 0,
         })
     }
 
@@ -869,6 +883,8 @@ impl Ev<'_> {
                     let (call, dest) = (frame.call, frame.dest);
                     if frame.object.is_some() {
                         self.park(frame);
+                    } else {
+                        self.release_owned(frame.owns);
                     }
                     if self.run.frames.len() == base {
                         return Ok(v);
@@ -894,6 +910,13 @@ impl Ev<'_> {
                 } => self.report_stmt(*message, *severity, *assertion, *at)?,
                 Op::Decl { slot, decl } => {
                     let s = self.elaborate(*decl)?;
+                    if let Slot::Object {
+                        value: v @ (Value::Protected(_) | Value::File(_)),
+                        ..
+                    } = &s
+                    {
+                        self.run.frames[fi].owns.push(v.clone());
+                    }
                     self.run.frames[fi].slots[*slot as usize] = s;
                 }
                 Op::Gap { why: g, .. } => return Err(Stop::NotStatic(why(*g))),
@@ -1063,7 +1086,7 @@ impl Ev<'_> {
                 },
             ) => {
                 let sub = self.indication(*subtype)?;
-                let value = self.file_decl(*open_kind, *name)?;
+                let value = self.file_decl(*subtype, *open_kind, *name)?;
                 Ok(Slot::Object {
                     value,
                     sub,
@@ -1431,6 +1454,9 @@ impl Ev<'_> {
         let Value::Access(a) = v else {
             return Err(Stop::NotStatic(Why::Typing));
         };
+        if let Some(p) = a {
+            self.run.store.heap.settle(*p);
+        }
         match self.run.store.heap.get(*a) {
             Ok(o) => Ok(Place {
                 frame: HEAP_FRAME,
@@ -1598,8 +1624,13 @@ impl Ev<'_> {
                 format!("more than {HOST} calls nested through expressions evaluated outside the lowered body, such as parameter defaults"),
             );
         }
-        let index = self.run.objects.len() as u32;
-        self.run.objects.push(None);
+        let index = match self.run.free_objects.pop() {
+            Some(i) => i,
+            None => {
+                self.run.objects.push(None);
+                (self.run.objects.len() - 1) as u32
+            }
+        };
         let cx = self.cx_of(ir.arena);
         let link = ir.enclosing.and_then(|b| {
             self.run
@@ -1625,6 +1656,8 @@ impl Ev<'_> {
             outs: Vec::new(),
             object: Some(index),
             release: false,
+            owns: Vec::new(),
+            held: 0,
         });
         self.run.host += 1;
         let r = self.exec(base);
@@ -1632,7 +1665,46 @@ impl Ev<'_> {
         self.run.frames.truncate(base);
         self.cx = saved_cx;
         r?;
+        // The state holds an element of storage, and the scalar elements
+        // of the objects it declares, until the scope of the object ends.
+        let Some(Some(state)) = self.run.objects.get(index as usize) else {
+            return Err(Stop::NotStatic(Why::Protected));
+        };
+        let held = state.slots.iter().fold(1u64, |n, s| match s {
+            Slot::Object { value, .. } => n.saturating_add(super::store::scalars(value)),
+            _ => n,
+        });
+        self.hold(at, held)?;
+        self.run.store.heap.reserve(held);
+        if let Some(Some(state)) = self.run.objects.get_mut(index as usize) {
+            state.held = held;
+        }
         Ok(Value::Protected(index))
+    }
+
+    /// Release the protected objects and file objects of a scope that has
+    /// ended, and those their states declare: the storage they hold is
+    /// given back and their indexes are free for reuse. No value names them
+    /// afterwards: neither kind is the type of an element, of a designated
+    /// object or of a function result (LRM 4.2.1, 5.3.1, 5.4.1), and an
+    /// object of a protected type is no target of an assignment (LRM
+    /// 10.6.2.1).
+    fn release_owned(&mut self, mut owns: Vec<Value>) {
+        while let Some(v) = owns.pop() {
+            match v {
+                Value::Protected(i) => {
+                    let Some(state) = self.run.objects.get_mut(i as usize).and_then(Option::take)
+                    else {
+                        continue;
+                    };
+                    self.run.store.heap.unreserve(state.held);
+                    owns.extend(state.owns);
+                    self.run.free_objects.push(i);
+                }
+                Value::File(f) => self.release_file(f, true),
+                _ => {}
+            }
+        }
     }
 
     /// A call of a method of a protected type (LRM 5.6.2): through the name

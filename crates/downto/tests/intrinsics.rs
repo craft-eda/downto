@@ -999,7 +999,9 @@ end package;
 /// An intrinsic that declines gives back what it charged, so the body
 /// that answers instead runs from the same count of steps: shifting a
 /// STD_ULOGIC_VECTOR of 2 elements by 2,147,483,645, which the intrinsic
-/// leaves to the body, 950,000 times gives the same result both ways.
+/// leaves to the body, 900,000 times gives the value both ways, within
+/// the limit on steps: without the refund the intrinsic run would reach
+/// the limit.
 #[test]
 fn a_declined_intrinsic_gives_back_its_charge() {
     let text = "library ieee;
@@ -1022,9 +1024,13 @@ library ieee;
 use ieee.std_logic_1164.all;
 use work.g_shift.all;
 package g_use is
-  constant r : std_ulogic_vector(1 downto 0) := spin(950000);
+  constant r : std_ulogic_vector(1 downto 0) := spin(900000);
 end package;
 ";
     let files = vec![("g_shift.vhd".to_owned(), "work".to_owned(), text.to_owned())];
-    both(&files, false).unwrap_or_else(|e| panic!("{e}"));
+    let (text, _, _) = both(&files, false).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        text.contains("constant work.g_use.r = \"00\" (1 downto 0)"),
+        "{text}"
+    );
 }

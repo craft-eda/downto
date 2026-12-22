@@ -74,8 +74,9 @@ pub struct EvalUnit {
     pub path: Arc<str>,
     pub lines: Vec<String>,
     /// The effects of evaluating declarations of the unit, by the path of
-    /// the declaration, in the order the declarations are evaluated.
-    pub effects: Vec<(String, eval::Effect)>,
+    /// the declaration, in the order the declarations are evaluated; each
+    /// list is shared with the evaluated values, not copied.
+    pub effects: Vec<(String, Arc<[eval::Effect]>)>,
     pub metrics: EvalMetrics,
 }
 
@@ -241,6 +242,8 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                     }
                 }
                 let (file, ast, key) = crate::infer::split(arena);
+                let effects_of: BTreeMap<DeclId, &Arc<[eval::Effect]>> =
+                    values.effects.iter().map(|(d, l)| (*d, l)).collect();
                 let table = resolve::table_query(db, file, ast, key);
                 for (i, v) in values.decls.iter().enumerate() {
                     let Some(k) = table.key(DeclId(i as u32)) else {
@@ -318,11 +321,11 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                         // What evaluating the declaration wrote, recorded and
                         // never performed.
                         let d = DeclId(i as u32);
-                        for (_, list) in values.effects.iter().filter(|(x, _)| *x == d) {
+                        if let Some(list) = effects_of.get(&d) {
                             for fx in list.iter() {
                                 lines.push(format!("  effect: {}", effect_text(fx)));
-                                effects.push((printer.path(k), fx.clone()));
                             }
+                            effects.push((printer.path(k), Arc::clone(list)));
                         }
                     }
                 }

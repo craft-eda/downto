@@ -14,7 +14,7 @@ use super::direct::{Ev, parse_real};
 use super::interp::Place;
 use super::literal;
 use super::ops::{Fault, code};
-use super::store::{Effect, FileState, Mode, latin1};
+use super::store::{EFFECTS, Effect, FileState, Mode, latin1};
 use super::subtype::Sub;
 use super::value::{ArrayData, ArrayVal, Bounds, Dir, Value};
 use super::{Stop, Why};
@@ -290,8 +290,11 @@ pub(super) fn real_fixed(x: f64, digits: usize) -> Option<String> {
     if !x.is_finite() {
         return None;
     }
+    #[cfg(test)]
+    LONGEST.with(|c| c.set(c.get().max(digits)));
     let s = format!("{x:.digits$}");
-    // A value that rounds to zero has no sign (LRM 5.7).
+    // LRM 5.7 does not settle the sign of a negative value that rounds to
+    // zero; it is written with none.
     Some(match s.strip_prefix('-') {
         Some(t) if t.bytes().all(|c| c == b'0' || c == b'.') => t.to_owned(),
         _ => s,
@@ -344,12 +347,44 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
     a
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The longest text padding or a fixed-point REAL has formed on this
+    /// thread, in characters: what a test bounds.
+    pub(crate) static LONGEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What a READ may look at, from the front of its line.
+#[derive(Clone, Copy)]
+enum Window {
+    /// At most this many characters.
+    Chars(usize),
+    /// This many runs of whitespace each followed by a run of other
+    /// characters.
+    Tokens(usize),
+    /// Whitespace, then at most this many other characters.
+    Word(usize),
+}
+
+/// Consumed characters at the front of a line are removed once there are
+/// at least this many and at least as many as remain.
+const SETTLE: usize = 64;
+
+/// The length of `len` characters in a field of `field` characters (LRM
+/// 16.4): what padding them allocates, charged before it is done.
+fn padded(len: usize, field: i64) -> u64 {
+    (len as u64).max(u64::try_from(field).unwrap_or(0))
+}
+
 /// `text` in a field of `field` characters, padded with spaces on the left
-/// when `right`, else on the right (LRM 16.4, JUSTIFY).
+/// when `right`, else on the right (LRM 16.4, JUSTIFY). The caller has
+/// charged [`padded`] first.
 fn justify(text: &mut Vec<u8>, right: bool, field: i64) {
     let pad = usize::try_from(field)
         .unwrap_or(0)
         .saturating_sub(text.len());
+    #[cfg(test)]
+    LONGEST.with(|c| c.set(c.get().max(text.len() + pad)));
     if pad == 0 {
         return;
     }
@@ -482,8 +517,13 @@ impl Ev<'_> {
             Native::Justify => {
                 let mut text = self.chars(&args[0].value)?;
                 let right = args[1].value.int() == Some(0);
-                justify(&mut text, right, args[2].value.int().unwrap_or(0));
-                Ok(Some(self.string_value(e, &text)?))
+                let field = args[2].value.int().unwrap_or(0);
+                // The result is charged before it is padded.
+                let n = padded(text.len(), field);
+                self.charge(e, n)?;
+                self.allocate(e, u128::from(n))?;
+                justify(&mut text, right, field);
+                Ok(Some(self.string_made(&text)?))
             }
             // The resolution limit is the primary unit of TIME (LRM 5.2.4.2,
             // 16.3).
@@ -494,17 +534,13 @@ impl Ev<'_> {
                 self.writeline(e, args, n == Native::Tee).map(|()| None)
             }
             Native::Write(t) => {
-                let mut text = self.write_text(e, t, args)?;
-                let right = args[2].value.int() == Some(0);
-                justify(&mut text, right, args[3].value.int().unwrap_or(0));
-                self.append(e, &args[0], &text).map(|()| None)
+                let text = self.write_text(e, t, args)?;
+                self.write_field(e, args, text).map(|()| None)
             }
             Native::WriteDigits(bits) => {
                 let v = self.bits(&args[1].value)?;
-                let mut text = radix_digits(&v, bits as usize);
-                let right = args[2].value.int() == Some(0);
-                justify(&mut text, right, args[3].value.int().unwrap_or(0));
-                self.append(e, &args[0], &text).map(|()| None)
+                let text = radix_digits(&v, bits as usize);
+                self.write_field(e, args, text).map(|()| None)
             }
             // The FORMAT of TO_STRING is not evaluated in this slice.
             Native::WriteFormat => Err(Stop::NotStatic(Why::Unsupported)),
@@ -541,9 +577,15 @@ impl Ev<'_> {
         }
     }
 
-    /// A STRING value with index range 1 to the length of `text`.
+    /// A STRING value with index range 1 to the length of `text`, counted
+    /// against the limit on array elements.
     fn string_value(&mut self, at: ExprId, text: &[u8]) -> R<Value> {
         self.allocate(at, text.len() as u128)?;
+        self.string_made(text)
+    }
+
+    /// A STRING value of `text`, already counted.
+    fn string_made(&mut self, text: &[u8]) -> R<Value> {
         let a = self.string_sub()?;
         let data = ArrayData::pack(
             a.element.packing(),
@@ -567,14 +609,27 @@ impl Ev<'_> {
         }
     }
 
-    /// Append `text` to the line the variable `l` designates (LRM 16.4).
-    /// The line grows in place, so appending one character at a time takes
-    /// time linear in the length of the line; a null line becomes a new
-    /// one. Either way the line has index range 1 to its length.
-    fn append(&mut self, at: ExprId, l: &Arg, text: &[u8]) -> R<()> {
-        self.charge(at, text.len() as u64)?;
-        self.hold(at, text.len() as u64)?;
+    /// WRITE of `text` to the line of `args[0]` in the field JUSTIFIED and
+    /// FIELD give (LRM 16.4): the padded text is charged and held before
+    /// it is padded.
+    fn write_field(&mut self, e: ExprId, args: &[Arg], mut text: Vec<u8>) -> R<()> {
+        let right = args[2].value.int() == Some(0);
+        let field = args[3].value.int().unwrap_or(0);
+        let n = padded(text.len(), field);
+        self.charge(e, n)?;
+        self.hold(e, n)?;
+        justify(&mut text, right, field);
+        self.append_held(e, &args[0], &text)
+    }
+
+    /// Append `text`, already charged and held, to the line the variable
+    /// `l` designates (LRM 16.4). The line grows in place, so appending one
+    /// character at a time takes time linear in the length of the line; a
+    /// null line becomes a new one. Either way the line has index range 1
+    /// to its length.
+    fn append_held(&mut self, at: ExprId, l: &Arg, text: &[u8]) -> R<()> {
         if let Value::Access(Some(p)) = l.value {
+            self.run.store.heap.settle(p);
             let a = self.string_sub()?;
             let Some(obj) = self
                 .run
@@ -610,11 +665,99 @@ impl Ev<'_> {
         self.put(l, Value::Access(Some(p)))
     }
 
+    /// The front of the line `l` designates that a READ may look at, as
+    /// [`Window`] selects it: one character past what the READ can
+    /// consume, so a READ takes the same characters from the window as
+    /// from the whole line. The window is charged, so a READ costs what it
+    /// looks at, not the length of the line.
+    fn window(&mut self, at: ExprId, l: &Arg, w: Window) -> R<Vec<u8>> {
+        let p = match l.value {
+            Value::Access(None) => {
+                self.charge(at, 1)?;
+                return Ok(Vec::new());
+            }
+            Value::Access(Some(p)) => p,
+            _ => return Err(Stop::NotStatic(Why::Typing)),
+        };
+        let obj = match self.run.store.heap.get(Some(p)) {
+            Ok(o) => o,
+            Err(b) => return self.bad_access(l.at, b),
+        };
+        let Value::Array(a) = &obj.value else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let data = &a.data;
+        let at_ = |i: usize| -> u8 {
+            match data.bytes() {
+                Some(b) => b[i],
+                None => data.get(i).int().unwrap_or(0) as u8,
+            }
+        };
+        let (from, end) = (obj.front, data.len());
+        let mut i = from;
+        match w {
+            Window::Chars(n) => i = i.saturating_add(n).min(end),
+            Window::Tokens(k) => {
+                for _ in 0..k {
+                    while i < end && blank(at_(i)) {
+                        i += 1;
+                    }
+                    while i < end && !blank(at_(i)) {
+                        i += 1;
+                    }
+                }
+            }
+            Window::Word(n) => {
+                while i < end && blank(at_(i)) {
+                    i += 1;
+                }
+                let stop = i.saturating_add(n).min(end);
+                while i < stop && !blank(at_(i)) {
+                    i += 1;
+                }
+            }
+        }
+        let to = (i + 1).min(end);
+        let text: Vec<u8> = (from..to).map(at_).collect();
+        self.charge(at, text.len() as u64 + 1)?;
+        Ok(text)
+    }
+
+    /// Remove the first `n` characters of the line `l` designates, which a
+    /// READ has consumed. The characters are only marked consumed, and
+    /// removed once they are at least as many as those left, so reading a
+    /// line from the front takes time linear in its length.
+    fn consume(&mut self, l: &Arg, n: usize) -> R<()> {
+        if n == 0 {
+            return Ok(());
+        }
+        let Value::Access(Some(p)) = l.value else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let a = self.string_sub()?;
+        let heap = &mut self.run.store.heap;
+        let Ok(obj) = heap.get_mut(Some(p)) else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let Value::Array(arr) = &obj.value else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let total = arr.data.len();
+        obj.front = (obj.front + n).min(total);
+        let left = total - obj.front;
+        obj.sub = Sub::constrained(&a, vec![Bounds::new(1, Dir::To, left as i64)]);
+        let settle = obj.front >= SETTLE && obj.front >= left;
+        heap.resize(p, left as u64);
+        if settle {
+            heap.settle(p);
+        }
+        Ok(())
+    }
+
     /// Make the line the variable `l` designates `text`, in place when the
-    /// line exists.
+    /// line exists. The caller has charged and counted `text`.
     fn set_line(&mut self, at: ExprId, l: &Arg, text: &[u8]) -> R<()> {
-        self.charge(at, text.len() as u64)?;
-        let v = self.string_value(at, text)?;
+        let v = self.string_made(text)?;
         let a = self.string_sub()?;
         let sub = Sub::constrained(&a, vec![Bounds::new(1, Dir::To, text.len() as i64)]);
         match l.value {
@@ -743,14 +886,13 @@ impl Ev<'_> {
         e: ExprId,
         args: &[Arg],
         good: bool,
-        line: &[u8],
         got: Option<(Value, usize)>,
         what: &str,
     ) -> R<()> {
         match got {
             Some((v, n)) => {
                 self.put(&args[1], v)?;
-                self.set_line(e, &args[0], &line[n..])?;
+                self.consume(&args[0], n)?;
                 if good {
                     self.put(&args[2], Value::boolean(true))?;
                 }
@@ -762,8 +904,13 @@ impl Ev<'_> {
     }
 
     fn read_text(&mut self, e: ExprId, t: Text, good: bool, args: &[Arg]) -> R<()> {
-        let line = self.line(args[0].at, &args[0].value)?;
-        self.charge(e, line.len() as u64)?;
+        let window = match t {
+            Text::Character => Window::Chars(1),
+            Text::String => Window::Chars(args[1].value.array().map_or(0, ArrayVal::len)),
+            Text::Time => Window::Tokens(2),
+            _ => Window::Tokens(1),
+        };
+        let line = self.window(e, &args[0], window)?;
         let lead = match t {
             Text::Character | Text::String => 0,
             _ => skip_blanks(&line),
@@ -840,7 +987,7 @@ impl Ev<'_> {
             Text::Time => "a TIME",
         };
         let got = got.map(|(v, n)| (v, lead + n));
-        self.finish_read(e, args, good, &line, got, what)
+        self.finish_read(e, args, good, got, what)
     }
 
     /// A physical literal of TIME at the start of `s`: an optional abstract
@@ -886,12 +1033,11 @@ impl Ev<'_> {
     /// next whitespace or VALUE'LENGTH of them. The elements of VALUE to
     /// the right of those read keep their values.
     fn sread(&mut self, e: ExprId, args: &[Arg]) -> R<()> {
-        let line = self.line(args[0].at, &args[0].value)?;
-        self.charge(e, line.len() as u64)?;
-        let lead = skip_blanks(&line);
         let Some(a) = args[1].value.array() else {
             return Err(Stop::NotStatic(Why::Typing));
         };
+        let line = self.window(e, &args[0], Window::Word(a.len()))?;
+        let lead = skip_blanks(&line);
         let taken: Vec<u8> = line[lead..]
             .iter()
             .copied()
@@ -905,13 +1051,12 @@ impl Ev<'_> {
         let v = Value::array1(a.dims[0], data);
         self.put(&args[1], v)?;
         self.put(&args[2], Value::Int(taken.len() as i64))?;
-        self.set_line(e, &args[0], &line[lead + taken.len()..])
+        self.consume(&args[0], lead + taken.len())
     }
 
     /// OREAD or HREAD (LRM 16.4).
     fn read_digits(&mut self, e: ExprId, bits: u32, good: bool, args: &[Arg]) -> R<()> {
-        let line = self.line(args[0].at, &args[0].value)?;
-        self.charge(e, line.len() as u64)?;
+        let line = self.window(e, &args[0], Window::Tokens(1))?;
         let lead = skip_blanks(&line);
         let Some(a) = args[1].value.array() else {
             return Err(Stop::NotStatic(Why::Typing));
@@ -942,7 +1087,7 @@ impl Ev<'_> {
         } else {
             "hexadecimal digits"
         };
-        self.finish_read(e, args, good, &line, got, what)
+        self.finish_read(e, args, good, got, what)
     }
 
     // ---------------------------------------------------------------
@@ -972,24 +1117,61 @@ impl Ev<'_> {
         self.run.store.io.files.get(f as usize)?.mode
     }
 
-    /// A new file object, not open.
-    pub(super) fn new_file(&mut self) -> Value {
-        let io = &mut self.run.store.io;
-        io.files.push(FileState {
+    /// A new file object, not open, declared at `at`: it holds one element
+    /// of storage until its scope ends.
+    pub(super) fn new_file(&mut self, at: ExprId) -> R<Value> {
+        self.hold(at, 1)?;
+        self.run.store.heap.reserve(1);
+        let state = FileState {
             name: Arc::from(""),
             mode: None,
             data: Arc::from(Vec::new()),
             pos: 0,
-        });
-        Value::File((io.files.len() - 1) as u32)
+            held: 1,
+        };
+        let io = &mut self.run.store.io;
+        let f = match io.free.pop() {
+            Some(f) => {
+                io.files[f as usize] = state;
+                f
+            }
+            None => {
+                io.files.push(state);
+                (io.files.len() - 1) as u32
+            }
+        };
+        Ok(Value::File(f))
     }
 
-    /// FILE_OPEN of file object `f` (LRM 5.5.2): the status, by position
-    /// of FILE_OPEN_STATUS. A file opened for reading is one the host
-    /// supplied, or one this evaluation wrote; any other is left to
-    /// elaboration.
-    fn open(&mut self, f: u32, name: &[u8], kind: i64) -> R<i64> {
-        if self.file_mode(f).is_some() || f == OUTPUT {
+    /// Close file object `f` and give back the storage its contents held;
+    /// with `end`, its scope has ended and the object is free for reuse.
+    pub(super) fn release_file(&mut self, f: u32, end: bool) {
+        let Some(s) = self.run.store.io.files.get_mut(f as usize) else {
+            return;
+        };
+        let keep = u64::from(!end);
+        let given = s.held.saturating_sub(keep);
+        s.held = keep.min(s.held);
+        s.mode = None;
+        s.data = Arc::from(Vec::new());
+        s.pos = 0;
+        self.run.store.heap.unreserve(given);
+        if end {
+            self.run.store.io.free.push(f);
+        }
+    }
+
+    /// FILE_OPEN at `at` of file object `f` (LRM 5.5.2): the status, by
+    /// position of FILE_OPEN_STATUS. A file opened for reading is one the
+    /// host supplied, or one this evaluation wrote; any other is left to
+    /// elaboration. A copy of what the evaluation wrote is held against
+    /// the storage limit while the file is open.
+    fn open(&mut self, at: ExprId, f: u32, name: &[u8], kind: i64) -> R<i64> {
+        // OUTPUT is opened by the elaboration of the design (LRM 16.4).
+        if f == OUTPUT {
+            return Err(Stop::NotStatic(Why::File));
+        }
+        if self.file_mode(f).is_some() {
             // STATUS_ERROR.
             return Ok(1);
         }
@@ -999,63 +1181,97 @@ impl Ev<'_> {
             1 => Mode::Write,
             _ => Mode::Append,
         };
+        let mut held = 0;
         let data: Arc<[u8]> = match mode {
             Mode::Read => match self.run.store.io.written.get(&name) {
-                Some(Some(w)) => w.as_slice().into(),
+                Some(Some(w)) => {
+                    held = w.len() as u64;
+                    self.hold(at, held)?;
+                    let Some(Some(w)) = self.run.store.io.written.get(&name) else {
+                        return Err(Stop::NotStatic(Why::File));
+                    };
+                    w.as_slice().into()
+                }
                 Some(None) => return Err(Stop::NotStatic(Why::File)),
+                // A supplied file is shared, not copied.
                 None => match self.project.virtual_files(self.db).get(&name) {
                     Some(d) => d.clone(),
                     None => return Err(Stop::NotStatic(Why::File)),
                 },
             },
             Mode::Write => {
+                self.effect(at, 0, || Effect::Open {
+                    file: name.clone(),
+                    append: false,
+                })?;
                 self.run
                     .store
                     .io
                     .written
                     .insert(name.clone(), Some(Vec::new()));
-                self.run.store.io.effects.push(Effect::Open {
-                    file: name.clone(),
-                    append: false,
-                });
                 Arc::from(Vec::new())
             }
             Mode::Append => {
                 if !self.run.store.io.written.contains_key(&name) {
-                    let known = self
-                        .project
-                        .virtual_files(self.db)
-                        .get(&name)
-                        .map(|d| d.to_vec());
-                    self.run.store.io.written.insert(name.clone(), known);
+                    let known = self.project.virtual_files(self.db).get(&name).cloned();
+                    let n = known.as_ref().map_or(0, |d| d.len() as u64);
+                    // The copy that later lines extend stays with the
+                    // effects.
+                    self.hold(at, n)?;
+                    self.run.store.heap.reserve(n);
+                    self.run
+                        .store
+                        .io
+                        .written
+                        .insert(name.clone(), known.map(|d| d.to_vec()));
                 }
-                self.run.store.io.effects.push(Effect::Open {
+                self.effect(at, 0, || Effect::Open {
                     file: name.clone(),
                     append: true,
-                });
+                })?;
                 Arc::from(Vec::new())
             }
         };
+        self.run.store.heap.reserve(held);
         let s = &mut self.run.store.io.files[f as usize];
         s.name = name;
         s.mode = Some(mode);
         s.data = data;
         s.pos = 0;
+        s.held = s.held.saturating_add(held);
         Ok(0)
     }
 
-    /// The file object declared by a file declaration of a body, opened
-    /// when the declaration has file open information (LRM 6.4.2.5,
-    /// 14.4.2.5).
+    /// Collect effect `fx` of a call at `at`, whose text holds `text`
+    /// elements: a step and an element of storage for the effect, and
+    /// its text, charged before it is kept (LRM 16.4). At most
+    /// [`EFFECTS`] are collected.
+    fn effect(&mut self, at: ExprId, text: usize, fx: impl FnOnce() -> Effect) -> R<()> {
+        let n = (text as u64).saturating_add(1);
+        self.charge(at, n)?;
+        if self.run.store.io.effects.len() >= EFFECTS {
+            return self.limit(at, format!("more than {EFFECTS} effects"));
+        }
+        self.hold(at, n)?;
+        self.run.store.heap.reserve(n);
+        let fx = fx();
+        self.run.store.io.effects.push(fx);
+        Ok(())
+    }
+
+    /// The file object declared by a file declaration of a body, at its
+    /// subtype indication `at`, opened when the declaration has file open
+    /// information (LRM 6.4.2.5, 14.4.2.5).
     pub(super) fn file_decl(
         &mut self,
+        at: ExprId,
         open_kind: Option<ExprId>,
         name: Option<ExprId>,
     ) -> R<Value> {
-        let f = self.new_file();
         let Some(n) = name else {
-            return Ok(f);
+            return self.new_file(at);
         };
+        let f = self.new_file(at)?;
         let kind = match open_kind {
             Some(k) => self.expr_in(k, None)?.int().unwrap_or(0),
             None => 0,
@@ -1065,33 +1281,42 @@ impl Ev<'_> {
         let Value::File(i) = f else {
             return Err(Stop::NotStatic(Why::Typing));
         };
-        let status = self.open(i, &text, kind)?;
+        let status = self.open(n, i, &text, kind)?;
         if status != 0 {
             return self.file_fault(n, format!("FILE_OPEN of \"{}\" fails", latin1(&text)));
         }
         Ok(f)
     }
 
-    /// Record `text`, a line written to file object `f`.
-    fn emit_line(&mut self, f: u32, text: &[u8]) {
+    /// Record `text`, a line written at `at` to file object `f`: an effect,
+    /// and the contents a later READ_MODE open of the file reads, each
+    /// held against the storage limit.
+    fn emit_line(&mut self, at: ExprId, f: u32, text: &[u8]) -> R<()> {
         let file: Arc<str> = if f == OUTPUT {
             STD_OUTPUT.into()
         } else {
             self.run.store.io.files[f as usize].name.clone()
         };
-        if let Some(Some(w)) = self.run.store.io.written.get_mut(&file) {
-            w.extend_from_slice(text);
-            w.push(b'\n');
-        }
-        self.run.store.io.effects.push(Effect::Line {
-            file,
+        self.effect(at, text.len(), || Effect::Line {
+            file: file.clone(),
             text: latin1(text),
-        });
+        })?;
+        if let Some(Some(_)) = self.run.store.io.written.get(&file) {
+            let n = text.len() as u64 + 1;
+            self.hold(at, n)?;
+            self.run.store.heap.reserve(n);
+            if let Some(Some(w)) = self.run.store.io.written.get_mut(&file) {
+                w.extend_from_slice(text);
+                w.push(b'\n');
+            }
+        }
+        Ok(())
     }
 
-    /// READLINE (LRM 16.4): the next line of the file, without its end;
-    /// a line ends at LF, and a CR right before the LF belongs to the end
-    /// of the line.
+    /// READLINE (LRM 16.4): the next line of the file, without its end. A
+    /// line ends at LF, a CR right before the LF belonging to the end, or
+    /// at the end of the file, where a last CR is part of the line: 16.4
+    /// leaves the form of a line end to the implementation.
     fn readline(&mut self, e: ExprId, args: &[Arg]) -> R<()> {
         let Value::File(f) = args[0].value else {
             return Err(Stop::NotStatic(Why::Typing));
@@ -1110,13 +1335,15 @@ impl Ev<'_> {
         }
         let rest = &s.data[s.pos..];
         let (len, next) = match rest.iter().position(|c| *c == b'\n') {
+            Some(i) if i > 0 && rest[i - 1] == b'\r' => (i - 1, i + 1),
             Some(i) => (i, i + 1),
             None => (rest.len(), rest.len()),
         };
-        let mut text = rest[..len].to_vec();
-        if text.last() == Some(&b'\r') {
-            text.pop();
-        }
+        // The line is charged before it is copied.
+        self.charge(e, next as u64 + 1)?;
+        self.allocate(e, len as u128)?;
+        let s = &self.run.store.io.files[f as usize];
+        let text = s.data[s.pos..s.pos + len].to_vec();
         self.run.store.io.files[f as usize].pos += next;
         self.set_line(e, &args[1], &text)
     }
@@ -1137,10 +1364,9 @@ impl Ev<'_> {
             );
         }
         let text = self.line(args[1].at, &args[1].value)?;
-        self.charge(e, text.len() as u64)?;
-        self.emit_line(f, &text);
+        self.emit_line(e, f, &text)?;
         if tee {
-            self.emit_line(OUTPUT, &text);
+            self.emit_line(e, OUTPUT, &text)?;
         }
         self.set_line(e, &args[1], &[])
     }
@@ -1197,7 +1423,7 @@ impl Ev<'_> {
                 let f = file_at(&args, 0)?;
                 let name = self.chars(&args[1].value)?;
                 let kind = args[2].value.int().unwrap_or(0);
-                if self.open(f, &name, kind)? != 0 {
+                if self.open(args[1].at, f, &name, kind)? != 0 {
                     return self.file_fault(
                         args[1].at,
                         format!(
@@ -1212,14 +1438,16 @@ impl Ev<'_> {
                 let f = file_at(&args, 1)?;
                 let name = self.chars(&args[2].value)?;
                 let kind = args[3].value.int().unwrap_or(0);
-                let status = self.open(f, &name, kind)?;
+                let status = self.open(args[2].at, f, &name, kind)?;
                 self.put(&args[0], Value::Int(status))
             }
             ("file_close", 1) => {
                 let f = file_at(&args, 0)?;
-                if let Some(s) = self.run.store.io.files.get_mut(f as usize) {
-                    s.mode = None;
+                // OUTPUT is closed by the design, not by an evaluated call.
+                if f == OUTPUT {
+                    return Err(Stop::NotStatic(Why::File));
                 }
+                self.release_file(f, false);
                 Ok(())
             }
             ("flush", 1) => {
@@ -1328,6 +1556,16 @@ impl Ev<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    /// The hook of [`LONGEST`] sees the padded text.
+    #[test]
+    fn the_padding_hook_sees_what_is_formed() {
+        LONGEST.with(|c| c.set(0));
+        let mut text = b"a".to_vec();
+        justify(&mut text, true, 5);
+        assert_eq!(LONGEST.with(Cell::get), 5);
+    }
 
     #[test]
     fn standard_form() {

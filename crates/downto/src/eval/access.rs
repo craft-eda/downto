@@ -4,8 +4,8 @@
 //! The objects allocators create live in the storage of the evaluation of
 //! one declaration ([`super::store`]). Dereferencing the null value is an
 //! error (LRM 8.1). An access value kept after DEALLOCATE of its object
-//! designates storage the language calls invalid (LRM 5.4.3, note); using
-//! it is reported as an error too, since its value is not defined.
+//! designates storage the language calls invalid (LRM 5.4.3, note); a use
+//! of it defers the evaluation with reason `dangling` and no diagnostic.
 use super::direct::Ev;
 use super::ops::{Fault, code};
 use super::store::{Bad, HEAP, scalars};
@@ -30,8 +30,23 @@ impl Ev<'_> {
         let Value::Access(p) = v else {
             return Err(Stop::NotStatic(Why::Typing));
         };
+        if let Some(p) = p {
+            self.run.store.heap.settle(*p);
+        }
         match self.run.store.heap.get(*p) {
             Ok(o) => Ok((o.value.clone(), o.sub.clone())),
+            Err(b) => self.bad_access(at, b),
+        }
+    }
+
+    /// The subtype of the object access value `v` designates, read at
+    /// `at`, without settling a line READ has consumed from.
+    pub(super) fn designated_subtype(&mut self, at: ExprId, v: &Value) -> R<Sub> {
+        let Value::Access(p) = v else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        match self.run.store.heap.get(*p) {
+            Ok(o) => Ok(o.sub.clone()),
             Err(b) => self.bad_access(at, b),
         }
     }
@@ -147,8 +162,9 @@ impl Ev<'_> {
         Ok(Value::Access(Some(p)))
     }
 
-    /// Charge `n` more scalar elements held by allocated objects, before
-    /// they are created, against [`HEAP`].
+    /// Charge `n` more scalar elements held by allocated objects, protected
+    /// and file objects or effects, before they are created, against
+    /// [`HEAP`].
     pub(super) fn hold(&mut self, at: ExprId, n: u64) -> R<()> {
         if self.run.store.heap.fits(n) {
             return Ok(());
@@ -158,7 +174,7 @@ impl Ev<'_> {
             Fault::new(
                 code::LIMIT,
                 format!(
-                    "evaluation stopped: objects created by allocators would hold more than {HEAP} scalar elements"
+                    "evaluation stopped: allocated objects, protected and file objects and effects would hold more than {HEAP} scalar elements"
                 ),
             ),
             Severity::Warning,

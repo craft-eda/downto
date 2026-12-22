@@ -28,6 +28,8 @@ pub(crate) use intrinsic::in_own_package;
 pub(crate) use intrinsic::table::lookup as intrinsic_of;
 mod literal;
 mod native;
+#[cfg(test)]
+pub(crate) use native::LONGEST as PADDED_LONGEST;
 pub mod ops;
 mod store;
 pub mod subtype;

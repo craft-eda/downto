@@ -2303,14 +2303,14 @@ impl<'a> Ev<'a> {
                 return Err(Stop::NotStatic(Why::Typing));
             };
             let v = self.expr_in(prefix, None)?;
-            return Ok(self.designated(prefix, &v)?.1);
+            return self.designated_subtype(prefix, &v);
         }
         let s = self.prefix_sub_of(p)?;
         if let Sub::Other(ty) = &s
             && self.class_of(ty) == Some(ty::Class::Access)
         {
             let v = self.expr_in(p, None)?;
-            return Ok(self.designated(p, &v)?.1);
+            return self.designated_subtype(p, &v);
         }
         Ok(s)
     }
