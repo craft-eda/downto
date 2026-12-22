@@ -1,0 +1,331 @@
+//! Evaluation in the environment of an instance being elaborated (LRM
+//! 14.3, 14.4).
+//!
+//! Static evaluation leaves every value that depends on a generic deferred
+//! (`generic`). Elaboration knows the value of each generic of an instance,
+//! so it evaluates those declarations again in an environment that maps each
+//! generic, and each declaration already elaborated with it, to its value.
+//! The evaluator reads that environment before anything else. Declarations
+//! whose static value does not depend on a generic keep their static value:
+//! they are neither evaluated nor reported again, so an error that static
+//! evaluation found is reported once, by the eval stage.
+use super::direct::{Cx, Ev, Own, Slot};
+use super::subtype::Sub;
+use super::value::Value;
+use super::{DeclVal, Issue, Stop, Why, arena_values};
+use crate::db::{Db, Project};
+use crate::hir::{DeclId, Expr, ExprId};
+use crate::infer::Via;
+use crate::ir::FastMap;
+use crate::resolve::{Arena, DeclKey};
+use std::rc::Rc;
+
+type R<T> = Result<T, Stop>;
+
+/// The values elaboration has given the generics of one instance and the
+/// declarations that depend on them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Env {
+    pub(crate) decls: FastMap<DeclKey, DeclVal>,
+    /// The subtype each object alias of a signal views its object with
+    /// (LRM 6.6.2 c), for an alias named as a port actual.
+    pub(crate) aliases: FastMap<DeclKey, Sub>,
+}
+
+/// The subtype `view` with each index range it leaves open taken from the
+/// object `object`, at every level of arrays and records: how an
+/// interface object takes the ranges its declaration leaves undefined
+/// from its actual (LRM 5.3.2.2 e 1 and e 3), and how an alias with a
+/// subtype indication views its object (6.6.2 c 2).
+pub(crate) fn fill(view: &Sub, object: &Sub) -> Sub {
+    match (view, object) {
+        (Sub::Array(v), Sub::Array(o)) => {
+            let bounds = match (&v.bounds, &o.bounds) {
+                (Some(b), _) => Some(b.clone()),
+                (None, Some(b)) if b.len() == v.index.len() => Some(b.clone()),
+                (None, _) => None,
+            };
+            let element = fill(&v.element, &o.element);
+            if bounds == v.bounds && element == v.element {
+                return view.clone();
+            }
+            Sub::Array(std::sync::Arc::new(super::subtype::ArraySub {
+                name: None,
+                ty: v.ty.clone(),
+                index: v.index.clone(),
+                bounds,
+                element,
+            }))
+        }
+        (Sub::Record(v), Sub::Record(o)) if v.fields.len() == o.fields.len() => {
+            let fields: Vec<_> = v
+                .fields
+                .iter()
+                .zip(&o.fields)
+                .map(|((n, x), (_, y))| (n.clone(), fill(x, y)))
+                .collect();
+            if fields == v.fields {
+                return view.clone();
+            }
+            Sub::Record(std::sync::Arc::new(super::subtype::RecordSub {
+                name: None,
+                ty: v.ty.clone(),
+                fields,
+            }))
+        }
+        _ => view.clone(),
+    }
+}
+
+/// Whether a static value is one that elaboration must compute again: one
+/// that waits for the value of a generic, or for an attribute of an object
+/// whose subtype an instance fixes, such as the index range of an
+/// unconstrained port (LRM 5.3.2.2 e).
+pub(crate) fn needs_instance(v: &DeclVal) -> bool {
+    let waits = |s: &Stop| matches!(s, Stop::NotStatic(Why::Generic | Why::Attribute));
+    match v {
+        DeclVal::Constant(Err(s))
+        | DeclVal::Subtype(Err(s))
+        | DeclVal::Object(Err(s))
+        | DeclVal::Unit(Err(s)) => waits(s),
+        _ => false,
+    }
+}
+
+/// The contexts of the arenas an elaboration evaluates, built once each
+/// and shared by the evaluators of every instance of one query.
+#[derive(Default)]
+pub(crate) struct Contexts {
+    cxs: FastMap<Arena, Rc<Cx>>,
+}
+
+impl Contexts {
+    fn get(&mut self, db: &dyn Db, project: Project, arena: Arena) -> Rc<Cx> {
+        self.cxs
+            .entry(arena)
+            .or_insert_with(|| Rc::new(Cx::new(db, project, arena)))
+            .clone()
+    }
+}
+
+impl<'a> Ev<'a> {
+    /// An evaluator of `arena` in the environment `env` of an instance.
+    /// The declarations of the arena whose static value does not wait for a
+    /// generic start with that value.
+    pub(crate) fn elaborating(
+        db: &'a dyn Db,
+        project: Project,
+        arena: Arena,
+        env: Rc<Env>,
+        contexts: &mut Contexts,
+    ) -> Self {
+        let cx = contexts.get(db, project, arena);
+        let values = arena_values(db, project, arena);
+        let n = cx.tree().decls.len();
+        let slots = (0..n)
+            .map(|i| match values.decls.get(i) {
+                Some(v) if !needs_instance(v) => Slot::Done(v.clone()),
+                _ => Slot::Todo,
+            })
+            .collect();
+        let mut ev = Self::with_cx(db, project, cx, Own::Lazy(slots));
+        ev.replace_env(Some(env));
+        ev
+    }
+
+    /// Give declaration `key` its elaborated value, as each generic and
+    /// port of an instance is elaborated in turn (LRM 14.3.2, 14.3.4).
+    pub(crate) fn bind_instance(&mut self, key: DeclKey, v: DeclVal) {
+        let mut env = self.env.take().unwrap_or_default();
+        if Rc::strong_count(&env) > 1 {
+            self.db.note_steps("elab environment copy", env.decls.len());
+        }
+        Rc::make_mut(&mut env).decls.insert(key, v);
+        self.replace_env(Some(env));
+    }
+
+    /// Give the object alias `key` the subtype it views its signal with.
+    pub(crate) fn bind_alias(&mut self, key: DeclKey, sub: Sub) {
+        let mut env = self.env.take().unwrap_or_default();
+        if Rc::strong_count(&env) > 1 {
+            self.db.note_steps("elab environment copy", env.decls.len());
+        }
+        Rc::make_mut(&mut env).aliases.insert(key, sub);
+        self.replace_env(Some(env));
+    }
+
+    /// The subtype an object alias of a signal views it with (LRM 6.6.2
+    /// c): without a subtype indication, that of the object, slice or
+    /// element its name denotes; with a composite one, the indication's
+    /// index ranges where it defines them and the object's elsewhere; with
+    /// a scalar one, the indication's. None when the name denotes no
+    /// signal, as for an alias of a constant, whose value is checked as an
+    /// expression.
+    pub(crate) fn alias_view(&mut self, subtype: Option<ExprId>, target: ExprId) -> R<Option<Sub>> {
+        let Some(object) = self.actual_sub(target)? else {
+            return Ok(None);
+        };
+        let Some(s) = subtype else {
+            return Ok(Some(object));
+        };
+        let view = self.indication(s)?;
+        Ok(Some(match view {
+            Sub::Scalar(_) => view,
+            _ => fill(&view, &object),
+        }))
+    }
+
+    /// The elaborated declaration `d` of the evaluator's arena.
+    pub(crate) fn decl(&mut self, d: DeclId) -> DeclVal {
+        self.own_decl(d)
+    }
+
+    /// The issues found since the last call.
+    pub(crate) fn take_issues(&mut self) -> Vec<Issue> {
+        std::mem::take(&mut self.issues)
+    }
+
+    /// The value a host gives a generic of subtype `sub` as text: a
+    /// scalar as `'VALUE` reads it (LRM 16.2.2), a one-dimensional array of
+    /// a character type as the characters of the text. None when the text
+    /// is no value of the type.
+    pub(crate) fn host_value(&mut self, text: &str, sub: &Sub) -> R<Option<Value>> {
+        match sub {
+            Sub::Scalar(s) => {
+                let v = self.parse_value(text, &s.ty)?;
+                // The host form of a physical value may omit the space
+                // between the number and the unit, as in `10ns`.
+                let t = text.trim();
+                match t.find(|c: char| c.is_ascii_alphabetic()) {
+                    Some(i)
+                        if v.is_none()
+                            && i > 0
+                            && t[..i].ends_with(|c: char| c.is_ascii_digit()) =>
+                    {
+                        self.parse_value(&format!("{} {}", &t[..i], &t[i..]), &s.ty)
+                    }
+                    _ => Ok(v),
+                }
+            }
+            Sub::Array(a) if a.index.len() == 1 => {
+                let Sub::Scalar(el) = &a.element else {
+                    return Err(Stop::NotStatic(Why::Unsupported));
+                };
+                let info = self.info(&el.ty)?;
+                let mut items = Vec::with_capacity(text.len());
+                for c in text.chars() {
+                    let lit = crate::base::Name::character(&format!("'{c}'"));
+                    match info.position(&lit) {
+                        Some(p) => items.push(Value::Int(i64::from(p))),
+                        None => return Ok(None),
+                    }
+                }
+                // The bounds a string literal of these characters has:
+                // from the left bound of the index subtype, in its
+                // direction (LRM 9.3.2, 9.3.3.3).
+                let index = &a.index[0];
+                let left = match index.range.left {
+                    super::Num::I(i) => i,
+                    super::Num::R(_) => return Err(Stop::NotStatic(Why::Unsupported)),
+                };
+                let base = self.info(&index.ty)?.base;
+                let Ok(b) = super::ops::positional(left, index.range.dir, items.len(), base) else {
+                    return Ok(None);
+                };
+                let dims = vec![b];
+                Ok(Some(super::ops::array(super::value::ArrayVal {
+                    dims,
+                    data: super::value::ArrayData::pack(a.element.packing(), items),
+                })))
+            }
+            _ => Err(Stop::NotStatic(Why::Unsupported)),
+        }
+    }
+
+    /// The subtype of the object a port actual names (LRM 5.3.2.2 e): a
+    /// signal or port, an element or a slice of one. An expression has the
+    /// subtype of its value, given by [`Ev::convert_to`] instead.
+    pub(crate) fn actual_sub(&mut self, e: ExprId) -> R<Option<Sub>> {
+        let via = match self.fact(e) {
+            Some(t) => t.via.clone(),
+            None => return Err(self.untyped(e)),
+        };
+        match (self.expr(e), via) {
+            (Expr::Paren(x), _) => self.actual_sub(x),
+            (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {
+                let Some(k) = self.decl_of(e) else {
+                    return Ok(None);
+                };
+                if let Some(s) = self.env.as_ref().and_then(|env| env.aliases.get(&k)) {
+                    return Ok(Some(s.clone()));
+                }
+                // A constant is an expression, whose value is checked.
+                match self.decl_val(&k) {
+                    DeclVal::Object(s) => s.map(Some),
+                    DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
+                    _ => Ok(None),
+                }
+            }
+            (Expr::Selected { prefix, suffix, .. }, Via::Element(name)) => {
+                let _ = suffix;
+                match self.actual_sub(prefix)? {
+                    Some(Sub::Record(r)) => Ok(r.field(&name).map(|i| r.fields[i].1.clone())),
+                    _ => Ok(None),
+                }
+            }
+            // Each index value must belong to the prefix's index range
+            // (LRM 8.4).
+            (Expr::Apply { prefix, args }, Via::Index) => match self.actual_sub(prefix)? {
+                Some(Sub::Array(a)) if args.len() == a.index.len() => {
+                    if let Some(dims) = &a.bounds {
+                        for (i, (arg, b)) in args.iter().zip(dims.clone()).enumerate() {
+                            let crate::hir::Actual::Expr(x) = arg.actual else {
+                                continue;
+                            };
+                            let v = match self.expr_in(x, None) {
+                                Ok(v) => v.int(),
+                                Err(Stop::Failed) => return Err(Stop::Failed),
+                                Err(_) => None,
+                            };
+                            if let Some(v) = v
+                                && !b.contains(v)
+                            {
+                                return self.index_fault(prefix, x, i, v, b);
+                            }
+                        }
+                    }
+                    Ok(Some(a.element.clone()))
+                }
+                _ => Ok(None),
+            },
+            // A slice has the bounds of its discrete range, which must
+            // have the prefix's direction and, unless null, lie in its
+            // index range (LRM 8.5).
+            (Expr::Apply { prefix, args }, Via::Slice) => {
+                let Some(Sub::Array(a)) = self.actual_sub(prefix)? else {
+                    return Ok(None);
+                };
+                let [arg] = args.as_slice() else {
+                    return Ok(None);
+                };
+                let crate::hir::Actual::Expr(r) = arg.actual else {
+                    return Ok(None);
+                };
+                let (range, _) = self.range(r)?;
+                let Some(s) = range.bounds() else {
+                    return Ok(None);
+                };
+                if let Some([b]) = a.bounds.as_deref() {
+                    self.slice_in(r, *b, s)?;
+                }
+                Ok(Some(Sub::constrained(&a, vec![s])))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether typing typed `e`; an actual it deferred has no value here.
+    pub(crate) fn is_typed(&self, e: ExprId) -> bool {
+        self.fact(e).is_some()
+    }
+}

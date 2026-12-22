@@ -418,9 +418,9 @@ fn count(m: &mut EvalMetrics, c: &Result<Const, Stop>) {
 }
 
 /// Prints values with the names of their types.
-struct Printer<'a> {
-    db: &'a dyn Db,
-    project: Project,
+pub(crate) struct Printer<'a> {
+    pub(crate) db: &'a dyn Db,
+    pub(crate) project: Project,
 }
 
 impl Printer<'_> {
@@ -430,14 +430,14 @@ impl Printer<'_> {
             .map_or(text.clone(), |(p, _)| p.to_owned())
     }
 
-    fn literals(&self, ty: &Ty) -> Vec<crate::base::Name> {
+    pub(crate) fn literals(&self, ty: &Ty) -> Vec<crate::base::Name> {
         match ty::type_def(self.db, self.project, ty).map(|d| d.kind) {
             Some(TypeKind::Enumeration { literals }) => literals,
             _ => Vec::new(),
         }
     }
 
-    fn primary(&self, ty: &Ty) -> String {
+    pub(crate) fn primary(&self, ty: &Ty) -> String {
         match ty::type_def(self.db, self.project, ty).map(|d| d.kind) {
             Some(TypeKind::Physical { units }) => {
                 units.first().map(ToString::to_string).unwrap_or_default()
@@ -446,7 +446,7 @@ impl Printer<'_> {
         }
     }
 
-    fn scalar(&self, v: &Value, ty: &Ty, kind: Kind) -> String {
+    pub(crate) fn scalar(&self, v: &Value, ty: &Ty, kind: Kind) -> String {
         match (kind, v) {
             (Kind::Enum(_), Value::Int(i)) => self
                 .literals(ty)
@@ -462,7 +462,7 @@ impl Printer<'_> {
     /// A value: a scalar as a literal, an array of a character type as a
     /// string, other arrays as a parenthesized list, followed by the index
     /// ranges.
-    fn value(&self, v: &Value, sub: &Sub) -> String {
+    pub(crate) fn value(&self, v: &Value, sub: &Sub) -> String {
         match (sub, v) {
             (Sub::Scalar(s), _) => self.scalar(v, &s.ty, s.kind),
             (Sub::Array(a), Value::Array(x)) => {

@@ -23,11 +23,16 @@
 //! `<` NVC only, `>` GHDL only, then totals. Differences are reported, not
 //! judged: the standard decides, and the comparison does not fail on them.
 //! A design whose manifest names one tool is extracted with that tool only.
+//! Then downto elaborates the same top in process ([`downto`]), writes
+//! `downto.facts`, and compares its facts with each tool's outside the
+//! constructs it leaves pending: `downto/TOOL` lines with the same marks,
+//! `=` lines left out, and totals.
 //! Exits 2 on a usage error, 1 if a tool fails to produce its outputs.
 //!
 //! `TIMEOUT` sets the per-command wall-clock limit in seconds (default 120).
 //! A tool whose version differs from the pin is an error unless
 //! `ALLOW_UNPINNED=1`.
+mod downto;
 mod facts;
 mod ghdl;
 mod nvc;
@@ -150,6 +155,41 @@ pub fn main(args: &[String]) -> i32 {
             ));
         }
         _ => {}
+    }
+    // downto's facts against each tool's, outside the constructs downto
+    // leaves to later slices.
+    match downto::facts(design, top) {
+        Ok((ours, pending, errors)) => {
+            let _ = std::fs::write(
+                out_dir.join("downto.facts"),
+                ours.lines()
+                    .into_iter()
+                    .chain(pending.iter().map(|p| format!("pending {p}")))
+                    .map(|l| format!("{l}\n"))
+                    .collect::<String>(),
+            );
+            for (tool, theirs) in &results {
+                let mut theirs = theirs.clone();
+                let skipped = theirs.remove_paths(|p| downto::under(&pending, p));
+                let c = facts::compare(&ours, &theirs);
+                for line in c.lines.iter().filter(|l| !l.starts_with('=')) {
+                    sink.outln(format!("downto/{tool} {line}"));
+                }
+                sink.outln(format!(
+                    "# downto/{tool}: same {} unknown {} differ {} downto-only {} {tool}-only {} pending {skipped} ({} pending constructs, {errors} errors)",
+                    c.same,
+                    c.unknown,
+                    c.differ,
+                    c.first_only,
+                    c.second_only,
+                    pending.len()
+                ));
+            }
+        }
+        Err(e) => {
+            sink.outln(format!("# downto: {e}"));
+            status = 1;
+        }
     }
     status
 }

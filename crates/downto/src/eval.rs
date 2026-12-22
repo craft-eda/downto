@@ -18,6 +18,7 @@ mod aggregate;
 #[cfg(test)]
 pub(crate) mod agree;
 mod direct;
+mod env;
 mod interp;
 mod intrinsic;
 #[cfg(test)]
@@ -34,6 +35,7 @@ pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
 pub(crate) use direct::Ev;
+pub(crate) use env::{Contexts, Env, fill, needs_instance};
 
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{BodyKey, DeclId, ExprId, StmtId};
