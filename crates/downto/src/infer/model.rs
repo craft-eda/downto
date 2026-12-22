@@ -167,6 +167,9 @@ pub struct Inferred {
     /// Diagnostics at a declaration of another arena: a formal of a block
     /// header whose block statement has no map for it.
     pub key_issues: Vec<KeyIssue>,
+    /// The places that require a static expression and get one, for the
+    /// literal classification of strict mode (decision 0033).
+    pub static_needs: Vec<super::strict::StaticNeed>,
 }
 
 /// An offset-free diagnostic at a declaration named by its key.

@@ -130,8 +130,10 @@ pub(crate) struct Cx {
     /// error (DT0319, DT0316): their aggregates have no value.
     pub(super) bad_aggregates: crate::base::FastSet<ExprId>,
     /// Expressions, ranges and subtypes that typing reported as not static
-    /// enough for their place (DT0386, LRM 9.4): they are not evaluated
-    /// there, so the evaluator reports nothing about them.
+    /// enough for their place (DT0386, LRM 9.4), and default expressions
+    /// of interface objects that cannot have one (DT0389, LRM 6.5.2): they
+    /// are not evaluated there, so the evaluator reports nothing about them
+    /// and a call that omits such an actual is deferred.
     pub(super) not_static: crate::base::FastSet<ExprId>,
 }
 
@@ -161,7 +163,9 @@ impl Cx {
         let not_static = infer
             .issues
             .iter()
-            .filter(|i| i.code == crate::infer::code::NOT_STATIC)
+            .filter(|i| {
+                i.code == crate::infer::code::NOT_STATIC || i.code == crate::infer::code::DEFAULT
+            })
             .map(|i| i.expr)
             .collect();
         let (file, ast, key) = crate::infer::split(arena);

@@ -16,26 +16,28 @@
 //!   itself; the associations of a multidimensional aggregate are
 //!   subaggregates of the next dimension, or string literals for the last.
 //!
-//! Three forms both reference tools accept are accepted as deliberate
-//! deviations from the text (decision 0020); a strict conformance mode may
-//! flag them:
+//! Two forms are deviations from the text (decisions 0020 and 0033): they
+//! are typed and evaluated in every mode, and reported with codes of the
+//! deviation table, which strict mode turns into errors:
 //!
 //! - an aggregate given as a positional element of an array of composites
 //!   fits both the element type and the type of the aggregate (9.3.3.3), so
 //!   the text leaves two interpretations and rejects it (9.3.3.1, 12.5 d,
-//!   12.5); it is typed as an element;
-//! - an aggregate with others as the element of another aggregate is in no
-//!   context of the exhaustive list of 9.3.3.3, whose item k covers only
-//!   subaggregates of multidimensional arrays; it is not reported;
-//! - an aggregate with others as the default of a subprogram parameter of a
-//!   fully constrained subtype is rejected by items b and c of 9.3.3.3,
-//!   which name only port and generic defaults, and permitted under item a
-//!   when the default is read as the actual (9.3.4, 10.7); it is not
-//!   reported.
+//!   12.5); it is typed as an element (DT0900);
+//! - an aggregate with others as the value of an element association of
+//!   another aggregate is in no context of the exhaustive list of 9.3.3.3,
+//!   whose item k covers only subaggregates of multidimensional arrays
+//!   (DT0901).
+//!
+//! An aggregate with others as the default of a subprogram parameter of a
+//! fully constrained subtype is not reported: items b and c of 9.3.3.3
+//! name only port and generic defaults, but item a covers it when the
+//! default is the actual, as 9.3.4 and 10.7 say it is, so the text is open.
 use super::code;
 use super::engine::{Engine, Want};
 use super::model::{Deferral, Fact, Via};
 use crate::base::Name;
+use crate::base::strict;
 use crate::hir::{
     BodyId, Choice, Constraint, DeclId, DeclKind, ElementAssoc, Expr, ExprId, ItemTree, ListKind,
     Literal, ObjectClass, StmtKind, Values, Waveform, Waveforms,
@@ -187,12 +189,18 @@ impl Engine<'_> {
         }
         let as_element = self.accepts(&s, element);
         let as_whole = whole.is_some_and(|w| self.accepts(&s, w));
+        let mut nested = false;
         let want = match (as_element, as_whole, whole) {
             (false, true, Some(w)) => w.clone(),
             // A value that fits both only through a wildcard: an aggregate
-            // in an array of composites. Both tools take it as an element
-            // (LRM 9.3.3.3 allows either; 12.5 d gives no unique type).
-            (true, true, _) if s.tys.is_empty() => element.clone(),
+            // in an array of composites. LRM 9.3.3.3 allows either type,
+            // and its own type must come from the context alone (9.3.3.1,
+            // 12.5 d), so the text leaves two interpretations (12.5). It is
+            // typed as an element, a deviation (decision 0033).
+            (true, true, _) if s.tys.is_empty() => {
+                nested = true;
+                element.clone()
+            }
             (true, true, _) => {
                 self.defer_tree(v, Deferral::Context);
                 return;
@@ -200,6 +208,20 @@ impl Engine<'_> {
             _ => element.clone(),
         };
         self.check(v, &Want::Ty(want));
+        if nested
+            && matches!(
+                self.out.facts.get(v.0 as usize),
+                Some(Fact::Typed(t)) if t.via == Via::Value
+            )
+        {
+            self.deviation(
+                strict::NESTED_AGGREGATE,
+                v,
+                "an aggregate given by position or by a discrete range choice in an aggregate of a one-dimensional array of composites may be of the element type or of the type of the outer aggregate, so its type is not determined by its context (LRM 9.3.3.1, 9.3.3.3, 12.5)"
+                    .to_owned(),
+            );
+        }
+        self.element_others(v);
     }
 
     /// A subaggregate of the array type `t` for index position `dim`, or a
@@ -433,6 +455,7 @@ impl Engine<'_> {
             return;
         }
         self.check(v, &Want::Ty(t.clone()));
+        self.element_others(v);
     }
 
     /// A simple name as a choice of an array aggregate, which name
@@ -629,6 +652,20 @@ impl Engine<'_> {
     /// aggregate or the first of its subaggregates that has one is
     /// reported.
     fn others_without_range(&mut self, e: ExprId, why: &str) {
+        if let Some(x) = self.others_at(e) {
+            self.issue(
+                code::AGGREGATE,
+                x,
+                format!(
+                    "the index range of an aggregate with others is not determined here: {why}"
+                ),
+            );
+        }
+    }
+
+    /// The typed aggregate `e`, or the first of its subaggregates, that has
+    /// an others choice.
+    fn others_at(&mut self, e: ExprId) -> Option<ExprId> {
         let mut stack = vec![e];
         while let Some(x) = stack.pop() {
             let Expr::Aggregate(list) = self.expr(x) else {
@@ -645,14 +682,7 @@ impl Engine<'_> {
                     .as_ref()
                     .is_some_and(|c| c.contains(&Choice::Others))
             }) {
-                self.issue(
-                    code::AGGREGATE,
-                    x,
-                    format!(
-                        "the index range of an aggregate with others is not determined here: {why}"
-                    ),
-                );
-                return;
+                return Some(x);
             }
             for a in list.iter().rev() {
                 if matches!(
@@ -662,6 +692,25 @@ impl Engine<'_> {
                     stack.push(a.value);
                 }
             }
+        }
+        None
+    }
+
+    /// The value `v` of an element association of an aggregate, once
+    /// typed: an aggregate with others there, or in one of its
+    /// subaggregates, stands in no context of the exhaustive list of LRM
+    /// 9.3.3.3 a to k, whose item k admits subaggregates only. Accepted as
+    /// a deviation (decision 0033).
+    fn element_others(&mut self, v: ExprId) {
+        if matches!(self.expr(v), Expr::Aggregate(_))
+            && let Some(x) = self.others_at(v)
+        {
+            self.deviation(
+                strict::ELEMENT_OTHERS,
+                x,
+                "an aggregate with others as the value of an element association of another aggregate is in no context that determines its index range (LRM 9.3.3.3)"
+                    .to_owned(),
+            );
         }
     }
 

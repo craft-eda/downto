@@ -727,7 +727,12 @@ fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
     let (mut clean, mut noisy) = (0, Vec::new());
     let mut cascades = Vec::new();
     for case in cases_at(Stage::Bind) {
-        let report = reject_session(&case.files).resolve(false);
+        let report = {
+            // A defect that is a deviation is diagnosed in strict mode only.
+            let mut s = reject_session(&case.files);
+            s.set_strict(case.strict);
+            s.resolve(false)
+        };
         let line = case.defect_line;
         let lines: Vec<(&str, usize)> = std::iter::once((case.defect_path.as_str(), line))
             .chain(case.sites.iter().map(|(p, l)| (p.as_str(), *l)))

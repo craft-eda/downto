@@ -75,6 +75,11 @@ pub struct Project {
     pub files: Arc<[SourceFile]>,
     #[returns(clone)]
     pub options: Options,
+    /// Strict mode: report every deviation of the table in
+    /// [`crate::base::strict`] as an error. Only the reports read it, so
+    /// changing it recomputes no other query.
+    #[returns(copy)]
+    pub strict: bool,
 }
 
 /// Syntax of one file revision. Compared by identity, so every edit counts

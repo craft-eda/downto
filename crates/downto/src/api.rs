@@ -168,6 +168,8 @@ impl Default for Database {
                 .ingredient::<crate::infer::call_rules_query>()
                 .ingredient::<crate::infer::stat_decl_query>()
                 .ingredient::<crate::infer::stat_res_query>()
+                .ingredient::<crate::infer::stat_decl_lit_query>()
+                .ingredient::<crate::infer::strict_static_query>()
                 .ingredient::<crate::ir::subprogram_body_query>()
                 .ingredient::<crate::ir::subprogram_bodies_query>()
                 .ingredient::<crate::ir::ir_body_query>()
@@ -213,7 +215,12 @@ impl Default for Session {
                 .new(&db)
             })
             .collect();
-        let project = Project::new(&db, bundled.iter().copied().collect(), Options::default());
+        let project = Project::new(
+            &db,
+            bundled.iter().copied().collect(),
+            Options::default(),
+            false,
+        );
         Self {
             db,
             files: BTreeMap::new(),
@@ -290,6 +297,32 @@ impl Session {
         if self.project.options(&self.db) != options {
             self.project.set_options(&mut self.db).to(options);
             self.sync_files();
+        }
+    }
+
+    /// Choose strict mode (decision 0033): every deviation from the literal
+    /// text that the table of [`crate::base::strict::TABLE`] lists is then
+    /// reported as an error with its code; outside strict mode each is
+    /// accepted silently or reported as a warning, as its row says. The
+    /// mode only adds diagnostics or raises warnings of the table to
+    /// errors: types, values, resolutions and the other facts are the same
+    /// in both modes, and changing it recomputes no query but the reports.
+    pub fn set_strict(&mut self, strict: bool) {
+        if self.project.strict(&self.db) != strict {
+            self.project.set_strict(&mut self.db).to(strict);
+        }
+    }
+
+    /// Whether strict mode is on.
+    pub fn strict(&self) -> bool {
+        self.project.strict(&self.db)
+    }
+
+    /// Give the deviations of a report the severity of the session's mode.
+    fn mode(&self, lists: &mut [&mut Vec<(Arc<str>, Diagnostic)>]) {
+        let strict = self.strict();
+        for list in lists {
+            crate::base::strict::apply(list, strict);
         }
     }
 
@@ -534,7 +567,9 @@ impl Session {
     /// the units of the bundled standard libraries are resolved too; their
     /// diagnostics go to [`BindReport::bundled`].
     pub fn resolve(&self, bundled: bool) -> BindReport {
-        ty::bind_report(&self.db, self.project, bundled)
+        let mut r = ty::bind_report(&self.db, self.project, bundled);
+        self.mode(&mut [&mut r.diagnostics, &mut r.resolution, &mut r.bundled]);
+        r
     }
 
     /// The innermost name use of `file` whose designator covers `byte`.
@@ -584,14 +619,22 @@ impl Session {
     /// for it and the counts of typed and deferred expressions.
     pub fn exprs(&self, bundled: bool, probe: &[&str]) -> ExprsReport {
         let probe: Vec<Name> = probe.iter().map(|n| Name::new(n)).collect();
-        crate::infer::report(&self.db, self.project, bundled, &probe)
+        let mut r = crate::infer::report(&self.db, self.project, bundled, &probe);
+        self.mode_types(&mut r.types);
+        r
     }
 
     /// The static class (LRM 9.4) of every typed expression and of every
     /// constant, generic, alias, type and subtype of the host's units, as
     /// the lines of an expressions report.
     pub fn statics(&self) -> ExprsReport {
-        crate::infer::static_report(&self.db, self.project)
+        let mut r = crate::infer::static_report(&self.db, self.project);
+        self.mode_types(&mut r.types);
+        r
+    }
+
+    fn mode_types(&self, t: &mut TypesReport) {
+        self.mode(&mut [&mut t.diagnostics, &mut t.typing, &mut t.bundled]);
     }
 }
 
@@ -604,7 +647,9 @@ impl Session {
     /// stage up to evaluation. With `bundled`, the bundled units are
     /// evaluated too; their diagnostics go to the `bundled` list.
     pub fn eval(&self, bundled: bool) -> EvalReport {
-        crate::validate::report(&self.db, self.project, bundled)
+        let mut r = crate::validate::report(&self.db, self.project, bundled);
+        self.mode_types(&mut r.exprs.types);
+        r
     }
 
     /// Run the initial value of every constant evaluation evaluated once
