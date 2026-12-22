@@ -4,11 +4,12 @@
 -- record or an array of a resolved element subtype may have several. Two
 -- processes that drive disjoint parts of one signal are one source each
 -- of different scalars. The out port of an unbound component instance is
--- taken as no source, as elaborating the instance has no effect (14.5.4),
--- nor is an out port left open; a block port is a source of its actual
--- in the enclosing block, and a process inside drives the port. A port
--- associated with a longer actual is a source of the elements it matches
--- from the left only (6.5.7.1), so a process may drive the rest.
+-- a source, here the only one of its actual, and an out port left open is
+-- none; a block port is a source of its actual in the enclosing block,
+-- and a process inside drives the port. A port associated with a longer
+-- actual is a source of the elements it matches from the left only
+-- (6.5.7.1), so a process may drive the rest. A port of a generic type
+-- is resolved as the subtype of its actual (6.5.3).
 -- RUN: downto elab --top work.top t.vhd | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   port o : out bit
@@ -31,6 +32,16 @@
 -- CHECK-NEXT:   p: work.pair(a)
 -- CHECK-NEXT:     port q : out bit_vector(1 downto 0)
 -- CHECK-NEXT:     _p0: assignment
+-- CHECK-NEXT:       drives q
+-- CHECK-NEXT:   g: work.typed(a)
+-- CHECK-NEXT:     generic t : ?
+-- CHECK-NEXT:     port q : out wired
+-- CHECK-NEXT:     port z : in wired
+-- CHECK-NEXT:     _p0: assignment
+-- CHECK-NEXT:       sensitivity z
+-- CHECK-NEXT:       drives q
+-- CHECK-NEXT:     _p1: assignment
+-- CHECK-NEXT:       sensitivity z
 -- CHECK-NEXT:       drives q
 -- CHECK-NEXT:   gen(0): for generate
 -- CHECK-NEXT:     constant i : integer = 0
@@ -57,11 +68,9 @@
 -- CHECK-NEXT:   _p8: assignment
 -- CHECK-NEXT:     drives m.own
 -- CHECK-NEXT:   _p9: assignment
--- CHECK-NEXT:     drives kept
--- CHECK-NEXT:   _p10: assignment
 -- CHECK-NEXT:     sensitivity kept
 -- CHECK-NEXT:     drives o
--- CHECK-NEXT:   _p11: assignment
+-- CHECK-NEXT:   _p10: assignment
 -- CHECK-NEXT:     drives t3(0)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
@@ -92,6 +101,15 @@ end entity;
 architecture a of leaf is
 begin
   q <= '1';
+end architecture;
+entity typed is
+  generic (type t);
+  port (q : out t; z : in t);
+end entity;
+architecture a of typed is
+begin
+  q <= z;
+  q <= z;
 end architecture;
 entity pair is
   port (q : out bit_vector(1 downto 0));
@@ -128,7 +146,6 @@ begin
   m.joint <= '0';
   m.own <= '1';
   free : component missing port map (q => kept);
-  kept <= '1';
   o <= kept;
   b : block is
     port (bo : out bit);
@@ -138,6 +155,7 @@ begin
   end block;
   u : component leaf port map (q => open);
   p : entity work.pair port map (q => t3);
+  g : entity work.typed generic map (t => wired) port map (q => bus_line, z => '0');
   t3(0) <= '1';
   gen : for i in 0 to 1 generate
     halves_again : if i = 5 generate

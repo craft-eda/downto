@@ -14,6 +14,7 @@
 -- CHECK-NEXT:   signal clk : bit
 -- CHECK-NEXT:   signal a : bit_vector(7 downto 0)
 -- CHECK-NEXT:   signal b : bit_vector(7 downto 0)
+-- CHECK-NEXT:   signal e : bit_vector(7 downto 0)
 -- CHECK-NEXT:   signal c : bit_vector(3 downto 0)
 -- CHECK-NEXT:   m0: work.mid(rtl)
 -- CHECK-NEXT:     generic n : positive = 8
@@ -113,11 +114,11 @@ entity top is
 end entity;
 architecture rtl of top is
   signal clk : bit;
-  signal a, b : bit_vector(width - 1 downto 0);
+  signal a, b, e : bit_vector(width - 1 downto 0);
   signal c : bit_vector(3 downto 0);
 begin
   m0 : entity work.mid generic map (n => width) port map (clk, a, b);
-  m1 : entity work.mid generic map (n => width) port map (clk => clk, d => a, q => open);
+  m1 : entity work.mid generic map (n => width) port map (clk => clk, d => a, q => e);
   l0 : entity work.leaf generic map (w => 4, init => "1010") port map (clk => clk, d => a(5 downto 2), q => c);
   clk <= not clk after 5 ns;
 end architecture;

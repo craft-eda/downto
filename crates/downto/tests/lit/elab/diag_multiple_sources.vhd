@@ -3,9 +3,9 @@
 -- statements (14.7.2), a procedure called with a signal actual of an out
 -- formal among them, and the ports of mode out, inout, buffer or linkage
 -- of instances and blocks. The error is reported once per signal at its
--- declaration, naming the scalars that two sources share and two of the
--- sources, the second as a related note; the resolved field of a record
--- does not resolve its other fields.
+-- declaration, naming the first scalars that two sources share, how many
+-- sources they have and which, each noted where it is; the resolved field
+-- of a record does not resolve its other fields.
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal twice : bit
@@ -51,20 +51,27 @@
 -- CHECK-NEXT:     drives through_call
 -- CHECK-NEXT:   _p9: assignment
 -- CHECK-NEXT:     drives through_call
--- CHECK-NEXT: t.vhd:636..639: error[DT0458]: signal twice has two sources, process _p0 and process writer, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:948..1018: note: another source
--- CHECK-NEXT: t.vhd:660..682: error[DT0458]: signal overlap(4 downto 3) has two sources, process _p2 and process _p3, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:1055..1086: note: another source
--- CHECK-NEXT: t.vhd:697..702: error[DT0458]: signal m.own has two sources, process _p5 and process _p4, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:1089..1102: note: another source
--- CHECK-NEXT: t.vhd:720..742: error[DT0458]: signal wide(1) has two sources, instance u and process _p6, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:1179..1194: note: another source
--- CHECK-NEXT: t.vhd:766..769: error[DT0458]: signal from_block has two sources, block b and process _p7, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:1306..1324: note: another source
--- CHECK-NEXT: t.vhd:792..814: error[DT0458]: signal per_block(0) has two sources, process gen(0):_p0 and process gen(1):_p0, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:1362..1382: note: another source
--- CHECK-NEXT: t.vhd:840..843: error[DT0458]: signal through_call has two sources, process _p8 and process _p9, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:1422..1442: note: another source
+-- CHECK-NEXT: t.vhd:636..639: error[DT0458]: signal twice is not resolved and has 2 sources: process _p0 and process writer (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:932..945: note: a source
+-- CHECK-NEXT: t.vhd:948..1018: note: a source
+-- CHECK-NEXT: t.vhd:660..682: error[DT0458]: signal overlap(4 downto 3) is not resolved and has 2 sources: process _p2 and process _p3 (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:1021..1052: note: a source
+-- CHECK-NEXT: t.vhd:1055..1086: note: a source
+-- CHECK-NEXT: t.vhd:697..702: error[DT0458]: signal m.own is not resolved and has 2 sources: process _p5 and process _p4 (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:1105..1121: note: a source
+-- CHECK-NEXT: t.vhd:1089..1102: note: a source
+-- CHECK-NEXT: t.vhd:720..742: error[DT0458]: signal wide(1) is not resolved and has 2 sources: port q of instance u and process _p6 (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:1158..1174: note: a source
+-- CHECK-NEXT: t.vhd:1179..1194: note: a source
+-- CHECK-NEXT: t.vhd:766..769: error[DT0458]: signal from_block is not resolved and has 2 sources: port bo of block b and process _p7 (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:1255..1265: note: a source
+-- CHECK-NEXT: t.vhd:1306..1324: note: a source
+-- CHECK-NEXT: t.vhd:792..814: error[DT0458]: signal per_block(0) is not resolved and has 2 sources: process gen(0):_p0 and process gen(1):_p0 (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:1362..1382: note: a source
+-- CHECK-NEXT: t.vhd:1362..1382: note: a source
+-- CHECK-NEXT: t.vhd:840..843: error[DT0458]: signal through_call is not resolved and has 2 sources: process _p8 and process _p9 (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:1401..1419: note: a source
+-- CHECK-NEXT: t.vhd:1422..1442: note: a source
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package res is

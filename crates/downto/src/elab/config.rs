@@ -419,6 +419,7 @@ impl<'a> Elab<'a> {
             severity: Severity::Error,
             message,
             related: None,
+            more: Vec::new(),
         }
     }
 

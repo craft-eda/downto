@@ -42,7 +42,7 @@
 -- CHECK-NEXT:     sensitivity clk, a
 -- CHECK-NEXT:     drives b
 -- CHECK-NEXT:   every: process
--- CHECK-NEXT:     sensitivity all: a, b, clk
+-- CHECK-NEXT:     sensitivity all: clk, a, b
 -- CHECK-NEXT:     drives v(1)
 -- CHECK-NEXT:   waits: process
 -- CHECK-NEXT:     drives v(3 downto 2)

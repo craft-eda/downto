@@ -55,10 +55,13 @@
 -- CHECK-NEXT:     port q : out bit_vector(3 downto 0)
 -- CHECK-NEXT:     port e : in bit_vector(3 downto 0)
 -- CHECK-NEXT:     port r : in bit_vector(0 to 0)
--- CHECK-NEXT: t.vhd:345..367: error[DT0458]: signal s4 has two sources, instance ok_whole and instance bad_in, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:517..580: note: another source
--- CHECK-NEXT: t.vhd:383..405: error[DT0458]: signal s3 has two sources, instance bad_out and instance ok_slice, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:650..764: note: another source
+-- CHECK-NEXT: t.vhd:345..367: error[DT0458]: signal s4 is not resolved and has 2 sources: port q of instance ok_whole and port q of instance bad_in (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:501..503: note: a source
+-- CHECK-NEXT: t.vhd:567..569: note: a source
+-- CHECK-NEXT: t.vhd:383..405: error[DT0458]: signal s3 is not resolved and has 3 sources: port q of instance bad_out, port q of instance ok_slice and port q of instance long_slice (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:634..636: note: a source
+-- CHECK-NEXT: t.vhd:730..732: note: a source
+-- CHECK-NEXT: t.vhd:837..839: note: a source
 -- CHECK-NEXT: t.vhd:558..560: error[DT0433]: the actual of port d lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_in)
 -- CHECK-NEXT: t.vhd:634..636: error[DT0433]: the actual of port q lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_out)
 -- CHECK-NEXT: t.vhd:828..830: warning[DT0437]: port d has fewer elements than its actual: 3 elements in the port and 4 in its actual; index 0 of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:long_slice)

@@ -66,6 +66,7 @@ impl Elab<'_> {
                 self.limit
             ),
             related: None,
+            more: Vec::new(),
         });
     }
 
@@ -469,6 +470,7 @@ impl Elab<'_> {
             severity: Severity::Error,
             message,
             related: None,
+            more: Vec::new(),
         });
     }
 

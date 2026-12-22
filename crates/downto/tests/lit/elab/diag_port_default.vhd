@@ -45,8 +45,11 @@
 -- CHECK-NEXT:     port d : in bit_vector(2 downto 0)
 -- CHECK-NEXT:     port o : out integer range 0 to 3
 -- CHECK-NEXT: t.vhd:96..102: error[DT0401]: value of length 4 does not match the length 3 of bit_vector (in instance :top:bad_open)
--- CHECK-NEXT: t.vhd:508..528: error[DT0458]: signal n has two sources, instance ok_expr and instance ok_signal, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:712..784: note: another source
+-- CHECK-NEXT: t.vhd:508..528: error[DT0458]: signal n is not resolved and has 5 sources: port o of instance ok_expr, port o of instance ok_signal, port o of instance ok_inertial, port o of instance ok_out and 1 more (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:644..645: note: a source
+-- CHECK-NEXT: t.vhd:781..782: note: a source
+-- CHECK-NEXT: t.vhd:867..868: note: a source
+-- CHECK-NEXT: t.vhd:944..945: note: a source
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is

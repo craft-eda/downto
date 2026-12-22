@@ -309,6 +309,8 @@ pub struct ElabIssue {
     pub message: String,
     /// Where in a called body evaluation stopped.
     pub related: Option<(Arena, eval::Loc)>,
+    /// Further related places, each noted as the first one is.
+    pub more: Vec<(Arena, eval::Loc)>,
 }
 
 impl ElabIssue {
@@ -320,6 +322,7 @@ impl ElabIssue {
             severity: i.severity,
             message: i.message,
             related: i.related,
+            more: Vec::new(),
         }
     }
 
@@ -342,7 +345,7 @@ impl ElabIssue {
             format!("{} (in instance {path})", self.message),
         );
         d.severity = self.severity;
-        if let Some((at, loc)) = self.related {
+        for (at, loc) in self.related.iter().chain(&self.more).copied() {
             let m = source_map(db, at);
             let node = match loc {
                 eval::Loc::Expr(x) => m.expr_node(x),
@@ -356,7 +359,7 @@ impl ElabIssue {
                         range: s..e,
                     },
                     if self.code == code::MULTIPLE_SOURCES {
-                        "another source"
+                        "a source"
                     } else if self.severity == Severity::Warning
                         || crate::base::strict::row(self.code).is_some()
                     {

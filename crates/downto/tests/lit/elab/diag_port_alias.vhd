@@ -36,10 +36,13 @@
 -- CHECK-NEXT:     port o : out bit_vector(3 downto 0)
 -- CHECK-NEXT:     port u : in bit_vector(4 downto 0)
 -- CHECK-NEXT:     port i : in integer range 0 to 7
--- CHECK-NEXT: t.vhd:296..318: error[DT0458]: signal s5(2 downto 1) has two sources, instance ok_alias and instance bad_out, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:786..841: note: another source
--- CHECK-NEXT: t.vhd:334..356: error[DT0458]: signal s4 has two sources, instance ok_slice and instance bad_in, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:720..783: note: another source
+-- CHECK-NEXT: t.vhd:296..318: error[DT0458]: signal s5(2 downto 1) is not resolved and has 2 sources: port o of instance ok_alias and port o of instance bad_out (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:637..639: note: a source
+-- CHECK-NEXT: t.vhd:828..830: note: a source
+-- CHECK-NEXT: t.vhd:334..356: error[DT0458]: signal s4 is not resolved and has 3 sources: port o of instance ok_slice, port o of instance bad_in and port o of instance bad_scalar (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:696..698: note: a source
+-- CHECK-NEXT: t.vhd:770..772: note: a source
+-- CHECK-NEXT: t.vhd:889..891: note: a source
 -- CHECK-NEXT: t.vhd:761..763: error[DT0433]: the actual of port v lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_in)
 -- CHECK-NEXT: t.vhd:828..830: error[DT0433]: the actual of port o lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_out)
 -- CHECK-NEXT: t.vhd:907..909: error[DT0436]: the actual's subtype integer is incompatible with the subtype integer range 0 to 7 of in port i (LRM 14.3.5, 5.2.1) (in instance :top:bad_scalar)

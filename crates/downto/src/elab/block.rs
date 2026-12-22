@@ -24,7 +24,14 @@ use std::sync::Arc;
 pub enum Generic {
     /// A generic constant, or why its value is not known.
     Value(Result<Const, Stop>),
-    /// A generic type, subprogram or package: not elaborated in this slice.
+    /// A generic type: the subtype its actual denotes (LRM 6.5.3), with
+    /// how that subtype is resolved, for the sources of signals of the type.
+    Type {
+        sub: Sub,
+        res: super::drivers::TypeRes,
+    },
+    /// A generic subprogram or package, or a generic type whose actual is
+    /// not known: not elaborated.
     Other,
 }
 
@@ -321,6 +328,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     let mut items = Vec::new();
     let mut issues: Vec<ElabIssue> = Vec::new();
     let mut unknown_generics = 0;
+    let mut gtypes = Vec::new();
     let etree = hir::item_tree(db, h.entity);
     let (ef, ea, ek) = crate::infer::split(Arena::Unit(h.entity));
     let etable = resolve::table_query(db, ef, ea, ek);
@@ -340,8 +348,17 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
                 env.decls.insert(k.clone(), DeclVal::Constant(Err(*s)));
                 (": ?".to_owned(), Some(UNKNOWN.to_owned()))
             }
-            // A generic type, subprogram or package: no generic constant,
-            // so no fact (0030).
+            // A generic type denotes the subtype of its actual (LRM 6.5.3);
+            // it is no generic constant, so it has no fact (0030), and the
+            // dump shows no value.
+            Generic::Type { sub, res } => {
+                env.decls
+                    .insert(k.clone(), DeclVal::Subtype(Ok(sub.clone())));
+                gtypes.push((k.clone(), res.clone()));
+                (": ?".to_owned(), None)
+            }
+            // A generic subprogram or package: no generic constant, so no
+            // fact.
             Generic::Other => (": ?".to_owned(), None),
         };
         if fact.as_deref().is_none_or(|f| f == UNKNOWN) {
@@ -357,6 +374,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     }
     let edata = hir::decl_exprs(db, h.entity);
     let mut sigs = super::drivers::Signals::default();
+    sigs.types.extend(gtypes);
     for (k, s) in h.ports.iter() {
         env.decls.insert(k.clone(), DeclVal::Object(s.clone()));
         let at = etable
@@ -1210,7 +1228,7 @@ impl<'a> Elab<'a> {
             // (LRM 6.4.2.3).
             let up = match &st.kind {
                 StmtKind::Instance { port_map, .. } => {
-                    self.instance_sources(s, &label, &st.kind, &kind, port_map.as_deref())
+                    self.instance_sources(&label, &st.kind, &kind, port_map.as_deref())
                 }
                 _ => Vec::new(),
             };
@@ -1294,7 +1312,6 @@ impl<'a> Elab<'a> {
     /// design entity.
     fn instance_sources(
         &mut self,
-        s: StmtId,
         label: &Name,
         stmt: &StmtKind,
         kind: &ChildKind,
@@ -1303,9 +1320,10 @@ impl<'a> Elab<'a> {
         let Some(port_map) = port_map else {
             return Vec::new();
         };
-        // An instance that is not elaborated, or that is unbound and whose
-        // elaboration has no effect (LRM 14.5.4), associates nothing.
-        if !matches!(kind, ChildKind::Instance { .. }) {
+        // The ports of a component instance are sources whether it is bound
+        // or not (6.4.2.3); an instance not elaborated for a fault reported
+        // for it associates nothing.
+        if !matches!(kind, ChildKind::Instance { .. } | ChildKind::Unbound { .. }) {
             return Vec::new();
         }
         let formals = match (stmt, kind) {
@@ -1350,7 +1368,6 @@ impl<'a> Elab<'a> {
             })
             .collect();
         let mut links: FastMap<usize, Vec<super::drivers::Link>> = FastMap::default();
-        let mut by = None;
         for (i, a) in port_map.iter().enumerate() {
             let hir::Actual::Expr(x) = a.actual else {
                 continue;
@@ -1389,16 +1406,26 @@ impl<'a> Elab<'a> {
             {
                 hi = hi.min(p.lo + n);
             }
-            let who = *by.get_or_insert_with(|| {
-                self.sigs
-                    .who(format!("instance {}", process_path(&self.rel, label)))
-            });
+            // Each association element is a source of its own: two ports,
+            // or two parts of one, associated with one scalar are two
+            // sources of it (6.4.2.3).
+            // A part of a port is named with its association element.
+            let element = if whole {
+                String::new()
+            } else {
+                format!(", association {}", i + 1)
+            };
+            let who = self.sigs.who(format!(
+                "port {} of instance {}{element}",
+                super::walk::segment(&formals[j].0.name),
+                process_path(&self.rel, label)
+            ));
             self.sigs.source(
                 root,
                 base + p.lo,
                 base + hi,
                 who,
-                (self.carena, crate::eval::Loc::Stmt(s)),
+                (self.carena, crate::eval::Loc::Expr(x)),
             );
             if whole && !converted {
                 links.entry(j).or_default().push(super::drivers::Link {
@@ -1585,6 +1612,7 @@ impl<'a> Elab<'a> {
                     severity: Severity::Error,
                     message,
                     related: None,
+                    more: Vec::new(),
                 });
                 return ChildKind::Failed;
             }
@@ -1620,6 +1648,7 @@ impl<'a> Elab<'a> {
                     id.library, id.primary
                 ),
                 related: None,
+                more: Vec::new(),
             });
             return ChildKind::Failed;
         }
@@ -1719,12 +1748,25 @@ impl<'a> Elab<'a> {
             // The ports of the block of mode out, inout, buffer or linkage
             // are sources of the signals of the enclosing block their
             // actuals name (LRM 6.4.2.3), evaluated there (11.2).
-            block_links = self.block_links(label, region, port_map);
+            block_links = self.block_links(label, region, port_map, &h.ports);
             self.rel = format!("{outer_rel}:{}", super::walk::segment(label));
             let mut env = self.copy_env();
             for (k, g) in &h.generics {
                 let v = match g {
                     Generic::Value(v) => v.clone(),
+                    Generic::Type { sub, res } => {
+                        out.items.push(Item {
+                            kind: ItemKind::Generic,
+                            name: k.name.clone(),
+                            text: ": ?".to_owned(),
+                            fact: None,
+                            bounds: None,
+                        });
+                        env.decls
+                            .insert(k.clone(), DeclVal::Subtype(Ok(sub.clone())));
+                        self.sigs.types.insert(k.clone(), res.clone());
+                        continue;
+                    }
                     Generic::Other => Err(Stop::NotStatic(crate::eval::Why::Unsupported)),
                 };
                 let text = match &v {
@@ -1841,13 +1883,13 @@ impl<'a> Elab<'a> {
         label: &Name,
         region: RegionId,
         port_map: Option<&[hir::Assoc]>,
+        ports: &[(DeclKey, Result<Sub, Stop>)],
     ) -> FastMap<DeclKey, Vec<super::drivers::Link>> {
         let mut out: FastMap<DeclKey, Vec<super::drivers::Link>> = FastMap::default();
         let Some(port_map) = port_map else {
             return out;
         };
         let formals = self.port_formals(self.arch, region);
-        let mut by = None;
         for (i, a) in port_map.iter().enumerate() {
             let hir::Actual::Expr(x) = a.actual else {
                 continue;
@@ -1864,14 +1906,32 @@ impl<'a> Elab<'a> {
             let Some((root, base)) = self.sigs.find(&p.key) else {
                 continue;
             };
-            let who = *by.get_or_insert_with(|| {
-                self.sigs
-                    .who(format!("block {}", process_path(&self.rel, label)))
-            });
+            // A whole formal associated with an actual with more scalars
+            // is associated with those from the left (6.5.7.1).
+            let mut hi = p.hi;
+            if whole
+                && let Some(n) = ports
+                    .iter()
+                    .find(|(k, _)| *k == formals[j].0)
+                    .and_then(|(_, s)| s.as_ref().ok())
+                    .and_then(crate::eval::scalars)
+            {
+                hi = hi.min(p.lo + n);
+            }
+            let element = if whole {
+                String::new()
+            } else {
+                format!(", association {}", i + 1)
+            };
+            let who = self.sigs.who(format!(
+                "port {} of block {}{element}",
+                super::walk::segment(&formals[j].0.name),
+                process_path(&self.rel, label)
+            ));
             self.sigs.source(
                 root,
                 base + p.lo,
-                base + p.hi,
+                base + hi,
                 who,
                 (self.carena, crate::eval::Loc::Expr(x)),
             );

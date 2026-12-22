@@ -201,12 +201,16 @@ pub fn process_shape_query(
         // its parents are left out (11.3); its drivers are those of the
         // actuals the calls associate with them (4.2.2.3).
         an.skip_parameters = n > 0;
+        let from = all.len();
         for st in an.body.clone().stmts.iter() {
             an.drivers(&st.kind, &mut drivers);
             if want_all {
                 an.all_rule(&st.kind, &mut all);
             }
         }
+        // The names in the order of the text: expressions are numbered as
+        // they are written.
+        all[from..].sort_by_key(|l| l.expr);
         db.note_steps("process shape", an.body.stmts.len());
     }
     let sensitivity = match &body.sensitivity {

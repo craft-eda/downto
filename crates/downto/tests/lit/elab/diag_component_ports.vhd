@@ -22,8 +22,9 @@
 -- CHECK-NEXT: t.vhd:259..266: error[DT0436]: the actual's subtype integer is incompatible with the subtype natural of in port n (LRM 14.3.5, 5.2.1) (in instance :top:short)
 -- CHECK-NEXT: t.vhd:276..283: error[DT0436]: the subtype integer of out port o is incompatible with the actual's subtype natural (LRM 14.3.5, 5.2.1) (in instance :top:long)
 -- CHECK-NEXT: t.vhd:276..283: error[DT0436]: the subtype integer of out port o is incompatible with the actual's subtype natural (LRM 14.3.5, 5.2.1) (in instance :top:short)
--- CHECK-NEXT: t.vhd:353..360: error[DT0458]: signal k has two sources, instance short and instance long, and is not resolved (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:432..478: note: another source
+-- CHECK-NEXT: t.vhd:353..360: error[DT0458]: signal k is not resolved and has 2 sources: port o of instance short and port o of instance long (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:426..427: note: a source
+-- CHECK-NEXT: t.vhd:475..476: note: a source
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is

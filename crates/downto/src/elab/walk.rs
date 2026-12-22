@@ -312,6 +312,7 @@ impl<'a> Walk<'a> {
             severity: Severity::Error,
             message,
             related: None,
+            more: Vec::new(),
         };
         // A recursion can put very many instances beyond the depth limit,
         // each its own error; past a fixed number they are counted, and

@@ -22,6 +22,17 @@ use crate::ir::FastMap;
 use crate::resolve::{Arena, DeclKey};
 use crate::ty::{self, DeclTy, ResolutionInd, Subtype, TypeKind};
 
+/// How the subtype a generic type denotes is resolved (LRM 6.5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TypeRes {
+    /// As the type or subtype its actual names.
+    Mark(DeclKey),
+    /// By the resolution function of its actual subtype indication.
+    Resolved,
+    /// Not known: never an error.
+    Unknown,
+}
+
 /// One elaborated signal or port of the block.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Root {
@@ -84,6 +95,9 @@ pub(super) struct Signals {
     declared: Vec<(DeclKey, bool)>,
     /// The names of the processes and ports that are sources, by `by`.
     pub who: Vec<String>,
+    /// The generic types of the instance and its blocks, with how the
+    /// subtype each denotes is resolved.
+    pub types: FastMap<DeclKey, TypeRes>,
 }
 
 mod hir_expr {
@@ -191,8 +205,14 @@ impl Signals {
         }
     }
 
-    /// The first scalar with two sources of a root that is not resolved
+    /// The first scalars with two sources of a root that is not resolved
     /// there, as a diagnostic at the root's declaration.
+    ///
+    /// The sources of one process are merged into disjoint intervals, and
+    /// each association element is a source of its own, so two sources
+    /// that share a scalar are never of the same `by`: comparing each
+    /// source with the one before it that reaches farthest finds the first
+    /// shared scalar.
     fn check(
         &mut self,
         db: &dyn Db,
@@ -209,67 +229,69 @@ impl Signals {
         let r = &self.roots[root as usize];
         let sub = r.sub.clone()?;
         let mut resolution: Option<Option<Res>> = None;
-        // The two sources of different processes or ports that reach
-        // farthest so far.
-        let mut first: Option<usize> = None;
-        let mut second: Option<usize> = None;
+        // The source that reaches farthest so far.
+        let mut far: Option<usize> = None;
         for (i, s) in sources.iter().enumerate() {
-            let other = match (first, second) {
-                (Some(f), _) if sources[f].by != s.by && sources[f].hi > s.lo => Some(f),
-                (_, Some(g)) if sources[g].by != s.by && sources[g].hi > s.lo => Some(g),
-                _ => None,
-            };
-            if let Some(o) = other {
+            if let Some(f) = far
+                && sources[f].hi > s.lo
+                && sources[f].by != s.by
+            {
                 let lo = s.lo;
-                let hi = s.hi.min(sources[o].hi);
-                let res = resolution.get_or_insert_with(|| resolution_of(db, project, &r.key));
+                let hi = s.hi.min(sources[f].hi);
+                let res = resolution
+                    .get_or_insert_with(|| resolution_of(db, project, &self.types, &r.key));
                 if let Some(res) = res
                     && resolved(res, &sub, lo, hi) == Some(false)
                 {
-                    return Some(self.report(show, root, &sub, &sources[o], s, (lo, hi)));
+                    return Some(self.report(show, root, &sub, &sources, (lo, hi)));
                 }
             }
-            // Keep the farthest reaching source, and the farthest reaching
-            // one of another process or port.
-            match first {
-                None => first = Some(i),
-                Some(f) if s.hi > sources[f].hi => {
-                    if sources[f].by != s.by {
-                        second = Some(f);
-                    } else if second.is_some_and(|g| sources[g].by == s.by) {
-                        second = None;
-                    }
-                    first = Some(i);
-                }
-                Some(f) => {
-                    if sources[f].by != s.by && second.is_none_or(|g| s.hi > sources[g].hi) {
-                        second = Some(i);
-                    }
-                }
+            if far.is_none_or(|f| s.hi > sources[f].hi) {
+                far = Some(i);
             }
         }
         None
     }
 
+    /// The report of the scalars `lo..hi` of a root that is not resolved,
+    /// with every source of any of them: the first few named and noted,
+    /// and how many there are.
     fn report(
         &self,
         show: &Show<'_>,
         root: u32,
         sub: &Sub,
-        a: &Source,
-        b: &Source,
+        sources: &[Source],
         (lo, hi): (u64, u64),
     ) -> ElabIssue {
+        const NAMED: usize = 4;
         let r = &self.roots[root as usize];
         let what = if r.port { "port" } else { "signal" };
         let names: Vec<String> = parts(show, sub, lo, hi)
             .into_iter()
             .map(|p| format!("{}{p}", r.name))
             .collect();
+        // The sources of the part, in order, one per process or
+        // association element.
+        let mut seen = crate::base::FastSet::default();
+        let of: Vec<&Source> = sources
+            .iter()
+            .take_while(|s| s.lo < hi)
+            .filter(|s| s.hi > lo && seen.insert(s.by))
+            .collect();
         let who = |s: &Source| self.who.get(s.by as usize).cloned().unwrap_or_default();
+        let mut listed: Vec<String> = of.iter().take(NAMED).map(|s| who(s)).collect();
+        if of.len() > NAMED {
+            listed.push(format!("{} more", of.len() - NAMED));
+        }
+        let list = match listed.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => listed.join(""),
+        };
+        let mut notes = of.iter().take(NAMED).map(|s| s.at);
         let (arena, loc) = match self.decl_at.get(root as usize).copied().flatten() {
             Some((arena, e)) => (arena, crate::eval::Loc::Expr(e)),
-            None => b.at,
+            None => notes.next().unwrap_or(of[0].at),
         };
         ElabIssue {
             arena,
@@ -277,12 +299,12 @@ impl Signals {
             code: code::MULTIPLE_SOURCES,
             severity: Severity::Error,
             message: format!(
-                "{what} {} has two sources, {} and {}, and is not resolved (LRM 6.4.2.3)",
+                "{what} {} is not resolved and has {} sources: {list} (LRM 6.4.2.3)",
                 names.join(", "),
-                who(a),
-                who(b)
+                of.len(),
             ),
-            related: Some(b.at),
+            related: notes.next(),
+            more: notes.collect(),
         }
     }
 }
@@ -302,32 +324,72 @@ enum Res {
     Unknown,
 }
 
-fn resolution_of(db: &dyn Db, project: Project, key: &DeclKey) -> Option<Res> {
+fn resolution_of(
+    db: &dyn Db,
+    project: Project,
+    types: &FastMap<DeclKey, TypeRes>,
+    key: &DeclKey,
+) -> Option<Res> {
     let s = match ty::decl_type(db, project, key) {
         DeclTy::Object(s) => s,
         DeclTy::Alias(ty::AliasTy::Object(s)) => s,
         _ => return None,
     };
-    Some(of_subtype(db, project, &s, 0))
+    Some(of_subtype(&Cx { db, project, types }, &s, 0))
 }
 
-fn of_subtype(db: &dyn Db, project: Project, s: &Subtype, depth: u32) -> Res {
+/// What the resolution of a subtype is read with.
+struct Cx<'a> {
+    db: &'a dyn Db,
+    project: Project,
+    types: &'a FastMap<DeclKey, TypeRes>,
+}
+
+fn of_subtype(cx: &Cx<'_>, s: &Subtype, depth: u32) -> Res {
     if depth > 64 {
         return Res::Unknown;
     }
     if let Some(r) = &s.resolution {
-        return of_indication(db, project, r, &s.base, depth + 1);
+        return of_indication(cx, r, &s.base, depth + 1);
     }
-    if let Some(m) = &s.mark
-        && let DeclTy::Subtype(ms) = ty::decl_type(db, project, m)
-    {
-        return of_subtype(db, project, &ms, depth + 1);
+    if let Some(m) = &s.mark {
+        match ty::decl_type(cx.db, cx.project, m) {
+            DeclTy::Subtype(ms) => return of_subtype(cx, &ms, depth + 1),
+            // A generic type of the instance is resolved as its actual
+            // (LRM 6.5.3).
+            _ if cx.types.contains_key(m) => return of_generic(cx, m, depth + 1),
+            _ => {}
+        }
     }
-    of_type(db, project, &s.base, depth + 1)
+    of_type(cx, &s.base, depth + 1)
 }
 
-fn of_type(db: &dyn Db, project: Project, t: &ty::Ty, depth: u32) -> Res {
-    let Some(def) = ty::type_def(db, project, t) else {
+/// The resolution of the subtype that the generic type `k` denotes.
+fn of_generic(cx: &Cx<'_>, k: &DeclKey, depth: u32) -> Res {
+    if depth > 64 {
+        return Res::Unknown;
+    }
+    match cx.types.get(k) {
+        Some(TypeRes::Resolved) => Res::Yes,
+        Some(TypeRes::Mark(m)) => match ty::decl_type(cx.db, cx.project, m) {
+            DeclTy::Subtype(s) => of_subtype(cx, &s, depth + 1),
+            DeclTy::Type(d) => of_type(cx, &d.ty, depth + 1),
+            _ => Res::Unknown,
+        },
+        _ => Res::Unknown,
+    }
+}
+
+fn of_type(cx: &Cx<'_>, t: &ty::Ty, depth: u32) -> Res {
+    if depth > 64 {
+        return Res::Unknown;
+    }
+    if let ty::Ty::Decl(k) = t
+        && cx.types.contains_key(k)
+    {
+        return of_generic(cx, k, depth + 1);
+    }
+    let Some(def) = ty::type_def(cx.db, cx.project, t) else {
         return Res::Unknown;
     };
     match &def.kind {
@@ -336,25 +398,19 @@ fn of_type(db: &dyn Db, project: Project, t: &ty::Ty, depth: u32) -> Res {
         | TypeKind::Floating
         | TypeKind::Physical { .. } => Res::No,
         TypeKind::Array { element, .. } => {
-            Res::Elements(Box::new(of_subtype(db, project, element, depth + 1)))
+            Res::Elements(Box::new(of_subtype(cx, element, depth + 1)))
         }
         TypeKind::Record { fields } => Res::Fields(
             fields
                 .iter()
-                .map(|(_, f)| of_subtype(db, project, f, depth + 1))
+                .map(|(_, f)| of_subtype(cx, f, depth + 1))
                 .collect(),
         ),
         _ => Res::Unknown,
     }
 }
 
-fn of_indication(
-    db: &dyn Db,
-    project: Project,
-    r: &ResolutionInd,
-    base: &ty::Ty,
-    depth: u32,
-) -> Res {
+fn of_indication(cx: &Cx<'_>, r: &ResolutionInd, base: &ty::Ty, depth: u32) -> Res {
     if depth > 64 {
         return Res::Unknown;
     }
@@ -362,20 +418,15 @@ fn of_indication(
         ResolutionInd::Function(_) => Res::Yes,
         ResolutionInd::Element(inner) => {
             let Some(TypeKind::Array { element, .. }) =
-                ty::type_def(db, project, base).map(|d| d.kind)
+                ty::type_def(cx.db, cx.project, base).map(|d| d.kind)
             else {
                 return Res::Unknown;
             };
-            Res::Elements(Box::new(of_indication(
-                db,
-                project,
-                inner,
-                &element.base,
-                depth + 1,
-            )))
+            Res::Elements(Box::new(of_indication(cx, inner, &element.base, depth + 1)))
         }
         ResolutionInd::Record(list) => {
-            let Some(TypeKind::Record { fields }) = ty::type_def(db, project, base).map(|d| d.kind)
+            let Some(TypeKind::Record { fields }) =
+                ty::type_def(cx.db, cx.project, base).map(|d| d.kind)
             else {
                 return Res::Unknown;
             };
@@ -383,8 +434,8 @@ fn of_indication(
                 fields
                     .iter()
                     .map(|(n, f)| match list.iter().find(|(m, _)| m == n) {
-                        Some((_, ind)) => of_indication(db, project, ind, &f.base, depth + 1),
-                        None => of_subtype(db, project, f, depth + 1),
+                        Some((_, ind)) => of_indication(cx, ind, &f.base, depth + 1),
+                        None => of_subtype(cx, f, depth + 1),
                     })
                     .collect(),
             )

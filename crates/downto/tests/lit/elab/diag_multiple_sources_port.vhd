@@ -20,10 +20,12 @@
 -- CHECK-NEXT:       drives z
 -- CHECK-NEXT:     again: assignment
 -- CHECK-NEXT:       drives z
--- CHECK-NEXT: t.vhd:143..146: error[DT0458]: port y has two sources, instance inner and process _p0, and is not resolved (LRM 6.4.2.3) (in instance :top:m)
--- CHECK-NEXT: t.vhd:253..262: note: another source
--- CHECK-NEXT: t.vhd:156..159: error[DT0458]: port z has two sources, process _p1 and process again, and is not resolved (LRM 6.4.2.3) (in instance :top:m)
--- CHECK-NEXT: t.vhd:277..294: note: another source
+-- CHECK-NEXT: t.vhd:143..146: error[DT0458]: port y is not resolved and has 2 sources: port q of instance inner and process _p0 (LRM 6.4.2.3) (in instance :top:m)
+-- CHECK-NEXT: t.vhd:247..248: note: a source
+-- CHECK-NEXT: t.vhd:253..262: note: a source
+-- CHECK-NEXT: t.vhd:156..159: error[DT0458]: port z is not resolved and has 2 sources: process _p1 and process again (LRM 6.4.2.3) (in instance :top:m)
+-- CHECK-NEXT: t.vhd:265..274: note: a source
+-- CHECK-NEXT: t.vhd:277..294: note: a source
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is

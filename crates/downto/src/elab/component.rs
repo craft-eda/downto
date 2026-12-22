@@ -108,6 +108,7 @@ impl Cc {
             severity: Severity::Error,
             message,
             related: None,
+            more: Vec::new(),
         }
     }
 }
@@ -427,6 +428,7 @@ impl<'a> Elab<'a> {
                         comp.name
                     ),
                     related: None,
+                    more: Vec::new(),
                 });
                 return Err(());
             }
@@ -1032,6 +1034,7 @@ impl<'a> Elab<'a> {
                             l.key.name, comp.name, id.library, id.primary
                         ),
                         related: None,
+                        more: Vec::new(),
                     });
                     continue;
                 }
@@ -1043,6 +1046,7 @@ impl<'a> Elab<'a> {
                         severity: Severity::Error,
                         message,
                         related: None,
+                        more: Vec::new(),
                     });
                 };
                 let Some((d, k)) = formals.iter().find(|(_, k)| k.name == l.key.name) else {
@@ -1144,6 +1148,7 @@ impl<'a> Elab<'a> {
                             k.name, id.library, id.primary
                         ),
                         related: None,
+                        more: Vec::new(),
                     });
                     faults = true;
                 }
