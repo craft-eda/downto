@@ -37,3 +37,5 @@ Consequences:
 - A new deviation found later is added as a row with the next free code and its fixtures. The table needs no other decision.
 - DT0386 does not cover interface defaults. DT0331 does not cover the placement of a port or generic specified in an architecture of its entity.
 - This record supersedes the deliberate deviations of 0020, for its first two forms, and the two disputed readings of 0027.
+
+Superseded in part by [0038](0038-parenthesised-aggregates.md): a parenthesised subaggregate is row DT0909, and the static report runs on every lit fixture.
