@@ -204,12 +204,21 @@ impl Engine<'_> {
                     self.subprogram_actual(&container, formal, x)
                 }
                 DeclKind::InterfaceObject { .. } if complete => {
-                    let want = match ty::formal_type(self.db, self.project, &container, &formal.key)
-                    {
-                        DeclTy::Object(s) if !self.unknown(&s.base) => Want::Ty(s.base),
+                    let substituted =
+                        ty::formal_type(self.db, self.project, &container, &formal.key);
+                    let want = match &substituted {
+                        DeclTy::Object(s) if !self.unknown(&s.base) => Want::Ty(s.base.clone()),
                         _ => Want::Unknown,
                     };
                     self.check(x, &want);
+                    // An aggregate with others needs a formal declared of a
+                    // fully constrained array subtype (LRM 9.3.3.3 a); a
+                    // formal declared of a generic type is not judged.
+                    if let DeclTy::Object(s) = ty::decl_type(self.db, self.project, &formal.key)
+                        && matches!(&substituted, DeclTy::Object(t) if t.base == s.base)
+                    {
+                        self.map_aggregate(&s, x);
+                    }
                 }
                 _ => self.defer_tree(x, Deferral::Association),
             }

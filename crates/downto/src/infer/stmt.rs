@@ -729,6 +729,11 @@ impl Engine<'_> {
             },
             Expr::External { class, .. } => external(class),
             Expr::Aggregate(_) => Denotes::Aggregate,
+            // An aggregate in parentheses is neither a name nor an
+            // aggregate, whatever its type (LRM 9.1, 10.5.2.1, 10.6.2.1).
+            Expr::Paren(_) if matches!(self.src.expr(self.unparen(e)), Expr::Aggregate(_)) => {
+                Denotes::Value
+            }
             Expr::Literal(_)
             | Expr::Physical { .. }
             | Expr::Qualified { .. }

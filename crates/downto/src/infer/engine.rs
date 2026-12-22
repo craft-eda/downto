@@ -762,7 +762,12 @@ impl<'a> Engine<'a> {
                 DeclTy::Alias(AliasTy::Subprogram { target, profile }) => {
                     let defaults = match &target {
                         Overload::Decl(t) => self.defaults(t),
-                        Overload::Implicit(..) => Rc::new(Vec::new()),
+                        Overload::Implicit(t, i) => Rc::new(
+                            ty::implicit_ops(self.db, self.project, t)
+                                .get(*i as usize)
+                                .map(|op| op.params.iter().map(|p| p.default).collect())
+                                .unwrap_or_default(),
+                        ),
                     };
                     Some(Callee {
                         ov: target,
@@ -792,7 +797,7 @@ impl<'a> Engine<'a> {
                         .map(|p| Param {
                             name: Some(Name::new(p.name)),
                             ty: p.ty.clone(),
-                            default: false,
+                            default: p.default,
                         })
                         .collect(),
                     result: op.result.clone(),

@@ -52,6 +52,9 @@ pub const PAREN_OTHERS: &str = "DT0906";
 /// elaborated, before the end of the package body where the instance's body
 /// is.
 pub const INSTANCE_EARLY_CALL: &str = "DT0907";
+/// A subaggregate of a multidimensional aggregate, or a string or bit string
+/// literal in its place, enclosed in parentheses.
+pub const PAREN_SUBAGGREGATE: &str = "DT0909";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -101,6 +104,12 @@ pub const TABLE: &[Deviation] = &[
         code: INSTANCE_EARLY_CALL,
         name: "early-call-into-instance-body",
         clause: "4.4, 4.9, 14.4.2.1, 14.4.2.2, 14.4.2.9",
+        default: None,
+    },
+    Deviation {
+        code: PAREN_SUBAGGREGATE,
+        name: "parenthesised-subaggregate",
+        clause: "9.3.3.3",
         default: None,
     },
 ];

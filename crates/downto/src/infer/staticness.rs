@@ -830,9 +830,19 @@ impl<'a> Stat<'a> {
         }
     }
 
-    /// The class of declaration `d` of this arena.
+    /// The class of declaration `d` of this arena. The declaration is
+    /// marked busy before the preparation, so that declarations that name
+    /// each other, as two types through an incomplete type (LRM 5.4.2),
+    /// end at the first repeated one instead of preparing it again.
     pub(super) fn own(&mut self, d: DeclId) -> DeclStatic {
+        match self.decls.get(&d) {
+            Some(Slot::Done(s)) => return *s,
+            Some(Slot::Busy) => return DeclStatic::default(),
+            None => {}
+        }
+        self.decls.insert(d, Slot::Busy);
         self.prepare(d);
+        self.decls.remove(&d);
         self.own_one(d)
     }
 
@@ -1011,6 +1021,13 @@ impl<'a> Stat<'a> {
             } else {
                 Static::Global
             }
+        };
+        // The prefix class of a fully constrained subtype of class `s` that
+        // a type or subtype declaration declares (LRM 9.4.2 g, 9.4.3 l): a
+        // subtype whose class is unknown, as one defined through itself by
+        // way of an incomplete type, leaves the prefix unknown.
+        let mark_prefix = |s: Static| {
+            if s == Static::Unknown { s } else { object(s) }
         };
         match &decl.kind {
             // A constant explicitly declared (LRM 9.4.2 b, 9.4.3 e).
@@ -1230,7 +1247,7 @@ impl<'a> Stat<'a> {
                     subtype: s,
                     open: o,
                     prefix: if o == Open::Closed {
-                        object(s)
+                        mark_prefix(s)
                     } else {
                         Static::Global
                     },
@@ -1246,7 +1263,7 @@ impl<'a> Stat<'a> {
                     subtype: s,
                     open: o,
                     prefix: if o == Open::Closed {
-                        object(s)
+                        mark_prefix(s)
                     } else {
                         Static::Global
                     },
