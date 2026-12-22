@@ -130,6 +130,11 @@ struct InstanceAt<'x> {
     locals: &'x Locals,
     name: ExprId,
     cc: Option<&'x Cc>,
+    /// The place within a configuration declaration of the component
+    /// configuration of the instance, explicit or implicit, which holds the
+    /// implicit block configuration of the design entity it is bound to
+    /// (3.4.2, 3.4.3).
+    place: Option<Conf>,
 }
 
 impl<'a> Elab<'a> {
@@ -178,6 +183,7 @@ impl<'a> Elab<'a> {
             locals: &locals,
             name,
             cc: cc.as_ref(),
+            place: cc.as_ref().map(|c| c.conf).or(self.scope),
         };
         let bound = match (primary, implied) {
             (Some(p), Some(inc)) => self.incremental(&at, &p, &inc, issues),
@@ -833,6 +839,7 @@ impl<'a> Elab<'a> {
                 component: Some(comp.name.clone()),
                 configuration,
                 conf,
+                place: at.place,
             },
             issues,
             |el, ev, issues| {
@@ -874,17 +881,20 @@ impl<'a> Elab<'a> {
             ),
             // An implicit component configuration follows the explicit
             // items of its block configuration (3.4.2). Within an explicit
-            // one, that is the place; within an implicit one for a block
-            // nested in an explicit one, the place lies within the scope of
-            // the declarations and use clauses of both.
+            // one, that is the place. Within an implicit one, for a block
+            // nested in an explicit one or for a design entity bound under
+            // a component configuration (3.4.3), the place lies within the
+            // scope of the declarations of the block and of the use clauses
+            // of the explicit configuration item that holds it.
             (None, Some(s)) => {
                 let conf = Frame::new(Arena::Unit(s.unit), s.region, Pos::END);
-                let mut places = vec![conf];
+                let mut places = Vec::with_capacity(2);
                 if self.conf.is_none()
                     && let Some(f) = self.frames.get(&at.name)
                 {
                     places.push(*f);
                 }
+                places.push(conf);
                 resolve::default_entity(self.db, self.project, &places, comp)
             }
             (None, None) => self.visible_entity(at.name, comp),
@@ -930,6 +940,7 @@ impl<'a> Elab<'a> {
                 component: Some(comp.name.clone()),
                 configuration: None,
                 conf: nested,
+                place: at.place,
             },
             issues,
             |el, ev, issues| {

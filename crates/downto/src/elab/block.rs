@@ -40,6 +40,11 @@ pub struct Header {
     /// The block configuration that applies to the design entity's block
     /// (LRM 3.4.2); none for an implicit one.
     pub config: Option<super::config::Conf>,
+    /// Without one, the place within a configuration declaration of the
+    /// implicit block configuration of the design entity (3.4.3): that of
+    /// the explicit configuration item that holds it. Its default bindings
+    /// are made within the scope of the use clauses there (3.4.2, 7.3.3).
+    pub place: Option<super::config::Conf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -147,6 +152,9 @@ pub(super) struct Through {
     pub(super) component: Option<Name>,
     pub(super) configuration: Option<Name>,
     pub(super) conf: Option<super::config::Conf>,
+    /// The place of the implicit block configuration of the design entity
+    /// when `conf` is none.
+    pub(super) place: Option<super::config::Conf>,
 }
 
 /// A design entity elaborated for one header.
@@ -406,7 +414,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         others: FastMap::default(),
         headers: FastSet::default(),
         conf: h.config,
-        scope: h.config,
+        scope: h.config.or(h.place),
         conf_units: FastMap::default(),
         conf_items: FastMap::default(),
         conf_evs: FastMap::default(),
@@ -865,6 +873,7 @@ impl<'a> Elab<'a> {
                 component: None,
                 configuration,
                 conf: c.conf,
+                place: None,
             },
             issues,
             |el, ev, issues| {
@@ -989,6 +998,7 @@ impl<'a> Elab<'a> {
                     generics: Arc::from(h.generics),
                     ports: Arc::from(h.ports),
                     config: through.conf,
+                    place: through.conf.map_or(through.place, |_| None),
                 }),
                 library: id.library.clone(),
                 entity: id.primary.clone(),

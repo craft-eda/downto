@@ -178,6 +178,7 @@ impl<'a> Walk<'a> {
             generics: Arc::from(h.generics),
             ports: Arc::from(h.ports),
             config,
+            place: None,
         };
         let path = format!(":{}", segment(&id.primary));
         self.issues(&path, &issues);

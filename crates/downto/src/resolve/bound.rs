@@ -28,9 +28,16 @@ fn is_entity(db: &dyn Db, d: &Def) -> bool {
 /// else one a use clause makes potentially visible and that only the
 /// component declaration hides, which would be directly visible without it
 /// (b); else the one of that name in the library of the design unit that
-/// declares the component (c). Without `at`, rule (c) alone. With more
-/// than one place in `at`, the declarations visible at any of them count,
-/// as at a place that lies within the scope of each.
+/// declares the component (c). Without `at`, rule (c) alone.
+///
+/// With more than one place in `at`, innermost first, the place is one
+/// that lies within the scope of each: an implicit configuration item,
+/// within the declarations of its block and within the use clauses of the
+/// configuration declaration (3.4.2, 3.4.3). The declarations of the name
+/// at the innermost place that has any hide the others, and the use
+/// clauses of all of them make their declarations potentially visible
+/// together, so that two homographs from different use clauses hide each
+/// other (12.3, 12.4).
 ///
 /// Rule (b) is taken when the declarations of the name use clauses make
 /// potentially visible are, apart from component declarations, one entity;
@@ -43,51 +50,80 @@ pub(crate) fn default_entity(
     comp: &DeclKey,
 ) -> Option<UnitSource> {
     let cname = comp.name.clone();
-    if !at.is_empty() {
-        let views: Vec<_> = at
-            .iter()
-            .map(|f| resolve_name_query(db, project, f.scope, f.pos, cname.clone()))
-            .collect();
-        let mut seen: Vec<&Def> = Vec::new();
-        for v in &views {
-            for d in v.direct.iter().chain(&v.via_use) {
-                if !seen.contains(&d) {
-                    seen.push(d);
+    // The declarations use clauses make potentially visible at the places.
+    let used = |frames: &[Frame]| -> Vec<Def> {
+        let mut out: Vec<Def> = Vec::new();
+        for fr in frames.iter().flat_map(|f| super::chain(db, project, *f)) {
+            let n = super::imports_before(db, fr.scope, fr.pos);
+            let root =
+                fr.scope.region == ItemTree::ROOT && matches!(fr.scope.arena, Arena::Unit(_));
+            if n == 0 && !root {
+                continue;
+            }
+            let imported = imported_query(db, project, fr.scope, n, cname.clone());
+            for d in imported.plain() {
+                if !out.contains(d) {
+                    out.push(d.clone());
                 }
             }
         }
-        // a) An entity of the name directly visible there.
-        let direct: Vec<&Def> = seen.iter().copied().filter(|d| is_entity(db, d)).collect();
-        if let [Def::Unit(u)] = direct.as_slice() {
-            return Some(*u);
-        }
-        // b) One the component declaration hides: made potentially visible
-        // by a use clause, with no other declaration of the name, and so
-        // directly visible without the component.
-        let hides = seen.iter().any(|d| matches!(d, Def::Decl(k) if k == comp));
-        if hides {
-            let mut found: Vec<Def> = Vec::new();
-            let mut other = false;
-            for fr in at.iter().flat_map(|f| super::chain(db, project, *f)) {
-                let n = super::imports_before(db, fr.scope, fr.pos);
-                let root =
-                    fr.scope.region == ItemTree::ROOT && matches!(fr.scope.arena, Arena::Unit(_));
-                if n == 0 && !root {
-                    continue;
-                }
-                let imported = imported_query(db, project, fr.scope, n, cname.clone());
-                for d in imported.plain() {
-                    if is_entity(db, d) {
-                        if !found.contains(d) {
-                            found.push(d.clone());
-                        }
-                    } else if !matches!(decl_kind(db, d), Some(DeclKind::Component)) {
-                        other = true;
-                    }
-                }
+        out
+    };
+    // b) One the component declaration hides: made potentially visible by
+    // a use clause, with no other declaration of the name, and so directly
+    // visible without the component.
+    let hidden = |used: &[Def]| -> Option<UnitSource> {
+        let mut found: Vec<&Def> = Vec::new();
+        for d in used {
+            if is_entity(db, d) {
+                found.push(d);
+            } else if !matches!(decl_kind(db, d), Some(DeclKind::Component)) {
+                return None;
             }
-            if !other && let [Def::Unit(u)] = found.as_slice() {
+        }
+        match found.as_slice() {
+            [Def::Unit(u)] => Some(*u),
+            _ => None,
+        }
+    };
+    match at {
+        [] => {}
+        [f] => {
+            let v = resolve_name_query(db, project, f.scope, f.pos, cname.clone());
+            let seen: Vec<&Def> = v.direct.iter().chain(&v.via_use).collect();
+            // a) An entity of the name directly visible there.
+            let direct: Vec<&Def> = seen.iter().copied().filter(|d| is_entity(db, d)).collect();
+            if let [Def::Unit(u)] = direct.as_slice() {
                 return Some(*u);
+            }
+            if seen.iter().any(|d| matches!(d, Def::Decl(k) if k == comp))
+                && let Some(u) = hidden(&used(at))
+            {
+                return Some(u);
+            }
+        }
+        _ => {
+            let direct: Vec<Def> = at
+                .iter()
+                .map(|f| resolve_name_query(db, project, f.scope, f.pos, cname.clone()))
+                .find(|v| !v.direct.is_empty())
+                .map(|v| v.direct.clone())
+                .unwrap_or_default();
+            let used = used(at);
+            // a) An entity of the name directly visible there: declared, or
+            // made visible by the use clauses alone.
+            let visible = if direct.is_empty() { &used } else { &direct };
+            if let [d @ Def::Unit(u)] = visible.as_slice()
+                && is_entity(db, d)
+            {
+                return Some(*u);
+            }
+            if direct
+                .iter()
+                .any(|d| matches!(d, Def::Decl(k) if k == comp))
+                && let Some(u) = hidden(&used)
+            {
+                return Some(u);
             }
         }
     }
