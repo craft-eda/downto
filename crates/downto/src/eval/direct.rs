@@ -2466,7 +2466,7 @@ impl<'a> Ev<'a> {
         let name = d.as_str().to_owned();
         if matches!(name.as_str(), "instance_name" | "path_name") {
             // Globally static (LRM 9.4.3 j).
-            let Some(path) = self.package_path(prefix) else {
+            let Some(path) = self.package_path(prefix)? else {
                 return Err(Stop::NotStatic(Why::Attribute));
             };
             self.global = true;

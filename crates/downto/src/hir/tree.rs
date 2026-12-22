@@ -116,6 +116,12 @@ impl ItemTree {
     /// [`Decl::name`], class, mode and [`Decl::mark`], and the subprogram's
     /// own [`Decl::mark`] for a function's result, they form its profile.
     pub fn parameters(&self, decl: DeclId) -> Vec<DeclId> {
+        self.interface_decls(decl, ListKind::Parameter)
+    }
+
+    /// The declarations of the interface lists of kind `list` in the
+    /// region of `decl`, in order.
+    pub fn interface_decls(&self, decl: DeclId, list: ListKind) -> Vec<DeclId> {
         let Some(region) = self.decl(decl).region else {
             return Vec::new();
         };
@@ -123,9 +129,7 @@ impl ItemTree {
             .entries
             .iter()
             .filter_map(|e| match e.kind {
-                EntryKind::Interface(r)
-                    if self.region(r).owner == Owner::Interface(ListKind::Parameter) =>
-                {
+                EntryKind::Interface(r) if self.region(r).owner == Owner::Interface(list) => {
                     Some(r)
                 }
                 _ => None,

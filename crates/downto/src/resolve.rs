@@ -41,11 +41,11 @@ mod visible;
 mod walk;
 
 pub use data::{instance_target, unit_id};
-pub(crate) use imports::imports_before;
 pub use imports::{
     Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,
     exported_query, exports_query, generic_unit_query, region_imports_query,
 };
+pub(crate) use imports::{imports_before, uninstantiated_unit};
 pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,
     report_with, resolved, unit_report, unit_report_query, unit_report_with,

@@ -42,7 +42,9 @@ use crate::base::FastMap;
 use crate::db::{Db, Project};
 use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, SubprogramForm};
 use crate::resolve::{Arena, Container, DeclKey, Def, Instance, Res, table_query};
-use crate::ty::{self, Overload, Shape, Ty, association, decl_kind, generic_map, shape};
+use crate::ty::{
+    self, Overload, Shape, Ty, Uninstantiated, association, decl_kind, generic_map, shape,
+};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -66,11 +68,18 @@ pub(crate) struct InstanceInfo {
     /// declared in an uninstantiated package: its actuals are evaluated
     /// under that instance.
     pub outer: Option<Container>,
+    /// The instance the uninstantiated package or subprogram is seen
+    /// through, when the instantiation names it through one (LRM 4.9).
+    pub within: Option<Container>,
     /// Failures of the actuals and defaults, at expressions of `site`.
     pub issues: Vec<Issue>,
     /// The arena of the instantiation, and the name of the uninstantiated
     /// unit in it, where failures inside the instance are reported.
     pub site: Option<(Arena, ExprId)>,
+    /// For an instance of a subprogram whose body completes a separate
+    /// declaration, each generic the body declares again with the generic
+    /// of the declaration it stands for (LRM 4.10).
+    pub renamed: Vec<(DeclKey, DeclKey)>,
 }
 
 pub(crate) fn instance_info(db: &dyn Db, project: Project, site: Container) -> Arc<InstanceInfo> {
@@ -103,6 +112,14 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     let outer = match site {
         Container::Decl(k) => k.instance.as_ref().map(|i| i.container.clone()),
         Container::Unit(_) => None,
+    };
+    // The instance the uninstantiated unit is seen through, when it is
+    // named through one: its code sees the declarations of that instance.
+    let within = match &of {
+        Uninstantiated::Subprogram(k) | Uninstantiated::Package(Container::Decl(k)) => {
+            k.instance.as_ref().map(|i| i.container.clone())
+        }
+        Uninstantiated::Package(Container::Unit(_)) => None,
     };
     let packages: Vec<(DeclKey, Container)> = types
         .actuals
@@ -143,8 +160,14 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
         subprograms,
         packages,
         outer: outer.clone(),
+        within,
         issues: Vec::new(),
         site: site_arena,
+        renamed: shape
+            .subprogram
+            .as_ref()
+            .map(|k| crate::ir::body_generics(db, project, k))
+            .unwrap_or_default(),
     };
     // The generics of an interface package, or of an instantiation that
     // evaluation does not follow, are unknown.
@@ -168,7 +191,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     // A named association whose formal name resolution did not resolve,
     // such as an operator symbol, leaves unknown which formal its actual
     // is for, and whether the others take their defaults.
-    let mut at = Ev::lazy(db, project, arena);
+    let mut at = actuals_evaluator(db, project, arena, outer.as_ref());
     if map.iter().any(|a| {
         a.formal
             .is_some_and(|f| !matches!(at.cx.res_of(f), Some(Res::Formal(Some(Def::Decl(_))))))
@@ -193,15 +216,13 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     // The evaluator of the instantiation's arena, for the actuals, and the
     // evaluator of the uninstantiated declarations, for the formals'
     // subtypes and the defaults, which may read the generics before them.
-    if let Some(o) = &outer {
-        at.inst.cur = at.scope_id(o).unwrap_or(0);
-    }
     let provisional = Arc::new(out.clone());
     let cx = Rc::new(Cx::new(db, project, shape.spec));
     let n = cx.tree().decls.len();
     let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(vec![Slot::Todo; n]));
     ev.global_subtypes = vec![false; n];
-    let root = ev.inst.register(site.clone(), provisional);
+    let parent = ev.parent_scope(&provisional);
+    let root = ev.inst.register(site.clone(), provisional, parent);
     ev.inst.root = root;
     ev.inst.cur = root;
     let at_cx = at.cx.clone();
@@ -274,6 +295,53 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
         });
     }
     Some(out)
+}
+
+/// The evaluator of the actuals of an instantiation written in `arena`.
+/// When the instantiation is declared in an uninstantiated package and is
+/// seen through an instance `outer` of it, its actuals are evaluated in
+/// that instance (LRM 4.9): the formals of `outer` have their actuals, and
+/// the other declarations of the package are evaluated here as the
+/// actuals read them, so that the evaluation of the instance's
+/// declarations, which may read this instantiation, is not waited on.
+fn actuals_evaluator<'a>(
+    db: &'a dyn Db,
+    project: Project,
+    arena: Arena,
+    outer: Option<&Container>,
+) -> Ev<'a> {
+    let Some(o) = outer else {
+        return Ev::lazy(db, project, arena);
+    };
+    let info = instance_info(db, project, o.clone());
+    let within = info
+        .shape
+        .as_ref()
+        .is_some_and(|s| s.spec == arena || s.body == Some(arena));
+    if !within {
+        let mut at = Ev::lazy(db, project, arena);
+        at.inst.cur = at.scope_id(o).unwrap_or(0);
+        return at;
+    }
+    let cx = Rc::new(Cx::new(db, project, arena));
+    let n = cx.tree().decls.len();
+    let given = |d: DeclId| {
+        info.values
+            .iter()
+            .find(|(x, _)| *x == d)
+            .filter(|_| info.shape.as_ref().is_some_and(|s| s.spec == arena))
+            .map(|(_, v)| v.clone())
+    };
+    let slots = (0..n)
+        .map(|i| given(DeclId(i as u32)).map_or(Slot::Todo, Slot::Done))
+        .collect();
+    let mut at = Ev::with_cx(db, project, cx, Own::Lazy(slots));
+    at.global_subtypes = vec![false; n];
+    let parent = at.parent_scope(&info);
+    let root = at.inst.register(o.clone(), info.clone(), parent);
+    at.inst.root = root;
+    at.inst.cur = root;
+    at
 }
 
 /// The evaluated declarations of `arena`, an arena of the uninstantiated
@@ -352,7 +420,8 @@ pub(crate) fn instance_values_query(
         .map(|b| b.global_subtypes.clone())
         .unwrap_or_default();
     ev.global_subtypes.resize(n, false);
-    let root = ev.inst.register(site, info.clone());
+    let parent = ev.parent_scope(&info);
+    let root = ev.inst.register(site, info.clone(), parent);
     ev.inst.root = root;
     ev.inst.cur = root;
     for &d in &todo {
@@ -403,11 +472,31 @@ fn values_cycle(
 pub(crate) struct Scope {
     pub site: Container,
     pub info: Arc<InstanceInfo>,
+    /// The instance this one is declared in and seen through, or 0: the
+    /// code of this instance sees the declarations of that one too.
+    pub parent: u32,
 }
 
 impl Scope {
     fn shape(&self) -> Option<&Shape> {
         self.info.shape.as_ref()
+    }
+
+    /// Whether `k`, seen through no instance, is a declaration of the
+    /// uninstantiated unit or of its body, or a generic its subprogram
+    /// body declares again.
+    fn inside(&self, k: &DeclKey) -> bool {
+        self.shape().is_some_and(|s| s.inside(k)) || self.info.renamed.iter().any(|(b, _)| b == k)
+    }
+
+    /// The declaration `k` stands for: the generic of the uninstantiated
+    /// subprogram for one its body declares again (LRM 4.10), else `k`.
+    pub(crate) fn canonical(&self, k: &DeclKey) -> DeclKey {
+        self.info
+            .renamed
+            .iter()
+            .find(|(b, _)| b == k)
+            .map_or_else(|| k.clone(), |(_, s)| s.clone())
     }
 }
 
@@ -425,10 +514,16 @@ pub(crate) struct Scopes {
 }
 
 impl Scopes {
-    pub(crate) fn register(&mut self, site: Container, info: Arc<InstanceInfo>) -> u32 {
+    pub(crate) fn register(
+        &mut self,
+        site: Container,
+        info: Arc<InstanceInfo>,
+        parent: u32,
+    ) -> u32 {
         self.list.push(Rc::new(Scope {
             site: site.clone(),
             info,
+            parent,
         }));
         let id = self.list.len() as u32;
         self.ids.insert(site, id);
@@ -454,15 +549,28 @@ impl Scopes {
         }
     }
 
-    /// Whether `k` is a declaration of the current instance's
-    /// uninstantiated unit, seen through no instance.
+    /// Whether `k` is a declaration of the uninstantiated unit of the
+    /// current instance or of an instance it is declared in, seen through
+    /// no instance.
     pub(crate) fn inside_cur(&self, k: &DeclKey) -> bool {
-        self.cur != 0
-            && self
-                .list
-                .get(self.cur as usize - 1)
-                .and_then(|s| s.shape())
-                .is_some_and(|s| s.inside(k))
+        self.owner(k) != 0
+    }
+
+    /// The innermost of the current instance and the instances it is
+    /// declared in whose uninstantiated unit declares `k`, or 0.
+    pub(crate) fn owner(&self, k: &DeclKey) -> u32 {
+        let mut id = self.cur;
+        // Each parent was registered before its child.
+        while let Some(s) = self.get(id) {
+            if s.inside(k) {
+                return id;
+            }
+            if s.parent >= id {
+                break;
+            }
+            id = s.parent;
+        }
+        0
     }
 }
 
@@ -486,7 +594,17 @@ impl Ev<'_> {
         }
         let info = instance_info(self.db, self.project, site.clone());
         info.shape.as_ref()?;
-        Some(self.inst.register(site.clone(), info))
+        let parent = self.parent_scope(&info);
+        Some(self.inst.register(site.clone(), info, parent))
+    }
+
+    /// The id of the instance an instance is declared in and seen
+    /// through, registered first; 0 for none.
+    pub(crate) fn parent_scope(&mut self, info: &InstanceInfo) -> u32 {
+        match info.within.as_ref().or(info.outer.as_ref()) {
+            Some(o) => self.scope_id(o).unwrap_or(0),
+            None => 0,
+        }
     }
 
     /// `c` as the current instance sees it: an interface package of the
@@ -497,10 +615,7 @@ impl Ev<'_> {
         let Container::Decl(ck) = c else {
             return c.clone();
         };
-        if !self.inst.inside_cur(ck) {
-            return c.clone();
-        }
-        let Some(sc) = self.inst.get(self.inst.cur) else {
+        let Some(sc) = self.inst.get(self.inst.owner(ck)) else {
             return c.clone();
         };
         if let Some((_, a)) = sc.info.packages.iter().find(|(k, _)| k == ck) {
@@ -524,8 +639,10 @@ impl Ev<'_> {
             let s = self.scope_id(&c)?;
             return Some((s, key.uninstantiated()));
         }
-        if self.inst.inside_cur(key) {
-            return Some((self.inst.cur, key.clone()));
+        let s = self.inst.owner(key);
+        if s != 0 {
+            let k = self.inst.get(s)?.canonical(key);
+            return Some((s, k));
         }
         None
     }
@@ -569,7 +686,15 @@ impl Ev<'_> {
     /// 6.5.3), named where the instantiation is; another type is the
     /// type of the same declaration in the instance (LRM 4.9).
     pub(super) fn scoped_info(&mut self, ty: &Ty) -> R<Arc<super::direct::TypeInfo>> {
-        let s = self.inst.cur;
+        // The instance whose unit declares the type, of those the code
+        // being evaluated is in.
+        let s = match ty {
+            Ty::Decl(k) if k.instance.is_none() => match self.inst.owner(k) {
+                0 => self.inst.cur,
+                s => s,
+            },
+            _ => self.inst.cur,
+        };
         if let Some(i) = self.inst.types.get(&(s, ty.clone())) {
             return i.clone();
         }
@@ -579,6 +704,7 @@ impl Ev<'_> {
         let Some(sc) = self.inst.get(s) else {
             return Err(Stop::NotStatic(Why::Typing));
         };
+        let k = &sc.canonical(k);
         let r = if let Some(j) = &k.instance {
             // A type seen through an interface package or a package
             // instance declared in the unit.
@@ -842,28 +968,88 @@ impl Ev<'_> {
     /// package or package instance: the package based path of LRM 16.2.5,
     /// `:library:package:`, which holds no local item name for a package.
     /// Within an instance of a library package the name of the
-    /// uninstantiated package denotes the instance (LRM 4.9).
-    pub(super) fn package_path(&mut self, prefix: ExprId) -> Option<String> {
+    /// uninstantiated package denotes the instance (LRM 4.9), so the path
+    /// is the instance's, found through the instances enclosing the code
+    /// being evaluated; outside any instance of it the path depends on the
+    /// instance (`generic`). None when the path is known only after
+    /// elaboration.
+    pub(super) fn package_path(&mut self, prefix: ExprId) -> R<Option<String>> {
         let Some(Res::Def(Def::Unit(u))) = self.cx.res_of(prefix) else {
-            return None;
+            return Ok(None);
         };
-        let mut unit = *u;
-        if let Some(sc) = self.inst.get(self.inst.cur)
-            && let Container::Unit(site) = &sc.site
-            && let Some(shape) = sc.shape()
-            && shape.spec == Arena::Unit(unit)
-            && shape.prefix.is_empty()
-        {
-            unit = *site;
+        let unit = *u;
+        if !crate::resolve::uninstantiated_unit(self.db, unit) {
+            return self.site_path(&Container::Unit(unit));
         }
-        let id = crate::resolve::unit_id(self.db, unit)?;
-        if !matches!(
-            id.kind,
-            crate::index::UnitKind::Package | crate::index::UnitKind::PackageInstance
-        ) {
-            return None;
+        // Outside the package and its body, the name denotes the
+        // uninstantiated package itself.
+        let here = self.cx.arena.unit();
+        let own = here == unit
+            || crate::resolve::unit_id(self.db, here)
+                .zip(crate::resolve::unit_id(self.db, unit))
+                .is_some_and(|(h, p)| {
+                    h.kind == crate::index::UnitKind::PackageBody
+                        && h.library == p.library
+                        && h.primary == p.primary
+                });
+        if !own {
+            return Ok(crate::resolve::unit_id(self.db, unit)
+                .map(|id| format!(":{}:{}:", id.library, id.primary)));
         }
-        Some(format!(":{}:{}:", id.library, id.primary))
+        let mut id = self.inst.cur;
+        while let Some(sc) = self.inst.get(id) {
+            if let Some(shape) = sc.shape()
+                && shape.spec == Arena::Unit(unit)
+                && shape.prefix.is_empty()
+            {
+                return self.site_path(&sc.site);
+            }
+            // The instance this one is declared in, if it is seen through
+            // one.
+            let Container::Decl(k) = &sc.site else { break };
+            let Some(j) = &k.instance else { break };
+            let Some(outer) = self.scope_id(&j.container) else {
+                break;
+            };
+            id = outer;
+        }
+        Err(Stop::NotStatic(Why::Generic))
+    }
+
+    /// The package-based path of the package or package instance `c`
+    /// (LRM 16.2.5): `:library:package:`, followed by the simple name of
+    /// each package instance declared immediately in a package. None for
+    /// a package with an instance-based path, known after elaboration; the
+    /// path depends on the instance (`generic`) for a package instance
+    /// declared in an uninstantiated package seen through no instance.
+    fn site_path(&mut self, c: &Container) -> R<Option<String>> {
+        use crate::index::UnitKind;
+        match c {
+            Container::Unit(u) => {
+                if crate::resolve::uninstantiated_unit(self.db, *u) {
+                    return Err(Stop::NotStatic(Why::Generic));
+                }
+                let Some(id) = crate::resolve::unit_id(self.db, *u) else {
+                    return Ok(None);
+                };
+                Ok(matches!(
+                    id.kind,
+                    UnitKind::Package | UnitKind::PackageInstance | UnitKind::PackageBody
+                )
+                .then(|| format!(":{}:{}:", id.library, id.primary)))
+            }
+            Container::Decl(k) => {
+                // Declared immediately in the package, or in the
+                // uninstantiated package that the instance it is seen
+                // through declares.
+                let parent = match (&k.instance, k.arena) {
+                    (Some(j), _) if k.region.len() == j.depth as usize => j.container.clone(),
+                    (None, Arena::Unit(u)) if k.region.is_empty() => Container::Unit(u),
+                    _ => return Ok(None),
+                };
+                Ok(self.site_path(&parent)?.map(|p| format!("{p}{}:", k.name)))
+            }
+        }
     }
 }
 

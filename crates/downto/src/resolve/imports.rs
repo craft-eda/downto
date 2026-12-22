@@ -235,7 +235,7 @@ fn instantiate(db: &dyn Db, c: &Container, inner: Container) -> ExportSource {
 
 /// Whether a package unit is uninstantiated: it has a generic list and no
 /// generic map (LRM 4.7).
-pub(super) fn uninstantiated_unit(db: &dyn Db, u: crate::index::UnitSource) -> bool {
+pub(crate) fn uninstantiated_unit(db: &dyn Db, u: crate::index::UnitSource) -> bool {
     unit_kind(db, u) == Some(UnitKind::Package)
         && generic_package(db, &Container::Unit(u))
         && !items(db, Arena::Unit(u))

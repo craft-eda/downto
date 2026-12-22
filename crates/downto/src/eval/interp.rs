@@ -411,7 +411,48 @@ impl Ev<'_> {
         } else {
             false
         };
+        // The body of a package instance declared in the package being
+        // evaluated is at the end of that package's body (LRM 4.9).
+        let in_own_body = in_own_body || self.instance_body_in_root(t.bscope, b);
         Ok((b, decl, in_own_body, link))
+    }
+
+    /// Whether the body `b`, run under the instance `scope`, is in the
+    /// package body of an instance declared immediately in the package
+    /// being evaluated or in the package whose body is being evaluated, or
+    /// in one such an instance is seen through: that body occurs at the
+    /// end of the package's body (LRM 4.9).
+    fn instance_body_in_root(&self, scope: u32, b: BodyId) -> bool {
+        let Arena::Unit(root) = self.root_arena() else {
+            return false;
+        };
+        let Some(r) = crate::resolve::unit_id(self.db, root) else {
+            return false;
+        };
+        let package = |k: &DeclKey| match (r.kind, k.arena) {
+            (UnitKind::Package, a) => a == Arena::Unit(root),
+            (UnitKind::PackageBody, Arena::Unit(u)) => crate::resolve::unit_id(self.db, u)
+                .is_some_and(|p| {
+                    p.kind == UnitKind::Package && p.library == r.library && p.primary == r.primary
+                }),
+            _ => false,
+        };
+        let mut id = scope;
+        while let Some(sc) = self.inst.get(id) {
+            if let crate::resolve::Container::Decl(k) = &sc.site
+                && k.region.is_empty()
+                && k.instance.is_none()
+                && package(k)
+                && sc.info.shape.as_ref().and_then(|s| s.body) == Some(Arena::Unit(b.unit()))
+            {
+                return true;
+            }
+            if sc.parent >= id {
+                break;
+            }
+            id = sc.parent;
+        }
+        false
     }
 
     /// Stop at a limit, with a warning at `at` or at the call under way.
