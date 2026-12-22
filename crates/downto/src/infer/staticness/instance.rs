@@ -172,6 +172,7 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
                     _ => (Static::Unknown, Open::Closed),
                 };
                 DeclStatic {
+                    cyclic: false,
                     value: Static::Unknown,
                     subtype: s,
                     open,
@@ -217,6 +218,7 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
                     _ => have.min(Static::Global),
                 };
                 DeclStatic {
+                    cyclic: false,
                     value,
                     subtype: have,
                     open: Open::Closed,
