@@ -180,7 +180,7 @@ struct Actuals {
     /// interface package denotes, by which the subtypes of the formals are
     /// substituted as those of an instantiated package or subprogram are
     /// (LRM 6.5.3, 6.5.5, 6.5.7.2).
-    map: InstanceTypes,
+    map: Arc<InstanceTypes>,
 }
 
 impl Actuals {
@@ -814,7 +814,7 @@ impl Engine<'_> {
         let s = if actuals.ty(&s.base).as_ref() == Some(&s.base) {
             s
         } else {
-            let map = Arc::new(actuals.map.clone());
+            let map = actuals.map.clone();
             match ty::mapped_type(self.db, self.project, map, &f.key) {
                 DeclTy::Object(m) if actuals.ty(&m.base).as_ref() == Some(&m.base) => m,
                 _ => return None,
@@ -883,7 +883,7 @@ impl Engine<'_> {
                                 ty::type_actual(self.db, self.project, self.arena, x),
                             ) {
                                 let a = ty::Actual::Type(Box::new(s));
-                                actuals.map.actuals.push((g.clone(), a));
+                                Arc::make_mut(&mut actuals.map).actuals.push((g.clone(), a));
                             }
                             slot.1 = t;
                         }
@@ -943,8 +943,7 @@ impl Engine<'_> {
                     if let Some(Res::Def(def)) = self.res.get(&x).cloned()
                         && let Some(c) = crate::resolve::container_of(self.db, self.project, &def)
                     {
-                        actuals
-                            .map
+                        Arc::make_mut(&mut actuals.map)
                             .actuals
                             .push((f.key.clone(), ty::Actual::Package(c)));
                     }

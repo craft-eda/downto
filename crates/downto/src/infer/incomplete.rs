@@ -4,7 +4,7 @@
 use super::engine::Engine;
 use super::model::Issue;
 use crate::base::strict;
-use crate::hir::{self, DeclData, DeclId, DeclKind, Expr, ExprId, ItemTree, TypeDef, TypeKind};
+use crate::hir::{self, DeclData, DeclId, Expr, ExprId, ItemTree, TypeDef};
 use crate::resolve::{Arena, DeclKey, Def, NameUse, Res, Site, table_query};
 use crate::ty::{At, code};
 use std::collections::{HashMap, HashSet};
@@ -23,6 +23,11 @@ impl Engine<'_> {
         uses: &[NameUse],
         typed: &[crate::ty::Issue],
     ) {
+        let fulls = self.inc_visible();
+        if fulls.is_empty() {
+            return;
+        }
+        self.db.note_steps("incomplete type check", uses.len());
         let mut skip = HashSet::new();
         let mut aliased = HashSet::new();
         for i in 0..tree.decls.len() {
@@ -45,8 +50,6 @@ impl Engine<'_> {
                 self.inc_cover(*e, &mut skip);
             }
         }
-        let mut fulls: HashMap<DeclKey, Option<(hir::RegionId, crate::resolve::Pos)>> =
-            HashMap::new();
         let mut seen = HashSet::new();
         let mut reported = HashSet::new();
         for u in uses {
@@ -57,20 +60,18 @@ impl Engine<'_> {
             // The full declaration is in the declarative part of the
             // incomplete one (LRM 5.4.2), so only a name of the same design
             // unit can come before it; other units are not read.
-            if *a != self.arena
-                || k.instance.is_some()
-                || k.arena.unit() != self.arena.unit()
-                || skip.contains(e)
-                || !seen.insert(*e)
-            {
+            // A name seen through an instance has a key of the instance,
+            // which is none of `fulls`. A name inside the full declaration
+            // is name resolution's (DT0213) and resolves to nothing here.
+            if *a != self.arena || skip.contains(e) {
                 continue;
             }
-            let full = *fulls
-                .entry(k.clone())
-                .or_insert_with(|| inc_full(self.db, k));
-            let Some((region, pos)) = full else {
+            let Some(&(region, pos)) = fulls.get(k) else {
                 continue;
             };
+            if !seen.insert(*e) {
+                continue;
+            }
             let before = crate::resolve::chain(self.db, self.project, *at)
                 .iter()
                 .find(|f| f.scope.arena == k.arena && f.scope.region == region)
@@ -108,40 +109,46 @@ impl Engine<'_> {
     /// holds one of the uses `reported`: the operations of the type are
     /// declared with its full declaration, so an expression of the type
     /// before it fails for the reason reported already.
+    /// The expressions that hold one is found from one map of each
+    /// expression to the one holding it, built once.
     fn inc_quiet(&mut self, reported: &HashSet<ExprId>) {
-        let issues = std::mem::take(&mut self.out.issues);
-        let kept = issues
-            .into_iter()
-            .filter(|i| {
-                (i.code == code::CIRCULAR && reported.contains(&i.expr))
-                    || !self.inc_holds(i.expr, reported)
-            })
-            .collect();
-        self.out.issues = kept;
-    }
-
-    /// Whether expression `e` is or holds one of `uses`.
-    fn inc_holds(&self, e: ExprId, uses: &HashSet<ExprId>) -> bool {
-        let mut stack = vec![e];
-        let mut guard = 0usize;
-        while let Some(x) = stack.pop() {
-            guard += 1;
-            if uses.contains(&x) {
-                return true;
-            }
-            if guard > 100_000 {
-                break;
-            }
+        let n = self.src.len();
+        let mut parent: Vec<Option<ExprId>> = vec![None; n];
+        let mut kids = Vec::new();
+        for i in 0..n {
+            let x = ExprId(i as u32);
+            kids.clear();
             match self.src.expr(x) {
-                Expr::Subtype(si) => stack.push(si.mark),
+                Expr::Subtype(si) => kids.push(si.mark),
                 Expr::Qualified { mark, operand } => {
-                    stack.push(*mark);
-                    stack.push(*operand);
+                    kids.push(*mark);
+                    kids.push(*operand);
                 }
-                other => super::engine::children(other, &mut stack),
+                other => super::engine::children(other, &mut kids),
+            }
+            for k in &kids {
+                if let Some(p) = parent.get_mut(k.0 as usize) {
+                    *p = Some(x);
+                }
             }
         }
-        false
+        let mut holders = HashSet::new();
+        for &e in reported {
+            let mut at = parent.get(e.0 as usize).copied().flatten();
+            while let Some(p) = at {
+                if !holders.insert(p) {
+                    break;
+                }
+                at = parent.get(p.0 as usize).copied().flatten();
+            }
+        }
+        self.out.issues.retain(|i| {
+            if reported.contains(&i.expr) {
+                i.code == code::CIRCULAR
+            } else {
+                !holders.contains(&i.expr)
+            }
+        });
     }
 
     /// Add `e` and the names inside it that typing reported with it: the
@@ -159,24 +166,41 @@ impl Engine<'_> {
     }
 }
 
-/// The lookup region and position of the full declaration of `k`, when `k`
-/// is a type declared by an incomplete type declaration of its arena.
-fn inc_full(db: &dyn crate::db::Db, k: &DeclKey) -> Option<(hir::RegionId, crate::resolve::Pos)> {
-    let (file, unit_ast, key) = super::split(k.arena);
-    let table = table_query(db, file, unit_ast, key);
-    let incomplete = |tree: &ItemTree| {
-        tree.decls.iter().enumerate().any(|(i, d)| {
-            matches!(d.kind, DeclKind::Type(TypeKind::Incomplete))
-                && table.key(DeclId(i as u32)) == Some(k)
-        })
-    };
-    let declared = match k.arena {
-        Arena::Unit(u) => incomplete(&hir::item_tree(db, u)),
-        Arena::Body(b) => incomplete(&hir::body(db, b).locals),
-    };
-    if !declared {
-        return None;
+impl Engine<'_> {
+    /// The types declared by incomplete type declarations of this arena and
+    /// of the arenas around it in its design unit, with the lookup region
+    /// and position of their full declarations. A full declaration is in
+    /// the declarative part of its incomplete one (LRM 5.4.2), so only a
+    /// name of the same design unit, here or in a body nested there, can
+    /// come before it. Read from the incomplete declarations each arena's
+    /// index lists, so a unit without one costs a lookup per arena.
+    fn inc_visible(&self) -> HashMap<DeclKey, (hir::RegionId, crate::resolve::Pos)> {
+        let mut out = HashMap::new();
+        let mut arena = Some(self.arena);
+        while let Some(a) = arena {
+            let (file, unit_ast, key) = super::split(a);
+            let index = crate::ty::arena_index_query(self.db, self.project, file, unit_ast, key);
+            let mut keys = index.incompletes().peekable();
+            if keys.peek().is_some() {
+                let table = table_query(self.db, file, unit_ast, key);
+                for k in keys {
+                    self.db.note_steps("incomplete type check", 1);
+                    if let Some(full) = table.find(k)
+                        && let Some(at) = table.at.get(full.0 as usize)
+                    {
+                        out.insert(k.clone(), *at);
+                    }
+                }
+            }
+            arena = match a {
+                Arena::Unit(_) => None,
+                Arena::Body(b) => Some(
+                    hir::body_scope(self.db, b)
+                        .parent
+                        .map_or(Arena::Unit(a.unit()), Arena::Body),
+                ),
+            };
+        }
+        out
     }
-    let full = table.find(k)?;
-    table.at.get(full.0 as usize).copied()
 }

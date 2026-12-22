@@ -86,6 +86,14 @@ pub struct ArenaIndex {
     incompletes: FastMap<DeclKey, DeclId>,
 }
 
+impl ArenaIndex {
+    /// The types declared by the incomplete type declarations of the arena,
+    /// by the key of the type they declare.
+    pub fn incompletes(&self) -> impl Iterator<Item = &DeclKey> {
+        self.incompletes.keys()
+    }
+}
+
 #[salsa::tracked(returns(clone))]
 pub fn arena_index_query(
     db: &dyn Db,

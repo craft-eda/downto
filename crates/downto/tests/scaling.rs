@@ -450,3 +450,46 @@ fn configuration_items_are_found_by_value_and_label() {
         "{small} configuration items examined for 50 blocks and instances, {large} for 1000"
     );
 }
+
+/// A package of `n` constants, each naming the one before it, with a type
+/// declared by an incomplete type declaration when `incomplete` is set.
+fn chained_constants(n: usize, incomplete: bool) -> String {
+    let mut src = String::from("package p is\n");
+    if incomplete {
+        src.push_str("  type t;\n  type t_ptr is access t;\n  type t is array (0 to 1) of bit;\n");
+    }
+    src.push_str("  constant c0 : integer := 0;\n");
+    for i in 1..n {
+        src.push_str(&format!("  constant c{i} : integer := c{};\n", i - 1));
+    }
+    if incomplete {
+        src.push_str("  constant l : integer := t'length;\n");
+    }
+    src.push_str("end package;\n");
+    src
+}
+
+/// The check of the names of incomplete types before their full
+/// declaration (LRM 5.4.2) does no work in a unit without an incomplete
+/// type declaration, and work linear in the names of one that has one.
+#[test]
+fn the_incomplete_type_check_is_linear_and_free_without_one() {
+    let steps = |n: usize, incomplete: bool| {
+        let src = chained_constants(n, incomplete);
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.exprs(false, &[]);
+        assert!(
+            report.types.diagnostics.is_empty(),
+            "{:?}",
+            report.types.diagnostics
+        );
+        let runs = s.take_steps();
+        runs.get("incomplete type check").copied().unwrap_or(0)
+    };
+    assert_eq!(steps(500, false), 0);
+    let (small, large) = (steps(250, true), steps(1000, true));
+    assert!(small > 0);
+    // Four times the names may cost at most about four times the work; a
+    // scan of the declarations per name costs sixteen times.
+    assert!(large <= small * 5, "{small} steps for 250, {large} for 1000");
+}
