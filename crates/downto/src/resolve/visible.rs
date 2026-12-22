@@ -268,6 +268,39 @@ fn resolve_name_cycle(
         ..Visible::default()
     })
 }
+/// Resolve a simple name at a place in a configuration declaration over
+/// the frames the text gives it ([`super::scope::text_chain`]), kept per
+/// place, mode and name. Default bindings are decided with it (LRM 3.4.2,
+/// 7.3.3), and names that it does not find where [`resolve_name_query`]
+/// does are the deviation DT0907.
+#[salsa::tracked(returns(clone), cycle_result = text_name_cycle)]
+pub fn text_name_query(
+    db: &dyn Db,
+    project: Project,
+    scope: ScopeId,
+    pos: Pos,
+    outside: bool,
+    name: Name,
+) -> Arc<Visible> {
+    db.note_execution("text_name");
+    let frames = super::scope::text_chain(db, project, Frame { scope, pos }, outside);
+    Arc::new(lookup(db, project, &frames, &name, None))
+}
+
+fn text_name_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _scope: ScopeId,
+    _pos: Pos,
+    _outside: bool,
+    _name: Name,
+) -> Arc<Visible> {
+    Arc::new(Visible {
+        cycle: true,
+        ..Visible::default()
+    })
+}
 
 pub(crate) fn resolve_name(
     db: &dyn Db,

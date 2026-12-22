@@ -61,7 +61,7 @@ pub(crate) use visible::container_of;
 pub use visible::{
     Imported, Visible, alias_index_query, alias_members_query, candidates_at, decl_kind_query,
     imported_query, providers_index_query, providers_query, resolve_name_at_query,
-    resolve_name_query, subtype_mark_query,
+    resolve_name_query, subtype_mark_query, text_name_query,
 };
 pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};
 

@@ -9,7 +9,7 @@
 //! architecture. Elaboration takes the default entity from here too.
 use super::data::{exprs, items, name_path};
 use super::scope::Frame;
-use super::visible::{decl_kind, imported_query, resolve_name_query, resolve_path};
+use super::visible::{decl_kind, imported_query, resolve_path, text_name_query};
 use super::{Arena, DeclKey, Def, Pos};
 use crate::db::{Db, Project};
 use crate::hir::{DeclData, DeclKind, EntityAspect, EntryKind, Instances, ItemTree, RegionId};
@@ -43,17 +43,27 @@ fn is_entity(db: &dyn Db, d: &Def) -> bool {
 /// potentially visible are, apart from component declarations, one entity;
 /// a declaration of the name in an enclosing declarative region other than
 /// the component is not looked for.
+///
+/// The places in a configuration declaration see what the text gives them
+/// (3.4.2, [`super::scope::text_chain`]): not the declarations of a block
+/// that an enclosing block configuration configures beyond a block
+/// configuration of an external block, explicit or, with `outside`,
+/// implicit.
 pub(crate) fn default_entity(
     db: &dyn Db,
     project: Project,
     at: &[Frame],
+    outside: bool,
     comp: &DeclKey,
 ) -> Option<UnitSource> {
     let cname = comp.name.clone();
     // The declarations use clauses make potentially visible at the places.
     let used = |frames: &[Frame]| -> Vec<Def> {
         let mut out: Vec<Def> = Vec::new();
-        for fr in frames.iter().flat_map(|f| super::chain(db, project, *f)) {
+        for fr in frames
+            .iter()
+            .flat_map(|f| super::scope::text_chain(db, project, *f, outside))
+        {
             let n = super::imports_before(db, fr.scope, fr.pos);
             let root =
                 fr.scope.region == ItemTree::ROOT && matches!(fr.scope.arena, Arena::Unit(_));
@@ -89,7 +99,7 @@ pub(crate) fn default_entity(
     match at {
         [] => {}
         [f] => {
-            let v = resolve_name_query(db, project, f.scope, f.pos, cname.clone());
+            let v = text_name_query(db, project, f.scope, f.pos, outside, cname.clone());
             let seen: Vec<&Def> = v.direct.iter().chain(&v.via_use).collect();
             // a) An entity of the name directly visible there.
             let direct: Vec<&Def> = seen.iter().copied().filter(|d| is_entity(db, d)).collect();
@@ -105,7 +115,7 @@ pub(crate) fn default_entity(
         _ => {
             let direct: Vec<Def> = at
                 .iter()
-                .map(|f| resolve_name_query(db, project, f.scope, f.pos, cname.clone()))
+                .map(|f| text_name_query(db, project, f.scope, f.pos, outside, cname.clone()))
                 .find(|v| !v.direct.is_empty())
                 .map(|v| v.direct.clone())
                 .unwrap_or_default();
@@ -242,6 +252,7 @@ pub(super) fn configuration_entity(
         db,
         project,
         &[Frame::new(arena, comp_config, Pos::END)],
+        false,
         &comp,
     )
 }

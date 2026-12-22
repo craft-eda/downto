@@ -877,6 +877,7 @@ impl<'a> Elab<'a> {
                     cc.item.region,
                     Pos::END,
                 )],
+                false,
                 comp,
             ),
             // An implicit component configuration follows the explicit
@@ -895,7 +896,7 @@ impl<'a> Elab<'a> {
                     places.push(*f);
                 }
                 places.push(conf);
-                resolve::default_entity(self.db, self.project, &places, comp)
+                resolve::default_entity(self.db, self.project, &places, self.outside, comp)
             }
             (None, None) => self.visible_entity(at.name, comp),
         };
@@ -965,7 +966,7 @@ impl<'a> Elab<'a> {
     /// instance of `comp` whose name is `name` (LRM 7.3.3 a to c).
     fn visible_entity(&self, name: ExprId, comp: &DeclKey) -> Option<UnitSource> {
         let at: Vec<Frame> = self.frames.get(&name).copied().into_iter().collect();
-        resolve::default_entity(self.db, self.project, &at, comp)
+        resolve::default_entity(self.db, self.project, &at, false, comp)
     }
 
     /// The checks of the default map aspects of a binding of an instance of

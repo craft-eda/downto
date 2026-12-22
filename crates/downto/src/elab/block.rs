@@ -236,6 +236,11 @@ pub(super) struct Elab<'a> {
     /// lies within the scope of the use clauses of that block configuration
     /// and of those around it.
     pub(super) scope: Option<super::config::Conf>,
+    /// Whether the design entity has an implicit block configuration under a
+    /// component configuration (3.4.3), so that `scope` lies outside it:
+    /// the declarations of the blocks the enclosing block configurations
+    /// configure are not visible there (3.4.2).
+    pub(super) outside: bool,
     pub(super) conf_units: FastMap<UnitSource, Rc<super::config::ConfUnit>>,
     pub(super) conf_items: FastMap<super::config::Conf, Rc<super::config::Items>>,
     pub(super) conf_evs: FastMap<UnitSource, Ev<'a>>,
@@ -415,6 +420,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         headers: FastSet::default(),
         conf: h.config,
         scope: h.config.or(h.place),
+        outside: h.config.is_none() && h.place.is_some(),
         conf_units: FastMap::default(),
         conf_items: FastMap::default(),
         conf_evs: FastMap::default(),

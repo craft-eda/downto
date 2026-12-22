@@ -6,7 +6,8 @@ use super::scope::{
 };
 use super::table::{ItemDef, Table, join, overloadable, table};
 use super::visible::{
-    Selected, Visible, decl_kind, decl_of, item_def, resolve_name, resolve_path, select, what,
+    Selected, Visible, decl_kind, decl_of, item_def, resolve_name, resolve_path, select,
+    text_name_query, what,
 };
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -2274,12 +2275,57 @@ impl<'a> Walker<'a> {
         den
     }
 
+    /// A simple name `n` at `f` in the block configuration of an external
+    /// block, or in its configuration items, that denotes declarations
+    /// visible there only through a block an enclosing block configuration
+    /// configures. The text does not extend their scope or visibility into
+    /// such a block configuration (LRM 3.4.2, 12.2, 12.3); the name keeps
+    /// its denotation, and the place is the deviation DT0907.
+    fn outer_block_name(&mut self, e: ExprId, f: Frame, n: &Name, den: &Den) {
+        let Den::Defs(defs) = den else { return };
+        if defs.is_empty() || !matches!(self.arena, Arena::Unit(_)) || f.scope.arena != self.arena {
+            return;
+        }
+        let held = self.items.clone();
+        let tree = held.tree();
+        let mut r = Some(f.scope.region);
+        let mut external = false;
+        while let Some(cur) = r {
+            let region = tree.region(cur);
+            if matches!(region.owner, Owner::BlockConfiguration { .. })
+                && region.parent.is_some_and(|p| {
+                    matches!(tree.region(p).owner, Owner::ComponentConfiguration { .. })
+                })
+            {
+                external = true;
+                break;
+            }
+            r = region.parent;
+        }
+        if !external {
+            return;
+        }
+        let text = text_name_query(self.db, self.project, f.scope, f.pos, false, n.clone());
+        if defs.iter().any(|d| text.candidates().contains(d)) {
+            return;
+        }
+        self.issue(
+            crate::base::strict::OUTER_BLOCK_NAME,
+            self.expr_site(e),
+            format!(
+                "{n} is visible here only through a block that an enclosing block configuration configures, and that visibility does not extend into the block configuration of an external block (LRM 3.4.2, 12.2, 12.3)"
+            ),
+        );
+    }
+
     fn name_one_here(&mut self, e: ExprId, f: Frame, want: Want, prefix_den: Option<Den>) -> Den {
         let mut prefix_den = prefix_den;
         match self.exprs.expr(e).clone() {
             Expr::Name(n) => {
                 let v = self.visible(f, &n);
-                self.simple(self.expr_site(e), &n, &v, want)
+                let den = self.simple(self.expr_site(e), &n, &v, want);
+                self.outer_block_name(e, f, &n, &den);
+                den
             }
             Expr::Literal(lit @ Literal::Char(_)) => {
                 let Some(n) = lit.designator() else {

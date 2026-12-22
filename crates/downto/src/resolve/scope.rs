@@ -50,6 +50,25 @@ pub(super) fn interface_sub(pos: Pos) -> u32 {
 
 /// The enclosing frames of a place, innermost first.
 pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
+    walk_chain(db, project, start, None)
+}
+
+/// The enclosing frames of a place in a configuration declaration as the
+/// text gives them (LRM 3.4.2): the scope and visibility of a declaration
+/// at the end of the declarative part of a configured block extend to the
+/// configuration items of its block configuration, except into the block
+/// configurations of external blocks, which only component configurations
+/// hold. Above such a block configuration, and above every one when
+/// `outside` says that the place lies in an implicit block configuration
+/// of an external block, the frames of the configured blocks are left
+/// out. [`chain`] keeps them; a name that only they make visible is the
+/// deviation DT0907.
+pub(crate) fn text_chain(db: &dyn Db, project: Project, start: Frame, outside: bool) -> Vec<Frame> {
+    walk_chain(db, project, start, Some(outside))
+}
+
+/// The frames of [`chain`], or of [`text_chain`] when `text` is given.
+fn walk_chain(db: &dyn Db, project: Project, start: Frame, mut text: Option<bool>) -> Vec<Frame> {
     let mut frames = Vec::new();
     let mut cur = Some(start);
     let mut in_body = false;
@@ -120,7 +139,15 @@ pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
             // own enclosing configuration items; a component configuration
             // sees through its enclosing block configuration.
             (Owner::BlockConfiguration { .. }, _) => {
-                if let Some(t) = configured(db, project, f.scope) {
+                let extends = text != Some(true);
+                if text.is_some()
+                    && region.parent.is_some_and(|p| {
+                        matches!(tree.region(p).owner, Owner::ComponentConfiguration { .. })
+                    })
+                {
+                    text = Some(true);
+                }
+                if extends && let Some(t) = configured(db, project, f.scope) {
                     for frame in chain(db, project, t) {
                         if !frames.contains(&frame) {
                             frames.push(frame);

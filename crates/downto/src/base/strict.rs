@@ -47,6 +47,10 @@ pub const PURE_CONFORMANCE: &str = "DT0905";
 /// An array aggregate with an `others` choice enclosed in parentheses, in
 /// a place where the aggregate itself would determine its index range.
 pub const PAREN_OTHERS: &str = "DT0906";
+/// A name in the block configuration of an external block, or in its
+/// configuration items, that denotes a declaration visible there only
+/// through a block that an enclosing block configuration configures.
+pub const OUTER_BLOCK_NAME: &str = "DT0907";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -90,6 +94,12 @@ pub const TABLE: &[Deviation] = &[
         code: PAREN_OTHERS,
         name: "parenthesised-others-aggregate",
         clause: "9.3.3.3",
+        default: None,
+    },
+    Deviation {
+        code: OUTER_BLOCK_NAME,
+        name: "outer-block-name-in-external-configuration",
+        clause: "3.4.2, 12.2, 12.3",
         default: None,
     },
 ];

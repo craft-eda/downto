@@ -137,6 +137,7 @@ impl Default for Database {
                 .ingredient::<resolve::export_source_query>()
                 .ingredient::<resolve::region_imports_query>()
                 .ingredient::<resolve::resolve_name_at_query>()
+                .ingredient::<resolve::text_name_query>()
                 .ingredient::<resolve::alias_members_query>()
                 .ingredient::<resolve::imported_query>()
                 .ingredient::<resolve::alias_index_query>()
