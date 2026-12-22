@@ -174,6 +174,7 @@ impl ArrayData {
 
     /// Remove the first `n` elements.
     pub fn drop_front(&mut self, n: usize) {
+        let n = n.min(self.len());
         match self {
             Self::Bytes(v) => drop(v.drain(..n)),
             Self::Ints(v) => drop(v.drain(..n)),
@@ -374,6 +375,20 @@ impl Value {
 
     pub fn array1(bounds: Bounds, data: ArrayData) -> Self {
         Self::Array(Arc::new(ArrayVal::one(bounds, data)))
+    }
+
+    /// Whether the value is or contains an access value, a file object or
+    /// a protected object: values of one evaluation, never kept beyond it.
+    pub fn holds_object(&self) -> bool {
+        match self {
+            Self::Access(_) | Self::File(_) | Self::Protected(_) => true,
+            Self::Array(a) => match &a.data {
+                ArrayData::Boxed(v) => v.iter().any(Self::holds_object),
+                _ => false,
+            },
+            Self::Record(r) => r.iter().any(Self::holds_object),
+            Self::Int(_) | Self::Real(_) => false,
+        }
     }
 }
 

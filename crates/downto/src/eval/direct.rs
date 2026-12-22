@@ -527,7 +527,7 @@ impl<'a> Ev<'a> {
         // interpreted call reads it first: its errors are its own.
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
         let run = self.run.enter_decl(d);
-        let v = self.compute_decl(d);
+        let v = kept(self.compute_decl(d));
         // What a declaration left unevaluated has no effect.
         let effects = std::mem::take(&mut self.run.store.io.effects);
         if !effects.is_empty() && !super::deferred(&v) {
@@ -542,6 +542,7 @@ impl<'a> Ev<'a> {
         self.run.leave_decl(run);
         self.cx = cx;
         self.global = outer;
+        debug_assert!(!holds_object(&v), "a kept value holds an object: {v:?}");
         if let Own::Lazy(slots) = &mut self.own {
             slots[i] = Slot::Done(v.clone());
         }
@@ -2761,6 +2762,25 @@ struct ArrayFacts {
 }
 
 /// The subtype with the name of the declaration that declares it.
+/// Whether the value of a declaration is or contains an access value, a
+/// file object or a protected object.
+pub(crate) fn holds_object(v: &DeclVal) -> bool {
+    matches!(v, DeclVal::Constant(Ok(c)) if c.value.holds_object())
+}
+
+/// The value of a declaration as it may be kept. An access value, a file
+/// object and a protected object belong to the evaluation that made them,
+/// and no constant may be or contain one (LRM 5.3.1, 6.4.2.2); typing
+/// reports such a constant (DT0311), so its value defers (`typing`), as
+/// does every evaluation that reads it.
+pub(crate) fn kept(v: DeclVal) -> DeclVal {
+    if holds_object(&v) {
+        DeclVal::Constant(Err(Stop::NotStatic(Why::Typing)))
+    } else {
+        v
+    }
+}
+
 pub(super) fn named(s: Sub, name: Option<Name>) -> Sub {
     match s {
         Sub::Scalar(mut x) => {

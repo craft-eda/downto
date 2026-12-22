@@ -68,6 +68,19 @@ pub(super) enum Native {
     Halt,
 }
 
+impl Native {
+    /// The parameters every call of the operation has.
+    fn arity(self) -> usize {
+        match self {
+            Self::ResolutionLimit | Self::Halt | Self::WriteFormat => 0,
+            Self::Readline | Self::Writeline | Self::Tee => 2,
+            Self::Justify | Self::Sread => 3,
+            Self::Read(_, good) | Self::Digits(_, good) => 2 + usize::from(good),
+            Self::Write(_) | Self::WriteDigits(_) => 4,
+        }
+    }
+}
+
 /// The package of library STD that declares `key` at its top, if `key` is
 /// a declaration of the bundled source.
 fn std_package(db: &dyn Db, key: &DeclKey) -> Option<Arc<str>> {
@@ -154,6 +167,11 @@ pub(super) struct Arg {
     at: ExprId,
     value: Value,
     place: Option<Place>,
+}
+
+/// The index range of a value of a one-dimensional array type.
+fn first_dim(a: &ArrayVal) -> Result<Bounds, Stop> {
+    a.dims.first().copied().ok_or(Stop::NotStatic(Why::Typing))
 }
 
 /// Whitespace for READ: SPACE, NBSP and HT (LRM 16.4).
@@ -284,6 +302,10 @@ pub(super) fn real_standard(x: f64) -> Option<String> {
     Some(format!("{m}e{e}"))
 }
 
+/// Digits after the point that hold the whole decimal expansion of every
+/// finite binary64 value: the last nonzero one of 2**-1074 is its 1,074th.
+const EXACT: usize = 1074;
+
 /// A REAL value with `digits` digits after the point and no exponent (LRM
 /// 5.2.6, 16.4).
 pub(super) fn real_fixed(x: f64, digits: usize) -> Option<String> {
@@ -292,7 +314,13 @@ pub(super) fn real_fixed(x: f64, digits: usize) -> Option<String> {
     }
     #[cfg(test)]
     LONGEST.with(|c| c.set(c.get().max(digits)));
-    let s = format!("{x:.digits$}");
+    // The decimal expansion of a finite binary64 value ends within
+    // [`EXACT`] digits after the point, so formatting to that many digits
+    // is exact, and every further digit is 0. Formatting itself takes at
+    // most 65,535 digits.
+    let p = digits.min(EXACT);
+    let mut s = format!("{x:.p$}");
+    s.extend(std::iter::repeat_n('0', digits - p));
     // LRM 5.7 does not settle the sign of a negative value that rounds to
     // zero; it is written with none.
     Some(match s.strip_prefix('-') {
@@ -513,6 +541,11 @@ impl Ev<'_> {
     }
 
     fn native(&mut self, e: ExprId, n: Native, args: &[Arg]) -> R<Option<Value>> {
+        // The profile [`lookup`] matched fixes the parameters; every
+        // actual indexed below exists.
+        if args.len() < n.arity() {
+            return Err(Stop::NotStatic(Why::Typing));
+        }
         match n {
             Native::Justify => {
                 let mut text = self.chars(&args[0].value)?;
@@ -556,7 +589,11 @@ impl Ev<'_> {
     /// The characters of a STRING value, by position.
     fn chars(&mut self, v: &Value) -> R<Vec<u8>> {
         let a = v.array().ok_or(Stop::NotStatic(Why::Typing))?;
-        Ok(a.data.iter().map(|x| x.int().unwrap_or(0) as u8).collect())
+        a.data
+            .iter()
+            .map(|x| x.int().and_then(|c| u8::try_from(c).ok()))
+            .collect::<Option<Vec<u8>>>()
+            .ok_or(Stop::NotStatic(Why::Typing))
     }
 
     /// The elements of a BIT_VECTOR value, 0 or 1.
@@ -689,8 +726,12 @@ impl Ev<'_> {
         let data = &a.data;
         let at_ = |i: usize| -> u8 {
             match data.bytes() {
-                Some(b) => b[i],
-                None => data.get(i).int().unwrap_or(0) as u8,
+                Some(b) => b.get(i).copied().unwrap_or(0),
+                None => data
+                    .get(i)
+                    .int()
+                    .and_then(|c| u8::try_from(c).ok())
+                    .unwrap_or(0),
             }
         };
         let (from, end) = (obj.front, data.len());
@@ -789,7 +830,11 @@ impl Ev<'_> {
                     b"false".to_vec()
                 }
             }
-            Text::Character => vec![v.int().unwrap_or(0) as u8],
+            Text::Character => vec![
+                v.int()
+                    .and_then(|c| u8::try_from(c).ok())
+                    .ok_or(Stop::NotStatic(Why::Typing))?,
+            ],
             Text::Integer => v.int().unwrap_or(0).to_string().into_bytes(),
             Text::String => self.chars(v)?,
             Text::BitVector => self
@@ -821,7 +866,10 @@ impl Ev<'_> {
         } else {
             // The digits are charged before they are formed.
             self.allocate(at, digits as u128)?;
-            real_fixed(x, digits as usize)
+            real_fixed(
+                x,
+                usize::try_from(digits).map_err(|_| Stop::NotStatic(Why::Unsupported))?,
+            )
         };
         text.ok_or(Stop::NotStatic(Why::Unsupported))
     }
@@ -926,7 +974,7 @@ impl Ev<'_> {
                             a.data.packing(),
                             s[..len].iter().map(|c| Value::Int(i64::from(*c))),
                         );
-                        Some((Value::array1(a.dims[0], data), len))
+                        Some((Value::array1(first_dim(a)?, data), len))
                     }
                     _ => None,
                 }
@@ -940,13 +988,14 @@ impl Ev<'_> {
                 let Some(a) = args[1].value.array() else {
                     return Err(Stop::NotStatic(Why::Typing));
                 };
+                let d0 = first_dim(a)?;
                 let (digits, n) = digits_prefix(s, 1, a.len());
                 (digits.len() == a.len()).then(|| {
                     let data = ArrayData::pack(
                         a.data.packing(),
                         digits.into_iter().map(|d| Value::Int(i64::from(d))),
                     );
-                    (Value::array1(a.dims[0], data), n)
+                    (Value::array1(d0, data), n)
                 })
             }
             Text::Boolean => {
@@ -1048,7 +1097,7 @@ impl Ev<'_> {
         for (i, c) in taken.iter().enumerate() {
             data.set(i, Value::Int(i64::from(*c)));
         }
-        let v = Value::array1(a.dims[0], data);
+        let v = Value::array1(first_dim(a)?, data);
         self.put(&args[1], v)?;
         self.put(&args[2], Value::Int(taken.len() as i64))?;
         self.consume(&args[0], lead + taken.len())
@@ -1079,7 +1128,7 @@ impl Ev<'_> {
                     a.data.packing(),
                     all[unused..].iter().map(|b| Value::Int(i64::from(*b))),
                 );
-                got = Some((Value::array1(a.dims[0], data), lead + n));
+                got = Some((Value::array1(first_dim(a)?, data), lead + n));
             }
         }
         let what = if bits == 3 {
@@ -1109,6 +1158,25 @@ impl Ev<'_> {
         }
     }
 
+    /// The state of file object `f` of this evaluation.
+    fn file_ref(&self, f: u32) -> R<&FileState> {
+        self.run
+            .store
+            .io
+            .files
+            .get(f as usize)
+            .ok_or(Stop::NotStatic(Why::Typing))
+    }
+
+    fn file_mut(&mut self, f: u32) -> R<&mut FileState> {
+        self.run
+            .store
+            .io
+            .files
+            .get_mut(f as usize)
+            .ok_or(Stop::NotStatic(Why::Typing))
+    }
+
     /// Whether file object `f` is open, and in which mode.
     fn file_mode(&self, f: u32) -> Option<Mode> {
         if f == OUTPUT {
@@ -1132,7 +1200,10 @@ impl Ev<'_> {
         let io = &mut self.run.store.io;
         let f = match io.free.pop() {
             Some(f) => {
-                io.files[f as usize] = state;
+                match io.files.get_mut(f as usize) {
+                    Some(slot) => *slot = state,
+                    None => return Err(Stop::NotStatic(Why::Typing)),
+                }
                 f
             }
             None => {
@@ -1233,7 +1304,7 @@ impl Ev<'_> {
             }
         };
         self.run.store.heap.reserve(held);
-        let s = &mut self.run.store.io.files[f as usize];
+        let s = self.file_mut(f)?;
         s.name = name;
         s.mode = Some(mode);
         s.data = data;
@@ -1295,7 +1366,7 @@ impl Ev<'_> {
         let file: Arc<str> = if f == OUTPUT {
             STD_OUTPUT.into()
         } else {
-            self.run.store.io.files[f as usize].name.clone()
+            self.file_ref(f)?.name.clone()
         };
         self.effect(at, text.len(), || Effect::Line {
             file: file.clone(),
@@ -1328,7 +1399,7 @@ impl Ev<'_> {
                 format!("READLINE reads {name}, which is not open for reading"),
             );
         }
-        let s = &self.run.store.io.files[f as usize];
+        let s = self.file_ref(f)?;
         if s.pos >= s.data.len() {
             let name = self.file_name(f);
             return self.file_fault(args[0].at, format!("READLINE reads past the end of {name}"));
@@ -1342,9 +1413,9 @@ impl Ev<'_> {
         // The line is charged before it is copied.
         self.charge(e, next as u64 + 1)?;
         self.allocate(e, len as u128)?;
-        let s = &self.run.store.io.files[f as usize];
+        let s = self.file_ref(f)?;
         let text = s.data[s.pos..s.pos + len].to_vec();
-        self.run.store.io.files[f as usize].pos += next;
+        self.file_mut(f)?.pos += next;
         self.set_line(e, &args[1], &text)
     }
 
@@ -1383,7 +1454,7 @@ impl Ev<'_> {
                 self.file_fault(at, format!("ENDFILE of {name}, which is not open"))
             }
             Some(Mode::Read) => {
-                let s = &self.run.store.io.files[f as usize];
+                let s = self.file_ref(f)?;
                 Ok(Value::boolean(s.pos >= s.data.len()))
             }
             Some(_) => Ok(Value::boolean(true)),
@@ -1500,7 +1571,11 @@ impl Ev<'_> {
                 for x in a.data.iter() {
                     let n = info
                         .literals
-                        .get(x.int().unwrap_or(0) as usize)
+                        .get(
+                            x.int()
+                                .and_then(|i| usize::try_from(i).ok())
+                                .unwrap_or(usize::MAX),
+                        )
                         .ok_or(Stop::Failed)?;
                     // A character literal of ISO 8859-1, whose character
                     // is the CHARACTER of the same position.

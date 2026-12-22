@@ -912,3 +912,49 @@ fn access_files_and_textio_evaluate_alike_in_both_modes() {
         "{effects} effects, {limits} limits"
     );
 }
+
+/// No value static evaluation keeps is or contains an access value, a file
+/// object or a protected object, which belong to the evaluation that made
+/// them: evaluating every lit fixture trips no debug assertion of the
+/// evaluator, and the constant of an access type of the fixture defers.
+#[test]
+fn no_kept_value_holds_an_object() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|e| e == "vhd") {
+                out.push(p);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
+    let mut paths = Vec::new();
+    walk(&root, &mut paths);
+    assert!(paths.len() > 100);
+    for path in &paths {
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut parts: Vec<_> = lit_files(&text)
+            .into_iter()
+            .filter(|(n, _)| n.ends_with(".vhd"))
+            .collect();
+        if parts.is_empty() {
+            parts.push(("input.vhd".to_owned(), text));
+        }
+        let mut s = Session::default();
+        for (i, (name, body)) in parts.iter().enumerate() {
+            s.set_file(SourceId(i as u32), name, "work", body.as_str());
+        }
+        let report = s.eval(false);
+        let dump = downto::dump::eval(&report, None);
+        if path.ends_with("eval/diag_access_constant.vhd") {
+            assert!(dump.contains("bad_c : deferred (typing)"), "{dump}");
+            assert!(dump.contains("bad_read : deferred (typing)"), "{dump}");
+        }
+    }
+}

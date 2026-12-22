@@ -1034,3 +1034,219 @@ end package;
         "{text}"
     );
 }
+
+/// The TEXTIO, ENV and string conversion operations of the evaluator over
+/// extreme arguments: FIELD and DIGITS of 0, 1, 65535, 65536, 2**24 and
+/// NATURAL'HIGH, the extreme and special REAL values, TIME extremes with
+/// each UNIT, values of 0 to 65536 elements, and lines that hold numbers
+/// past the range of their type. Nothing panics, the results are the same
+/// with intrinsics and with bodies only, and a fixed form with more digits
+/// than formatting can give in one step is exact.
+#[test]
+fn native_operations_survive_extreme_arguments() {
+    let sizes = ["0", "1", "65535", "65536", "2**24", "natural'high"];
+    let reals = [
+        "0.0",
+        "-0.0",
+        "0.5",
+        "-0.001",
+        "real'high",
+        "real'low",
+        "1.0e-308",
+        "4.9406564584124654e-324",
+        "-1.0e308",
+        "123.456",
+    ];
+    let times = ["time'high", "time'low", "0 fs", "1 fs", "-1 fs", "1 hr"];
+    let units = ["fs", "ps", "ns", "us", "ms", "sec", "min", "hr"];
+    let vectors = [
+        "(1 to 0 => '1')",
+        "(1 to 1 => '1')",
+        "(1 to 65535 => '1')",
+        "(1 to 65536 => '1')",
+    ];
+    let mut writes = Vec::new();
+    let mut exprs = Vec::new();
+    for f in sizes {
+        for w in [
+            "'a'".to_owned(),
+            "string'(\"ab\")".to_owned(),
+            "integer'low".to_owned(),
+            "integer'high".to_owned(),
+            "true".to_owned(),
+            "bit'('1')".to_owned(),
+            "bit_vector'(\"101\")".to_owned(),
+        ] {
+            writes.push(format!("write(l, {w}, right, {f});"));
+            writes.push(format!("write(l, {w}, left, {f});"));
+        }
+        writes.push(format!("write(l, real'high, right, {f}, 0);"));
+        writes.push(format!("write(l, time'high, left, {f}, ns);"));
+        writes.push(format!("hwrite(l, x\"ff\", right, {f});"));
+        writes.push(format!("owrite(l, o\"7\", left, {f});"));
+        exprs.push(format!("justify(\"ab\", right, {f})"));
+        exprs.push(format!("justify(\"\", left, {f})"));
+        for x in reals {
+            writes.push(format!("write(l, {x}, right, 0, {f});"));
+            exprs.push(format!("to_string({x}, {f})"));
+        }
+    }
+    for x in reals {
+        writes.push(format!("write(l, {x});"));
+        exprs.push(format!("to_string({x})"));
+    }
+    for t in times {
+        for u in units {
+            writes.push(format!("write(l, {t}, right, 0, {u});"));
+            exprs.push(format!("to_string({t}, {u})"));
+        }
+        writes.push(format!("write(l, {t}, right, 0, 2 ns);"));
+    }
+    for v in vectors {
+        for c in ["to_string", "to_bstring", "to_ostring", "to_hstring"] {
+            exprs.push(format!("{c}(bit_vector'{v})"));
+        }
+        writes.push(format!("write(l, bit_vector'{v});"));
+        writes.push(format!("hwrite(l, bit_vector'{v});"));
+        writes.push(format!("owrite(l, bit_vector'{v});"));
+    }
+    exprs.push("time'image(resolution_limit)".to_owned());
+    let contents = [
+        "\"\"",
+        "\" \"",
+        "\"2147483648\"",
+        "\"-2147483649\"",
+        "\"2147483647\"",
+        "\"1e400\"",
+        "\"1.0e-400\"",
+        "\"1.0e999999999999999999\"",
+        "\"9223372036854775807 hr\"",
+        "\"-9223372036854775808 fs\"",
+        "\"99999999999999999999 ns\"",
+        "\"ffffffffffffffffffffff\"",
+        "\"77777777777777777777777\"",
+        "\"16#FF#\"",
+        "\"true\"",
+        "(1 to 65536 => '1')",
+    ];
+    let targets = [
+        ("integer", "0"),
+        ("real", "0.0"),
+        ("time", "0 fs"),
+        ("boolean", "false"),
+        ("bit", "'0'"),
+        ("character", "nul"),
+        ("string(1 to 0)", "\"\""),
+        ("string(1 to 3)", "\"xyz\""),
+        ("string(1 to 65536)", "(others => 'x')"),
+        ("bit_vector(1 to 0)", "\"\""),
+        ("bit_vector(1 to 1)", "\"0\""),
+        ("bit_vector(1 to 64)", "(others => '0')"),
+    ];
+    let mut reads = Vec::new();
+    for c in contents {
+        for (t, init) in targets {
+            reads.push((c, t, init, "read(l, v, ok);"));
+        }
+        for (t, init) in &targets[9..] {
+            reads.push((c, t, init, "hread(l, v, ok);"));
+            reads.push((c, t, init, "oread(l, v, ok);"));
+        }
+        for (t, init) in &targets[6..9] {
+            reads.push((c, t, init, "sread(l, v, n);"));
+        }
+    }
+    let mut body = String::new();
+    let mut decls = String::new();
+    let mut uses = String::new();
+    for (i, w) in writes.iter().enumerate() {
+        writeln!(decls, "  impure function w{i} return natural;").unwrap();
+        writeln!(
+            body,
+            "  impure function w{i} return natural is\n    variable l : line;\n  begin\n    {w}\n    return l'length;\n  end function;"
+        )
+        .unwrap();
+        writeln!(uses, "  constant cw{i} : natural := w{i};").unwrap();
+    }
+    for (i, (c, t, init, op)) in reads.iter().enumerate() {
+        writeln!(decls, "  impure function r{i} return natural;").unwrap();
+        writeln!(
+            body,
+            "  impure function r{i} return natural is\n    variable l : line := new string'({c});\n    variable v : {t} := {init};\n    variable ok : boolean := true;\n    variable n : natural := 0;\n  begin\n    {op}\n    return boolean'pos(ok) * 1000000 + n * 1000 + l'length;\n  end function;"
+        )
+        .unwrap();
+        writeln!(uses, "  constant cr{i} : natural := r{i};").unwrap();
+    }
+    for (i, x) in exprs.iter().enumerate() {
+        writeln!(decls, "  impure function e{i} return natural;").unwrap();
+        writeln!(
+            body,
+            "  impure function e{i} return natural is\n    constant s : string := {x};\n  begin\n    return s'length;\n  end function;"
+        )
+        .unwrap();
+        writeln!(uses, "  constant ce{i} : natural := e{i};").unwrap();
+    }
+    // Files: an empty name and a long one, and a line of 65,536 characters
+    // written and read back.
+    decls.push_str("  impure function files(n : natural) return natural;\n");
+    body.push_str(
+        "  impure function files(n : natural) return natural is
+    file f : text;
+    variable st : file_open_status;
+    variable l : line;
+    variable s : natural := 0;
+  begin
+    file_open(st, f, string'(1 to n => 'f'), write_mode);
+    if st = open_ok then
+      write(l, string'(1 to 65536 => 'z'));
+      writeline(f, l);
+      file_close(f);
+      file_open(st, f, string'(1 to n => 'f'), read_mode);
+      readline(f, l);
+      s := l'length;
+      file_close(f);
+    end if;
+    return file_open_status'pos(st) * 1000000 + s;
+  end function;
+",
+    );
+    for n in ["0", "1", "65536"] {
+        writeln!(uses, "  constant cf{n} : natural := files({n});").unwrap();
+    }
+    // The fixed form past the precision formatting gives in one step.
+    uses.push_str(
+        "  constant digits_long : boolean := to_string(0.5, 65536) = \"0.5\" & (1 to 65535 => '0');
+  constant digits_tiny : string := to_string(4.9406564584124654e-324, 1080)(1070 to 1080);
+",
+    );
+    let text = format!(
+        "use std.textio.all;\nuse std.env.all;\npackage x is\n{decls}end package;\npackage body x is\n{body}end package body;\nuse std.textio.all;\nuse std.env.all;\nuse work.x.all;\npackage u is\n{uses}end package;\n"
+    );
+    let files = vec![("x.vhd".to_owned(), "work".to_owned(), text)];
+    let (text, _, _) = both(&files, false).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        text.contains("constant work.u.digits_long = true"),
+        "{text}"
+    );
+    // 2**-1074 is 5**1074 / 10**1074: its 1,074 digits after the point,
+    // then zeros.
+    let mut five = vec![1u8];
+    for _ in 0..1074 {
+        let mut carry = 0;
+        for d in &mut five {
+            let v = *d * 5 + carry;
+            *d = v % 10;
+            carry = v / 10;
+        }
+        if carry > 0 {
+            five.push(carry);
+        }
+    }
+    let frac: String = five.iter().rev().map(|d| char::from(b'0' + d)).collect();
+    let full = format!("0.{frac:0>1074}000000");
+    let tail = &full[1069..1080];
+    assert!(
+        text.contains(&format!("constant work.u.digits_tiny = \"{tail}\"")),
+        "{tail}"
+    );
+}
