@@ -128,7 +128,6 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault) -> Bloc
     let mut issues: Vec<(Option<u32>, ElabIssue)> = Vec::new();
     let mut unknown_generics = 0;
     let etree = hir::item_tree(db, h.entity);
-    let edata = hir::decl_exprs(db, h.entity);
     let (ef, ea, ek) = crate::infer::split(Arena::Unit(h.entity));
     let etable = resolve::table_query(db, ef, ea, ek);
     for (k, g) in h.generics.iter() {
@@ -216,7 +215,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault) -> Bloc
             res.entry(*e).or_insert_with(|| u.res.clone());
         }
     }
-    let mut cev = Ev::elaborating(db, project, carena, env.clone(), &mut cxs);
+    let mut cev = Ev::elaborating(db, project, carena, env, &mut cxs);
     for &s in &body.top {
         let st = body.stmt(s);
         let label = st.label.clone().unwrap_or_else(|| Name::new("?"));
@@ -278,44 +277,6 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault) -> Bloc
             }
         };
         children.push(Child { label, kind, at });
-    }
-    // A design entity without statements gives its ports no source, so
-    // the driving value of each out, inout or buffer port is its
-    // default value (LRM 6.5.2, 14.7.3.2 e), which must belong to its
-    // subtype at initialisation (14.7.3.4, 14.7.5.2 c). With statements,
-    // its sources decide, and nothing is checked here. A port of mode in
-    // is checked where it is associated.
-    if body.top.is_empty() && ebody.top.is_empty() {
-        let earena = Arena::Unit(h.entity);
-        let mut pev = Ev::elaborating(db, project, earena, env, &mut cxs);
-        for (k, s) in h.ports.iter() {
-            let Ok(s) = s else {
-                continue;
-            };
-            let Some(d) = etable.find(k) else {
-                continue;
-            };
-            let DeclKind::InterfaceObject {
-                mode: Mode::Out | Mode::Inout | Mode::Buffer,
-                ..
-            } = etree.decl(d).kind
-            else {
-                continue;
-            };
-            if let Some(DeclData::Object { init: Some(e), .. }) = edata.decls.get(d.0 as usize)
-                && !header::open(s)
-            {
-                pev.global = false;
-                let _ = pev
-                    .expr_in(*e, Some(s))
-                    .and_then(|v| pev.convert_to(*e, v, s));
-            }
-        }
-        issues.extend(
-            pev.take_issues()
-                .into_iter()
-                .map(|i| (None, ElabIssue::of(earena, i))),
-        );
     }
     Block {
         items,

@@ -12,8 +12,11 @@
 //! belong to the formal's subtype (14.3.5). An actual with `inertial`, or
 //! an expression that is not globally static, goes through an anonymous
 //! signal of the formal's subtype and is not checked (6.5.6.3). The default
-//! of a port of mode in is its driving value unless an expression actual
-//! gives it, and must belong to its subtype (14.7.3.2 e, 14.7.3.4).
+//! of an unassociated or open port of mode in gives its value and must
+//! belong to its subtype (14.3.5, 14.7.3.4). A signal actual with more
+//! elements than the port is legal: each element of the port is associated
+//! with its match (6.5.7.1), and the rest of the actual is unconnected,
+//! which is a warning.
 //!
 //! Not elaborated: the values of generic types, subprograms and packages,
 //! individual associations of a formal by its parts (5.3.2.2 e 2), and
@@ -23,7 +26,7 @@ use super::block::{Generic, Header, mode_word};
 use super::show::Show;
 use super::{ElabIssue, code};
 use crate::db::{Db, Project};
-use crate::eval::{Const, Contexts, DeclVal, Env, Ev, Stop, Sub, Why, fill};
+use crate::eval::{Const, Contexts, DeclVal, Env, Ev, Severity, Stop, Sub, Why, fill};
 use crate::hir::{
     self, Actual, Assoc, DeclData, DeclId, DeclKind, Expr, ExprId, ItemTree, ListKind, Mode,
     ObjectClass, Owner,
@@ -176,36 +179,57 @@ fn associate(
 }
 
 /// The element-by-element match of a formal port and the signal actual
-/// associated with it: the same number of index values in each dimension,
-/// at every level of arrays and records. Some((text, short)) names the
-/// first mismatch; `short` when the actual has fewer elements there.
-fn mismatch(formal: &Sub, actual: &Sub) -> Option<(String, bool)> {
+/// associated with it (LRM 9.2.3): the number of index values in each
+/// dimension, at every level of arrays and records. With `short`, the first
+/// place where the actual has fewer elements than the port; without, the
+/// first where it has more, naming the index values of the actual left
+/// without a match.
+fn mismatch(show: &Show<'_>, formal: &Sub, actual: &Sub, short: bool) -> Option<String> {
     match (formal, actual) {
         (Sub::Array(f), Sub::Array(a)) => {
             if let (Some(fb), Some(ab)) = (&f.bounds, &a.bounds) {
                 for (d, (x, y)) in fb.iter().zip(ab).enumerate() {
-                    if x.len() != y.len() {
-                        let dim = if fb.len() > 1 {
-                            format!(" in dimension {}", d + 1)
-                        } else {
-                            String::new()
-                        };
-                        return Some((
-                            format!(
-                                "{} elements in the port and {} in its actual{dim}",
-                                x.len(),
-                                y.len()
-                            ),
-                            y.len() < x.len(),
-                        ));
+                    if x.len() == y.len() || (y.len() < x.len()) != short {
+                        continue;
                     }
+                    let dim = if fb.len() > 1 {
+                        format!(" in dimension {}", d + 1)
+                    } else {
+                        String::new()
+                    };
+                    let mut text = format!(
+                        "{} elements in the port and {} in its actual{dim}",
+                        x.len(),
+                        y.len()
+                    );
+                    if !short {
+                        // The elements of the actual match those of the
+                        // port from its left bound on (9.2.3).
+                        let step: i128 = match y.dir {
+                            crate::eval::value::Dir::To => 1,
+                            crate::eval::value::Dir::Downto => -1,
+                        };
+                        let first = (i128::from(y.left) + step * x.len() as i128) as i64;
+                        let idx = a.index.get(d);
+                        text.push_str(&if first == y.right {
+                            format!("; index {} of the actual", show.bound(first, idx))
+                        } else {
+                            format!(
+                                "; indices {} {} {} of the actual",
+                                show.bound(first, idx),
+                                y.dir.word(),
+                                show.bound(y.right, idx)
+                            )
+                        });
+                    }
+                    return Some(text);
                 }
             }
-            mismatch(&f.element, &a.element)
+            mismatch(show, &f.element, &a.element, short)
         }
         (Sub::Record(f), Sub::Record(a)) => {
             f.fields.iter().zip(&a.fields).find_map(|((n, x), (_, y))| {
-                mismatch(x, y).map(|(m, short)| (format!("element {n}: {m}"), short))
+                mismatch(show, x, y, short).map(|m| format!("element {n}: {m}"))
             })
         }
         _ => None,
@@ -213,7 +237,7 @@ fn mismatch(formal: &Sub, actual: &Sub) -> Option<(String, bool)> {
 }
 
 /// Whether an array subtype leaves an index range open, at any level.
-pub(super) fn open(s: &Sub) -> bool {
+fn open(s: &Sub) -> bool {
     match s {
         Sub::Array(a) => a.bounds.is_none() || open(&a.element),
         Sub::Record(r) => r.fields.iter().any(|(_, f)| open(f)),
@@ -401,28 +425,19 @@ pub(super) fn elaborate(
             Some(DeclData::Object { init, .. }) => *init,
             _ => None,
         };
-        // Whether the port's default becomes its driving value: it is not
-        // associated with an expression.
-        let mut default_drives = false;
+        // Whether the port is unassociated or open, so that its default is
+        // evaluated (LRM 14.3.5).
+        let mut unconnected = false;
         let sub = match (formal, slot, &mut actuals) {
             (Err(s), ..) => Err(s),
-            (Ok(f), Slot::Whole(x), Actuals::Map { ev: pev, arena, .. }) => port_actual(
-                pev,
-                &show,
-                *arena,
-                &f,
-                mode,
-                *x,
-                &k.name,
-                issues,
-                &mut default_drives,
-            ),
+            (Ok(f), Slot::Whole(x), Actuals::Map { ev: pev, arena, .. }) => {
+                port_actual(pev, &show, *arena, &f, mode, *x, &k.name, issues)
+            }
             // The port is associated with an anonymous signal of its own
             // subtype (LRM 6.5.6.3, 14.3.5), so the association checks
             // nothing; the actual gives only the index ranges the port
             // leaves open (5.3.2.2 e 3).
             (Ok(f), Slot::Inertial(x), Actuals::Map { ev: pev, .. }) => {
-                default_drives = true;
                 if !open(&f) {
                     Ok(f)
                 } else if !pev.is_typed(*x) {
@@ -457,7 +472,7 @@ pub(super) fn elaborate(
             }
             // Unassociated or open (LRM 6.5.6.3, 14.3.5).
             (Ok(f), _, Actuals::Map { .. }) => {
-                default_drives = true;
+                unconnected = true;
                 if open(&f) {
                     Err(Stop::NotStatic(Why::Unsupported))
                 } else {
@@ -473,14 +488,12 @@ pub(super) fn elaborate(
                 }
             }
         };
-        // A port of mode in has no source, so its driving value is its
-        // default value (LRM 6.5.2, 14.7.3.2 e) unless 14.3.5 sets it from
-        // an expression actual; at initialisation that value must belong
-        // to the port's subtype (14.7.3.4, 14.7.5.2 c). This holds for an
-        // unassociated port and for one associated with a signal, also an
-        // anonymous one.
+        // An unassociated or open port of mode in takes its default as its
+        // effective and driving value (LRM 14.3.5), which must belong to
+        // its subtype (14.7.3.4). The default of a connected port, or of a
+        // port of another mode, is not evaluated at elaboration.
         if mode == Mode::In
-            && default_drives
+            && unconnected
             && let Some(e) = init
             && let Ok(s) = &sub
             && !open(s)
@@ -526,7 +539,6 @@ fn port_actual(
     x: ExprId,
     name: &crate::base::Name,
     issues: &mut Vec<ElabIssue>,
-    signal: &mut bool,
 ) -> R<Sub> {
     if !pev.is_typed(x) {
         return if open(formal) {
@@ -535,12 +547,12 @@ fn port_actual(
             Ok(formal.clone())
         };
     }
-    let mut error = |message: String, code: &'static str| {
+    let mut report = |message: String, code: &'static str, severity: crate::eval::Severity| {
         issues.push(ElabIssue {
             arena,
             expr: x,
             code,
-            severity: crate::eval::Severity::Error,
+            severity,
             message,
             related: None,
         });
@@ -548,33 +560,35 @@ fn port_actual(
     match pev.actual_sub(x) {
         // A signal or port, or an element or slice of one.
         Ok(Some(actual)) => {
-            *signal = true;
             // Each index range the port leaves open is that of the object
             // the actual denotes, at every level (LRM 5.3.2.2 e 1, e 3).
             let formal = &fill(formal, &actual);
             if open(formal) {
                 return Err(Stop::NotStatic(Why::Unsupported));
             }
-            match mismatch(formal, &actual) {
-                // LRM 14.3.5 requires a matching element of the actual
-                // for each element of the formal.
-                Some((m, true)) => error(
+            // LRM 14.3.5 requires a matching element of the actual for each
+            // element of the formal.
+            if let Some(m) = mismatch(show, formal, &actual, true) {
+                report(
                     format!(
                         "the actual of port {name} lacks elements of the port: {m} (LRM 14.3.5)"
                     ),
                     code::PORT_SHAPE,
-                ),
-                // An actual with more elements passes that check, but the
-                // first update of the port, or of the actual from it, needs
-                // matching elements both ways (LRM 14.7.3.4); a linkage
-                // port has no value to update.
-                Some((m, false)) if mode != Mode::Linkage => error(
+                    Severity::Error,
+                );
+            }
+            // More elements in the actual are legal: each element of the
+            // port is associated with its match (LRM 6.5.7.1), and the rest
+            // of the actual is not connected to the port.
+            if let Some(m) = mismatch(show, formal, &actual, false) {
+                report(
                     format!(
-                        "port {name} lacks elements of its actual: {m}, so the first update of their values fails (LRM 14.7.3.4)"
+                        "port {name} has fewer elements than its actual: {m} {} not connected to the port (LRM 14.3.5, 6.5.7.1)",
+                        if m.contains("; index ") { "is" } else { "are" }
                     ),
-                    code::PORT_SHAPE,
-                ),
-                _ => {}
+                    code::UNCONNECTED_ELEMENTS,
+                    Severity::Warning,
+                );
             }
             // A scalar signal actual: for a port that reads it, the
             // actual's subtype must be compatible with the port's; for a
@@ -583,7 +597,7 @@ fn port_actual(
                 let reads = matches!(mode, Mode::In | Mode::Inout);
                 let drives = matches!(mode, Mode::Out | Mode::Inout | Mode::Buffer);
                 if reads && !compatible(a, f) {
-                    error(
+                    report(
                         format!(
                             "the actual's subtype {} is incompatible with the subtype {} of {} port {name} (LRM 14.3.5, 5.2.1)",
                             show.sub(&actual),
@@ -591,9 +605,10 @@ fn port_actual(
                             mode_word(mode)
                         ),
                         code::PORT_SUBTYPE,
+                        Severity::Error,
                     );
                 } else if drives && !compatible(f, a) {
-                    error(
+                    report(
                         format!(
                             "the subtype {} of {} port {name} is incompatible with the actual's subtype {} (LRM 14.3.5, 5.2.1)",
                             show.sub(formal),
@@ -601,6 +616,7 @@ fn port_actual(
                             show.sub(&actual)
                         ),
                         code::PORT_SUBTYPE,
+                        Severity::Error,
                     );
                 }
             }

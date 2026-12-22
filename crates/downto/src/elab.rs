@@ -58,8 +58,12 @@ pub mod code {
     /// the host (LRM 6.5.6.2, 14.2).
     pub const ROOT_GENERIC: &str = "DT0432";
     /// A port whose signal actual has no matching element for some element
-    /// of the port (LRM 14.3.5), or the reverse (14.7.3.4).
+    /// of the port (LRM 14.3.5).
     pub const PORT_SHAPE: &str = "DT0433";
+    /// A signal actual with more elements than its port: legal, each
+    /// element of the port being associated with its match and the rest of
+    /// the actual left unconnected (LRM 14.3.5, 6.5.7.1); a warning.
+    pub const UNCONNECTED_ELEMENTS: &str = "DT0437";
     /// A scalar signal actual whose subtype is incompatible with the
     /// port's subtype, or the reverse, by the mode of the port (LRM 14.3.5,
     /// 5.2.1).

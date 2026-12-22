@@ -1,11 +1,11 @@
--- A linkage port has no effective value (LRM 14.7.3.3), so an actual
--- with more elements than the port fails no update (14.7.3.4 does not
--- apply). A null range is compatible with any subtype (5.2.1), so a
--- signal of a null subtype as the actual of a scalar port of mode in is
--- no DT0436; that the signal has no value at initialisation is a limit of
--- this slice. A record actual with a longer element than the port fails the
--- first update (14.7.3.4, DT0433), and a buffer port needs its subtype
--- compatible with the actual's (14.3.5, DT0436).
+-- A null range is compatible with any subtype (LRM 5.2.1), so a signal of
+-- a null subtype as the actual of a scalar port of mode in is no DT0436;
+-- that the signal has no value at initialisation is a limit of this slice.
+-- An actual with more elements than its port, of any mode, also in a
+-- record element, is legal: each element of the port is associated with
+-- its match (6.5.7.1) and the rest stays unconnected, a warning (DT0437).
+-- A buffer port needs its subtype compatible with the actual's (14.3.5,
+-- DT0436).
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal sn : integer range 10 to 9
@@ -25,7 +25,7 @@
 -- CHECK-NEXT:     port l : linkage bit_vector(2 downto 0)
 -- CHECK-NEXT:     port p : in pair
 -- CHECK-NEXT:     port f : buffer integer range 0 to 7
--- CHECK-NEXT:   bad_record: work.leaf(a)
+-- CHECK-NEXT:   long_record: work.leaf(a)
 -- CHECK-NEXT:     port i : in integer range 0 to 7
 -- CHECK-NEXT:     port l : linkage bit_vector(2 downto 0)
 -- CHECK-NEXT:     port p : in pair
@@ -35,8 +35,9 @@
 -- CHECK-NEXT:     port l : linkage bit_vector(2 downto 0)
 -- CHECK-NEXT:     port p : in pair
 -- CHECK-NEXT:     port f : buffer integer range 0 to 7
--- CHECK-NEXT: t.vhd:924..926: error[DT0433]: port p lacks elements of its actual: element b: 2 elements in the port and 3 in its actual, so the first update of their values fails (LRM 14.7.3.4) (in instance :top:bad_record)
--- CHECK-NEXT: t.vhd:1003..1005: error[DT0436]: the subtype integer range 0 to 7 of buffer port f is incompatible with the actual's subtype integer range 1 to 2 (LRM 14.3.5, 5.2.1) (in instance :top:bad_buffer)
+-- CHECK-NEXT: t.vhd:765..767: warning[DT0437]: port l has fewer elements than its actual: 3 elements in the port and 4 in its actual; index 0 of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:ok_linkage)
+-- CHECK-NEXT: t.vhd:925..927: warning[DT0437]: port p has fewer elements than its actual: element b: 2 elements in the port and 3 in its actual; index 3 of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:long_record)
+-- CHECK-NEXT: t.vhd:1004..1006: error[DT0436]: the subtype integer range 0 to 7 of buffer port f is incompatible with the actual's subtype integer range 1 to 2 (LRM 14.3.5, 5.2.1) (in instance :top:bad_buffer)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package pk is
@@ -70,6 +71,6 @@ architecture rtl of top is
 begin
   ok_linkage : entity work.leaf port map (l => s4, p => r2, f => f7);
   null_actual : entity work.leaf port map (i => sn, l => s3, p => r2, f => f7);
-  bad_record : entity work.leaf port map (l => s3, p => r3, f => f7);
+  long_record : entity work.leaf port map (l => s3, p => r3, f => f7);
   bad_buffer : entity work.leaf port map (l => s3, p => r2, f => f2);
 end architecture;

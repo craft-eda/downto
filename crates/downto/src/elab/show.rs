@@ -29,7 +29,7 @@ impl<'a> Show<'a> {
         }
     }
 
-    fn bound(&self, i: i64, index: Option<&crate::eval::subtype::Scalar>) -> String {
+    pub(super) fn bound(&self, i: i64, index: Option<&crate::eval::subtype::Scalar>) -> String {
         match index {
             Some(s) => self.printer.scalar(&Value::Int(i), &s.ty, s.kind),
             None => i.to_string(),

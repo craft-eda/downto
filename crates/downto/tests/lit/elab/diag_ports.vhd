@@ -1,11 +1,11 @@
 -- Port associations (LRM 14.3.5): every element of the port needs a
--- matching element in a signal actual (DT0433), and an actual with more
--- elements fails the first update of the port (14.7.3.4, DT0433); an
--- expression actual must belong to the port's subtype (DT0401). An
--- unconstrained port takes its index ranges from its actual, a slice
--- keeping its own (5.3.2.2 e 3). Defaults are in diag_port_default.vhd.
--- Kept one bad_ instance at a time, NVC 1.23.1 and GHDL 6.1.0 reject each,
--- and both accept the file without them.
+-- matching element in a signal actual (DT0433), and an expression actual
+-- must belong to the port's subtype (DT0401). A signal actual with more
+-- elements is legal: each element of the port is associated with its match
+-- (6.5.7.1), and the rest of the actual stays unconnected, a warning
+-- (DT0437, long_slice). An unconstrained port takes its index ranges from
+-- its actual, a slice keeping its own (5.3.2.2 e 3). Defaults are in
+-- diag_port_default.vhd.
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal s4 : bit_vector(3 downto 0)
@@ -35,7 +35,7 @@
 -- CHECK-NEXT:     port q : out bit_vector(2 downto 0)
 -- CHECK-NEXT:     port e : in bit_vector(2 downto 0)
 -- CHECK-NEXT:     port r : in bit_vector(3 downto 1)
--- CHECK-NEXT:   bad_slice: work.leaf(a)
+-- CHECK-NEXT:   long_slice: work.leaf(a)
 -- CHECK-NEXT:     generic w : positive = 3
 -- CHECK-NEXT:     port d : in bit_vector(2 downto 0)
 -- CHECK-NEXT:     port q : out bit_vector(2 downto 0)
@@ -55,8 +55,8 @@
 -- CHECK-NEXT:     port r : in bit_vector(0 to 0)
 -- CHECK-NEXT: t.vhd:558..560: error[DT0433]: the actual of port d lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_in)
 -- CHECK-NEXT: t.vhd:634..636: error[DT0433]: the actual of port q lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_out)
--- CHECK-NEXT: t.vhd:827..829: error[DT0433]: port d lacks elements of its actual: 3 elements in the port and 4 in its actual, so the first update of their values fails (LRM 14.7.3.4) (in instance :top:bad_slice)
--- CHECK-NEXT: t.vhd:978..985: error[DT0401]: value of length 5 does not match the length 4 of bit_vector (in instance :top:bad_expr)
+-- CHECK-NEXT: t.vhd:828..830: warning[DT0437]: port d has fewer elements than its actual: 3 elements in the port and 4 in its actual; index 0 of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:long_slice)
+-- CHECK-NEXT: t.vhd:979..986: error[DT0401]: value of length 5 does not match the length 4 of bit_vector (in instance :top:bad_expr)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is
@@ -81,7 +81,7 @@ begin
   bad_in : entity work.leaf port map (d => s3, q => s4, r => s3);
   bad_out : entity work.leaf port map (d => s4, q => s3, r => s3);
   ok_slice : entity work.leaf generic map (3) port map (d => s4(2 downto 0), q => s3, e => s3, r => s4(3 downto 1));
-  bad_slice : entity work.leaf generic map (3) port map (d => s4, q => s3, e => s3, r => s3);
+  long_slice : entity work.leaf generic map (3) port map (d => s4, q => s3, e => s3, r => s3);
   ok_expr : entity work.leaf port map (d => "1010", q => open, r => "1");
   bad_expr : entity work.leaf port map (d => "10101", q => open, r => "1");
 end architecture;
