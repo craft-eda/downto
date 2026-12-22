@@ -1,7 +1,7 @@
 -- The choices of a case generate statement whose expression names an element,
 -- an indexed element or a slice of an object, an alias of one, or such a name
 -- in parentheses, give each value of that name's subtype (LRM 6.4.1, 11.8):
--- a subelement or a slice of an object is an object.
+-- by 6.4.1 each subelement and each slice of an object is an object too.
 -- RUN: downto elab --top work.top t.vhd | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   constant r : rec = (f => 1)

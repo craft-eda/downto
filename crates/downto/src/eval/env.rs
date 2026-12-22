@@ -288,8 +288,8 @@ impl<'a> Ev<'a> {
 
     /// The subtype of the object a name `e` denotes: a constant, a signal,
     /// a variable or an alias, an element or a slice of one, with or
-    /// without parentheses (LRM 6.4.1: a subelement or a slice of an object
-    /// is an object). Any other expression has none here.
+    /// without parentheses; by LRM 6.4.1 each subelement and each slice of
+    /// an object is an object too. Any other expression has none here.
     pub(crate) fn name_sub(&mut self, e: ExprId) -> R<Option<Sub>> {
         self.object_sub(e, true)
     }
