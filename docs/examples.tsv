@@ -243,3 +243,11 @@ DT-03	an_edit_of_a_user_reuses_the_evaluated_package
 DT-05	lowered_initial_values_agree_with_direct_evaluation
 DT-03	an_edit_of_a_body_lowers_that_body_alone
 DT-03	static_rule_reports_are_not_repeated_by_evaluation
+DT-05	api::tests::intrinsics_bind_to_bundled_declarations
+DT-05	eval_fixtures_agree_without_intrinsics
+DT-05	corpus_agrees_without_intrinsics
+DT-05	generated_calls_agree_without_intrinsics
+DT-05	failing_calls_agree_without_intrinsics
+DT-05	calls_in_bodies_agree_without_intrinsics
+DT-05	array_work_is_charged_to_steps
+DT-05	api::tests::no_intrinsic_applies_within_its_own_package

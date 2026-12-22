@@ -3,7 +3,7 @@ use super::Session;
 use crate::SourceId as FileId;
 use crate::hir::{DeclId, DeclKind, item_tree};
 use crate::index::{Declared, UnitSource, file_units, from_manifest};
-use crate::resolve::{DeclKey, table_query};
+use crate::resolve::{Arena, DeclKey, table_query};
 use std::collections::BTreeMap;
 
 /// Every named declaration of the first unit of a file, described by its
@@ -278,6 +278,134 @@ fn an_unknown_operand_defers_its_whole_context() {
     );
 }
 
+/// The declarations of the bundled IEEE packages that have an intrinsic,
+/// per package: every function of a row of the table is found, and no
+/// declaration of another package or of a user is.
+#[test]
+fn intrinsics_bind_to_bundled_declarations() {
+    let mut s = Session::default();
+    let user = "library ieee; use ieee.std_logic_1164.all;
+        package numeric_std is
+          type UNRESOLVED_UNSIGNED is array (NATURAL range <>) of STD_ULOGIC;
+          function TO_UNSIGNED (ARG, SIZE : NATURAL) return UNRESOLVED_UNSIGNED;
+          function \"+\" (L, R : UNRESOLVED_UNSIGNED) return UNRESOLVED_UNSIGNED;
+        end package;";
+    s.set_file(FileId(0), "u.vhd", "ieee", user);
+    let db = &s.db;
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    let mut user_found = 0;
+    let files: Vec<_> = s
+        .bundled
+        .iter()
+        .copied()
+        .chain([s.files[&FileId(0)]])
+        .collect();
+    for file in files {
+        for stub in file_units(db, file).units().iter() {
+            let unit = UnitSource {
+                file,
+                ast: stub.ast,
+            };
+            let Some(id) = crate::resolve::unit_id(db, unit) else {
+                continue;
+            };
+            let t = table_query(db, file, stub.ast, None);
+            let tree = item_tree(db, unit);
+            for i in 0..tree.decls.len() {
+                let Some(key) = t.key(DeclId(i as u32)) else {
+                    continue;
+                };
+                if crate::eval::intrinsic_of(db, key).is_some() {
+                    if file == s.files[&FileId(0)] {
+                        user_found += 1;
+                    } else {
+                        *found
+                            .entry(format!("{}.{}", id.library, id.primary))
+                            .or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{found:#?}");
+    assert_eq!(user_found, 0);
+    // MATH_REAL: SIGN, CEIL, FLOOR, ROUND, TRUNC, "MOD", REALMAX, REALMIN.
+    // NUMERIC_STD and NUMERIC_BIT: "+" 10, "-" 11, "*" 6, "abs" 1, six
+    // relational operators 36, TO_INTEGER 2, TO_UNSIGNED 2, TO_SIGNED 2,
+    // RESIZE 4, shift and rotate functions 8, shift operators 12. The
+    // unsigned packages: "+" 5, "-" 5, "*" 3, relational 18, TO_INTEGER 1,
+    // RESIZE 2, shift and rotate functions 4, shift operators 2 (STD) or 6
+    // (BIT), conversions to a vector 4 (STD) or 2 (BIT). STD_LOGIC_1164:
+    // six logical operators on two scalars, two vectors, a vector and a
+    // scalar both ways, and as reductions 30, "not" 2, shifts 4, To_bit,
+    // To_bitvector, To_StdULogic, four vector conversions, To_X01, To_X01Z
+    // and To_UX01 of four argument types 12, TO_01 4, "??" 1, Is_X 2.
+    let expected = [
+        ("ieee.math_real", 8),
+        ("ieee.numeric_bit", 94),
+        ("ieee.numeric_bit_unsigned", 46),
+        ("ieee.numeric_std", 94),
+        ("ieee.numeric_std_unsigned", 44),
+        ("ieee.std_logic_1164", 62),
+    ];
+    let got: Vec<(&str, usize)> = found.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    assert_eq!(got, expected);
+}
+
+/// A call evaluated within the package that declares the called function,
+/// or within its body, runs the body, which is not elaborated yet when the
+/// package is (LRM 14.4.2.1): no intrinsic applies there, and only there.
+#[test]
+fn no_intrinsic_applies_within_its_own_package() {
+    let mut s = Session::default();
+    s.set_file(
+        FileId(0),
+        "p.vhd",
+        "work",
+        "library ieee; use ieee.numeric_std.all;
+        package p is constant c : unsigned := to_unsigned(1, 4); end package;",
+    );
+    let db = &s.db;
+    let mut units = BTreeMap::new();
+    let mut key = None;
+    let files: Vec<_> = s
+        .bundled
+        .iter()
+        .copied()
+        .chain([s.files[&FileId(0)]])
+        .collect();
+    for file in files {
+        for stub in file_units(db, file).units().iter() {
+            let unit = UnitSource {
+                file,
+                ast: stub.ast,
+            };
+            let Some(id) = crate::resolve::unit_id(db, unit) else {
+                continue;
+            };
+            let name = format!("{}.{} {:?}", id.library, id.primary, id.kind);
+            if name == "ieee.numeric_std Package" {
+                let t = table_query(db, file, stub.ast, None);
+                let tree = item_tree(db, unit);
+                key = (0..tree.decls.len())
+                    .filter_map(|i| t.key(DeclId(i as u32)))
+                    .find(|k| {
+                        k.name.as_str() == "to_unsigned"
+                            && crate::eval::intrinsic_of(db, k).is_some()
+                    })
+                    .cloned();
+            }
+            units.insert(name, Arena::Unit(unit));
+        }
+    }
+    let key = key.expect("TO_UNSIGNED of NUMERIC_STD");
+    let within = |name: &str| crate::eval::in_own_package(db, units[name], &key);
+    assert!(within("ieee.numeric_std Package"));
+    assert!(within("ieee.numeric_std PackageBody"));
+    assert!(!within("ieee.std_logic_1164 Package"));
+    assert!(!within("ieee.numeric_bit PackageBody"));
+    assert!(!within("work.p Package"));
+}
 /// Static evaluation and the static classification of typing agree (LRM
 /// 9.4): every constant evaluation computes is classified as static, and
 /// as globally static exactly when evaluation calls it so, over the corpus
