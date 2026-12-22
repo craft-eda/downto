@@ -851,3 +851,64 @@ end package;
     );
 }
 
+/// VHDL sources by path, and the files supplied to evaluation by name.
+type Input = (Vec<(String, String)>, Vec<(String, Vec<u8>)>);
+
+/// Strict mode changes nothing static evaluation computes for access
+/// values, protected objects, files and TEXTIO: the evaluated values, the
+/// effects, the limits on storage and effects and the deferrals for files
+/// are the same in both modes, with the files of the fixtures supplied.
+#[test]
+fn access_files_and_textio_evaluate_alike_in_both_modes() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit/eval");
+    let mut inputs: Vec<Input> = [
+        "access.vhd",
+        "diag_access.vhd",
+        "protected.vhd",
+        "textio.vhd",
+        "diag_textio.vhd",
+        "files.vhd",
+        "files_not_supplied.vhd",
+        "diag_files.vhd",
+        "output_file.vhd",
+        "to_string.vhd",
+    ]
+    .iter()
+    .map(|name| {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let (vhd, data): (Vec<_>, Vec<_>) = lit_files(&text)
+            .into_iter()
+            .partition(|(n, _)| n.ends_with(".vhd"));
+        let data = data.into_iter().map(|(n, b)| (n, b.into_bytes())).collect();
+        (vhd, data)
+    })
+    .collect();
+    for src in [READER, WRITER, SPAM] {
+        inputs.push((
+            vec![("p.vhd".to_owned(), src.to_owned())],
+            vec![("data.txt".to_owned(), b"1 2\r\n30\r\n".to_vec())],
+        ));
+    }
+    let (mut effects, mut limits) = (0, 0);
+    for (vhd, data) in inputs {
+        let mut s = Session::default();
+        for (i, (path, text)) in vhd.iter().enumerate() {
+            s.set_file(SourceId(i as u32), path, "work", text.as_str());
+        }
+        for (name, bytes) in &data {
+            s.set_virtual_file(name, Some(bytes.as_slice().into()));
+        }
+        let lenient = s.eval(false);
+        let facts = (downto::dump::eval(&lenient, None), diagnostics(&lenient));
+        s.set_strict(true);
+        let strict = s.eval(false);
+        let strict_facts = (downto::dump::eval(&strict, None), diagnostics(&strict));
+        assert_eq!(facts, strict_facts, "{:?}", vhd[0].0);
+        effects += facts.0.matches("effect: line").count();
+        limits += facts.1.iter().filter(|d| d.contains("DT0408")).count();
+    }
+    assert!(
+        effects > 0 && limits > 0,
+        "{effects} effects, {limits} limits"
+    );
+}
