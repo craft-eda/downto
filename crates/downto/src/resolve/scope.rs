@@ -49,8 +49,28 @@ pub(super) fn interface_sub(pos: Pos) -> u32 {
 }
 
 /// The enclosing frames of a place, innermost first.
+///
+/// In the block configuration of an external block, or in one of its
+/// items, these are the frames the text gives the place ([`text_chain`]),
+/// so that no lookup there sees the declarations of the blocks the
+/// enclosing block configurations configure (LRM 3.4.2). Those frames are
+/// reachable from such a place only through [`fallback_frames`], for the
+/// deviation DT0908.
 pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
-    walk_chain(db, project, start, None)
+    let text = in_external_configuration(db, start.scope).then_some(false);
+    walk_chain(db, project, start, text)
+}
+
+/// The frames that name resolution searched before the text was followed,
+/// for a place in the block configuration of an external block: those of
+/// [`text_chain`] with the blocks that enclosing block configurations
+/// configure. `None` elsewhere, where [`chain`] gives them already.
+///
+/// This is the only way to them from such a place. A caller searches them
+/// for a name only when the frames of [`chain`] give it no candidate at
+/// all, and then the name is the deviation DT0908.
+pub(crate) fn fallback_frames(db: &dyn Db, project: Project, at: Frame) -> Option<Vec<Frame>> {
+    in_external_configuration(db, at.scope).then(|| walk_chain(db, project, at, None))
 }
 
 /// The enclosing frames of a place in a configuration declaration as the
@@ -61,8 +81,8 @@ pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
 /// hold. Above such a block configuration, and above every one when
 /// `outside` says that the place lies in an implicit block configuration
 /// of an external block, the frames of the configured blocks are left
-/// out. [`chain`] keeps them; a name that only they make visible is the
-/// deviation DT0908.
+/// out, as [`chain`] leaves them out there; [`fallback_frames`] keeps
+/// them, and a name that only they make visible is the deviation DT0908.
 pub(crate) fn text_chain(db: &dyn Db, project: Project, start: Frame, outside: bool) -> Vec<Frame> {
     walk_chain(db, project, start, Some(outside))
 }

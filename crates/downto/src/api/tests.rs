@@ -558,3 +558,111 @@ end package body;
         assert!(longest < 1 << 25, "{case}: formed {longest} characters");
     }
 }
+
+/// The regions of a configuration declaration that lie in the block
+/// configuration of an external block (LRM 3.4.2): that block
+/// configuration, the items it holds and those nested in them, but not the
+/// configuration's root, the block configuration of the root block, a
+/// component configuration that holds the external one, or the block
+/// configuration of an internal block and its items.
+#[test]
+fn regions_in_external_block_configurations() {
+    use crate::hir::Owner;
+    use crate::resolve::ScopeId;
+    let text = "\
+entity mid is end entity;
+architecture rtl of mid is
+  component c is end component;
+begin
+  g : for i in 0 to 1 generate
+    x : c;
+  end generate;
+end architecture;
+entity top is end entity;
+architecture rtl of top is
+  component mid is end component;
+  component c is end component;
+begin
+  m : mid;
+  b : block begin y : c; end block;
+end architecture;
+configuration cfg of top is
+  for rtl
+    for m : mid
+      use entity work.mid(rtl);
+      for rtl
+        for g
+          for x : c
+          end for;
+        end for;
+      end for;
+    end for;
+    for b
+      for y : c
+      end for;
+    end for;
+  end for;
+end configuration;
+";
+    let mut s = Session::default();
+    s.set_file(FileId(0), "t.vhd", "work", text);
+    let (db, file) = (&s.db, s.files[&FileId(0)]);
+    let ast = file_units(db, file).units().last().unwrap().ast;
+    let unit = UnitSource { file, ast };
+    let tree = item_tree(db, unit);
+    let describe = |r: usize| {
+        let mut path = Vec::new();
+        let mut cur = Some(crate::hir::RegionId(r as u32));
+        while let Some(c) = cur {
+            let region = tree.region(c);
+            match &region.owner {
+                Owner::BlockConfiguration { name, .. } => {
+                    path.push(format!("for {}", name.as_ref().map_or("?", |n| n.as_str())));
+                }
+                Owner::ComponentConfiguration { .. } => path.push("cc".to_owned()),
+                Owner::Unit(_) => path.push("unit".to_owned()),
+                _ => path.push("other".to_owned()),
+            }
+            cur = region.parent;
+        }
+        path.reverse();
+        path.join(" / ")
+    };
+    let found: Vec<(String, bool)> = (0..tree.regions.len())
+        .map(|r| {
+            let scope = ScopeId {
+                arena: Arena::Unit(unit),
+                region: crate::hir::RegionId(r as u32),
+            };
+            (
+                describe(r),
+                crate::resolve::in_external_configuration(db, scope),
+            )
+        })
+        .collect();
+    let expected: Vec<(String, bool)> = [
+        ("unit", false),
+        ("unit / for rtl", false),
+        ("unit / for rtl / cc", false),
+        ("unit / for rtl / cc / for rtl", true),
+        ("unit / for rtl / cc / for rtl / for g", true),
+        ("unit / for rtl / cc / for rtl / for g / cc", true),
+        ("unit / for rtl / for b", false),
+        ("unit / for rtl / for b / cc", false),
+    ]
+    .iter()
+    .map(|(d, e)| ((*d).to_owned(), *e))
+    .collect();
+    let mut found = found;
+    found.sort();
+    let mut expected = expected;
+    expected.sort();
+    assert_eq!(found, expected);
+    // Not a configuration declaration: never.
+    let arch = file_units(db, file).units()[1].ast;
+    let scope = ScopeId {
+        arena: Arena::Unit(UnitSource { file, ast: arch }),
+        region: crate::hir::ItemTree::ROOT,
+    };
+    assert!(!crate::resolve::in_external_configuration(db, scope));
+}

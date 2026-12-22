@@ -251,33 +251,53 @@ pub fn resolve_name_at_query(
     name: Name,
 ) -> Arc<Visible> {
     db.note_execution("resolve_name");
-    // In the block configuration of an external block, the declarations
-    // the text makes visible there decide (LRM 3.4.2, 12.2, 12.3); only a
-    // name they leave without any candidate falls back to the blocks the
-    // enclosing block configurations configure, the deviation DT0908.
-    if super::scope::in_external_configuration(db, scope) {
-        let text = text_name_query(db, project, scope, pos, false, name.clone());
-        if !text.candidates().is_empty() {
-            return text;
-        }
-    }
-    let frames = chain(db, project, Frame { scope, pos });
-    Arc::new(lookup(db, project, &frames, &name, None))
+    Arc::new(lookup_at(db, project, Frame { scope, pos }, &name, None).0)
 }
 
-/// The frames a lookup of `name` at a place searches, as
-/// [`resolve_name_at_query`] chose them: in the block configuration of an
-/// external block, those the text gives ([`super::scope::text_chain`])
-/// when they give the name any candidate, else those of [`chain`].
-pub(crate) fn name_chain(db: &dyn Db, project: Project, at: Frame, name: &Name) -> Vec<Frame> {
-    if super::scope::in_external_configuration(db, at.scope)
-        && !text_name_query(db, project, at.scope, at.pos, false, name.clone())
-            .candidates()
-            .is_empty()
+/// Look up a simple name at a place: the one rule every lookup from a
+/// place in a configuration declaration follows. The frames of [`chain`]
+/// are searched, which in the block configuration of an external block
+/// are those the text gives (LRM 3.4.2, 12.2, 12.3). Only when they give
+/// the name no candidate at all, for want of a declaration or as
+/// homographs hide each other (12.4), are the frames that also hold the
+/// blocks the enclosing block configurations configure searched
+/// ([`super::scope::fallback_frames`]), the deviation DT0908. Returns
+/// what is visible, the frames that gave it, for selecting from it, and
+/// whether they were the fallback ones.
+pub(crate) fn lookup_at(
+    db: &dyn Db,
+    project: Project,
+    at: Frame,
+    name: &Name,
+    own: Option<(ScopeId, &[Import], &super::imports::OwnIndex)>,
+) -> (Visible, Vec<Frame>, bool) {
+    let frames = chain(db, project, at);
+    let v = lookup(db, project, &frames, name, own);
+    if v.candidates().is_empty()
+        && let Some(fallback) = super::scope::fallback_frames(db, project, at)
     {
-        return super::scope::text_chain(db, project, at, false);
+        let w = lookup(db, project, &fallback, name, own);
+        if !w.candidates().is_empty() {
+            return (w, fallback, true);
+        }
     }
-    chain(db, project, at)
+    (v, frames, false)
+}
+
+/// The message of the deviation DT0908 for the simple name `n`.
+pub(crate) fn outer_block_message(n: &Name) -> String {
+    format!(
+        "the declarations visible here give {n} no denotation, so it denotes one that a block an enclosing block configuration configures makes visible, although that visibility does not extend into the block configuration of an external block (LRM 3.4.2, 12.2, 12.3)"
+    )
+}
+
+/// The frames a lookup of `name` at a place searches, as [`lookup_at`]
+/// chooses them.
+pub(crate) fn name_chain(db: &dyn Db, project: Project, at: Frame, name: &Name) -> Vec<Frame> {
+    if !super::scope::in_external_configuration(db, at.scope) {
+        return chain(db, project, at);
+    }
+    lookup_at(db, project, at, name, None).1
 }
 
 fn resolve_name_cycle(
@@ -1308,7 +1328,7 @@ pub(crate) fn resolve_path(
     }
     let mut frames: Option<Vec<Frame>> = None;
     for seg in rest {
-        let fr = frames.get_or_insert_with(|| chain(db, project, frame));
+        let fr = frames.get_or_insert_with(|| name_chain(db, project, frame, first));
         match select(db, project, fr, &defs, seg) {
             Selected::Defs(d) => defs = d,
             _ => return None,

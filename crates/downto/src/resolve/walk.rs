@@ -6,8 +6,7 @@ use super::scope::{
 };
 use super::table::{ItemDef, Table, join, overloadable, table};
 use super::visible::{
-    Selected, Visible, decl_kind, decl_of, item_def, resolve_name, resolve_path, select,
-    text_name_query, what,
+    Selected, Visible, decl_kind, decl_of, item_def, resolve_name, resolve_path, select, what,
 };
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -2282,7 +2281,7 @@ impl<'a> Walker<'a> {
     /// text does not extend their scope or visibility into such a block
     /// configuration (LRM 3.4.2, 12.2, 12.3); the name keeps its
     /// denotation, and the place is the deviation DT0908.
-    fn outer_block_name(&mut self, e: ExprId, f: Frame, n: &Name, den: &Den) {
+    fn outer_block_name(&mut self, site: Site, f: Frame, n: &Name, den: &Den) {
         let Den::Defs(defs) = den else { return };
         if defs.is_empty() || f.scope.arena != self.arena {
             return;
@@ -2290,20 +2289,32 @@ impl<'a> Walker<'a> {
         if !super::scope::in_external_configuration(self.db, f.scope) {
             return;
         }
-        // Where the text gives the name any candidate, name resolution took
-        // them (resolve_name_at_query); only a name it leaves without one
-        // denotes what the enclosing configured blocks make visible.
-        let text = text_name_query(self.db, self.project, f.scope, f.pos, false, n.clone());
-        if !text.candidates().is_empty() {
-            return;
+        // Name resolution took the candidates the text gives, and the
+        // fallback frames only for a name they leave without one
+        // (lookup_at).
+        if super::visible::lookup_at(self.db, self.project, f, n, None).2 {
+            self.issue(
+                crate::base::strict::OUTER_BLOCK_NAME,
+                site,
+                super::visible::outer_block_message(n),
+            );
         }
-        self.issue(
-            crate::base::strict::OUTER_BLOCK_NAME,
-            self.expr_site(e),
-            format!(
-                "the declarations visible here give {n} no denotation, so it denotes one that a block an enclosing block configuration configures makes visible, although that visibility does not extend into the block configuration of an external block (LRM 3.4.2, 12.2, 12.3)"
-            ),
-        );
+    }
+
+    /// The frames to select the suffix of the selected name `e` with: the
+    /// ones that gave its root simple name its candidates ([`super::visible::lookup_at`]),
+    /// as an expanded name selects through them from an enclosing
+    /// construct (LRM 8.3).
+    fn prefix_frames(&self, e: ExprId, f: Frame) -> Vec<Frame> {
+        let mut cur = e;
+        for _ in 0..256 {
+            match self.exprs.expr(cur) {
+                Expr::Selected { prefix, .. } => cur = *prefix,
+                Expr::Name(n) => return super::visible::name_chain(self.db, self.project, f, n),
+                _ => break,
+            }
+        }
+        chain(self.db, self.project, f)
     }
 
     fn name_one_here(&mut self, e: ExprId, f: Frame, want: Want, prefix_den: Option<Den>) -> Den {
@@ -2312,7 +2323,7 @@ impl<'a> Walker<'a> {
             Expr::Name(n) => {
                 let v = self.visible(f, &n);
                 let den = self.simple(self.expr_site(e), &n, &v, want);
-                self.outer_block_name(e, f, &n, &den);
+                self.outer_block_name(self.expr_site(e), f, &n, &den);
                 den
             }
             Expr::Literal(lit @ Literal::Char(_)) => {
@@ -2320,7 +2331,9 @@ impl<'a> Walker<'a> {
                     return Den::Silent;
                 };
                 let v = resolve_name(self.db, self.project, f, &n);
-                self.simple(self.expr_site(e), &n, &v, Want::Value)
+                let den = self.simple(self.expr_site(e), &n, &v, Want::Value);
+                self.outer_block_name(self.expr_site(e), f, &n, &den);
+                den
             }
             Expr::Selected { suffix, all, .. } => {
                 let p = prefix_den.take().unwrap_or(Den::Silent);
@@ -2609,7 +2622,7 @@ impl<'a> Walker<'a> {
                 Den::Silent
             }
             Den::Defs(defs) => {
-                let frames = chain(self.db, self.project, f);
+                let frames = self.prefix_frames(e, f);
                 match select(self.db, self.project, &frames, &defs, s) {
                     Selected::Defs(found) => {
                         if found.len() == 1 {
@@ -2700,6 +2713,7 @@ impl<'a> Walker<'a> {
             .collect();
         if let Some(a) = user.first() {
             self.record(site.clone(), d, Res::Def(a.clone()));
+            self.outer_block_name(site.clone(), f, d, &Den::Defs(vec![a.clone()]));
             if let Den::Defs(defs) = prefix
                 && let [Def::Decl(k)] = defs.as_slice()
             {
@@ -2869,8 +2883,10 @@ impl<'a> Walker<'a> {
                     let v = resolve_name(self.db, self.project, f, n);
                     match v.candidates().as_slice() {
                         [Def::Library(l)] => {
+                            let lib = vec![Def::Library(l.clone())];
+                            self.outer_block_name(site.clone(), f, n, &Den::Defs(lib.clone()));
                             self.record(site, n, Res::Def(Def::Library(l.clone())));
-                            defs = Some(vec![Def::Library(l.clone())]);
+                            defs = Some(lib);
                         }
                         _ => {
                             self.record(site.clone(), n, Res::Unresolved);
@@ -2885,7 +2901,11 @@ impl<'a> Walker<'a> {
                     continue;
                 }
                 let Some(prefix) = defs.take() else { return };
-                let frames = chain(self.db, self.project, f);
+                // The frames that resolved the library name (lookup_at).
+                let frames = match &names[0] {
+                    Some(first) => super::visible::name_chain(self.db, self.project, f, first),
+                    None => chain(self.db, self.project, f),
+                };
                 match select(self.db, self.project, &frames, &prefix, n) {
                     Selected::Defs(found) => {
                         let res = match found.as_slice() {

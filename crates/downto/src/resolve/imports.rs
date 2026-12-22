@@ -547,6 +547,14 @@ pub fn region_imports_query(
         } else {
             chain(db, project, Frame { scope, pos })
         };
+        // In the block configuration of an external block, a prefix the
+        // frames the text gives leave without a candidate falls back to
+        // these, the deviation DT0908 (LRM 3.4.2, 12.2, 12.3).
+        let fallback = if context {
+            None
+        } else {
+            super::scope::fallback_frames(db, project, Frame { scope, pos })
+        };
         for (ni, segs) in clause.names.iter().enumerate() {
             let Some(segs) = segs else { continue };
             let site = |seg: u32| Site::Use {
@@ -561,6 +569,7 @@ pub fn region_imports_query(
                 project,
                 scope,
                 frames: &frames,
+                fallback: fallback.as_deref(),
                 pos,
                 context,
                 checked,
@@ -606,6 +615,9 @@ struct UseClause<'a> {
     project: Project,
     scope: ScopeId,
     frames: &'a [Frame],
+    /// The frames of [`super::scope::fallback_frames`] for a use clause in
+    /// the block configuration of an external block.
+    fallback: Option<&'a [Frame]>,
     pos: Pos,
     /// An item of a unit's context clause: the index has reported its
     /// library and unit names already.
@@ -651,7 +663,11 @@ impl UseClause<'_> {
         });
     }
 
-    fn first(&mut self, name: &Name, site: Site) -> Option<Vec<Def>> {
+    /// What the first segment `name` of a use clause denotes: what the
+    /// frames give it, else, in the block configuration of an external
+    /// block, what the fallback frames give it, the deviation DT0908; then
+    /// the clause selects from it with those frames.
+    fn lookup_first(&mut self, name: &Name, site: &Site) -> super::Visible {
         let v = lookup(
             self.db,
             self.project,
@@ -659,6 +675,33 @@ impl UseClause<'_> {
             name,
             Some((self.scope, &self.out.imports, &*self.seen)),
         );
+        if !v.candidates().is_empty() {
+            return v;
+        }
+        let Some(fallback) = self.fallback else {
+            return v;
+        };
+        let w = lookup(
+            self.db,
+            self.project,
+            fallback,
+            name,
+            Some((self.scope, &self.out.imports, &*self.seen)),
+        );
+        if w.candidates().is_empty() {
+            return v;
+        }
+        self.frames = fallback;
+        self.issue(
+            crate::base::strict::OUTER_BLOCK_NAME,
+            site.clone(),
+            super::visible::outer_block_message(name),
+        );
+        w
+    }
+
+    fn first(&mut self, name: &Name, site: Site) -> Option<Vec<Def>> {
+        let v = self.lookup_first(name, &site);
         let defs = v.candidates();
         // The index checks library names only; resolution owns every other
         // first segment, in context clauses too.
@@ -943,13 +986,7 @@ impl UseClause<'_> {
         let [Seg::Name(lib), Seg::Name(name)] = segs else {
             return;
         };
-        let v = lookup(
-            self.db,
-            self.project,
-            self.frames,
-            lib,
-            Some((self.scope, &self.out.imports, &*self.seen)),
-        );
+        let v = self.lookup_first(lib, &site(0));
         let library = match v.candidates().as_slice() {
             [Def::Library(l)] => l.clone(),
             _ => {
