@@ -17,3 +17,11 @@ pub fn designs() -> Vec<Design> {
     let dir = corpus_dir();
     downto_testdata::corpus::load(&dir.join("manifest.txt"), &dir).unwrap_or_else(|e| panic!("{e}"))
 }
+
+/// The files of a design, case or twin as path, library and text, in order.
+pub fn files_of(files: &[File]) -> Vec<(&str, &str, &str)> {
+    files
+        .iter()
+        .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+        .collect()
+}

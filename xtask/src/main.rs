@@ -15,6 +15,7 @@ mod fetch_ieee;
 mod reject;
 mod reject_record;
 mod report;
+mod test_time;
 mod tool_facts;
 mod util;
 
@@ -55,6 +56,12 @@ commands:
                                       --json also writes the results to PATH
   bench --self-test [--json PATH]     measure a fake stage and check the
                                       report shape
+  test-time [--budget S] [--log PATH|-]
+                                      run cargo test --workspace --locked, or
+                                      read the output of a run, print the
+                                      seconds of the build and of each test
+                                      binary, and fail when the binaries take
+                                      longer than the budget (default 240 s)
   tool-facts DESIGN [N]               extract the elaborated hierarchy of the
                                       Nth top of a corpus design (default 1)
                                       from NVC and GHDL as normalised facts
@@ -82,6 +89,7 @@ fn main() {
         "bind-crosscheck" => bind_crosscheck::main(&args),
         "bench" => bench::main(&args),
         "bench-child" => bench::child(&args),
+        "test-time" => test_time::main(&args),
         "tool-facts" => tool_facts::main(&args),
         "help" | "-h" | "--help" => {
             print!("{USAGE}");

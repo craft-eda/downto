@@ -1,7 +1,10 @@
 //! Deterministic token-level mutation of VHDL sources, shared by the
 //! syntax and HIR robustness tests.
 #![allow(dead_code)]
+use super::pool;
 use downto::{Source, SourceId, lex};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant};
 
 /// Small deterministic generator; no external crates.
 pub struct Rng(pub u64);
@@ -160,4 +163,63 @@ pub fn mutations(text: &str, rng: &mut Rng, count: usize) -> Vec<String> {
         out.push(t.concat());
     }
     out
+}
+
+/// Run `check` on `per_input` mutations of every input, drawn from one
+/// generator seeded with `seed` in input order, as a sequential loop over
+/// one state would, on the workers of the pool. The inputs are split into
+/// runs; each run starts from a new state from `init` that has checked the
+/// last mutation of the input before the run first, so every mutation is
+/// checked right after the same one as in the sequential loop. A panic
+/// names the input and the mutation. Returns the number of mutations
+/// checked and the time the slowest took.
+pub fn each_mutation<S>(
+    inputs: &[String],
+    seed: u64,
+    per_input: usize,
+    init: impl Fn() -> S + Sync,
+    check: impl Fn(&mut S, &str) + Sync,
+) -> (usize, Duration) {
+    // The generator's state at the start of each input.
+    let mut rng = Rng(seed);
+    let starts: Vec<u64> = inputs
+        .iter()
+        .map(|text| {
+            let start = rng.0;
+            mutations(text, &mut rng, per_input);
+            start
+        })
+        .collect();
+    let of = |k: usize| mutations(&inputs[k], &mut Rng(starts[k]), per_input);
+    let runs = pool::chunks(inputs.len(), 4 * pool::workers());
+    let done = pool::map(
+        &runs,
+        |r| format!("mutations of inputs {r:?}"),
+        || (),
+        |_, run| {
+            let mut state = init();
+            if let Some(last) = run.start.checked_sub(1).and_then(|k| of(k).pop()) {
+                check(&mut state, &last);
+            }
+            let (mut total, mut slowest) = (0, Duration::ZERO);
+            for k in run.clone() {
+                for (j, m) in of(k).iter().enumerate() {
+                    let start = Instant::now();
+                    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| check(&mut state, m))) {
+                        let message = payload
+                            .downcast_ref::<&str>()
+                            .map(|s| s.to_string())
+                            .or_else(|| payload.downcast_ref::<String>().cloned())
+                            .unwrap_or_default();
+                        panic!("input {k}, mutation {j}: {message}\n{m}");
+                    }
+                    slowest = slowest.max(start.elapsed());
+                    total += 1;
+                }
+            }
+            (total, slowest)
+        },
+    );
+    done.into_iter()
+        .fold((0, Duration::ZERO), |(n, s), (m, t)| (n + m, s.max(t)))
 }
