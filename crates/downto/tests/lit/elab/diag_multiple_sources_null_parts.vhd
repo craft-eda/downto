@@ -1,9 +1,9 @@
 -- A null slice names no scalar: as a target it adds no driver and no
--- `drives` line, in a sensitivity list no signal, and as an actual or a
--- formal of a port map no source (LRM 8.5, 14.7.2, 6.4.2.3). So do signals
--- whose elements are null arrays. Parts of a signal of more than 2 ** 61
--- scalars are numbered and named without overflow; only the scalar two
--- processes share is reported.
+-- `drives` line, and as an actual or a formal of a port map no source
+-- (LRM 8.5, 14.7.2, 6.4.2.3); a sensitivity list still names it (LRM
+-- 11.3). So do signals whose elements are null arrays. Parts of a signal
+-- of more than 2 ** 61 scalars are numbered and named without overflow;
+-- only the scalar two processes share is reported.
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal s : bit_vector(9 downto 0)
@@ -25,6 +25,7 @@
 -- CHECK-NEXT:     port q : out bit_vector(0 to -1)
 -- CHECK-NEXT:     port r : out bit_vector(3 downto 0)
 -- CHECK-NEXT:   p: process
+-- CHECK-NEXT:     sensitivity s(5 downto 6), t(3 to 2)
 -- CHECK-NEXT:   _p1: assignment
 -- CHECK-NEXT:   _p2: assignment
 -- CHECK-NEXT:   _p3: assignment

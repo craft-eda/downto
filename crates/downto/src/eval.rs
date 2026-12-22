@@ -45,7 +45,7 @@ pub use value::Value;
 pub(crate) use direct::{Ev, arena_names_query, generated_processes_query};
 pub(crate) use env::{Contexts, Env, GenChoice, fill, needs_instance};
 pub(crate) use instance::{instance_info_query, instance_issues, instance_values_query};
-pub(crate) use place::{SignalPlace, scalars};
+pub(crate) use place::{NameStep, SignalPlace, scalars};
 
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{BodyKey, DeclId, ExprId, StmtId};

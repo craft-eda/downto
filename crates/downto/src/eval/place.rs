@@ -207,3 +207,75 @@ impl Ev<'_> {
         }
     }
 }
+
+/// One step of a static signal name after its prefix, with its index
+/// values evaluated: what a name that denotes no scalar is printed with.
+pub(crate) enum NameStep {
+    Field(crate::base::Name),
+    /// The values of the indices with their index subtypes.
+    Index(Vec<(i64, Option<super::subtype::Scalar>)>),
+    /// The subtype of the slice, whose index range the step names.
+    Slice(std::sync::Arc<super::subtype::ArraySub>),
+}
+
+impl Ev<'_> {
+    /// The signal a static signal name denotes and the steps that name the
+    /// part of it, evaluated: for a name whose part has no scalar
+    /// subelement, which no interval of scalars can name.
+    pub(crate) fn written_place(&mut self, e: ExprId) -> Option<(DeclKey, Vec<NameStep>)> {
+        let before = self.issues.len();
+        let mut steps = Vec::new();
+        let key = self.written_place_of(e, &mut steps, 0);
+        self.issues.truncate(before);
+        key.map(|k| (k, steps))
+    }
+
+    fn written_place_of(
+        &mut self,
+        e: ExprId,
+        steps: &mut Vec<NameStep>,
+        depth: u32,
+    ) -> Option<DeclKey> {
+        if depth > 64 {
+            return None;
+        }
+        let via = self.fact(e).map(|t| t.via.clone())?;
+        match (self.expr(e), via) {
+            (Expr::Paren(x), _) => self.written_place_of(x, steps, depth + 1),
+            (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {
+                self.signal_place(e).map(|p| p.key)
+            }
+            (Expr::Selected { prefix, .. }, Via::Element(name)) => {
+                let key = self.written_place_of(prefix, steps, depth + 1)?;
+                steps.push(NameStep::Field(name));
+                Some(key)
+            }
+            (Expr::Apply { prefix, args }, Via::Index) => {
+                let key = self.written_place_of(prefix, steps, depth + 1)?;
+                let index = match self.signal_place(prefix).map(|p| p.sub) {
+                    Some(Sub::Array(a)) => a.index.clone(),
+                    _ => Vec::new(),
+                };
+                let mut values = Vec::new();
+                for (d, arg) in args.iter().enumerate() {
+                    let Actual::Expr(x) = arg.actual else {
+                        return None;
+                    };
+                    let v = self.expr_in(x, None).ok()?.int()?;
+                    values.push((v, index.get(d).cloned()));
+                }
+                steps.push(NameStep::Index(values));
+                Some(key)
+            }
+            (Expr::Apply { prefix, .. }, Via::Slice) => {
+                let key = self.written_place_of(prefix, steps, depth + 1)?;
+                let Sub::Array(a) = self.signal_place(e)?.sub else {
+                    return None;
+                };
+                steps.push(NameStep::Slice(a));
+                Some(key)
+            }
+            _ => None,
+        }
+    }
+}

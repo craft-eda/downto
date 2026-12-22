@@ -724,18 +724,27 @@ fn process<'a>(
         );
         evs.insert(arena, ev);
     }
-    let mut place = |arena: Arena, e: hir::ExprId, cev: &mut Ev<'a>, cx: &mut ProcCx<'_, 'a>| {
-        if arena == carena {
-            return cev.signal_place(e);
-        }
-        evs.entry(arena)
-            .or_insert_with(|| Ev::elaborating(db, project, arena, cx.env.clone(), cx.cxs))
-            .signal_place(e)
-    };
+    // The part a name denotes, and when it has no scalar the name with
+    // its steps evaluated, if `written`.
+    let mut place =
+        |arena: Arena, e: hir::ExprId, written: bool, cev: &mut Ev<'a>, cx: &mut ProcCx<'_, 'a>| {
+            let ev = if arena == carena {
+                cev
+            } else {
+                evs.entry(arena)
+                    .or_insert_with(|| Ev::elaborating(db, project, arena, cx.env.clone(), cx.cxs))
+            };
+            let p = ev.signal_place(e);
+            let name = match &p {
+                Some(p) if written && p.lo >= p.hi => ev.written_place(e),
+                _ => None,
+            };
+            (p, name)
+        };
     let mut drives: Vec<super::drivers::Drive> = Vec::new();
     for l in &shape.drivers {
         // A null slice drives no scalar (LRM 14.7.2).
-        if let Some(p) = place(l.arena, l.expr, cev, cx)
+        if let (Some(p), _) = place(l.arena, l.expr, false, cev, cx)
             && p.lo < p.hi
             && let Some((root, base)) = cx.sigs.find(&p.key)
             && let (Some(lo), Some(hi)) = (base.checked_add(p.lo), base.checked_add(p.hi))
@@ -766,12 +775,21 @@ fn process<'a>(
             .attribute
             .as_ref()
             .map_or_else(String::new, |a| format!("'{a}"));
-        match place(l.arena, l.expr, cev, cx) {
-            Some(p) => super::drivers::parts(cx.show, &p.whole, p.lo, p.hi)
+        match place(l.arena, l.expr, true, cev, cx) {
+            // A name of a part with no scalar is printed as written, with
+            // its index values: the sensitivity list names it (LRM 11.3).
+            (Some(_), Some((key, steps))) => {
+                vec![format!(
+                    "{}{}{attribute}",
+                    key.name,
+                    written(cx.show, &steps)
+                )]
+            }
+            (Some(p), None) => super::drivers::parts(cx.show, &p.whole, p.lo, p.hi)
                 .into_iter()
                 .map(|part| format!("{}{part}{attribute}", p.key.name))
                 .collect::<Vec<_>>(),
-            None => vec![format!("{UNKNOWN}{attribute}")],
+            (None, _) => vec![format!("{UNKNOWN}{attribute}")],
         }
     };
     use super::process::Sens;
@@ -787,14 +805,12 @@ fn process<'a>(
             (!v.is_empty()).then_some((false, v))
         }
     };
-    // Each signal once; a set of null slices alone names no signal.
-    let sensitivity = sensitivity
-        .map(|(all, v)| {
-            let mut seen = crate::base::FastSet::default();
-            let v: Vec<String> = v.into_iter().filter(|n| seen.insert(n.clone())).collect();
-            (all, v)
-        })
-        .filter(|(_, v)| !v.is_empty());
+    // Each name once.
+    let sensitivity = sensitivity.map(|(all, v)| {
+        let mut seen = crate::base::FastSet::default();
+        let v: Vec<String> = v.into_iter().filter(|n| seen.insert(n.clone())).collect();
+        (all, v)
+    });
     for (arena, mut ev) in evs {
         if arena != carena {
             issues.extend(
@@ -813,6 +829,25 @@ fn process<'a>(
         items,
         drives: merged,
     }
+}
+
+/// The steps of a name after its prefix: `.f`, `(3)`, `(5 downto 6)`.
+fn written(show: &Show<'_>, steps: &[crate::eval::NameStep]) -> String {
+    use crate::eval::NameStep;
+    let mut out = String::new();
+    for s in steps {
+        match s {
+            NameStep::Field(n) => {
+                out.push_str(&format!(".{n}"));
+            }
+            NameStep::Index(v) => {
+                let v: Vec<String> = v.iter().map(|(i, x)| show.bound(*i, x.as_ref())).collect();
+                out.push_str(&format!("({})", v.join(", ")));
+            }
+            NameStep::Slice(a) => out.push_str(&show.group(a)),
+        }
+    }
+    out
 }
 
 /// The component declaration a name of a component instantiation
