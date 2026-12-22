@@ -112,6 +112,9 @@ fn corpus_tops_elaborate_cleanly() {
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(tops, 438);
+    // Configuration declarations, as the root and in bindings, are
+    // elaborated (LRM 3.4, 14.2).
+    assert_eq!(total.pending.get("configuration"), None, "{:?}", total.pending);
 }
 
 /// The elab-stage reject cases elaboration diagnoses on their defect line:
@@ -389,6 +392,56 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
         noisy.join("\n")
     );
     assert_eq!((caught.len(), at_use.len(), total), (19, 20, 51));
+}
+
+/// Disputed cases that elaboration rules on following the LRM text (see
+/// docs/spec.md): a generate specification whose value is outside the
+/// range of the generate parameter (LRM 3.4.2), and an incremental binding
+/// indication whose entity aspect names another architecture than the
+/// primary binding indication (LRM 7.3.2.1). Each is rejected at its
+/// defect line; the twin of each, where it has one, elaborates cleanly.
+#[test]
+fn disputed_elab_rulings_reject_at_the_defect() {
+    const RULINGS: &[&str] = &[
+        "configuration-mismatch-index-range",
+        "configuration-mismatch-spec-rebind",
+    ];
+    let disputed = common::reject::disputed();
+    let mut problems = Vec::new();
+    for name in RULINGS {
+        let case = disputed
+            .iter()
+            .find(|c| c.name == *name)
+            .unwrap_or_else(|| panic!("no disputed case {name}"));
+        let top = case.top.as_ref().expect("a top");
+        let elab = |files: &[downto_testdata::File]| {
+            let list: Vec<(&str, &str, &str)> = files
+                .iter()
+                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+                .collect();
+            session(&list)
+                .elab(&request(&top.library, &top.unit, &top.generics))
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        let report = elab(&case.files);
+        let hit = report.diagnostics.iter().any(|(path, d)| {
+            case.files.iter().any(|f| {
+                f.path == path.as_ref()
+                    && case.defect_path == f.path
+                    && line_of(&f.text, d.span.range.start) == case.defect_line
+            })
+        });
+        if !hit {
+            problems.push(format!("{name}: {:?}", diagnostics(&report)));
+        }
+        if let Some(twin) = case.twin() {
+            let report = elab(&twin.files);
+            if !report.diagnostics.is_empty() {
+                problems.push(format!("twin {name}: {:?}", diagnostics(&report)));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
 }
 
 const LEAF_A: &str = "entity leaf_a is
