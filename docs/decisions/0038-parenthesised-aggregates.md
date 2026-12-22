@@ -16,13 +16,12 @@ Decision:
 - The actual of a generic constant in a package or subprogram instantiation is checked against the formal's declared subtype as LRM 9.3.3.3 a asks, when that subtype is not a generic type.
 - The default of a subprogram parameter of a subtype that is not fully constrained gives an aggregate with `others` no index range under any reading, so it is DT0319. The copy in a subprogram body that completes a declaration is reported at the declaration only (LRM 4.10). A fully constrained parameter subtype stays accepted in both modes, as 0033 records.
 - An aggregate in parentheses is no target (DT0335) and no actual of a variable or signal parameter (DT0341).
-- A subaggregate, or a string or bit string literal in its place, in parentheses is typed as if the parentheses were absent, and is the deviation DT0909 of the strict mode table. The row takes the next code not reserved by another open change.
+- A subaggregate, or a string or bit string literal in its place, in parentheses is typed as if the parentheses were absent, and is the deviation DT0909 of the strict mode table. The row takes the next free code.
 - A declaration that its own static classification reaches again before it ends is classified `unknown`, and so is an attribute whose prefix is such a type or subtype, so the cycle ends at its first repeated declaration and nothing beyond the typing diagnostic of the incomplete type (DT0306) is reported.
 
 Consequences:
 
 - The fixtures of `exprs`, `eval/strict` and `static` give each new diagnostic a positive and a negative case. The strict tests now run the static report on every lit fixture, with no exception.
 - An `others` aggregate in parentheses with a fully constrained context in a place no check covers, as the default of a fully constrained subprogram parameter, keeps the DT0906 label in strict mode.
-- The table of strict mode is contiguous only once the code before DT0909 is taken.
 - Revert path: the change adds diagnostics and one row and alters no stored data, so reverting the commit restores the earlier behaviour.
 - This record supersedes the last sentence of the DT0906 row of [0033](0033-strict-mode.md), on a parenthesised subaggregate, and its consequence that one lit fixture skips the static report.
