@@ -146,7 +146,7 @@ impl Engine<'_> {
                 let w = Want::Ty(self.lang_ty(Lang::Time));
                 self.check(*after, &w);
             }
-            DeclData::ConfigurationSpec { binding, .. } => self.cfg_binding(binding),
+            DeclData::ConfigurationSpec { binding, .. } => self.cfg_binding(binding, None),
             DeclData::Parameter(e) => {
                 let found = match t {
                     // Universal bounds make the parameter INTEGER (LRM

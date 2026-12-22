@@ -176,6 +176,7 @@ impl Default for Database {
                 .ingredient::<crate::eval::arena_values_query>()
                 .ingredient::<crate::eval::real_literals_query>()
                 .ingredient::<crate::elab::elab_block_query>()
+                .ingredient::<crate::elab::configuration_rejected_query>()
                 .build(),
             executions: Arc::default(),
             steps: Arc::default(),

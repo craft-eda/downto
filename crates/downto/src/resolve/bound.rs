@@ -28,7 +28,9 @@ fn is_entity(db: &dyn Db, d: &Def) -> bool {
 /// else one a use clause makes potentially visible and that only the
 /// component declaration hides, which would be directly visible without it
 /// (b); else the one of that name in the library of the design unit that
-/// declares the component (c). Without `at`, rule (c) alone.
+/// declares the component (c). Without `at`, rule (c) alone. With more
+/// than one place in `at`, the declarations visible at any of them count,
+/// as at a place that lies within the scope of each.
 ///
 /// Rule (b) is taken when the declarations of the name use clauses make
 /// potentially visible are, apart from component declarations, one entity;
@@ -37,13 +39,23 @@ fn is_entity(db: &dyn Db, d: &Def) -> bool {
 pub(crate) fn default_entity(
     db: &dyn Db,
     project: Project,
-    at: Option<Frame>,
+    at: &[Frame],
     comp: &DeclKey,
 ) -> Option<UnitSource> {
     let cname = comp.name.clone();
-    if let Some(f) = at {
-        let v = resolve_name_query(db, project, f.scope, f.pos, cname.clone());
-        let seen: Vec<&Def> = v.direct.iter().chain(&v.via_use).collect();
+    if !at.is_empty() {
+        let views: Vec<_> = at
+            .iter()
+            .map(|f| resolve_name_query(db, project, f.scope, f.pos, cname.clone()))
+            .collect();
+        let mut seen: Vec<&Def> = Vec::new();
+        for v in &views {
+            for d in v.direct.iter().chain(&v.via_use) {
+                if !seen.contains(&d) {
+                    seen.push(d);
+                }
+            }
+        }
         // a) An entity of the name directly visible there.
         let direct: Vec<&Def> = seen.iter().copied().filter(|d| is_entity(db, d)).collect();
         if let [Def::Unit(u)] = direct.as_slice() {
@@ -56,7 +68,7 @@ pub(crate) fn default_entity(
         if hides {
             let mut found: Vec<Def> = Vec::new();
             let mut other = false;
-            for fr in super::chain(db, project, f) {
+            for fr in at.iter().flat_map(|f| super::chain(db, project, *f)) {
                 let n = super::imports_before(db, fr.scope, fr.pos);
                 let root =
                     fr.scope.region == ItemTree::ROOT && matches!(fr.scope.arena, Arena::Unit(_));
@@ -96,19 +108,32 @@ pub(crate) fn default_entity(
 /// checks are made where the binding indication is absent). None when that
 /// specification names a configuration or is `open`, so that the instances
 /// are not fully bound (7.3.2.2), or when nothing is found.
+///
+/// With `primary`, the entity of the primary binding indication whose
+/// formals an incremental binding indication associates (7.3.2.1): that of
+/// the configuration specification, a configuration included, and none
+/// without one.
 pub(super) fn configuration_entity(
     db: &dyn Db,
     project: Project,
     arena: Arena,
     comp_config: RegionId,
-    instances: &Instances,
-    component: crate::hir::ExprId,
     block: Frame,
+    primary: bool,
 ) -> Option<UnitSource> {
     let held = items(db, arena);
+    let crate::hir::Owner::ComponentConfiguration { instances, .. } =
+        &held.tree().region(comp_config).owner
+    else {
+        return None;
+    };
     let parent = held.tree().region(comp_config).parent?;
     let ex = exprs(db, arena);
-    let path = name_path(&ex, component)?;
+    let crate::hir::RegionData::ComponentConfiguration { component, .. } = ex.region(comp_config)
+    else {
+        return None;
+    };
+    let path = name_path(&ex, *component)?;
     let comp = match resolve_path(db, project, Frame::new(arena, parent, Pos::END), &path)? {
         Def::Decl(k)
             if matches!(
@@ -169,33 +194,58 @@ pub(super) fn configuration_entity(
         if !(same && applies) {
             continue;
         }
-        return aspect_entity(db, project, &bex, at, binding);
+        return aspect_entity(db, project, &bex, at, binding, primary);
     }
     if let Some(binding) = fallback {
-        return aspect_entity(db, project, &bex, at, &binding);
+        return aspect_entity(db, project, &bex, at, &binding, primary);
+    }
+    if primary {
+        return None;
     }
     default_entity(
         db,
         project,
-        Some(Frame::new(arena, comp_config, Pos::END)),
+        &[Frame::new(arena, comp_config, Pos::END)],
         &comp,
     )
 }
 
-/// The entity an entity aspect of the first form names.
+/// The entity an entity aspect of the first form names, or, with
+/// `configurations`, one of the second form, as the configuration
+/// configures it.
 fn aspect_entity(
     db: &dyn Db,
     project: Project,
     ex: &super::data::Exprs,
     at: Frame,
     binding: &crate::hir::Binding,
+    configurations: bool,
 ) -> Option<UnitSource> {
-    let Some(EntityAspect::Entity { name, .. }) = &binding.aspect else {
-        return None;
+    let name = match &binding.aspect {
+        Some(EntityAspect::Entity { name, .. }) => name,
+        Some(EntityAspect::Configuration(name)) if configurations => name,
+        _ => return None,
     };
     let path = name_path(ex, *name)?;
     match resolve_path(db, project, at, &path)? {
         Def::Unit(u) if is_entity(db, &Def::Unit(u)) => Some(u),
+        Def::Unit(u)
+            if configurations
+                && super::unit_id(db, u).is_some_and(|i| i.kind == UnitKind::Configuration) =>
+        {
+            let target = crate::index::context_of(db, project, u).target.clone()?;
+            match lookup_unit(
+                db,
+                project,
+                target.library,
+                Expect::Entity,
+                target.primary,
+                None,
+            ) {
+                UnitLookup::Found(_, src) => Some(src),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

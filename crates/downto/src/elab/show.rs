@@ -43,10 +43,20 @@ impl<'a> Show<'a> {
         r: &crate::eval::subtype::Range,
         of: &crate::eval::subtype::Scalar,
     ) -> String {
-        let show = |n: Num| self.printer.scalar(&n.value(), &of.ty, of.kind);
         if r.left == r.right {
-            return show(r.left);
+            return self.printer.scalar(&r.left.value(), &of.ty, of.kind);
         }
+        self.full_range(r, of)
+    }
+
+    /// A range of values of the scalar subtype `of` with both bounds:
+    /// `1 to 3`, `0 to 0`.
+    pub(super) fn full_range(
+        &self,
+        r: &crate::eval::subtype::Range,
+        of: &crate::eval::subtype::Scalar,
+    ) -> String {
+        let show = |n: Num| self.printer.scalar(&n.value(), &of.ty, of.kind);
         format!("{} {} {}", show(r.left), r.dir.word(), show(r.right))
     }
 

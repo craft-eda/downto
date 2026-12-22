@@ -292,6 +292,12 @@ impl Engine<'_> {
         let Some((arena, region)) = self.conc_interface_region(name) else {
             return self.conc_defer(Some(map), None, Deferral::Association);
         };
+        self.conc_bound_generics(arena, region, map);
+    }
+
+    /// The generic map `map` of a binding indication whose formals are the
+    /// generics of the interface list `region` of `arena`.
+    pub(super) fn conc_bound_generics(&mut self, arena: Arena, region: RegionId, map: &[Assoc]) {
         let formals = interfaces(self.db, arena, region, ListKind::Generic);
         let mut actuals = Actuals::default();
         for f in &formals {

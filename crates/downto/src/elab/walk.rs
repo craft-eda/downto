@@ -105,6 +105,15 @@ impl<'a> Walk<'a> {
         let name = unit_id_of(self.db, unit)
             .map(|i| i.primary)
             .ok_or("the root is not a library unit")?;
+        // A configuration rejected before elaboration elaborates nothing;
+        // the diagnostics of the earlier stages say why.
+        if *super::config::configuration_rejected_query(self.db, self.project, unit) {
+            self.lines.push(Line {
+                depth: 0,
+                text: format!("{}: not elaborated", segment(&name)),
+            });
+            return Ok(());
+        }
         let c = super::config::configured(self.db, self.project, unit).ok_or_else(|| {
             format!(
                 "configuration {} names no entity of its library",

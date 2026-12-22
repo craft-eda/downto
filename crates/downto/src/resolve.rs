@@ -52,6 +52,7 @@ pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,
     report_with, resolved, unit_report, unit_report_query, unit_report_with,
 };
+pub(crate) use scope::primary_entity;
 pub use scope::{
     Frame, arena_depth, body_parent, chain, decl_depth, enclosing, extends, region_path, same_part,
 };

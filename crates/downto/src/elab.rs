@@ -45,6 +45,7 @@ mod header;
 mod show;
 
 pub use block::elab_block_query;
+pub use config::configuration_rejected_query;
 
 use crate::base::{Diagnostic, Name, Span};
 use crate::db::{Db, Project};

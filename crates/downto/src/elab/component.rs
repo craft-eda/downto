@@ -532,26 +532,32 @@ impl<'a> Elab<'a> {
     }
 
     /// The association of `formals` with the map `map` of a binding
-    /// indication of `unit`.
+    /// indication of `unit`. None when the map names a formal that is not
+    /// one, which name resolution reported.
     fn bind_slots(
         &mut self,
         unit: UnitSource,
         formals: &[(DeclId, DeclKey)],
         map: &[hir::Assoc],
         locals: &[Local],
-    ) -> Vec<Slot> {
-        if unit == self.arch {
-            header::associate(
-                &self.data.exprs,
-                &self.unit_res,
-                formals,
-                Some(map),
-                Some(locals),
-            )
+    ) -> Option<Vec<Slot>> {
+        let cu;
+        let (exprs, res) = if unit == self.arch {
+            (&self.data.exprs, &self.unit_res)
         } else {
-            let cu = self.conf_unit(unit);
-            header::associate(&cu.data.exprs, &cu.res, formals, Some(map), Some(locals))
+            cu = self.conf_unit(unit);
+            (&cu.data.exprs, &cu.res)
+        };
+        if header::names_no_formal(exprs, res, formals, map) {
+            return None;
         }
+        Some(header::associate(
+            exprs,
+            res,
+            formals,
+            Some(map),
+            Some(locals),
+        ))
     }
 
     /// Whether the component configuration `cc`, which holds a block
@@ -594,10 +600,11 @@ impl<'a> Elab<'a> {
 
     /// The instance bound by a configuration specification `primary` and,
     /// incrementally, by the binding indication `inc` of a component
-    /// configuration (LRM 7.3.2.1): an entity aspect in `inc` names the
-    /// same entity and architecture, or the same configuration, as that of
-    /// `primary`, unless `primary` is `open`: a deferred binding, which an
-    /// entity aspect in `inc` completes.
+    /// configuration (LRM 7.3.2.1), which has a generic map or a port map
+    /// aspect, as one without binds the instance again (7.3.1): an entity
+    /// aspect in `inc` names the same entity and architecture, or the same
+    /// configuration, as that of `primary`, unless `primary` is `open`: a
+    /// deferred binding, which an entity aspect in `inc` completes.
     fn incremental(
         &mut self,
         at: &InstanceAt<'_>,
@@ -608,6 +615,23 @@ impl<'a> Elab<'a> {
         let Some(cc) = at.cc else {
             return ChildKind::Failed;
         };
+        // The component configuration implies a configuration specification
+        // (3.4.3), which may name a label bound already only when its
+        // binding indication is incremental (7.3.1): one with a generic map
+        // or a port map aspect (7.3.2.1). A binding to open is a binding.
+        if inc.binding.aspect.is_some()
+            && inc.binding.generic_map.is_none()
+            && inc.binding.port_map.is_none()
+        {
+            issues.push(cc.issue(
+                code::BINDING_CONFLICT,
+                format!(
+                    "a configuration specification binds instance {} of component {} already, and the binding indication of this component configuration has neither a generic map nor a port map aspect, so it is not incremental and binds the instance again (LRM 3.4.3, 7.3.1, 7.3.2.1)",
+                    at.label, at.comp.name
+                ),
+            ));
+            return ChildKind::Failed;
+        }
         let pform = self.form_of(primary);
         // A binding deferred by `open` (7.3.2.2) is completed by an entity
         // aspect of the component configuration, which the rules for the
@@ -738,18 +762,25 @@ impl<'a> Elab<'a> {
         let mut extra: Vec<Local> = Vec::new();
         let mut generics = match &spec.binding.generic_map {
             Some(m) => {
-                let s = self.bind_slots(spec.unit, &fg, m, &locals.generics);
+                let Some(s) = self.bind_slots(spec.unit, &fg, m, &locals.generics) else {
+                    return ChildKind::Failed;
+                };
                 self.bound_generics(spec.unit, s, &fg, locals, &mut extra, issues)
             }
             None => by_name(&fg, &locals.generics),
         };
         let mut ports = match &spec.binding.port_map {
-            Some(m) => ports_of(self.bind_slots(spec.unit, &fp, m, &locals.ports)),
+            Some(m) => match self.bind_slots(spec.unit, &fp, m, &locals.ports) {
+                Some(s) => ports_of(s),
+                None => return ChildKind::Failed,
+            },
             None => by_name(&fp, &locals.ports),
         };
         if let (Some(inc), Some(cc)) = (inc, at.cc) {
             if let Some(m) = &inc.binding.generic_map {
-                let s = self.bind_slots(inc.unit, &fg, m, &locals.generics);
+                let Some(s) = self.bind_slots(inc.unit, &fg, m, &locals.generics) else {
+                    return ChildKind::Failed;
+                };
                 let s = self.bound_generics(inc.unit, s, &fg, locals, &mut extra, issues);
                 for (j, x) in s.into_iter().enumerate() {
                     if !matches!(x, Slot::Open) {
@@ -758,7 +789,10 @@ impl<'a> Elab<'a> {
                 }
             }
             if let Some(m) = &inc.binding.port_map {
-                let s = ports_of(self.bind_slots(inc.unit, &fp, m, &locals.ports));
+                let Some(s) = self.bind_slots(inc.unit, &fp, m, &locals.ports) else {
+                    return ChildKind::Failed;
+                };
+                let s = ports_of(s);
                 let mut rebound = false;
                 for (j, x) in s.into_iter().enumerate() {
                     if matches!(x, Slot::Open) {
@@ -821,23 +855,39 @@ impl<'a> Elab<'a> {
 
     /// The instance bound by the default binding indication (LRM 7.3.3),
     /// whose visibility checks are made at the component configuration
-    /// that lacks a binding indication, or else at the instance.
+    /// that lacks a binding indication, explicit or implicit (3.4.2,
+    /// 3.4.3), or else at the instance.
     fn default_binding(&mut self, at: &InstanceAt<'_>, issues: &mut Vec<ElabIssue>) -> ChildKind {
         let comp = at.comp;
         let locals = at.locals;
         let nested = at.cc.and_then(Cc::block);
-        let entity = match at.cc {
-            Some(cc) => resolve::default_entity(
+        let entity = match (at.cc, self.scope) {
+            (Some(cc), _) => resolve::default_entity(
                 self.db,
                 self.project,
-                Some(Frame::new(
+                &[Frame::new(
                     Arena::Unit(cc.conf.unit),
                     cc.item.region,
                     Pos::END,
-                )),
+                )],
                 comp,
             ),
-            None => self.visible_entity(at.name, comp),
+            // An implicit component configuration follows the explicit
+            // items of its block configuration (3.4.2). Within an explicit
+            // one, that is the place; within an implicit one for a block
+            // nested in an explicit one, the place lies within the scope of
+            // the declarations and use clauses of both.
+            (None, Some(s)) => {
+                let conf = Frame::new(Arena::Unit(s.unit), s.region, Pos::END);
+                let mut places = vec![conf];
+                if self.conf.is_none()
+                    && let Some(f) = self.frames.get(&at.name)
+                {
+                    places.push(*f);
+                }
+                resolve::default_entity(self.db, self.project, &places, comp)
+            }
+            (None, None) => self.visible_entity(at.name, comp),
         };
         let Some(entity) = entity else {
             if let Some(cc) = at.cc
@@ -903,8 +953,8 @@ impl<'a> Elab<'a> {
     /// The entity declaration of the default binding indication of an
     /// instance of `comp` whose name is `name` (LRM 7.3.3 a to c).
     fn visible_entity(&self, name: ExprId, comp: &DeclKey) -> Option<UnitSource> {
-        let at = self.frames.get(&name).copied();
-        resolve::default_entity(self.db, self.project, at, comp)
+        let at: Vec<Frame> = self.frames.get(&name).copied().into_iter().collect();
+        resolve::default_entity(self.db, self.project, &at, comp)
     }
 
     /// The checks of the default map aspects of a binding of an instance of

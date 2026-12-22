@@ -19,11 +19,8 @@
 -- CHECK-NEXT: t.vhd:807..820: error[DT0457]: this component configuration holds a block configuration, so it binds all its instances to one design entity, but instance u1 of component leaf is bound to entity work.other and an instance before it to entity work.leaf (LRM 3.4.3) (in instance :top:u1)
 -- CHECK-NEXT: t.vhd:920..921: error[DT0457]: this block configuration names architecture a, but the instances are bound to architecture b of entity work.leaf (LRM 3.4.2) (in instance :top:u2)
 -- CHECK-NEXT: t.vhd:958..967: error[DT0457]: instance u3 of component leaf is bound through a configuration, so it is not fully bound, as the block configuration of this component configuration requires (LRM 3.4.2, 7.3.2.2) (in instance :top:u3)
--- CHECK-NEXT: t.vhd:1018..1019: error[DT0206]: no architecture x of the bound entity
 -- CHECK-NEXT: t.vhd:1056..1065: error[DT0457]: instance u4 of component leaf is bound to open, so it is not fully bound, as the block configuration of this component configuration requires (LRM 3.4.2, 7.3.2.2) (in instance :top:u4)
--- CHECK-NEXT: t.vhd:1092..1093: error[DT0206]: no architecture a of the bound entity
 -- CHECK-NEXT: t.vhd:1188..1200: error[DT0457]: no entity declaration named nothing is visible, so the default binding of instance n0 is open and it is not fully bound, as the block configuration of this component configuration requires (LRM 3.4.2, 7.3.3) (in instance :top:n0)
--- CHECK-NEXT: t.vhd:1211..1212: error[DT0206]: no architecture a of the bound entity
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is

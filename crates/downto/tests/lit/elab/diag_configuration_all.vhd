@@ -8,7 +8,7 @@
 -- CHECK-NEXT:   x1: work.leaf(b) [component leaf]
 -- CHECK-NEXT:   x2: not elaborated
 -- CHECK-NEXT: t.vhd:429..439: error[DT0448]: this component configuration applies to instance x0 of component leaf, which a component configuration before it in the same block configuration configures already (LRM 3.4.2, 3.4.3) (in instance :top:x0)
--- CHECK-NEXT: t.vhd:429..439: error[DT0455]: the entity aspect of this component configuration is entity work.leaf(b), but the configuration specification that binds instance x2 of component leaf has entity work.leaf(a); an incremental binding indication names the same entity and architecture, or the same configuration (LRM 7.3.2.1) (in instance :top:x2)
+-- CHECK-NEXT: t.vhd:429..439: error[DT0455]: a configuration specification binds instance x2 of component leaf already, and the binding indication of this component configuration has neither a generic map nor a port map aspect, so it is not incremental and binds the instance again (LRM 3.4.3, 7.3.1, 7.3.2.1) (in instance :top:x2)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is

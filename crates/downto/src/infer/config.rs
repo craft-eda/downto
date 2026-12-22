@@ -111,10 +111,15 @@ impl Engine<'_> {
 impl Engine<'_> {
     /// The maps of a binding indication (LRM 7.3.2): with an entity aspect
     /// that names an entity or a configuration, the actuals of its generic
-    /// map have the types of their formals. The maps of an incremental
-    /// binding indication, whose formals are those of the primary binding,
-    /// and every port map are deferred.
-    pub(super) fn cfg_binding(&mut self, binding: &Binding) {
+    /// map have the types of their formals; so do those of an incremental
+    /// binding indication, whose formals are those of the entity `primary`
+    /// of the primary binding (7.3.2.1). Without that entity they, and
+    /// every port map, are deferred.
+    pub(super) fn cfg_binding(
+        &mut self,
+        binding: &Binding,
+        primary: Option<crate::index::UnitSource>,
+    ) {
         let unit = match &binding.aspect {
             Some(EntityAspect::Entity { name, .. } | EntityAspect::Configuration(name)) => {
                 Some(*name)
@@ -123,7 +128,12 @@ impl Engine<'_> {
         };
         match (unit, &binding.generic_map) {
             (Some(name), Some(map)) => self.conc_binding_generics(name, map),
-            (None, Some(map)) => self.cfg_defer(map),
+            (None, Some(map)) => match primary {
+                Some(u) if binding.aspect.is_none() => {
+                    self.conc_bound_generics(crate::resolve::Arena::Unit(u), ItemTree::ROOT, map)
+                }
+                _ => self.cfg_defer(map),
+            },
             _ => {}
         }
         if let Some(map) = &binding.port_map {
@@ -161,7 +171,16 @@ impl Engine<'_> {
                 },
                 crate::resolve::Pos::END,
             );
-            self.cfg_binding(binding);
+            let primary = match binding.aspect {
+                None => crate::resolve::primary_entity(
+                    self.db,
+                    self.project,
+                    self.arena,
+                    RegionId(i as u32),
+                ),
+                Some(_) => None,
+            };
+            self.cfg_binding(binding, primary);
         }
     }
 }

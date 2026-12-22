@@ -1094,7 +1094,7 @@ impl<'a> Walker<'a> {
                         }
                     }
                 }
-                self.binding(binding, f, &comp);
+                self.binding_of(binding, f, &comp, None);
             }
             DeclData::Parameter(e) | DeclData::Unit(e) => self.expr(*e, f),
         }
@@ -1442,7 +1442,16 @@ impl<'a> Walker<'a> {
                         }
                     }
                     if let Some(b) = binding {
-                        self.binding(&b, f, &comp);
+                        // Without an entity aspect the binding indication is
+                        // incremental: its formals are those of the entity
+                        // of the primary binding (LRM 7.3.2.1).
+                        let primary = match b.aspect {
+                            None => {
+                                super::scope::primary_entity(self.db, self.project, self.arena, r)
+                            }
+                            Some(_) => None,
+                        };
+                        self.binding_of(&b, f, &comp, primary);
                     }
                     self.quiet = false;
                 }
@@ -1473,14 +1482,23 @@ impl<'a> Walker<'a> {
                 None => {
                     self.record(site.clone(), name, Res::Unresolved);
                     // The index reports a configuration's own architecture.
-                    let nested = parent.is_some_and(|p| {
-                        matches!(tree.region(p).owner, Owner::ComponentConfiguration { .. })
-                    });
-                    if nested {
+                    // Instances bound through a configuration, to open or to
+                    // no entity are not fully bound, which elaboration
+                    // reports (LRM 3.4.3, 7.3.2.2).
+                    let bound = parent
+                        .filter(|p| {
+                            matches!(tree.region(*p).owner, Owner::ComponentConfiguration { .. })
+                        })
+                        .and_then(|p| super::scope::cc_entity(self.db, self.project, self.arena, p))
+                        .and_then(|e| super::unit_id(self.db, e));
+                    if let Some(id) = bound {
                         self.issue(
                             code::UNDECLARED,
                             site,
-                            format!("no architecture {name} of the bound entity"),
+                            format!(
+                                "no architecture {name} of the bound entity {}.{}",
+                                id.library, id.primary
+                            ),
                         );
                     }
                 }
@@ -1668,7 +1686,15 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn binding(&mut self, binding: &Binding, f: Frame, component: &Den) {
+    /// `primary`: the entity whose formals an incremental binding
+    /// indication associates.
+    fn binding_of(
+        &mut self,
+        binding: &Binding,
+        f: Frame,
+        component: &Den,
+        primary: Option<UnitSource>,
+    ) {
         let target = match &binding.aspect {
             Some(EntityAspect::Entity { name, architecture }) => {
                 let d = self.name(*name, f, Want::Unit);
@@ -1696,6 +1722,7 @@ impl<'a> Walker<'a> {
             if let Some(map) = map {
                 let formals = match (&target, &binding.aspect) {
                     (Den::Defs(defs), _) => self.formals_of(defs, list),
+                    (_, None) if let Some(u) = primary => self.formals_of(&[Def::Unit(u)], list),
                     // Incremental binding (LRM 7.3.2.1): the formals belong
                     // to the entity of the primary binding, bound later.
                     (_, None) => Formals::Deferred,

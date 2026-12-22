@@ -4,7 +4,8 @@
 -- generic of the component, a constant of a package the configuration uses,
 -- or any other globally static expression (LRM 7.3.2.1, 7.3.2.2, 14.5.2).
 -- The generic map of an incremental binding indication rebinds a generic
--- whose actual names no local; its value is not yet known.
+-- of the entity of the primary binding with such an expression too
+-- (7.3.2.1).
 -- RUN: downto elab --top work.cfg t.vhd | FileCheck %s
 -- CHECK: top: work.top(rtl) [configuration cfg]
 -- CHECK-NEXT:   signal s4 : bit_vector(3 downto 0)
@@ -12,7 +13,7 @@
 -- CHECK-NEXT:   signal s16 : bit_vector(15 downto 0)
 -- CHECK-NEXT:   u0: work.leaf(a) [component leaf]
 -- CHECK-NEXT:     generic w : positive = 4
--- CHECK-NEXT:     generic name : ?
+-- CHECK-NEXT:     generic name : string(1 to 11) = "incremental" (1 to 11)
 -- CHECK-NEXT:     port d : in bit_vector(3 downto 0)
 -- CHECK-NEXT:   u1: work.leaf(a) [component leaf]
 -- CHECK-NEXT:     generic w : positive = 8

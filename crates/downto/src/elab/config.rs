@@ -16,18 +16,19 @@
 //! configuration specification of its instances, elaborated after every
 //! declaration of the block (3.4.3, 14.5.2). For an instance that a
 //! configuration specification of the block binds already, that binding
-//! indication is incremental (7.3.2.1): it may rebind generics and bind
-//! ports left open, and an entity aspect in it must name the same design
-//! entity or configuration. A component configuration without a binding
-//! indication leaves the binding of the block, or the default binding of an
-//! unbound instance (3.4.3, 7.3.3). A block configuration nested in a
+//! indication must be incremental (7.3.1, 7.3.2.1), with a generic map or a
+//! port map: it may rebind generics and bind ports left open, and an entity
+//! aspect in it must name the same design entity or configuration. A
+//! component configuration without a binding indication, explicit or
+//! implicit, leaves the binding of the block, or the default binding of an
+//! unbound instance (3.4.2, 3.4.3, 7.3.3). A block configuration nested in a
 //! component configuration needs the instances fully bound, all to one
 //! design entity, and names its architecture (3.4.2, 3.4.3).
 use super::block::Elab;
 use super::{ElabIssue, code};
 use crate::base::Name;
 use crate::db::{Db, Project};
-use crate::eval::{Contexts, Env, Ev, Severity, Stop, Value};
+use crate::eval::{Contexts, Env, Ev, Severity, Stop};
 use crate::hir::{self, Binding, ExprId, Instances, ItemTree, Owner, RegionData, RegionId};
 use crate::index::{self, Expect, UnitLookup, UnitSource};
 use crate::ir::FastMap;
@@ -103,11 +104,46 @@ pub(super) struct CompItem {
     pub(super) block: Option<RegionId>,
 }
 
-/// The configuration items of one block configuration, in order.
+/// The configuration items of one block configuration, in order, and
+/// indexed so that the items of one block or instance are found without
+/// looking at the others.
 #[derive(Debug, Default)]
 pub(super) struct Items {
     pub(super) blocks: Vec<BlockItem>,
     pub(super) comps: Vec<CompItem>,
+    /// The block configurations of each block specification label.
+    by_label: FastMap<Name, Vec<usize>>,
+    /// The component configurations whose instantiation list names each
+    /// label, of any component.
+    listed: FastMap<Name, Vec<usize>>,
+    /// The component configurations for `all` or `others` of each
+    /// component.
+    wide: FastMap<DeclKey, Vec<usize>>,
+}
+
+impl Items {
+    fn index(&mut self) {
+        for (i, b) in self.blocks.iter().enumerate() {
+            self.by_label.entry(b.label.clone()).or_default().push(i);
+        }
+        for (i, c) in self.comps.iter().enumerate() {
+            match &c.instances {
+                Instances::List(ls) => {
+                    for l in ls.iter().flatten() {
+                        let v = self.listed.entry(l.clone()).or_default();
+                        if v.last() != Some(&i) {
+                            v.push(i);
+                        }
+                    }
+                }
+                Instances::All | Instances::Others => {
+                    if let Some(k) = &c.component {
+                        self.wide.entry(k.clone()).or_default().push(i);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn items_of(cu: &ConfUnit, region: RegionId) -> Items {
@@ -163,6 +199,7 @@ fn items_of(cu: &ConfUnit, region: RegionId) -> Items {
             _ => {}
         }
     }
+    out.index();
     out
 }
 
@@ -175,10 +212,40 @@ pub(super) struct Configured {
     pub(super) conf: Option<Conf>,
 }
 
+/// Whether the configuration declaration `unit` was rejected before
+/// elaboration, so that nothing is elaborated through it: a unit its
+/// context or block specification names is missing (LRM 3.4.2, 13.5), or
+/// it depends on itself (13.5), as the analysis order reports.
+#[salsa::tracked]
+pub fn configuration_rejected_query(db: &dyn Db, project: Project, unit: UnitSource) -> bool {
+    if !index::context_of(db, project, unit).issues.is_empty() {
+        return true;
+    }
+    let mut seen: crate::base::FastSet<UnitSource> = crate::base::FastSet::default();
+    let mut stack = vec![unit];
+    while let Some(u) = stack.pop() {
+        for d in &index::context_of(db, project, u).deps {
+            let index::Dep::Unit(_, s, _) = d else {
+                continue;
+            };
+            if *s == unit {
+                return true;
+            }
+            if seen.insert(*s) {
+                stack.push(*s);
+            }
+        }
+    }
+    false
+}
+
 /// The entity, architecture and block configuration of the configuration
 /// declaration `unit`. None when its entity is missing, which name
-/// resolution reports.
+/// resolution reports, or when the unit was rejected before elaboration.
 pub(super) fn configured(db: &dyn Db, project: Project, unit: UnitSource) -> Option<Configured> {
+    if *configuration_rejected_query(db, project, unit) {
+        return None;
+    }
     let target = index::context_of(db, project, unit).target.clone()?;
     let entity = match index::lookup_unit(
         db,
@@ -224,18 +291,95 @@ pub(super) fn block_name(db: &dyn Db, c: Conf) -> Option<Name> {
     }
 }
 
-/// The block configurations of a for generate statement, and the value or
-/// values each gives, by its index among them: all values without a
-/// generate specification.
+/// The block configurations of a for generate statement, and the values
+/// each applies to: all of them without a generate specification. Indexed
+/// by value, so that the one that applies first to a value, and those
+/// that apply again to a value an earlier one applies to, are found
+/// without looking at the others.
 #[derive(Default)]
 pub(super) struct ForConfs {
     blocks: Vec<BlockItem>,
-    specs: Vec<(usize, Option<crate::eval::subtype::Range>)>,
+    /// By the lowest value of each run of values, its highest value and
+    /// the block configuration, by its index, that applies first there.
+    owners: std::collections::BTreeMap<i64, (i64, usize)>,
+    /// The block configurations that apply to a value an earlier one
+    /// applies to, under the first such value in the order of the generate.
+    again: FastMap<i64, Vec<usize>>,
+    /// The runs of values looked at while indexing.
+    steps: usize,
 }
 
 impl ForConfs {
     pub(super) fn is_empty(&self) -> bool {
-        self.specs.is_empty()
+        self.owners.is_empty()
+    }
+
+    /// Index the values `specs` gives, in order, each clipped to the values
+    /// `[lo, hi]` of the generate, taken upwards when `up`.
+    fn new(
+        blocks: Vec<BlockItem>,
+        specs: &[(usize, Option<(i64, i64)>)],
+        lo: i64,
+        hi: i64,
+        up: bool,
+    ) -> Self {
+        let mut out = ForConfs {
+            blocks,
+            ..ForConfs::default()
+        };
+        // The values some block configuration applies to so far, as
+        // disjoint runs by their lowest value.
+        let mut covered: std::collections::BTreeMap<i128, i128> = Default::default();
+        for &(i, r) in specs {
+            let (a, b) = r.unwrap_or((lo, hi));
+            let (a, b) = (i128::from(a.max(lo)), i128::from(b.min(hi)));
+            if a > b {
+                continue;
+            }
+            // The runs that meet [a, b].
+            let mut meet: Vec<(i128, i128)> = Vec::new();
+            if let Some((&s, &e)) = covered.range(..a).next_back()
+                && e >= a
+            {
+                meet.push((s, e));
+            }
+            meet.extend(covered.range(a..=b).map(|(&s, &e)| (s, e)));
+            out.steps += meet.len() + 1;
+            // The first value in the order of the generate that an earlier
+            // one applies to.
+            let first = if up {
+                meet.first().map(|&(s, _)| s.max(a))
+            } else {
+                meet.last().map(|&(_, e)| e.min(b))
+            };
+            if let Some(v) = first {
+                out.again.entry(v as i64).or_default().push(i);
+            }
+            // The values no earlier one applies to are this one's.
+            let mut cur = a;
+            for &(s, e) in &meet {
+                if s > cur {
+                    out.owners.insert(cur as i64, ((s - 1) as i64, i));
+                }
+                cur = cur.max(e + 1);
+            }
+            if cur <= b {
+                out.owners.insert(cur as i64, (b as i64, i));
+            }
+            let lo_run = meet.first().map_or(a, |&(s, _)| s.min(a));
+            let hi_run = meet.last().map_or(b, |&(_, e)| e.max(b));
+            for (s, _) in &meet {
+                covered.remove(s);
+            }
+            covered.insert(lo_run, hi_run);
+        }
+        out
+    }
+
+    /// The block configuration that applies first to `v`.
+    fn owner(&self, v: i64) -> Option<usize> {
+        let (_, &(hi, i)) = self.owners.range(..=v).next_back()?;
+        (v <= hi).then_some(i)
     }
 }
 
@@ -294,13 +438,10 @@ impl<'a> Elab<'a> {
 
     /// The block configurations of `items` whose block specification is
     /// `label`.
-    pub(super) fn blocks_named(items: &Items, label: &Name) -> Vec<BlockItem> {
-        items
-            .blocks
-            .iter()
-            .filter(|b| &b.label == label)
-            .cloned()
-            .collect()
+    pub(super) fn blocks_named(&self, items: &Items, label: &Name) -> Vec<BlockItem> {
+        let found = items.by_label.get(label).map_or(&[][..], Vec::as_slice);
+        self.db.note_steps("configuration item", found.len());
+        found.iter().map(|&i| items.blocks[i].clone()).collect()
     }
 
     /// The block configuration of a block statement labelled `label`
@@ -313,7 +454,7 @@ impl<'a> Elab<'a> {
         let c = self.conf?;
         let items = self.conf_items(c);
         let mut found = None;
-        for b in Self::blocks_named(&items, label) {
+        for b in self.blocks_named(&items, label) {
             match b.spec {
                 Spec::Whole => {}
                 Spec::Unresolved => continue,
@@ -364,7 +505,7 @@ impl<'a> Elab<'a> {
             return Some(ForConfs::default());
         };
         let items = self.conf_items(c);
-        let blocks = Self::blocks_named(&items, label);
+        let blocks = self.blocks_named(&items, label);
         let mut out = Vec::new();
         let mut unknown = false;
         for (i, b) in blocks.iter().enumerate() {
@@ -394,7 +535,7 @@ impl<'a> Elab<'a> {
                                     code::GENERATE_VALUE,
                                     format!(
                                         "the {what} {shown} of this generate specification does not belong to the range {} of the parameter of generate statement {label} (LRM 3.4.2)",
-                                        self.show.range(&range.range, range)
+                                        self.show.full_range(&range.range, range)
                                     ),
                                 ));
                             }
@@ -409,7 +550,25 @@ impl<'a> Elab<'a> {
         if unknown {
             return None;
         }
-        Some(ForConfs { blocks, specs: out })
+        let int = |n: crate::eval::subtype::Num| match n {
+            crate::eval::subtype::Num::I(i) => Some(i),
+            crate::eval::subtype::Num::R(_) => None,
+        };
+        let (Some(lo), Some(hi)) = (int(range.range.low()), int(range.range.high())) else {
+            return Some(ForConfs::default());
+        };
+        let specs: Vec<(usize, Option<(i64, i64)>)> = out
+            .into_iter()
+            .filter_map(|(i, r)| match r {
+                None => Some((i, None)),
+                Some(r) if r.is_null() => None,
+                Some(r) => Some((i, Some((int(r.low())?, int(r.high())?)))),
+            })
+            .collect();
+        let up = range.range.dir == crate::eval::value::Dir::To;
+        let confs = ForConfs::new(blocks, &specs, lo, hi, up);
+        self.db.note_steps("configuration item", confs.steps);
+        Some(confs)
     }
 
     /// The values a generate specification of a for generate statement
@@ -456,8 +615,9 @@ impl<'a> Elab<'a> {
     }
 
     /// The block configuration that applies to the block of `value` of a
-    /// for generate statement labelled `label`: one of `confs`. A second
-    /// one that applies to it is reported once.
+    /// for generate statement labelled `label`: one of `confs`. One that
+    /// applies to a value an earlier one applies to is reported once, at
+    /// the first such value.
     pub(super) fn for_block_conf(
         &mut self,
         label: &Name,
@@ -468,33 +628,22 @@ impl<'a> Elab<'a> {
         issues: &mut Vec<ElabIssue>,
     ) -> Option<Conf> {
         let c = self.conf?;
-        let v = Value::Int(value);
-        let mut found: Option<usize> = None;
         let blocks = &confs.blocks;
-        for (i, r) in &confs.specs {
-            let applies = match r {
-                None => true,
-                Some(r) => r.contains(&v),
-            };
-            if !applies {
-                continue;
+        let again = confs.again.get(&value).map_or(&[][..], Vec::as_slice);
+        self.db.note_steps("configuration item", 1 + again.len());
+        for &i in again {
+            if reported.insert(i) {
+                issues.push(Self::conf_issue(
+                    c.unit,
+                    crate::eval::Loc::Region(blocks[i].region),
+                    code::CONFIGURED_TWICE,
+                    format!(
+                        "block {label}({shown}) has a block configuration before this one in the same block configuration (LRM 3.4.2)"
+                    ),
+                ));
             }
-            if found.is_some() {
-                if reported.insert(*i) {
-                    issues.push(Self::conf_issue(
-                        c.unit,
-                        crate::eval::Loc::Region(blocks[*i].region),
-                        code::CONFIGURED_TWICE,
-                        format!(
-                            "block {label}({shown}) has a block configuration before this one in the same block configuration (LRM 3.4.2)"
-                        ),
-                    ));
-                }
-                continue;
-            }
-            found = Some(*i);
         }
-        found.map(|i| Conf {
+        confs.owner(value).map(|i| Conf {
             unit: c.unit,
             region: blocks[i].region,
         })
@@ -519,7 +668,7 @@ impl<'a> Elab<'a> {
         let mut found = None;
         let mut seen: Vec<Name> = Vec::new();
         let mut whole = false;
-        for b in Self::blocks_named(&items, label) {
+        for b in self.blocks_named(&items, label) {
             let applies = match &b.spec {
                 Spec::Unresolved => continue,
                 Spec::Index(_) => {
@@ -615,25 +764,39 @@ impl<'a> Elab<'a> {
     ) -> Option<(UnitSource, CompItem)> {
         let c = self.conf?;
         let items = self.conf_items(c);
-        let mut found: Option<CompItem> = None;
-        let mut before: Vec<&Name> = Vec::new();
-        let mut all = false;
-        for item in &items.comps {
-            let same = item.component.as_ref() == Some(comp);
-            let applies = same
-                && match &item.instances {
-                    Instances::List(ls) => ls.iter().any(|l| l.as_ref() == Some(label)),
-                    Instances::All => true,
-                    Instances::Others => !spec_bound && !all && !before.contains(&label),
-                };
-            match &item.instances {
-                Instances::List(ls) => before.extend(ls.iter().flatten()),
-                Instances::All if same => all = true,
+        // Those that name the label, those for `all`, and those for
+        // `others` before which nothing names the instance.
+        let listed = items.listed.get(label);
+        let first_listed = listed.and_then(|v| v.first()).copied();
+        let mut applying: Vec<usize> = listed
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&i| items.comps[i].component.as_ref() == Some(comp))
+            .collect();
+        let mut all_before = false;
+        for &i in items.wide.get(comp).into_iter().flatten() {
+            match items.comps[i].instances {
+                Instances::All => {
+                    applying.push(i);
+                    all_before = true;
+                }
+                Instances::Others
+                    if !spec_bound && !all_before && first_listed.is_none_or(|f| f > i) =>
+                {
+                    applying.push(i);
+                }
                 _ => {}
             }
-            if !applies {
-                continue;
-            }
+        }
+        self.db.note_steps(
+            "configuration item",
+            listed.map_or(0, Vec::len) + items.wide.get(comp).map_or(0, Vec::len),
+        );
+        applying.sort_unstable();
+        let mut found: Option<CompItem> = None;
+        for i in applying {
+            let item = &items.comps[i];
             if found.is_some() {
                 issues.push(Self::conf_issue(
                     c.unit,

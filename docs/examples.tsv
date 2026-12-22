@@ -267,3 +267,4 @@ DT-05	failing_calls_agree_without_intrinsics
 DT-05	calls_in_bodies_agree_without_intrinsics
 DT-05	array_work_is_charged_to_steps
 DT-05	api::tests::no_intrinsic_applies_within_its_own_package
+DT-06	configuration_items_are_found_by_value_and_label

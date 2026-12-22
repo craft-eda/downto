@@ -214,6 +214,28 @@ fn deferred_formal(
     None
 }
 
+/// Whether a named association of the map of a binding indication names
+/// no formal of `formals`: a formal name resolution reported, so that the
+/// binding is not elaborated and the formals it would have associated are
+/// not reported again as left without an actual.
+pub(super) fn names_no_formal(
+    exprs: &[Expr],
+    res: &FastMap<ExprId, Res>,
+    formals: &[(DeclId, DeclKey)],
+    map: &[Assoc],
+) -> bool {
+    map.iter().any(|a| {
+        let Some(f) = a.formal else {
+            return false;
+        };
+        let key = whole_formal(exprs, res, f).or_else(|| root_formal(exprs, res, f));
+        match key {
+            Some(_) => false,
+            None => deferred_formal(exprs, res, formals, f).is_none(),
+        }
+    })
+}
+
 /// The association of each formal with the map, by position or by name
 /// (LRM 6.5.7.1). A fault in the map was reported by typing; a formal it
 /// touches is left unknown. With `local`, the actuals of a binding

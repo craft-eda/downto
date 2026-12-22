@@ -392,3 +392,56 @@ fn an_attribute_specified_through_an_alias_is_looked_up() {
         assert_eq!(steps(n, false), (0, 3 * n, 0), "{n} undecorated names");
     }
 }
+
+/// A for generate statement of `n` blocks, each with a block configuration
+/// of its own value, and `n` component instances, each with a component
+/// configuration of its own label.
+fn configured(n: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is end entity;\narchitecture a of leaf is begin end architecture;\n\
+         entity top is end entity;\narchitecture rtl of top is\n  component leaf is end component;\nbegin\n",
+    );
+    src.push_str(&format!(
+        "  g : for i in 0 to {} generate\n    u : leaf;\n  end generate;\n",
+        n - 1
+    ));
+    for i in 0..n {
+        src.push_str(&format!("  v{i} : leaf;\n"));
+    }
+    src.push_str("end architecture;\nconfiguration cfg of top is\n  for rtl\n");
+    for i in 0..n {
+        src.push_str(&format!(
+            "    for g({i})\n      for u : leaf use entity work.leaf(a); end for;\n    end for;\n"
+        ));
+        src.push_str(&format!(
+            "    for v{i} : leaf use entity work.leaf(a); end for;\n"
+        ));
+    }
+    src.push_str("  end for;\nend configuration;\n");
+    src
+}
+
+/// The block configuration of a generated block and the component
+/// configuration of an instance are found by value and by label, not by
+/// reading every configuration item of the block configuration (LRM 3.4.2,
+/// 3.4.3).
+#[test]
+fn configuration_items_are_found_by_value_and_label() {
+    let steps = |n: usize| {
+        let src = configured(n);
+        let s = session(&[("t.vhd", "work", &src)]);
+        let report = s
+            .elab(&downto::api::ElabRequest::new("work", "cfg"))
+            .expect("root");
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.metrics.instances, 2 * n + 1);
+        let runs = s.take_steps();
+        runs.get("configuration item").copied().unwrap_or(0)
+    };
+    let (small, large) = (steps(50), steps(1000));
+    assert!(small > 0, "no configuration item counted");
+    assert!(
+        large * 50 <= small * 1000 * 2,
+        "{small} configuration items examined for 50 blocks and instances, {large} for 1000"
+    );
+}

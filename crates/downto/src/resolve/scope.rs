@@ -371,44 +371,39 @@ pub(crate) fn configured(db: &dyn Db, project: Project, scope: ScopeId) -> Optio
             };
             label_region(db, outer, &name, index.as_ref())
         }
-        Owner::ComponentConfiguration { instances, .. } => {
-            let ex = exprs(db, scope.arena);
-            let RegionData::ComponentConfiguration { component, binding } = ex.region(parent)
-            else {
-                return None;
-            };
-            let e = match binding.as_ref().and_then(|b| b.aspect.as_ref()) {
-                Some(EntityAspect::Entity { name: e, .. }) => e,
-                // A configuration or `open`: the instances are not fully
-                // bound (LRM 7.3.2.2), which elaboration reports.
-                Some(_) => return None,
-                // Without an entity aspect of its own, the component
-                // configuration binds its instances as a configuration
-                // specification of the configured block or the default
-                // binding indication does (LRM 3.4.3, 7.3.2.1).
-                None => {
-                    let grand = tree.region(parent).parent?;
-                    let block = configured(
-                        db,
-                        project,
-                        ScopeId {
-                            arena: scope.arena,
-                            region: grand,
-                        },
-                    )?;
-                    let entity = super::bound::configuration_entity(
-                        db,
-                        project,
-                        scope.arena,
-                        parent,
-                        instances,
-                        *component,
-                        block,
-                    )?;
-                    let id = super::unit_id(db, entity)?;
-                    return architecture(db, project, &id.library, &id.primary, &name);
-                }
-            };
+        Owner::ComponentConfiguration { .. } => {
+            let entity = cc_entity(db, project, scope.arena, parent)?;
+            let id = super::unit_id(db, entity)?;
+            architecture(db, project, &id.library, &id.primary, &name)
+        }
+        _ => None,
+    }
+}
+
+/// The entity the component configuration `comp_config` of `arena` binds
+/// its instances to, whose architecture a block configuration nested in it
+/// names (LRM 3.4.2, 3.4.3): that of its entity aspect, or, without one,
+/// that of the configuration specification of the configured block or of
+/// the default binding indication (7.3.1, 7.3.2.1, 7.3.3). None for a
+/// configuration or `open`, whose instances are not fully bound (7.3.2.2),
+/// which elaboration reports, and when the entity is not found.
+pub(crate) fn cc_entity(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    comp_config: RegionId,
+) -> Option<UnitSource> {
+    let Arena::Unit(unit) = arena else {
+        return None;
+    };
+    let held = items(db, arena);
+    let tree = held.tree();
+    let ex = exprs(db, arena);
+    let RegionData::ComponentConfiguration { binding, .. } = ex.region(comp_config) else {
+        return None;
+    };
+    match binding.as_ref().and_then(|b| b.aspect.as_ref()) {
+        Some(EntityAspect::Entity { name: e, .. }) => {
             let path = super::data::name_path(&ex, *e)?;
             let (library, entity) = match path.as_slice() {
                 [lib, e] if lib.as_str() == "work" => (unit.file.library(db), e.clone()),
@@ -416,10 +411,51 @@ pub(crate) fn configured(db: &dyn Db, project: Project, scope: ScopeId) -> Optio
                 [e] => (unit.file.library(db), e.clone()),
                 _ => return None,
             };
-            architecture(db, project, &library, &entity, &name)
+            match lookup_unit(db, project, library, Expect::Entity, entity, None) {
+                UnitLookup::Found(_, source) => Some(source),
+                _ => None,
+            }
         }
-        _ => None,
+        Some(_) => None,
+        None => {
+            let grand = tree.region(comp_config).parent?;
+            let block = configured(
+                db,
+                project,
+                ScopeId {
+                    arena,
+                    region: grand,
+                },
+            )?;
+            super::bound::configuration_entity(db, project, arena, comp_config, block, false)
+        }
     }
+}
+
+/// The entity of the primary binding indication of the instances of the
+/// component configuration `comp_config` of `arena`, which has no entity
+/// aspect of its own, so that its binding indication is incremental and
+/// associates the formals of that entity (LRM 7.3.2.1): the entity of the
+/// configuration specification of the configured block that applies, or
+/// the one the configuration it names configures. None without one.
+pub(crate) fn primary_entity(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    comp_config: RegionId,
+) -> Option<UnitSource> {
+    let held = items(db, arena);
+    let tree = held.tree();
+    let grand = tree.region(comp_config).parent?;
+    let block = configured(
+        db,
+        project,
+        ScopeId {
+            arena,
+            region: grand,
+        },
+    )?;
+    super::bound::configuration_entity(db, project, arena, comp_config, block, true)
 }
 
 fn architecture(

@@ -222,6 +222,12 @@ pub(super) struct Elab<'a> {
     /// The block configuration of the block being elaborated; none for an
     /// implicit one (LRM 3.4.2).
     pub(super) conf: Option<super::config::Conf>,
+    /// The innermost explicit block configuration that holds the block
+    /// being elaborated, within the design entity: the place of the
+    /// implicit component configurations of its instances (3.4.2), which
+    /// lies within the scope of the use clauses of that block configuration
+    /// and of those around it.
+    pub(super) scope: Option<super::config::Conf>,
     pub(super) conf_units: FastMap<UnitSource, Rc<super::config::ConfUnit>>,
     pub(super) conf_items: FastMap<super::config::Conf, Rc<super::config::Items>>,
     pub(super) conf_evs: FastMap<UnitSource, Ev<'a>>,
@@ -400,6 +406,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         others: FastMap::default(),
         headers: FastSet::default(),
         conf: h.config,
+        scope: h.config,
         conf_units: FastMap::default(),
         conf_items: FastMap::default(),
         conf_evs: FastMap::default(),
@@ -939,6 +946,21 @@ impl<'a> Elab<'a> {
         if let (Some(c), Some(b)) = (through.conf, &conf_arch)
             && *b != arch_name
         {
+            // Name resolution reports a block configuration that names no
+            // architecture of the entity.
+            if !matches!(
+                crate::index::lookup_unit(
+                    self.db,
+                    self.project,
+                    id.library.clone(),
+                    crate::index::Expect::Architecture,
+                    id.primary.clone(),
+                    Some(b.clone()),
+                ),
+                crate::index::UnitLookup::Found(..)
+            ) {
+                return ChildKind::Failed;
+            }
             issues.push(ElabIssue {
                 arena: Arena::Unit(c.unit),
                 at: crate::eval::Loc::Region(c.region),
@@ -1000,6 +1022,8 @@ impl<'a> Elab<'a> {
         // 3.4.2); the block is elaborated under it.
         let conf = self.conf_of_block(label, issues);
         let outer = std::mem::replace(&mut self.conf, conf);
+        let outer_scope = self.scope;
+        self.scope = conf.or(self.scope);
         let parent = self.env.clone();
         let mut out = Region::default();
         let has_header = self
@@ -1034,6 +1058,7 @@ impl<'a> Elab<'a> {
             let Ok(h) = elaborated else {
                 self.put_env(parent);
                 self.conf = outer;
+                self.scope = outer_scope;
                 return ChildKind::Failed;
             };
             let mut env = self.copy_env();
@@ -1114,6 +1139,7 @@ impl<'a> Elab<'a> {
         self.statements(stmts, region, generated, &mut out);
         self.put_env(parent);
         self.conf = outer;
+        self.scope = outer_scope;
         ChildKind::Block(Box::new(out))
     }
 
@@ -1130,6 +1156,8 @@ impl<'a> Elab<'a> {
         mut out: Region,
     ) -> Region {
         let parent = self.env.clone();
+        let outer_scope = self.scope;
+        self.scope = conf.or(self.scope);
         let outer = std::mem::replace(&mut self.conf, conf);
         let decls = std::mem::take(&mut self.region_decls[region.0 as usize]);
         self.uev.forget(&decls);
@@ -1139,6 +1167,7 @@ impl<'a> Elab<'a> {
         self.statements(stmts, region, true, &mut out);
         self.put_env(parent);
         self.conf = outer;
+        self.scope = outer_scope;
         out
     }
 }
