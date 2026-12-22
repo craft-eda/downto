@@ -695,6 +695,33 @@ fn generate_work_is_linear_in_blocks() {
     );
 }
 
+/// The limit on instances bounds the work of the query that elaborates a
+/// for generate statement, whatever its range: blocks and the instances in
+/// them count together, and the query stops one beyond the limit, so a
+/// range of 90 values with an instance in each block, under a limit of
+/// 100, generates about half the limit in blocks, not 90, and the walk
+/// reports one DT0435.
+#[test]
+fn the_limit_bounds_the_work_of_a_generate_statement() {
+    let s = counting(&[("t.vhd", "work", &generated(90))]);
+    let mut req = ElabRequest::new("work", "top");
+    req.max_instances = 100;
+    let report = s.elab(&req).expect("root");
+    let codes: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .map(|(_, d)| &*d.code)
+        .collect();
+    assert_eq!(codes, ["DT0435"], "{:?}", diagnostics(&report));
+    let steps = s.take_steps();
+    let copies = steps.get("elab environment copy").copied().unwrap_or(0);
+    // One for each block the query generates, a block and its instance at
+    // a time up to one beyond the limit, and a few for the root; 98 when
+    // the query counts blocks alone.
+    assert!(copies <= 60, "{copies} environment copies: {steps:?}");
+    assert_eq!(report.metrics.blocks, 50, "{:?}", report.metrics);
+}
+
 const GEN_TOP: &str = "entity top is
 end entity;
 architecture a of top is
