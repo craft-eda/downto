@@ -133,7 +133,8 @@ impl Run {
 #[derive(Default)]
 struct Reader {
     run: Run,
-    current: Option<String>,
+    names: Vec<String>,
+    results: Vec<f64>,
     first: Option<f64>,
     first_binary: Option<f64>,
     last: Option<f64>,
@@ -150,13 +151,9 @@ impl Reader {
             if self.first_binary.is_none() {
                 self.first_binary = at;
             }
-            self.current = Some(name);
+            self.names.push(name);
         } else if let Some((ok, secs)) = result(line) {
-            let name = self
-                .current
-                .take()
-                .unwrap_or_else(|| "unnamed binary".to_owned());
-            self.run.binaries.push((name, secs));
+            self.results.push(secs);
             self.failed |= !ok;
         } else if line.contains("error: test failed") || line.contains("error: could not compile") {
             self.failed = true;
@@ -164,6 +161,14 @@ impl Reader {
     }
 
     fn finish(mut self, start: Option<f64>, end: Option<f64>) -> Run {
+        // Cargo runs the binaries one after another, so the nth result is
+        // that of the nth binary started, even where a CI log interleaves
+        // the lines of standard output and standard error out of order.
+        let mut names = self.names.into_iter();
+        for secs in self.results {
+            let name = names.next().unwrap_or_else(|| "unnamed binary".to_owned());
+            self.run.binaries.push((name, secs));
+        }
         let start = start.or(self.first);
         let end = end.or(self.last);
         self.run.build = start.zip(self.first_binary).map(|(s, b)| b - s);
@@ -179,6 +184,10 @@ fn binary(line: &str) -> Option<String> {
     let at = line.find("Running ").map(|i| i + "Running ".len());
     if let Some(at) = at {
         let rest = line[at..].trim();
+        if rest.starts_with('`') {
+            // `cargo run` names the command it runs, not a test binary.
+            return None;
+        }
         let (source, exe) = rest.split_once(" (")?;
         let exe = exe.trim_end_matches(')');
         let file = exe.rsplit(['/', '\\']).next()?;
@@ -253,13 +262,24 @@ fn read_log(path: &str) -> Result<Run, String> {
     Ok(parse_log(&text))
 }
 
-/// A run read from a log.
+/// A run read from a log. In a GitHub Actions log, whose lines start with
+/// the job and the step separated by tabs, only the lines of the steps that
+/// run `cargo test` are read.
 pub fn parse_log(text: &str) -> Run {
+    let steps = text.lines().any(test_step);
     let mut reader = Reader::default();
-    for line in text.lines() {
+    for line in text.lines().filter(|l| !steps || test_step(l)) {
         reader.line(line, timestamp(line));
     }
     reader.finish(None, None)
+}
+
+/// Whether a line of a GitHub Actions log, `job<TAB>step<TAB>text`, belongs
+/// to a step that runs `cargo test`.
+fn test_step(line: &str) -> bool {
+    let mut fields = line.splitn(3, '\t');
+    let (_, step, text) = (fields.next(), fields.next(), fields.next());
+    text.is_some() && step.is_some_and(|s| s.contains("cargo test"))
 }
 
 fn run_tests() -> Result<Run, String> {
@@ -350,16 +370,42 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
     }
 
     #[test]
-    fn ci_timestamps_give_the_build_and_the_total() {
+    fn ci_timestamps_of_the_test_step_give_the_build_and_the_total() {
         let log = "\
 rust\tRun cargo test\t2026-12-21T23:59:50.5Z    Compiling downto v0.0.0
 rust\tRun cargo test\t2026-12-22T00:01:20.0Z      Running tests/suite.rs (target/debug/deps/suite-0123abcd)
+rust\tRun cargo clippy\t2026-12-21T23:58:00.0Z    Checking downto v0.0.0
 rust\tRun cargo test\t2026-12-22T00:02:30.25Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 70.00s
+rust\tReport\t2026-12-22T00:02:31.0Z      Running `target/debug/xtask report`
+rust\tReport\t2026-12-22T00:02:32.0Z      Running tests/suite.rs (target/debug/deps/suite-0123abcd)
+rust\tReport\t2026-12-22T00:02:33.0Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s
 ";
         let run = parse_log(log);
         assert_eq!(run.binaries, [("suite (tests/suite.rs)".to_owned(), 70.0)]);
         assert_eq!(run.build, Some(89.5));
         assert_eq!(run.total, Some(159.75));
+    }
+
+    #[test]
+    fn results_go_to_the_binaries_in_the_order_they_started() {
+        let log = "\
+     Running tests/a.rs (target/debug/deps/a-01)
+     Running tests/b.rs (target/debug/deps/b-02)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.00s
+";
+        assert_eq!(
+            parse_log(log).binaries,
+            [
+                ("a (tests/a.rs)".to_owned(), 1.0),
+                ("b (tests/b.rs)".to_owned(), 2.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cargo_run_line_names_no_binary() {
+        assert_eq!(binary("     Running `target/debug/xtask report`"), None);
     }
 
     #[test]
