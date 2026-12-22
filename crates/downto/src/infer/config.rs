@@ -5,8 +5,12 @@
 use super::code;
 use super::engine::Engine;
 use super::engine::Want;
+use super::model::Deferral;
 use super::model::Issue;
-use crate::hir::{DeclData, DeclId, DeclKind, Instances, ItemTree, RegionData, RegionId};
+use crate::hir::{
+    Actual, Assoc, Binding, DeclData, DeclId, DeclKind, EntityAspect, Instances, ItemTree,
+    RegionData, RegionId,
+};
 use crate::resolve::{DeclKey, Def, Res};
 use std::collections::HashMap;
 
@@ -100,6 +104,64 @@ impl Engine<'_> {
                 let w = base.map_or(Want::Unknown, Want::Ty);
                 self.check(e, &w);
             }
+        }
+    }
+}
+
+impl Engine<'_> {
+    /// The maps of a binding indication (LRM 7.3.2): with an entity aspect
+    /// that names an entity or a configuration, the actuals of its generic
+    /// map have the types of their formals. The maps of an incremental
+    /// binding indication, whose formals are those of the primary binding,
+    /// and every port map are deferred.
+    pub(super) fn cfg_binding(&mut self, binding: &Binding) {
+        let unit = match &binding.aspect {
+            Some(EntityAspect::Entity { name, .. } | EntityAspect::Configuration(name)) => {
+                Some(*name)
+            }
+            _ => None,
+        };
+        match (unit, &binding.generic_map) {
+            (Some(name), Some(map)) => self.conc_binding_generics(name, map),
+            (None, Some(map)) => self.cfg_defer(map),
+            _ => {}
+        }
+        if let Some(map) = &binding.port_map {
+            self.cfg_defer(map);
+        }
+    }
+
+    fn cfg_defer(&mut self, map: &[Assoc]) {
+        for a in map {
+            if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
+                self.defer_tree(x, Deferral::Association);
+            }
+        }
+    }
+
+    /// The binding indication of each component configuration of a
+    /// configuration declaration, looked up at the component configuration.
+    pub(super) fn cfg_bindings(&mut self, tree: &ItemTree) {
+        let super::engine::Src::Unit(src) = &self.src else {
+            return;
+        };
+        let src = src.clone();
+        for i in 0..tree.regions.len() {
+            let Some(RegionData::ComponentConfiguration {
+                binding: Some(binding),
+                ..
+            }) = src.regions.get(i)
+            else {
+                continue;
+            };
+            self.place = (
+                crate::resolve::ScopeId {
+                    arena: self.arena,
+                    region: RegionId(i as u32),
+                },
+                crate::resolve::Pos::END,
+            );
+            self.cfg_binding(binding);
         }
     }
 }

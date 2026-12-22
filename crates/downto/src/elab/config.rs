@@ -224,12 +224,19 @@ pub(super) fn block_name(db: &dyn Db, c: Conf) -> Option<Name> {
     }
 }
 
-/// The blocks a for generate statement's block configurations apply to.
-pub(super) enum ForSpecs {
-    /// The value or values each block configuration gives, in order.
-    Known(Vec<(usize, Option<crate::eval::subtype::Range>)>),
-    /// A generate specification whose value is not known.
-    Unknown,
+/// The block configurations of a for generate statement, and the value or
+/// values each gives, by its index among them: all values without a
+/// generate specification.
+#[derive(Default)]
+pub(super) struct ForConfs {
+    blocks: Vec<BlockItem>,
+    specs: Vec<(usize, Option<crate::eval::subtype::Range>)>,
+}
+
+impl ForConfs {
+    pub(super) fn is_empty(&self) -> bool {
+        self.specs.is_empty()
+    }
 }
 
 impl<'a> Elab<'a> {
@@ -274,7 +281,7 @@ impl<'a> Elab<'a> {
     /// The evaluator of the configuration declaration `unit`, in the
     /// environment of the block being elaborated: a generate specification
     /// sees the declarations of the block it configures (LRM 3.4.2).
-    fn conf_ev(&mut self, unit: UnitSource) -> &mut Ev<'a> {
+    pub(super) fn conf_ev(&mut self, unit: UnitSource) -> &mut Ev<'a> {
         let (db, project) = (self.db, self.project);
         let env = self.env.clone();
         let cxs: &mut Contexts = &mut self.cxs;
@@ -345,16 +352,16 @@ impl<'a> Elab<'a> {
     /// `label` whose parameter takes the values of `range`, with the values
     /// each applies to (LRM 3.4.2): all of them without a generate
     /// specification, those of a discrete range, or that of an expression,
-    /// each of which must belong to `range`. An alternative label is no
-    /// generate specification of a for generate statement.
+    /// each of which must belong to `range`. None when the value of a
+    /// generate specification is not known.
     pub(super) fn for_specs(
         &mut self,
         label: &Name,
         range: &crate::eval::subtype::Scalar,
         issues: &mut Vec<ElabIssue>,
-    ) -> (Vec<BlockItem>, ForSpecs) {
+    ) -> Option<ForConfs> {
         let Some(c) = self.conf else {
-            return (Vec::new(), ForSpecs::Known(Vec::new()));
+            return Some(ForConfs::default());
         };
         let items = self.conf_items(c);
         let blocks = Self::blocks_named(&items, label);
@@ -400,9 +407,9 @@ impl<'a> Elab<'a> {
             }
         }
         if unknown {
-            return (blocks, ForSpecs::Unknown);
+            return None;
         }
-        (blocks, ForSpecs::Known(out))
+        Some(ForConfs { blocks, specs: out })
     }
 
     /// The values a generate specification of a for generate statement
@@ -449,13 +456,12 @@ impl<'a> Elab<'a> {
     }
 
     /// The block configuration that applies to the block of `value` of a
-    /// for generate statement labelled `label`: one of `specs`. A second
+    /// for generate statement labelled `label`: one of `confs`. A second
     /// one that applies to it is reported once.
     pub(super) fn for_block_conf(
         &mut self,
         label: &Name,
-        blocks: &[BlockItem],
-        specs: &[(usize, Option<crate::eval::subtype::Range>)],
+        confs: &ForConfs,
         value: i64,
         shown: &str,
         reported: &mut crate::base::FastSet<usize>,
@@ -464,7 +470,8 @@ impl<'a> Elab<'a> {
         let c = self.conf?;
         let v = Value::Int(value);
         let mut found: Option<usize> = None;
-        for (i, r) in specs {
+        let blocks = &confs.blocks;
+        for (i, r) in &confs.specs {
             let applies = match r {
                 None => true,
                 Some(r) => r.contains(&v),

@@ -216,9 +216,10 @@ fn deferred_formal(
 
 /// The association of each formal with the map, by position or by name
 /// (LRM 6.5.7.1). A fault in the map was reported by typing; a formal it
-/// touches is left unknown. With `local`, an actual that names one of
-/// `locals` as a whole is associated with that local, and any other actual
-/// leaves the formal unknown: the actuals of a binding indication.
+/// touches is left unknown. With `local`, the actuals of a binding
+/// indication: an actual that names one of `locals` as a whole is
+/// associated with that local, and any other is the whole actual, which
+/// the binding evaluates in the unit that holds it.
 pub(super) fn associate(
     exprs: &[Expr],
     res: &FastMap<ExprId, Res>,
@@ -265,7 +266,7 @@ pub(super) fn associate(
             };
             named
                 .and_then(|k| locals?.iter().position(|l| &l.key == k))
-                .map_or(Slot::Parts, Slot::Local)
+                .map_or(Slot::Whole(x), Slot::Local)
         };
         slots[j] = match (whole, actual, slots[j]) {
             (true, Some(x), Slot::Open) if locals.is_some() && !inertial => local(x),

@@ -1,4 +1,4 @@
-# 0036 • Elaboration of configuration declarations
+# 0037 • Elaboration of configuration declarations
 
 Context: the slices of [0031](0031-root-and-instance-elaboration.md) and [0035](0035-generates-blocks-and-components.md) elaborate the hierarchy under a root design entity, with generate statements, block statements and component instances bound by default or by configuration specifications. A configuration declaration, as the root, as the entity aspect of a binding indication or as the instantiated unit of an instance, was pending, and the block configurations and component configurations it holds were not applied. A configuration configures the whole hierarchy below its root (3.4, 14.2): which blocks of a generate statement take which bindings, which architecture a nested design entity has, and incremental changes to bindings made in the architectures. Elaboration must apply it without giving up what 0031 and 0035 established: one query per design entity per header, no path in any key, and work linear in blocks.
 
@@ -23,7 +23,7 @@ Decision:
 Consequences:
 
 - Configuration roots and configuration instances are no longer pending; the corpus has no pending configuration. A generate specification whose value is not known leaves its generate statement pending as `configuration`.
-- The maps of a binding indication, in a configuration specification or a component configuration, associate formals with simple names of locals or with `open`; another actual leaves the formal unknown, as typing defers those maps.
+- The maps of a binding indication, in a configuration specification or a component configuration, associate formals with simple names of locals or with `open`. A generic map with an entity aspect also takes expressions: typing gives them the types of the generics of the named entity, and elaboration evaluates them in the unit that holds the binding indication. Another actual, in a port map or in the generic map of an incremental binding indication, whose formals are those of the primary binding, leaves the formal unknown, as typing defers those maps.
 - A block configuration in a component configuration whose binding is `open`, a configuration or a default binding that finds no entity is also reported by name resolution, which finds no architecture of the bound entity; elaboration adds the reason (DT0457).
 - An incremental binding indication with an entity aspect of the primary's form, naming the same unit, and without maps is accepted and changes nothing.
 - The work stays linear in blocks: the configuration items of a block configuration are read once per query, the values of the generate specifications of a for generate statement are evaluated once per statement, and each block finds its block configuration among them.

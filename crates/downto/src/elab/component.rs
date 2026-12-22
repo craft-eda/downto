@@ -460,6 +460,77 @@ impl<'a> Elab<'a> {
         }
     }
 
+    /// The slots of a binding's generic map from `unit`, each actual other
+    /// than a local evaluated there, in the environment of the block that
+    /// holds the instance, and associated as a local of its own appended
+    /// to `extra` after the component's locals (LRM 7.3.2.1, 14.3.3.2).
+    #[allow(clippy::too_many_arguments)]
+    fn bound_generics(
+        &mut self,
+        unit: UnitSource,
+        slots: Vec<Slot>,
+        formals: &[(DeclId, DeclKey)],
+        locals: &Locals,
+        extra: &mut Vec<Local>,
+        issues: &mut Vec<ElabIssue>,
+    ) -> Vec<Slot> {
+        let mut out = Vec::with_capacity(slots.len());
+        for (s, (_, k)) in slots.into_iter().zip(formals) {
+            let Slot::Whole(x) = s else {
+                out.push(s);
+                continue;
+            };
+            let value = self.binding_actual(unit, x, issues);
+            out.push(Slot::Local(locals.generics.len() + extra.len()));
+            extra.push(Local {
+                key: k.clone(),
+                mode: Mode::In,
+                generic: Some(super::block::Generic::Value(value)),
+                port: None,
+                arena: Arena::Unit(unit),
+                at: x,
+            });
+        }
+        out
+    }
+
+    /// The value of the actual `x` of a binding indication of `unit`.
+    fn binding_actual(
+        &mut self,
+        unit: UnitSource,
+        x: ExprId,
+        issues: &mut Vec<ElabIssue>,
+    ) -> Result<crate::eval::Const, crate::eval::Stop> {
+        let env = self.env.clone();
+        let ev = if unit == self.arch {
+            self.uev.set_env(env);
+            &mut self.uev
+        } else {
+            self.conf_ev(unit)
+        };
+        if !ev.is_typed(x) {
+            return Err(crate::eval::Stop::NotStatic(crate::eval::Why::Typing));
+        }
+        ev.global = false;
+        let value = ev.expr_in(x, None).and_then(|v| {
+            let ty = ev
+                .type_of(x)
+                .ok_or(crate::eval::Stop::NotStatic(crate::eval::Why::Typing))?;
+            let sub = ev.first_subtype(&ty)?;
+            Ok(crate::eval::Const {
+                value: v,
+                sub,
+                global: ev.global,
+            })
+        });
+        issues.extend(
+            ev.take_issues()
+                .into_iter()
+                .map(|i| ElabIssue::of(Arena::Unit(unit), i)),
+        );
+        value
+    }
+
     /// The association of `formals` with the map `map` of a binding
     /// indication of `unit`.
     fn bind_slots(
@@ -662,17 +733,24 @@ impl<'a> Elab<'a> {
         let etable = resolve::table_query(self.db, file, ast, key);
         let fg = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Generic);
         let fp = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Port);
+        // The actuals of the binding's generic maps other than locals, as
+        // locals of their own after those of the component.
+        let mut extra: Vec<Local> = Vec::new();
         let mut generics = match &spec.binding.generic_map {
-            Some(m) => self.bind_slots(spec.unit, &fg, m, &locals.generics),
+            Some(m) => {
+                let s = self.bind_slots(spec.unit, &fg, m, &locals.generics);
+                self.bound_generics(spec.unit, s, &fg, locals, &mut extra, issues)
+            }
             None => by_name(&fg, &locals.generics),
         };
         let mut ports = match &spec.binding.port_map {
-            Some(m) => self.bind_slots(spec.unit, &fp, m, &locals.ports),
+            Some(m) => ports_of(self.bind_slots(spec.unit, &fp, m, &locals.ports)),
             None => by_name(&fp, &locals.ports),
         };
         if let (Some(inc), Some(cc)) = (inc, at.cc) {
             if let Some(m) = &inc.binding.generic_map {
                 let s = self.bind_slots(inc.unit, &fg, m, &locals.generics);
+                let s = self.bound_generics(inc.unit, s, &fg, locals, &mut extra, issues);
                 for (j, x) in s.into_iter().enumerate() {
                     if !matches!(x, Slot::Open) {
                         generics[j] = x;
@@ -680,7 +758,7 @@ impl<'a> Elab<'a> {
                 }
             }
             if let Some(m) = &inc.binding.port_map {
-                let s = self.bind_slots(inc.unit, &fp, m, &locals.ports);
+                let s = ports_of(self.bind_slots(inc.unit, &fp, m, &locals.ports));
                 let mut rebound = false;
                 for (j, x) in s.into_iter().enumerate() {
                     if matches!(x, Slot::Open) {
@@ -704,6 +782,15 @@ impl<'a> Elab<'a> {
                 }
             }
         }
+        let with_actuals;
+        let locals = if extra.is_empty() {
+            locals
+        } else {
+            let mut l = locals.clone();
+            l.generics.extend(extra);
+            with_actuals = l;
+            &with_actuals
+        };
         self.bind_entity(
             entity,
             architecture.as_ref(),
@@ -996,6 +1083,18 @@ fn by_name(formals: &[(DeclId, DeclKey)], locals: &[Local]) -> Vec<Slot> {
                 .iter()
                 .position(|l| l.key.name == k.name)
                 .map_or(Slot::Open, Slot::Local)
+        })
+        .collect()
+}
+
+/// The slots of a binding's port map: an actual other than a local leaves
+/// the formal unknown.
+fn ports_of(slots: Vec<Slot>) -> Vec<Slot> {
+    slots
+        .into_iter()
+        .map(|s| match s {
+            Slot::Whole(_) => Slot::Parts,
+            s => s,
         })
         .collect()
 }

@@ -282,6 +282,55 @@ impl Engine<'_> {
         self.conc_maps(arena, region, generic_map, port_map, Owner::Instance(name));
     }
 
+    /// The generic map of a binding indication whose entity aspect names
+    /// the entity or configuration `name` (LRM 7.3.2.1, 7.3.2.2): each
+    /// actual associated as a whole with a generic constant has the type of
+    /// that formal. A formal left without an actual takes the default rules
+    /// of elaboration (7.3.3), so completeness is not judged here; any other
+    /// actual is deferred.
+    pub(super) fn conc_binding_generics(&mut self, name: ExprId, map: &[Assoc]) {
+        let Some((arena, region)) = self.conc_interface_region(name) else {
+            return self.conc_defer(Some(map), None, Deferral::Association);
+        };
+        let formals = interfaces(self.db, arena, region, ListKind::Generic);
+        let mut actuals = Actuals::default();
+        for f in &formals {
+            match f.kind {
+                DeclKind::InterfaceType => {
+                    if let DeclTy::Type(d) = ty::decl_type(self.db, self.project, &f.key) {
+                        actuals.types.push((d.ty, None));
+                    }
+                }
+                DeclKind::InterfacePackage { .. } => actuals.packages.push(f.key.clone()),
+                _ => {}
+            }
+        }
+        let (slots, _, _) = self.conc_associate(&formals, map, ListKind::Generic);
+        let mut typed = vec![false; map.len()];
+        for (f, slots) in formals.iter().zip(&slots) {
+            for s in slots {
+                let Actual::Expr(x) = &map[s.assoc].actual else {
+                    continue;
+                };
+                if !matches!(f.kind, DeclKind::InterfaceObject { .. })
+                    || !matches!(s.part, Part::Whole)
+                    || s.conversion
+                {
+                    continue;
+                }
+                if let Some(t) = self.conc_formal_subtype(f, &actuals) {
+                    self.check(*x, &Want::Ty(t.base));
+                    typed[s.assoc] = true;
+                }
+            }
+        }
+        for (a, done) in map.iter().zip(typed) {
+            if let (Actual::Expr(x) | Actual::Inertial(x), false) = (&a.actual, done) {
+                self.defer_tree(*x, Deferral::Association);
+            }
+        }
+    }
+
     /// `label : name ;` that names a component: an instance without maps.
     /// Any other unit named so is reported by name resolution.
     pub(super) fn conc_bare_instance(&mut self, name: ExprId) {

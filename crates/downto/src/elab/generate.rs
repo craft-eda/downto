@@ -132,10 +132,8 @@ impl Elab<'_> {
         };
         // The block configurations of the statement and the values each
         // applies to (LRM 3.4.2).
-        let (confs, specs) = self.for_specs(label, &scalar, issues);
-        let specs = match specs {
-            super::config::ForSpecs::Known(s) => s,
-            super::config::ForSpecs::Unknown => return ChildKind::Pending("configuration"),
+        let Some(confs) = self.for_specs(label, &scalar, issues) else {
+            return ChildKind::Pending("configuration");
         };
         let mut reported = FastSet::default();
         let mark = super::show::Show::ty_name(&scalar.ty);
@@ -182,10 +180,10 @@ impl Elab<'_> {
                 }],
                 ..Region::default()
             };
-            let conf = if specs.is_empty() {
+            let conf = if confs.is_empty() {
                 None
             } else {
-                self.for_block_conf(label, &confs, &specs, v, &index, &mut reported, issues)
+                self.for_block_conf(label, &confs, v, &index, &mut reported, issues)
             };
             let region = self.generated_block(region, stmts, env, conf, out);
             blocks.push(Generated {

@@ -42,6 +42,7 @@ impl Engine<'_> {
         self.declaration_rules(tree);
         self.configuration_rules(tree);
         self.cfg_generate_specs(tree);
+        self.cfg_bindings(tree);
         self.prot_rules(tree, types);
     }
 
@@ -145,14 +146,7 @@ impl Engine<'_> {
                 let w = Want::Ty(self.lang_ty(Lang::Time));
                 self.check(*after, &w);
             }
-            DeclData::ConfigurationSpec { binding, .. } => {
-                for map in [&binding.generic_map, &binding.port_map]
-                    .into_iter()
-                    .flatten()
-                {
-                    self.defer_map(map);
-                }
-            }
+            DeclData::ConfigurationSpec { binding, .. } => self.cfg_binding(binding),
             DeclData::Parameter(e) => {
                 let found = match t {
                     // Universal bounds make the parameter INTEGER (LRM
