@@ -32,9 +32,10 @@ use std::sync::Arc;
 
 type R<T> = Result<T, Stop>;
 /// The body a called subprogram resolves to, the declaration of the root
-/// arena that encloses it, if any, and whether the body is in the body of
-/// the package being elaborated.
-type Callee = (BodyId, Option<DeclId>, bool, Link);
+/// arena that encloses it, if any, whether the body is in the body of the
+/// package being elaborated, and whether it is the body of an instance
+/// declared in that package, at the end of its body.
+type Callee = (BodyId, Option<DeclId>, bool, bool, Link);
 
 /// The instances a call runs under (LRM 4.4, 4.9): that of the body, and
 /// that of the declaration whose parameter defaults apply, with that
@@ -357,7 +358,7 @@ impl Ev<'_> {
 
     /// The body `found` if it is elaborated when the call at `at` runs.
     fn elaborated(&mut self, at: ExprId, key: &DeclKey, found: R<Callee>) -> R<(BodyId, Link)> {
-        let (b, decl, in_own_body, link) = found?;
+        let (b, decl, in_own_body, in_instance, link) = found?;
         let later = matches!(
             (self.run.decls.last(), decl),
             (Some(&cur), Some(s)) if s > cur
@@ -377,6 +378,22 @@ impl Ev<'_> {
                         key.name
                     ),
                 ),
+            );
+        }
+        // Elaborated at the end of the package body (LRM 4.4, 4.9,
+        // 14.4.2.2): evaluated as written, and reported under --strict.
+        if in_instance {
+            self.report(
+                Some(Loc::Expr(at)),
+                Fault::new(
+                    crate::base::strict::INSTANCE_EARLY_CALL,
+                    format!(
+                        "{} is called before its body is elaborated: the body of an instance \
+                         declared in a package is at the end of that package's body",
+                        key.name
+                    ),
+                ),
+                Severity::Error,
             );
         }
         Ok((b, link))
@@ -411,25 +428,24 @@ impl Ev<'_> {
         } else {
             false
         };
-        // The body of a package instance declared in the package being
-        // evaluated is at the end of that package's body (LRM 4.9).
-        let in_own_body = in_own_body || self.instance_body_in_root(t.bscope, b);
-        Ok((b, decl, in_own_body, link))
+        let in_instance = !in_own_body && self.instance_body_in_root(t.bscope);
+        Ok((b, decl, in_own_body, in_instance, link))
     }
 
-    /// Whether the body `b`, run under the instance `scope`, is in the
-    /// package body of an instance declared immediately in the package
-    /// being evaluated or in the package whose body is being evaluated, or
-    /// in one such an instance is seen through: that body occurs at the
-    /// end of the package's body (LRM 4.9).
-    fn instance_body_in_root(&self, scope: u32, b: BodyId) -> bool {
+    /// Whether a body run under the instance `scope` is the body of a
+    /// subprogram instance or package instance declared immediately in
+    /// the package being evaluated or in the package whose body is being
+    /// evaluated, or in an instance of a package being evaluated in its
+    /// own arena: that body is at the end of the package's body (LRM 4.4,
+    /// 4.9) and is elaborated there (LRM 14.4.2.2, 14.4.2.9).
+    fn instance_body_in_root(&self, scope: u32) -> bool {
         let Arena::Unit(root) = self.root_arena() else {
             return false;
         };
         let Some(r) = crate::resolve::unit_id(self.db, root) else {
             return false;
         };
-        let package = |k: &DeclKey| match (r.kind, k.arena) {
+        let package = |a: Arena| match (r.kind, a) {
             (UnitKind::Package, a) => a == Arena::Unit(root),
             (UnitKind::PackageBody, Arena::Unit(u)) => crate::resolve::unit_id(self.db, u)
                 .is_some_and(|p| {
@@ -437,15 +453,34 @@ impl Ev<'_> {
                 }),
             _ => false,
         };
+        // The instance whose declarations the evaluated arena holds, if
+        // the arena is evaluated under one.
+        let root_site = self.inst.get(self.inst.root).map(|s| s.site.clone());
         let mut id = scope;
         while let Some(sc) = self.inst.get(id) {
             if let crate::resolve::Container::Decl(k) = &sc.site
-                && k.region.is_empty()
-                && k.instance.is_none()
-                && package(k)
-                && sc.info.shape.as_ref().and_then(|s| s.body) == Some(Arena::Unit(b.unit()))
+                && let Some(shape) = sc.info.shape.as_ref()
+                && package(k.arena)
             {
-                return true;
+                let immediate = match &k.instance {
+                    // An uninstantiated package is not elaborated.
+                    None => {
+                        k.region.is_empty()
+                            && !matches!(k.arena, Arena::Unit(u)
+                                if crate::resolve::uninstantiated_unit(self.db, u))
+                    }
+                    Some(j) => {
+                        k.region.len() == j.depth as usize
+                            && root_site.as_ref() == Some(&j.container)
+                    }
+                };
+                // A subprogram instance runs its own body; code that runs
+                // under a package instance was reached through a call of one
+                // of its subprograms, whose bodies are in its package body.
+                let runs_its_body = shape.subprogram.is_none() || id == scope;
+                if immediate && runs_its_body {
+                    return true;
+                }
             }
             if sc.parent >= id {
                 break;

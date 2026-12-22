@@ -226,7 +226,11 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                                     source: source.id(db),
                                     range: s..e,
                                 },
-                                if issue.severity == crate::eval::Severity::Warning {
+                                // A deviation of the strict table lets evaluation
+                                // continue too.
+                                if issue.severity == crate::eval::Severity::Warning
+                                    || crate::base::strict::row(issue.code).is_some()
+                                {
                                     "reported here"
                                 } else {
                                     "evaluation stopped here"

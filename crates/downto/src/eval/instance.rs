@@ -615,6 +615,21 @@ impl Ev<'_> {
         let Container::Decl(ck) = c else {
             return c.clone();
         };
+        // An instance declared in another instance: the latter as the
+        // current instance sees it.
+        if let Some(j) = &ck.instance {
+            let outer = self.map_container(&j.container);
+            if outer == j.container {
+                return c.clone();
+            }
+            return Container::Decl(DeclKey {
+                instance: Some(Arc::new(Instance {
+                    container: outer,
+                    depth: j.depth,
+                })),
+                ..ck.clone()
+            });
+        }
         let Some(sc) = self.inst.get(self.inst.owner(ck)) else {
             return c.clone();
         };
