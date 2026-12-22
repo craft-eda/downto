@@ -1154,6 +1154,24 @@ impl<'a> Typer<'a> {
         };
         let mut s = self.mark(mark)?;
         if let Some(si) = &si {
+            // The designated subtype of an access type may name a type
+            // before its full declaration only without a constraint (LRM
+            // 5.4.2), whatever the full declaration allows.
+            if place == Place::Designated
+                && (si.constraint.is_some() || si.resolution.is_some())
+                && self.incomplete(&s)
+            {
+                let name = s.mark.as_ref().map(|k| k.name.to_string());
+                self.issue(
+                    code::CIRCULAR,
+                    At::Expr(mark),
+                    format!(
+                        "type {} is incomplete here: as the designated subtype of an access type it takes no constraint or resolution before its full declaration",
+                        name.unwrap_or_default()
+                    ),
+                );
+                return Ok(s);
+            }
             self.constrain(&mut s, si);
         }
         self.check_place(&s, place, mark);

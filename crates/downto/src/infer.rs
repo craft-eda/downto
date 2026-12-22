@@ -30,6 +30,7 @@ mod effects;
 mod engine;
 mod formal;
 mod generic;
+mod incomplete;
 mod indexes;
 mod model;
 mod protected;
@@ -297,6 +298,7 @@ fn run<'a>(
             e.declarations(&tree, &types.decls);
             e.formal_conversions();
             e.stat_rules();
+            e.inc_uses(&tree, &resolved.uses, &types.issues);
             e
         }
         Arena::Body(b) => {
@@ -308,6 +310,7 @@ fn run<'a>(
             e.body(b, &body);
             e.formal_conversions();
             e.stat_rules();
+            e.inc_uses(&body.locals, &resolved.uses, &types.issues);
             e
         }
     }
