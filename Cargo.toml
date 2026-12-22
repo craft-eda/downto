@@ -10,8 +10,11 @@ unsafe_code = "forbid"
 [profile.dev.package.downto-stdlib]
 opt-level = 3
 
-# The tests type the whole corpus many times over in debug builds. Basic
-# optimisation halves their time; debug assertions and overflow checks stay
-# on, as they do not depend on the optimisation level.
+# The tests analyse the whole corpus many times over in debug builds.
+# Optimisation level 2 runs them in under two thirds of the time level 1 takes,
+# and line tables alone keep the build as fast as level 1 with full debug
+# information. Debug assertions and overflow checks stay on, as they do not
+# depend on these settings. Backtraces keep file and line numbers.
 [profile.dev.package.downto]
-opt-level = 1
+opt-level = 2
+debug = "line-tables-only"

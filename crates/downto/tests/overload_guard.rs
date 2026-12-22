@@ -17,7 +17,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 mod common;
-use common::corpus::designs;
+use common::corpus::{designs, files_of};
+use common::pool;
+use common::session::Reused;
 
 fn fnv(text: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -54,27 +56,37 @@ fn facts(design: &str, s: &Session, out: &mut Vec<Fact>) {
 }
 
 fn all_facts() -> Vec<Fact> {
-    let mut out = Vec::new();
-    for design in &designs() {
-        let mut s = Session::default();
-        for (i, f) in design.files.iter().enumerate() {
-            s.set_file(SourceId(i as u32), &f.path, &f.library, f.text.as_str());
-        }
-        facts(&design.name, &s, &mut out);
-    }
-    // The bundled sources, as host files so that their expressions are
-    // listed.
-    let mut s = Session::default();
-    s.set_std(StdLibraries::None);
-    for (i, f) in downto_stdlib::std_2008()
-        .iter()
-        .chain(downto_stdlib::ieee_2008())
-        .enumerate()
-    {
-        s.set_file(SourceId(i as u32), f.path, f.library, f.text);
-    }
-    facts("bundled", &s, &mut out);
-    out
+    // The bundled sources (`None`), the largest item, first, then every
+    // design, on the workers of the pool; the facts of the designs first.
+    let designs = designs();
+    let items: Vec<Option<&common::corpus::Design>> =
+        [None].into_iter().chain(designs.iter().map(Some)).collect();
+    let name = |item: &Option<&common::corpus::Design>| {
+        item.map_or("bundled".to_owned(), |d| d.name.clone())
+    };
+    let facts_of = |r: &mut Reused, item: &Option<&common::corpus::Design>| {
+        let mut out = Vec::new();
+        let Some(design) = item else {
+            // The bundled sources, as host files so that their expressions
+            // are listed.
+            let mut s = Session::default();
+            s.set_std(StdLibraries::None);
+            for (i, f) in downto_stdlib::std_2008()
+                .iter()
+                .chain(downto_stdlib::ieee_2008())
+                .enumerate()
+            {
+                s.set_file(SourceId(i as u32), f.path, f.library, f.text);
+            }
+            facts("bundled", &s, &mut out);
+            return out;
+        };
+        facts(&design.name, r.load(&files_of(&design.files)), &mut out);
+        out
+    };
+    let mut facts = pool::map(&items, name, Reused::new, facts_of);
+    facts.rotate_left(1);
+    facts.into_iter().flatten().collect()
 }
 
 fn chosen(fact: &str) -> bool {

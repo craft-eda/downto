@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 mod common;
 use common::corpus::{Design, designs};
 use common::mutate::{Rng, mutations};
+use common::pool;
 
 type K = SyntaxKind;
 type Key = (usize, usize, SyntaxKind);
@@ -363,16 +364,28 @@ fn body_edits(text: &str, rng: &mut Rng, count: usize) -> Vec<String> {
 #[test]
 fn item_trees_survive_body_and_trivia_edits() {
     let mut rng = Rng(0x5EED_1234_ABCD_0001);
-    let mut failures = Vec::new();
-    let mut edits = 0;
-    for design in &designs() {
+    // The edits of each design, drawn in design order, then checked on the
+    // workers of the pool.
+    let plans: Vec<(Design, Vec<(usize, String)>)> = designs()
+        .into_iter()
+        .map(|design| {
+            let edits = (0..20)
+                .map(|_| {
+                    let i = rng.below(design.files.len());
+                    (i, body_edits(&design.files[i].text, &mut rng, 1).remove(0))
+                })
+                .collect();
+            (design, edits)
+        })
+        .collect();
+    let done = pool::map(&plans, |(d, _)| d.name.clone(), || (), |_, (design, edits)| {
+        let mut failures = Vec::new();
         let mut s = design_session(design);
         let before = trees(&s.hir());
         s.take_executions();
-        for _ in 0..20 {
-            let i = rng.below(design.files.len());
+        for (i, edited) in edits {
+            let i = *i;
             let file = &design.files[i];
-            let edited = body_edits(&file.text, &mut rng, 1).remove(0);
             s.set_file(
                 SourceId(i as u32),
                 &file.path,
@@ -381,7 +394,6 @@ fn item_trees_survive_body_and_trivia_edits() {
             );
             let after = trees(&s.hir());
             let runs = s.take_executions();
-            edits += 1;
             if after != before {
                 failures.push(format!(
                     "{}: item trees changed after editing {}",
@@ -430,7 +442,10 @@ fn item_trees_survive_body_and_trivia_edits() {
                 design.name, file.path
             ));
         }
-    }
+        (failures, edits.len())
+    });
+    let edits: usize = done.iter().map(|(_, n)| n).sum();
+    let mut failures: Vec<String> = done.into_iter().flat_map(|(f, _)| f).collect();
     assert!(edits >= 75 * 20);
     failures.truncate(40);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -578,7 +593,6 @@ fn incremental_lowering_matches_fresh_sessions() {
 /// and each input finishes quickly.
 #[test]
 fn mutated_inputs_lower_without_panicking() {
-    let mut rng = Rng(0x0DD5_EED5_0000_0001);
     let mut inputs: Vec<String> = designs()
         .into_iter()
         .flat_map(|d| d.files.into_iter().map(|f| f.text))
@@ -591,19 +605,18 @@ fn mutated_inputs_lower_without_panicking() {
     paths.sort();
     inputs.extend(paths.iter().map(|p| std::fs::read_to_string(p).unwrap()));
     let per_input = 20_000usize.div_ceil(inputs.len());
-    let mut s = Session::default();
-    let mut total = 0;
-    let mut slowest = Duration::ZERO;
-    for text in &inputs {
-        for m in mutations(text, &mut rng, per_input) {
-            let start = Instant::now();
-            s.set_file(SourceId(0), "m.vhd", "work", m.as_str());
+    let (total, slowest) = common::mutate::each_mutation(
+        &inputs,
+        0x0DD5_EED5_0000_0001,
+        per_input,
+        Session::default,
+        |s, m| {
+            s.set_file(SourceId(0), "m.vhd", "work", m);
             let report = s.hir();
             let _ = dump::hir(&report, None, true);
-            slowest = slowest.max(start.elapsed());
-            total += 1;
-        }
-    }
+        },
+    );
+    println!("{total} mutations, the slowest took {slowest:?}");
     assert!(total >= 20_000, "{total}");
     assert!(
         slowest < Duration::from_secs(2),

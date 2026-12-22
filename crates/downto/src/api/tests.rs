@@ -4,7 +4,41 @@ use crate::SourceId as FileId;
 use crate::hir::{DeclId, DeclKind, item_tree};
 use crate::index::{Declared, UnitSource, file_units, from_manifest};
 use crate::resolve::{Arena, DeclKey, table_query};
+use downto_testdata::pool;
 use std::collections::BTreeMap;
+
+/// One input of a test over many: a name and its files, as path, library and
+/// text.
+type Input = (String, Vec<(String, String, String)>);
+
+/// The corpus designs as inputs.
+fn corpus_inputs(root: &std::path::Path) -> Vec<Input> {
+    let dir = root.join("corpus");
+    let designs = downto_testdata::corpus::load(&dir.join("manifest.txt"), &dir)
+        .unwrap_or_else(|e| panic!("{e}"));
+    designs
+        .into_iter()
+        .map(|d| {
+            let files = d.files.into_iter().map(|f| (f.path, f.library, f.text));
+            (d.name, files.collect())
+        })
+        .collect()
+}
+
+/// `session` with the files of `input` as its only host files, from id 0.
+/// The files of the previous input are removed first, so the new ones are
+/// new inputs, analysed as in a fresh session; what was analysed of the
+/// bundled libraries is kept.
+fn load<'s>(session: &'s mut Session, input: &Input) -> &'s Session {
+    let old: Vec<FileId> = session.files.keys().copied().collect();
+    for id in old {
+        session.remove_file(id);
+    }
+    for (i, (path, library, text)) in input.1.iter().enumerate() {
+        session.set_file(FileId(i as u32), path, library, text.as_str());
+    }
+    session
+}
 
 /// Every named declaration of the first unit of a file, described by its
 /// designator and, for a subprogram, the name of its first parameter and,
@@ -238,18 +272,8 @@ fn an_unknown_operand_defers_its_whole_context() {
     let check = |s: &Session, problems: &mut Vec<String>| {
         crate::infer::contagion::check(&s.db, s.project, problems)
     };
-    let mut problems = Vec::new();
-    let mut contexts = 0;
-    let dir = root.join("corpus");
-    let designs = downto_testdata::corpus::load(&dir.join("manifest.txt"), &dir)
-        .unwrap_or_else(|e| panic!("{e}"));
-    for d in &designs {
-        let mut s = Session::default();
-        for (i, f) in d.files.iter().enumerate() {
-            s.set_file(FileId(i as u32), &f.path, &f.library, f.text.as_str());
-        }
-        contexts += check(&s, &mut problems);
-    }
+    let mut inputs = corpus_inputs(&root);
+    let designs = inputs.len();
     let mut cases = 0;
     let mut files: Vec<_> = std::fs::read_dir(root.join("overloads"))
         .unwrap()
@@ -260,15 +284,23 @@ fn an_unknown_operand_defers_its_whole_context() {
         let text = std::fs::read_to_string(&f).unwrap();
         for case in text.split("\n-- CASE: ").skip(1) {
             cases += 1;
-            let mut s = Session::default();
-            s.set_file(FileId(0), "t.vhd", "work", format!("-- {case}"));
-            contexts += check(&s, &mut problems);
+            let file = ("t.vhd".to_owned(), "work".to_owned(), format!("-- {case}"));
+            inputs.push((format!("{} case {cases}", f.display()), vec![file]));
         }
     }
-    println!(
-        "{} designs and {cases} table cases: {contexts} contexts checked",
-        designs.len()
+    let checked = pool::map(
+        &inputs,
+        |(n, _)| n.clone(),
+        Session::default,
+        |s, input| {
+            let mut problems = Vec::new();
+            let contexts = check(load(s, input), &mut problems);
+            (contexts, problems)
+        },
     );
+    let contexts: usize = checked.iter().map(|(c, _)| c).sum();
+    let problems: Vec<String> = checked.into_iter().flat_map(|(_, p)| p).collect();
+    println!("{designs} designs and {cases} table cases: {contexts} contexts checked");
     assert!(contexts > 10_000, "{contexts}");
     assert!(
         problems.is_empty(),
@@ -416,18 +448,7 @@ fn evaluated_constants_are_classified_static() {
     let mut problems = Vec::new();
     let s = Session::default();
     let (mut local, mut global) = crate::eval::agree::check(&s.db, s.project, true, &mut problems);
-    let dir = root.join("corpus");
-    let designs = downto_testdata::corpus::load(&dir.join("manifest.txt"), &dir)
-        .unwrap_or_else(|e| panic!("{e}"));
-    for d in &designs {
-        let mut s = Session::default();
-        for (i, f) in d.files.iter().enumerate() {
-            s.set_file(FileId(i as u32), &f.path, &f.library, f.text.as_str());
-        }
-        let (l, g) = crate::eval::agree::check(&s.db, s.project, false, &mut problems);
-        local += l;
-        global += g;
-    }
+    let mut inputs = corpus_inputs(&root);
     // The classification fixtures, with a primary of each kind.
     let fixtures = root.join("lit/static");
     let mut paths: Vec<_> = std::fs::read_dir(&fixtures)
@@ -440,11 +461,24 @@ fn evaluated_constants_are_classified_static() {
         let Some((_, source)) = text.split_once("-- FILE: t.vhd\n") else {
             panic!("{}: no FILE line", path.display());
         };
-        let mut s = Session::default();
-        s.set_file(FileId(0), "t.vhd", "work", source);
-        let (l, g) = crate::eval::agree::check(&s.db, s.project, false, &mut problems);
+        let file = ("t.vhd".to_owned(), "work".to_owned(), source.to_owned());
+        inputs.push((path.display().to_string(), vec![file]));
+    }
+    let checked = pool::map(
+        &inputs,
+        |(n, _)| n.clone(),
+        Session::default,
+        |s, input| {
+            let s = load(s, input);
+            let mut problems = Vec::new();
+            let (l, g) = crate::eval::agree::check(&s.db, s.project, false, &mut problems);
+            (l, g, problems)
+        },
+    );
+    for (l, g, p) in checked {
         local += l;
         global += g;
+        problems.extend(p);
     }
     println!("{local} locally and {global} globally static constants agree");
     assert!(local > 300 && global > 40, "{local} {global}");

@@ -2,7 +2,8 @@
 //! executed Rust integration tests as Markdown.
 //!
 //! Every line of `docs/examples.tsv` maps a requirement of `docs/spec.md` to
-//! a test that `cargo test --workspace --locked --tests -- --list` lists. An
+//! a test that `cargo test --workspace --locked --tests -- --list` lists, by
+//! its full name or by the last part of the name of one test in a module. An
 //! unknown requirement or test, or an empty index, fails with exit status 1.
 use crate::util::root;
 use std::collections::BTreeSet;
@@ -65,7 +66,7 @@ fn report() -> Result<(), String> {
         let [requirement, name] = fields.as_slice() else {
             return Err(format!("Malformed line {line:?}"));
         };
-        if !requirements.contains(*requirement) || !names.contains(name) {
+        if !requirements.contains(*requirement) || !listed(&names, name)? {
             return Err(format!("Unknown requirement or test in {line:?}"));
         }
         mapped.insert(requirement.to_string());
@@ -88,9 +89,37 @@ fn report() -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `name` is a listed test: its full name, or the last part of the
+/// name of exactly one test in a module, such as `corpus_resolves_completely`
+/// for `resolve::corpus_resolves_completely`.
+fn listed(names: &BTreeSet<&str>, name: &str) -> Result<bool, String> {
+    if names.contains(name) {
+        return Ok(true);
+    }
+    let suffix = format!("::{name}");
+    let found: Vec<&&str> = names.iter().filter(|n| n.ends_with(&suffix)).collect();
+    if found.len() > 1 {
+        return Err(format!("Test name {name:?} is ambiguous: {found:?}"));
+    }
+    Ok(found.len() == 1)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::requirements;
+    use super::{listed, requirements};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn tests_are_found_by_full_name_or_last_part() {
+        let names: BTreeSet<&str> = ["lexer::mixed_case", "a::twice", "b::twice", "plain"].into();
+        assert_eq!(listed(&names, "mixed_case"), Ok(true));
+        assert_eq!(listed(&names, "lexer::mixed_case"), Ok(true));
+        assert_eq!(listed(&names, "plain"), Ok(true));
+        assert_eq!(listed(&names, "case"), Ok(false));
+        assert_eq!(listed(&names, "missing"), Ok(false));
+        assert!(listed(&names, "twice").unwrap_err().contains("ambiguous"));
+        assert_eq!(listed(&names, "a::twice"), Ok(true));
+    }
 
     #[test]
     fn requirement_headings() {

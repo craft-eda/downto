@@ -1,6 +1,7 @@
 //! One test per stage. Each runs every `tests/lit/<stage>/**/*.vhd` fixture
 //! through the built binary and reports all failures together.
 use craft_lit::Tool;
+use downto_testdata::pool;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -47,11 +48,14 @@ fn run_stage(stage: &str) {
     let tool = Path::new(env!("CARGO_BIN_EXE_downto"));
     let mut failures = String::new();
     let mut count = 0;
-    for path in &fixtures {
-        let name = path.strip_prefix(&root).unwrap_or(path).display();
-        let result = std::fs::read_to_string(path)
+    let name = |path: &PathBuf| path.strip_prefix(&root).unwrap_or(path).display().to_string();
+    let results = pool::map(&fixtures, name, || (), |_, path| {
+        std::fs::read_to_string(path)
             .map_err(|e| format!("unreadable fixture: {e}"))
-            .and_then(|text| craft_lit::run(&registration, Tool::External(tool), &text));
+            .and_then(|text| craft_lit::run(&registration, Tool::External(tool), &text))
+    });
+    for (path, result) in fixtures.iter().zip(results) {
+        let name = name(path);
         if let Err(error) = result {
             count += 1;
             writeln!(failures, "FAIL {name}: {error}").unwrap();
