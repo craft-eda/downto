@@ -1,7 +1,7 @@
--- The actual of a generic constant whose formal is of a generic type takes
--- the subtype of the actual of that type, so an aggregate with others there
--- is judged against no declared subtype of the formal (LRM 6.5.7.2,
--- 9.3.3.3 a); with a fully constrained type actual it is accepted.
+-- A generic constant whose formal is of a generic type has in the instance
+-- the subtype of the actual of that type, so with a fully constrained actual
+-- an aggregate with others gets its index range there (LRM 6.5.7.2,
+-- 9.3.3.3 a).
 -- RUN: downto exprs t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.gp package t.vhd
 -- CHECK-NEXT: work.gpv package t.vhd

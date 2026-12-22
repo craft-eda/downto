@@ -13,7 +13,7 @@ Decision:
 
 - One predicate, whether an expression is an aggregate once all enclosing parentheses are removed, guards every check of the `others` contexts of LRM 9.3.3.3. Each check then looks at the aggregate itself, so an aggregate with `others` in parentheses where the context gives no fully constrained subtype is DT0319 in both modes. Where the context does give one, the parenthesised form stays the deviation DT0906.
 - An assertion or report message, which is of type STRING and in no context of the list, gives an aggregate with `others` no index range (DT0319; LRM 10.3, 10.4).
-- The actual of a generic constant in a package or subprogram instantiation is checked against the formal's declared subtype as LRM 9.3.3.3 a asks, when that subtype is not a generic type.
+- The actual of a generic constant in a package or subprogram instantiation is checked as LRM 9.3.3.3 a asks against the subtype the formal has in the instance, with each generic type and each type of a generic package replaced by its actual (LRM 6.5.7.2).
 - The default of a subprogram parameter of a subtype that is not fully constrained gives an aggregate with `others` no index range under any reading, so it is DT0319. The copy in a subprogram body that completes a declaration is reported at the declaration only (LRM 4.10). A fully constrained parameter subtype stays accepted in both modes, as 0033 records.
 - An aggregate in parentheses is no target (DT0335) and no actual of a variable or signal parameter (DT0341).
 - A subaggregate, or a string or bit string literal in its place, in parentheses is typed as if the parentheses were absent, and is the deviation DT0909 of the strict mode table. The row takes the next free code.

@@ -211,13 +211,12 @@ impl Engine<'_> {
                         _ => Want::Unknown,
                     };
                     self.check(x, &want);
-                    // An aggregate with others needs a formal declared of a
-                    // fully constrained array subtype (LRM 9.3.3.3 a); a
-                    // formal declared of a generic type is not judged.
-                    if let DeclTy::Object(s) = ty::decl_type(self.db, self.project, &formal.key)
-                        && matches!(&substituted, DeclTy::Object(t) if t.base == s.base)
-                    {
-                        self.map_aggregate(&s, x);
+                    // An aggregate with others needs a formal of a fully
+                    // constrained array subtype (LRM 9.3.3.3 a): the subtype
+                    // the formal has in the instance, with each generic type
+                    // and generic package replaced by its actual.
+                    if let DeclTy::Object(s) = &substituted {
+                        self.map_aggregate(s, x);
                     }
                 }
                 _ => self.defer_tree(x, Deferral::Association),
