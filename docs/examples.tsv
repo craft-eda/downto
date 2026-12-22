@@ -250,3 +250,11 @@ DT-02	a_root_architecture_analysed_twice_is_refused_with_a_reason
 DT-06	elaboration_work_is_linear_in_instances_and_ports
 DT-05	elab
 DT-03	static_rule_reports_are_not_repeated_by_evaluation
+DT-05	api::tests::intrinsics_bind_to_bundled_declarations
+DT-05	eval_fixtures_agree_without_intrinsics
+DT-05	corpus_agrees_without_intrinsics
+DT-05	generated_calls_agree_without_intrinsics
+DT-05	failing_calls_agree_without_intrinsics
+DT-05	calls_in_bodies_agree_without_intrinsics
+DT-05	array_work_is_charged_to_steps
+DT-05	api::tests::no_intrinsic_applies_within_its_own_package

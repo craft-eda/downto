@@ -20,6 +20,11 @@ pub(crate) mod agree;
 mod direct;
 mod env;
 mod interp;
+mod intrinsic;
+#[cfg(test)]
+pub(crate) use intrinsic::in_own_package;
+#[cfg(test)]
+pub(crate) use intrinsic::table::lookup as intrinsic_of;
 mod literal;
 pub mod ops;
 pub mod subtype;

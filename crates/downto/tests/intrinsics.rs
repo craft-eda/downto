@@ -1,0 +1,885 @@
+//! The intrinsics of the bundled IEEE packages against the package bodies
+//! they replace. Wherever a body exists, evaluation with intrinsics and
+//! evaluation with every body interpreted (`--no-intrinsics`) give the same
+//! values, bounds and directions, warnings and errors: over every fixture
+//! of the eval stage, over the corpus and the bundled libraries, and over
+//! generated calls of every function that has an intrinsic. Evaluations
+//! that reach a limit of the interpreter are exempt, since an intrinsic
+//! and its body may reach it at different points; only the inputs that
+//! test the limits reach one.
+//! So are the arguments on which the guideline body of a MATH_REAL
+//! function departs from the definition the intrinsic follows (LRM 16.6 b,
+//! G.1.2).
+use craft_lit::{Invocation, Output, Tool};
+use downto::SourceId;
+use downto::api::{EvalReport, Intrinsics, Session};
+use std::fmt::Write as _;
+use std::path::Path;
+
+mod common;
+use common::corpus::designs;
+
+fn session(files: &[(String, String, String)], intrinsics: Intrinsics) -> Session {
+    let mut s = Session::default();
+    s.set_intrinsics(intrinsics);
+    for (i, (path, library, text)) in files.iter().enumerate() {
+        s.set_file(SourceId(i as u32), path, library, text.as_str());
+    }
+    s
+}
+
+/// Everything a report shows: each evaluated declaration with its value,
+/// bounds and direction, then each diagnostic with its related notes, and
+/// the counts of constants by staticness (LRM 9.4.2, 9.4.3) and of
+/// deferred ones by reason.
+fn render(report: &EvalReport) -> String {
+    let mut out = downto::dump::eval(report, None);
+    writeln!(out, "{:?}\n{:?}", report.metrics, report.bundled_metrics).unwrap();
+    for (path, d) in report
+        .exprs
+        .types
+        .diagnostics
+        .iter()
+        .chain(&report.exprs.types.bundled)
+    {
+        writeln!(out, "{path}: {d:?}").unwrap();
+    }
+    out
+}
+
+/// The first line on which two renderings differ, with its neighbours.
+fn first_difference(a: &str, b: &str) -> String {
+    let (la, lb): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+    let i = la
+        .iter()
+        .zip(&lb)
+        .position(|(x, y)| x != y)
+        .unwrap_or(la.len().min(lb.len()));
+    format!(
+        "line {}:\n  with intrinsics: {:?}\n  bodies only:     {:?}",
+        i + 1,
+        la.get(i),
+        lb.get(i)
+    )
+}
+
+/// The bodies lowered and the files parsed by one evaluation.
+#[derive(Clone, Copy, Default, Debug)]
+struct Work {
+    lowered: usize,
+    parsed: usize,
+}
+
+fn evaluate(files: &[(String, String, String)], bundled: bool, i: Intrinsics) -> (String, Work) {
+    let s = session(files, i);
+    let text = render(&s.eval(bundled));
+    let runs = s.take_executions();
+    let count = |q: &str| runs.get(q).copied().unwrap_or(0);
+    let work = Work {
+        lowered: count("ir_body"),
+        parsed: count("parse"),
+    };
+    (text, work)
+}
+
+/// Evaluate `files` both ways; the rendering with intrinsics, and the
+/// work each way.
+fn both(files: &[(String, String, String)], bundled: bool) -> Result<(String, Work, Work), String> {
+    let (a, on) = evaluate(files, bundled, Intrinsics::On);
+    let (b, off) = evaluate(files, bundled, Intrinsics::Off);
+    if a != b {
+        return Err(first_difference(&a, &b));
+    }
+    Ok((a, on, off))
+}
+
+/// Run the built tool in a fresh directory holding `files`.
+fn run_tool(args: &[String], files: &[(&String, &String)], dir: &Path) -> Output {
+    let _ = std::fs::remove_dir_all(dir);
+    for (name, text) in files {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, text).unwrap();
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_downto"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    Output {
+        status: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// The tool, run with intrinsics and again with `--no-intrinsics`: the
+/// output of the first if both agree in status, standard output and
+/// standard error, else a failure that shows the difference.
+fn tool_both_ways(inv: &Invocation) -> Output {
+    let files: Vec<(&String, &String)> = inv.files.iter().collect();
+    let base = std::env::temp_dir().join(format!(
+        "downto-intrinsics-{}-{:x}",
+        std::process::id(),
+        files.iter().fold(0u64, |h, (n, t)| {
+            n.bytes()
+                .chain(t.bytes())
+                .fold(h, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+        })
+    ));
+    let on = run_tool(&inv.args, &files, &base.join("on"));
+    let mut off_args = inv.args.clone();
+    let at = off_args
+        .iter()
+        .position(|a| a == "eval")
+        .map_or(0, |i| i + 1);
+    off_args.insert(at, "--no-intrinsics".to_owned());
+    let off = run_tool(&off_args, &files, &base.join("off"));
+    if (on.status, &on.stdout, &on.stderr) != (off.status, &off.stdout, &off.stderr) {
+        return Output {
+            status: 99,
+            stdout: String::new(),
+            stderr: format!(
+                "outputs differ with --no-intrinsics\nstatus {} / {}\nstdout: {}\nstderr: {}",
+                on.status,
+                off.status,
+                first_difference(&on.stdout, &off.stdout),
+                first_difference(&on.stderr, &off.stderr)
+            ),
+        };
+    }
+    on
+}
+
+/// Every fixture of the eval stage passes, and its output is the same with
+/// intrinsics and with every body interpreted.
+#[test]
+fn eval_fixtures_agree_without_intrinsics() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit/eval");
+    let mut fixtures: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "vhd"))
+        .collect();
+    fixtures.sort();
+    let mut failures = String::new();
+    // The guideline body of MATH_REAL departs from the declared definition
+    // that the intrinsics follow on the arguments of this fixture alone
+    // (LRM 16.6 b, G.1.2).
+    let exempt = "intrinsic_math_real_definition.vhd";
+    for path in &fixtures {
+        if path.file_name().is_some_and(|n| n == exempt) {
+            continue;
+        }
+        let text = std::fs::read_to_string(path).unwrap();
+        if let Err(e) = craft_lit::run("downto:eval", Tool::NativeInvocation(tool_both_ways), &text)
+        {
+            writeln!(failures, "FAIL {}: {e}", path.display()).unwrap();
+        }
+    }
+    assert!(failures.is_empty(), "{failures}");
+    assert!(fixtures.len() > 20, "{}", fixtures.len());
+}
+
+/// Every corpus design and the bundled libraries evaluate to the same
+/// declarations and diagnostics both ways, and intrinsics lower fewer
+/// bodies.
+#[test]
+fn corpus_agrees_without_intrinsics() {
+    let mut failures = Vec::new();
+    let (mut on_total, mut off_total) = (Work::default(), Work::default());
+    let all = designs();
+    for design in &all {
+        let files: Vec<(String, String, String)> = design
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), f.library.clone(), f.text.clone()))
+            .collect();
+        match both(&files, false) {
+            Ok((_, on, off)) => {
+                on_total.lowered += on.lowered;
+                on_total.parsed += on.parsed;
+                off_total.lowered += off.lowered;
+                off_total.parsed += off.parsed;
+            }
+            Err(e) => failures.push(format!("{}: {e}", design.name)),
+        }
+    }
+    if let Err(e) = both(&[], true) {
+        failures.push(format!("bundled libraries: {e}"));
+    }
+    println!("with intrinsics {on_total:?}, without {off_total:?}");
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert!(
+        on_total.lowered < off_total.lowered,
+        "{on_total:?} {off_total:?}"
+    );
+    assert!(
+        on_total.parsed < off_total.parsed,
+        "{on_total:?} {off_total:?}"
+    );
+}
+
+/// A deterministic generator of test inputs.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+}
+
+/// Generated operands and calls, as the declarations of one package.
+struct Gen {
+    rng: Lcg,
+    decls: String,
+    n: usize,
+    /// The length of the vector made last.
+    last_len: usize,
+}
+
+const STD: &[char] = &['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+impl Gen {
+    fn new(seed: u64) -> Self {
+        Self {
+            rng: Lcg(seed),
+            decls: String::new(),
+            n: 0,
+            last_len: 0,
+        }
+    }
+
+    fn name(&mut self, prefix: &str) -> String {
+        self.n += 1;
+        format!("{prefix}{}", self.n)
+    }
+
+    /// A constant of the array type `ty` with elements from `alphabet`,
+    /// mostly '0' and '1', of length 0 to `max`, with random bounds and
+    /// direction.
+    fn vector(&mut self, ty: &str, alphabet: &[char], max: usize) -> String {
+        let len = self.rng.below(max + 1);
+        self.last_len = len;
+        let low = self.rng.below(5);
+        let range = if self.rng.below(2) == 0 {
+            if len == 0 {
+                format!("{} to {}", low + 1, low)
+            } else {
+                format!("{low} to {}", low + len - 1)
+            }
+        } else if len == 0 {
+            format!("{low} downto {}", low + 1)
+        } else {
+            format!("{} downto {low}", low + len - 1)
+        };
+        let lit: String = (0..len)
+            .map(|_| {
+                if alphabet.len() > 2 && self.rng.below(4) == 0 {
+                    *self.rng.pick(alphabet)
+                } else {
+                    *self.rng.pick(&['0', '1'])
+                }
+            })
+            .collect();
+        let name = self.name("o");
+        writeln!(
+            self.decls,
+            "  constant {name} : {ty}({range}) := \"{lit}\";"
+        )
+        .unwrap();
+        name
+    }
+
+    fn call(&mut self, ty: &str, expr: String) {
+        let name = self.name("r");
+        writeln!(self.decls, "  constant {name} : {ty} := {expr};").unwrap();
+    }
+
+    fn package(&self, name: &str, uses: &str) -> String {
+        format!("{uses}\npackage {name} is\n{}end package;\n", self.decls)
+    }
+}
+
+/// Integers that exercise sizes, signs and the ends of INTEGER.
+const INTS: &[i64] = &[
+    -2_147_483_648,
+    -2_147_483_647,
+    -129,
+    -128,
+    -9,
+    -8,
+    -5,
+    -2,
+    -1,
+    0,
+    1,
+    2,
+    3,
+    7,
+    8,
+    9,
+    127,
+    128,
+    255,
+    256,
+    1_000_000,
+    2_147_483_647,
+];
+
+fn int(rng: &mut Lcg, natural: bool) -> String {
+    loop {
+        let v = *rng.pick(INTS);
+        if natural && v < 0 {
+            continue;
+        }
+        return if v == -2_147_483_648 {
+            "integer'low".to_owned()
+        } else if v < 0 {
+            format!("({v})")
+        } else {
+            v.to_string()
+        };
+    }
+}
+
+/// STD_LOGIC_1164: every scalar operand pair for the binary operators,
+/// and random vectors of every length up to five for the rest.
+fn logic_package() -> String {
+    let mut g = Gen::new(1);
+    let ops = ["and", "nand", "or", "nor", "xor", "xnor"];
+    for op in ops {
+        for a in STD {
+            for b in STD {
+                g.call("std_ulogic", format!("'{a}' {op} '{b}'"));
+            }
+        }
+    }
+    for c in STD {
+        let c = format!("std_ulogic'('{c}')");
+        g.call("std_ulogic", format!("not {c}"));
+        g.call("bit", format!("to_bit({c})"));
+        g.call("bit", format!("to_bit({c}, '1')"));
+        g.call("std_ulogic", format!("to_x01({c})"));
+        g.call("std_ulogic", format!("to_x01z({c})"));
+        g.call("std_ulogic", format!("to_ux01({c})"));
+        g.call("std_ulogic", format!("to_01({c})"));
+        g.call("std_ulogic", format!("to_01({c}, 'X')"));
+        g.call("boolean", format!("\"??\"({c})"));
+        g.call("boolean", format!("is_x({c})"));
+    }
+    for b in ['0', '1'] {
+        g.call("std_ulogic", format!("to_stdulogic('{b}')"));
+        g.call("std_ulogic", format!("to_x01(bit'('{b}'))"));
+        g.call("std_ulogic", format!("to_x01z(bit'('{b}'))"));
+        g.call("std_ulogic", format!("to_ux01(bit'('{b}'))"));
+        g.call("std_ulogic", format!("to_01(bit'('{b}'))"));
+    }
+    for _ in 0..60 {
+        let a = g.vector("std_ulogic_vector", STD, 5);
+        let la = g.last_len;
+        let s = *g.rng.pick(STD);
+        let op = *g.rng.pick(&ops);
+        g.call("std_ulogic_vector", format!("{a} {op} {a}"));
+        g.call("std_ulogic_vector", format!("{a} {op} '{s}'"));
+        g.call("std_ulogic_vector", format!("'{s}' {op} {a}"));
+        g.call("std_ulogic", format!("{op} {a}"));
+        g.call("std_ulogic_vector", format!("not {a}"));
+        for sh in ["sll", "srl", "rol", "ror"] {
+            let k = *g.rng.pick(&[-7i64, -3, -1, 0, 1, 2, 3, 5, 9]);
+            // A rotation of a null vector divides by zero in the body.
+            if la == 0 && sh.starts_with('r') {
+                continue;
+            }
+            g.call("std_ulogic_vector", format!("{a} {sh} ({k})"));
+        }
+        g.call("bit_vector", format!("to_bitvector({a})"));
+        g.call("bit_vector", format!("to_bitvector({a}, '1')"));
+        g.call("std_ulogic_vector", format!("to_x01({a})"));
+        g.call("std_ulogic_vector", format!("to_x01z({a})"));
+        g.call("std_ulogic_vector", format!("to_ux01({a})"));
+        g.call("std_ulogic_vector", format!("to_01({a})"));
+        g.call("std_ulogic_vector", format!("to_01({a}, 'H')"));
+        g.call("boolean", format!("is_x({a})"));
+        g.call("std_logic_vector", format!("to_stdlogicvector({a})"));
+        g.call("std_ulogic_vector", format!("to_stdulogicvector({a})"));
+        let b = g.vector("bit_vector", &['0', '1'], 5);
+        g.call("std_logic_vector", format!("to_stdlogicvector({b})"));
+        g.call("std_ulogic_vector", format!("to_stdulogicvector({b})"));
+        g.call("std_ulogic_vector", format!("to_x01({b})"));
+        g.call("std_ulogic_vector", format!("to_x01z({b})"));
+        g.call("std_ulogic_vector", format!("to_ux01({b})"));
+        g.call("std_ulogic_vector", format!("to_01({b})"));
+    }
+    g.package("g_logic", "library ieee;\nuse ieee.std_logic_1164.all;")
+}
+
+/// One numeric package: `vec` names its UNSIGNED type and `svec` its
+/// SIGNED type, if it has one; `call` how to call an operator of it; `to`
+/// the names of its conversions to a vector.
+struct NumPkg<'a> {
+    name: &'a str,
+    uses: &'a str,
+    alphabet: &'a [char],
+    vec: &'a str,
+    svec: Option<&'a str>,
+    qualify: Option<&'a str>,
+    to_vec: &'a [&'a str],
+}
+
+fn numeric_package(p: &NumPkg<'_>, seed: u64) -> String {
+    let mut g = Gen::new(seed);
+    let op = |o: &str, a: &str, b: &str| match p.qualify {
+        Some(q) => format!("{q}.\"{o}\"({a}, {b})"),
+        None => format!("{a} {o} {b}"),
+    };
+    let elem = if p.alphabet.len() > 2 {
+        STD
+    } else {
+        &['0', '1'][..]
+    };
+    let mut types = vec![(p.vec, false)];
+    if let Some(s) = p.svec {
+        types.push((s, true));
+    }
+    for (ty, signed) in types {
+        let int = |rng: &mut Lcg| self::int(rng, !signed);
+        for _ in 0..40 {
+            let a = g.vector(ty, p.alphabet, 6);
+            let la = g.last_len;
+            let b = g.vector(ty, p.alphabet, 6);
+            let lb = g.last_len;
+            let i = int(&mut g.rng);
+            let e = *g.rng.pick(elem);
+            for o in ["+", "-", "*"] {
+                g.call(ty, op(o, &a, &b));
+                g.call(ty, op(o, &a, &i));
+                g.call(ty, op(o, &i, &b));
+            }
+            // With a null vector, the body indexes it and fails: the
+            // calls that fail are generated apart.
+            for o in ["+", "-"] {
+                if la > 0 {
+                    g.call(ty, op(o, &a, &format!("'{e}'")));
+                }
+                if lb > 0 {
+                    g.call(ty, op(o, &format!("'{e}'"), &b));
+                }
+            }
+            for o in ["<", "<=", ">", ">=", "=", "/="] {
+                g.call("boolean", op(o, &a, &b));
+                g.call("boolean", op(o, &a, &i));
+                g.call("boolean", op(o, &i, &b));
+            }
+            if signed {
+                g.call(ty, format!("abs {a}"));
+                g.call(ty, format!("- {a}"));
+            }
+            g.call(
+                if signed { "integer" } else { "natural" },
+                format!("to_integer({a})"),
+            );
+            let size = g.rng.below(10);
+            for f in p.to_vec {
+                if (*f == "to_signed") == signed {
+                    g.call(ty, format!("{f}({i}, {size})"));
+                    g.call(ty, format!("{f}({i}, {b})"));
+                }
+            }
+            g.call(ty, format!("resize({a}, {size})"));
+            g.call(ty, format!("resize({a}, {b})"));
+            let k = g.rng.below(9);
+            for f in ["shift_left", "shift_right", "rotate_left", "rotate_right"] {
+                g.call(ty, format!("{f}({a}, {k})"));
+            }
+            let k = *g.rng.pick(&[-9i64, -4, -1, 0, 1, 2, 5, 8]);
+            let shifts: &[&str] = if p.qualify.is_some() && !p.name.contains("bit") {
+                &["sla", "sra"]
+            } else {
+                &["sll", "srl", "rol", "ror", "sla", "sra"]
+            };
+            for sh in shifts {
+                g.call(ty, op(sh, &a, &format!("({k})")));
+            }
+        }
+    }
+    g.package(p.name, p.uses)
+}
+
+fn real_package() -> String {
+    let mut g = Gen::new(7);
+    let xs = [
+        "0.0",
+        "0.5",
+        "-0.5",
+        "1.5",
+        "-1.5",
+        "2.5",
+        "-2.5",
+        "0.49999999999999994",
+        "-0.49999999999999994",
+        "3.7",
+        "-3.7",
+        "1.0e-300",
+        "-1.0e-300",
+        "2147483646.5",
+        "-2147483646.5",
+        "2147483647.0",
+        "-2147483647.0",
+        "2147483647.5",
+        "4503599627370495.5",
+        "-4503599627370497.0",
+        "1.0e300",
+        "-1.0e300",
+    ];
+    // Where the guideline body of ROUND, CEIL or FLOOR departs from the
+    // declared definition, which the intrinsic follows (LRM 16.6 b, G.1.2),
+    // the two are not compared: eval/intrinsic_math_real_definition.vhd
+    // tests those arguments against the definition.
+    let departs = |f: &str, x: &str| {
+        let v: f64 = x.parse().unwrap();
+        (v.abs() >= 2_147_483_647.0 && v.fract() != 0.0)
+            || (f == "round" && (v.abs() >= 2_147_483_646.5 || (0.4..0.5).contains(&v.abs())))
+    };
+    for x in xs {
+        for f in ["sign", "ceil", "floor", "round", "trunc"] {
+            if !departs(f, x) {
+                g.call("real", format!("{f}({x})"));
+            }
+        }
+        for y in xs {
+            // A quotient beyond the range of REAL fails in the body: such
+            // calls are generated apart.
+            let (fx, fy): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
+            if fy != 0.0 && (fx / fy).abs() < 1.0e15 {
+                g.call("real", format!("\"mod\"({x}, {y})"));
+            }
+            g.call("real", format!("realmax({x}, {y})"));
+            g.call("real", format!("realmin({x}, {y})"));
+        }
+    }
+    g.package("g_real", "library ieee;\nuse ieee.math_real.all;")
+}
+
+fn generated() -> Vec<(String, String, String)> {
+    let std_alpha: &[char] = STD;
+    let bit_alpha: &[char] = &['0', '1'];
+    let pkgs = [
+        NumPkg {
+            name: "g_std",
+            uses: "library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;",
+            alphabet: std_alpha,
+            vec: "unsigned",
+            svec: Some("signed"),
+            qualify: None,
+            to_vec: &["to_unsigned", "to_signed"],
+        },
+        NumPkg {
+            name: "g_bit",
+            uses: "library ieee;\nuse ieee.numeric_bit.all;",
+            alphabet: bit_alpha,
+            vec: "unsigned",
+            svec: Some("signed"),
+            qualify: None,
+            to_vec: &["to_unsigned", "to_signed"],
+        },
+        NumPkg {
+            name: "g_std_unsigned",
+            uses: "library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std_unsigned.all;",
+            alphabet: std_alpha,
+            vec: "std_ulogic_vector",
+            svec: None,
+            qualify: Some("ieee.numeric_std_unsigned"),
+            to_vec: &["to_stdulogicvector", "to_stdlogicvector"],
+        },
+        NumPkg {
+            name: "g_bit_unsigned",
+            uses: "library ieee;\nuse ieee.numeric_bit_unsigned.all;",
+            alphabet: bit_alpha,
+            vec: "bit_vector",
+            svec: None,
+            qualify: Some("ieee.numeric_bit_unsigned"),
+            to_vec: &["to_bitvector"],
+        },
+    ];
+    let mut files = vec![("g_logic.vhd".to_owned(), "work".to_owned(), logic_package())];
+    for (i, p) in pkgs.iter().enumerate() {
+        files.push((
+            format!("{}.vhd", p.name),
+            "work".to_owned(),
+            numeric_package(p, 11 + i as u64),
+        ));
+    }
+    files.push(("g_real.vhd".to_owned(), "work".to_owned(), real_package()));
+    files
+}
+
+/// Generated calls of every function with an intrinsic give the same
+/// declarations both ways, every one of them is evaluated, and with
+/// intrinsics no package body is lowered.
+#[test]
+fn generated_calls_agree_without_intrinsics() {
+    let files = generated();
+    let (text, on, off) = both(&files, false).unwrap_or_else(|e| panic!("{e}"));
+    println!("with intrinsics {on:?}, without {off:?}");
+    let calls = text
+        .lines()
+        .filter(|l| l.contains("constant work.g_") && l.contains(".r"))
+        .count();
+    let unevaluated: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains(": error") || l.contains(": deferred") || l.contains("Diagnostic"))
+        .rev()
+        .take(20)
+        .collect();
+    assert!(unevaluated.is_empty(), "{unevaluated:#?}");
+    assert!(calls > 4000, "{calls}");
+    // No package body is lowered, nor parsed: without intrinsics the
+    // bodies of STD_LOGIC_1164, NUMERIC_STD, NUMERIC_BIT, their two
+    // unsigned variants and MATH_REAL are parsed besides.
+    assert_eq!(on.lowered, 0, "bodies lowered with intrinsics");
+    assert!(off.lowered > 0);
+    assert_eq!(off.parsed - on.parsed, 6, "{on:?} {off:?}");
+}
+
+/// Calls on which a body fails or reports an assertion of severity ERROR or
+/// FAILURE: the intrinsic declines each, so the body reports it, the same
+/// way both ways.
+const FAILING: &str = "library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+package g_help is
+  function bad(n : integer) return integer;
+  function deep(n : natural) return natural;
+  function big return natural;
+end package;
+package body g_help is
+  function bad(n : integer) return integer is
+  begin
+    assert n > 0 report \"not positive\" severity failure;
+    return n;
+  end function;
+  function deep(n : natural) return natural is
+  begin
+    if n = 0 then
+      return to_integer(unsigned'(\"1010\"));
+    end if;
+    return deep(n - 1);
+  end function;
+  function big return natural is
+    constant a : unsigned(2**23 downto 0) := (others => '0');
+  begin
+    return to_integer(a + a);
+  end function;
+end package body;
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use ieee.math_real.all;
+use work.g_help.all;
+package g_fail is
+  constant v4 : std_ulogic_vector(3 downto 0) := \"0101\";
+  constant v2 : std_ulogic_vector(1 to 2) := \"01\";
+  constant vn : std_ulogic_vector(1 to 0) := \"\";
+  constant un : unsigned(1 to 0) := \"\";
+  constant sn : signed(1 to 0) := \"\";
+  constant u40 : unsigned(39 downto 0) := (39 => '1', others => '0');
+  constant s40 : signed(39 downto 0) := (35 => '1', others => '0');
+  constant s40n : signed(39 downto 0) := (39 => '1', others => '0');
+  constant u4 : unsigned(3 downto 0) := \"1010\";
+  constant f1 : std_ulogic_vector := v4 and v2;
+  constant f2 : std_ulogic_vector := v4 xnor v2;
+  constant f3 : unsigned := un + 'U';
+  constant f4 : signed := '1' - sn;
+  constant f5 : unsigned := to_unsigned(-1, 4);
+  constant f6 : natural := to_integer(u40);
+  constant f7 : integer := to_integer(s40);
+  constant f8 : integer := to_integer(s40n);
+  constant f9 : std_ulogic_vector := v4 sll integer'low;
+  constant f10 : unsigned := u4 srl integer'low;
+  constant f11 : std_ulogic_vector := vn rol 1;
+  constant f12 : std_ulogic_vector := v4 ror integer'high;
+  constant f13 : real := \"mod\"(1.0, 0.0);
+  constant f14 : real := \"mod\"(1.0e300, 1.0e-300);
+  constant f15 : unsigned := resize(u4, -1);
+  constant f16 : signed := to_signed(5, -2);
+  -- A failure in an actual is reported at the call, naming its callee.
+  constant f17 : unsigned := to_unsigned(bad(0), 4);
+  -- At the limit on nested calls the body reports it.
+  constant f18 : natural := deep(999);
+  -- A result beyond the limit on array elements is the body's to report.
+  constant f19 : unsigned := to_unsigned(0, 2**24 + 1);
+  constant f20 : natural := big;
+end package;
+";
+
+#[test]
+fn failing_calls_agree_without_intrinsics() {
+    let files = vec![(
+        "g_fail.vhd".to_owned(),
+        "work".to_owned(),
+        FAILING.to_owned(),
+    )];
+    let (text, _, _) = both(&files, false).unwrap_or_else(|e| panic!("{e}"));
+    let failed = text
+        .lines()
+        .filter(|l| l.contains("constant work.g_fail.f") && l.ends_with(": error"))
+        .count();
+    let diagnostics = text.lines().filter(|l| l.contains("Diagnostic")).count();
+    println!("{text}");
+    assert!(failed >= 15, "{failed}");
+    assert!(diagnostics >= 19, "{diagnostics}");
+    for said in [
+        "not positive\\\", in the call of to_unsigned",
+        "more than 1000 nested calls, in the call of deep",
+        "array elements would be created, in the call of to_unsigned",
+        "array elements would be created, in the call of big",
+    ] {
+        assert!(text.contains(said), "{said}");
+    }
+}
+
+/// A call in a function body is answered by the intrinsic: only the body
+/// of the user's function is lowered.
+#[test]
+fn calls_in_bodies_agree_without_intrinsics() {
+    let text = "library ieee;
+use ieee.numeric_std.all;
+package g_body is
+  function sum(a, b : unsigned) return unsigned;
+end package;
+package body g_body is
+  function sum(a, b : unsigned) return unsigned is
+  begin
+    return a + b;
+  end function;
+end package body;
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use work.g_body.all;
+package g_use is
+  constant c : unsigned := sum(unsigned'(\"0110\"), unsigned'(\"0111\"));
+end package;
+";
+    let files = vec![("g_body.vhd".to_owned(), "work".to_owned(), text.to_owned())];
+    let (text, on, off) = both(&files, false).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        text.contains("constant work.g_use.c = \"1101\" (3 downto 0)"),
+        "{text}"
+    );
+    assert_eq!(on.lowered, 1, "{on:?} {off:?}");
+    assert!(off.lowered > 1, "{on:?} {off:?}");
+}
+
+/// Work on array operands is charged to the step limit, in proportion to
+/// their lengths and before the work is done: a loop that compares two
+/// vectors of 1,000,000 elements 2,000 times stops at the limit on steps
+/// after a few iterations, whether the comparison is a call answered by an
+/// intrinsic, a call of the package body, or the predefined operator of
+/// BIT_VECTOR (LRM 9.2.3). A product of two vectors of 4,000 elements is
+/// charged the product of their lengths, and two conversions to vectors
+/// of 2**23 elements the length of each result, so both pass the limit
+/// on steps before either is computed. A reduction of a BIT_VECTOR is
+/// charged its length too, but no step is counted for a
+/// comparison outside any call.
+#[test]
+fn array_work_is_charged_to_steps() {
+    let text = "library ieee;
+use ieee.numeric_std.all;
+package g_spin is
+  function spin(v : unsigned; n : natural) return natural;
+  function spin_bits(v : bit_vector; n : natural) return natural;
+  function spin_xor(v : bit_vector; n : natural) return natural;
+  function square(v : unsigned) return natural;
+  function twice return natural;
+end package;
+package body g_spin is
+  function spin(v : unsigned; n : natural) return natural is
+    variable c : natural := 0;
+  begin
+    for i in 1 to n loop
+      if v < v then
+        c := c + 1;
+      end if;
+    end loop;
+    return c;
+  end function;
+  function spin_bits(v : bit_vector; n : natural) return natural is
+    variable c : natural := 0;
+  begin
+    for i in 1 to n loop
+      if v < v then
+        c := c + 1;
+      end if;
+    end loop;
+    return c;
+  end function;
+  function spin_xor(v : bit_vector; n : natural) return natural is
+    variable c : natural := 0;
+  begin
+    for i in 1 to n loop
+      if (xor v) = '1' then
+        c := c + 1;
+      end if;
+    end loop;
+    return c;
+  end function;
+  function square(v : unsigned) return natural is
+    constant p : unsigned := v * v;
+  begin
+    return p'length;
+  end function;
+  function twice return natural is
+    constant a : unsigned := to_unsigned(0, 2**23);
+    constant b : unsigned := to_unsigned(0, 2**23);
+  begin
+    return a'length + b'length;
+  end function;
+end package body;
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use work.g_spin.all;
+package g_use is
+  constant big : unsigned(999999 downto 0) := (others => '1');
+  constant bits : bit_vector(999999 downto 0) := (others => '1');
+  constant r : natural := spin(big, 2000);
+  constant r_bits : natural := spin_bits(bits, 2000);
+  constant wide : unsigned(3999 downto 0) := (others => '1');
+  constant r_square : natural := square(wide);
+  constant r_twice : natural := twice;
+  constant r_xor : natural := spin_xor(bits, 100);
+  -- Outside a call no step is counted.
+  constant huge : bit_vector(5999999 downto 0) := (others => '1');
+  constant r_top : boolean := huge < huge;
+end package;
+";
+    let files = vec![("g_spin.vhd".to_owned(), "work".to_owned(), text.to_owned())];
+    for mode in [Intrinsics::On, Intrinsics::Off] {
+        let (text, _) = evaluate(&files, false, mode);
+        for c in ["r", "r_bits", "r_square", "r_twice", "r_xor"] {
+            let line = format!("constant work.g_use.{c} : deferred (limit)");
+            assert!(text.contains(&line), "{mode:?}: {line}\n{text}");
+        }
+        let stops = text
+            .lines()
+            .filter(|l| l.contains("DT0408") && l.contains("evaluation stopped"))
+            .count();
+        assert_eq!(stops, 5, "{mode:?}\n{text}");
+        assert!(text.contains("constant work.g_use.r_top = false"), "{text}");
+    }
+}
