@@ -15,6 +15,7 @@ use downto::{SourceId, dump};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 type Key = (String, usize, usize, &'static str, String);
 
@@ -75,28 +76,9 @@ fn run(s: &Session, bundled: bool, statics: bool) -> Run {
     Run { facts, diagnostics }
 }
 
-/// Analyse `s` in both modes and check the invariant; the strict
-/// diagnostics of the table, by code, are added to `counts`.
-fn compare(
-    what: &str,
-    s: &mut Session,
-    bundled: bool,
-    counts: &mut BTreeMap<&'static str, usize>,
-    problems: &mut Vec<String>,
-) {
-    let statics = !NO_STATICS.contains(&what);
-    compare_with(what, s, counts, problems, |s| run(s, bundled, statics));
-}
-
-/// Elaborate `req` in both modes and check the invariant, as [`compare`].
-fn compare_elab(
-    what: &str,
-    s: &mut Session,
-    req: &ElabRequest,
-    counts: &mut BTreeMap<&'static str, usize>,
-    problems: &mut Vec<String>,
-) {
-    compare_with(what, s, counts, problems, |s| match s.elab(req) {
+/// The elaboration of `req`: its dumps and diagnostics, or its usage error.
+fn run_elab(s: &Session, req: &ElabRequest) -> Run {
+    match s.elab(req) {
         Ok(r) => Run {
             facts: vec![dump::elab(&r), dump::elab_facts(&r)],
             diagnostics: r.diagnostics.iter().map(|(p, d)| key(p, d)).collect(),
@@ -105,21 +87,48 @@ fn compare_elab(
             facts: vec![e],
             diagnostics: Vec::new(),
         },
-    });
+    }
 }
 
-fn compare_with(
+/// The strict diagnostics of the table, by code, and the violations of the
+/// invariant.
+#[derive(Default)]
+struct Tally {
+    counts: BTreeMap<&'static str, usize>,
+    problems: Vec<String>,
+}
+
+/// Run every action `runs` gives on `s` in the default mode, switch the
+/// same session to strict mode, run them again and check the invariant for
+/// each action. Switching the mode recomputes only the reports
+/// (`toggling_strict_mode_recomputes_only_the_reports`).
+fn compare(
     what: &str,
     s: &mut Session,
-    counts: &mut BTreeMap<&'static str, usize>,
-    problems: &mut Vec<String>,
-    run: impl Fn(&Session) -> Run,
+    tally: &mut Tally,
+    runs: impl Fn(&Session) -> Vec<(String, Run)>,
 ) {
     s.set_strict(false);
-    let lenient = run(s);
+    let lenient = runs(s);
     s.set_strict(true);
-    let strict_run = run(s);
+    let strict_runs = runs(s);
     s.set_strict(false);
+    // Each report repeats the diagnostics of the stages before it: count
+    // each place of the input once.
+    let mut distinct = std::collections::BTreeSet::new();
+    for ((action, lenient), (_, strict_run)) in lenient.iter().zip(&strict_runs) {
+        let what = format!("{what} ({action})");
+        check(&what, lenient, strict_run, &mut tally.problems);
+        distinct.extend(strict_run.diagnostics.iter().map(|(k, _)| k));
+    }
+    for k in distinct {
+        if strict::row(k.3).is_some() {
+            *tally.counts.entry(k.3).or_default() += 1;
+        }
+    }
+}
+
+fn check(what: &str, lenient: &Run, strict_run: &Run, problems: &mut Vec<String>) {
     if lenient.facts != strict_run.facts {
         problems.push(format!("{what}: the facts differ between the modes"));
     }
@@ -146,15 +155,6 @@ fn compare_with(
             None => problems.push(format!("{what}: {k:?} is missing in strict mode")),
         }
     }
-    // Each report repeats the diagnostics of the stages before it: count
-    // each place once.
-    let distinct: std::collections::BTreeSet<&Key> =
-        strict_run.diagnostics.iter().map(|(k, _)| k).collect();
-    for k in distinct {
-        if strict::row(k.3).is_some() {
-            *counts.entry(k.3).or_default() += 1;
-        }
-    }
     for (k, severity) in &rest {
         if strict::row(k.3).is_none() || *severity != Severity::Error {
             problems.push(format!(
@@ -162,6 +162,74 @@ fn compare_with(
             ));
         }
     }
+}
+
+/// A session reused for one input after another, so that the bundled
+/// libraries are analysed once per worker rather than once per input.
+#[derive(Default)]
+struct Worker {
+    s: Session,
+    loaded: u32,
+}
+
+impl Worker {
+    /// Replace the host's files by `files`, in the default mode and with
+    /// intrinsics.
+    fn load<'a>(
+        &mut self,
+        files: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    ) -> &mut Session {
+        for i in 0..self.loaded {
+            self.s.remove_file(SourceId(i));
+        }
+        self.loaded = 0;
+        for (path, library, text) in files {
+            self.s.set_file(SourceId(self.loaded), path, library, text);
+            self.loaded += 1;
+        }
+        self.s.set_strict(false);
+        self.s.set_intrinsics(Intrinsics::On);
+        &mut self.s
+    }
+}
+
+/// Run `work` on every item, on as many threads as the machine has, each
+/// with the stack of a main thread and its own [`Worker`]; the tallies are
+/// merged, with the problems sorted.
+fn in_parallel<T: Sync>(items: &[T], work: impl Fn(&mut Worker, &T, &mut Tally) + Sync) -> Tally {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, items.len().max(1));
+    let tallies: Vec<Tally> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                std::thread::Builder::new()
+                    .stack_size(8 << 20)
+                    .spawn_scoped(scope, || {
+                        let (mut worker, mut tally) = (Worker::default(), Tally::default());
+                        while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            work(&mut worker, item, &mut tally);
+                        }
+                        tally
+                    })
+                    .unwrap()
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    let mut all = Tally::default();
+    for t in tallies {
+        for (code, n) in t.counts {
+            *all.counts.entry(code).or_default() += n;
+        }
+        all.problems.extend(t.problems);
+    }
+    all.problems.sort();
+    all
 }
 
 fn session(files: &[(&str, &str, &str)]) -> Session {
@@ -200,17 +268,7 @@ fn parts(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Run `f` with the stack of a main thread, as the binary has.
-fn big(f: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .stack_size(8 << 20)
-        .spawn(f)
-        .unwrap()
-        .join()
-        .unwrap_or_else(|e| std::panic::resume_unwind(e));
-}
-
-fn report(title: &str, counts: &BTreeMap<&'static str, usize>) {
+fn report(title: &str, tally: &Tally) {
     let rows: Vec<String> = TABLE
         .iter()
         .map(|r| {
@@ -218,73 +276,11 @@ fn report(title: &str, counts: &BTreeMap<&'static str, usize>) {
                 "{} {}: {}",
                 r.code,
                 r.name,
-                counts.get(r.code).unwrap_or(&0)
+                tally.counts.get(r.code).unwrap_or(&0)
             )
         })
         .collect();
     println!("{title}: {}", rows.join(", "));
-}
-
-#[test]
-fn strict_mode_only_adds_diagnostics_on_the_lit_fixtures() {
-    big(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
-        let mut paths = Vec::new();
-        fixtures(&root, &mut paths);
-        paths.sort();
-        let (mut counts, mut problems) = (BTreeMap::new(), Vec::new());
-        for path in &paths {
-            let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
-            let files = parts(&text);
-            let refs: Vec<(&str, &str, &str)> = files
-                .iter()
-                .map(|(n, t)| (n.as_str(), "work", t.as_str()))
-                .collect();
-            let name = path.strip_prefix(&root).unwrap().display().to_string();
-            compare(
-                &name,
-                &mut session(&refs),
-                false,
-                &mut counts,
-                &mut problems,
-            );
-        }
-        report(&format!("lit fixtures ({})", paths.len()), &counts);
-        assert!(problems.is_empty(), "{}", problems.join("\n"));
-    });
-}
-
-#[test]
-fn strict_mode_only_adds_diagnostics_on_the_corpus_and_the_bundled_libraries() {
-    big(|| {
-        let (mut counts, mut problems) = (BTreeMap::new(), Vec::new());
-        let designs = corpus::designs();
-        for design in &designs {
-            let files: Vec<(&str, &str, &str)> = design
-                .files
-                .iter()
-                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-                .collect();
-            compare(
-                &design.name,
-                &mut session(&files),
-                false,
-                &mut counts,
-                &mut problems,
-            );
-        }
-        report(&format!("corpus ({} designs)", designs.len()), &counts);
-        let mut bundled = BTreeMap::new();
-        compare(
-            "bundled",
-            &mut Session::default(),
-            true,
-            &mut bundled,
-            &mut problems,
-        );
-        report("bundled libraries", &bundled);
-        assert!(problems.is_empty(), "{}", problems.join("\n"));
-    });
 }
 
 /// The request, the intrinsics and the files of the `downto elab` RUN line
@@ -332,105 +328,125 @@ fn elab_run(text: &str) -> Option<(ElabRequest, Intrinsics, Vec<String>)> {
     Some((req, intrinsics, files))
 }
 
+/// Every lit fixture, analysed by every report; an elab-stage fixture is
+/// also elaborated as its RUN line asks, on the files the line names.
 #[test]
-fn strict_mode_only_adds_diagnostics_on_the_elaboration_of_the_lit_fixtures() {
-    big(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit/elab");
-        let mut paths = Vec::new();
-        fixtures(&root, &mut paths);
-        paths.sort();
-        let (mut counts, mut problems) = (BTreeMap::new(), Vec::new());
-        for path in &paths {
-            let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
-            let name = path.strip_prefix(&root).unwrap().display().to_string();
-            let Some((req, intrinsics, names)) = elab_run(&text) else {
-                problems.push(format!("{name}: no elab RUN line"));
-                continue;
-            };
-            let files = parts(&text);
-            let refs: Vec<(&str, &str, &str)> = files
+fn strict_mode_only_adds_diagnostics_on_the_lit_fixtures() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
+    let mut paths = Vec::new();
+    fixtures(&root, &mut paths);
+    paths.sort();
+    let tally = in_parallel(&paths, |w, path, tally| {
+        let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
+        let name = path.strip_prefix(&root).unwrap().display().to_string();
+        let files = parts(&text);
+        let statics = !NO_STATICS.contains(&name.as_str());
+        let s = w.load(files.iter().map(|(n, t)| (n.as_str(), "work", t.as_str())));
+        compare(&name, s, tally, |s| {
+            vec![("reports".to_owned(), run(s, false, statics))]
+        });
+        if !name.starts_with("elab/") {
+            return;
+        }
+        let Some((req, intrinsics, names)) = elab_run(&text) else {
+            tally.problems.push(format!("{name}: no elab RUN line"));
+            return;
+        };
+        let s = w.load(
+            files
                 .iter()
                 .filter(|(n, _)| names.contains(n))
-                .map(|(n, t)| (n.as_str(), "work", t.as_str()))
-                .collect();
-            let mut s = session(&refs);
-            s.set_intrinsics(intrinsics);
-            compare_elab(&name, &mut s, &req, &mut counts, &mut problems);
-        }
-        report(&format!("elab lit fixtures ({})", paths.len()), &counts);
-        assert!(problems.is_empty(), "{}", problems.join("\n"));
+                .map(|(n, t)| (n.as_str(), "work", t.as_str())),
+        );
+        s.set_intrinsics(intrinsics);
+        compare(&name, s, tally, |s| {
+            vec![("elab".to_owned(), run_elab(s, &req))]
+        });
     });
+    report(&format!("lit fixtures ({})", paths.len()), &tally);
+    assert!(tally.problems.is_empty(), "{}", tally.problems.join("\n"));
 }
 
+/// Every corpus design, analysed by every report and elaborated from each
+/// of its tops in the same session, and the bundled libraries.
 #[test]
-fn strict_mode_only_adds_diagnostics_on_the_elaboration_of_the_corpus_tops() {
-    big(|| {
-        let (mut counts, mut problems) = (BTreeMap::new(), Vec::new());
-        let mut tops = 0;
-        for design in &corpus::designs() {
-            let files: Vec<(&str, &str, &str)> = design
+fn strict_mode_only_adds_diagnostics_on_the_corpus_its_tops_and_the_bundled_libraries() {
+    let designs = corpus::designs();
+    // `None` stands for the bundled libraries.
+    let items: Vec<Option<&corpus::Design>> = std::iter::once(None)
+        .chain(designs.iter().map(Some))
+        .collect();
+    let tops: usize = designs.iter().map(|d| d.tops.len()).sum();
+    let tally = in_parallel(&items, |w, design, tally| {
+        let Some(design) = design else {
+            let mut bundled = Tally::default();
+            compare("bundled", w.load([]), &mut bundled, |s| {
+                vec![("reports".to_owned(), run(s, true, true))]
+            });
+            report("bundled libraries", &bundled);
+            tally.problems.extend(bundled.problems);
+            return;
+        };
+        let s = w.load(
+            design
                 .files
                 .iter()
-                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-                .collect();
-            let mut s = session(&files);
-            for (n, top) in design.tops.iter().enumerate() {
-                tops += 1;
+                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str())),
+        );
+        let requests: Vec<ElabRequest> = design
+            .tops
+            .iter()
+            .map(|top| {
                 let mut req = ElabRequest::new(&top.library, &top.unit);
                 req.generics = top.generics.clone();
                 req.arch_default = ArchDefault::LastInFileOrder;
-                let name = format!("{} top {}", design.name, n + 1);
-                compare_elab(&name, &mut s, &req, &mut counts, &mut problems);
+                req
+            })
+            .collect();
+        compare(&design.name, s, tally, |s| {
+            let mut runs = vec![("reports".to_owned(), run(s, false, true))];
+            for (n, req) in requests.iter().enumerate() {
+                runs.push((format!("top {}", n + 1), run_elab(s, req)));
             }
-        }
-        report(&format!("corpus tops ({tops})"), &counts);
-        assert!(problems.is_empty(), "{}", problems.join("\n"));
+            runs
+        });
     });
+    report(
+        &format!("corpus ({} designs, {tops} tops)", designs.len()),
+        &tally,
+    );
+    assert!(tally.problems.is_empty(), "{}", tally.problems.join("\n"));
 }
 
 #[test]
 fn strict_mode_only_adds_diagnostics_on_the_reject_cases() {
-    big(|| {
-        let (mut counts, mut problems) = (BTreeMap::new(), Vec::new());
-        let cases: Vec<_> = reject::cases()
-            .into_iter()
-            .chain(reject::disputed())
-            .collect();
-        for case in &cases {
-            let files: Vec<(&str, &str, &str)> = case
-                .files
+    let cases: Vec<_> = reject::cases()
+        .into_iter()
+        .chain(reject::disputed())
+        .collect();
+    let tally = in_parallel(&cases, |w, case, tally| {
+        let s = w.load(
+            case.files
                 .iter()
-                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-                .collect();
-            compare(
-                &case.name,
-                &mut session(&files),
-                false,
-                &mut counts,
-                &mut problems,
-            );
-            if let Some(twin) = case.twin() {
-                let files: Vec<(&str, &str, &str)> = twin
-                    .files
-                    .iter()
-                    .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-                    .collect();
-                let name = format!("{} (twin)", case.name);
-                compare(
-                    &name,
-                    &mut session(&files),
-                    false,
-                    &mut counts,
-                    &mut problems,
-                );
-            }
-        }
-        report(
-            &format!("reject cases and twins ({})", cases.len()),
-            &counts,
+                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str())),
         );
-        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        compare(&case.name, s, tally, |s| {
+            vec![("reports".to_owned(), run(s, false, true))]
+        });
+        if let Some(twin) = case.twin() {
+            let s = w.load(
+                twin.files
+                    .iter()
+                    .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str())),
+            );
+            let name = format!("{} (twin)", case.name);
+            compare(&name, s, tally, |s| {
+                vec![("reports".to_owned(), run(s, false, true))]
+            });
+        }
     });
+    report(&format!("reject cases and twins ({})", cases.len()), &tally);
+    assert!(tally.problems.is_empty(), "{}", tally.problems.join("\n"));
 }
 
 /// Toggling the mode recomputes no typing, resolution, staticness or
