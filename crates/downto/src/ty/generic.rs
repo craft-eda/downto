@@ -563,8 +563,7 @@ pub fn formal_type(db: &dyn Db, project: Project, site: &Container, formal: &Dec
         }
         Some(Uninstantiated::Subprogram(target)) => {
             let target = target.clone();
-            let mut t = super::decl_type(db, project, &formal.uninstantiated());
-            Subst::mapped(db, project, types).decl_ty(&mut t);
+            let mut t = mapped_type(db, project, types, &formal.uninstantiated());
             if target.instance.is_some() {
                 seen_through(db, project, &mut t, &target);
             }
@@ -893,4 +892,35 @@ impl<'a> Subst<'a> {
             DeclTy::Untyped(_) | DeclTy::None => {}
         }
     }
+}
+
+/// The type of `formal`, a generic or port of the unit `actuals` gives the
+/// generic actuals of, with each generic type replaced by the subtype its
+/// actual denotes and each type of a generic package by that of the
+/// package instance its actual denotes (LRM 6.5.3, 6.5.5, 6.5.7.2). The one
+/// substitution of subprogram instances and of the generic maps of
+/// entities, components and blocks.
+pub fn mapped_type(
+    db: &dyn Db,
+    project: Project,
+    actuals: Arc<InstanceTypes>,
+    formal: &DeclKey,
+) -> DeclTy {
+    let mut t = super::decl_type(db, project, formal);
+    Subst::mapped(db, project, actuals).decl_ty(&mut t);
+    t
+}
+
+/// The subtype the actual `e` of a generic type in `arena` denotes, None
+/// when it denotes none (LRM 6.5.7.2), with the diagnostics of checking it
+/// as a subtype indication.
+pub fn type_actual(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    e: ExprId,
+) -> (Option<Subtype>, Vec<super::Issue>) {
+    let mut t = Typer::open(db, project, arena);
+    let s = t.type_actual(e).ok();
+    (s, t.into_issues())
 }

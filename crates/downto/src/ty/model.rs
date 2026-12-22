@@ -335,6 +335,9 @@ pub enum Untyped {
     Cycle,
     /// The syntax of the declaration is incomplete.
     Missing,
+    /// A subtype indication with a constraint that does not fit, reported
+    /// (DT0309): it denotes no known subtype.
+    Constraint,
 }
 
 impl Untyped {
@@ -348,6 +351,7 @@ impl Untyped {
             Self::Generic => "generic",
             Self::Cycle => "cycle",
             Self::Missing => "missing",
+            Self::Constraint => "constraint",
         }
     }
 }

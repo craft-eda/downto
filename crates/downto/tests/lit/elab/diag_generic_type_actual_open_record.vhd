@@ -6,7 +6,8 @@
 -- same indication gives in a subtype declaration: none, but for an index
 -- constraint on the element bit. In entity instances, component instances
 -- and package instantiations alike; a port of a type left open takes the
--- index ranges of its actual.
+-- index ranges of its actual, and one of mode out left open needs a fully
+-- constrained subtype (DT0367, 6.5.6.3).
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal s3 : ok(0 to 1)(0 to 3)
@@ -32,7 +33,9 @@
 -- CHECK-NEXT:     port q : out rec2
 -- CHECK-NEXT:   u7: unbound [component comp]
 -- CHECK-NEXT: t.vhd:584..594: error[DT0309]: an index constraint needs an array type, and bit is an enumeration type
+-- CHECK-NEXT: t.vhd:1277..1278: error[DT0367]: port q of mode out is open, and its subtype is not fully constrained (LRM 6.5.6.3)
 -- CHECK-NEXT: t.vhd:1331..1341: error[DT0309]: an index constraint needs an array type, and bit is an enumeration type
+-- CHECK-NEXT: t.vhd:1516..1517: error[DT0367]: port q of mode out is open, and its subtype is not fully constrained (LRM 6.5.6.3)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 library ieee;

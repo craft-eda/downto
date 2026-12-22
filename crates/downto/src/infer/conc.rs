@@ -41,8 +41,9 @@ use crate::hir::{
     Waveforms,
 };
 use crate::resolve::{Arena, Container, DeclKey, Def, Res};
-use crate::ty::{self, Class, DeclTy, Lang, Profile, Ty, TypeKind};
+use crate::ty::{self, Class, DeclTy, InstanceTypes, Lang, Profile, Ty, TypeKind};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// One formal of an interface list.
 #[derive(Debug, Clone)]
@@ -175,6 +176,11 @@ struct Actuals {
     /// The interface packages, whose types are known only through their
     /// actual.
     packages: Vec<DeclKey>,
+    /// The subtype each generic type denotes and the instance each
+    /// interface package denotes, by which the subtypes of the formals are
+    /// substituted as those of an instantiated package or subprogram are
+    /// (LRM 6.5.3, 6.5.5, 6.5.7.2).
+    map: Arc<InstanceTypes>,
 }
 
 impl Actuals {
@@ -782,6 +788,9 @@ impl Engine<'_> {
     /// The subtype of an interface object, as seen from the instance; None
     /// when it is not known here.
     fn conc_formal_subtype(&mut self, f: &Iface, actuals: &Actuals) -> Option<ty::Subtype> {
+        if let Some(s) = self.conc_instance_subtype(f, actuals) {
+            return Some(s);
+        }
         let DeclTy::Object(mut s) = ty::decl_type(self.db, self.project, &f.key) else {
             return None;
         };
@@ -792,14 +801,33 @@ impl Engine<'_> {
         Some(s)
     }
 
+    /// The subtype the interface object `f` has in the instance: its
+    /// declared one, or for one declared of a generic type of the instance
+    /// or of a type of one of its generic packages, that subtype with the
+    /// subtype each actual denotes, its constraint included, in place of the
+    /// generic (LRM 6.5.3, 6.5.5, 6.5.7.2). None when an actual it needs is
+    /// missing or denotes nothing.
+    fn conc_instance_subtype(&mut self, f: &Iface, actuals: &Actuals) -> Option<ty::Subtype> {
+        let DeclTy::Object(s) = ty::decl_type(self.db, self.project, &f.key) else {
+            return None;
+        };
+        let s = if actuals.ty(&s.base).as_ref() == Some(&s.base) {
+            s
+        } else {
+            let map = actuals.map.clone();
+            match ty::mapped_type(self.db, self.project, map, &f.key) {
+                DeclTy::Object(m) if actuals.ty(&m.base).as_ref() == Some(&m.base) => m,
+                _ => return None,
+            }
+        };
+        (!self.unknown(&s.base)).then_some(s)
+    }
+
     /// An aggregate associated in whole with the generic or port `f`:
-    /// with others it needs a formal declared of a fully constrained array
-    /// subtype (LRM 9.3.3.3 a). A formal declared of a generic type of the
-    /// instance is not judged.
+    /// with others it needs a formal of a fully constrained array subtype
+    /// in the instance (LRM 9.3.3.3 a, 6.5.7.2).
     fn conc_whole_aggregate(&mut self, f: &Iface, actuals: &Actuals, x: ExprId) {
-        if let DeclTy::Object(s) = ty::decl_type(self.db, self.project, &f.key)
-            && actuals.ty(&s.base).as_ref() == Some(&s.base)
-        {
+        if let Some(s) = self.conc_instance_subtype(f, actuals) {
             self.map_aggregate(&s, x);
         }
     }
@@ -844,11 +872,18 @@ impl Engine<'_> {
                 let Actual::Expr(x) = a.actual else { continue };
                 if f.kind == DeclKind::InterfaceType {
                     if matches!(s.part, Part::Whole) {
-                        self.type_actual(x);
-                        let t = self.mark(self.actual_mark(x));
+                        let sub = self.type_actual(x);
+                        // An actual that denotes no subtype, as one whose
+                        // constraint does not fit, leaves the formals of its
+                        // type unjudged.
+                        let t = sub.as_ref().and_then(|_| self.mark(self.actual_mark(x)));
                         if let DeclTy::Type(d) = ty::decl_type(self.db, self.project, &f.key)
                             && let Some(slot) = actuals.types.iter_mut().find(|(g, _)| *g == d.ty)
                         {
+                            if let (Some(_), Ty::Decl(g), Some(s)) = (&t, &d.ty, sub) {
+                                let a = ty::Actual::Type(Box::new(s));
+                                Arc::make_mut(&mut actuals.map).actuals.push((g.clone(), a));
+                            }
                             slot.1 = t;
                         }
                     } else {
@@ -903,7 +938,14 @@ impl Engine<'_> {
                         key: f.key.clone(),
                         kind: f.kind.clone(),
                     };
-                    self.package_actual(None, &formal, x)
+                    self.package_actual(None, &formal, x);
+                    if let Some(Res::Def(def)) = self.res.get(&x).cloned()
+                        && let Some(c) = crate::resolve::container_of(self.db, self.project, &def)
+                    {
+                        Arc::make_mut(&mut actuals.map)
+                            .actuals
+                            .push((f.key.clone(), ty::Actual::Package(c)));
+                    }
                 }
                 _ => self.defer_tree(x, Deferral::Context),
             }
@@ -1111,15 +1153,9 @@ impl Engine<'_> {
                 }
                 continue;
             }
-            let Some(t) = self.conc_formal_subtype(f, actuals) else {
+            let Some(t) = self.conc_instance_subtype(f, actuals) else {
                 continue;
             };
-            // The subtype of a formal of a generic type is that of the
-            // actual type, whose constraints are not kept here.
-            if matches!(ty::decl_type(self.db, self.project, &f.key), DeclTy::Object(s) if s.base != t.base)
-            {
-                continue;
-            }
             if matches!(self.class(&t.base), Some(Class::Array | Class::Record))
                 && self.fully_constrained(&t, 0) == Some(false)
             {

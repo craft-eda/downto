@@ -86,6 +86,14 @@ pub struct ArenaIndex {
     incompletes: FastMap<DeclKey, DeclId>,
 }
 
+impl ArenaIndex {
+    /// The types declared by the incomplete type declarations of the arena,
+    /// by the key of the type they declare.
+    pub fn incompletes(&self) -> impl Iterator<Item = &DeclKey> {
+        self.incompletes.keys()
+    }
+}
+
 #[salsa::tracked(returns(clone))]
 pub fn arena_index_query(
     db: &dyn Db,
@@ -135,32 +143,6 @@ pub fn arena_index_query(
 pub(crate) fn table(db: &dyn Db, arena: Arena) -> Arc<Table> {
     let (file, ast, key) = split(arena);
     table_query(db, file, ast, key)
-}
-
-/// The issues of the subtype indication `e` written as the actual of a
-/// generic type in `arena`, checked by the rules of every subtype indication
-/// (LRM 6.3, 6.5.7.2): a subtype indication, or with `applied` a type mark
-/// with index constraints written as indexing (`bit_vector(1 downto 0)`),
-/// the mark and the constraint that indexing stands for.
-pub(crate) fn actual_indication_issues(
-    db: &dyn Db,
-    project: Project,
-    arena: Arena,
-    e: ExprId,
-    applied: Option<(ExprId, &Constraint)>,
-) -> Vec<Issue> {
-    let mut t = Typer::open(db, project, arena);
-    match applied {
-        Some((mark, c)) => {
-            if let Ok(s) = t.mark(mark) {
-                t.constraint(&s, c, mark);
-            }
-        }
-        None => {
-            let _ = t.indication(e, Place::Plain);
-        }
-    }
-    t.issues
 }
 
 #[salsa::tracked(returns(clone), cycle_result = arena_types_cycle)]
@@ -343,8 +325,36 @@ impl<'a> Typer<'a> {
         }
     }
     /// The subtype the actual of a generic type denotes.
+    /// The subtype the actual `e` of a generic type denotes, a subtype
+    /// indication checked by the rules of every subtype indication (LRM
+    /// 6.3, 6.5.7.2). Written as a name with parenthesised groups, as an
+    /// actual can be (`bit_vector(1 downto 0)`, `t(open)(3 downto 0)`,
+    /// `r(f(0 to 1))`), its groups are the constraint
+    /// [`hir::applied_constraint`] reads them as.
     pub(super) fn type_actual(&mut self, e: ExprId) -> Result<Subtype, Untyped> {
-        self.indication(e, Place::Plain)
+        let before = self.issues.len();
+        let s = if matches!(self.expr(e), Expr::Apply { .. }) {
+            let (mark, c) =
+                hir::applied_constraint(&|x| self.expr(x), e).ok_or(Untyped::Expression)?;
+            let mut s = self.mark(mark)?;
+            s.constraint = Some(self.constraint(&s, &c, mark));
+            s
+        } else {
+            self.indication(e, Place::Plain)?
+        };
+        // One whose constraint does not fit denotes no subtype an instance
+        // could be judged with.
+        if self.issues[before..]
+            .iter()
+            .any(|i| i.code == code::CONSTRAINT)
+        {
+            return Err(Untyped::Constraint);
+        }
+        Ok(s)
+    }
+    /// The diagnostics of what this typer typed.
+    pub(super) fn into_issues(self) -> Vec<Issue> {
+        self.issues
     }
     pub(super) fn type_of(&mut self, k: &DeclKey) -> DeclTy {
         self.of_key(k)
@@ -1180,6 +1190,24 @@ impl<'a> Typer<'a> {
         };
         let mut s = self.mark(mark)?;
         if let Some(si) = &si {
+            // The designated subtype of an access type may name a type
+            // before its full declaration only without a constraint (LRM
+            // 5.4.2), whatever the full declaration allows.
+            if place == Place::Designated
+                && (si.constraint.is_some() || si.resolution.is_some())
+                && self.incomplete(&s)
+            {
+                let name = s.mark.as_ref().map(|k| k.name.to_string());
+                self.issue(
+                    code::CIRCULAR,
+                    At::Expr(mark),
+                    format!(
+                        "type {} is incomplete here: as the designated subtype of an access type it takes no constraint or resolution before its full declaration",
+                        name.unwrap_or_default()
+                    ),
+                );
+                return Ok(s);
+            }
             self.constrain(&mut s, si);
         }
         self.check_place(&s, place, mark);
