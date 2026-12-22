@@ -926,6 +926,9 @@ impl<'a> Elab<'a> {
                     fact: None,
                     bounds: None,
                 });
+                if let Ok(c) = &v {
+                    debug_assert!(!c.value.holds_object(), "a kept generic holds an object");
+                }
                 env.decls.insert(k.clone(), DeclVal::Constant(v));
             }
             for (k, s) in &h.ports {
