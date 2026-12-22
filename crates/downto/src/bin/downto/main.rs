@@ -232,24 +232,53 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
     ))
 }
 
+/// A file named on the command line, read.
+struct ReadFile {
+    library: String,
+    /// The path as named.
+    shown: String,
+    canonical: PathBuf,
+    text: String,
+}
+
 /// Files named on the command line, each read once per library under any
 /// spelling of its path, at its first position.
-fn add_files(
-    session: &mut api::Session,
-    files: Vec<(String, PathBuf)>,
-) -> Result<Vec<String>, String> {
+fn read_files(files: Vec<(String, PathBuf)>) -> Result<Vec<ReadFile>, String> {
     let mut seen = std::collections::BTreeSet::new();
-    let mut paths = Vec::new();
+    let mut read = Vec::new();
     for (library, path) in files {
         let shown = path.to_string_lossy().into_owned();
         let fail = |e: io::Error| format!("{shown}: {e}");
         let canonical = std::fs::canonicalize(&path).map_err(fail)?;
-        if !seen.insert((library.clone(), canonical)) {
+        if !seen.insert((library.clone(), canonical.clone())) {
             continue;
         }
         let text = read_source(&path).map_err(fail)?;
-        session.set_file(SourceId(paths.len() as u32), &shown, &library, text);
-        paths.push(shown);
+        read.push(ReadFile {
+            library,
+            shown,
+            canonical,
+            text,
+        });
+    }
+    Ok(read)
+}
+
+/// Add the files named on the command line to a session, as
+/// [`read_files`] reads them.
+fn add_files(
+    session: &mut api::Session,
+    files: Vec<(String, PathBuf)>,
+) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    for file in read_files(files)? {
+        session.set_file(
+            SourceId(paths.len() as u32),
+            &file.shown,
+            &file.library,
+            file.text,
+        );
+        paths.push(file.shown);
     }
     Ok(paths)
 }
@@ -700,18 +729,18 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|facts]
                    [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...
        downto static [--std=bundled|none] [--unit LIB.NAME] [--strict] [--] [LIB=]PATH...
-       downto lsp";
+       downto lsp [--std=bundled|none] [--assume-lib LIB]... [--strict] [--] [LIB=]PATH...";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let command = args.first().and_then(|a| a.to_str());
     match (command, args.len()) {
-        (Some("lsp"), 1) => {
-            return lsp::run().unwrap_or_else(|e| {
-                eprintln!("downto: {e}");
-                ExitCode::from(2)
-            });
-        }
+        (Some("lsp"), _) => match lsp::run(&args[1..]) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
         (Some("units"), _) => match units(&args[1..]) {
             Ok(status) => return status,
             Err(error) => {

@@ -1,0 +1,570 @@
+//! The language server: its diagnostics against batch eval after random
+//! edits, its robustness against malformed input, the work an edit costs,
+//! and the command line. The scripted sessions are the lit fixtures of
+//! `tests/lit/serve`.
+mod common;
+
+use common::lsp::{self, Client, Options};
+use common::mutate::Rng;
+use common::pool;
+use downto::serve::{self, Config, ProjectFile, Server};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// A client and a server driven one step at a time: after each step the
+/// server has handled every message and published.
+struct Live {
+    opts: Options,
+    client: Client,
+    server: Server,
+    published: BTreeMap<String, Vec<String>>,
+    transcript: String,
+}
+
+impl Live {
+    fn new(opts: Options, client: Client) -> Self {
+        let server = Server::new(opts.config.clone());
+        Self {
+            opts,
+            client,
+            server,
+            published: BTreeMap::new(),
+            transcript: String::new(),
+        }
+    }
+
+    /// Hand the messages the client queued to the server, one by one, then
+    /// let it publish.
+    fn step(&mut self) {
+        let input = std::mem::take(&mut self.client.input);
+        let mut out = Vec::new();
+        for msg in lsp::frames(&input) {
+            let flow = self.server.handle(Ok(msg), &mut out).unwrap();
+            assert_eq!(flow, serve::Flow::Continue);
+        }
+        self.server.publish(&mut out).unwrap();
+        for msg in lsp::frames(&out) {
+            lsp::render(&msg, &mut self.transcript, &mut self.published);
+        }
+    }
+
+    fn check(&self, what: &str) {
+        let differences = lsp::agreement(&self.opts, &self.client, &self.published);
+        assert!(
+            differences.is_empty(),
+            "{what}: the published diagnostics differ from batch eval\n{}\ntranscript:\n{}",
+            differences.join(""),
+            self.transcript
+        );
+    }
+}
+
+/// Byte offsets of the character boundaries of `text`.
+fn boundaries(text: &str) -> Vec<usize> {
+    text.char_indices()
+        .map(|(i, _)| i)
+        .chain([text.len()])
+        .collect()
+}
+
+/// Edit `from` into `to` with a random split of ranged changes: the middle
+/// where they differ is replaced by its first piece, and the other pieces
+/// are inserted after it in order, or before it in reverse order. The
+/// changes go out in one or more notifications.
+fn split_edit(client: &mut Client, part: &str, to: &str, rng: &mut Rng) {
+    let from = client.texts[part].clone();
+    let mut prefix = from
+        .bytes()
+        .zip(to.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    // No position of the protocol lies between a carriage return and the line
+    // feed after it, so no change starts, ends or is cut there.
+    let inside_crlf = |t: &str, i: usize| i > 0 && t.as_bytes()[i - 1] == b'\r';
+    while !from.is_char_boundary(prefix) || !to.is_char_boundary(prefix) || inside_crlf(&from, prefix) || inside_crlf(to, prefix) {
+        prefix -= 1;
+    }
+    let mut suffix = from[prefix..]
+        .bytes()
+        .rev()
+        .zip(to[prefix..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !from.is_char_boundary(from.len() - suffix)
+        || !to.is_char_boundary(to.len() - suffix)
+        || (suffix > 0 && (inside_crlf(&from, from.len() - suffix) || inside_crlf(to, to.len() - suffix)))
+    {
+        suffix -= 1;
+    }
+    let middle = &to[prefix..to.len() - suffix];
+    let cuts: Vec<usize> = boundaries(middle)
+        .into_iter()
+        .filter(|&i| !inside_crlf(middle, i))
+        .collect();
+    let mut points: Vec<usize> = (0..rng.below(4)).map(|_| cuts[rng.below(cuts.len())]).collect();
+    points.extend([0, middle.len()]);
+    points.sort();
+    points.dedup();
+    let pieces: Vec<&str> = points.windows(2).map(|w| &middle[w[0]..w[1]]).collect();
+    let pieces = if pieces.is_empty() { vec![""] } else { pieces };
+    // Byte ranges of the current text, in order.
+    let mut text = from.clone();
+    let mut changes: Vec<(usize, usize, String)> = Vec::new();
+    let mut replace = |text: &mut String, start: usize, end: usize, new: &str| {
+        changes.push((start, end, new.to_owned()));
+        text.replace_range(start..end, new);
+    };
+    replace(&mut text, prefix, from.len() - suffix, pieces[0]);
+    if rng.below(2) == 0 {
+        let mut at = prefix + pieces[0].len();
+        for piece in &pieces[1..] {
+            replace(&mut text, at, at, piece);
+            at += piece.len();
+        }
+    } else {
+        // The first piece stays at the start: insert the others after it,
+        // last first.
+        let at = prefix + pieces[0].len();
+        for piece in pieces[1..].iter().rev() {
+            replace(&mut text, at, at, piece);
+        }
+    }
+    assert_eq!(text, to);
+    // Protocol positions of each change, on the text before it, and the
+    // notifications they go out in.
+    let mut current = from;
+    let mut batch = Vec::new();
+    for (start, end, new) in changes {
+        batch.push((lsp::position(&current, start), lsp::position(&current, end), new.clone()));
+        current.replace_range(start..end, &new);
+        if rng.below(3) == 0 {
+            client.edits(part, &std::mem::take(&mut batch));
+        }
+    }
+    if !batch.is_empty() {
+        client.edits(part, &batch);
+    }
+    assert_eq!(client.texts[part], to);
+}
+
+/// A text the next step aims at: a token-level mutation, an edit that
+/// changes no declaration, a comment with characters outside ASCII and the
+/// Basic Multilingual Plane, or the original text.
+fn target(current: &str, original: &str, rng: &mut Rng) -> String {
+    match rng.below(4) {
+        0 => common::mutate::mutations(current, rng, 1).remove(0),
+        1 => common::edits::body_edits(current, rng, 1)
+            .pop()
+            .unwrap_or_else(|| current.to_owned()),
+        2 => {
+            let lines: Vec<usize> = std::iter::once(0)
+                .chain(current.match_indices('\n').map(|(i, _)| i + 1))
+                .collect();
+            let at = lines[rng.below(lines.len())];
+            let mut t = current.to_owned();
+            t.insert_str(at, if rng.below(2) == 0 { "-- \u{e9}\u{1f4a1} x\r\n" } else { "/*\u{e9}\u{1f4a1}*/ " });
+            t
+        }
+        _ => original.to_owned(),
+    }
+}
+
+/// One input: files as part, library and text.
+type Input = (String, Vec<(String, String, String)>);
+
+/// Open or load the files of an input, then edit one file at a time
+/// through random splits, checking after each step that the server
+/// publishes what a fresh batch eval of the same texts reports.
+fn edits_agree_with_batch(input: &Input, seed: u64, steps: usize) {
+    let (name, files) = input;
+    let mut rng = Rng(seed | 1);
+    let texts: BTreeMap<String, String> = files.iter().map(|(p, _, t)| (p.clone(), t.clone())).collect();
+    // Some files are project files, the others buffers with their
+    // libraries from the initialization options.
+    let mut args = Vec::new();
+    let mut buffers = Vec::new();
+    for (part, library, _) in files {
+        if rng.below(3) == 0 {
+            args.push(format!("{library}={part}"));
+        } else {
+            buffers.push((part.clone(), library.clone()));
+        }
+    }
+    let opts = lsp::options(&args, &texts).unwrap();
+    let mut client = Client::default();
+    for (part, _) in &opts.project {
+        client.texts.insert(part.clone(), texts[part].clone());
+        client.saved.insert(part.clone(), texts[part].clone());
+    }
+    let libraries: serde_json::Map<String, Value> = buffers
+        .iter()
+        .map(|(p, l)| (lsp::uri(p), json!(l)))
+        .collect();
+    client.initialize(json!({"initializationOptions":{"libraries":libraries}}));
+    for (part, _) in &buffers {
+        client.open(part, &texts[part]);
+    }
+    let mut live = Live::new(opts, client);
+    live.step();
+    live.check(&format!("{name}: opened"));
+    for step in 0..steps {
+        let (part, _, original) = &files[rng.below(files.len())];
+        if !live.client.open.contains(part) {
+            // A project file is edited through a buffer.
+            live.client.open(part, &live.client.texts[part].clone());
+        }
+        let to = target(&live.client.texts[part], original, &mut rng);
+        split_edit(&mut live.client, part, &to, &mut rng);
+        live.step();
+        live.check(&format!("{name}: step {step} edits {part}"));
+    }
+    // Close every buffer: project files return to their texts on disk.
+    let open: Vec<String> = live.client.open.iter().cloned().collect();
+    for part in open {
+        live.client.close(&part);
+    }
+    live.step();
+    live.check(&format!("{name}: closed"));
+}
+
+/// The parts of a lit fixture with their libraries: `LIB=PART` on its RUN
+/// line names a library, otherwise work.
+fn fixture_parts(text: &str) -> Vec<(String, String, String)> {
+    let mut parts: Vec<(String, String, String)> = Vec::new();
+    let mut libraries = BTreeMap::new();
+    for line in text.split_inclusive('\n') {
+        if let Some(name) = line.trim_end().strip_prefix("-- FILE: ") {
+            parts.push((name.to_owned(), String::new(), String::new()));
+        } else if let Some(last) = parts.last_mut() {
+            last.2.push_str(line);
+        } else if let Some(run) = line.trim_end().strip_prefix("-- RUN: ") {
+            for arg in run.split_whitespace() {
+                if let Some((lib, part)) = arg.split_once('=')
+                    && !lib.starts_with('-')
+                {
+                    libraries.insert(part.to_owned(), lib.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    for part in &mut parts {
+        part.1 = libraries.get(&part.0).cloned().unwrap_or_else(|| "work".to_owned());
+    }
+    parts
+}
+
+/// After any sequence of edits, split into random ranged changes, the
+/// published diagnostics equal those of batch eval on the same texts: over
+/// every corpus design and a sample of the lit fixtures of the analysing
+/// stages.
+#[test]
+fn published_diagnostics_equal_batch_after_random_edits() {
+    let mut inputs: Vec<Input> = common::corpus::designs()
+        .into_iter()
+        .map(|d| {
+            let files = d
+                .files
+                .iter()
+                .map(|f| (f.path.clone(), f.library.clone(), f.text.clone()))
+                .collect();
+            (format!("corpus/{}", d.name), files)
+        })
+        .collect();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
+    for stage in ["check", "units", "bind", "types", "exprs", "static", "eval", "elab"] {
+        let mut paths = Vec::new();
+        common::edits::lit_fixtures(&root.join(stage), &mut paths);
+        paths.sort();
+        // Every third fixture of each stage.
+        for path in paths.iter().step_by(3) {
+            let text = std::fs::read_to_string(path).unwrap();
+            let parts = fixture_parts(&text);
+            if !parts.is_empty() {
+                let name = path.strip_prefix(&root).unwrap().display().to_string();
+                inputs.push((name, parts));
+            }
+        }
+    }
+    let seeds: Vec<(usize, &Input)> = inputs.iter().enumerate().collect();
+    pool::map(
+        &seeds,
+        |(_, input)| input.0.clone(),
+        || (),
+        |_, (i, input)| edits_agree_with_batch(input, 0x5eed_0000 + *i as u64, 4),
+    );
+}
+
+/// Random bytes, broken frames and well-framed messages of every shape the
+/// server handles, with their fields swapped for values of other types,
+/// never make it panic. Its output is always well-framed JSON-RPC 2.0: each
+/// message a reply with exactly one of a result and an error, or a
+/// publication of diagnostics.
+#[test]
+fn malformed_input_never_panics() {
+    let valid = [
+        json!({"id":0,"method":"initialize","params":{"initializationOptions":{"libraries":{"file:///a":"util"},"strict":true,"sync":"incremental"}}}),
+        json!({"method":"initialized","params":{}}),
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a","languageId":"vhdl","version":1,"text":"entity e is end; architecture a of e is begin end;\r\n-- \u{1f4a1}"}}}),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a","version":2},"contentChanges":[{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":2}},"text":"x\u{e9}"}]}}),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a","version":3},"contentChanges":[{"text":"package p is end;"}]}}),
+        json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":"file:///a"}}}),
+        json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///a"}}}),
+        json!({"id":"d","method":"textDocument/definition","params":{"textDocument":{"uri":"file:///a"},"position":{"line":0,"character":9}}}),
+        json!({"method":"$/cancelRequest","params":{"id":"d"}}),
+        json!({"id":9,"method":"shutdown"}),
+        json!({"method":"exit"}),
+    ];
+    let odd = [
+        json!(null),
+        json!(-1),
+        json!(4_294_967_296_u64),
+        json!(1.5),
+        json!("s"),
+        json!([]),
+        json!({}),
+        json!(true),
+        json!(i64::MIN),
+    ];
+    let frame = |body: &[u8]| {
+        let mut v = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+        v.extend_from_slice(body);
+        v
+    };
+    // Swap one value somewhere in a message for another of another type.
+    fn perturb(v: &mut Value, rng: &mut Rng, odd: &[Value]) {
+        match v {
+            Value::Object(map) if !map.is_empty() && rng.below(4) != 0 => {
+                let keys: Vec<String> = map.keys().cloned().collect();
+                let key = &keys[rng.below(keys.len())];
+                match rng.below(5) {
+                    0 => {
+                        map.remove(key);
+                    }
+                    1 => {
+                        map.insert(key.clone(), odd[rng.below(odd.len())].clone());
+                    }
+                    _ => perturb(map.get_mut(key).unwrap(), rng, odd),
+                }
+            }
+            Value::Array(items) if !items.is_empty() && rng.below(4) != 0 => {
+                let i = rng.below(items.len());
+                perturb(&mut items[i], rng, odd);
+            }
+            _ => *v = odd[rng.below(odd.len())].clone(),
+        }
+    }
+    let cases: Vec<u64> = (1..=400).collect();
+    pool::map(
+        &cases,
+        |seed| format!("seed {seed}"),
+        || (),
+        |_, &seed| {
+            let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let mut input = Vec::new();
+            for _ in 0..1 + rng.below(12) {
+                match rng.below(10) {
+                    0 => {
+                        let n = rng.below(40);
+                        input.extend((0..n).map(|_| rng.next() as u8));
+                    }
+                    1 => {
+                        let mut body = valid[rng.below(valid.len())].to_string().into_bytes();
+                        body.truncate(rng.below(body.len() + 1));
+                        input.extend(frame(&body));
+                    }
+                    2 => {
+                        let body = valid[rng.below(valid.len())].to_string();
+                        let mut f = frame(body.as_bytes());
+                        f.truncate(rng.below(f.len() + 1));
+                        input.extend(f);
+                    }
+                    _ => {
+                        let mut msg = valid[rng.below(valid.len())].clone();
+                        msg["jsonrpc"] = json!("2.0");
+                        if rng.below(3) != 0 {
+                            perturb(&mut msg, &mut rng, &odd);
+                        }
+                        input.extend(frame(msg.to_string().as_bytes()));
+                    }
+                }
+            }
+            let mut server = Server::new(Config::default());
+            let mut out = Vec::new();
+            let _ = serve::run_queued(&mut server, &input, &mut out);
+            for msg in lsp::frames(&out) {
+                assert_eq!(msg["jsonrpc"], "2.0", "{msg}");
+                if msg.get("method").is_none() {
+                    assert!(msg.get("result").is_some() != msg.get("error").is_some(), "{msg}");
+                } else {
+                    assert_eq!(msg["method"], "textDocument/publishDiagnostics", "{msg}");
+                }
+            }
+        },
+    );
+}
+
+/// Units of one package each, `count` of them in files of their own, and
+/// an entity that uses the first.
+fn packages(count: usize) -> Vec<ProjectFile> {
+    let mut files: Vec<ProjectFile> = (0..count)
+        .map(|i| ProjectFile {
+            library: "work".to_owned(),
+            path: format!("/work/p{i}.vhd"),
+            text: format!(
+                "package p{i} is\n  constant k : integer := {i};\n  function f (x : integer) return integer;\nend;\n\
+                 package body p{i} is\n  function f (x : integer) return integer is\n  begin\n    return x + k;\n  end;\nend;\n"
+            ),
+        })
+        .collect();
+    files.push(ProjectFile {
+        library: "work".to_owned(),
+        path: "/work/top.vhd".to_owned(),
+        text: "use work.p0.all;\nentity top is\n  constant c : integer := f(1);\nend;\n".to_owned(),
+    });
+    files
+}
+
+/// The query executions of one edit of the last package's body, with
+/// `count` packages in the project, after the server published once.
+fn executions_of_one_edit(count: usize) -> (BTreeMap<&'static str, usize>, usize) {
+    let mut server = Server::new(Config {
+        files: packages(count),
+        ..Config::default()
+    });
+    let last = format!("file:///work/p{}.vhd", count - 1);
+    let mut client = Client::default();
+    client.initialize(json!({}));
+    client.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":last,"languageId":"vhdl","version":1,"text":packages(count)[count - 1].text}}}));
+    let mut out = Vec::new();
+    for msg in lsp::frames(&client.input) {
+        server.handle(Ok(msg), &mut out).unwrap();
+    }
+    server.publish(&mut out).unwrap();
+    let analyses = server.analyses();
+    server.session().take_executions();
+    // An edit inside the body of the last package: `x + k` becomes `x - k`.
+    let edit = json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":last,"version":2},"contentChanges":[{"range":{"start":{"line":7,"character":13},"end":{"line":7,"character":14}},"text":"-"}]}});
+    server.handle(Ok(edit), &mut out).unwrap();
+    server.publish(&mut out).unwrap();
+    assert_eq!(server.analyses(), analyses + 1);
+    (server.session().take_executions(), out.len())
+}
+
+/// An edit in one file re-executes only the queries of that file's units:
+/// the executions of an edit are the same with 4 and with 32 unrelated
+/// packages in the project, counted rather than timed.
+#[test]
+fn an_edit_reanalyses_only_its_own_units() {
+    let (small, _) = executions_of_one_edit(4);
+    let (large, _) = executions_of_one_edit(32);
+    assert_eq!(small, large, "with 4 packages {small:?}, with 32 {large:?}");
+    // One file parsed again, and its two units lowered again.
+    assert_eq!(small.get("parse"), Some(&1), "{small:?}");
+    assert!(small.get("lower_unit").copied().unwrap_or(0) <= 2, "{small:?}");
+}
+
+/// Queued changes are analysed once, after the last of them, however many
+/// there are; a request between them makes the server publish first.
+#[test]
+fn queued_changes_are_analysed_once() {
+    let count = |changes: usize, request_between: bool| {
+        let mut client = Client::default();
+        client.initialize(json!({}));
+        client.open("a.vhd", "entity e is end;\n");
+        for i in 0..changes {
+            client.edits("a.vhd", &[((0, 0), (0, 0), format!("-- {i}\n"))]);
+            if request_between && i == changes / 2 {
+                client.send(json!({"id":1,"method":"textDocument/definition","params":{"textDocument":{"uri":lsp::uri("a.vhd")},"position":{"line":0,"character":0}}}));
+            }
+        }
+        let mut server = Server::new(Config::default());
+        let mut out = Vec::new();
+        serve::run_queued(&mut server, &client.input, &mut out).unwrap();
+        server.analyses()
+    };
+    // The open is coalesced with the changes after it.
+    assert_eq!(count(1, false), 1);
+    assert_eq!(count(50, false), 1);
+    assert_eq!(count(50, true), 2);
+}
+
+/// The stream reader of `run` and the queued runner agree on a session
+/// whose messages leave nothing to coalesce.
+#[test]
+fn the_stream_reader_serves_like_the_queue() {
+    let mut client = Client::default();
+    client.initialize(json!({}));
+    client.open("a.vhd", "entity e is end; architecture a of e is signal s : integer := 1 + ; begin end;");
+    client.send(json!({"id":1,"method":"shutdown"}));
+    client.send(json!({"method":"exit"}));
+    let mut queued = Vec::new();
+    let status = serve::run_queued(&mut Server::new(Config::default()), &client.input, &mut queued).unwrap();
+    let mut streamed = Vec::new();
+    let streamed_status = serve::run(Config::default(), std::io::Cursor::new(client.input.clone()), &mut streamed).unwrap();
+    assert_eq!((status, streamed_status), (0, 0));
+    assert_eq!(lsp::frames(&queued), lsp::frames(&streamed));
+    assert!(String::from_utf8_lossy(&queued).contains("DT0101"));
+}
+
+/// `downto lsp` takes the options and files of the batch actions: a
+/// project file's diagnostics are published when the client is initialized.
+#[test]
+fn the_command_line_names_the_project() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("downto-serve-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.vhd");
+    std::fs::write(&file, "package p is\n  procedure q (t : time := now);\nend package;\n").unwrap();
+    let run = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_downto"))
+            .arg("lsp")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut client = Client::default();
+        client.initialize(json!({}));
+        client.send(json!({"id":1,"method":"shutdown"}));
+        client.send(json!({"method":"exit"}));
+        // A usage error ends the server before it reads its input.
+        let _ = child.stdin.take().unwrap().write_all(&client.input);
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), lsp::frames(&out.stdout), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let path = file.to_str().unwrap();
+    let (status, messages, _) = run(&["--strict", &format!("mylib={path}")]);
+    assert_eq!(status, Some(0));
+    let publish = messages
+        .iter()
+        .find(|m| m["method"] == "textDocument/publishDiagnostics")
+        .expect("the project file is published");
+    let canonical = std::fs::canonicalize(&file).unwrap();
+    assert_eq!(publish["params"]["uri"], serve::file_uri(canonical.to_str().unwrap()));
+    let d = &publish["params"]["diagnostics"][0];
+    assert_eq!((d["code"].as_str(), d["severity"].as_u64()), (Some("DT0902"), Some(1)));
+    let (status, _, stderr) = run(&["--bogus"]);
+    assert_eq!(status, Some(2));
+    assert!(stderr.contains("unknown option --bogus"), "{stderr}");
+    let (status, _, stderr) = run(&["--assume-lib", "ieee", path]);
+    assert_eq!(status, Some(2));
+    assert!(stderr.contains("bundled library"), "{stderr}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// File URIs round-trip through percent-encoding.
+#[test]
+fn file_uris_round_trip() {
+    for path in ["/w/a b.vhd", "/w/\u{e9}t\u{e9}/x%y.vhd", "/plain/a-b_c.d~e"] {
+        let uri = serve::file_uri(path);
+        assert!(uri.is_ascii(), "{uri}");
+        assert_eq!(serve::uri_path(&uri).as_deref(), Some(path));
+    }
+    assert_eq!(serve::uri_path("file:///c%3A/x.vhd").as_deref(), Some("c:/x.vhd"));
+    assert_eq!(serve::uri_path("untitled:a"), None);
+    assert_eq!(serve::uri_path("file:///bad%zz"), None);
+    assert_eq!(serve::uri_path("file:///bad%f"), None);
+}

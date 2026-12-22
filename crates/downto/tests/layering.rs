@@ -27,6 +27,7 @@ const LAYERS: &[&[&str]] = &[
     &["session", "binding"],
     &["dump"],
     &["api"],
+    &["serve"],
 ];
 
 /// Workspace crates and the lowest module that may name them; they sit in
