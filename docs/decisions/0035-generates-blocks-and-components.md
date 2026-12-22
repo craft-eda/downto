@@ -1,4 +1,4 @@
-# 0033 • Elaboration of generate statements, block statements and component instances
+# 0035 • Elaboration of generate statements, block statements and component instances
 
 Context: the first elaboration slice ([0031](0031-root-and-instance-elaboration.md)) builds the hierarchy of direct entity instances and lists generate statements, block statements and component instances as pending. Most designs of the corpus use at least one of them, so most of the hierarchy and most elab-stage reject cases were out of reach. The second slice elaborates them: the blocks a generate statement represents (11.8, 14.5.3), block statements with their headers (14.5.2), and component instances bound by default (7.3.3) or by a configuration specification of the same declarative part (7.3.1, 14.4.3.3). Configuration declarations as roots and their block configurations, processes and drivers, and external names stay with later slices. A for generate statement may represent very many blocks, and generate statements nest, so the work must stay linear in blocks; an edit inside one generate body must not elaborate unrelated design entities again.
 

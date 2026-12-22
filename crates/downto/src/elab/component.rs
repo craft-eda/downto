@@ -94,9 +94,10 @@ impl<'a> Elab<'a> {
         let Some(locals) = self.locals(&comp, name, generic_map, port_map, issues) else {
             return ChildKind::Failed;
         };
-        match self.specification(label, &comp, region) {
-            Some(spec) => self.explicit(&comp, &spec, &locals, name, issues),
-            None => self.default_binding(&comp, &locals, name, issues),
+        match self.specification(label, &comp, region, issues) {
+            Ok(Some(spec)) => self.explicit(&comp, &spec, &locals, name, issues),
+            Ok(None) => self.default_binding(&comp, &locals, name, issues),
+            Err(()) => ChildKind::Failed,
         }
     }
 
@@ -241,9 +242,17 @@ impl<'a> Elab<'a> {
     /// The configuration specification of `region` that applies to the
     /// instance `label` of component `comp` (LRM 7.3.1): one that names the
     /// label, or `all`, or `others` when no specification before it names
-    /// the label.
-    fn specification(&self, label: &Name, comp: &DeclKey, region: RegionId) -> Option<Spec> {
+    /// the label. A second one that applies binds the label again, an
+    /// error of its elaboration (7.3.1).
+    fn specification(
+        &self,
+        label: &Name,
+        comp: &DeclKey,
+        region: RegionId,
+        issues: &mut Vec<ElabIssue>,
+    ) -> Result<Option<Spec>, ()> {
         let mut named = false;
+        let mut first: Option<Spec> = None;
         for e in &self.tree.region(region).entries {
             let EntryKind::Decl(d) = e.kind else {
                 continue;
@@ -269,13 +278,28 @@ impl<'a> Elab<'a> {
                 hir::Instances::All => same,
                 hir::Instances::Others => same && !named,
             };
-            if applies {
-                return Some(Spec {
-                    binding: binding.clone(),
-                });
+            if !applies {
+                continue;
             }
+            if first.is_some() {
+                issues.push(ElabIssue {
+                    arena: Arena::Unit(self.arch),
+                    at: crate::eval::Loc::Expr(*component),
+                    code: code::BOUND_TWICE,
+                    severity: Severity::Error,
+                    message: format!(
+                        "this configuration specification binds instance {label} of component {}, which a configuration specification before it binds already (LRM 7.3.1)",
+                        comp.name
+                    ),
+                    related: None,
+                });
+                return Err(());
+            }
+            first = Some(Spec {
+                binding: binding.clone(),
+            });
         }
-        None
+        Ok(first)
     }
 
     /// The instance bound as an explicit binding indication says (LRM
@@ -305,9 +329,9 @@ impl<'a> Elab<'a> {
                 };
             }
             Some(EntityAspect::Configuration(_)) => return ChildKind::Pending("configuration"),
-            // An explicit specification needs an entity aspect (7.3.2.1),
-            // which analysis reports.
-            None => return self.default_binding(comp, locals, name, issues),
+            // A configuration specification needs an entity aspect
+            // (7.3.2.1), which typing reports; the instance has no binding.
+            None => return ChildKind::Failed,
         };
         // A binding without a map takes the default one, with its checks
         // (7.3.3).
@@ -315,7 +339,7 @@ impl<'a> Elab<'a> {
             spec.binding.generic_map.is_none(),
             spec.binding.port_map.is_none(),
         );
-        if self.default_map_faults(comp, entity, locals, which, issues) {
+        if self.default_map_faults(comp, entity, locals, which, name, issues) {
             return ChildKind::Failed;
         }
         let aarena = Arena::Unit(self.arch);
@@ -440,7 +464,7 @@ impl<'a> Elab<'a> {
                 component: comp.name.clone(),
             };
         };
-        if self.default_map_faults(comp, entity, locals, (true, true), issues) {
+        if self.default_map_faults(comp, entity, locals, (true, true), name, issues) {
             return ChildKind::Failed;
         }
         let etree = hir::item_tree(self.db, entity);
@@ -486,6 +510,7 @@ impl<'a> Elab<'a> {
         entity: UnitSource,
         locals: &Locals,
         which: (bool, bool),
+        name: ExprId,
         issues: &mut Vec<ElabIssue>,
     ) -> bool {
         let Some(id) = resolve::unit_id(self.db, entity) else {
@@ -505,6 +530,23 @@ impl<'a> Elab<'a> {
                 continue;
             }
             for l in locals {
+                // Without formals of this kind the binding has no default
+                // map aspect of this kind (7.3.3), so nothing requires a
+                // formal for the local: it is left unconnected.
+                if formals.is_empty() {
+                    issues.push(ElabIssue {
+                        arena: l.arena,
+                        at: crate::eval::Loc::Expr(l.at),
+                        code: code::LOCAL_UNCONNECTED,
+                        severity: Severity::Warning,
+                        message: format!(
+                            "local {word} {} of component {} is left unconnected: entity {}.{} has no formal {word}s, so the binding has no default {word} map aspect (LRM 7.3.3)",
+                            l.key.name, comp.name, id.library, id.primary
+                        ),
+                        related: None,
+                    });
+                    continue;
+                }
                 let mut report = |code, message: String| {
                     issues.push(ElabIssue {
                         arena: l.arena,
@@ -584,6 +626,37 @@ impl<'a> Elab<'a> {
                             id.primary
                         ),
                     );
+                    faults = true;
+                }
+            }
+        }
+        // A formal generic type or package, or a generic subprogram without
+        // an interface subprogram default, that the default map aspect
+        // leaves unassociated has no actual, which it needs (6.5.6.2). The
+        // generic constants are checked with the header.
+        if which.0 {
+            for (d, k) in &fg {
+                let what = match etree.decl(*d).kind {
+                    DeclKind::InterfaceType => "type",
+                    DeclKind::InterfacePackage { .. } => "package",
+                    DeclKind::InterfaceSubprogram {
+                        default: hir::SubprogramDefault::None,
+                        ..
+                    } => "subprogram",
+                    _ => continue,
+                };
+                if !locals.generics.iter().any(|l| l.key.name == k.name) {
+                    issues.push(ElabIssue {
+                        arena: self.carena,
+                        at: crate::eval::Loc::Expr(name),
+                        code: code::UNASSOCIATED,
+                        severity: Severity::Error,
+                        message: format!(
+                            "generic {what} {} of entity {}.{} has no actual in the binding of the component instance and no default (LRM 6.5.6.2, 7.3.3)",
+                            k.name, id.library, id.primary
+                        ),
+                        related: None,
+                    });
                     faults = true;
                 }
             }

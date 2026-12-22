@@ -103,6 +103,13 @@ pub mod code {
     /// mode in without a default, or another port of an unconstrained
     /// subtype (LRM 6.5.6.2, 6.5.6.3).
     pub const UNASSOCIATED: &str = "DT0444";
+    /// A configuration specification that binds an instance a
+    /// configuration specification before it binds already (LRM 7.3.1).
+    pub const BOUND_TWICE: &str = "DT0447";
+    /// A local generic or port of a component left unconnected because the
+    /// bound entity has no formal of that kind, so the binding has no
+    /// default map aspect of that kind (LRM 7.3.3): a warning.
+    pub const LOCAL_UNCONNECTED: &str = "DT0448";
 }
 
 /// How an architecture is chosen for an entity named without one, where

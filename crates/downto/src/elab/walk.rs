@@ -394,7 +394,7 @@ impl<'a> Walk<'a> {
                         continue;
                     }
                     out.push(Work::Line(depth, format!("{label}: block")));
-                    self.block(inner, &cpath, depth + 1, level, carena, out);
+                    self.block(inner, &cpath, depth + 1, level, carena, out, None);
                 }
                 ChildKind::Generate { what, blocks } => {
                     if blocks.is_empty() {
@@ -403,6 +403,7 @@ impl<'a> Walk<'a> {
                             format!("{label}: {what} generate, no block"),
                         ));
                     }
+                    let mut seen = FastSet::default();
                     for g in blocks {
                         let gpath = match &g.index {
                             Some(i) => format!("{cpath}({i})"),
@@ -429,7 +430,15 @@ impl<'a> Walk<'a> {
                             depth,
                             format!("{shown}: {what} generate{alternative}"),
                         ));
-                        self.block(&g.region, &gpath, depth + 1, level, carena, out);
+                        self.block(
+                            &g.region,
+                            &gpath,
+                            depth + 1,
+                            level,
+                            carena,
+                            out,
+                            Some(&mut seen),
+                        );
                     }
                 }
                 ChildKind::Pending(kind) => {
@@ -459,10 +468,24 @@ impl<'a> Walk<'a> {
         level: usize,
         carena: Arena,
         out: &mut Vec<Work>,
+        seen: Option<&mut FastSet<ElabIssue>>,
     ) {
         self.metrics.blocks += 1;
         self.facts.push(format!("scope {path}"));
-        self.issues(path, &r.issues);
+        match seen {
+            // A fault the blocks of one generate statement share, one
+            // that does not depend on the parameter, is reported for the
+            // first block only.
+            Some(seen) => {
+                let fresh: Vec<&ElabIssue> = r
+                    .issues
+                    .iter()
+                    .filter(|i| seen.insert((*i).clone()))
+                    .collect();
+                self.issues(path, fresh);
+            }
+            None => self.issues(path, &r.issues),
+        }
         self.items(r, path, depth, out);
         self.children(r, path, depth, level, carena, out);
     }
