@@ -262,8 +262,9 @@ impl Engine<'_> {
         self.expr_issue(code, e, message);
     }
 
-    /// The generic and port maps of a component or entity instance. A
-    /// configuration instance is left to the configuration slice.
+    /// The generic and port maps of a component, entity or configuration
+    /// instance; those of a configuration instance associate the formals of
+    /// the entity at the root of its hierarchy (LRM 7.3.2.2, 11.7.1).
     pub(super) fn conc_instance(
         &mut self,
         unit: &InstantiatedUnit,
@@ -271,12 +272,9 @@ impl Engine<'_> {
         port_map: Option<&[Assoc]>,
     ) {
         let name = match unit {
-            InstantiatedUnit::Component { name, .. } | InstantiatedUnit::Entity { name, .. } => {
-                *name
-            }
-            InstantiatedUnit::Configuration(_) => {
-                return self.conc_defer(generic_map, port_map, Deferral::Association);
-            }
+            InstantiatedUnit::Component { name, .. }
+            | InstantiatedUnit::Entity { name, .. }
+            | InstantiatedUnit::Configuration(name) => *name,
         };
         let Some((arena, region)) = self.conc_interface_region(name) else {
             return self.conc_defer(generic_map, port_map, Deferral::Context);
@@ -313,9 +311,28 @@ impl Engine<'_> {
         match self.res.get(&name)? {
             Res::Def(Def::Unit(u)) => {
                 let u = *u;
-                let kind = crate::resolve::unit_id(self.db, u).map(|i| i.kind);
-                (kind == Some(crate::index::UnitKind::Entity))
-                    .then_some((Arena::Unit(u), ItemTree::ROOT))
+                match crate::resolve::unit_id(self.db, u).map(|i| i.kind)? {
+                    crate::index::UnitKind::Entity => Some((Arena::Unit(u), ItemTree::ROOT)),
+                    crate::index::UnitKind::Configuration => {
+                        let target = crate::index::context_of(self.db, self.project, u)
+                            .target
+                            .clone()?;
+                        match crate::index::lookup_unit(
+                            self.db,
+                            self.project,
+                            target.library,
+                            crate::index::Expect::Entity,
+                            target.primary,
+                            None,
+                        ) {
+                            crate::index::UnitLookup::Found(_, e) => {
+                                Some((Arena::Unit(e), ItemTree::ROOT))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
             }
             // A component seen through a package instance is left: the
             // types of its formals are those of the instance.

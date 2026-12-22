@@ -36,6 +36,20 @@ impl<'a> Show<'a> {
         }
     }
 
+    /// A range of values of the scalar subtype `of`: `1 to 3`, or one value
+    /// alone when both bounds are equal.
+    pub(super) fn range(
+        &self,
+        r: &crate::eval::subtype::Range,
+        of: &crate::eval::subtype::Scalar,
+    ) -> String {
+        let show = |n: Num| self.printer.scalar(&n.value(), &of.ty, of.kind);
+        if r.left == r.right {
+            return show(r.left);
+        }
+        format!("{} {} {}", show(r.left), r.dir.word(), show(r.right))
+    }
+
     /// A subtype as a type mark with its constraint: `natural`,
     /// `integer range 0 to 7`, `std_ulogic_vector(7 downto 0)`, with one
     /// parenthesised group per array level.

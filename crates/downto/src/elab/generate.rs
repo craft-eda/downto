@@ -92,6 +92,7 @@ impl Elab<'_> {
     /// A for generate statement (LRM 11.8, 14.5.3 a to c).
     pub(super) fn for_generate(
         &mut self,
+        label: &Name,
         region: RegionId,
         parameter: Option<DeclId>,
         stmts: &[StmtId],
@@ -129,6 +130,14 @@ impl Elab<'_> {
             Ok(s) => s,
             Err(s) => return Self::unknown(s),
         };
+        // The block configurations of the statement and the values each
+        // applies to (LRM 3.4.2).
+        let (confs, specs) = self.for_specs(label, &scalar, issues);
+        let specs = match specs {
+            super::config::ForSpecs::Known(s) => s,
+            super::config::ForSpecs::Unknown => return ChildKind::Pending("configuration"),
+        };
+        let mut reported = FastSet::default();
         let mark = super::show::Show::ty_name(&scalar.ty);
         let sub = Sub::of_scalar(base);
         let mut blocks = Vec::new();
@@ -173,7 +182,12 @@ impl Elab<'_> {
                 }],
                 ..Region::default()
             };
-            let region = self.generated_block(region, stmts, env, out);
+            let conf = if specs.is_empty() {
+                None
+            } else {
+                self.for_block_conf(label, &confs, &specs, v, &index, &mut reported, issues)
+            };
+            let region = self.generated_block(region, stmts, env, conf, out);
             blocks.push(Generated {
                 index: Some(index),
                 alternative: None,
@@ -202,13 +216,14 @@ impl Elab<'_> {
         position: usize,
         region: RegionId,
         stmts: &[StmtId],
+        conf: Option<super::config::Conf>,
     ) -> ChildKind {
         if self.budget(1).is_none() {
             return ChildKind::Failed;
         }
         let env = self.copy_env();
         let label = self.alternative_label(region);
-        let region = self.generated_block(region, stmts, env, Region::default());
+        let region = self.generated_block(region, stmts, env, conf, Region::default());
         ChildKind::Generate {
             what,
             blocks: vec![Generated {
@@ -219,10 +234,28 @@ impl Elab<'_> {
         }
     }
 
+    /// The block configuration of the block of alternative `chosen` of an
+    /// if generate statement labelled `label` (LRM 3.4.2).
+    fn if_conf(
+        &mut self,
+        label: &Name,
+        alternatives: &[(Option<ExprId>, RegionId, Vec<StmtId>)],
+        chosen: Option<usize>,
+        issues: &mut Vec<ElabIssue>,
+    ) -> Option<super::config::Conf> {
+        self.conf?;
+        let labels: Vec<Option<Name>> = alternatives
+            .iter()
+            .map(|(_, r, _)| self.alternative_label(*r))
+            .collect();
+        self.alternative_conf(label, false, &labels, chosen, issues)
+    }
+
     /// An if generate statement: the block of the first condition that is
     /// TRUE, a final `else` counting as TRUE, or none (14.5.3).
     pub(super) fn if_generate(
         &mut self,
+        label: &Name,
         alternatives: &[(Option<ExprId>, RegionId, Vec<StmtId>)],
         issues: &mut Vec<ElabIssue>,
     ) -> ChildKind {
@@ -242,12 +275,14 @@ impl Elab<'_> {
             };
             match holds {
                 Ok(true) => {
-                    return self.alternative("if", i + 1, *region, stmts);
+                    let conf = self.if_conf(label, alternatives, Some(i), issues);
+                    return self.alternative("if", i + 1, *region, stmts, conf);
                 }
                 Ok(false) => {}
                 Err(s) => return Self::unknown(s),
             }
         }
+        self.if_conf(label, alternatives, None, issues);
         ChildKind::Generate {
             what: "if",
             blocks: Vec::new(),
@@ -318,6 +353,7 @@ impl Elab<'_> {
     /// of its choices (11.8).
     pub(super) fn case_generate(
         &mut self,
+        label: &Name,
         selector: ExprId,
         alternatives: &[(Vec<Choice>, RegionId, Vec<StmtId>)],
         issues: &mut Vec<ElabIssue>,
@@ -393,8 +429,13 @@ impl Elab<'_> {
             .or(others);
         match chosen {
             Some(i) => {
+                let labels: Vec<Option<Name>> = alternatives
+                    .iter()
+                    .map(|(_, r, _)| self.alternative_label(*r))
+                    .collect();
+                let conf = self.alternative_conf(label, true, &labels, Some(i), issues);
                 let (_, region, stmts) = &alternatives[i];
-                self.alternative("case", i + 1, *region, stmts)
+                self.alternative("case", i + 1, *region, stmts, conf)
             }
             // Every value the expression can have is given by a choice
             // (11.8), so a value that none gives is an error whether or not

@@ -4,8 +4,9 @@
 //! declarative part.
 use super::code;
 use super::engine::Engine;
+use super::engine::Want;
 use super::model::Issue;
-use crate::hir::{DeclData, DeclId, DeclKind, Instances, ItemTree, RegionId};
+use crate::hir::{DeclData, DeclId, DeclKind, Instances, ItemTree, RegionData, RegionId};
 use crate::resolve::{DeclKey, Def, Res};
 use std::collections::HashMap;
 
@@ -54,6 +55,50 @@ impl Engine<'_> {
                     last.insert((region, k), "others");
                 }
                 Instances::List(_) => {}
+            }
+        }
+    }
+}
+
+impl Engine<'_> {
+    /// The generate specification of each block configuration of a
+    /// configuration declaration whose block specification names a for
+    /// generate statement: a discrete range or an expression of the type of
+    /// the generate parameter (LRM 3.4.2). Elaboration evaluates it to find
+    /// the blocks the block configuration applies to. Other generate
+    /// specifications are alternative labels, which name resolution binds,
+    /// or are of a form elaboration reports.
+    pub(super) fn cfg_generate_specs(&mut self, tree: &ItemTree) {
+        let super::engine::Src::Unit(src) = &self.src else {
+            return;
+        };
+        let src = src.clone();
+        for i in 0..tree.regions.len() {
+            let r = RegionId(i as u32);
+            let Some(RegionData::BlockConfiguration { index: Some(e) }) = src.regions.get(i) else {
+                continue;
+            };
+            let e = *e;
+            let Some(k) = crate::resolve::generate_parameter(self.db, self.project, self.arena, r)
+            else {
+                continue;
+            };
+            let base = match crate::ty::decl_type(self.db, self.project, &k) {
+                crate::ty::DeclTy::Object(s) if !self.unknown(&s.base) => Some(s.base.clone()),
+                _ => None,
+            };
+            self.place = (
+                crate::resolve::ScopeId {
+                    arena: self.arena,
+                    region: r,
+                },
+                crate::resolve::Pos::END,
+            );
+            if self.is_range(e) {
+                self.range(e, base);
+            } else {
+                let w = base.map_or(Want::Unknown, Want::Ty);
+                self.check(e, &w);
             }
         }
     }

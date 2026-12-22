@@ -32,6 +32,7 @@
 //! decide between them in the types stage. Positions become byte ranges only
 //! in [`report`].
 pub use data::instantiated_query;
+mod bound;
 mod data;
 mod imports;
 mod report;
@@ -40,6 +41,7 @@ mod table;
 mod visible;
 mod walk;
 
+pub(crate) use bound::{default_entity, generate_parameter};
 pub use data::{instance_target, unit_id};
 pub(crate) use imports::imports_before;
 pub use imports::{

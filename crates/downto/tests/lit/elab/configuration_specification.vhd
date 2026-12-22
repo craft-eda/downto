@@ -3,8 +3,9 @@
 -- those no earlier specification names (LRM 7.3.1, 14.4.3.3): to an
 -- entity and architecture, with its own maps whose actuals name the
 -- component's locals; to nothing (open), leaving the instance unbound; or
--- to a configuration, which a later slice elaborates. An instance whose
--- binding has no map takes the default maps (LRM 7.3.3).
+-- through a configuration, to the entity and architecture it configures
+-- (LRM 7.3.2.2). An instance whose binding has no map takes the default
+-- maps (LRM 7.3.3).
 -- RUN: downto elab --top work.top t.vhd | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal s : bit
@@ -22,7 +23,10 @@
 -- CHECK-NEXT:     port din : in bit
 -- CHECK-NEXT:     port dout : out bit
 -- CHECK-NEXT:   u3: unbound [component leaf]
--- CHECK-NEXT:   u4: pending configuration
+-- CHECK-NEXT:   u4: work.leaf(a) [component leaf] [configuration leaf_cfg]
+-- CHECK-NEXT:     generic w : positive = 2
+-- CHECK-NEXT:     port d : in bit
+-- CHECK-NEXT:     port q : out bit
 -- CHECK-NEXT:   u5: work.leaf(a) [component leaf]
 -- CHECK-NEXT:     generic w : positive = 2
 -- CHECK-NEXT:     port d : in bit

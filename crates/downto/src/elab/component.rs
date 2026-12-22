@@ -17,7 +17,8 @@
 //! `open`. A local of a kind the entity has no formals of is unconnected.
 //! A configuration specification that binds a label already bound is an
 //! error of its elaboration (7.3.1).
-use super::block::{ChildKind, Elab, component_of};
+use super::block::{ChildKind, Elab, Through, component_of};
+use super::config::{CompItem, Conf};
 use super::header::{self, Actuals, Local, Locals, Slot};
 use super::{ElabIssue, code};
 use crate::base::Name;
@@ -27,8 +28,8 @@ use crate::hir::{
     self, DeclData, DeclId, DeclKind, EntityAspect, EntryKind, ExprId, ItemTree, ListKind, Mode,
     RegionId, Src,
 };
-use crate::index::{self, Expect, UnitKind, UnitLookup, UnitSource};
-use crate::resolve::{self, Arena, DeclKey, Def, Res};
+use crate::index::UnitSource;
+use crate::resolve::{self, Arena, DeclKey, Def, Frame, Pos, Res};
 use crate::ty::{DeclTy, Ty};
 use std::rc::Rc;
 
@@ -75,9 +76,60 @@ fn mode_allows(formal: Mode, local: Mode) -> bool {
     }
 }
 
-/// A configuration specification that applies to an instance.
+/// A binding indication and the unit that holds it: the architecture, for
+/// a configuration specification, or a configuration declaration, for a
+/// component configuration.
 struct Spec {
     binding: hir::Binding,
+    unit: UnitSource,
+}
+
+/// The component configuration that applies to an instance (LRM 3.4.3).
+struct Cc {
+    /// The block configuration that holds it.
+    conf: Conf,
+    item: CompItem,
+}
+
+impl Cc {
+    /// The block configuration nested in it.
+    fn block(&self) -> Option<Conf> {
+        self.item.block.map(|region| Conf {
+            unit: self.conf.unit,
+            region,
+        })
+    }
+
+    fn issue(&self, code: &'static str, message: String) -> ElabIssue {
+        ElabIssue {
+            arena: Arena::Unit(self.conf.unit),
+            at: crate::eval::Loc::Region(self.item.region),
+            code,
+            severity: Severity::Error,
+            message,
+            related: None,
+        }
+    }
+}
+
+/// The form of an entity aspect, for the comparison of an incremental
+/// binding indication with the primary one (LRM 7.3.2.1).
+#[derive(PartialEq, Eq)]
+enum Form {
+    Entity(UnitSource, Option<Name>),
+    Configuration(UnitSource),
+    Open,
+    Unknown,
+}
+
+/// The instance being bound: its label, component, locals, the name of
+/// its component and the component configuration that applies to it.
+struct InstanceAt<'x> {
+    label: &'x Name,
+    comp: &'x DeclKey,
+    locals: &'x Locals,
+    name: ExprId,
+    cc: Option<&'x Cc>,
 }
 
 impl<'a> Elab<'a> {
@@ -98,10 +150,52 @@ impl<'a> Elab<'a> {
         let Some(locals) = self.locals(&comp, name, generic_map, port_map, issues) else {
             return ChildKind::Failed;
         };
-        let bound = match self.specification(label, &comp, region, issues) {
-            Ok(Some(spec)) => self.explicit(&comp, &spec, &locals, name, issues),
-            Ok(None) => self.default_binding(&comp, &locals, name, issues),
-            Err(()) => ChildKind::Failed,
+        let primary = match self.specification(label, &comp, region, issues) {
+            Ok(s) => s,
+            Err(()) => return ChildKind::Failed,
+        };
+        // The component configuration of the instance, whose binding
+        // indication implies a configuration specification elaborated after
+        // those of the block (LRM 3.4.3, 14.5.2).
+        let cc = self
+            .comp_conf(label, &comp, primary.is_some(), issues)
+            .map(|(unit, item)| Cc {
+                conf: Conf {
+                    unit,
+                    region: item.region,
+                },
+                item,
+            });
+        let implied = cc.as_ref().and_then(|c| {
+            c.item.binding.clone().map(|binding| Spec {
+                binding,
+                unit: c.conf.unit,
+            })
+        });
+        let at = InstanceAt {
+            label,
+            comp: &comp,
+            locals: &locals,
+            name,
+            cc: cc.as_ref(),
+        };
+        let bound = match (primary, implied) {
+            (Some(p), Some(inc)) => self.incremental(&at, &p, &inc, issues),
+            (Some(p), None) => self.explicit(&at, &p, None, issues),
+            (None, Some(b)) if b.binding.aspect.is_none() => {
+                if let Some(c) = &cc {
+                    issues.push(c.issue(
+                        code::BINDING_CONFLICT,
+                        format!(
+                            "the binding indication of this component configuration has no entity aspect, and no configuration specification binds instance {label} of component {} (LRM 7.3.2.1)",
+                            comp.name
+                        ),
+                    ));
+                }
+                ChildKind::Failed
+            }
+            (None, Some(b)) => self.explicit(&at, &b, None, issues),
+            (None, None) => self.default_binding(&at, issues),
         };
         // A local generic without a value, after an error reported for it,
         // stops the instance as a failed generic stops an entity instance:
@@ -316,85 +410,392 @@ impl<'a> Elab<'a> {
             }
             first = Some(Spec {
                 binding: binding.clone(),
+                unit: self.arch,
             });
         }
         Ok(first)
     }
 
-    /// The instance bound as an explicit binding indication says (LRM
-    /// 7.3.2): its entity aspect, and its maps, or the default maps for
-    /// those it lacks (7.3.3).
-    fn explicit(
+    /// The library unit the name `e` of an entity aspect in `unit` denotes.
+    fn aspect_unit(&mut self, unit: UnitSource, e: ExprId) -> Option<UnitSource> {
+        let r = if unit == self.arch {
+            self.unit_res.get(&e).cloned()
+        } else {
+            self.conf_unit(unit).res.get(&e).cloned()
+        };
+        match r {
+            Some(Res::Def(Def::Unit(u))) => Some(u),
+            _ => None,
+        }
+    }
+
+    /// The form of the entity aspect of `spec`.
+    fn form_of(&mut self, spec: &Spec) -> Form {
+        match &spec.binding.aspect {
+            Some(EntityAspect::Entity { name, architecture }) => self
+                .aspect_unit(spec.unit, *name)
+                .map_or(Form::Unknown, |u| Form::Entity(u, architecture.clone())),
+            Some(EntityAspect::Configuration(e)) => self
+                .aspect_unit(spec.unit, *e)
+                .map_or(Form::Unknown, Form::Configuration),
+            Some(EntityAspect::Open) => Form::Open,
+            None => Form::Unknown,
+        }
+    }
+
+    /// An entity aspect of the form `form`, as a message names it.
+    fn form_text(&self, form: &Form) -> String {
+        let unit = |u: UnitSource| {
+            resolve::unit_id(self.db, u).map_or_else(
+                || "?".to_owned(),
+                |i| format!("{}.{}", i.library, i.primary),
+            )
+        };
+        match form {
+            Form::Entity(u, Some(a)) => format!("entity {}({a})", unit(*u)),
+            Form::Entity(u, None) => format!("entity {}", unit(*u)),
+            Form::Configuration(u) => format!("configuration {}", unit(*u)),
+            Form::Open => "open".to_owned(),
+            Form::Unknown => "?".to_owned(),
+        }
+    }
+
+    /// The association of `formals` with the map `map` of a binding
+    /// indication of `unit`.
+    fn bind_slots(
         &mut self,
-        comp: &DeclKey,
-        spec: &Spec,
-        locals: &Locals,
-        name: ExprId,
+        unit: UnitSource,
+        formals: &[(DeclId, DeclKey)],
+        map: &[hir::Assoc],
+        locals: &[Local],
+    ) -> Vec<Slot> {
+        if unit == self.arch {
+            header::associate(
+                &self.data.exprs,
+                &self.unit_res,
+                formals,
+                Some(map),
+                Some(locals),
+            )
+        } else {
+            let cu = self.conf_unit(unit);
+            header::associate(&cu.data.exprs, &cu.res, formals, Some(map), Some(locals))
+        }
+    }
+
+    /// Whether the component configuration `cc`, which holds a block
+    /// configuration, binds the instance to the design entity of `entity`
+    /// as it binds the instances before it (LRM 3.4.3).
+    fn same_entity(
+        &mut self,
+        cc: &Cc,
+        at: &InstanceAt<'_>,
+        entity: UnitSource,
+        issues: &mut Vec<ElabIssue>,
+    ) -> bool {
+        match self.cc_bound.get(&cc.conf) {
+            Some(&first) if first != entity => {
+                let name = |u: UnitSource| {
+                    resolve::unit_id(self.db, u).map_or_else(
+                        || "?".to_owned(),
+                        |i| format!("{}.{}", i.library, i.primary),
+                    )
+                };
+                issues.push(cc.issue(
+                    code::NOT_FULLY_BOUND,
+                    format!(
+                        "this component configuration holds a block configuration, so it binds all its instances to one design entity, but instance {} of component {} is bound to entity {} and an instance before it to entity {} (LRM 3.4.3)",
+                        at.label,
+                        at.comp.name,
+                        name(entity),
+                        name(first)
+                    ),
+                ));
+                false
+            }
+            Some(_) => true,
+            None => {
+                self.cc_bound.insert(cc.conf, entity);
+                true
+            }
+        }
+    }
+
+    /// The instance bound by a configuration specification `primary` and,
+    /// incrementally, by the binding indication `inc` of a component
+    /// configuration (LRM 7.3.2.1): an entity aspect in `inc` names the
+    /// same entity and architecture, or the same configuration, as that of
+    /// `primary`, unless `primary` is `open`: a deferred binding, which an
+    /// entity aspect in `inc` completes.
+    fn incremental(
+        &mut self,
+        at: &InstanceAt<'_>,
+        primary: &Spec,
+        inc: &Spec,
         issues: &mut Vec<ElabIssue>,
     ) -> ChildKind {
-        let (entity, architecture, at) = match &spec.binding.aspect {
+        let Some(cc) = at.cc else {
+            return ChildKind::Failed;
+        };
+        let pform = self.form_of(primary);
+        // A binding deferred by `open` (7.3.2.2) is completed by an entity
+        // aspect of the component configuration, which the rules for the
+        // first two forms do not constrain.
+        if pform == Form::Open && inc.binding.aspect.is_some() {
+            return self.explicit(at, inc, None, issues);
+        }
+        if pform == Form::Open {
+            issues.push(cc.issue(
+                code::BINDING_CONFLICT,
+                format!(
+                    "a configuration specification binds instance {} of component {} to open, so the binding indication of this component configuration cannot bind it incrementally (LRM 7.3.2.1)",
+                    at.label, at.comp.name
+                ),
+            ));
+            return ChildKind::Failed;
+        }
+        if inc.binding.aspect.is_some() {
+            let iform = self.form_of(inc);
+            // An entity aspect name resolution reported is not compared.
+            let conforms = pform == Form::Unknown || iform == Form::Unknown || pform == iform;
+            if !conforms {
+                issues.push(cc.issue(
+                    code::BINDING_CONFLICT,
+                    format!(
+                        "the entity aspect of this component configuration is {}, but the configuration specification that binds instance {} of component {} has {}; an incremental binding indication names the same entity and architecture, or the same configuration (LRM 7.3.2.1)",
+                        self.form_text(&iform),
+                        at.label,
+                        at.comp.name,
+                        self.form_text(&pform)
+                    ),
+                ));
+                return ChildKind::Failed;
+            }
+        }
+        self.explicit(at, primary, Some(inc), issues)
+    }
+
+    /// The instance bound as the explicit binding indication `spec` says
+    /// (LRM 7.3.2): its entity aspect, and its maps, or the default maps
+    /// for those it lacks (7.3.3); then the maps of the incremental binding
+    /// indication `inc`, which rebind generics and bind ports `spec` leaves
+    /// open (7.3.2.1).
+    fn explicit(
+        &mut self,
+        at: &InstanceAt<'_>,
+        spec: &Spec,
+        inc: Option<&Spec>,
+        issues: &mut Vec<ElabIssue>,
+    ) -> ChildKind {
+        let comp = at.comp;
+        let locals = at.locals;
+        let nested = at.cc.and_then(Cc::block);
+        let (entity, architecture, aspect_at, configuration, conf) = match &spec.binding.aspect {
             Some(EntityAspect::Entity {
                 name: e,
                 architecture,
             }) => {
-                let Some(Res::Def(Def::Unit(u))) = self.unit_res.get(e) else {
+                let Some(u) = self.aspect_unit(spec.unit, *e) else {
                     return ChildKind::Failed;
                 };
-                (*u, architecture.clone(), *e)
+                (u, architecture.clone(), *e, None, nested)
             }
             Some(EntityAspect::Open) => {
+                if let Some(cc) = at.cc
+                    && nested.is_some()
+                {
+                    issues.push(cc.issue(
+                        code::NOT_FULLY_BOUND,
+                        format!(
+                            "instance {} of component {} is bound to open, so it is not fully bound, as the block configuration of this component configuration requires (LRM 3.4.2, 7.3.2.2)",
+                            at.label, comp.name
+                        ),
+                    ));
+                }
                 return ChildKind::Unbound {
                     component: comp.name.clone(),
                 };
             }
-            Some(EntityAspect::Configuration(_)) => return ChildKind::Pending("configuration"),
+            Some(EntityAspect::Configuration(e)) => {
+                let Some(cfg) = self.aspect_unit(spec.unit, *e) else {
+                    return ChildKind::Failed;
+                };
+                if let Some(cc) = at.cc
+                    && nested.is_some()
+                {
+                    issues.push(cc.issue(
+                        code::NOT_FULLY_BOUND,
+                        format!(
+                            "instance {} of component {} is bound through a configuration, so it is not fully bound, as the block configuration of this component configuration requires (LRM 3.4.2, 7.3.2.2)",
+                            at.label, comp.name
+                        ),
+                    ));
+                    return ChildKind::Failed;
+                }
+                let Some(c) = super::config::configured(self.db, self.project, cfg) else {
+                    return ChildKind::Failed;
+                };
+                let name = resolve::unit_id(self.db, cfg).map(|i| i.primary);
+                (c.entity, c.arch, *e, name, c.conf)
+            }
             // A configuration specification needs an entity aspect
             // (7.3.2.1), which typing reports; the instance has no binding.
             None => return ChildKind::Failed,
         };
+        if let Some(cc) = at.cc
+            && nested.is_some()
+            && !self.same_entity(cc, at, entity, issues)
+        {
+            return ChildKind::Failed;
+        }
         // A binding without a map takes the default one, with its checks
         // (7.3.3).
         let which = (
             spec.binding.generic_map.is_none(),
             spec.binding.port_map.is_none(),
         );
-        if self.default_map_faults(comp, entity, locals, which, name, issues) {
+        if self.default_map_faults(comp, entity, locals, which, at.name, issues) {
             return ChildKind::Failed;
         }
-        let aarena = Arena::Unit(self.arch);
-        let data = self.data.clone();
+        let etree = hir::item_tree(self.db, entity);
+        let (file, ast, key) = crate::infer::split(Arena::Unit(entity));
+        let etable = resolve::table_query(self.db, file, ast, key);
+        let fg = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Generic);
+        let fp = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Port);
+        let mut generics = match &spec.binding.generic_map {
+            Some(m) => self.bind_slots(spec.unit, &fg, m, &locals.generics),
+            None => by_name(&fg, &locals.generics),
+        };
+        let mut ports = match &spec.binding.port_map {
+            Some(m) => self.bind_slots(spec.unit, &fp, m, &locals.ports),
+            None => by_name(&fp, &locals.ports),
+        };
+        if let (Some(inc), Some(cc)) = (inc, at.cc) {
+            if let Some(m) = &inc.binding.generic_map {
+                let s = self.bind_slots(inc.unit, &fg, m, &locals.generics);
+                for (j, x) in s.into_iter().enumerate() {
+                    if !matches!(x, Slot::Open) {
+                        generics[j] = x;
+                    }
+                }
+            }
+            if let Some(m) = &inc.binding.port_map {
+                let s = self.bind_slots(inc.unit, &fp, m, &locals.ports);
+                let mut rebound = false;
+                for (j, x) in s.into_iter().enumerate() {
+                    if matches!(x, Slot::Open) {
+                        continue;
+                    }
+                    if matches!(ports[j], Slot::Open) {
+                        ports[j] = x;
+                        continue;
+                    }
+                    issues.push(cc.issue(
+                        code::PORT_REBOUND,
+                        format!(
+                            "the port map of this component configuration associates port {} of the bound entity, which the configuration specification that binds instance {} of component {} associates already (LRM 7.3.2.1)",
+                            fp[j].1.name, at.label, comp.name
+                        ),
+                    ));
+                    rebound = true;
+                }
+                if rebound {
+                    return ChildKind::Failed;
+                }
+            }
+        }
         self.bind_entity(
             entity,
             architecture.as_ref(),
-            (aarena, at),
-            Some(comp.name.clone()),
+            (Arena::Unit(spec.unit), aspect_at),
+            Through {
+                component: Some(comp.name.clone()),
+                configuration,
+                conf,
+            },
             issues,
             |el, ev, issues| {
-                let etree = hir::item_tree(el.db, entity);
-                let (file, ast, key) = crate::infer::split(Arena::Unit(entity));
-                let etable = resolve::table_query(el.db, file, ast, key);
-                let fg = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Generic);
-                let fp = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Port);
-                let generics = match &spec.binding.generic_map {
-                    Some(m) => header::associate(
-                        &data.exprs,
-                        &el.unit_res,
-                        &fg,
-                        Some(m),
-                        Some(&locals.generics),
+                header::elaborate(
+                    el.db,
+                    el.project,
+                    ev,
+                    entity,
+                    ItemTree::ROOT,
+                    Actuals::Bound {
+                        locals,
+                        generics,
+                        ports,
+                    },
+                    issues,
+                )
+            },
+        )
+    }
+
+    /// The instance bound by the default binding indication (LRM 7.3.3),
+    /// whose visibility checks are made at the component configuration
+    /// that lacks a binding indication, or else at the instance.
+    fn default_binding(&mut self, at: &InstanceAt<'_>, issues: &mut Vec<ElabIssue>) -> ChildKind {
+        let comp = at.comp;
+        let locals = at.locals;
+        let nested = at.cc.and_then(Cc::block);
+        let entity = match at.cc {
+            Some(cc) => resolve::default_entity(
+                self.db,
+                self.project,
+                Some(Frame::new(
+                    Arena::Unit(cc.conf.unit),
+                    cc.item.region,
+                    Pos::END,
+                )),
+                comp,
+            ),
+            None => self.visible_entity(at.name, comp),
+        };
+        let Some(entity) = entity else {
+            if let Some(cc) = at.cc
+                && nested.is_some()
+            {
+                issues.push(cc.issue(
+                    code::NOT_FULLY_BOUND,
+                    format!(
+                        "no entity declaration named {} is visible, so the default binding of instance {} is open and it is not fully bound, as the block configuration of this component configuration requires (LRM 3.4.2, 7.3.3)",
+                        comp.name, at.label
                     ),
-                    None => by_name(&fg, &locals.generics),
-                };
-                let ports = match &spec.binding.port_map {
-                    Some(m) => header::associate(
-                        &data.exprs,
-                        &el.unit_res,
-                        &fp,
-                        Some(m),
-                        Some(&locals.ports),
-                    ),
-                    None => by_name(&fp, &locals.ports),
-                };
+                ));
+            }
+            return ChildKind::Unbound {
+                component: comp.name.clone(),
+            };
+        };
+        if let Some(cc) = at.cc
+            && nested.is_some()
+            && !self.same_entity(cc, at, entity, issues)
+        {
+            return ChildKind::Failed;
+        }
+        if self.default_map_faults(comp, entity, locals, (true, true), at.name, issues) {
+            return ChildKind::Failed;
+        }
+        let etree = hir::item_tree(self.db, entity);
+        let (file, ast, key) = crate::infer::split(Arena::Unit(entity));
+        let etable = resolve::table_query(self.db, file, ast, key);
+        let fg = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Generic);
+        let fp = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Port);
+        let generics = by_name(&fg, &locals.generics);
+        let ports = by_name(&fp, &locals.ports);
+        let carena = self.carena;
+        self.bind_entity(
+            entity,
+            None,
+            (carena, at.name),
+            Through {
+                component: Some(comp.name.clone()),
+                configuration: None,
+                conf: nested,
+            },
+            issues,
+            |el, ev, issues| {
                 header::elaborate(
                     el.db,
                     el.project,
@@ -415,107 +816,8 @@ impl<'a> Elab<'a> {
     /// The entity declaration of the default binding indication of an
     /// instance of `comp` whose name is `name` (LRM 7.3.3 a to c).
     fn visible_entity(&self, name: ExprId, comp: &DeclKey) -> Option<UnitSource> {
-        let db = self.db;
-        let is_entity = |d: &Def| match d {
-            Def::Unit(u) => resolve::unit_id(db, *u).is_some_and(|i| i.kind == UnitKind::Entity),
-            _ => false,
-        };
-        let cname = comp.name.clone();
-        if let Some(f) = self.frames.get(&name).copied() {
-            let v = resolve::resolve_name_query(db, self.project, f.scope, f.pos, cname.clone());
-            let seen: Vec<&Def> = v.direct.iter().chain(&v.via_use).collect();
-            // a) An entity of the name directly visible at the instance.
-            let direct: Vec<&Def> = seen.iter().copied().filter(|d| is_entity(d)).collect();
-            if let [Def::Unit(u)] = direct.as_slice() {
-                return Some(*u);
-            }
-            // b) One the component declaration hides: made potentially
-            // visible by a use clause, with no other declaration of the
-            // name, and so directly visible without the component.
-            let hides = seen.iter().any(|d| matches!(d, Def::Decl(k) if k == comp));
-            if hides {
-                let mut found: Vec<Def> = Vec::new();
-                let mut other = false;
-                for fr in resolve::chain(db, self.project, f) {
-                    let n = resolve::imports_before(db, fr.scope, fr.pos);
-                    let root = fr.scope.region == ItemTree::ROOT
-                        && matches!(fr.scope.arena, Arena::Unit(_));
-                    if n == 0 && !root {
-                        continue;
-                    }
-                    let imported =
-                        resolve::imported_query(db, self.project, fr.scope, n, cname.clone());
-                    for d in imported.plain() {
-                        if is_entity(d) {
-                            if !found.contains(d) {
-                                found.push(d.clone());
-                            }
-                        } else if !matches!(d, Def::Decl(k) if matches!(decl_kind(db, k), Some(DeclKind::Component)))
-                        {
-                            other = true;
-                        }
-                    }
-                }
-                if !other && let [Def::Unit(u)] = found.as_slice() {
-                    return Some(*u);
-                }
-            }
-        }
-        // c) The entity of the name in the library of the design unit that
-        // declares the component.
-        let library = resolve::unit_id(db, comp.arena.unit())?.library;
-        match index::lookup_unit(db, self.project, library, Expect::Primary, cname, None) {
-            UnitLookup::Found(id, src) if id.kind == UnitKind::Entity => Some(src),
-            _ => None,
-        }
-    }
-
-    /// The instance bound by the default binding indication (LRM 7.3.3).
-    fn default_binding(
-        &mut self,
-        comp: &DeclKey,
-        locals: &Locals,
-        name: ExprId,
-        issues: &mut Vec<ElabIssue>,
-    ) -> ChildKind {
-        let Some(entity) = self.visible_entity(name, comp) else {
-            return ChildKind::Unbound {
-                component: comp.name.clone(),
-            };
-        };
-        if self.default_map_faults(comp, entity, locals, (true, true), name, issues) {
-            return ChildKind::Failed;
-        }
-        let etree = hir::item_tree(self.db, entity);
-        let (file, ast, key) = crate::infer::split(Arena::Unit(entity));
-        let etable = resolve::table_query(self.db, file, ast, key);
-        let fg = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Generic);
-        let fp = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Port);
-        let at = (self.carena, name);
-        let generics = by_name(&fg, &locals.generics);
-        let ports = by_name(&fp, &locals.ports);
-        self.bind_entity(
-            entity,
-            None,
-            at,
-            Some(comp.name.clone()),
-            issues,
-            |el, ev, issues| {
-                header::elaborate(
-                    el.db,
-                    el.project,
-                    ev,
-                    entity,
-                    ItemTree::ROOT,
-                    Actuals::Bound {
-                        locals,
-                        generics,
-                        ports,
-                    },
-                    issues,
-                )
-            },
-        )
+        let at = self.frames.get(&name).copied();
+        resolve::default_entity(self.db, self.project, at, comp)
     }
 
     /// The checks of the default map aspects of a binding of an instance of

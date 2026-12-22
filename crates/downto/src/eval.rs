@@ -171,11 +171,14 @@ pub enum DeclVal {
     Deferred(Why),
 }
 
-/// A place in an arena: an expression, or a statement of a body.
+/// A place in an arena: an expression, a statement of a body, or a
+/// configuration item of a configuration declaration, at its block or
+/// component specification, where elaboration reports a fault of the item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Loc {
     Expr(ExprId),
     Stmt(StmtId),
+    Region(crate::hir::RegionId),
 }
 
 /// An offset-free diagnostic of static evaluation, at an expression of the

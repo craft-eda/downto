@@ -176,6 +176,44 @@ fn root_formal(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option<
     None
 }
 
+/// The formal of `formals` whose simple name a formal part left to
+/// elaboration names, and whether it names it as a whole: the formal part
+/// of an incremental binding indication (LRM 7.3.2.1).
+fn deferred_formal(
+    exprs: &[Expr],
+    res: &FastMap<ExprId, Res>,
+    formals: &[(DeclId, DeclKey)],
+    f: ExprId,
+) -> Option<(usize, bool)> {
+    let mut e = f;
+    for _ in 0..64 {
+        match exprs.get(e.0 as usize)? {
+            Expr::Name(n) => {
+                if !matches!(res.get(&e), Some(Res::Formal(None))) {
+                    return None;
+                }
+                let j = formals.iter().position(|(_, k)| &k.name == n)?;
+                return Some((j, e == f));
+            }
+            Expr::Apply { prefix, args } => {
+                // `f(formal)`: a conversion of the formal.
+                if let [a] = args.as_slice()
+                    && a.formal.is_none()
+                    && let Actual::Expr(x) = a.actual
+                    && matches!(res.get(&x), Some(Res::Formal(None)))
+                {
+                    e = x;
+                    continue;
+                }
+                e = *prefix;
+            }
+            Expr::Selected { prefix, .. } => e = *prefix,
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// The association of each formal with the map, by position or by name
 /// (LRM 6.5.7.1). A fault in the map was reported by typing; a formal it
 /// touches is left unknown. With `local`, an actual that names one of
@@ -207,6 +245,11 @@ pub(super) fn associate(
             None => (i < formals.len()).then_some((i, true)),
             Some(f) => match whole_formal(exprs, res, f) {
                 Some(k) => index.get(&k).map(|&j| (j, true)),
+                // The formals of an incremental binding indication are
+                // those of the primary binding, which name resolution
+                // leaves to elaboration (LRM 7.3.2.1): a simple name
+                // names the formal of that name.
+                None if locals.is_some() => deferred_formal(exprs, res, formals, f),
                 None => root_formal(exprs, res, f)
                     .and_then(|k| index.get(&k).copied())
                     .map(|j| (j, false)),

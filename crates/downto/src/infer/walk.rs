@@ -41,6 +41,7 @@ impl Engine<'_> {
         }
         self.declaration_rules(tree);
         self.configuration_rules(tree);
+        self.cfg_generate_specs(tree);
         self.prot_rules(tree, types);
     }
 

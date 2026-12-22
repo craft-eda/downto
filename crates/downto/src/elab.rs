@@ -39,6 +39,7 @@
 //! whose headers it changes.
 mod block;
 mod component;
+mod config;
 mod generate;
 mod header;
 mod show;
@@ -116,6 +117,27 @@ pub mod code {
     /// The closing report of the limit reports withheld beyond the most
     /// one elaboration makes.
     pub const WITHHELD: &str = "DT0447";
+    /// A second configuration item for the same block or the same
+    /// component instance within one block configuration (LRM 3.4.2,
+    /// 3.4.3).
+    pub const CONFIGURED_TWICE: &str = "DT0448";
+    /// A generate specification whose value or range does not belong to
+    /// the range of the generate parameter (LRM 3.4.2).
+    pub const GENERATE_VALUE: &str = "DT0449";
+    /// A generate specification of the wrong form for the generate
+    /// statement, or one missing where it is required (LRM 3.4.2).
+    pub const GENERATE_SPECIFICATION: &str = "DT0454";
+    /// A binding indication of a component configuration that conflicts
+    /// with the primary binding of the instance, or lacks the entity aspect
+    /// no configuration specification supplies (LRM 7.3.2.1).
+    pub const BINDING_CONFLICT: &str = "DT0455";
+    /// An incremental port map aspect that associates a formal port the
+    /// primary binding indication associates already (LRM 7.3.2.1).
+    pub const PORT_REBOUND: &str = "DT0456";
+    /// A block configuration in a component configuration whose instances
+    /// are not fully bound, not all bound to one design entity, or bound to
+    /// another architecture than the one it names (LRM 3.4.2, 3.4.3).
+    pub const NOT_FULLY_BOUND: &str = "DT0457";
 }
 
 /// How an architecture is chosen for an entity named without one, where
@@ -205,8 +227,8 @@ pub struct ElabReport {
 /// The library unit an elaboration starts from.
 enum Root {
     Entity(UnitSource),
-    /// A configuration: elaborated by a later slice.
-    Configuration(Name),
+    /// A configuration declaration (LRM 3.4.1).
+    Configuration(UnitSource),
 }
 
 fn root_unit(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<Root, String> {
@@ -214,8 +236,8 @@ fn root_unit(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<Root, S
     let unit = Name::new(&req.unit);
     match index::lookup_unit(db, project, lib, Expect::Primary, unit.clone(), None) {
         UnitLookup::Found(id, src) if id.kind == UnitKind::Entity => Ok(Root::Entity(src)),
-        UnitLookup::Found(id, _) if id.kind == UnitKind::Configuration => {
-            Ok(Root::Configuration(unit))
+        UnitLookup::Found(id, src) if id.kind == UnitKind::Configuration => {
+            Ok(Root::Configuration(src))
         }
         UnitLookup::Found(..) | UnitLookup::WrongKind(_) => Err(format!(
             "{}.{} is neither an entity nor a configuration",
@@ -238,7 +260,7 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     let mut walk = walk::Walk::new(db, project, req);
     match root {
         Root::Entity(entity) => walk.root(entity)?,
-        Root::Configuration(name) => walk.pending_root(&name),
+        Root::Configuration(unit) => walk.configuration_root(unit)?,
     }
     let mut out = walk.finish();
     let mut all = eval.exprs.types.diagnostics.clone();
@@ -290,6 +312,7 @@ impl ElabIssue {
         let node = match self.at {
             eval::Loc::Expr(x) => map.expr_node(x),
             eval::Loc::Stmt(s) => map.stmt_node(s),
+            eval::Loc::Region(r) => region_node(db, unit, r),
         };
         let range = node.map_or(0..0, |(s, e, _)| s..e);
         let mut d = Diagnostic::error(
@@ -306,6 +329,7 @@ impl ElabIssue {
             let node = match loc {
                 eval::Loc::Expr(x) => m.expr_node(x),
                 eval::Loc::Stmt(s) => m.stmt_node(s),
+                eval::Loc::Region(r) => region_node(db, at.unit(), r),
             };
             if let Some((s, e, _)) = node {
                 d.related.push((
@@ -324,6 +348,32 @@ impl ElabIssue {
         }
         (unit.file.path(db), d)
     }
+}
+
+/// The block or component specification of the configuration item whose
+/// region is `r` in `unit`, where a fault of the item is reported.
+fn region_node(
+    db: &dyn Db,
+    unit: index::UnitSource,
+    r: crate::hir::RegionId,
+) -> Option<(usize, usize, crate::syntax::SyntaxKind)> {
+    use crate::syntax::SyntaxKind as K;
+    let tree = crate::hir::item_tree(db, unit);
+    let ast = match &tree.regions.get(r.0 as usize)?.owner {
+        crate::hir::Owner::BlockConfiguration { ast, .. }
+        | crate::hir::Owner::ComponentConfiguration { ast, .. } => *ast,
+        _ => return None,
+    };
+    let parsed = crate::db::parse(db, unit.file);
+    let node = index::ast_id_map(db, unit.file)
+        .ptr(ast)?
+        .to_node(&parsed.tree)?;
+    let spec = node
+        .children()
+        .find(|n| matches!(n.kind(), K::BlockSpecification | K::ComponentSpecification))
+        .unwrap_or_else(|| node.clone());
+    let range = spec.text_range();
+    Some((range.start, range.end, spec.kind()))
 }
 
 fn source_map(db: &dyn Db, arena: Arena) -> Arc<crate::hir::SourceMap> {

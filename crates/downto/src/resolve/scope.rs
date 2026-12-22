@@ -371,17 +371,43 @@ pub(crate) fn configured(db: &dyn Db, project: Project, scope: ScopeId) -> Optio
             };
             label_region(db, outer, &name, index.as_ref())
         }
-        Owner::ComponentConfiguration { .. } => {
+        Owner::ComponentConfiguration { instances, .. } => {
             let ex = exprs(db, scope.arena);
-            let RegionData::ComponentConfiguration {
-                binding: Some(binding),
-                ..
-            } = ex.region(parent)
+            let RegionData::ComponentConfiguration { component, binding } = ex.region(parent)
             else {
                 return None;
             };
-            let Some(EntityAspect::Entity { name: e, .. }) = binding.aspect.as_ref() else {
-                return None;
+            let e = match binding.as_ref().and_then(|b| b.aspect.as_ref()) {
+                Some(EntityAspect::Entity { name: e, .. }) => e,
+                // A configuration or `open`: the instances are not fully
+                // bound (LRM 7.3.2.2), which elaboration reports.
+                Some(_) => return None,
+                // Without an entity aspect of its own, the component
+                // configuration binds its instances as a configuration
+                // specification of the configured block or the default
+                // binding indication does (LRM 3.4.3, 7.3.2.1).
+                None => {
+                    let grand = tree.region(parent).parent?;
+                    let block = configured(
+                        db,
+                        project,
+                        ScopeId {
+                            arena: scope.arena,
+                            region: grand,
+                        },
+                    )?;
+                    let entity = super::bound::configuration_entity(
+                        db,
+                        project,
+                        scope.arena,
+                        parent,
+                        instances,
+                        *component,
+                        block,
+                    )?;
+                    let id = super::unit_id(db, entity)?;
+                    return architecture(db, project, &id.library, &id.primary, &name);
+                }
             };
             let path = super::data::name_path(&ex, *e)?;
             let (library, entity) = match path.as_slice() {
