@@ -879,26 +879,34 @@ pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Ve
     {
         sites.push(Container::Unit(u));
     }
-    let (file, ast, key) = crate::infer::split(arena);
-    let table = table_query(db, file, ast, key);
-    let n = match arena {
-        Arena::Unit(u) => hir::decl_exprs(db, u).decls.len(),
-        Arena::Body(b) => hir::body(db, b).decl_data.len(),
+    let (unit_tree, body);
+    let tree: &hir::ItemTree = match arena {
+        Arena::Unit(u) => {
+            unit_tree = hir::item_tree(db, u);
+            &unit_tree
+        }
+        Arena::Body(b) => {
+            body = hir::body(db, b);
+            &body.locals
+        }
     };
-    for i in 0..n {
-        let Some(k) = table.key(DeclId(i as u32)) else {
-            continue;
-        };
-        if matches!(
-            decl_kind(db, k),
-            Some(
-                DeclKind::PackageInstance
-                    | DeclKind::Subprogram {
-                        form: SubprogramForm::Instance,
-                        ..
-                    }
-            )
+    let mut table = None;
+    for (i, d) in tree.decls.iter().enumerate() {
+        if !matches!(
+            d.kind,
+            DeclKind::PackageInstance
+                | DeclKind::Subprogram {
+                    form: SubprogramForm::Instance,
+                    ..
+                }
         ) {
+            continue;
+        }
+        let table = table.get_or_insert_with(|| {
+            let (file, ast, key) = crate::infer::split(arena);
+            table_query(db, file, ast, key)
+        });
+        if let Some(k) = table.key(DeclId(i as u32)) {
             sites.push(Container::Decl(k.clone()));
         }
     }
