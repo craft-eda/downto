@@ -27,6 +27,54 @@ type R<T> = Result<T, Stop>;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Env {
     pub(crate) decls: FastMap<DeclKey, DeclVal>,
+    /// The subtype each object alias of a signal views its object with
+    /// (LRM 6.6.2 c), for an alias named as a port actual.
+    pub(crate) aliases: FastMap<DeclKey, Sub>,
+}
+
+/// The subtype `view` with each index range it leaves open taken from the
+/// object `object`, at every level of arrays and records: how an
+/// interface object takes the ranges its declaration leaves undefined
+/// from its actual (LRM 5.3.2.2 e 1 and e 3), and how an alias with a
+/// subtype indication views its object (6.6.2 c 2).
+pub(crate) fn fill(view: &Sub, object: &Sub) -> Sub {
+    match (view, object) {
+        (Sub::Array(v), Sub::Array(o)) => {
+            let bounds = match (&v.bounds, &o.bounds) {
+                (Some(b), _) => Some(b.clone()),
+                (None, Some(b)) if b.len() == v.index.len() => Some(b.clone()),
+                (None, _) => None,
+            };
+            let element = fill(&v.element, &o.element);
+            if bounds == v.bounds && element == v.element {
+                return view.clone();
+            }
+            Sub::Array(std::sync::Arc::new(super::subtype::ArraySub {
+                name: None,
+                ty: v.ty.clone(),
+                index: v.index.clone(),
+                bounds,
+                element,
+            }))
+        }
+        (Sub::Record(v), Sub::Record(o)) if v.fields.len() == o.fields.len() => {
+            let fields: Vec<_> = v
+                .fields
+                .iter()
+                .zip(&o.fields)
+                .map(|((n, x), (_, y))| (n.clone(), fill(x, y)))
+                .collect();
+            if fields == v.fields {
+                return view.clone();
+            }
+            Sub::Record(std::sync::Arc::new(super::subtype::RecordSub {
+                name: None,
+                ty: v.ty.clone(),
+                fields,
+            }))
+        }
+        _ => view.clone(),
+    }
 }
 
 /// Whether a static value is one that elaboration must compute again: one
@@ -96,6 +144,37 @@ impl<'a> Ev<'a> {
         self.replace_env(Some(env));
     }
 
+    /// Give the object alias `key` the subtype it views its signal with.
+    pub(crate) fn bind_alias(&mut self, key: DeclKey, sub: Sub) {
+        let mut env = self.env.take().unwrap_or_default();
+        if Rc::strong_count(&env) > 1 {
+            self.db.note_steps("elab environment copy", env.decls.len());
+        }
+        Rc::make_mut(&mut env).aliases.insert(key, sub);
+        self.replace_env(Some(env));
+    }
+
+    /// The subtype an object alias of a signal views it with (LRM 6.6.2
+    /// c): without a subtype indication, that of the object, slice or
+    /// element its name denotes; with a composite one, the indication's
+    /// index ranges where it defines them and the object's elsewhere; with
+    /// a scalar one, the indication's. None when the name denotes no
+    /// signal, as for an alias of a constant, whose value is checked as an
+    /// expression.
+    pub(crate) fn alias_view(&mut self, subtype: Option<ExprId>, target: ExprId) -> R<Option<Sub>> {
+        let Some(object) = self.actual_sub(target)? else {
+            return Ok(None);
+        };
+        let Some(s) = subtype else {
+            return Ok(Some(object));
+        };
+        let view = self.indication(s)?;
+        Ok(Some(match view {
+            Sub::Scalar(_) => view,
+            _ => fill(&view, &object),
+        }))
+    }
+
     /// The elaborated declaration `d` of the evaluator's arena.
     pub(crate) fn decl(&mut self, d: DeclId) -> DeclVal {
         self.own_decl(d)
@@ -141,17 +220,19 @@ impl<'a> Ev<'a> {
                         None => return Ok(None),
                     }
                 }
+                // The bounds a string literal of these characters has:
+                // from the left bound of the index subtype, in its
+                // direction (LRM 9.3.2, 9.3.3.3).
                 let index = &a.index[0];
-                let left = match index.range.low() {
+                let left = match index.range.left {
                     super::Num::I(i) => i,
                     super::Num::R(_) => return Err(Stop::NotStatic(Why::Unsupported)),
                 };
-                let n = items.len() as i64;
-                let dims = vec![super::value::Bounds::new(
-                    left,
-                    super::value::Dir::To,
-                    left + n - 1,
-                )];
+                let base = self.info(&index.ty)?.base;
+                let Ok(b) = super::ops::positional(left, index.range.dir, items.len(), base) else {
+                    return Ok(None);
+                };
+                let dims = vec![b];
                 Ok(Some(super::ops::array(super::value::ArrayVal {
                     dims,
                     data: super::value::ArrayData::pack(a.element.packing(), items),
@@ -175,6 +256,9 @@ impl<'a> Ev<'a> {
                 let Some(k) = self.decl_of(e) else {
                     return Ok(None);
                 };
+                if let Some(s) = self.env.as_ref().and_then(|env| env.aliases.get(&k)) {
+                    return Ok(Some(s.clone()));
+                }
                 // A constant is an expression, whose value is checked.
                 match self.decl_val(&k) {
                     DeclVal::Object(s) => s.map(Some),
@@ -189,10 +273,34 @@ impl<'a> Ev<'a> {
                     _ => Ok(None),
                 }
             }
+            // Each index value must belong to the prefix's index range
+            // (LRM 8.4).
             (Expr::Apply { prefix, args }, Via::Index) => match self.actual_sub(prefix)? {
-                Some(Sub::Array(a)) if args.len() == a.index.len() => Ok(Some(a.element.clone())),
+                Some(Sub::Array(a)) if args.len() == a.index.len() => {
+                    if let Some(dims) = &a.bounds {
+                        for (i, (arg, b)) in args.iter().zip(dims.clone()).enumerate() {
+                            let crate::hir::Actual::Expr(x) = arg.actual else {
+                                continue;
+                            };
+                            let v = match self.expr_in(x, None) {
+                                Ok(v) => v.int(),
+                                Err(Stop::Failed) => return Err(Stop::Failed),
+                                Err(_) => None,
+                            };
+                            if let Some(v) = v
+                                && !b.contains(v)
+                            {
+                                return self.index_fault(prefix, x, i, v, b);
+                            }
+                        }
+                    }
+                    Ok(Some(a.element.clone()))
+                }
                 _ => Ok(None),
             },
+            // A slice has the bounds of its discrete range, which must
+            // have the prefix's direction and, unless null, lie in its
+            // index range (LRM 8.5).
             (Expr::Apply { prefix, args }, Via::Slice) => {
                 let Some(Sub::Array(a)) = self.actual_sub(prefix)? else {
                     return Ok(None);
@@ -204,10 +312,13 @@ impl<'a> Ev<'a> {
                     return Ok(None);
                 };
                 let (range, _) = self.range(r)?;
-                match range.bounds() {
-                    Some(b) => Ok(Some(Sub::constrained(&a, vec![b]))),
-                    None => Ok(None),
+                let Some(s) = range.bounds() else {
+                    return Ok(None);
+                };
+                if let Some([b]) = a.bounds.as_deref() {
+                    self.slice_in(r, *b, s)?;
                 }
+                Ok(Some(Sub::constrained(&a, vec![s])))
             }
             _ => Ok(None),
         }

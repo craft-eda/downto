@@ -6,11 +6,14 @@
 //! host at the root, or from its default when it is unassociated or
 //! associated with `open` (6.5.6.2). The value is converted to the subtype
 //! of the formal and must belong to it (14.3.3.2). Then each port: its
-//! subtype indication, with the index ranges of an unconstrained array port
-//! taken from its actual (5.3.2.2 e 3); a signal actual must have an
-//! element matching each element of the formal, and the value of an
-//! expression actual, or of the default of an unassociated port of mode in,
-//! must belong to the formal's subtype (14.3.5).
+//! subtype indication, with each index range it leaves open taken from its
+//! actual (5.3.2.2 e 1, e 3); a signal actual must have an element matching
+//! each element of the formal, and the value of an expression actual must
+//! belong to the formal's subtype (14.3.5). An actual with `inertial`, or
+//! an expression that is not globally static, goes through an anonymous
+//! signal of the formal's subtype and is not checked (6.5.6.3). The default
+//! of a port of mode in is its driving value unless an expression actual
+//! gives it, and must belong to its subtype (14.7.3.2 e, 14.7.3.4).
 //!
 //! Not elaborated: the values of generic types, subprograms and packages,
 //! individual associations of a formal by its parts (5.3.2.2 e 2), and
@@ -20,7 +23,7 @@ use super::block::{Generic, Header, mode_word};
 use super::show::Show;
 use super::{ElabIssue, code};
 use crate::db::{Db, Project};
-use crate::eval::{Const, Contexts, DeclVal, Env, Ev, Stop, Sub, Why};
+use crate::eval::{Const, Contexts, DeclVal, Env, Ev, Stop, Sub, Why, fill};
 use crate::hir::{
     self, Actual, Assoc, DeclData, DeclId, DeclKind, Expr, ExprId, ItemTree, ListKind, Mode,
     ObjectClass, Owner,
@@ -56,6 +59,9 @@ enum Slot {
     Open,
     /// As a whole, with this actual.
     Whole(ExprId),
+    /// As a whole, with `inertial` and this expression: through an
+    /// anonymous signal of the formal's subtype (LRM 6.5.6.3).
+    Inertial(ExprId),
     /// By its parts or through a conversion of its formal part.
     Parts,
 }
@@ -142,9 +148,10 @@ fn associate(
         .map(|(i, (_, k))| (k, i))
         .collect();
     for (i, a) in map.iter().enumerate() {
-        let actual = match a.actual {
-            Actual::Expr(x) | Actual::Inertial(x) => Some(x),
-            _ => None,
+        let (actual, inertial) = match a.actual {
+            Actual::Expr(x) => (Some(x), false),
+            Actual::Inertial(x) => (Some(x), true),
+            _ => (None, false),
         };
         let at = match a.formal {
             None => (i < formals.len()).then_some((i, true)),
@@ -159,6 +166,7 @@ fn associate(
             continue;
         };
         slots[j] = match (whole, actual, slots[j]) {
+            (true, Some(x), Slot::Open) if inertial => Slot::Inertial(x),
             (true, Some(x), Slot::Open) => Slot::Whole(x),
             (true, None, Slot::Open) => Slot::Open,
             _ => Slot::Parts,
@@ -205,7 +213,7 @@ fn mismatch(formal: &Sub, actual: &Sub) -> Option<(String, bool)> {
 }
 
 /// Whether an array subtype leaves an index range open, at any level.
-fn open(s: &Sub) -> bool {
+pub(super) fn open(s: &Sub) -> bool {
     match s {
         Sub::Array(a) => a.bounds.is_none() || open(&a.element),
         Sub::Record(r) => r.fields.iter().any(|(_, f)| open(f)),
@@ -340,7 +348,7 @@ pub(super) fn elaborate(
                             })
                         }
                     }
-                    (Slot::Parts, ..) => Err(Stop::NotStatic(Why::Unsupported)),
+                    (Slot::Parts | Slot::Inertial(_), ..) => Err(Stop::NotStatic(Why::Unsupported)),
                     // Unassociated or open: the default (LRM 6.5.6.2,
                     // 14.3.3.1), checked like an actual (14.3.3.2).
                     _ => match init {
@@ -393,10 +401,52 @@ pub(super) fn elaborate(
             Some(DeclData::Object { init, .. }) => *init,
             _ => None,
         };
+        // Whether the port's default becomes its driving value: it is not
+        // associated with an expression.
+        let mut default_drives = false;
         let sub = match (formal, slot, &mut actuals) {
             (Err(s), ..) => Err(s),
-            (Ok(f), Slot::Whole(x), Actuals::Map { ev: pev, arena, .. }) => {
-                port_actual(pev, &show, *arena, &f, mode, *x, &k.name, issues)
+            (Ok(f), Slot::Whole(x), Actuals::Map { ev: pev, arena, .. }) => port_actual(
+                pev,
+                &show,
+                *arena,
+                &f,
+                mode,
+                *x,
+                &k.name,
+                issues,
+                &mut default_drives,
+            ),
+            // The port is associated with an anonymous signal of its own
+            // subtype (LRM 6.5.6.3, 14.3.5), so the association checks
+            // nothing; the actual gives only the index ranges the port
+            // leaves open (5.3.2.2 e 3).
+            (Ok(f), Slot::Inertial(x), Actuals::Map { ev: pev, .. }) => {
+                default_drives = true;
+                if !open(&f) {
+                    Ok(f)
+                } else if !pev.is_typed(*x) {
+                    Err(Stop::NotStatic(Why::Typing))
+                } else {
+                    let actual = match pev.actual_sub(*x) {
+                        Ok(Some(a)) => Ok(a),
+                        Ok(None) => {
+                            pev.global = false;
+                            pev.expr_in(*x, Some(&f))
+                                .and_then(|v| pev.convert_to(*x, v, &f))
+                                .map(|(_, s)| s)
+                        }
+                        Err(e) => Err(e),
+                    };
+                    actual.and_then(|a| {
+                        let s = fill(&f, &a);
+                        if open(&s) {
+                            Err(Stop::NotStatic(Why::Unsupported))
+                        } else {
+                            Ok(s)
+                        }
+                    })
+                }
             }
             (Ok(f), Slot::Parts, _) => {
                 if open(&f) {
@@ -405,18 +455,9 @@ pub(super) fn elaborate(
                     Ok(f)
                 }
             }
+            // Unassociated or open (LRM 6.5.6.3, 14.3.5).
             (Ok(f), _, Actuals::Map { .. }) => {
-                // An unassociated port of mode in takes its default (LRM
-                // 6.5.6.3, 14.3.5), which must belong to its subtype.
-                if mode == Mode::In
-                    && let Some(e) = init
-                    && !open(&f)
-                {
-                    ev.global = false;
-                    let _ = ev
-                        .expr_in(e, Some(&f))
-                        .and_then(|v| ev.convert_to(e, v, &f));
-                }
+                default_drives = true;
                 if open(&f) {
                     Err(Stop::NotStatic(Why::Unsupported))
                 } else {
@@ -432,6 +473,21 @@ pub(super) fn elaborate(
                 }
             }
         };
+        // A port of mode in has no source, so its driving value is its
+        // default value (LRM 6.5.2, 14.7.3.2 e) unless 14.3.5 sets it from
+        // an expression actual; at initialisation that value must belong
+        // to the port's subtype (14.7.3.4, 14.7.5.2 c). This holds for an
+        // unassociated port and for one associated with a signal, also an
+        // anonymous one.
+        if mode == Mode::In
+            && default_drives
+            && let Some(e) = init
+            && let Ok(s) = &sub
+            && !open(s)
+        {
+            ev.global = false;
+            let _ = ev.expr_in(e, Some(s)).and_then(|v| ev.convert_to(e, v, s));
+        }
         ev.bind_instance(k.clone(), DeclVal::Object(sub.clone()));
         out_ports.push((k.clone(), sub));
     }
@@ -470,6 +526,7 @@ fn port_actual(
     x: ExprId,
     name: &crate::base::Name,
     issues: &mut Vec<ElabIssue>,
+    signal: &mut bool,
 ) -> R<Sub> {
     if !pev.is_typed(x) {
         return if open(formal) {
@@ -491,14 +548,12 @@ fn port_actual(
     match pev.actual_sub(x) {
         // A signal or port, or an element or slice of one.
         Ok(Some(actual)) => {
+            *signal = true;
+            // Each index range the port leaves open is that of the object
+            // the actual denotes, at every level (LRM 5.3.2.2 e 1, e 3).
+            let formal = &fill(formal, &actual);
             if open(formal) {
-                // The index ranges of the object denoted by the actual
-                // (LRM 5.3.2.2 e 3).
-                return if open(&actual) {
-                    Err(Stop::NotStatic(Why::Unsupported))
-                } else {
-                    Ok(actual)
-                };
+                return Err(Stop::NotStatic(Why::Unsupported));
             }
             match mismatch(formal, &actual) {
                 // LRM 14.3.5 requires a matching element of the actual

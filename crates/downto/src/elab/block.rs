@@ -180,7 +180,6 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault) -> Bloc
             bounds: Some(bounds),
         });
     }
-    let _ = edata;
     // The entity declarative part, then the architecture's (LRM 11.7.3,
     // 14.4.1).
     for unit in [h.entity, h.arch] {
@@ -217,7 +216,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault) -> Bloc
             res.entry(*e).or_insert_with(|| u.res.clone());
         }
     }
-    let mut cev = Ev::elaborating(db, project, carena, env, &mut cxs);
+    let mut cev = Ev::elaborating(db, project, carena, env.clone(), &mut cxs);
     for &s in &body.top {
         let st = body.stmt(s);
         let label = st.label.clone().unwrap_or_else(|| Name::new("?"));
@@ -279,6 +278,44 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault) -> Bloc
             }
         };
         children.push(Child { label, kind, at });
+    }
+    // A design entity without statements gives its ports no source, so
+    // the driving value of each out, inout or buffer port is its
+    // default value (LRM 6.5.2, 14.7.3.2 e), which must belong to its
+    // subtype at initialisation (14.7.3.4, 14.7.5.2 c). With statements,
+    // its sources decide, and nothing is checked here. A port of mode in
+    // is checked where it is associated.
+    if body.top.is_empty() && ebody.top.is_empty() {
+        let earena = Arena::Unit(h.entity);
+        let mut pev = Ev::elaborating(db, project, earena, env, &mut cxs);
+        for (k, s) in h.ports.iter() {
+            let Ok(s) = s else {
+                continue;
+            };
+            let Some(d) = etable.find(k) else {
+                continue;
+            };
+            let DeclKind::InterfaceObject {
+                mode: Mode::Out | Mode::Inout | Mode::Buffer,
+                ..
+            } = etree.decl(d).kind
+            else {
+                continue;
+            };
+            if let Some(DeclData::Object { init: Some(e), .. }) = edata.decls.get(d.0 as usize)
+                && !header::open(s)
+            {
+                pev.global = false;
+                let _ = pev
+                    .expr_in(*e, Some(s))
+                    .and_then(|v| pev.convert_to(*e, v, s));
+            }
+        }
+        issues.extend(
+            pev.take_issues()
+                .into_iter()
+                .map(|i| (None, ElabIssue::of(earena, i))),
+        );
     }
     Block {
         items,
@@ -352,6 +389,22 @@ fn declarations(
             continue;
         };
         let stat = statics.decls.get(d.0 as usize);
+        // An object alias of a signal: the subtype it views the signal
+        // with, for its use as a port actual (LRM 6.6.2 c, 14.4.2.6).
+        if let (
+            DeclKind::Alias { .. },
+            Some(DeclData::Alias {
+                subtype, target, ..
+            }),
+        ) = (&decl.kind, data.decls.get(d.0 as usize))
+            && matches!(stat, None | Some(DeclVal::None))
+        {
+            if let Ok(Some(s)) = ev.alias_view(*subtype, *target) {
+                env.aliases.insert(key.clone(), s.clone());
+                ev.bind_alias(key.clone(), s);
+            }
+            continue;
+        }
         let again = stat.is_some_and(needs_instance);
         let v = if again {
             let v = ev.decl(d);
@@ -443,7 +496,8 @@ fn instance(
     };
     let arch = match architecture(db, project, &id, site.architecture, policy) {
         Ok(a) => a,
-        Err((code, message)) => {
+        Err(ArchError { reported: true, .. }) => return ChildKind::Failed,
+        Err(ArchError { code, message, .. }) => {
             issues.push(ElabIssue {
                 arena: site.arena,
                 expr: site.name,
@@ -485,6 +539,14 @@ fn instance(
     }
 }
 
+/// Why no architecture is chosen: a diagnostic, unless the fault is a
+/// duplicate unit the unit index reports already.
+pub(super) struct ArchError {
+    pub(super) code: &'static str,
+    pub(super) message: String,
+    pub(super) reported: bool,
+}
+
 /// The architecture of `entity`: the one named, or else the one the
 /// policy chooses (LRM 11.7.1, 7.3.3).
 pub(super) fn architecture(
@@ -493,7 +555,7 @@ pub(super) fn architecture(
     entity: &index::UnitId,
     named: Option<&Name>,
     policy: ArchDefault,
-) -> Result<UnitSource, (&'static str, String)> {
+) -> Result<UnitSource, ArchError> {
     if let Some(a) = named {
         return match index::lookup_unit(
             db,
@@ -504,15 +566,24 @@ pub(super) fn architecture(
             Some(a.clone()),
         ) {
             UnitLookup::Found(_, src) => Ok(src),
-            // Duplicates are reported by the unit index.
-            UnitLookup::Ambiguous(_) => Err((code::NO_ARCHITECTURE, String::new())),
-            _ => Err((
-                code::NO_ARCHITECTURE,
-                format!(
+            // The unit index reports the duplicate (DT0201); an instance
+            // adds nothing to it, and the root names the reason.
+            UnitLookup::Ambiguous(_) => Err(ArchError {
+                code: code::NO_ARCHITECTURE,
+                message: format!(
+                    "entity {}.{} has more than one architecture {a}, so it names no single design entity",
+                    entity.library, entity.primary
+                ),
+                reported: true,
+            }),
+            _ => Err(ArchError {
+                code: code::NO_ARCHITECTURE,
+                message: format!(
                     "entity {}.{} has no architecture {a} (LRM 11.7.1)",
                     entity.library, entity.primary
                 ),
-            )),
+                reported: false,
+            }),
         };
     }
     let mut found: Vec<(usize, u32, UnitSource, Name)> = Vec::new();
@@ -540,13 +611,14 @@ pub(super) fn architecture(
         }
     }
     match (found.len(), policy) {
-        (0, _) => Err((
-            code::NO_ARCHITECTURE,
-            format!(
+        (0, _) => Err(ArchError {
+            code: code::NO_ARCHITECTURE,
+            message: format!(
                 "entity {}.{} has no architecture body (LRM 7.3.3, 14.5.4)",
                 entity.library, entity.primary
             ),
-        )),
+            reported: false,
+        }),
         (1, _) => Ok(found[0].2),
         (_, ArchDefault::LastInFileOrder) => {
             found.sort_by_key(|f| (f.0, f.1));
@@ -554,15 +626,16 @@ pub(super) fn architecture(
         }
         (_, ArchDefault::Sole) => {
             let names: Vec<String> = found.iter().map(|f| f.3.to_string()).collect();
-            Err((
-                code::ARCHITECTURE_CHOICE,
-                format!(
+            Err(ArchError {
+                code: code::ARCHITECTURE_CHOICE,
+                message: format!(
                     "entity {}.{} has architectures {}; name one, since the most recently analysed one is not known here (LRM 7.3.3)",
                     entity.library,
                     entity.primary,
                     names.join(", ")
                 ),
-            ))
+                reported: false,
+            })
         }
     }
 }

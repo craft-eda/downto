@@ -392,6 +392,31 @@ architecture two of r is constant c : natural := n * 2; begin end architecture;
     assert!(s.elab(&req).is_err());
 }
 
+#[test]
+fn a_root_architecture_analysed_twice_is_refused_with_a_reason() {
+    let s = session(&[
+        (
+            "r.vhd",
+            "work",
+            "entity r is end entity;\narchitecture a of r is begin end architecture;\narchitecture b of r is begin end architecture;\n",
+        ),
+        (
+            "b.vhd",
+            "work",
+            "architecture b of r is begin end architecture;\n",
+        ),
+    ]);
+    let mut req = ElabRequest::new("work", "r");
+    req.architecture = Some("b".to_owned());
+    let err = s.elab(&req).expect_err("ambiguous root");
+    assert_eq!(
+        err.to_string(),
+        "DT0430: entity work.r has more than one architecture b, so it names no single design entity"
+    );
+    req.architecture = Some("a".to_owned());
+    assert!(s.elab(&req).is_ok());
+}
+
 fn counting(files: &[(&str, &str, &str)]) -> Session {
     let s = session(files);
     s.count_steps();

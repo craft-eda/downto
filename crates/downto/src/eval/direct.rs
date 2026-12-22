@@ -1978,7 +1978,12 @@ impl<'a> Ev<'a> {
     /// not, has the direction of its prefix; only a null slice may have
     /// bounds outside the prefix's index range (LRM 8.5).
     pub(super) fn slice_of(&mut self, r: ExprId, a: &ArrayVal, s: Bounds) -> R<(usize, usize)> {
-        let b = a.dims[0];
+        self.slice_in(r, a.dims[0], s)
+    }
+
+    /// The offset and length of slice `s` of a prefix with the index range
+    /// `b`, checked as [`Ev::slice_of`] checks it.
+    pub(super) fn slice_in(&mut self, r: ExprId, b: Bounds, s: Bounds) -> R<(usize, usize)> {
         if s.dir != b.dir {
             let msg = format!(
                 "slice {} {} {} is {}, but its prefix has the index range {} {} {}",

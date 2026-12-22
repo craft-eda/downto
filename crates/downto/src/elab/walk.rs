@@ -1,11 +1,11 @@
 //! The walk over the hierarchy: one path per instance, in source order,
 //! under the limits of the request.
-use super::block::{self, Block, ChildKind, Header, ItemKind, elab_block_query};
+use super::block::{self, Block, ChildKind, Generic, Header, ItemKind, elab_block_query};
 use super::header::{self, Actuals};
 use super::{ElabIssue, ElabMetrics, ElabReport, ElabRequest, Line, code};
 use crate::base::{Diagnostic, Name};
 use crate::db::{Db, Project};
-use crate::eval::{Contexts, Severity};
+use crate::eval::{Contexts, Severity, Stop};
 use crate::hir::{BodyId, ExprId};
 use crate::index::UnitSource;
 use crate::resolve::Arena;
@@ -69,7 +69,7 @@ impl<'a> Walk<'a> {
             named.as_ref(),
             self.req.arch_default,
         )
-        .map_err(|(c, m)| format!("{c}: {m}"))?;
+        .map_err(|e| format!("{}: {}", e.code, e.message))?;
         let arch_name = unit_id_of(self.db, arch)
             .and_then(|i| i.secondary)
             .map_or_else(|| "?".to_owned(), |n| segment(&n));
@@ -162,8 +162,23 @@ impl<'a> Walk<'a> {
                 self.req.arch_default,
             );
             self.instance(&v, &b);
-            let carena = Arena::Body(BodyId::Concurrent(v.header.arch));
             let depth = v.depth + 1;
+            // An instance whose generic has no value, after an error
+            // reported for it, elaborates nothing beneath it: whatever
+            // depends on that value would only repeat the error.
+            let failed = v
+                .header
+                .generics
+                .iter()
+                .any(|(_, g)| matches!(g, Generic::Value(Err(Stop::Failed))));
+            if failed && (!b.children.is_empty() || b.processes > 0) {
+                self.lines.push(Line {
+                    depth,
+                    text: "statements: not elaborated, a generic has no value".to_owned(),
+                });
+                continue;
+            }
+            let carena = Arena::Body(BodyId::Concurrent(v.header.arch));
             let mut next = Vec::new();
             for (i, c) in b.children.iter().enumerate() {
                 let label = segment(&c.label);
