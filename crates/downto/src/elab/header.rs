@@ -1,4 +1,7 @@
-//! The header of an instance: its generics and ports (LRM 14.3).
+//! The header of a block: its generics and ports (LRM 14.3), for the
+//! block equivalent to a design entity, a block statement with a header
+//! (11.2, 14.5.2) and the block equivalent to a component declaration
+//! (11.7.2).
 //!
 //! Each generic constant is elaborated in the order of the generic clause
 //! (14.3.2, 14.3.3.1): its subtype indication, which may name the generics
@@ -18,46 +21,77 @@
 //! with its match (6.5.7.1), and the rest of the actual is unconnected,
 //! which is a warning.
 //!
+//! When a component instance is bound, the formals of its design entity
+//! take the locals of the component as actuals (11.7.2): the value of a
+//! local generic, and the subtype of a local port as a signal actual.
+//!
 //! Not elaborated: the values of generic types, subprograms and packages,
 //! individual associations of a formal by its parts (5.3.2.2 e 2), and
 //! conversions in a formal part. Whatever depends on them is unknown and is
 //! never diagnosed.
-use super::block::{Generic, Header, mode_word};
+use super::block::{Generic, mode_word};
 use super::show::Show;
 use super::{ElabIssue, code};
 use crate::db::{Db, Project};
-use crate::eval::{Const, Contexts, DeclVal, Env, Ev, Severity, Stop, Sub, Why, fill};
+use crate::eval::{Const, DeclVal, Ev, Severity, Stop, Sub, Why, fill};
 use crate::hir::{
     self, Actual, Assoc, DeclData, DeclId, DeclKind, Expr, ExprId, ItemTree, ListKind, Mode,
-    ObjectClass, Owner,
+    ObjectClass, Owner, RegionId,
 };
 use crate::index::UnitSource;
 use crate::ir::FastMap;
 use crate::resolve::{Arena, DeclKey, Def, Res, Table};
-use std::rc::Rc;
-use std::sync::Arc;
 
 type R<T> = Result<T, Stop>;
 
 /// Where the actuals of a header come from.
 pub(super) enum Actuals<'x, 'a> {
-    /// The generic and port maps of a direct instantiation, evaluated in
-    /// the concurrent body of the instantiating architecture.
+    /// The generic and port maps of an instantiation or block header,
+    /// evaluated in the arena that holds them.
     Map {
         ev: &'x mut Ev<'a>,
         arena: Arena,
-        body: &'x hir::Body,
+        exprs: &'x [Expr],
         res: &'x FastMap<ExprId, Res>,
         generic_map: Option<&'x [Assoc]>,
         port_map: Option<&'x [Assoc]>,
     },
     /// The root: host values of generics by name.
     Host(&'x [(String, String)]),
+    /// The locals of a component instance, associated with the formals of
+    /// the design entity it is bound to, one slot per formal (LRM 7.3.2,
+    /// 7.3.3, 11.7.2).
+    Bound {
+        locals: &'x Locals,
+        generics: Vec<Slot>,
+        ports: Vec<Slot>,
+    },
+}
+
+/// One local generic or port of a component instance, elaborated.
+#[derive(Debug, Clone)]
+pub(super) struct Local {
+    pub key: DeclKey,
+    pub mode: Mode,
+    /// The value of a local generic.
+    pub generic: Option<Generic>,
+    /// The subtype of a local port.
+    pub port: Option<R<Sub>>,
+    /// Where the local is declared: its subtype indication.
+    pub arena: Arena,
+    pub at: ExprId,
+}
+
+/// The locals of a component instance (LRM 11.7.2).
+#[derive(Debug, Clone, Default)]
+pub(super) struct Locals {
+    pub generics: Vec<Local>,
+    pub ports: Vec<Local>,
 }
 
 /// How one formal is associated.
-#[derive(Clone, Copy)]
-enum Slot {
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Slot {
     /// Not associated, or associated with `open`.
     Open,
     /// As a whole, with this actual.
@@ -65,14 +99,24 @@ enum Slot {
     /// As a whole, with `inertial` and this expression: through an
     /// anonymous signal of the formal's subtype (LRM 6.5.6.3).
     Inertial(ExprId),
-    /// By its parts or through a conversion of its formal part.
+    /// By its parts or through a conversion of its formal part; or, in a
+    /// binding indication, with an actual that is not a local as a whole.
     Parts,
+    /// As a whole, with the local of this index.
+    Local(usize),
 }
 
-/// The formals of `list` of an entity, in order.
-pub(super) fn interface(tree: &ItemTree, table: &Table, list: ListKind) -> Vec<(DeclId, DeclKey)> {
+/// The formals of the interface lists of `region` of `tree`, in order: the
+/// root region of an entity, a block statement's region, or the region of
+/// a component declaration.
+pub(super) fn interface(
+    tree: &ItemTree,
+    table: &Table,
+    region: RegionId,
+    list: ListKind,
+) -> Vec<(DeclId, DeclKey)> {
     let mut out = Vec::new();
-    for e in &tree.region(ItemTree::ROOT).entries {
+    for e in &tree.region(region).entries {
         let hir::EntryKind::Interface(l) = e.kind else {
             continue;
         };
@@ -92,8 +136,8 @@ pub(super) fn interface(tree: &ItemTree, table: &Table, list: ListKind) -> Vec<(
 
 /// The formal a formal part names wholly, or None when it names a part of
 /// one or applies a conversion to it.
-fn whole_formal(body: &hir::Body, res: &FastMap<ExprId, Res>, f: ExprId) -> Option<DeclKey> {
-    match body.exprs.get(f.0 as usize)? {
+fn whole_formal(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option<DeclKey> {
+    match exprs.get(f.0 as usize)? {
         Expr::Name(_) => match res.get(&f)? {
             Res::Formal(Some(Def::Decl(k))) => Some(k.uninstantiated()),
             _ => None,
@@ -104,10 +148,10 @@ fn whole_formal(body: &hir::Body, res: &FastMap<ExprId, Res>, f: ExprId) -> Opti
 
 /// The formal at the root of a formal part that names a part of a formal
 /// or converts it.
-fn root_formal(body: &hir::Body, res: &FastMap<ExprId, Res>, f: ExprId) -> Option<DeclKey> {
+fn root_formal(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option<DeclKey> {
     let mut e = f;
     for _ in 0..64 {
-        match body.exprs.get(e.0 as usize)? {
+        match exprs.get(e.0 as usize)? {
             Expr::Name(_) => {
                 return match res.get(&e)? {
                     Res::Formal(Some(Def::Decl(k))) => Some(k.uninstantiated()),
@@ -120,7 +164,7 @@ fn root_formal(body: &hir::Body, res: &FastMap<ExprId, Res>, f: ExprId) -> Optio
                 if let [a] = args.as_slice()
                     && a.formal.is_none()
                     && let Actual::Expr(x) = a.actual
-                    && let Some(k) = whole_formal(body, res, x)
+                    && let Some(k) = whole_formal(exprs, res, x)
                 {
                     return Some(k);
                 }
@@ -134,12 +178,15 @@ fn root_formal(body: &hir::Body, res: &FastMap<ExprId, Res>, f: ExprId) -> Optio
 
 /// The association of each formal with the map, by position or by name
 /// (LRM 6.5.7.1). A fault in the map was reported by typing; a formal it
-/// touches is left unknown.
-fn associate(
-    body: &hir::Body,
+/// touches is left unknown. With `local`, an actual that names one of
+/// `locals` as a whole is associated with that local, and any other actual
+/// leaves the formal unknown: the actuals of a binding indication.
+pub(super) fn associate(
+    exprs: &[Expr],
     res: &FastMap<ExprId, Res>,
     formals: &[(DeclId, DeclKey)],
     map: Option<&[Assoc]>,
+    locals: Option<&[Local]>,
 ) -> Vec<Slot> {
     let mut slots = vec![Slot::Open; formals.len()];
     let Some(map) = map else {
@@ -158,9 +205,9 @@ fn associate(
         };
         let at = match a.formal {
             None => (i < formals.len()).then_some((i, true)),
-            Some(f) => match whole_formal(body, res, f) {
+            Some(f) => match whole_formal(exprs, res, f) {
                 Some(k) => index.get(&k).map(|&j| (j, true)),
-                None => root_formal(body, res, f)
+                None => root_formal(exprs, res, f)
                     .and_then(|k| index.get(&k).copied())
                     .map(|j| (j, false)),
             },
@@ -168,7 +215,18 @@ fn associate(
         let Some((j, whole)) = at else {
             continue;
         };
+        let local = |x: ExprId| -> Slot {
+            let named = match (exprs.get(x.0 as usize), res.get(&x)) {
+                (Some(Expr::Name(_)), Some(Res::Def(Def::Decl(k)))) => Some(k),
+                _ => None,
+            };
+            named
+                .and_then(|k| locals?.iter().position(|l| &l.key == k))
+                .map_or(Slot::Parts, Slot::Local)
+        };
         slots[j] = match (whole, actual, slots[j]) {
+            (true, Some(x), Slot::Open) if locals.is_some() && !inertial => local(x),
+            (true, Some(_), Slot::Open) if locals.is_some() => Slot::Parts,
             (true, Some(x), Slot::Open) if inertial => Slot::Inertial(x),
             (true, Some(x), Slot::Open) => Slot::Whole(x),
             (true, None, Slot::Open) => Slot::Open,
@@ -177,7 +235,6 @@ fn associate(
     }
     slots
 }
-
 /// The element-by-element match of a formal port and the signal actual
 /// associated with it (LRM 9.2.3): the number of index values in each
 /// dimension, at every level of arrays and records. With `short`, the first
@@ -262,29 +319,39 @@ fn const_of(v: crate::eval::Value, sub: Sub, global: bool) -> Result<Const, Stop
     })
 }
 
-/// Elaborate the header of `entity`. Issues found while evaluating are
-/// appended to `issues`: those of actuals in the instantiating body, and
-/// those of defaults in the entity. An error is a host value that names no
+/// The generics and ports of one block, elaborated, in the order of their
+/// declarations.
+pub(super) struct Elaborated {
+    pub generics: Vec<(DeclKey, Generic)>,
+    pub ports: Vec<(DeclKey, R<Sub>)>,
+}
+
+/// Elaborate the header of the block whose interface lists are those of
+/// `region` of `unit`, with `ev` an evaluator of that unit in the
+/// environment of the enclosing block. Issues found while evaluating are
+/// appended to `issues`: those of actuals in the arena of the map, and
+/// those of defaults in the unit. An error is a host value that names no
 /// generic or is no value of its subtype.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn elaborate(
     db: &dyn Db,
     project: Project,
-    cxs: &mut Contexts,
-    entity: UnitSource,
-    arch: UnitSource,
+    ev: &mut Ev<'_>,
+    unit: UnitSource,
+    region: RegionId,
     mut actuals: Actuals<'_, '_>,
     issues: &mut Vec<ElabIssue>,
-) -> Result<Header, String> {
-    let earena = Arena::Unit(entity);
-    let tree = hir::item_tree(db, entity);
-    let data = hir::decl_exprs(db, entity);
+) -> Result<Elaborated, String> {
+    let earena = Arena::Unit(unit);
+    let tree = hir::item_tree(db, unit);
+    let data = hir::decl_exprs(db, unit);
     let (file, ast, key) = crate::infer::split(earena);
     let table = crate::resolve::table_query(db, file, ast, key);
-    let generics = interface(&tree, &table, ListKind::Generic);
-    let ports = interface(&tree, &table, ListKind::Port);
-    let (gslots, pslots) = match &actuals {
+    let generics = interface(&tree, &table, region, ListKind::Generic);
+    let ports = interface(&tree, &table, region, ListKind::Port);
+    let (gslots, pslots) = match &mut actuals {
         Actuals::Map {
-            body,
+            exprs,
             res,
             generic_map,
             port_map,
@@ -298,14 +365,19 @@ pub(super) fn elaborate(
                     + port_map.map_or(0, <[Assoc]>::len),
             );
             (
-                associate(body, res, &generics, *generic_map),
-                associate(body, res, &ports, *port_map),
+                associate(exprs, res, &generics, *generic_map, None),
+                associate(exprs, res, &ports, *port_map, None),
             )
         }
         Actuals::Host(_) => (
             vec![Slot::Open; generics.len()],
             vec![Slot::Open; ports.len()],
         ),
+        Actuals::Bound {
+            generics: g,
+            ports: p,
+            ..
+        } => (std::mem::take(g), std::mem::take(p)),
     };
     if let Actuals::Host(values) = &actuals {
         for (name, _) in values.iter() {
@@ -315,8 +387,8 @@ pub(super) fn elaborate(
             }
         }
     }
+    let bound = matches!(actuals, Actuals::Bound { .. });
     let show = Show::new(db, project);
-    let mut ev = Ev::elaborating(db, project, earena, Rc::new(Env::default()), cxs);
     let mut out_generics = Vec::with_capacity(generics.len());
     for ((d, k), slot) in generics.iter().zip(&gslots) {
         let decl = tree.decl(*d);
@@ -340,7 +412,7 @@ pub(super) fn elaborate(
                         .iter()
                         .find(|(n, _)| crate::base::Name::new(n) == k.name)
                         .map(|(_, v)| v.clone()),
-                    Actuals::Map { .. } => None,
+                    _ => None,
                 };
                 match (slot, host, &mut actuals) {
                     (_, Some(text), _) => {
@@ -381,7 +453,40 @@ pub(super) fn elaborate(
                             })
                         }
                     }
-                    (Slot::Parts | Slot::Inertial(_), ..) => Err(Stop::NotStatic(Why::Unsupported)),
+                    // The value of the local generic, converted to the
+                    // formal's subtype (LRM 14.3.3.2); a fault is reported
+                    // at the local.
+                    (Slot::Local(i), None, Actuals::Bound { locals, .. }) => {
+                        let local = &locals.generics[*i];
+                        match &local.generic {
+                            Some(Generic::Value(Ok(c))) => {
+                                match ev.convert_to(ExprId(u32::MAX), c.value.clone(), &sub) {
+                                    Ok((v, s)) => const_of(v, s, c.global),
+                                    Err(e) => {
+                                        for i in ev.take_issues() {
+                                            issues.push(ElabIssue {
+                                                arena: local.arena,
+                                                at: crate::eval::Loc::Expr(local.at),
+                                                code: i.code,
+                                                severity: i.severity,
+                                                message: format!(
+                                                    "{}, as the value of generic {} of the bound entity (LRM 14.3.3.2)",
+                                                    i.message, k.name
+                                                ),
+                                                related: None,
+                                            });
+                                        }
+                                        Err(e)
+                                    }
+                                }
+                            }
+                            Some(Generic::Value(Err(s))) => Err(*s),
+                            _ => Err(Stop::NotStatic(Why::Unsupported)),
+                        }
+                    }
+                    (Slot::Parts | Slot::Inertial(_) | Slot::Local(_), ..) => {
+                        Err(Stop::NotStatic(Why::Unsupported))
+                    }
                     // Unassociated or open: the default (LRM 6.5.6.2,
                     // 14.3.3.1), checked like an actual (14.3.3.2).
                     _ => match init {
@@ -394,14 +499,25 @@ pub(super) fn elaborate(
                         }
                         None => {
                             if let Actuals::Host(_) = actuals {
-                                let at = subtype;
                                 issues.push(ElabIssue {
                                     arena: earena,
-                                    expr: at,
+                                    at: crate::eval::Loc::Expr(subtype),
                                     code: code::ROOT_GENERIC,
-                                    severity: crate::eval::Severity::Error,
+                                    severity: Severity::Error,
                                     message: format!(
                                         "generic {} of the root has no default and no value is given (LRM 6.5.6.2)",
+                                        k.name
+                                    ),
+                                    related: None,
+                                });
+                            } else if bound {
+                                issues.push(ElabIssue {
+                                    arena: earena,
+                                    at: crate::eval::Loc::Expr(subtype),
+                                    code: code::UNASSOCIATED,
+                                    severity: Severity::Error,
+                                    message: format!(
+                                        "generic {} has no actual in the binding of the component instance and no default (LRM 6.5.6.2, 7.3.3)",
                                         k.name
                                     ),
                                     related: None,
@@ -430,13 +546,14 @@ pub(super) fn elaborate(
             DeclVal::Object(s) => s,
             _ => Err(Stop::NotStatic(Why::Typing)),
         };
-        let init = match data.decls.get(d.0 as usize) {
-            Some(DeclData::Object { init, .. }) => *init,
-            _ => None,
+        let (subtype_at, init) = match data.decls.get(d.0 as usize) {
+            Some(DeclData::Object { subtype, init }) => (*subtype, *init),
+            _ => (ExprId(u32::MAX), None),
         };
         // Whether the port is unassociated or open, so that its default is
         // evaluated (LRM 14.3.5).
         let mut unconnected = false;
+        let mut unconstrained = false;
         let sub = match (formal, slot, &mut actuals) {
             (Err(s), ..) => Err(s),
             (Ok(f), Slot::Whole(x), Actuals::Map { ev: pev, arena, .. }) => {
@@ -472,7 +589,31 @@ pub(super) fn elaborate(
                     })
                 }
             }
-            (Ok(f), Slot::Parts, _) => {
+            // A local port is the signal actual of the formal (LRM 11.7.2):
+            // the association is checked as one of a signal (14.3.5), and a
+            // fault is reported at the local.
+            (Ok(f), Slot::Local(i), Actuals::Bound { locals, .. }) => {
+                let local = &locals.ports[*i];
+                match &local.port {
+                    Some(Ok(actual)) => {
+                        let mut report = |message: String, code, severity| {
+                            issues.push(ElabIssue {
+                                arena: local.arena,
+                                at: crate::eval::Loc::Expr(local.at),
+                                code,
+                                severity,
+                                message,
+                                related: None,
+                            });
+                        };
+                        signal_actual(&show, &f, actual, mode, &k.name, &mut report)
+                    }
+                    Some(Err(s)) if open(&f) => Err(*s),
+                    _ if open(&f) => Err(Stop::NotStatic(Why::Unsupported)),
+                    _ => Ok(f),
+                }
+            }
+            (Ok(f), Slot::Parts | Slot::Local(_), _) => {
                 if open(&f) {
                     Err(Stop::NotStatic(Why::Unsupported))
                 } else {
@@ -480,9 +621,10 @@ pub(super) fn elaborate(
                 }
             }
             // Unassociated or open (LRM 6.5.6.3, 14.3.5).
-            (Ok(f), _, Actuals::Map { .. }) => {
+            (Ok(f), _, Actuals::Map { .. } | Actuals::Bound { .. }) => {
                 unconnected = true;
-                if open(&f) {
+                unconstrained = open(&f);
+                if unconstrained {
                     Err(Stop::NotStatic(Why::Unsupported))
                 } else {
                     Ok(f)
@@ -497,6 +639,32 @@ pub(super) fn elaborate(
                 }
             }
         };
+        // A port of mode in left without an actual needs a default, and a
+        // port of another mode a constrained subtype (LRM 6.5.6.3). Typing
+        // checks the maps of instantiations; a binding without a map, whose
+        // associations are by name, is checked here.
+        if bound && unconnected {
+            let fault = match mode {
+                Mode::In if init.is_none() => Some("no default"),
+                Mode::In => None,
+                _ if unconstrained => Some("a subtype that is not fully constrained"),
+                _ => None,
+            };
+            if let Some(fault) = fault {
+                issues.push(ElabIssue {
+                    arena: earena,
+                    at: crate::eval::Loc::Expr(subtype_at),
+                    code: code::UNASSOCIATED,
+                    severity: Severity::Error,
+                    message: format!(
+                        "port {} of mode {} has no actual in the binding of the component instance and {fault} (LRM 6.5.6.3, 7.3.3)",
+                        k.name,
+                        super::block::mode_word(mode)
+                    ),
+                    related: None,
+                });
+            }
+        }
         // An unassociated or open port of mode in takes its default as its
         // effective and driving value (LRM 14.3.5), which must belong to
         // its subtype (14.7.3.4). The default of a connected port, or of a
@@ -521,11 +689,9 @@ pub(super) fn elaborate(
             issues.push(ElabIssue::of(*arena, i));
         }
     }
-    Ok(Header {
-        entity,
-        arch,
-        generics: Arc::from(out_generics),
-        ports: Arc::from(out_ports),
+    Ok(Elaborated {
+        generics: out_generics,
+        ports: out_ports,
     })
 }
 
@@ -556,10 +722,10 @@ fn port_actual(
             Ok(formal.clone())
         };
     }
-    let mut report = |message: String, code: &'static str, severity: crate::eval::Severity| {
+    let mut report = |message: String, code: &'static str, severity: Severity| {
         issues.push(ElabIssue {
             arena,
-            expr: x,
+            at: crate::eval::Loc::Expr(x),
             code,
             severity,
             message,
@@ -568,69 +734,7 @@ fn port_actual(
     };
     match pev.actual_sub(x) {
         // A signal or port, or an element or slice of one.
-        Ok(Some(actual)) => {
-            // Each index range the port leaves open is that of the object
-            // the actual denotes, at every level (LRM 5.3.2.2 e 1, e 3).
-            let formal = &fill(formal, &actual);
-            if open(formal) {
-                return Err(Stop::NotStatic(Why::Unsupported));
-            }
-            // LRM 14.3.5 requires a matching element of the actual for each
-            // element of the formal.
-            if let Some(m) = mismatch(show, formal, &actual, true, "") {
-                report(
-                    format!(
-                        "the actual of port {name} lacks elements of the port: {m} (LRM 14.3.5)"
-                    ),
-                    code::PORT_SHAPE,
-                    Severity::Error,
-                );
-            }
-            // More elements in the actual are legal: each element of the
-            // port is associated with its match (LRM 6.5.7.1), and the rest
-            // of the actual is not connected to the port.
-            if let Some(m) = mismatch(show, formal, &actual, false, "") {
-                report(
-                    format!(
-                        "port {name} has fewer elements than its actual: {m} {} not connected to the port (LRM 14.3.5, 6.5.7.1)",
-                        if m.contains("; index ") { "is" } else { "are" }
-                    ),
-                    code::UNCONNECTED_ELEMENTS,
-                    Severity::Warning,
-                );
-            }
-            // A scalar signal actual: for a port that reads it, the
-            // actual's subtype must be compatible with the port's; for a
-            // port that drives it, the port's with the actual's.
-            if let (Sub::Scalar(f), Sub::Scalar(a)) = (formal, &actual) {
-                let reads = matches!(mode, Mode::In | Mode::Inout);
-                let drives = matches!(mode, Mode::Out | Mode::Inout | Mode::Buffer);
-                if reads && !compatible(a, f) {
-                    report(
-                        format!(
-                            "the actual's subtype {} is incompatible with the subtype {} of {} port {name} (LRM 14.3.5, 5.2.1)",
-                            show.sub(&actual),
-                            show.sub(formal),
-                            mode_word(mode)
-                        ),
-                        code::PORT_SUBTYPE,
-                        Severity::Error,
-                    );
-                } else if drives && !compatible(f, a) {
-                    report(
-                        format!(
-                            "the subtype {} of {} port {name} is incompatible with the actual's subtype {} (LRM 14.3.5, 5.2.1)",
-                            show.sub(formal),
-                            mode_word(mode),
-                            show.sub(&actual)
-                        ),
-                        code::PORT_SUBTYPE,
-                        Severity::Error,
-                    );
-                }
-            }
-            Ok(formal.clone())
-        }
+        Ok(Some(actual)) => signal_actual(show, formal, &actual, mode, name, &mut report),
         // An expression: its value must belong to the formal's subtype,
         // and gives the index ranges of an unconstrained formal.
         Ok(None) => {
@@ -657,4 +761,76 @@ fn port_actual(
             }
         }
     }
+}
+
+/// The subtype of a port associated in whole with a signal actual of
+/// subtype `actual`, and the checks of LRM 14.3.5 on the association, each
+/// reported through `report`.
+fn signal_actual(
+    show: &Show<'_>,
+    formal: &Sub,
+    actual: &Sub,
+    mode: Mode,
+    name: &crate::base::Name,
+    report: &mut dyn FnMut(String, &'static str, Severity),
+) -> R<Sub> {
+    // Each index range the port leaves open is that of the object the
+    // actual denotes, at every level (LRM 5.3.2.2 e 1, e 3).
+    let formal = &fill(formal, actual);
+    if open(formal) {
+        return Err(Stop::NotStatic(Why::Unsupported));
+    }
+    // LRM 14.3.5 requires a matching element of the actual for each element
+    // of the formal.
+    if let Some(m) = mismatch(show, formal, actual, true, "") {
+        report(
+            format!("the actual of port {name} lacks elements of the port: {m} (LRM 14.3.5)"),
+            code::PORT_SHAPE,
+            Severity::Error,
+        );
+    }
+    // More elements in the actual are legal: each element of the port is
+    // associated with its match (LRM 6.5.7.1), and the rest of the actual
+    // is not connected to the port.
+    if let Some(m) = mismatch(show, formal, actual, false, "") {
+        report(
+            format!(
+                "port {name} has fewer elements than its actual: {m} {} not connected to the port (LRM 14.3.5, 6.5.7.1)",
+                if m.contains("; index ") { "is" } else { "are" }
+            ),
+            code::UNCONNECTED_ELEMENTS,
+            Severity::Warning,
+        );
+    }
+    // A scalar signal actual: for a port that reads it, the actual's
+    // subtype must be compatible with the port's; for a port that drives
+    // it, the port's with the actual's.
+    if let (Sub::Scalar(f), Sub::Scalar(a)) = (formal, actual) {
+        let reads = matches!(mode, Mode::In | Mode::Inout);
+        let drives = matches!(mode, Mode::Out | Mode::Inout | Mode::Buffer);
+        if reads && !compatible(a, f) {
+            report(
+                format!(
+                    "the actual's subtype {} is incompatible with the subtype {} of {} port {name} (LRM 14.3.5, 5.2.1)",
+                    show.sub(actual),
+                    show.sub(formal),
+                    mode_word(mode)
+                ),
+                code::PORT_SUBTYPE,
+                Severity::Error,
+            );
+        } else if drives && !compatible(f, a) {
+            report(
+                format!(
+                    "the subtype {} of {} port {name} is incompatible with the actual's subtype {} (LRM 14.3.5, 5.2.1)",
+                    show.sub(formal),
+                    mode_word(mode),
+                    show.sub(actual)
+                ),
+                code::PORT_SUBTYPE,
+                Severity::Error,
+            );
+        }
+    }
+    Ok(formal.clone())
 }

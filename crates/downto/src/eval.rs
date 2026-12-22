@@ -42,7 +42,7 @@ pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
 pub(crate) use direct::Ev;
-pub(crate) use env::{Contexts, Env, fill, needs_instance};
+pub(crate) use env::{Contexts, Env, GenChoice, fill, needs_instance};
 pub(crate) use instance::{instance_info_query, instance_values_query};
 
 use crate::db::{Db, Project, SourceFile};

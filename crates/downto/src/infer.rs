@@ -23,6 +23,7 @@ mod access;
 mod aggregate;
 mod attr;
 mod conc;
+mod config;
 mod defaults;
 pub(crate) use attr::alias_targets_query;
 mod effects;
@@ -217,6 +218,13 @@ pub mod code {
     /// A pure function whose result subtype is of an access type or has a
     /// subelement of one (LRM 4.2.1).
     pub const PURE_ACCESS: &str = "DT0390";
+    /// A configuration specification without an entity aspect (LRM
+    /// 7.3.2.1).
+    pub const ENTITY_ASPECT: &str = "DT0322";
+    /// A configuration specification after one for `all` or `others`
+    /// instances of the same component in the same declarative part (LRM
+    /// 7.3.1).
+    pub const SPEC_AFTER_ALL: &str = "DT0391";
 }
 
 pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {

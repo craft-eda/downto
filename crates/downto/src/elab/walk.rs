@@ -1,15 +1,17 @@
-//! The walk over the hierarchy: one path per instance, in source order,
-//! under the limits of the request.
-use super::block::{self, Block, ChildKind, Generic, Header, ItemKind, elab_block_query};
+//! The walk over the hierarchy: one path per instance and per block, in
+//! source order, under the limits of the request.
+use super::block::{self, Block, ChildKind, Generic, Header, ItemKind, Region, elab_block_query};
 use super::header::{self, Actuals};
 use super::{ElabIssue, ElabMetrics, ElabReport, ElabRequest, Line, code};
-use crate::base::{Diagnostic, Name};
+use crate::base::{Diagnostic, FastSet, Name};
 use crate::db::{Db, Project};
-use crate::eval::{Contexts, Severity, Stop};
-use crate::hir::{BodyId, ExprId};
+use crate::eval::{Contexts, Env, Ev, Severity, Stop};
+use crate::hir::{BodyId, ItemTree};
 use crate::index::UnitSource;
+use crate::ir::FastMap;
 use crate::resolve::Arena;
 use crate::resolve::unit_id as unit_id_of;
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub(super) struct Walk<'a> {
@@ -20,12 +22,30 @@ pub(super) struct Walk<'a> {
     facts: Vec<String>,
     metrics: ElabMetrics,
     diagnostics: Vec<(Arc<str>, Diagnostic)>,
+    /// The instances and blocks admitted under the limit, the root
+    /// included.
+    admitted: usize,
+    /// Whether the limit was reached and reported.
+    stopped: bool,
+    /// The limit reports made so far, and those withheld beyond
+    /// [`LIMIT_REPORTS`] with the first of them.
+    limit_reports: usize,
+    /// The faults reported so far for each generate statement of the
+    /// instance being visited, each once.
+    shared: FastMap<(Arena, crate::eval::Loc), FastSet<ElabIssue>>,
+    withheld: usize,
+    first_withheld: Option<ElabIssue>,
+    first_withheld_path: String,
 }
 
+/// The most reports of the limits on depth and instances (DT0434, DT0435)
+/// one elaboration makes; the rest are counted in one closing report.
+pub(super) const LIMIT_REPORTS: usize = 32;
+
 /// What the walk still has to do, in order: visit an instance, or print a
-/// line of a construct that is not elaborated.
+/// line.
 enum Work {
-    Visit(Visit),
+    Visit(Box<Visit>),
     Line(usize, String),
 }
 
@@ -33,10 +53,17 @@ enum Work {
 struct Visit {
     header: Header,
     path: String,
+    /// The indentation of its line, and its depth in instances below the
+    /// root.
     depth: usize,
+    level: usize,
     /// The instance statement's label and the instantiated unit's names.
     label: String,
     unit: String,
+    /// After the unit: the component of a component instance.
+    note: String,
+    /// Whether an error was reported on the instance's association.
+    faulty: bool,
 }
 
 /// A path element: a basic identifier in lower case, an extended one as
@@ -55,6 +82,13 @@ impl<'a> Walk<'a> {
             facts: Vec::new(),
             metrics: ElabMetrics::default(),
             diagnostics: Vec::new(),
+            admitted: 1,
+            stopped: false,
+            limit_reports: 0,
+            shared: FastMap::default(),
+            withheld: 0,
+            first_withheld: None,
+            first_withheld_path: String::new(),
         }
     }
 
@@ -62,7 +96,7 @@ impl<'a> Walk<'a> {
     pub(super) fn root(&mut self, entity: UnitSource) -> Result<(), String> {
         let id = unit_id_of(self.db, entity).ok_or("the root is not a library unit")?;
         let named = self.req.architecture.as_ref().map(|a| Name::new(a));
-        let arch = block::architecture(
+        let arch = block::architecture_of(
             self.db,
             self.project,
             &id,
@@ -75,27 +109,43 @@ impl<'a> Walk<'a> {
             .map_or_else(|| "?".to_owned(), |n| segment(&n));
         let mut cxs = Contexts::default();
         let mut issues = Vec::new();
-        let header = header::elaborate(
+        let mut ev = Ev::elaborating(
             self.db,
             self.project,
+            Arena::Unit(entity),
+            Rc::new(Env::default()),
             &mut cxs,
+        );
+        let h = header::elaborate(
+            self.db,
+            self.project,
+            &mut ev,
             entity,
-            arch,
+            ItemTree::ROOT,
             Actuals::Host(&self.req.generics),
             &mut issues,
         )?;
+        let header = Header {
+            entity,
+            arch,
+            generics: Arc::from(h.generics),
+            ports: Arc::from(h.ports),
+        };
         let path = format!(":{}", segment(&id.primary));
-        self.issues(&path, issues);
+        self.issues(&path, &issues);
         self.visit(Visit {
             header,
             path,
             depth: 0,
+            level: 0,
             label: segment(&id.primary),
             unit: format!(
                 "{}.{}({arch_name})",
                 segment(&id.library),
                 segment(&id.primary)
             ),
+            note: String::new(),
+            faulty: false,
         });
         Ok(())
     }
@@ -103,19 +153,19 @@ impl<'a> Walk<'a> {
     /// A configuration as the root: elaborated by a later slice.
     pub(super) fn pending_root(&mut self, name: &Name) {
         let path = format!(":{}", segment(name));
-        self.pending(0, &path, &segment(name), "configuration");
+        self.lines.push(Line {
+            depth: 0,
+            text: format!("{}: pending configuration", segment(name)),
+        });
+        self.pending(&path, "configuration");
     }
 
-    fn pending(&mut self, depth: usize, path: &str, label: &str, kind: &'static str) {
-        self.lines.push(Line {
-            depth,
-            text: format!("{label}: pending {kind}"),
-        });
+    fn pending(&mut self, path: &str, kind: &'static str) {
         self.facts.push(format!("pending {path} {kind}"));
         *self.metrics.pending.entry(kind).or_default() += 1;
     }
 
-    fn issues(&mut self, path: &str, issues: impl IntoIterator<Item = ElabIssue>) {
+    fn issues<'i>(&mut self, path: &str, issues: impl IntoIterator<Item = &'i ElabIssue>) {
         for i in issues {
             if i.severity == Severity::Error {
                 self.metrics.diagnostics += 1;
@@ -124,45 +174,86 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn limit(&mut self, arena: Arena, at: ExprId, code: &'static str, message: String, path: &str) {
-        self.issues(
-            path,
-            [ElabIssue {
+    fn limit(
+        &mut self,
+        arena: Arena,
+        at: crate::eval::Loc,
+        code: &'static str,
+        message: String,
+        path: &str,
+    ) {
+        let issue = ElabIssue {
+            arena,
+            at,
+            code,
+            severity: Severity::Error,
+            message,
+            related: None,
+        };
+        // A recursion can put very many instances beyond the depth limit,
+        // each its own error; past a fixed number they are counted, and
+        // one closing report says how many.
+        if self.limit_reports >= LIMIT_REPORTS {
+            self.withheld += 1;
+            if self.first_withheld.is_none() {
+                self.first_withheld = Some(issue);
+                self.first_withheld_path = path.to_owned();
+            }
+            return;
+        }
+        self.limit_reports += 1;
+        self.issues(path, &[issue]);
+    }
+
+    /// Admit one more block under the limit; once the limit is reached the
+    /// first block refused is diagnosed at `at`, and none after it is
+    /// admitted.
+    fn admit(&mut self, arena: Arena, at: crate::eval::Loc, what: &str, path: &str) -> bool {
+        if self.stopped {
+            return false;
+        }
+        if self.admitted >= self.req.max_instances {
+            self.limit(
                 arena,
-                expr: at,
-                code,
-                severity: Severity::Error,
-                message,
-                related: None,
-            }],
-        );
+                at,
+                code::INSTANCES,
+                format!(
+                    "this {what} is beyond the limit of {} instances",
+                    self.req.max_instances
+                ),
+                path,
+            );
+            self.stopped = true;
+            return false;
+        }
+        self.admitted += 1;
+        true
     }
 
     /// Visit an instance and every instance under it, depth first in
     /// source order, with an explicit stack. The limit on instances counts
-    /// every instance admitted; once it is reached, no further instance is
-    /// elaborated, and the first one refused is diagnosed.
+    /// every instance and block admitted; once it is reached, no further
+    /// one is elaborated, and the first one refused is diagnosed.
     fn visit(&mut self, root: Visit) {
-        let mut admitted = 1;
-        let mut stopped = false;
-        let mut stack = vec![Work::Visit(root)];
+        let mut stack = vec![Work::Visit(Box::new(root))];
         while let Some(w) = stack.pop() {
             let v = match w {
-                Work::Visit(v) => v,
+                Work::Visit(v) => *v,
                 Work::Line(depth, text) => {
                     self.lines.push(Line { depth, text });
                     continue;
                 }
             };
             self.metrics.instances += 1;
+            self.shared.clear();
             let b: Arc<Block> = elab_block_query(
                 self.db,
                 self.project,
                 v.header.clone(),
                 self.req.arch_default,
+                self.req.max_instances,
             );
             self.instance(&v, &b);
-            let depth = v.depth + 1;
             // An instance whose generic has no value, after an error
             // reported for it, elaborates nothing beneath it: whatever
             // depends on that value would only repeat the error.
@@ -171,117 +262,41 @@ impl<'a> Walk<'a> {
                 .generics
                 .iter()
                 .any(|(_, g)| matches!(g, Generic::Value(Err(Stop::Failed))));
-            if failed && (!b.children.is_empty() || b.processes > 0) {
+            if failed && (!b.region.children.is_empty() || b.region.processes > 0) {
                 self.lines.push(Line {
-                    depth,
+                    depth: v.depth + 1,
                     text: "statements: not elaborated, a generic has no value".to_owned(),
+                });
+                continue;
+            }
+            // Likewise an instance whose association has an error: its
+            // block is elaborated from the formals alone, and what lies
+            // beneath it would only repeat that error or, in a recursive
+            // design, never end.
+            if v.faulty && (!b.region.children.is_empty() || b.region.processes > 0) {
+                self.lines.push(Line {
+                    depth: v.depth + 1,
+                    text: "statements: not elaborated, its association has an error".to_owned(),
                 });
                 continue;
             }
             let carena = Arena::Body(BodyId::Concurrent(v.header.arch));
             let mut next = Vec::new();
-            for (i, c) in b.children.iter().enumerate() {
-                let label = segment(&c.label);
-                let path = format!("{}:{label}", v.path);
-                self.issues(
-                    &path,
-                    b.issues
-                        .iter()
-                        .filter(|(o, _)| *o == Some(i as u32))
-                        .map(|(_, x)| x.clone()),
-                );
-                match &c.kind {
-                    ChildKind::Instance {
-                        header,
-                        library,
-                        entity,
-                        arch,
-                    } => {
-                        if depth > self.req.max_depth {
-                            self.limit(
-                                carena,
-                                c.at,
-                                code::DEPTH,
-                                format!(
-                                    "this instance is at depth {depth}, deeper than the limit of {}",
-                                    self.req.max_depth
-                                ),
-                                &path,
-                            );
-                            next.push(Work::Line(depth, format!("{label}: not elaborated")));
-                            continue;
-                        }
-                        if admitted >= self.req.max_instances {
-                            if !stopped {
-                                self.limit(
-                                    carena,
-                                    c.at,
-                                    code::INSTANCES,
-                                    format!(
-                                        "this instance is beyond the limit of {} instances",
-                                        self.req.max_instances
-                                    ),
-                                    &path,
-                                );
-                            }
-                            stopped = true;
-                            next.push(Work::Line(depth, format!("{label}: not elaborated")));
-                            continue;
-                        }
-                        admitted += 1;
-                        next.push(Work::Visit(Visit {
-                            header: header.clone(),
-                            path,
-                            depth,
-                            label,
-                            unit: format!(
-                                "{}.{}({})",
-                                segment(library),
-                                segment(entity),
-                                segment(arch)
-                            ),
-                        }));
-                    }
-                    ChildKind::Pending(kind) => {
-                        self.facts.push(format!("pending {path} {kind}"));
-                        *self.metrics.pending.entry(kind).or_default() += 1;
-                        next.push(Work::Line(depth, format!("{label}: pending {kind}")));
-                    }
-                    ChildKind::Failed => {
-                        next.push(Work::Line(depth, format!("{label}: not elaborated")));
-                    }
-                }
-            }
-            if b.processes > 0 {
-                next.push(Work::Line(
-                    depth,
-                    format!("processes: {} pending", b.processes),
-                ));
-                *self.metrics.pending.entry("process").or_default() += b.processes;
-            }
+            self.children(
+                &b.region,
+                &v.path,
+                v.depth + 1,
+                v.level + 1,
+                carena,
+                &mut next,
+            );
             stack.extend(next.into_iter().rev());
         }
     }
 
-    fn instance(&mut self, v: &Visit, b: &Block) {
-        let path = &v.path;
-        self.lines.push(Line {
-            depth: v.depth,
-            text: format!("{}: {}", v.label, v.unit),
-        });
-        // `ENTITY(ARCH)`, without the library (decision 0030).
-        let entity = v.unit.split_once('.').map_or(v.unit.as_str(), |(_, r)| r);
-        self.facts.push(format!("scope {path}"));
-        self.facts.push(format!("instance {path} {entity}"));
-        self.issues(
-            path,
-            b.issues
-                .iter()
-                .filter(|(o, _)| o.is_none())
-                .map(|(_, x)| x.clone()),
-        );
-        self.metrics.unknown_generics += b.unknown_generics;
-        for it in &b.items {
+    /// The items of a block: its generics, ports, signals and constants.
+    fn items(&mut self, r: &Region, path: &str, depth: usize, out: &mut Vec<Work>) {
+        for it in &r.items {
             let name = segment(&it.name);
             let word = match it.kind {
                 ItemKind::Generic => {
@@ -292,16 +307,13 @@ impl<'a> Walk<'a> {
                     self.metrics.ports += 1;
                     "port"
                 }
-                ItemKind::Signal => {
+                ItemKind::Signal | ItemKind::Guard => {
                     self.metrics.signals += 1;
                     "signal"
                 }
                 ItemKind::Constant => "constant",
             };
-            self.lines.push(Line {
-                depth: v.depth + 1,
-                text: format!("{word} {name} {}", it.text),
-            });
+            out.push(Work::Line(depth, format!("{word} {name} {}", it.text)));
             match it.kind {
                 ItemKind::Generic => {
                     if let Some(f) = &it.fact {
@@ -314,7 +326,7 @@ impl<'a> Walk<'a> {
                     }
                 }
                 ItemKind::Signal => self.facts.push(format!("signal {path} {name}")),
-                ItemKind::Constant => {}
+                ItemKind::Guard | ItemKind::Constant => {}
             }
             if let Some(bounds) = &it.bounds {
                 self.facts.push(format!("bounds {path} {name} {bounds}"));
@@ -322,7 +334,216 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// The children of the block at `path`, whose lines are at `depth`, in
+    /// an instance at depth `level` below the root: their lines and
+    /// facts, and the instances to visit, in order, appended to `out`.
+    fn children(
+        &mut self,
+        r: &Region,
+        path: &str,
+        depth: usize,
+        level: usize,
+        carena: Arena,
+        out: &mut Vec<Work>,
+    ) {
+        for c in &r.children {
+            let label = segment(&c.label);
+            let cpath = format!("{path}:{label}");
+            self.issues(&cpath, &c.issues);
+            match &c.kind {
+                ChildKind::Instance {
+                    header,
+                    library,
+                    entity,
+                    arch,
+                    component,
+                } => {
+                    if level > self.req.max_depth {
+                        self.limit(
+                            carena,
+                            c.at,
+                            code::DEPTH,
+                            format!(
+                                "this instance is at depth {level}, deeper than the limit of {}",
+                                self.req.max_depth
+                            ),
+                            &cpath,
+                        );
+                        out.push(Work::Line(depth, format!("{label}: not elaborated")));
+                        continue;
+                    }
+                    if !self.admit(carena, c.at, "instance", &cpath) {
+                        out.push(Work::Line(depth, format!("{label}: not elaborated")));
+                        continue;
+                    }
+                    let unit = format!(
+                        "{}.{}({})",
+                        segment(library),
+                        segment(entity),
+                        segment(arch)
+                    );
+                    let note = component
+                        .as_ref()
+                        .map_or_else(String::new, |c| format!(" [component {}]", segment(c)));
+                    out.push(Work::Visit(Box::new(Visit {
+                        header: header.clone(),
+                        path: cpath,
+                        depth,
+                        level,
+                        label,
+                        unit,
+                        note,
+                        faulty: c.issues.iter().any(|i| i.severity == Severity::Error),
+                    })));
+                }
+                ChildKind::Unbound { component } => {
+                    // An unbound instance has no block (LRM 14.5.4).
+                    self.metrics.unbound += 1;
+                    self.facts.push(format!("instance {cpath} unbound"));
+                    out.push(Work::Line(
+                        depth,
+                        format!("{label}: unbound [component {}]", segment(component)),
+                    ));
+                }
+                ChildKind::Block(inner) => {
+                    if !self.admit(carena, c.at, "block", &cpath) {
+                        out.push(Work::Line(depth, format!("{label}: not elaborated")));
+                        continue;
+                    }
+                    out.push(Work::Line(depth, format!("{label}: block")));
+                    self.issues(&cpath, &inner.issues);
+                    self.block(inner, &cpath, depth + 1, level, carena, out);
+                }
+                ChildKind::Generate { what, blocks } => {
+                    if blocks.is_empty() {
+                        out.push(Work::Line(
+                            depth,
+                            format!("{label}: {what} generate, no block"),
+                        ));
+                    }
+                    let key = (carena, c.at);
+                    let mut seen = self.shared.remove(&key).unwrap_or_default();
+                    for g in blocks {
+                        let gpath = match &g.index {
+                            Some(i) => format!("{cpath}({i})"),
+                            None => cpath.clone(),
+                        };
+                        let shown = match &g.index {
+                            Some(i) => format!("{label}({i})"),
+                            None => label.clone(),
+                        };
+                        if !self.admit(carena, c.at, "generated block", &gpath) {
+                            out.push(Work::Line(depth, format!("{shown}: not elaborated")));
+                            break;
+                        }
+                        let alternative = match &g.alternative {
+                            Some((Some(l), _)) => {
+                                self.facts
+                                    .push(format!("alternative {gpath} {}", segment(l)));
+                                format!(", alternative {}", segment(l))
+                            }
+                            Some((None, n)) => format!(", alternative {n}"),
+                            None => String::new(),
+                        };
+                        out.push(Work::Line(
+                            depth,
+                            format!("{shown}: {what} generate{alternative}"),
+                        ));
+                        // A fault the blocks of one generate statement share,
+                        // as one that does not depend on the parameter, is
+                        // reported for the first block only, also where the
+                        // statement is itself inside a generated block.
+                        let fresh: Vec<&ElabIssue> = g
+                            .region
+                            .issues
+                            .iter()
+                            .filter(|i| seen.insert((*i).clone()))
+                            .collect();
+                        self.issues(&gpath, fresh);
+                        self.block(&g.region, &gpath, depth + 1, level, carena, out);
+                    }
+                    self.shared.insert(key, seen);
+                }
+                ChildKind::Pending(kind) => {
+                    self.pending(&cpath, kind);
+                    out.push(Work::Line(depth, format!("{label}: pending {kind}")));
+                }
+                ChildKind::Stopped(why) => {
+                    out.push(Work::Line(depth, format!("{label}: not elaborated, {why}")));
+                }
+                ChildKind::Failed => {
+                    out.push(Work::Line(depth, format!("{label}: not elaborated")));
+                }
+            }
+        }
+        if r.processes > 0 {
+            out.push(Work::Line(
+                depth,
+                format!("processes: {} pending", r.processes),
+            ));
+            *self.metrics.pending.entry("process").or_default() += r.processes;
+        }
+    }
+
+    /// A block statement or a block a generate statement represents; the
+    /// caller reports the block's own issues.
+    fn block(
+        &mut self,
+        r: &Region,
+        path: &str,
+        depth: usize,
+        level: usize,
+        carena: Arena,
+        out: &mut Vec<Work>,
+    ) {
+        self.metrics.blocks += 1;
+        self.facts.push(format!("scope {path}"));
+        self.items(r, path, depth, out);
+        self.children(r, path, depth, level, carena, out);
+    }
+
+    fn instance(&mut self, v: &Visit, b: &Block) {
+        let path = &v.path;
+        let text = format!("{}: {}{}", v.label, v.unit, v.note);
+        self.lines.push(Line {
+            depth: v.depth,
+            text,
+        });
+        let id = unit_id_of(self.db, v.header.entity);
+        let arch = unit_id_of(self.db, v.header.arch).and_then(|i| i.secondary);
+        // `ENTITY(ARCH)`, without the library (decision 0030).
+        if let (Some(id), Some(arch)) = (id, arch) {
+            self.facts.push(format!(
+                "instance {path} {}({})",
+                segment(&id.primary),
+                segment(&arch)
+            ));
+        }
+        self.facts.push(format!("scope {path}"));
+        self.issues(path, &b.region.issues);
+        self.metrics.unknown_generics += b.unknown_generics;
+        let mut out = Vec::new();
+        self.items(&b.region, path, v.depth + 1, &mut out);
+        for w in out {
+            if let Work::Line(depth, text) = w {
+                self.lines.push(Line { depth, text });
+            }
+        }
+    }
+
     pub(super) fn finish(mut self) -> ElabReport {
+        if let Some(first) = self.first_withheld.take() {
+            let path = std::mem::take(&mut self.first_withheld_path);
+            let closing = ElabIssue {
+                code: code::WITHHELD,
+                message: format!(
+                    "{} more instances or blocks beyond a limit are not reported one by one, after the first {LIMIT_REPORTS} such reports; this is the first of them",
+                    self.withheld
+                ),
+                ..first
+            };
+            self.issues(&path, &[closing]);
+        }
         self.facts.sort();
         self.facts.dedup();
         ElabReport {
