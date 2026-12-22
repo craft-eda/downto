@@ -1091,7 +1091,8 @@ impl<'a> Elab<'a> {
                 continue;
             }
             // A process statement or a statement equivalent to one.
-            if let Some(shape) = self.shapes.get(s).cloned() {
+            let shapes = self.shapes.clone();
+            if let Some(shape) = shapes.get(s) {
                 let label = implicit_label(st.label.as_ref(), &mut self.next_process);
                 let mut issues = Vec::new();
                 let show = Show::new(self.db, self.project);
@@ -1110,7 +1111,7 @@ impl<'a> Elab<'a> {
                     self.carena,
                     s,
                     label,
-                    &shape,
+                    shape,
                     &mut issues,
                 );
                 out.processes.push(p);
