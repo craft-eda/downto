@@ -286,8 +286,9 @@ fn intrinsics_bind_to_bundled_declarations() {
     let mut s = Session::default();
     let user = "library ieee; use ieee.std_logic_1164.all;
         package numeric_std is
-          function to_unsigned(arg, size : natural) return std_ulogic_vector;
-          function \"+\"(l, r : std_ulogic_vector) return std_ulogic_vector;
+          type UNRESOLVED_UNSIGNED is array (NATURAL range <>) of STD_ULOGIC;
+          function TO_UNSIGNED (ARG, SIZE : NATURAL) return UNRESOLVED_UNSIGNED;
+          function \"+\" (L, R : UNRESOLVED_UNSIGNED) return UNRESOLVED_UNSIGNED;
         end package;";
     s.set_file(FileId(0), "u.vhd", "ieee", user);
     let db = &s.db;

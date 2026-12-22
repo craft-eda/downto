@@ -212,8 +212,14 @@ fn corpus_agrees_without_intrinsics() {
     }
     println!("with intrinsics {on_total:?}, without {off_total:?}");
     assert!(failures.is_empty(), "{failures:#?}");
-    assert!(on_total.lowered < off_total.lowered, "{on_total:?} {off_total:?}");
-    assert!(on_total.parsed < off_total.parsed, "{on_total:?} {off_total:?}");
+    assert!(
+        on_total.lowered < off_total.lowered,
+        "{on_total:?} {off_total:?}"
+    );
+    assert!(
+        on_total.parsed < off_total.parsed,
+        "{on_total:?} {off_total:?}"
+    );
 }
 
 /// A deterministic generator of test inputs.
@@ -654,7 +660,35 @@ fn generated_calls_agree_without_intrinsics() {
 const FAILING: &str = "library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+package g_help is
+  function bad(n : integer) return integer;
+  function deep(n : natural) return natural;
+  function big return natural;
+end package;
+package body g_help is
+  function bad(n : integer) return integer is
+  begin
+    assert n > 0 report \"not positive\" severity failure;
+    return n;
+  end function;
+  function deep(n : natural) return natural is
+  begin
+    if n = 0 then
+      return to_integer(unsigned'(\"1010\"));
+    end if;
+    return deep(n - 1);
+  end function;
+  function big return natural is
+    constant a : unsigned(2**23 downto 0) := (others => '0');
+  begin
+    return to_integer(a + a);
+  end function;
+end package body;
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
 use ieee.math_real.all;
+use work.g_help.all;
 package g_fail is
   constant v4 : std_ulogic_vector(3 downto 0) := \"0101\";
   constant v2 : std_ulogic_vector(1 to 2) := \"01\";
@@ -681,6 +715,13 @@ package g_fail is
   constant f14 : real := \"mod\"(1.0e300, 1.0e-300);
   constant f15 : unsigned := resize(u4, -1);
   constant f16 : signed := to_signed(5, -2);
+  -- A failure in an actual is reported at the call, naming its callee.
+  constant f17 : unsigned := to_unsigned(bad(0), 4);
+  -- At the limit on nested calls the body reports it.
+  constant f18 : natural := deep(999);
+  -- A result beyond the limit on array elements is the body's to report.
+  constant f19 : unsigned := to_unsigned(0, 2**24 + 1);
+  constant f20 : natural := big;
 end package;
 ";
 
@@ -698,6 +739,47 @@ fn failing_calls_agree_without_intrinsics() {
         .count();
     let diagnostics = text.lines().filter(|l| l.contains("Diagnostic")).count();
     println!("{text}");
-    assert!(failed >= 14, "{failed}");
-    assert!(diagnostics >= 15, "{diagnostics}");
+    assert!(failed >= 15, "{failed}");
+    assert!(diagnostics >= 19, "{diagnostics}");
+    for said in [
+        "not positive\\\", in the call of to_unsigned",
+        "more than 1000 nested calls, in the call of deep",
+        "array elements would be created, in the call of to_unsigned",
+        "array elements would be created, in the call of big",
+    ] {
+        assert!(text.contains(said), "{said}");
+    }
+}
+
+/// A call in a function body is answered by the intrinsic: only the body
+/// of the user's function is lowered.
+#[test]
+fn calls_in_bodies_agree_without_intrinsics() {
+    let text = "library ieee;
+use ieee.numeric_std.all;
+package g_body is
+  function sum(a, b : unsigned) return unsigned;
+end package;
+package body g_body is
+  function sum(a, b : unsigned) return unsigned is
+  begin
+    return a + b;
+  end function;
+end package body;
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use work.g_body.all;
+package g_use is
+  constant c : unsigned := sum(unsigned'(\"0110\"), unsigned'(\"0111\"));
+end package;
+";
+    let files = vec![("g_body.vhd".to_owned(), "work".to_owned(), text.to_owned())];
+    let (text, on, off) = both(&files, false).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        text.contains("constant work.g_use.c = \"1101\" (3 downto 0)"),
+        "{text}"
+    );
+    assert_eq!(on.lowered, 1, "{on:?} {off:?}");
+    assert!(off.lowered > 1, "{on:?} {off:?}");
 }
