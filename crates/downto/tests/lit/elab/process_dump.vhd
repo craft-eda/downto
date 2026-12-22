@@ -37,6 +37,7 @@
 -- CHECK-NEXT:       drives w(1)
 -- CHECK-NEXT:   watch: postponed assertion
 -- CHECK-NEXT:     sensitivity clk
+-- CHECK-NOT: ,
 -- CHECK-NEXT:   listed: process
 -- CHECK-NEXT:     sensitivity clk, a
 -- CHECK-NEXT:     drives b

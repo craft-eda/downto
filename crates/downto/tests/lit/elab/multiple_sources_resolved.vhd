@@ -6,7 +6,9 @@
 -- of different scalars. The out port of an unbound component instance is
 -- taken as no source, as elaborating the instance has no effect (14.5.4),
 -- nor is an out port left open; a block port is a source of its actual
--- in the enclosing block, and a process inside drives the port.
+-- in the enclosing block, and a process inside drives the port. A port
+-- associated with a longer actual is a source of the elements it matches
+-- from the left only (6.5.7.1), so a process may drive the rest.
 -- RUN: downto elab --top work.top t.vhd | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   port o : out bit
@@ -16,6 +18,7 @@
 -- CHECK-NEXT:   signal m : mixed
 -- CHECK-NEXT:   signal kept : bit
 -- CHECK-NEXT:   signal shared_out : bit
+-- CHECK-NEXT:   signal t3 : bit_vector(2 downto 0)
 -- CHECK-NEXT:   free: unbound [component missing]
 -- CHECK-NEXT:   b: block
 -- CHECK-NEXT:     port bo : out bit
@@ -23,6 +26,10 @@
 -- CHECK-NEXT:       drives bo
 -- CHECK-NEXT:   u: work.leaf(a) [component leaf]
 -- CHECK-NEXT:     port q : out bit
+-- CHECK-NEXT:     _p0: assignment
+-- CHECK-NEXT:       drives q
+-- CHECK-NEXT:   p: work.pair(a)
+-- CHECK-NEXT:     port q : out bit_vector(1 downto 0)
 -- CHECK-NEXT:     _p0: assignment
 -- CHECK-NEXT:       drives q
 -- CHECK-NEXT:   gen(0): for generate
@@ -54,6 +61,8 @@
 -- CHECK-NEXT:   _p10: assignment
 -- CHECK-NEXT:     sensitivity kept
 -- CHECK-NEXT:     drives o
+-- CHECK-NEXT:   _p11: assignment
+-- CHECK-NEXT:     drives t3(0)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package res is
@@ -84,6 +93,13 @@ architecture a of leaf is
 begin
   q <= '1';
 end architecture;
+entity pair is
+  port (q : out bit_vector(1 downto 0));
+end entity;
+architecture a of pair is
+begin
+  q <= "10";
+end architecture;
 use work.res.all;
 entity top is
   port (o : out bit);
@@ -100,6 +116,7 @@ architecture rtl of top is
   signal lanes : wired_vector(0 to 1);
   signal m : mixed;
   signal kept, shared_out : bit;
+  signal t3 : bit_vector(2 downto 0);
 begin
   halves(7 downto 4) <= "0000";
   halves(3 downto 0) <= "1111";
@@ -120,6 +137,8 @@ begin
     bo <= '0';
   end block;
   u : component leaf port map (q => open);
+  p : entity work.pair port map (q => t3);
+  t3(0) <= '1';
   gen : for i in 0 to 1 generate
     halves_again : if i = 5 generate
       kept <= '0';
