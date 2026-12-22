@@ -98,10 +98,25 @@ impl<'a> Elab<'a> {
         let Some(locals) = self.locals(&comp, name, generic_map, port_map, issues) else {
             return ChildKind::Failed;
         };
-        match self.specification(label, &comp, region, issues) {
+        let bound = match self.specification(label, &comp, region, issues) {
             Ok(Some(spec)) => self.explicit(&comp, &spec, &locals, name, issues),
             Ok(None) => self.default_binding(&comp, &locals, name, issues),
             Err(()) => ChildKind::Failed,
+        };
+        // A local generic without a value, after an error reported for it,
+        // stops the instance as a failed generic stops an entity instance:
+        // nothing beneath it is elaborated.
+        let failed = locals.generics.iter().any(|l| {
+            matches!(
+                l.generic,
+                Some(super::block::Generic::Value(Err(crate::eval::Stop::Failed)))
+            )
+        });
+        match bound {
+            ChildKind::Instance { .. } if failed => {
+                ChildKind::Stopped("a local generic has no value")
+            }
+            k => k,
         }
     }
 

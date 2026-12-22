@@ -219,11 +219,11 @@ pub mod code {
     pub const PURE_ACCESS: &str = "DT0390";
     /// A configuration specification without an entity aspect (LRM
     /// 7.3.2.1).
-    pub const ENTITY_ASPECT: &str = "DT0445";
+    pub const ENTITY_ASPECT: &str = "DT0322";
     /// A configuration specification after one for `all` or `others`
     /// instances of the same component in the same declarative part (LRM
     /// 7.3.1).
-    pub const SPEC_AFTER_ALL: &str = "DT0446";
+    pub const SPEC_AFTER_ALL: &str = "DT0391";
 }
 
 pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {

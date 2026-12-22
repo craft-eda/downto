@@ -1,4 +1,4 @@
--- A configuration specification without an entity aspect is DT0445, reported
+-- A configuration specification without an entity aspect is DT0322, reported
 -- by typing (LRM 7.3.2.1); the instance it names is not bound, by it or by
 -- default, and is not elaborated. An instance it does not name takes the
 -- default binding.
@@ -7,7 +7,7 @@
 -- CHECK-NEXT:   u1: not elaborated
 -- CHECK-NEXT:   u2: work.leaf(a) [component leaf]
 -- CHECK-NEXT:     generic w : integer = 1
--- CHECK-NEXT: t.vhd:240..244: error[DT0445]: a configuration specification needs an entity aspect: `use entity`, `use configuration` or `use open` (LRM 7.3.2.1)
+-- CHECK-NEXT: t.vhd:240..244: error[DT0322]: a configuration specification needs an entity aspect: `use entity`, `use configuration` or `use open` (LRM 7.3.2.1)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is

@@ -707,10 +707,10 @@ fn the_limit_bounds_the_work_of_a_generate_statement() {
     let mut req = ElabRequest::new("work", "top");
     req.max_instances = 100;
     let report = s.elab(&req).expect("root");
-    let codes: Vec<&str> = report
+    let codes: Vec<String> = report
         .diagnostics
         .iter()
-        .map(|(_, d)| &*d.code)
+        .map(|(_, d)| d.code.to_string())
         .collect();
     assert_eq!(codes, ["DT0435"], "{:?}", diagnostics(&report));
     let steps = s.take_steps();

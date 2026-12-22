@@ -91,6 +91,9 @@ pub enum ChildKind {
     /// A statement that cannot be elaborated: a fault reported here or by
     /// an earlier stage.
     Failed,
+    /// A statement not elaborated because of a fault reported for it, as
+    /// the dump says: `LABEL: not elaborated, WHY`.
+    Stopped(&'static str),
 }
 
 /// One block a generate statement represents.

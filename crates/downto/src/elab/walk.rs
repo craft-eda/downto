@@ -8,6 +8,7 @@ use crate::db::{Db, Project};
 use crate::eval::{Contexts, Env, Ev, Severity, Stop};
 use crate::hir::{BodyId, ItemTree};
 use crate::index::UnitSource;
+use crate::ir::FastMap;
 use crate::resolve::Arena;
 use crate::resolve::unit_id as unit_id_of;
 use std::rc::Rc;
@@ -26,9 +27,20 @@ pub(super) struct Walk<'a> {
     admitted: usize,
     /// Whether the limit was reached and reported.
     stopped: bool,
-    /// The statements reported beyond the depth limit.
-    deep: FastSet<(Arena, crate::eval::Loc)>,
+    /// The limit reports made so far, and those withheld beyond
+    /// [`LIMIT_REPORTS`] with the first of them.
+    limit_reports: usize,
+    /// The faults reported so far for each generate statement of the
+    /// instance being visited, each once.
+    shared: FastMap<(Arena, crate::eval::Loc), FastSet<ElabIssue>>,
+    withheld: usize,
+    first_withheld: Option<ElabIssue>,
+    first_withheld_path: String,
 }
+
+/// The most reports of the limits on depth and instances (DT0434, DT0435)
+/// one elaboration makes; the rest are counted in one closing report.
+pub(super) const LIMIT_REPORTS: usize = 32;
 
 /// What the walk still has to do, in order: visit an instance, or print a
 /// line.
@@ -72,7 +84,11 @@ impl<'a> Walk<'a> {
             diagnostics: Vec::new(),
             admitted: 1,
             stopped: false,
-            deep: FastSet::default(),
+            limit_reports: 0,
+            shared: FastMap::default(),
+            withheld: 0,
+            first_withheld: None,
+            first_withheld_path: String::new(),
         }
     }
 
@@ -166,17 +182,27 @@ impl<'a> Walk<'a> {
         message: String,
         path: &str,
     ) {
-        self.issues(
-            path,
-            &[ElabIssue {
-                arena,
-                at,
-                code,
-                severity: Severity::Error,
-                message,
-                related: None,
-            }],
-        );
+        let issue = ElabIssue {
+            arena,
+            at,
+            code,
+            severity: Severity::Error,
+            message,
+            related: None,
+        };
+        // A recursion can put very many instances beyond the depth limit,
+        // each its own error; past a fixed number they are counted, and
+        // one closing report says how many.
+        if self.limit_reports >= LIMIT_REPORTS {
+            self.withheld += 1;
+            if self.first_withheld.is_none() {
+                self.first_withheld = Some(issue);
+                self.first_withheld_path = path.to_owned();
+            }
+            return;
+        }
+        self.limit_reports += 1;
+        self.issues(path, &[issue]);
     }
 
     /// Admit one more block under the limit; once the limit is reached the
@@ -219,6 +245,7 @@ impl<'a> Walk<'a> {
                 }
             };
             self.metrics.instances += 1;
+            self.shared.clear();
             let b: Arc<Block> = elab_block_query(
                 self.db,
                 self.project,
@@ -331,17 +358,7 @@ impl<'a> Walk<'a> {
                     arch,
                     component,
                 } => {
-                    // A statement with an instance beyond the depth limit
-                    // is reported once, at that instance, and none of its
-                    // instances elaborated after it is elaborated: in a
-                    // recursion the report would otherwise repeat for
-                    // each path, whose number can grow exponentially.
-                    if self.deep.contains(&(carena, c.at)) {
-                        out.push(Work::Line(depth, format!("{label}: not elaborated")));
-                        continue;
-                    }
                     if level > self.req.max_depth {
-                        self.deep.insert((carena, c.at));
                         self.limit(
                             carena,
                             c.at,
@@ -404,7 +421,8 @@ impl<'a> Walk<'a> {
                             format!("{label}: {what} generate, no block"),
                         ));
                     }
-                    let mut seen = FastSet::default();
+                    let key = (carena, c.at);
+                    let mut seen = self.shared.remove(&key).unwrap_or_default();
                     for g in blocks {
                         let gpath = match &g.index {
                             Some(i) => format!("{cpath}({i})"),
@@ -433,7 +451,8 @@ impl<'a> Walk<'a> {
                         ));
                         // A fault the blocks of one generate statement share,
                         // as one that does not depend on the parameter, is
-                        // reported for the first block only.
+                        // reported for the first block only, also where the
+                        // statement is itself inside a generated block.
                         let fresh: Vec<&ElabIssue> = g
                             .region
                             .issues
@@ -443,10 +462,14 @@ impl<'a> Walk<'a> {
                         self.issues(&gpath, fresh);
                         self.block(&g.region, &gpath, depth + 1, level, carena, out);
                     }
+                    self.shared.insert(key, seen);
                 }
                 ChildKind::Pending(kind) => {
                     self.pending(&cpath, kind);
                     out.push(Work::Line(depth, format!("{label}: pending {kind}")));
+                }
+                ChildKind::Stopped(why) => {
+                    out.push(Work::Line(depth, format!("{label}: not elaborated, {why}")));
                 }
                 ChildKind::Failed => {
                     out.push(Work::Line(depth, format!("{label}: not elaborated")));
@@ -509,6 +532,18 @@ impl<'a> Walk<'a> {
     }
 
     pub(super) fn finish(mut self) -> ElabReport {
+        if let Some(first) = self.first_withheld.take() {
+            let path = std::mem::take(&mut self.first_withheld_path);
+            let closing = ElabIssue {
+                code: code::WITHHELD,
+                message: format!(
+                    "{} more instances or blocks beyond a limit are not reported one by one, after the first {LIMIT_REPORTS} such reports; this is the first of them",
+                    self.withheld
+                ),
+                ..first
+            };
+            self.issues(&path, &[closing]);
+        }
         self.facts.sort();
         self.facts.dedup();
         ElabReport {
