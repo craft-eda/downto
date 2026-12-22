@@ -318,10 +318,10 @@ fn quotient_text(v: i64, unit: i64) -> Option<String> {
         // A finite expansion exists when the reduced denominator has no
         // prime factor but 2 and 5; it then has at most 128 digits.
         let mut d = u / gcd(r, u);
-        while d % 2 == 0 {
+        while d.is_multiple_of(2) {
             d /= 2;
         }
-        while d % 5 == 0 {
+        while d.is_multiple_of(5) {
             d /= 5;
         }
         if d != 1 {
@@ -683,8 +683,8 @@ impl Ev<'_> {
         text.ok_or(Stop::NotStatic(Why::Unsupported))
     }
 
-    /// A TIME value as a number of multiples of `unit`, followed by the
-    /// name of the unit in lowercase (LRM 5.2.6, 16.4). It is an error if
+    /// A TIME value as a multiple of `unit`, then a space and the unit's
+    /// name in lowercase (LRM 5.2.6, 16.4). It is an error if
     /// `unit` is no unit of TIME.
     fn time_text(&mut self, at: ExprId, v: i64, unit: i64) -> R<String> {
         let tk = self
@@ -1342,7 +1342,7 @@ mod tests {
 
     #[test]
     fn fixed_form() {
-        assert_eq!(real_fixed(3.14159, 2).as_deref(), Some("3.14"));
+        assert_eq!(real_fixed(1.23456, 2).as_deref(), Some("1.23"));
         assert_eq!(real_fixed(-0.001, 2).as_deref(), Some("0.00"));
         assert_eq!(real_fixed(2.5, 0).as_deref(), Some("2"));
     }

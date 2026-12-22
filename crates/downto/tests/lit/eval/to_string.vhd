@@ -1,8 +1,8 @@
 -- TO_STRING gives the string representation of a scalar (LRM 5.2.6, 5.7):
 -- an integer in decimal, an enumeration literal in lowercase, a TIME in
 -- the unit of the resolution limit or in UNIT, a REAL in standard form
--- with a sign in the exponent, or in fixed form with DIGITS digits. Of a
--- one-dimensional array whose element type is a character type it gives
+-- with a sign in the exponent, or in fixed form with DIGITS digits. Of an
+-- array of one dimension whose elements are of a character type it gives
 -- the elements' character literals (5.3.2.4). TO_BSTRING, TO_OSTRING and
 -- TO_HSTRING and their aliases give binary, octal and hexadecimal digits,
 -- padded on the left with zeros, in upper case (5.3.2.4). TO_STRING with a
@@ -43,8 +43,8 @@ package s is
   type state is (idle, run_fast, done);
   type mvl is ('0', '1', 'Z');
   type mvl_vector is array (natural range <>) of mvl;
-  -- TO_STRING of a scalar is its image; of a one-dimensional array of a
-  -- character type it is the elements' character literals (LRM 5.2.6, 5.3.2.4).
+  -- TO_STRING of a scalar is its image; of an array of characters it is
+  -- the elements' character literals (LRM 5.2.6, 5.3.2.4).
   constant c_int : string := to_string(-12);
   constant c_bool : string := to_string(false);
   constant c_enum : string := to_string(run_fast);

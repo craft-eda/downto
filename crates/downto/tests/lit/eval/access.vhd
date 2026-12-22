@@ -26,11 +26,11 @@
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package acc is
-  type cell;
-  type link is access cell;
-  type cell is record
-    value : integer;
-    succ : link;
+  type node;
+  type node_ptr is access node;
+  type node is record
+    item : integer;
+    rest : node_ptr;
   end record;
   subtype small is integer range 0 to 7;
   type small_ptr is access small;
@@ -50,17 +50,17 @@ package body acc is
   -- Each node is created by a qualified allocator and returned by
   -- DEALLOCATE; the list is walked through implicit dereferences.
   function sum_list(n : natural) return integer is
-    variable head, node : link;
+    variable head, used : node_ptr;
     variable s : integer := 0;
   begin
     for i in 1 to n loop
-      head := new cell'(i, head);
+      head := new node'(i, head);
     end loop;
     while head /= null loop
-      s := s + head.value;
-      node := head;
-      head := head.succ;
-      deallocate(node);
+      s := s + head.item;
+      used := head;
+      head := head.rest;
+      deallocate(used);
     end loop;
     return s;
   end function;
@@ -70,9 +70,9 @@ package body acc is
     variable a : small_ptr := new small;
     variable b : int_ptr := new integer;
     variable c : str_ptr := new string(1 to 3);
-    variable d : link := new cell;
+    variable d : node_ptr := new node;
   begin
-    if b.all /= integer'left or d.succ /= null or d.value /= integer'left then
+    if b.all /= integer'left or d.rest /= null or d.item /= integer'left then
       return -1;
     end if;
     return a.all + character'pos(c(2)) + c'length;
