@@ -92,6 +92,7 @@ impl Out {
                     class: ObjectClass::Constant,
                     mode: Mode::In,
                     ty: (*t).clone(),
+                    default: false,
                 })
                 .collect(),
             result: Some(result.clone()),
@@ -137,6 +138,7 @@ fn param(name: &'static str, class: ObjectClass, mode: Mode, ty: &Ty) -> OpParam
         class,
         mode,
         ty: ty.clone(),
+        default: false,
     }
 }
 
@@ -297,7 +299,12 @@ pub(crate) fn ops(defs: &mut dyn Defs, lang: &LangItems, ty: &Ty) -> Vec<Implici
             let status = lang_ty(lang, Lang::FileOpenStatus);
             let f = || param("f", ObjectClass::File, Mode::In, t);
             let name = || param("external_name", ObjectClass::Constant, Mode::In, &string);
-            let open_kind = || param("open_kind", ObjectClass::Constant, Mode::In, &kind);
+            // Open_Kind defaults to READ_MODE in both forms; no other
+            // parameter of the file operations has a default (LRM 5.5.2).
+            let open_kind = || OpParam {
+                default: true,
+                ..param("open_kind", ObjectClass::Constant, Mode::In, &kind)
+            };
             out.procedure("file_open", vec![f(), name(), open_kind()]);
             out.procedure(
                 "file_open",

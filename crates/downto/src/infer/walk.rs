@@ -508,6 +508,7 @@ impl Engine<'_> {
         if let Some(m) = message {
             let w = Want::Ty(self.lang_ty(Lang::String));
             self.check(m, &w);
+            self.message_aggregate(m);
         }
         if let Some(s) = severity {
             let w = Want::Ty(self.lang_ty(Lang::SeverityLevel));

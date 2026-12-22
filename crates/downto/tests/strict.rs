@@ -38,20 +38,11 @@ fn key(path: &Arc<str>, d: &Diagnostic) -> (Key, Severity) {
     )
 }
 
-/// Fixtures on which the static report overflows the stack in both modes,
-/// a defect of the static classification that strict mode does not touch:
-/// only their other reports are compared.
-const NO_STATICS: &[&str] = &["types/diag_circular_through_incomplete_type.vhd"];
-
-fn run(s: &Session, bundled: bool, statics: bool) -> Run {
+fn run(s: &Session, bundled: bool) -> Run {
     let bind = s.resolve(bundled);
     let exprs = s.exprs(bundled, &[]);
     let eval = s.eval(bundled);
-    let statics = if statics {
-        s.statics()
-    } else {
-        Default::default()
-    };
+    let statics = s.statics();
     let facts = vec![
         dump::bind(&bind, None, false),
         dump::types(&exprs.types, None),
@@ -340,10 +331,9 @@ fn strict_mode_only_adds_diagnostics_on_the_lit_fixtures() {
         let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
         let name = path.strip_prefix(&root).unwrap().display().to_string();
         let files = parts(&text);
-        let statics = !NO_STATICS.contains(&name.as_str());
         let s = w.load(files.iter().map(|(n, t)| (n.as_str(), "work", t.as_str())));
         compare(&name, s, tally, |s| {
-            vec![("reports".to_owned(), run(s, false, statics))]
+            vec![("reports".to_owned(), run(s, false))]
         });
         if !name.starts_with("elab/") {
             return;
@@ -381,7 +371,7 @@ fn strict_mode_only_adds_diagnostics_on_the_corpus_its_tops_and_the_bundled_libr
         let Some(design) = design else {
             let mut bundled = Tally::default();
             compare("bundled", w.load([]), &mut bundled, |s| {
-                vec![("reports".to_owned(), run(s, true, true))]
+                vec![("reports".to_owned(), run(s, true))]
             });
             report("bundled libraries", &bundled);
             tally.problems.extend(bundled.problems);
@@ -404,7 +394,7 @@ fn strict_mode_only_adds_diagnostics_on_the_corpus_its_tops_and_the_bundled_libr
             })
             .collect();
         compare(&design.name, s, tally, |s| {
-            let mut runs = vec![("reports".to_owned(), run(s, false, true))];
+            let mut runs = vec![("reports".to_owned(), run(s, false))];
             for (n, req) in requests.iter().enumerate() {
                 runs.push((format!("top {}", n + 1), run_elab(s, req)));
             }
@@ -431,7 +421,7 @@ fn strict_mode_only_adds_diagnostics_on_the_reject_cases() {
                 .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str())),
         );
         compare(&case.name, s, tally, |s| {
-            vec![("reports".to_owned(), run(s, false, true))]
+            vec![("reports".to_owned(), run(s, false))]
         });
         if let Some(twin) = case.twin() {
             let s = w.load(
@@ -441,7 +431,7 @@ fn strict_mode_only_adds_diagnostics_on_the_reject_cases() {
             );
             let name = format!("{} (twin)", case.name);
             compare(&name, s, tally, |s| {
-                vec![("reports".to_owned(), run(s, false, true))]
+                vec![("reports".to_owned(), run(s, false))]
             });
         }
     });
@@ -467,10 +457,10 @@ package body p is
 end;
 ";
     let mut s = session(&[("t.vhd", "work", text)]);
-    let first = run(&s, false, true);
+    let first = run(&s, false);
     s.take_executions();
     s.set_strict(true);
-    let second = run(&s, false, true);
+    let second = run(&s, false);
     let executed = s.take_executions();
     assert_eq!(first.facts, second.facts);
     for query in [
