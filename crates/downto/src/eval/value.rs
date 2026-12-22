@@ -296,6 +296,15 @@ impl ArrayVal {
     }
 }
 
+/// An object created by an allocator, in the storage of one evaluation:
+/// its slot and the generation of the slot when it was created, so that an
+/// access value kept after DEALLOCATE designates nothing (LRM 5.4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ptr {
+    pub slot: u32,
+    pub generation: u32,
+}
+
 /// A value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Value {
@@ -306,6 +315,17 @@ pub enum Value {
     /// The elements of a record value in the order of the record type's
     /// element declarations.
     Record(Arc<Vec<Value>>),
+    /// An access value: null, or the object it designates in the storage
+    /// of the evaluation that created it (LRM 5.4). Such values never
+    /// outlive that evaluation: no constant has an access type or an
+    /// access subelement.
+    Access(Option<Ptr>),
+    /// A file object of the evaluation under way, by its index there
+    /// (LRM 5.5).
+    File(u32),
+    /// An object of a protected type of the evaluation under way, by its
+    /// index there (LRM 5.6).
+    Protected(u32),
 }
 
 impl Value {

@@ -883,3 +883,148 @@ end package;
         assert!(text.contains("constant work.g_use.r_top = false"), "{text}");
     }
 }
+
+/// Copies are charged to the step limit per scalar element before they
+/// are made: assigning a vector of 1,000,000 elements, a slice of it, a
+/// conversion of it, and comparing records or arrays of arrays that hold
+/// 1,000,000 scalars, 2,000 times each, stop at the limit on steps after a
+/// few iterations (LRM 9.2.3, 9.3.6, 10.6.2.1). The same loops over 8
+/// elements finish.
+#[test]
+fn copies_and_composite_equality_are_charged_to_steps() {
+    let body = |n: usize| {
+        let hi = n - 1;
+        let half = n / 2;
+        let rows = (n as f64).sqrt() as usize;
+        format!(
+            "package g_copy is
+  type bits is array (natural range <>) of bit;
+  type rec is record
+    a : bit_vector({hi} downto 0);
+  end record;
+  type mat is array (0 to {r}) of bit_vector({r} downto 0);
+  function copies(n : natural) return natural;
+  function slices(n : natural) return natural;
+  function converts(n : natural) return natural;
+  function records(n : natural) return natural;
+  function nested(n : natural) return natural;
+end package;
+package body g_copy is
+  function copies(n : natural) return natural is
+    variable v, w : bit_vector({hi} downto 0);
+  begin
+    for i in 1 to n loop
+      w := v;
+    end loop;
+    return w'length;
+  end function;
+  function slices(n : natural) return natural is
+    variable v : bit_vector({hi} downto 0);
+    variable c : natural := 0;
+  begin
+    for i in 1 to n loop
+      if v({hi} downto {half})({hi}) = '0' then
+        c := c + 1;
+      end if;
+    end loop;
+    return c;
+  end function;
+  function converts(n : natural) return natural is
+    variable b : bits({hi} downto 0);
+    variable c : natural := 0;
+  begin
+    for i in 1 to n loop
+      if bit_vector(b)(0) = '0' then
+        c := c + 1;
+      end if;
+    end loop;
+    return c;
+  end function;
+  function records(n : natural) return natural is
+    variable x : rec;
+    variable c : natural := 0;
+  begin
+    for i in 1 to n loop
+      if x = x then
+        c := c + 1;
+      end if;
+    end loop;
+    return c;
+  end function;
+  function nested(n : natural) return natural is
+    variable m : mat;
+    variable c : natural := 0;
+  begin
+    for i in 1 to n loop
+      if m = m then
+        c := c + 1;
+      end if;
+    end loop;
+    return c;
+  end function;
+end package body;
+use work.g_copy.all;
+package g_use is
+  constant r_copies : natural := copies(2000);
+  constant r_slices : natural := slices(2000);
+  constant r_converts : natural := converts(2000);
+  constant r_records : natural := records(2000);
+  constant r_nested : natural := nested(2000);
+end package;
+",
+            r = rows - 1
+        )
+    };
+    let names = [
+        "r_copies",
+        "r_slices",
+        "r_converts",
+        "r_records",
+        "r_nested",
+    ];
+    let big = vec![("g_copy.vhd".to_owned(), "work".to_owned(), body(1_000_000))];
+    let (text, _) = evaluate(&big, false, Intrinsics::On);
+    for c in names {
+        let line = format!("constant work.g_use.{c} : deferred (limit)");
+        assert!(text.contains(&line), "{line}\n{text}");
+    }
+    let small = vec![("g_copy.vhd".to_owned(), "work".to_owned(), body(16))];
+    let (text, _) = evaluate(&small, false, Intrinsics::On);
+    for (c, v) in names.iter().zip([16, 2000, 2000, 2000, 2000]) {
+        let line = format!("constant work.g_use.{c} = {v}");
+        assert!(text.contains(&line), "{line}\n{text}");
+    }
+}
+
+/// An intrinsic that declines gives back what it charged, so the body
+/// that answers instead runs from the same count of steps: shifting a
+/// STD_ULOGIC_VECTOR of 2 elements by 2,147,483,645, which the intrinsic
+/// leaves to the body, 950,000 times gives the same result both ways.
+#[test]
+fn a_declined_intrinsic_gives_back_its_charge() {
+    let text = "library ieee;
+use ieee.std_logic_1164.all;
+package g_shift is
+  function spin(n : natural) return std_ulogic_vector;
+end package;
+package body g_shift is
+  function spin(n : natural) return std_ulogic_vector is
+    variable v : std_ulogic_vector(1 downto 0) := \"11\";
+    variable w : std_ulogic_vector(1 downto 0);
+  begin
+    for i in 1 to n loop
+      w := v sll 2147483645;
+    end loop;
+    return w;
+  end function;
+end package body;
+library ieee;
+use ieee.std_logic_1164.all;
+use work.g_shift.all;
+package g_use is
+  constant r : std_ulogic_vector(1 downto 0) := spin(950000);
+end package;
+";
+    let files = vec![("g_shift.vhd".to_owned(), "work".to_owned(), text.to_owned())];
+    both(&files, false).unwrap_or_else(|e| panic!("{e}"));
+}

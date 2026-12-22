@@ -1,6 +1,7 @@
 //! Native tests of static evaluation: the corpus and standard library
 //! gates with their counts, the reject-corpus gate of the eval stage, and
-//! the reuse of evaluated packages across edits of their users.
+//! the reuse of evaluated packages across edits of their users; files the
+//! host supplies, collected effects and the growth of a line.
 use downto::SourceId;
 use downto::api::{EvalMetrics, EvalReport, Session};
 use std::time::Instant;
@@ -434,4 +435,165 @@ fn static_rule_reports_are_not_repeated_by_evaluation() {
     println!("{checked} fixtures and cases checked");
     assert!(checked > 1000, "{checked}");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+const READER: &str = "\
+use std.textio.all;
+package r is
+  impure function total(name : string) return integer;
+  impure function width(name : string) return integer;
+end package;
+package body r is
+  impure function total(name : string) return integer is
+    file fi : text open read_mode is name;
+    variable l : line;
+    variable n, s : integer := 0;
+    variable ok : boolean;
+  begin
+    while not endfile(fi) loop
+      readline(fi, l);
+      loop
+        read(l, n, ok);
+        exit when not ok;
+        s := s + n;
+      end loop;
+    end loop;
+    return s;
+  end function;
+  impure function width(name : string) return integer is
+    file fi : text open read_mode is name;
+    variable l : line;
+  begin
+    readline(fi, l);
+    return l'length;
+  end function;
+end package body;
+use work.r.all;
+package u is
+  constant sum : integer := total(\"data.txt\");
+  constant first : integer := width(\"data.txt\");
+end package;
+";
+
+/// A file the host supplies is read by evaluation (LRM 6.4.2.5, 16.4): a
+/// CR before the LF belongs to the end of the line. Supplying, changing
+/// and withdrawing the file evaluates again; without it the constants are
+/// deferred with no diagnostic.
+#[test]
+fn a_supplied_file_is_read_and_its_edits_evaluate_again() {
+    let mut s = session(&[("r.vhd", "work", READER)]);
+    let dump = |s: &Session| {
+        let report = s.eval(false);
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        downto::dump::eval(&report, Some(("work", "u")))
+    };
+    let text = dump(&s);
+    assert!(text.contains("sum : deferred (file)"), "{text}");
+    assert!(text.contains("first : deferred (file)"), "{text}");
+    s.set_virtual_file("data.txt", Some(b"1 2\r\n30\r\n".as_slice().into()));
+    let text = dump(&s);
+    assert!(text.contains("sum = 33"), "{text}");
+    assert!(text.contains("first = 3"), "{text}");
+    s.set_virtual_file("data.txt", Some(b"4 5 6".as_slice().into()));
+    let text = dump(&s);
+    assert!(text.contains("sum = 15"), "{text}");
+    assert!(text.contains("first = 5"), "{text}");
+    s.set_virtual_file("data.txt", None);
+    let text = dump(&s);
+    assert!(text.contains("sum : deferred (file)"), "{text}");
+}
+
+const WRITER: &str = "\
+use std.textio.all;
+package w is
+  impure function log(n : natural) return natural;
+end package;
+package body w is
+  impure function log(n : natural) return natural is
+    file fo : text open write_mode is \"evaluation_must_not_create_this.txt\";
+    variable l : line;
+  begin
+    for i in 1 to n loop
+      write(l, i);
+      writeline(fo, l);
+      write(l, string'(\"to output \"));
+      write(l, i);
+      writeline(output, l);
+    end loop;
+    return n;
+  end function;
+end package body;
+use work.w.all;
+package u is
+  constant c : natural := log(3);
+end package;
+";
+
+/// Writes to files and to OUTPUT are collected in order as effects of the
+/// declaration, the same on every evaluation, and never performed.
+#[test]
+fn effects_are_collected_in_order_and_not_performed() {
+    let name = "evaluation_must_not_create_this.txt";
+    let _ = std::fs::remove_file(name);
+    let run = || {
+        let s = session(&[("w.vhd", "work", WRITER)]);
+        let report = s.eval(false);
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        downto::dump::eval(&report, Some(("work", "u")))
+    };
+    let text = run();
+    let expected = [
+        "  constant work.u.c = 3",
+        &format!("    effect: open \"{name}\" for writing"),
+        &format!("    effect: line \"1\" to \"{name}\""),
+        "    effect: line \"to output 1\" to \"STD_OUTPUT\"",
+        &format!("    effect: line \"2\" to \"{name}\""),
+        "    effect: line \"to output 2\" to \"STD_OUTPUT\"",
+        &format!("    effect: line \"3\" to \"{name}\""),
+        "    effect: line \"to output 3\" to \"STD_OUTPUT\"",
+    ]
+    .join("\n");
+    assert!(text.contains(&expected), "{text}");
+    assert_eq!(text, run());
+    assert!(!std::path::Path::new(name).exists());
+}
+
+/// WRITE appends to a line in place: a line written one character at a
+/// time grows in time linear in its length. Ten times the characters may
+/// take at most twenty times as long, which a copy of the line per
+/// character exceeds.
+#[test]
+fn a_line_grows_in_linear_time() {
+    let time = |n: usize| {
+        let src = format!(
+            "use std.textio.all;\n\
+             package p is\n  impure function grow(n : natural) return natural;\nend package;\n\
+             package body p is\n  impure function grow(n : natural) return natural is\n    \
+             variable l : line;\n  begin\n    for i in 1 to n loop\n      write(l, 'x');\n    \
+             end loop;\n    return l'length;\n  end function;\nend package body;\n\
+             use work.p.all;\npackage u is\n  constant c : natural := grow({n});\nend package;\n"
+        );
+        let s = session(&[("p.vhd", "work", &src)]);
+        let start = Instant::now();
+        let report = s.eval(false);
+        let elapsed = start.elapsed();
+        let text = downto::dump::eval(&report, Some(("work", "u")));
+        assert!(text.contains(&format!("c = {n}")), "{text}");
+        elapsed
+    };
+    let _ = time(1000);
+    let small = time(50_000);
+    let large = time(500_000);
+    assert!(
+        large < small * 20,
+        "{small:?} for 50,000 characters, {large:?} for 500,000"
+    );
 }

@@ -86,7 +86,16 @@ pub struct Project {
     pub files: Arc<[SourceFile]>,
     #[returns(clone)]
     pub options: Options,
+    /// The files a host supplies to static evaluation, by logical name;
+    /// read only by evaluation, so changing them re-runs nothing else.
+    #[returns(clone)]
+    pub virtual_files: VirtualFiles,
 }
+
+/// The files a host supplies to static evaluation, by file logical name
+/// (LRM 6.4.2.5): the contents of each, one byte per character. Evaluation
+/// reads these and never the file system of the machine it runs on.
+pub type VirtualFiles = Arc<std::collections::BTreeMap<Arc<str>, Arc<[u8]>>>;
 
 /// Syntax of one file revision. Compared by identity, so every edit counts
 /// as a change; offset-free queries above it restore early cutoff.

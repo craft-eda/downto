@@ -1,6 +1,6 @@
 //! Lowering of typed subprogram bodies to [`IrBody`].
 use super::callee::{arena_tree, split};
-use super::{Actual, Call, Dest, Gap, IrBody, Op, Param};
+use super::{Actual, Call, Dest, Gap, ImplicitCall, IrBody, Op, Param};
 use crate::base::Name;
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
@@ -449,17 +449,28 @@ impl<'a> Lower<'a> {
 
     fn decls(&mut self, body: &hir::Body) {
         let root = body.locals.region(ItemTree::ROOT);
-        for entry in &root.entries {
-            let hir::EntryKind::Decl(d) = entry.kind else {
-                continue;
-            };
+        let list: Vec<DeclId> = root
+            .entries
+            .iter()
+            .filter_map(|e| match e.kind {
+                hir::EntryKind::Decl(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        self.decl_list(&body.locals, &body.decl_data, &list);
+    }
+
+    /// Elaborate the declarations `list` of `tree` in order (LRM 14.4.2).
+    fn decl_list(&mut self, tree: &ItemTree, data: &[DeclData], list: &[DeclId]) {
+        for &d in list {
             let Some(slot) = self.local_slot.get(d.0 as usize).copied().flatten() else {
                 continue;
             };
-            let decl = body.locals.decl(d);
+            let decl = tree.decl(d);
             match &decl.kind {
                 DeclKind::Constant { .. }
                 | DeclKind::Variable { shared: false }
+                | DeclKind::File
                 | DeclKind::Subtype
                 | DeclKind::Alias { .. }
                 | DeclKind::Type(
@@ -467,18 +478,25 @@ impl<'a> Lower<'a> {
                     | hir::TypeKind::Range
                     | hir::TypeKind::Physical
                     | hir::TypeKind::Array { .. }
-                    | hir::TypeKind::Record,
+                    | hir::TypeKind::Record
+                    | hir::TypeKind::Access
+                    | hir::TypeKind::File
+                    | hir::TypeKind::Protected,
                 ) => {
                     let mut xs = Vec::new();
-                    decl_exprs(body.decl_data.get(d.0 as usize), &mut xs);
+                    decl_exprs(data.get(d.0 as usize), &mut xs);
                     for x in xs {
                         self.hoist(x);
                     }
                     self.code.push(Op::Decl { slot, decl: d });
                 }
-                DeclKind::File | DeclKind::Variable { shared: true } => {
+                // An incomplete type declaration and a protected type body
+                // declare nothing evaluation keeps; the body is elaborated
+                // with each object of its type (LRM 14.4.2.5).
+                DeclKind::Type(hir::TypeKind::Incomplete | hir::TypeKind::ProtectedBody) => {}
+                DeclKind::Variable { shared: true } => {
                     self.code.push(Op::Gap {
-                        why: Gap::Access,
+                        why: Gap::Object,
                         at: StmtId(u32::MAX),
                     });
                 }
@@ -688,10 +706,34 @@ impl<'a> Lower<'a> {
                         dest: Dest::Discard,
                     })));
                 }
-                None => self.code.push(Op::Gap {
-                    why: Gap::Unsupported,
-                    at: s,
-                }),
+                None => match self.via(*e).cloned() {
+                    // DEALLOCATE, FILE_OPEN, FILE_CLOSE, READ, WRITE or
+                    // FLUSH (LRM 5.4.3, 5.5.2).
+                    Some(Via::Overload(Overload::Implicit(ty, index))) => {
+                        let args = match self.expr(*e) {
+                            Expr::Apply { args, .. } => args.clone(),
+                            _ => Vec::new(),
+                        };
+                        for c in self.children(*e) {
+                            self.hoist(c);
+                        }
+                        let ops = ty::implicit_ops(self.db, self.project, &ty);
+                        let actuals = match ops.get(index as usize) {
+                            Some(op) => implicit_actuals(&op.params, &args, &|f| self.formal(f)),
+                            None => Err(Gap::Unsupported),
+                        };
+                        self.code.push(Op::Implicit(Arc::new(ImplicitCall {
+                            e: *e,
+                            ty,
+                            index,
+                            actuals,
+                        })));
+                    }
+                    _ => self.code.push(Op::Gap {
+                        why: Gap::Unsupported,
+                        at: s,
+                    }),
+                },
             },
             StmtKind::Wait { .. }
             | StmtKind::SignalAssign { .. }
@@ -828,7 +870,7 @@ pub fn actuals(
                 Actual::Place(*x)
             }
             (_, ObjectClass::Signal, _) => return Err(Gap::Object),
-            (_, ObjectClass::File, _) => return Err(Gap::Access),
+            (HirActual::Expr(x), ObjectClass::File, _) => Actual::Value(*x),
             _ => return Err(Gap::Unsupported),
         };
         out[i] = Some(actual);
@@ -871,6 +913,15 @@ fn decl_exprs(data: Option<&DeclData>, out: &mut Vec<ExprId>) {
             out.push(*subtype);
             out.extend(init.iter().copied());
         }
+        Some(DeclData::File {
+            subtype,
+            open_kind,
+            name,
+        }) => {
+            out.push(*subtype);
+            out.extend(open_kind.iter().copied());
+            out.extend(name.iter().copied());
+        }
         Some(DeclData::Subtype(x)) => out.push(*x),
         Some(DeclData::Alias {
             subtype, target, ..
@@ -879,5 +930,111 @@ fn decl_exprs(data: Option<&DeclData>, out: &mut Vec<ExprId>) {
             out.push(*target);
         }
         _ => {}
+    }
+}
+
+/// The actuals of a call of a predefined procedure, by formal position, as
+/// [`actuals`] gives them for a declared one. A formal without an actual is
+/// `Default`: only the OPEN_KIND of FILE_OPEN has a default, READ_MODE
+/// (LRM 5.5.2).
+pub fn implicit_actuals(
+    params: &[ty::OpParam],
+    args: &[Assoc],
+    formal: &dyn Fn(ExprId) -> Option<Name>,
+) -> Result<Vec<Actual>, Gap> {
+    let mut out: Vec<Option<Actual>> = vec![None; params.len()];
+    let mut position = 0;
+    for a in args {
+        let i = match a.formal {
+            None => {
+                position += 1;
+                position - 1
+            }
+            Some(f) => {
+                match formal(f).and_then(|n| params.iter().position(|p| n.as_str() == p.name)) {
+                    Some(i) => i,
+                    None => return Err(Gap::Unsupported),
+                }
+            }
+        };
+        let Some(p) = params.get(i) else {
+            return Err(Gap::Unsupported);
+        };
+        let actual = match (&a.actual, p.class, p.mode) {
+            (HirActual::Open, _, _) => Actual::Default,
+            (HirActual::Expr(x), ObjectClass::Variable, Mode::Out | Mode::Inout) => {
+                Actual::Place(*x)
+            }
+            (HirActual::Expr(x), _, _) => Actual::Value(*x),
+            _ => return Err(Gap::Unsupported),
+        };
+        out[i] = Some(actual);
+    }
+    Ok(out
+        .into_iter()
+        .map(|a| a.unwrap_or(Actual::Default))
+        .collect())
+}
+
+/// The declarations of the protected type body `d` of `arena`, lowered as
+/// a body that elaborates them in order: creating an object of the type
+/// runs it, and the frame it leaves holds the state of the object (LRM
+/// 14.4.2.5). Each declaration with a designator has a slot, keyed by its
+/// declaration, so that the methods of the type, run with this frame as
+/// their enclosing frame, find it.
+pub fn protected_object(db: &dyn Db, project: Project, arena: Arena, d: DeclId) -> IrBody {
+    let tree = arena_tree(db, arena);
+    let (file, ast, k) = split(arena);
+    let table = crate::resolve::table_query(db, file, ast, k);
+    let data: Vec<DeclData> = match arena {
+        Arena::Unit(u) => hir::decl_exprs(db, u).decls.clone(),
+        Arena::Body(b) => hir::body(db, b).decl_data.clone(),
+    };
+    let list: Vec<DeclId> = tree
+        .decl(d)
+        .region
+        .map(|r| {
+            tree.region(r)
+                .entries
+                .iter()
+                .filter_map(|e| match e.kind {
+                    hir::EntryKind::Decl(x) => Some(x),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut slots = Vec::new();
+    let mut slot_of = super::FastMap::default();
+    let mut local_slot = vec![None; tree.decls.len()];
+    for &x in &list {
+        if let Some(key) = table.key(x) {
+            let s = slots.len() as u32;
+            slot_of.insert(key.clone(), s);
+            slots.push(key.clone());
+            local_slot[x.0 as usize] = Some(s);
+        }
+    }
+    let mut l = Lower::new(db, project, arena, arena_exprs(db, arena));
+    l.local_slot = local_slot;
+    l.decl_list(&tree, &data, &list);
+    l.code.push(Op::Return {
+        value: None,
+        at: StmtId(u32::MAX),
+    });
+    IrBody {
+        arena,
+        name: tree.decl(d).name.clone().unwrap_or_else(|| Name::new("?")),
+        function: false,
+        parent: arena,
+        spec: None,
+        enclosing: match arena {
+            Arena::Body(b) => Some(b),
+            Arena::Unit(_) => None,
+        },
+        params: Vec::new(),
+        slots,
+        slot_of,
+        code: l.code,
     }
 }

@@ -17,8 +17,8 @@
 mod callee;
 mod lower;
 
-pub use callee::{callee, subprogram_bodies_query, subprogram_body_query};
-pub use lower::{actuals, ir_body, ir_body_query, thunk};
+pub use callee::{callee, method, protected_body, subprogram_bodies_query, subprogram_body_query};
+pub use lower::{actuals, ir_body, ir_body_query, protected_object, thunk};
 
 pub use crate::base::FastMap;
 use crate::base::Name;
@@ -31,8 +31,6 @@ use std::sync::Arc;
 pub enum Gap {
     /// A signal, a wait, a shared variable or an object outside the body.
     Object,
-    /// An access value, an allocator or a file.
-    Access,
     /// A protected object or one of its methods.
     Protected,
     /// An alias this slice does not follow.
@@ -75,6 +73,19 @@ pub struct Call {
     pub callee: DeclKey,
     pub actuals: Result<Vec<Actual>, Gap>,
     pub dest: Dest,
+}
+
+/// A procedure call statement of a predefined procedure: DEALLOCATE of an
+/// access type (LRM 5.4.3), or FILE_OPEN, FILE_CLOSE, READ, WRITE or FLUSH
+/// of a file type (LRM 5.5.2), by its index among the implicit operations
+/// of the type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ImplicitCall {
+    pub e: ExprId,
+    pub ty: crate::ty::Ty,
+    pub index: u32,
+    /// By position; a formal without an actual is `Default`.
+    pub actuals: Result<Vec<Actual>, Gap>,
 }
 
 /// One operation. Jump targets are indices into [`IrBody::code`].
@@ -137,6 +148,8 @@ pub enum Op {
         slot: u32,
         decl: DeclId,
     },
+    /// A call of a predefined procedure of an access or file type.
+    Implicit(Arc<ImplicitCall>),
     /// Stop: the construct cannot run in static evaluation.
     Gap {
         why: Gap,

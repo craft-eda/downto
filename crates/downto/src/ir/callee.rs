@@ -214,3 +214,48 @@ fn join(file: SourceFile, unit: FileAstId, key: Option<BodyKey>) -> Arena {
         Some(BodyKey::Subprogram(a)) => Arena::Body(BodyId::Subprogram(u, a)),
     }
 }
+
+/// The body of the method `key` of a protected type: the subprogram body
+/// in the protected type body that completes it (LRM 5.6.3).
+pub fn method(db: &dyn Db, project: Project, key: &DeclKey) -> Option<BodyId> {
+    if key.instance.is_some() || !in_protected(db, key) {
+        return None;
+    }
+    subprogram_body_query(db, project, key.clone())
+}
+
+/// The arena and declaration of the protected type body that completes
+/// the protected type declaration `key` (LRM 5.6.3): in the same
+/// declarative region, or in the package body of the package that
+/// declares the type.
+pub fn protected_body(
+    db: &dyn Db,
+    project: Project,
+    key: &DeclKey,
+) -> Option<(Arena, hir::DeclId)> {
+    if key.instance.is_some() {
+        return None;
+    }
+    let mut arenas = vec![key.arena];
+    if let Arena::Unit(u) = key.arena
+        && let Some(id) = crate::resolve::unit_id(db, u)
+        && id.kind == UnitKind::Package
+        && let UnitLookup::Found(_, body) = crate::index::lookup_unit(
+            db,
+            project,
+            id.library.clone(),
+            Expect::PackageBody,
+            id.primary.clone(),
+            None,
+        )
+    {
+        arenas.push(Arena::Unit(body));
+    }
+    arenas.into_iter().find_map(|arena| {
+        let resolved = crate::resolve::resolved(db, project, arena);
+        let (b, _) = resolved.specs.iter().find(|(_, spec)| spec == key)?;
+        let (file, ast, k) = split(arena);
+        let table = crate::resolve::table_query(db, file, ast, k);
+        Some((arena, table.find(b)?))
+    })
+}

@@ -89,16 +89,25 @@ pub(super) struct Frame {
     dest: Dest,
     /// Parameters of mode out or inout and the places of their actuals.
     outs: Vec<(u32, Place, ExprId)>,
+    /// The protected object whose state this frame holds (LRM 14.4.2.5).
+    pub(super) object: Option<u32>,
+    /// A method call through an object name: the frame below this one is
+    /// the state of the object, parked again when this frame returns.
+    release: bool,
 }
 
+/// The frame of a [`Place`] in an object an allocator created, whose slot
+/// is the slot of the object in the heap.
+const HEAP_FRAME: usize = usize::MAX;
+
 /// A variable or a part of one: its frame and slot, the path to the part,
-/// and the subtype of the part.
+/// and the subtype of the part. An object an allocator created has frame [`HEAP_FRAME`].
 #[derive(Clone)]
 pub(super) struct Place {
     frame: usize,
     slot: u32,
     path: Vec<Step>,
-    sub: Sub,
+    pub(super) sub: Sub,
 }
 
 #[derive(Clone, Copy)]
@@ -135,6 +144,20 @@ pub(crate) struct Run {
     /// frame of an enclosing call.
     formals: FastMap<Arena, Rc<Formals>>,
     pub(super) intrinsics: super::intrinsic::Cache,
+    /// The objects allocators created, the file objects and the effects
+    /// of the declaration being evaluated.
+    pub(super) store: super::store::Store,
+    /// The state of each protected object the declaration being evaluated
+    /// created, by [`Value::Protected`] index: parked while none of its
+    /// methods runs, taken while one does.
+    pub(super) objects: Vec<Option<Frame>>,
+    /// The designated subtype of each access type declared in a design
+    /// unit.
+    pub(super) designated: FastMap<crate::ty::Ty, R<Sub>>,
+    /// The lowered declarations of the body of each protected type.
+    pub(super) bodies: FastMap<DeclKey, Option<Arc<IrBody>>>,
+    /// The native subprogram of each called declaration, if it has one.
+    pub(super) natives: FastMap<DeclKey, Option<super::native::Native>>,
 }
 
 /// What [`Run::enter_decl`] set aside.
@@ -143,6 +166,8 @@ pub(super) struct Saved {
     site: Option<Site>,
     steps: u64,
     elements: u64,
+    store: super::store::Store,
+    objects: Vec<Option<Frame>>,
 }
 
 impl Run {
@@ -155,6 +180,8 @@ impl Run {
             site: self.site.take(),
             steps: std::mem::take(&mut self.steps),
             elements: std::mem::take(&mut self.elements),
+            store: std::mem::take(&mut self.store),
+            objects: std::mem::take(&mut self.objects),
         }
     }
 
@@ -164,13 +191,14 @@ impl Run {
         self.site = saved.site;
         self.steps = saved.steps;
         self.elements = saved.elements;
+        self.store = saved.store;
+        self.objects = saved.objects;
     }
 }
 
 fn why(g: Gap) -> Why {
     match g {
         Gap::Object => Why::Object,
-        Gap::Access => Why::Access,
         Gap::Protected => Why::Protected,
         Gap::Alias => Why::Alias,
         Gap::Instance => Why::Instance,
@@ -416,7 +444,16 @@ impl Ev<'_> {
         if let Some(v) = self.intrinsic_call(e, key, &actuals)? {
             return Ok(v);
         }
-        let body = self.callee_body(e, key)?;
+        let body = match self.callee_body(e, key) {
+            Ok(b) => b,
+            Err(Stop::NotStatic(Why::Call)) => {
+                return match self.native_site(e, key, &actuals)? {
+                    Some(Some(v)) => Ok(v),
+                    _ => Err(Stop::NotStatic(Why::Call)),
+                };
+            }
+            Err(s) => return Err(s),
+        };
         let top = self.run.site.is_none();
         if top {
             let name = self.ir(body).name.clone();
@@ -472,6 +509,8 @@ impl Ev<'_> {
             call: ExprId(u32::MAX),
             dest: Dest::Hole,
             outs: Vec::new(),
+            object: None,
+            release: false,
         });
         let r = self.exec(base);
         self.run.frames.truncate(base);
@@ -591,6 +630,8 @@ impl Ev<'_> {
             call: e,
             dest,
             outs,
+            object: None,
+            release: false,
         })
     }
 
@@ -705,10 +746,35 @@ impl Ev<'_> {
                         }
                         continue;
                     }
-                    let body = self.site_body(ir.arena, c.e, &c.callee)?;
+                    let body = match self.site_body(ir.arena, c.e, &c.callee) {
+                        Ok(b) => b,
+                        // A subprogram of STD may have a native body.
+                        Err(Stop::NotStatic(Why::Call)) => {
+                            match self.native_site(c.e, &c.callee, actuals)? {
+                                Some(v) => {
+                                    if let Some(v) = v {
+                                        let f = &mut self.run.frames[fi];
+                                        match c.dest {
+                                            Dest::Hole => f.holes.insert(c.e, v),
+                                            Dest::Cond => f.conds.insert(c.e, v),
+                                            Dest::Discard => {}
+                                        }
+                                    }
+                                    continue;
+                                }
+                                None => return Err(Stop::NotStatic(Why::Call)),
+                            }
+                        }
+                        Err(Stop::NotStatic(Why::Protected)) => {
+                            self.method_call(fi, c, actuals)?;
+                            continue;
+                        }
+                        Err(s) => return Err(s),
+                    };
                     let frame = self.enter(c.e, &c.callee, body, actuals, c.dest)?;
                     self.run.frames.push(frame);
                 }
+                Op::Implicit(c) => self.implicit_call(c)?,
                 Op::Store { target, value } => self.store(*target, *value)?,
                 Op::Branch { cond, when, to } => {
                     let v = match self.run.frames[fi].conds.remove(cond) {
@@ -789,21 +855,32 @@ impl Ev<'_> {
                     let Some(frame) = self.run.frames.pop() else {
                         return Err(Stop::NotStatic(Why::Unsupported));
                     };
+                    // A method called through the name of its object hands
+                    // the state of the object back.
+                    if frame.release
+                        && let Some(state) = self.run.frames.pop()
+                    {
+                        self.park(state);
+                    }
                     if let Some(caller) = self.run.frames.last() {
                         self.cx = caller.cx.clone();
                     }
                     self.copy_back(&frame)?;
+                    let (call, dest) = (frame.call, frame.dest);
+                    if frame.object.is_some() {
+                        self.park(frame);
+                    }
                     if self.run.frames.len() == base {
                         return Ok(v);
                     }
                     let caller = self.run.frames.len() - 1;
                     if let Some(v) = v {
-                        match frame.dest {
+                        match dest {
                             Dest::Hole => {
-                                self.run.frames[caller].holes.insert(frame.call, v);
+                                self.run.frames[caller].holes.insert(call, v);
                             }
                             Dest::Cond => {
-                                self.run.frames[caller].conds.insert(frame.call, v);
+                                self.run.frames[caller].conds.insert(call, v);
                             }
                             Dest::Discard => {}
                         }
@@ -955,17 +1032,42 @@ impl Ev<'_> {
                 DeclData::Object { subtype, init },
             ) => {
                 let sub = self.indication(*subtype)?;
-                let (value, sub) = match init {
-                    Some(x) => {
+                let (value, sub) = match (init, &sub) {
+                    (Some(x), _) => {
                         let v = self.expr_in(*x, Some(&sub))?;
                         self.convert_to(*x, v, &sub)?
                     }
-                    None => (self.default_value(&sub)?, sub),
+                    // An object of a protected type is created by
+                    // elaborating the declarations of the type's body
+                    // (LRM 14.4.2.5).
+                    (None, Sub::Other(ty))
+                        if self.class_of(ty) == Some(crate::ty::Class::Protected) =>
+                    {
+                        let ty = ty.clone();
+                        (self.new_object(*subtype, &ty)?, sub)
+                    }
+                    (None, _) => (self.default_value(&sub)?, sub),
                 };
                 Ok(Slot::Object {
                     value,
                     sub,
                     writable: matches!(decl.kind, DeclKind::Variable { .. }),
+                })
+            }
+            (
+                DeclKind::File,
+                DeclData::File {
+                    subtype,
+                    open_kind,
+                    name,
+                },
+            ) => {
+                let sub = self.indication(*subtype)?;
+                let value = self.file_decl(*open_kind, *name)?;
+                Ok(Slot::Object {
+                    value,
+                    sub,
+                    writable: false,
                 })
             }
             (DeclKind::Subtype, DeclData::Subtype(x)) => {
@@ -1095,7 +1197,7 @@ impl Ev<'_> {
                 }
                 Ok(Value::Record(Arc::new(fields)))
             }
-            Sub::Other(_) => Err(Stop::NotStatic(Why::Access)),
+            Sub::Other(ty) => self.opaque_default(ty),
         }
     }
 
@@ -1141,6 +1243,11 @@ impl Ev<'_> {
         }
         let place = self.place(target)?;
         let v = self.expr_in(value, Some(&place.sub))?;
+        // Assigning a composite value copies each of its scalar elements.
+        let n = super::direct::elements(&v);
+        if n > 0 {
+            self.charge(value, n)?;
+        }
         let v = self.conform(value, v, &place.sub)?;
         self.write(&place, v);
         Ok(())
@@ -1157,7 +1264,7 @@ impl Ev<'_> {
                     Some(Via::Slice) => Some(false),
                     _ => None,
                 };
-                let p = self.place(*prefix)?;
+                let p = self.prefix_place(*prefix)?;
                 let cur = self.read(&p);
                 let Value::Array(a) = cur else {
                     return Err(Stop::NotStatic(Why::Typing));
@@ -1229,10 +1336,16 @@ impl Ev<'_> {
                     _ => Err(Stop::NotStatic(Why::Unsupported)),
                 }
             }
+            Expr::Selected { prefix, .. }
+                if matches!(self.fact(e).map(|t| &t.via), Some(Via::Dereference)) =>
+            {
+                let v = self.expr_in(*prefix, None)?;
+                self.heap_place(*prefix, &v)
+            }
             Expr::Selected { prefix, suffix, .. }
                 if matches!(self.fact(e).map(|t| &t.via), Some(Via::Element(_))) =>
             {
-                let p = self.place(*prefix)?;
+                let p = self.prefix_place(*prefix)?;
                 let Sub::Record(r) = &p.sub else {
                     return Err(Stop::NotStatic(Why::Typing));
                 };
@@ -1286,6 +1399,49 @@ impl Ev<'_> {
         }
     }
 
+    /// The place the prefix of an indexed name, slice or selected name
+    /// target denotes: a variable or part of one, or, for a prefix of an
+    /// access type, the object its value designates (LRM 8.1). That
+    /// object may be written through any access value, also one held by a
+    /// constant or a parameter of mode in.
+    fn prefix_place(&mut self, prefix: ExprId) -> R<Place> {
+        match self.place(prefix) {
+            Ok(p) if matches!(p.sub, Sub::Other(_)) => {
+                let v = self.read(&p);
+                self.heap_place(prefix, &v)
+            }
+            Ok(p) => Ok(p),
+            Err(Stop::NotStatic(w)) => {
+                let access = self
+                    .fact(prefix)
+                    .map(|t| t.ty.clone())
+                    .is_some_and(|t| self.class_of(&t) == Some(crate::ty::Class::Access));
+                if !access {
+                    return Err(Stop::NotStatic(w));
+                }
+                let v = self.expr_in(prefix, None)?;
+                self.heap_place(prefix, &v)
+            }
+            Err(s) => Err(s),
+        }
+    }
+
+    /// The object access value `v` of the prefix `at` designates.
+    fn heap_place(&mut self, at: ExprId, v: &Value) -> R<Place> {
+        let Value::Access(a) = v else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        match self.run.store.heap.get(*a) {
+            Ok(o) => Ok(Place {
+                frame: HEAP_FRAME,
+                slot: a.map_or(0, |p| p.slot),
+                path: Vec::new(),
+                sub: o.sub.clone(),
+            }),
+            Err(b) => self.bad_access(at, b),
+        }
+    }
+
     /// The variable, or record element of one, that `x` names without
     /// indexing; naming evaluates nothing that can fail.
     fn named_place(&mut self, x: ExprId) -> Option<Place> {
@@ -1309,13 +1465,21 @@ impl Ev<'_> {
 
     /// The value at a place.
     pub(super) fn read(&self, p: &Place) -> Value {
-        let Some(Slot::Object { value, .. }) = self
-            .run
-            .frames
-            .get(p.frame)
-            .and_then(|f| f.slots.get(p.slot as usize))
-        else {
-            return Value::Int(0);
+        let value = if p.frame == HEAP_FRAME {
+            match self.run.store.heap.at(p.slot) {
+                Some(o) => &o.value,
+                None => return Value::Int(0),
+            }
+        } else {
+            match self
+                .run
+                .frames
+                .get(p.frame)
+                .and_then(|f| f.slots.get(p.slot as usize))
+            {
+                Some(Slot::Object { value, .. }) => value,
+                _ => return Value::Int(0),
+            }
         };
         let mut v = value.clone();
         for step in &p.path {
@@ -1341,7 +1505,13 @@ impl Ev<'_> {
     }
 
     /// Replace the value at a place; `v` fits the place's subtype.
-    fn write(&mut self, p: &Place, v: Value) {
+    pub(super) fn write(&mut self, p: &Place, v: Value) {
+        if p.frame == HEAP_FRAME {
+            if let Some(o) = self.run.store.heap.at_mut(p.slot) {
+                write_path(&mut o.value, &p.path, v);
+            }
+            return;
+        }
         let Some(Slot::Object { value, .. }) = self
             .run
             .frames
@@ -1382,6 +1552,141 @@ impl Ev<'_> {
 
     fn cx_key(&self, d: DeclId) -> Option<DeclKey> {
         cx_table_key(&self.cx, d)
+    }
+}
+
+// Protected objects (LRM 5.6, 14.4.2.5). The state of an object is a frame
+// that holds the objects its type's body declares. A method runs in a frame
+// whose enclosing frame is that state, so the names of the body denote its
+// objects. While no method of an object runs, its state is parked in
+// [`Run::objects`]; a call through the object's name takes it, and the
+// return of the method parks it again.
+impl Ev<'_> {
+    /// Park the state of a protected object.
+    fn park(&mut self, state: Frame) {
+        if let Some(i) = state.object
+            && let Some(slot) = self.run.objects.get_mut(i as usize)
+        {
+            *slot = Some(state);
+        }
+    }
+
+    /// Create an object of the protected type `ty`, declared at `at`:
+    /// elaborate the declarations of the type's body in order (LRM
+    /// 14.4.2.5).
+    pub(super) fn new_object(&mut self, at: ExprId, ty: &crate::ty::Ty) -> R<Value> {
+        let crate::ty::Ty::Decl(k) = ty else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let ir = match self.run.bodies.get(k) {
+            Some(x) => x.clone(),
+            None => {
+                let x = ir::protected_body(self.db, self.project, k).map(|(arena, d)| {
+                    Arc::new(ir::protected_object(self.db, self.project, arena, d))
+                });
+                self.run.bodies.insert(k.clone(), x.clone());
+                x
+            }
+        };
+        let ir = ir.ok_or(Stop::NotStatic(Why::Protected))?;
+        if self.run.frames.len() >= DEPTH {
+            return self.limit(at, format!("more than {DEPTH} nested calls"));
+        }
+        if self.run.host >= HOST {
+            return self.limit(
+                at,
+                format!("more than {HOST} calls nested through expressions evaluated outside the lowered body, such as parameter defaults"),
+            );
+        }
+        let index = self.run.objects.len() as u32;
+        self.run.objects.push(None);
+        let cx = self.cx_of(ir.arena);
+        let link = ir.enclosing.and_then(|b| {
+            self.run
+                .frames
+                .iter()
+                .rposition(|f| f.ir.arena == Arena::Body(b))
+        });
+        let base = self.run.frames.len();
+        let saved_cx = self.cx.clone();
+        let slots = vec![Slot::Empty; ir.slots.len()];
+        self.run.frames.push(Frame {
+            ir,
+            names: Rc::from(Vec::new()),
+            cx,
+            pc: 0,
+            slots,
+            holes: Holes::default(),
+            conds: Holes::default(),
+            link,
+            result: None,
+            call: at,
+            dest: Dest::Discard,
+            outs: Vec::new(),
+            object: Some(index),
+            release: false,
+        });
+        self.run.host += 1;
+        let r = self.exec(base);
+        self.run.host -= 1;
+        self.run.frames.truncate(base);
+        self.cx = saved_cx;
+        r?;
+        Ok(Value::Protected(index))
+    }
+
+    /// A call of a method of a protected type (LRM 5.6.2): through the name
+    /// of an object of the evaluation, or, from within a method, of the
+    /// same object. The object of a shared variable is elaborated with the
+    /// design, so a method call on one is left unevaluated.
+    fn method_call(&mut self, fi: usize, c: &ir::Call, actuals: &[Actual]) -> R<()> {
+        let body =
+            ir::method(self.db, self.project, &c.callee).ok_or(Stop::NotStatic(Why::Protected))?;
+        let name = match self.expr(c.e) {
+            Expr::Apply { prefix, .. } => prefix,
+            _ => c.e,
+        };
+        match self.expr(name) {
+            Expr::Selected { prefix: o, .. } => {
+                let v = match self.expr_in(o, None) {
+                    Ok(v) => v,
+                    Err(Stop::NotStatic(_)) => return Err(Stop::NotStatic(Why::Protected)),
+                    Err(s) => return Err(s),
+                };
+                let Value::Protected(i) = v else {
+                    return Err(Stop::NotStatic(Why::Protected));
+                };
+                let mut frame = self.enter(c.e, &c.callee, body, actuals, c.dest)?;
+                // A method of an object whose method is running, such as
+                // one the object passed itself to, is not evaluated.
+                let state = self
+                    .run
+                    .objects
+                    .get_mut(i as usize)
+                    .and_then(Option::take)
+                    .ok_or(Stop::NotStatic(Why::Protected))?;
+                self.run.frames.push(state);
+                frame.link = Some(self.run.frames.len() - 1);
+                frame.release = true;
+                self.run.frames.push(frame);
+            }
+            _ => {
+                let mut l = Some(fi);
+                while let Some(i) = l {
+                    if self.run.frames[i].object.is_some() {
+                        break;
+                    }
+                    l = self.run.frames[i].link;
+                }
+                let Some(state) = l else {
+                    return Err(Stop::NotStatic(Why::Protected));
+                };
+                let mut frame = self.enter(c.e, &c.callee, body, actuals, c.dest)?;
+                frame.link = Some(state);
+                self.run.frames.push(frame);
+            }
+        }
+        Ok(())
     }
 }
 

@@ -14,6 +14,7 @@
 //! Static mode is pure: generics, signals, variables, deferred constants,
 //! function calls and aggregates are not evaluated, and whatever depends on
 //! them is deferred with a reason ([`Why`]), never diagnosed.
+mod access;
 mod aggregate;
 #[cfg(test)]
 pub(crate) mod agree;
@@ -25,11 +26,14 @@ pub(crate) use intrinsic::in_own_package;
 #[cfg(test)]
 pub(crate) use intrinsic::table::lookup as intrinsic_of;
 mod literal;
+mod native;
 pub mod ops;
+mod store;
 pub mod subtype;
 pub mod value;
 
 pub use crate::base::Severity;
+pub use store::Effect;
 pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
@@ -61,8 +65,6 @@ pub enum Why {
     /// An attribute this slice does not evaluate, or of a prefix whose
     /// subtype is not static.
     Attribute,
-    /// The literal null or an allocator.
-    Access,
     /// An expression typing deferred or did not type.
     Typing,
     /// An operation this slice does not evaluate.
@@ -90,6 +92,14 @@ pub enum Why {
     /// enclosing frame: copy-back order and the passing mechanism decide
     /// the result (LRM 4.2.2.2, notes 1 and 2).
     Overlap,
+    /// An access value that designates an object DEALLOCATE has returned:
+    /// the text gives such storage no value and does not make its use an
+    /// error (LRM 5.4.3).
+    Dangling,
+    /// A file whose logical name the host associated with no file (LRM
+    /// 6.4.2.5), a file object declared outside the call, or a file
+    /// operation this slice does not evaluate.
+    File,
 }
 
 impl Why {
@@ -103,7 +113,6 @@ impl Why {
             Why::Alias => "alias",
             Why::Instance => "instance",
             Why::Attribute => "attribute",
-            Why::Access => "access",
             Why::Typing => "typing",
             Why::Unsupported => "unsupported",
             Why::Cycle => "cycle",
@@ -113,6 +122,8 @@ impl Why {
             Why::Limit => "limit",
             Why::Order => "order",
             Why::Overlap => "overlap",
+            Why::File => "file",
+            Why::Dangling => "dangling",
         }
     }
 }
@@ -189,6 +200,10 @@ pub struct ArenaValues {
     /// element subtype, its index ranges, for display; the element is
     /// left opaque.
     pub shapes: Vec<(DeclId, Sub)>,
+    /// The effects of evaluating each declaration that has any, such as
+    /// lines written to OUTPUT by a called function, in the order they
+    /// happened; recorded, never performed.
+    pub effects: Vec<(DeclId, Arc<[Effect]>)>,
 }
 
 /// Evaluate the declarations of an arena.
@@ -232,6 +247,7 @@ pub fn arena_values_query(
         global_subtypes: std::mem::take(&mut ev.global_subtypes),
         issues: std::mem::take(&mut ev.issues),
         shapes,
+        effects: std::mem::take(&mut ev.effects),
     })
 }
 
@@ -311,4 +327,16 @@ pub fn real_literals_query(
         out.push((id, Arc::from(lit.as_str())));
     }
     out.into()
+}
+
+/// Whether evaluation left a declaration unevaluated.
+fn deferred(v: &DeclVal) -> bool {
+    matches!(
+        v,
+        DeclVal::Deferred(_)
+            | DeclVal::Constant(Err(Stop::NotStatic(_)))
+            | DeclVal::Subtype(Err(Stop::NotStatic(_)))
+            | DeclVal::Object(Err(Stop::NotStatic(_)))
+            | DeclVal::Unit(Err(Stop::NotStatic(_)))
+    )
 }

@@ -423,6 +423,7 @@ enum Dump {
 fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     let mut std = api::StdLibraries::Bundled;
     let mut intrinsics = api::Intrinsics::On;
+    let mut virtual_files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut filter = None;
     let mut probe: Vec<String> = Vec::new();
     let mut files: Vec<(String, PathBuf)> = Vec::new();
@@ -467,6 +468,19 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
             };
         } else if dump_kind == Dump::Eval && text == Some("--no-intrinsics") {
             intrinsics = api::Intrinsics::Off;
+        } else if let Some(spec) = text.filter(|_| dump_kind == Dump::Eval).and_then(|t| {
+            t.strip_prefix("--file=").or_else(|| {
+                (t == "--file").then(|| args.next().and_then(|a| a.to_str()).unwrap_or(""))
+            })
+        }) {
+            // A file supplied to evaluation under a file logical name, read
+            // once here; evaluation never reads the file system.
+            let (name, path) = spec
+                .split_once('=')
+                .filter(|(n, p)| !n.is_empty() && !p.is_empty())
+                .ok_or_else(|| format!("--file needs NAME=PATH, not {spec}"))?;
+            let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            virtual_files.push((name.to_owned(), bytes));
         } else if options && arg.as_encoded_bytes().starts_with(b"-") {
             return Err(format!("unknown option {}", arg.to_string_lossy()));
         } else {
@@ -479,6 +493,9 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     let mut session = api::Session::default();
     session.set_std(std);
     session.set_intrinsics(intrinsics);
+    for (name, bytes) in virtual_files {
+        session.set_virtual_file(&name, Some(bytes.into()));
+    }
     add_files(&mut session, files)?;
     let probe: Vec<&str> = probe.iter().map(String::as_str).collect();
     let evaluated = (dump_kind == Dump::Eval).then(|| session.eval(false));
@@ -524,7 +541,7 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto bind [--std=bundled|none] [--unit LIB.NAME] [--candidates] [--] [LIB=]PATH...
        downto types [--std=bundled|none] [--unit LIB.NAME] [--overloads NAME]... [--] [LIB=]PATH...
        downto exprs [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
-       downto eval [--std=bundled|none] [--unit LIB.NAME] [--no-intrinsics] [--] [LIB=]PATH...
+       downto eval [--std=bundled|none] [--unit LIB.NAME] [--no-intrinsics] [--file NAME=PATH]... [--] [LIB=]PATH...
        downto static [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
        downto lsp";
 

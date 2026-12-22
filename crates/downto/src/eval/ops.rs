@@ -62,6 +62,19 @@ pub mod code {
     pub const DIRECTION: &str = "DT0416";
     /// A null range choice beside another choice or association.
     pub const NULL_CHOICE: &str = "DT0417";
+    /// A null access value as the prefix of a name (LRM 8.1).
+    pub const NULL_ACCESS: &str = "DT0450";
+    /// A file operation the text makes an error: one on a file that is
+    /// not open or open in the other mode, a READ at the end of the file,
+    /// a FILE_OPEN of the first form that does not succeed (LRM 5.5.2),
+    /// READLINE, WRITELINE or TEE on such a file (LRM 16.4).
+    pub const FILE: &str = "DT0451";
+    /// A READ, OREAD or HREAD of TEXTIO without a GOOD parameter that
+    /// cannot read its value from the line (LRM 16.4).
+    pub const TEXT_READ: &str = "DT0452";
+    /// A UNIT parameter of TO_STRING or of WRITE for TIME that is no unit
+    /// of TIME (LRM 5.2.6, 16.4).
+    pub const UNIT: &str = "DT0453";
 }
 
 impl Fault {
@@ -361,6 +374,10 @@ pub fn equal(a: &Value, b: &Value) -> bool {
         (Value::Record(x), Value::Record(y)) => {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| equal(p, q))
         }
+        // Two access values are equal when both designate the same object
+        // or both are null (LRM 9.2.3).
+        (Value::Access(x), Value::Access(y)) => x == y,
+        (Value::Access(_), _) | (_, Value::Access(_)) => false,
         _ => compare(a, b) == Ordering::Equal && a.int().is_some() == b.int().is_some(),
     }
 }

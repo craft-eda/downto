@@ -228,6 +228,9 @@ pub(crate) struct Ev<'a> {
     /// The predefined operation of each operator expression, by arena.
     ops: FastMap<(Arena, ExprId), Rc<OpSig>>,
     pub issues: Vec<Issue>,
+    /// The effects of evaluating each declaration of this arena that has
+    /// any, in the order they happened.
+    pub effects: Vec<(DeclId, Arc<[super::Effect]>)>,
     /// Set while evaluating an expression that is globally but not
     /// locally static, such as a literal of type TIME (LRM 9.4.2 a).
     pub global: bool,
@@ -273,6 +276,7 @@ impl<'a> Ev<'a> {
             recent: Vec::new(),
             ops: FastMap::default(),
             issues: Vec::new(),
+            effects: Vec::new(),
             global: false,
             conditional,
             global_subtypes: Vec::new(),
@@ -500,6 +504,11 @@ impl<'a> Ev<'a> {
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
         let run = self.run.enter_decl(d);
         let v = self.compute_decl(d);
+        // What a declaration left unevaluated has no effect.
+        let effects = std::mem::take(&mut self.run.store.io.effects);
+        if !effects.is_empty() && !super::deferred(&v) {
+            self.effects.push((d, effects.into()));
+        }
         if self.global
             && matches!(v, DeclVal::Subtype(Ok(_)))
             && let Some(g) = self.global_subtypes.get_mut(i)
@@ -1212,7 +1221,7 @@ impl<'a> Ev<'a> {
                 self.conform(*operand, v, &sub)
             }
             Expr::Aggregate(list) => self.aggregate(e, list, &t.ty, hint),
-            Expr::Allocator(_) => Err(Stop::NotStatic(Why::Access)),
+            Expr::Allocator(x) => self.allocator(e, *x, &t.ty),
             Expr::External { .. } => Err(Stop::NotStatic(Why::Object)),
             Expr::Missing => Err(Stop::Failed),
             _ => Err(Stop::NotStatic(Why::Unsupported)),
@@ -1235,7 +1244,7 @@ impl<'a> Ev<'a> {
                 }
             }
             Literal::String(s) | Literal::BitString(s) => self.string(&t.ty, s, hint),
-            Literal::Null => Err(Stop::NotStatic(Why::Access)),
+            Literal::Null => Ok(Value::Access(None)),
             Literal::Error => Err(Stop::Failed),
         }
     }
@@ -1355,12 +1364,25 @@ impl<'a> Ev<'a> {
                 return Err(Stop::NotStatic(Why::Typing));
             };
             let v = self.expr_in(prefix, None)?;
-            let sub = self.record_sub(prefix)?;
+            // A prefix of an access type denotes the record its value
+            // designates (LRM 8.1, 8.3).
+            let (v, sub) = match self.through(prefix, v)? {
+                (v, Some(Sub::Record(r))) => (v, r),
+                (v, _) => (v, self.record_sub(prefix)?),
+            };
             let i = sub.field(name).ok_or(Stop::NotStatic(Why::Typing))?;
             return match v {
                 Value::Record(r) => r.get(i).cloned().ok_or(Stop::NotStatic(Why::Typing)),
                 _ => Err(Stop::NotStatic(Why::Typing)),
             };
+        }
+        if let Via::Dereference = &t.via {
+            // `.all`: the object the prefix designates (LRM 8.3).
+            let Expr::Selected { prefix, .. } = self.expr(e) else {
+                return Err(Stop::NotStatic(Why::Typing));
+            };
+            let v = self.expr_in(prefix, None)?;
+            return Ok(self.designated(prefix, &v)?.0);
         }
         if !self.run.frames.is_empty()
             && let Some(v) = self.local(e)
@@ -1865,12 +1887,18 @@ impl<'a> Ev<'a> {
                         _ => return Err(Stop::NotStatic(Why::Unsupported)),
                     }
                 }
+                if name.as_str().starts_with("to_") {
+                    let r = self.conversion_op(e, name.as_str(), params, result, &xs)?;
+                    if let Some(v) = r {
+                        return Ok(v);
+                    }
+                }
                 match (xs.as_slice(), params.as_slice()) {
+                    ([x], [_]) if name.as_str() == "endfile" => {
+                        let f = self.file_actual(*x)?;
+                        self.endfile(*x, &f)
+                    }
                     ([x], [p]) => {
-                        if name.as_str() == "to_string" {
-                            let v = self.expr_in(*x, None)?;
-                            return self.string_of(p, result, v);
-                        }
                         let v = self.expr_in(*x, None)?;
                         self.apply_unary(e, name.as_str(), p, result, v)
                     }
@@ -1885,6 +1913,7 @@ impl<'a> Ev<'a> {
 
     fn index(&mut self, prefix: ExprId, args: &[Assoc]) -> R<Value> {
         let p = self.expr_in(prefix, None)?;
+        let (p, _) = self.through(prefix, p)?;
         let Value::Array(a) = p else {
             return Err(Stop::NotStatic(Why::Typing));
         };
@@ -1944,6 +1973,7 @@ impl<'a> Ev<'a> {
     fn slice(&mut self, e: ExprId, prefix: ExprId, args: &[Assoc]) -> R<Value> {
         let _ = e;
         let p = self.expr_in(prefix, None)?;
+        let (p, _) = self.through(prefix, p)?;
         let Value::Array(a) = p else {
             return Err(Stop::NotStatic(Why::Typing));
         };
@@ -1959,6 +1989,8 @@ impl<'a> Ev<'a> {
         let (range, _) = self.range(*r)?;
         let s = range.bounds().ok_or(Stop::NotStatic(Why::Typing))?;
         let (from, n) = self.slice_of(*r, &a, s)?;
+        // A slice copies its elements: charged per element first.
+        self.charge(e, n as u64)?;
         let items = (from..from + n).map(|i| a.data.get(i));
         Ok(Value::array1(s, ArrayData::pack(a.data.packing(), items)))
     }
@@ -2005,6 +2037,11 @@ impl<'a> Ev<'a> {
 
     /// A type conversion (LRM 9.3.6).
     fn conversion(&mut self, e: ExprId, v: Value, from: &Ty, sub: &Sub) -> R<Value> {
+        // Converting a composite value reads each of its scalar elements.
+        let n = elements(&v);
+        if n > 0 {
+            self.charge(e, n)?;
+        }
         match (sub, &v) {
             (Sub::Scalar(s), _) => {
                 let info = self.info(&s.ty)?;
@@ -2218,6 +2255,11 @@ impl<'a> Ev<'a> {
                 }));
                 Ok((Value::Record(Arc::new(out)), sub))
             }
+            // An access value, file object or protected object belongs to
+            // its type; an access subtype constrains no value here.
+            (Sub::Other(_), Value::Access(_) | Value::File(_) | Value::Protected(_)) => {
+                Ok((v, sub.clone()))
+            }
             (Sub::Other(_), _) => Err(Stop::NotStatic(Why::Unsupported)),
             _ => Err(Stop::NotStatic(Why::Typing)),
         }
@@ -2229,6 +2271,26 @@ impl<'a> Ev<'a> {
     /// The subtype an attribute prefix denotes: a type mark, or the
     /// subtype of an object of a static subtype (LRM 9.4.2 f, g).
     fn prefix_sub(&mut self, p: ExprId) -> R<Sub> {
+        // A prefix that is a dereference, or of an access type, denotes the
+        // object the access value designates (LRM 8.1, 16.2).
+        if matches!(self.fact(p).map(|t| &t.via), Some(Via::Dereference)) {
+            let Expr::Selected { prefix, .. } = self.expr(p) else {
+                return Err(Stop::NotStatic(Why::Typing));
+            };
+            let v = self.expr_in(prefix, None)?;
+            return Ok(self.designated(prefix, &v)?.1);
+        }
+        let s = self.prefix_sub_of(p)?;
+        if let Sub::Other(ty) = &s
+            && self.class_of(ty) == Some(ty::Class::Access)
+        {
+            let v = self.expr_in(p, None)?;
+            return Ok(self.designated(p, &v)?.1);
+        }
+        Ok(s)
+    }
+
+    fn prefix_sub_of(&mut self, p: ExprId) -> R<Sub> {
         match self.expr(p) {
             Expr::Name(_) | Expr::Selected { .. } => {
                 let Some(k) = self.decl_of(p) else {
@@ -2452,7 +2514,7 @@ impl<'a> Ev<'a> {
     }
 
     /// TO_STRING of a scalar: its string representation (LRM 5.2.6, 5.7).
-    fn string_of(&mut self, p: &Ty, result: &Ty, v: Value) -> R<Value> {
+    pub(super) fn string_of(&mut self, p: &Ty, result: &Ty, v: Value) -> R<Value> {
         let info = self.info(p)?;
         let text = match (info.kind, &v) {
             (Some(Kind::Enum(_)), Value::Int(i)) => {
@@ -2471,7 +2533,7 @@ impl<'a> Ev<'a> {
     }
 
     /// The declaration of the unit `name` of physical type `ty`.
-    fn unit_key(&self, ty: &Ty, name: &Name) -> Option<DeclKey> {
+    pub(super) fn unit_key(&self, ty: &Ty, name: &Name) -> Option<DeclKey> {
         let Ty::Decl(tk) = ty else {
             return None;
         };
@@ -2854,7 +2916,7 @@ fn valid_identifier(s: &str) -> bool {
 }
 
 /// The value of a decimal real literal with an optional leading sign.
-fn parse_real(s: &str) -> Option<f64> {
+pub(super) fn parse_real(s: &str) -> Option<f64> {
     let t = s.strip_prefix(['-', '+']).unwrap_or(s);
     // A decimal literal with a point; binary64 parsing rounds correctly
     // and gives 0.0 or infinity for any exponent.
@@ -2881,10 +2943,14 @@ fn arith_op(name: &str) -> Option<Arith> {
     }
 }
 
-/// The number of elements of `v` if it is an array, else 0: the steps an
-/// operation that reads it is charged.
+/// The number of scalar elements of `v` if it is an array or a record,
+/// counting the elements of composite elements, else 0: the steps an
+/// operation that reads or copies it is charged.
 pub(super) fn elements(v: &Value) -> u64 {
-    v.array().map_or(0, |a| a.len() as u64)
+    match v {
+        Value::Array(_) | Value::Record(_) => super::store::scalars(v),
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
