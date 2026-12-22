@@ -35,6 +35,17 @@ pub struct Options {
     /// them are reported as external dependencies instead of diagnostics.
     pub external_libraries: Vec<Name>,
     pub std: StdLibraries,
+    pub intrinsics: Intrinsics,
+}
+
+/// Whether static evaluation answers calls of functions of the bundled IEEE
+/// packages with intrinsics or runs their bodies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Intrinsics {
+    #[default]
+    On,
+    /// Every body runs: the reference the intrinsics are tested against.
+    Off,
 }
 
 /// One design unit of a bundled file, as its manifest lists it.

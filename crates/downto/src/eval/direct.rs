@@ -1489,6 +1489,9 @@ impl<'a> Ev<'a> {
 
     fn apply_unary(&mut self, e: ExprId, name: &str, p: &Ty, result: &Ty, v: Value) -> R<Value> {
         let info = self.info(p)?;
+        if let Value::Array(a) = &v {
+            self.charge(e, a.len() as u64)?;
+        }
         match (name, &v) {
             ("\"+\"", _) => Ok(v),
             ("\"-\"", Value::Int(i)) => {
@@ -1566,6 +1569,12 @@ impl<'a> Ev<'a> {
         };
         if let Some((op, kinds, rbase)) = sig.arith {
             return self.arith(e, op, kinds, rbase, l, r);
+        }
+        // An operation on arrays reads their elements: it is charged one
+        // step per element of each array operand before it runs.
+        let n = elements(&l).saturating_add(elements(&r));
+        if n > 0 {
+            self.charge(e, n)?;
         }
         match name {
             "\"=\"" => return Ok(Value::boolean(ops::equal(&l, &r))),
@@ -2883,6 +2892,12 @@ fn arith_op(name: &str) -> Option<Arith> {
         "\"**\"" => Some(Arith::Pow),
         _ => None,
     }
+}
+
+/// The number of elements of `v` if it is an array, else 0: the steps an
+/// operation that reads it is charged.
+pub(super) fn elements(v: &Value) -> u64 {
+    v.array().map_or(0, |a| a.len() as u64)
 }
 
 #[cfg(test)]

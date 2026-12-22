@@ -249,3 +249,11 @@ DT-06	strict_mode_only_adds_diagnostics_on_the_reject_cases
 DT-03	toggling_strict_mode_recomputes_only_the_reports
 DT-06	strict_reject_cases_are_diagnosed_at_their_defect_in_strict_mode_only
 DT-06	strict_after_the_separator_is_a_file_name
+DT-05	api::tests::intrinsics_bind_to_bundled_declarations
+DT-05	eval_fixtures_agree_without_intrinsics
+DT-05	corpus_agrees_without_intrinsics
+DT-05	generated_calls_agree_without_intrinsics
+DT-05	failing_calls_agree_without_intrinsics
+DT-05	calls_in_bodies_agree_without_intrinsics
+DT-05	array_work_is_charged_to_steps
+DT-05	api::tests::no_intrinsic_applies_within_its_own_package
