@@ -6,8 +6,10 @@ use downto::api::{ArchDefault, ElabMetrics, ElabReport, ElabRequest, Session, Se
 use std::time::Instant;
 
 mod common;
-use common::corpus::designs;
+use common::corpus::{designs, files_of};
+use common::pool;
 use common::reject::{Stage, cases_at, line_of};
+use common::session::Reused;
 
 fn session(files: &[(&str, &str, &str)]) -> Session {
     let mut s = Session::default();
@@ -57,20 +59,22 @@ fn corpus_tops_elaborate_cleanly() {
     let mut tops = 0;
     let mut without_pending = 0;
     let mut elapsed = std::time::Duration::ZERO;
-    for design in &designs() {
-        let files: Vec<(&str, &str, &str)> = design
-            .files
-            .iter()
-            .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-            .collect();
-        let s = session(&files);
+    let designs = designs();
+    let elaborated = pool::map(&designs, |d| d.name.clone(), Reused::new, |r, design| {
+        let s = r.load(&files_of(&design.files));
         // Evaluate first, so the time below is elaboration's alone.
         let _ = s.eval(false);
-        for (n, top) in design.tops.iter().enumerate() {
-            tops += 1;
+        let tops = design.tops.iter().map(|top| {
             let start = Instant::now();
             let report = s.elab(&request(&top.library, &top.unit, &top.generics));
-            elapsed += start.elapsed();
+            (report, start.elapsed())
+        });
+        tops.collect::<Vec<_>>()
+    });
+    for (design, reports) in designs.iter().zip(elaborated) {
+        for (n, (report, took)) in reports.into_iter().enumerate() {
+            tops += 1;
+            elapsed += took;
             let report = match report {
                 Ok(r) => r,
                 Err(e) => {
@@ -294,21 +298,22 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
     let mut warnings = std::collections::BTreeMap::<(String, String, usize, String), usize>::new();
     let mut noisy = Vec::new();
     let (mut caught, mut at_use, mut pending, mut total) = (Vec::new(), Vec::new(), Vec::new(), 0);
-    let run = |case_files: &[downto_testdata::File],
+    let run = |r: &mut Reused,
+               case_files: &[downto_testdata::File],
                top: &Option<downto_testdata::Top>|
      -> Option<ElabReport> {
-        let files: Vec<(&str, &str, &str)> = case_files
-            .iter()
-            .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-            .collect();
         let top = top.as_ref()?;
-        session(&files)
+        r.load(&files_of(case_files))
             .elab(&request(&top.library, &top.unit, &top.generics))
             .ok()
     };
-    for case in cases_at(Stage::Elab) {
+    let cases: Vec<_> = cases_at(Stage::Elab).collect();
+    let reports = pool::map(&cases, |c| c.name.clone(), Reused::new, |r, case| {
+        run(r, &case.files, &case.top)
+    });
+    for (case, report) in cases.iter().zip(reports) {
         total += 1;
-        let Some(report) = run(&case.files, &case.top) else {
+        let Some(report) = report else {
             wrong.push(format!("{}: the root does not elaborate", case.name));
             continue;
         };
@@ -367,14 +372,16 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
             wrong.push(format!("{n}: {p}:{l}: expected {count} {c}, got {got}"));
         }
     }
-    for case in common::reject::cases() {
-        if let Some(twin) = case.twin()
-            && let Some(report) = run(&twin.files, &case.top)
+    let all_cases = common::reject::cases();
+    let reports = pool::map(&all_cases, |c| c.name.clone(), Reused::new, |r, case| {
+        let twin = case.twin()?;
+        run(r, &twin.files, &case.top).map(|report| diagnostics(&report))
+    });
+    for (case, all) in all_cases.iter().zip(reports) {
+        if let Some(all) = all
+            && !all.is_empty()
         {
-            let all = diagnostics(&report);
-            if !all.is_empty() {
-                noisy.push(format!("{}: {all:?}", case.name));
-            }
+            noisy.push(format!("{}: {all:?}", case.name));
         }
     }
     println!(

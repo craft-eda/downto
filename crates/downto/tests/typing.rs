@@ -7,23 +7,19 @@ use downto::{SourceId, dump};
 use std::collections::BTreeMap;
 
 mod common;
-use common::corpus::{Design, designs};
-use common::mutate::{Rng, mutations};
-use common::reject::{Stage, cases_at};
+use common::corpus::{Design, designs, files_of};
+use common::mutate::Rng;
+use common::pool;
+use common::reject::{Case, Stage, cases_at, twins};
+use common::edits::Steps;
+use common::session::Reused;
+use std::sync::OnceLock;
 
 fn session(files: &[(&str, &str, &str)]) -> Session {
     let mut s = Session::default();
     for (i, (path, library, text)) in files.iter().enumerate() {
         s.set_file(SourceId(i as u32), path, library, *text);
     }
-    s
-}
-
-/// A session in strict mode for a reject case whose defect is a deviation
-/// (decision 0033).
-fn strict_session(files: &[(&str, &str, &str)], strict: bool) -> Session {
-    let mut s = session(files);
-    s.set_strict(strict);
     s
 }
 
@@ -66,9 +62,10 @@ fn corpus_types_cleanly() {
     let mut failures = Vec::new();
     let mut table = String::new();
     let designs = designs();
-    for design in &designs {
-        let s = session(&design_files(design));
-        let report = s.types(false, &[]);
+    let reports = pool::map(&designs, |d| d.name.clone(), Reused::new, |r, design| {
+        r.load(&design_files(design)).types(false, &[])
+    });
+    for (design, report) in designs.iter().zip(reports) {
         total.add(&report.metrics);
         table.push_str(&format!(
             "{} {}\n",
@@ -121,8 +118,11 @@ fn corpus_expressions_type_cleanly() {
     let mut total = ExprMetrics::default();
     let mut failures = Vec::new();
     let mut table = String::new();
-    for design in &designs() {
-        let report = session(&design_files(design)).exprs(false, &[]);
+    let designs = designs();
+    let reports = pool::map(&designs, |d| d.name.clone(), Reused::new, |r, design| {
+        r.load(&design_files(design)).exprs(false, &[])
+    });
+    for (design, report) in designs.iter().zip(reports) {
         total.add(&report.metrics);
         table.push_str(&format!("{} {}\n", design.name, expr_line(&report.metrics)));
         if !report.types.diagnostics.is_empty() {
@@ -159,6 +159,36 @@ fn bundled_expressions_type_cleanly() {
     assert!(m.typed >= 44_200 && m.resolved >= 12_250, "{m:?}");
 }
 
+/// The type reports of the reject corpus, computed once for the report and
+/// the gate below: of each types-stage case, and of the twin of every case
+/// of every stage.
+struct RejectReports {
+    cases: Vec<(Case, TypesReport)>,
+    twins: Vec<(String, TypesReport)>,
+}
+
+fn reject_reports() -> &'static RejectReports {
+    static REPORTS: OnceLock<RejectReports> = OnceLock::new();
+    REPORTS.get_or_init(|| {
+        let cases: Vec<Case> = cases_at(Stage::Types).collect();
+        let reports = pool::map(&cases, |c| c.name.clone(), Reused::new, |r, case| {
+            let s = r.load(&files_of(&case.files));
+            // A defect that is a deviation is diagnosed in strict mode only
+            // (decision 0033).
+            s.set_strict(case.strict);
+            s.types(false, &[])
+        });
+        let twins = twins();
+        let twin_reports = pool::map(&twins, |(n, _)| n.clone(), Reused::new, |r, (_, twin)| {
+            r.load(&files_of(&twin.files)).types(false, &[])
+        });
+        RejectReports {
+            cases: cases.into_iter().zip(reports).collect(),
+            twins: twins.into_iter().map(|(n, _)| n).zip(twin_reports).collect(),
+        }
+    })
+}
+
 /// The types-stage cases of the reject corpus. Reports how many are
 /// rejected with a diagnostic of any stage on the recorded defect line, how
 /// many with a diagnostic elsewhere only and how many not at all, per class,
@@ -171,13 +201,8 @@ fn reject_corpus_types_cases_report() {
     let mut dirty_twins = Vec::new();
     let mut by_typing = 0;
     let mut total = [0usize; 3];
-    for case in cases_at(Stage::Types) {
-        let files: Vec<(&str, &str, &str)> = case
-            .files
-            .iter()
-            .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-            .collect();
-        let report = strict_session(&files, case.strict).types(false, &[]);
+    let reports = reject_reports();
+    for (case, report) in &reports.cases {
         let on_line = |path: &str, start: usize, end: usize| case.at_defect(path, start..end);
         let at_line = report
             .diagnostics
@@ -205,16 +230,10 @@ fn reject_corpus_types_cases_report() {
         }
         classes.entry(case.class.clone()).or_default()[slot] += 1;
         total[slot] += 1;
-        if let Some(twin) = case.twin() {
-            let files: Vec<(&str, &str, &str)> = twin
-                .files
-                .iter()
-                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-                .collect();
-            let report = session(&files).types(false, &[]);
-            if !report.diagnostics.is_empty() {
-                dirty_twins.push(format!("{}: {:?}", case.name, report.diagnostics));
-            }
+        if let Some((_, report)) = reports.twins.iter().find(|(n, _)| *n == case.name)
+            && !report.diagnostics.is_empty()
+        {
+            dirty_twins.push(format!("{}: {:?}", case.name, report.diagnostics));
         }
     }
     for (class, [line, elsewhere, missed]) in &classes {
@@ -526,13 +545,8 @@ fn types_caught_is_sorted() {
 fn types_stage_reject_cases_are_diagnosed_at_their_defect() {
     let (mut missed, mut cascades, mut noisy) = (Vec::new(), Vec::new(), Vec::new());
     let mut caught = 0;
-    for case in cases_at(Stage::Types) {
-        let files: Vec<(&str, &str, &str)> = case
-            .files
-            .iter()
-            .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-            .collect();
-        let report = strict_session(&files, case.strict).types(false, &[]);
+    let reports = reject_reports();
+    for (case, report) in &reports.cases {
         let at_line = report
             .diagnostics
             .iter()
@@ -555,17 +569,9 @@ fn types_stage_reject_cases_are_diagnosed_at_their_defect() {
             cascades.push(format!("{}: {all:?}", case.name));
         }
     }
-    for case in common::reject::cases() {
-        if let Some(twin) = case.twin() {
-            let files: Vec<(&str, &str, &str)> = twin
-                .files
-                .iter()
-                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-                .collect();
-            let report = session(&files).types(false, &[]);
-            if !report.diagnostics.is_empty() {
-                noisy.push(format!("{}: {:?}", case.name, report.diagnostics));
-            }
+    for (name, report) in &reports.twins {
+        if !report.diagnostics.is_empty() {
+            noisy.push(format!("{name}: {:?}", report.diagnostics));
         }
     }
     println!(
@@ -853,18 +859,31 @@ fn arena_count(s: &Session, file: SourceId) -> usize {
 #[test]
 fn body_edits_retype_only_the_edited_file() {
     let mut rng = Rng(0x7E9E_0000_0000_1235);
-    let mut failures = Vec::new();
-    let mut edits = 0;
-    for design in designs().iter().step_by(2) {
+    // The edits of each design, drawn in design order, then checked on the
+    // workers of the pool.
+    let plans: Vec<(Design, Vec<(usize, String)>)> = designs()
+        .into_iter()
+        .step_by(2)
+        .map(|design| {
+            let edits = (0..4)
+                .filter_map(|_| {
+                    let i = rng.below(design.files.len());
+                    common::edits::body_edits(&design.files[i].text, &mut rng, 1)
+                        .pop()
+                        .map(|e| (i, e))
+                })
+                .collect();
+            (design, edits)
+        })
+        .collect();
+    let done = pool::map(&plans, |(d, _)| d.name.clone(), || (), |_, (design, edits)| {
+        let mut failures = Vec::new();
         let mut s = session(&design_files(design));
         s.types(false, &[]);
         s.take_executions();
-        for _ in 0..4 {
-            let i = rng.below(design.files.len());
+        for (i, edited) in edits {
+            let i = *i;
             let file = &design.files[i];
-            let Some(edited) = common::edits::body_edits(&file.text, &mut rng, 1).pop() else {
-                continue;
-            };
             let own = arena_count(&s, SourceId(i as u32));
             s.take_executions();
             s.set_file(
@@ -875,7 +894,6 @@ fn body_edits_retype_only_the_edited_file() {
             );
             s.types(false, &[]);
             let runs = s.take_executions();
-            edits += 1;
             if typings(&runs) > own {
                 failures.push(format!(
                     "{}: editing {} retyped {} arenas, the file has {own}: {runs:?}",
@@ -893,7 +911,10 @@ fn body_edits_retype_only_the_edited_file() {
             s.types(false, &[]);
             s.take_executions();
         }
-    }
+        (failures, edits.len())
+    });
+    let edits: usize = done.iter().map(|(_, n)| n).sum();
+    let failures: Vec<String> = done.into_iter().flat_map(|(f, _)| f).collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(edits >= 100, "{edits}");
 }
@@ -903,32 +924,32 @@ fn body_edits_retype_only_the_edited_file() {
 #[test]
 fn incremental_typing_matches_fresh_sessions() {
     let mut rng = Rng(0xFEED_7E9E_0000_0042);
-    let mut steps = 0;
-    for design in designs().iter().step_by(3) {
+    // The texts after each step, drawn in design order, then compared on
+    // the workers of the pool.
+    let plans: Vec<(Design, Steps)> = designs()
+        .into_iter()
+        .step_by(3)
+        .map(|design| {
+            let steps = common::edits::edit_steps(&design, &mut rng, 8);
+            (design, steps)
+        })
+        .collect();
+    let steps: usize = pool::map(&plans, |(d, _)| d.name.clone(), || (), |_, (design, steps)| {
         let mut s = session(&design_files(design));
         s.types(false, &[]);
-        let mut texts: Vec<String> = design.files.iter().map(|f| f.text.clone()).collect();
-        for _ in 0..8 {
-            let i = rng.below(texts.len());
-            let file = &design.files[i];
-            texts[i] = match rng.below(3) {
-                0 => mutations(&texts[i], &mut rng, 1).remove(0),
-                1 => common::edits::body_edits(&texts[i], &mut rng, 1)
-                    .pop()
-                    .unwrap_or_else(|| texts[i].clone()),
-                _ => file.text.clone(),
-            };
+        for (i, texts) in steps {
+            let file = &design.files[*i];
             s.set_file(
-                SourceId(i as u32),
+                SourceId(*i as u32),
                 &file.path,
                 &file.library,
-                texts[i].as_str(),
+                texts[*i].as_str(),
             );
             let incremental = s.types(false, &[]);
             let fresh_files: Vec<_> = design
                 .files
                 .iter()
-                .zip(&texts)
+                .zip(texts)
                 .map(|(f, t)| (f.path.as_str(), f.library.as_str(), t.as_str()))
                 .collect();
             let fresh = session(&fresh_files).types(false, &[]);
@@ -939,9 +960,11 @@ fn incremental_typing_matches_fresh_sessions() {
                 design.name,
                 file.path
             );
-            steps += 1;
         }
-    }
+        steps.len()
+    })
+    .into_iter()
+    .sum();
     assert!(steps >= 200, "{steps}");
 }
 
@@ -949,25 +972,31 @@ fn incremental_typing_matches_fresh_sessions() {
 #[test]
 fn typing_is_independent_of_file_order() {
     let mut rng = Rng(0x0DE7_7E9E_0000_0007);
-    for design in designs().iter().step_by(4) {
+    // The permutations of each design, drawn in design order, then compared
+    // on the workers of the pool.
+    let plans: Vec<(Design, Vec<Vec<usize>>)> = designs()
+        .into_iter()
+        .step_by(4)
+        .map(|design| {
+            let orders = common::edits::permutations(design.files.len(), &mut rng, 3);
+            (design, orders)
+        })
+        .collect();
+    pool::map(&plans, |(d, _)| d.name.clone(), || (), |_, (design, orders)| {
         let files = design_files(design);
         let expected = text(&session(&files).types(false, &[]));
-        for _ in 0..3 {
-            let mut permuted = files.clone();
-            for k in (1..permuted.len()).rev() {
-                permuted.swap(k, rng.below(k + 1));
-            }
+        for order in orders {
+            let permuted: Vec<_> = order.iter().map(|&k| files[k]).collect();
             let got = text(&session(&permuted).types(false, &[]));
             assert_eq!(expected, got, "{}", design.name);
         }
-    }
+    });
 }
 
 /// Typing and dumping never panic on mutated corpus files and type
 /// fixtures.
 #[test]
 fn mutated_inputs_type_without_panicking() {
-    let mut rng = Rng(0x0DD5_7E9E_0000_0B1D);
     let mut inputs: Vec<String> = designs()
         .into_iter()
         .flat_map(|d| d.files.into_iter().map(|f| f.text))
@@ -980,16 +1009,17 @@ fn mutated_inputs_type_without_panicking() {
     paths.sort();
     inputs.extend(paths.iter().map(|p| std::fs::read_to_string(p).unwrap()));
     let per_input = 3_000usize.div_ceil(inputs.len());
-    let mut s = Session::default();
-    let mut total = 0;
-    for text in &inputs {
-        for m in mutations(text, &mut rng, per_input) {
-            s.set_file(SourceId(0), "m.vhd", "work", m.as_str());
+    let (total, _) = common::mutate::each_mutation(
+        &inputs,
+        0x0DD5_7E9E_0000_0B1D,
+        per_input,
+        Session::default,
+        |s, m| {
+            s.set_file(SourceId(0), "m.vhd", "work", m);
             let report = s.types(false, &["\"=\""]);
             let _ = dump::types(&report, None);
-            total += 1;
-        }
-    }
+        },
+    );
     assert!(total >= 3_000, "{total}");
 }
 

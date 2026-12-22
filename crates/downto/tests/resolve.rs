@@ -7,9 +7,12 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 mod common;
-use common::corpus::{Design, designs};
-use common::mutate::{Rng, mutations};
-use common::reject::{Stage, cases_at, line_of};
+use common::corpus::{Design, designs, files_of};
+use common::mutate::Rng;
+use common::pool;
+use common::reject::{Stage, cases_at, line_of, twins};
+use common::edits::Steps;
+use common::session::Reused;
 
 fn session(files: &[(&str, &str, &str)]) -> Session {
     let mut s = Session::default();
@@ -49,32 +52,43 @@ fn corpus_resolves_completely() {
     let mut total = dump::BindCounts::default();
     let mut failures = Vec::new();
     let mut table = String::new();
-    for design in &designs() {
-        let s = session(&design_files(design));
-        let units = s.units();
-        if !units.external.is_empty() {
-            failures.push(format!(
-                "{}: external units {:?}",
-                design.name, units.external
-            ));
-        }
-        let report = s.resolve(false);
-        let counts = dump::BindCounts::of(&report);
+    let designs = designs();
+    let results = pool::map(
+        &designs,
+        |d| d.name.clone(),
+        Reused::new,
+        |r, design| {
+            let s = r.load(&design_files(design));
+            let mut failures = Vec::new();
+            let units = s.units();
+            if !units.external.is_empty() {
+                failures.push(format!(
+                    "{}: external units {:?}",
+                    design.name, units.external
+                ));
+            }
+            let report = s.resolve(false);
+            let counts = dump::BindCounts::of(&report);
+            if counts.unresolved > 0 {
+                let names: Vec<String> = report
+                    .units
+                    .iter()
+                    .flat_map(|u| u.uses.iter().map(move |r| (u, r)))
+                    .filter(|(_, r)| r.category == Category::Unresolved)
+                    .map(|(u, r)| format!("{}:{:?} {}", u.path, r.range, r.name))
+                    .collect();
+                failures.push(format!("{}: unresolved {names:?}", design.name));
+            }
+            if !report.diagnostics.is_empty() {
+                failures.push(format!("{}: {:?}", design.name, report.diagnostics));
+            }
+            (counts, failures)
+        },
+    );
+    for (design, (counts, f)) in designs.iter().zip(results) {
         total.add(&counts);
         table.push_str(&format!("{} {counts:?}\n", design.name));
-        if counts.unresolved > 0 {
-            let names: Vec<String> = report
-                .units
-                .iter()
-                .flat_map(|u| u.uses.iter().map(move |r| (u, r)))
-                .filter(|(_, r)| r.category == Category::Unresolved)
-                .map(|(u, r)| format!("{}:{:?} {}", u.path, r.range, r.name))
-                .collect();
-            failures.push(format!("{}: unresolved {names:?}", design.name));
-        }
-        if !report.diagnostics.is_empty() {
-            failures.push(format!("{}: {:?}", design.name, report.diagnostics));
-        }
+        failures.extend(f);
     }
     println!("{table}TOTAL {total:?}");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -230,18 +244,32 @@ fn resolution_at_finds_the_declaration() {
 #[test]
 fn body_edits_reresolve_only_the_edited_file() {
     let mut rng = Rng(0xB14D_0000_0000_1235);
-    let mut failures = Vec::new();
-    for design in designs().iter().step_by(2) {
+    // The edits of each design, drawn in design order, then checked on the
+    // workers of the pool.
+    let plans: Vec<(Design, Vec<(usize, String)>)> = designs()
+        .into_iter()
+        .step_by(2)
+        .map(|design| {
+            let edits = (0..4)
+                .filter_map(|_| {
+                    let i = rng.below(design.files.len());
+                    common::edits::body_edits(&design.files[i].text, &mut rng, 1)
+                        .pop()
+                        .map(|e| (i, e))
+                })
+                .collect();
+            (design, edits)
+        })
+        .collect();
+    let failures: Vec<String> = pool::map(&plans, |(d, _)| d.name.clone(), || (), |_, (design, edits)| {
+        let mut failures = Vec::new();
         let mut s = session(&design_files(design));
         s.resolve(false);
         let hir = s.hir();
         s.take_executions();
-        for _ in 0..4 {
-            let i = rng.below(design.files.len());
+        for (i, edited) in edits {
+            let i = *i;
             let file = &design.files[i];
-            let Some(edited) = common::edits::body_edits(&file.text, &mut rng, 1).pop() else {
-                continue;
-            };
             s.set_file(
                 SourceId(i as u32),
                 &file.path,
@@ -273,7 +301,9 @@ fn body_edits_reresolve_only_the_edited_file() {
             s.resolve(false);
             s.take_executions();
         }
-    }
+        failures
+    })
+    .concat();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -286,33 +316,32 @@ fn count_bodies(bodies: &[downto::api::HirBody]) -> usize {
 #[test]
 fn incremental_resolution_matches_fresh_sessions() {
     let mut rng = Rng(0xFEED_BEEF_0000_0042);
-    let mut steps = 0;
-    for design in designs().iter().step_by(3) {
+    // The texts after each step, drawn in design order, then compared on
+    // the workers of the pool.
+    let plans: Vec<(Design, Steps)> = designs()
+        .into_iter()
+        .step_by(3)
+        .map(|design| {
+            let steps = common::edits::edit_steps(&design, &mut rng, 8);
+            (design, steps)
+        })
+        .collect();
+    let steps: usize = pool::map(&plans, |(d, _)| d.name.clone(), || (), |_, (design, steps)| {
         let mut s = session(&design_files(design));
         s.resolve(false);
-        let mut texts: Vec<String> = design.files.iter().map(|f| f.text.clone()).collect();
-        for _ in 0..8 {
-            let i = rng.below(texts.len());
-            let file = &design.files[i];
-            texts[i] = match rng.below(3) {
-                0 => mutations(&texts[i], &mut rng, 1).remove(0),
-                1 => common::edits::body_edits(&texts[i], &mut rng, 1)
-                    .pop()
-                    .unwrap_or_else(|| texts[i].clone()),
-                // Restore, which repairs earlier mutations.
-                _ => file.text.clone(),
-            };
+        for (i, texts) in steps {
+            let file = &design.files[*i];
             s.set_file(
-                SourceId(i as u32),
+                SourceId(*i as u32),
                 &file.path,
                 &file.library,
-                texts[i].as_str(),
+                texts[*i].as_str(),
             );
             let incremental = s.resolve(false);
             let fresh_files: Vec<_> = design
                 .files
                 .iter()
-                .zip(&texts)
+                .zip(texts)
                 .map(|(f, t)| (f.path.as_str(), f.library.as_str(), t.as_str()))
                 .collect();
             let fresh = session(&fresh_files).resolve(false);
@@ -323,9 +352,11 @@ fn incremental_resolution_matches_fresh_sessions() {
                 design.name,
                 file.path
             );
-            steps += 1;
         }
-    }
+        steps.len()
+    })
+    .into_iter()
+    .sum();
     assert!(steps >= 200, "{steps}");
 }
 
@@ -334,25 +365,31 @@ fn incremental_resolution_matches_fresh_sessions() {
 #[test]
 fn resolution_is_independent_of_file_order() {
     let mut rng = Rng(0x0DE7_0000_0000_0007);
-    for design in designs().iter().step_by(4) {
+    // The permutations of each design, drawn in design order, then compared
+    // on the workers of the pool.
+    let plans: Vec<(Design, Vec<Vec<usize>>)> = designs()
+        .into_iter()
+        .step_by(4)
+        .map(|design| {
+            let orders = common::edits::permutations(design.files.len(), &mut rng, 3);
+            (design, orders)
+        })
+        .collect();
+    pool::map(&plans, |(d, _)| d.name.clone(), || (), |_, (design, orders)| {
         let files = design_files(design);
         let expected = text(&session(&files).resolve(false));
-        for _ in 0..3 {
-            let mut permuted = files.clone();
-            for k in (1..permuted.len()).rev() {
-                permuted.swap(k, rng.below(k + 1));
-            }
+        for order in orders {
+            let permuted: Vec<_> = order.iter().map(|&k| files[k]).collect();
             let got = text(&session(&permuted).resolve(false));
             assert_eq!(expected, got, "{}", design.name);
         }
-    }
+    });
 }
 
 /// Resolving and dumping never panic on mutated corpus files and fixtures,
 /// and each input finishes quickly.
 #[test]
 fn mutated_inputs_resolve_without_panicking() {
-    let mut rng = Rng(0x0DD5_EED5_0000_0B1D);
     let mut inputs: Vec<String> = designs()
         .into_iter()
         .flat_map(|d| d.files.into_iter().map(|f| f.text))
@@ -365,19 +402,18 @@ fn mutated_inputs_resolve_without_panicking() {
     paths.sort();
     inputs.extend(paths.iter().map(|p| std::fs::read_to_string(p).unwrap()));
     let per_input = 20_000usize.div_ceil(inputs.len());
-    let mut s = Session::default();
-    let mut total = 0;
-    let mut slowest = Duration::ZERO;
-    for text in &inputs {
-        for m in mutations(text, &mut rng, per_input) {
-            let start = Instant::now();
-            s.set_file(SourceId(0), "m.vhd", "work", m.as_str());
+    let (total, slowest) = common::mutate::each_mutation(
+        &inputs,
+        0x0DD5_EED5_0000_0B1D,
+        per_input,
+        Session::default,
+        |s, m| {
+            s.set_file(SourceId(0), "m.vhd", "work", m);
             let report = s.resolve(false);
             let _ = dump::bind(&report, None, true);
-            slowest = slowest.max(start.elapsed());
-            total += 1;
-        }
-    }
+        },
+    );
+    println!("{total} mutations, the slowest took {slowest:?}");
     assert!(total >= 20_000, "{total}");
     assert!(
         slowest < Duration::from_secs(2),
@@ -726,13 +762,14 @@ fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
     let (mut at_line, mut elsewhere, mut accepted) = (Vec::new(), Vec::new(), Vec::new());
     let (mut clean, mut noisy) = (0, Vec::new());
     let mut cascades = Vec::new();
-    for case in cases_at(Stage::Bind) {
-        let report = {
-            // A defect that is a deviation is diagnosed in strict mode only.
-            let mut s = reject_session(&case.files);
-            s.set_strict(case.strict);
-            s.resolve(false)
-        };
+    let cases: Vec<_> = cases_at(Stage::Bind).collect();
+    let reports = pool::map(&cases, |c| c.name.clone(), Reused::new, |r, case| {
+        // A defect that is a deviation is diagnosed in strict mode only.
+        let s = r.load(&files_of(&case.files));
+        s.set_strict(case.strict);
+        s.resolve(false)
+    });
+    for (case, report) in cases.iter().zip(reports) {
         let line = case.defect_line;
         let lines: Vec<(&str, usize)> = std::iter::once((case.defect_path.as_str(), line))
             .chain(case.sites.iter().map(|(p, l)| (p.as_str(), *l)))
@@ -769,21 +806,20 @@ fn bind_stage_reject_cases_are_diagnosed_at_their_defect() {
     }
     // Twins are legal programs, whatever stage their case is rejected at:
     // every one of them resolves without a diagnostic.
-    for case in common::reject::cases() {
-        if let Some(twin) = case.twin() {
-            let report = reject_session(&twin.files).resolve(false);
-            if report.diagnostics.is_empty() {
-                clean += 1;
-            } else {
-                let all: Vec<String> = report
-                    .diagnostics
-                    .iter()
-                    .map(|(path, d)| {
-                        format!("{path}:{:?}: {}: {}", d.span.range, d.code, d.message)
-                    })
-                    .collect();
-                noisy.push(format!("{}: {all:?}", case.name));
-            }
+    let twins = twins();
+    let reports = pool::map(&twins, |(n, _)| n.clone(), Reused::new, |r, (_, twin)| {
+        r.load(&files_of(&twin.files)).resolve(false)
+    });
+    for ((name, _), report) in twins.iter().zip(reports) {
+        if report.diagnostics.is_empty() {
+            clean += 1;
+        } else {
+            let all: Vec<String> = report
+                .diagnostics
+                .iter()
+                .map(|(path, d)| format!("{path}:{:?}: {}: {}", d.span.range, d.code, d.message))
+                .collect();
+            noisy.push(format!("{name}: {all:?}"));
         }
     }
     println!(

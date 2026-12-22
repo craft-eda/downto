@@ -7,8 +7,10 @@ use downto::api::{EvalMetrics, EvalReport, Session};
 use std::time::Instant;
 
 mod common;
-use common::corpus::{Design, designs};
-use common::reject::{Stage, cases_at, line_of};
+use common::corpus::{Design, designs, files_of};
+use common::pool;
+use common::reject::{Stage, cases_at, line_of, twins};
+use common::session::{Owned, Reused};
 
 fn session(files: &[(&str, &str, &str)]) -> Session {
     let mut s = Session::default();
@@ -58,13 +60,15 @@ fn corpus_evaluates_cleanly() {
     let mut table = String::new();
     let designs = designs();
     let mut elapsed = std::time::Duration::ZERO;
-    for design in &designs {
-        let s = session(&design_files(design));
+    let results = pool::map(&designs, |d| d.name.clone(), Reused::new, |r, design| {
+        let s = r.load(&design_files(design));
         // Type first, so the time below is evaluation's alone.
         let _ = s.exprs(false, &[]);
         let start = Instant::now();
-        let report = s.eval(false);
-        elapsed += start.elapsed();
+        (s.eval(false), start.elapsed())
+    });
+    for (design, (report, took)) in designs.iter().zip(results) {
+        elapsed += took;
         total.add(&report.metrics);
         table.push_str(&format!(
             "{} {}\n",
@@ -213,18 +217,13 @@ fn eval_stage_reject_cases_are_diagnosed_at_their_defect() {
             ));
         }
     }
-    for case in common::reject::cases() {
-        if let Some(twin) = case.twin() {
-            let files: Vec<(&str, &str, &str)> = twin
-                .files
-                .iter()
-                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
-                .collect();
-            let report = session(&files).eval(false);
-            let all = diagnostics(&report);
-            if !all.is_empty() {
-                noisy.push(format!("{}: {all:?}", case.name));
-            }
+    let twins = twins();
+    let reports = pool::map(&twins, |(n, _)| n.clone(), Reused::new, |r, (_, twin)| {
+        diagnostics(&r.load(&files_of(&twin.files)).eval(false))
+    });
+    for ((name, _), all) in twins.iter().zip(reports) {
+        if !all.is_empty() {
+            noisy.push(format!("{name}: {all:?}"));
         }
     }
     println!(
@@ -289,9 +288,11 @@ fn an_edit_of_a_user_reuses_the_evaluated_package() {
 fn lowered_initial_values_agree_with_direct_evaluation() {
     let mut compared = 0;
     let mut mismatches = Vec::new();
-    for design in &designs() {
-        let s = session(&design_files(design));
-        let lowered = s.eval_lowered(false);
+    let designs = designs();
+    let lowered = pool::map(&designs, |d| d.name.clone(), Reused::new, |r, design| {
+        r.load(&design_files(design)).eval_lowered(false)
+    });
+    for lowered in lowered {
         compared += lowered.compared;
         mismatches.extend(lowered.mismatches);
     }
@@ -394,8 +395,8 @@ fn doubled(report: &EvalReport) -> Vec<String> {
 /// evaluation.
 #[test]
 fn static_rule_reports_are_not_repeated_by_evaluation() {
-    let mut problems = Vec::new();
-    let mut checked = 0;
+    // Each input with the name its problems are reported under.
+    let mut inputs: Vec<(String, Owned)> = Vec::new();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
     let mut dirs = vec![root];
     while let Some(dir) = dirs.pop() {
@@ -413,28 +414,36 @@ fn static_rule_reports_are_not_repeated_by_evaluation() {
             if files.is_empty() {
                 continue;
             }
-            let refs: Vec<(&str, &str, &str)> = files
-                .iter()
-                .map(|(n, t)| (n.as_str(), "work", t.as_str()))
+            let files = files
+                .into_iter()
+                .map(|(n, t)| (n, "work".to_owned(), t))
                 .collect();
-            checked += 1;
-            for d in doubled(&session(&refs).eval(false)) {
-                problems.push(format!("{}: {d}", path.display()));
-            }
+            inputs.push((path.display().to_string(), files));
         }
     }
     for case in common::reject::cases() {
         let twin = case.twin();
         let sets = std::iter::once(&case.files).chain(twin.as_ref().map(|t| &t.files));
         for set in sets {
-            let files: Vec<(&str, &str, &str)> = set
+            let files = set
                 .iter()
-                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+                .map(|f| (f.path.clone(), f.library.clone(), f.text.clone()))
                 .collect();
-            checked += 1;
-            for d in doubled(&session(&files).eval(false)) {
-                problems.push(format!("{}: {d}", case.name));
-            }
+            inputs.push((case.name.clone(), files));
+        }
+    }
+    let doubles = pool::map(&inputs, |(name, _)| name.clone(), Reused::new, |r, (_, files)| {
+        let refs: Vec<(&str, &str, &str)> = files
+            .iter()
+            .map(|(n, l, t)| (n.as_str(), l.as_str(), t.as_str()))
+            .collect();
+        doubled(&r.load(&refs).eval(false))
+    });
+    let checked = inputs.len();
+    let mut problems = Vec::new();
+    for ((name, _), found) in inputs.iter().zip(doubles) {
+        for d in found {
+            problems.push(format!("{name}: {d}"));
         }
     }
     println!("{checked} fixtures and cases checked");

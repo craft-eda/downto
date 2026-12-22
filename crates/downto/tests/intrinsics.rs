@@ -18,6 +18,7 @@ use std::path::Path;
 
 mod common;
 use common::corpus::designs;
+use common::pool;
 
 fn session(files: &[(String, String, String)], intrinsics: Intrinsics) -> Session {
     let mut s = Session::default();
@@ -121,9 +122,12 @@ fn run_tool(args: &[String], files: &[(&String, &String)], dir: &Path) -> Output
 /// standard error, else a failure that shows the difference.
 fn tool_both_ways(inv: &Invocation) -> Output {
     let files: Vec<(&String, &String)> = inv.files.iter().collect();
+    // Fixtures run at the same time; each run has a directory of its own.
+    static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let base = std::env::temp_dir().join(format!(
-        "downto-intrinsics-{}-{:x}",
+        "downto-intrinsics-{}-{}-{:x}",
         std::process::id(),
+        RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         files.iter().fold(0u64, |h, (n, t)| {
             n.bytes()
                 .chain(t.bytes())
@@ -170,13 +174,16 @@ fn eval_fixtures_agree_without_intrinsics() {
     // that the intrinsics follow on the arguments of this fixture alone
     // (LRM 16.6 b, G.1.2).
     let exempt = "intrinsic_math_real_definition.vhd";
-    for path in &fixtures {
-        if path.file_name().is_some_and(|n| n == exempt) {
-            continue;
-        }
+    let checked: Vec<&std::path::PathBuf> = fixtures
+        .iter()
+        .filter(|p| p.file_name().is_none_or(|n| n != exempt))
+        .collect();
+    let results = pool::map(&checked, |p| p.display().to_string(), || (), |_, path| {
         let text = std::fs::read_to_string(path).unwrap();
-        if let Err(e) = craft_lit::run("downto:eval", Tool::NativeInvocation(tool_both_ways), &text)
-        {
+        craft_lit::run("downto:eval", Tool::NativeInvocation(tool_both_ways), &text)
+    });
+    for (path, result) in checked.iter().zip(results) {
+        if let Err(e) = result {
             writeln!(failures, "FAIL {}: {e}", path.display()).unwrap();
         }
     }
@@ -192,13 +199,16 @@ fn corpus_agrees_without_intrinsics() {
     let mut failures = Vec::new();
     let (mut on_total, mut off_total) = (Work::default(), Work::default());
     let all = designs();
-    for design in &all {
+    let results = pool::map(&all, |d| d.name.clone(), || (), |_, design| {
         let files: Vec<(String, String, String)> = design
             .files
             .iter()
             .map(|f| (f.path.clone(), f.library.clone(), f.text.clone()))
             .collect();
-        match both(&files, false) {
+        both(&files, false)
+    });
+    for (design, result) in all.iter().zip(results) {
+        match result {
             Ok((_, on, off)) => {
                 on_total.lowered += on.lowered;
                 on_total.parsed += on.parsed;

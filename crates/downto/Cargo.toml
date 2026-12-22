@@ -4,6 +4,9 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
+# The integration tests are modules of one binary, tests/suite.rs, except
+# those declared below as binaries of their own.
+autotests = false
 
 [lints]
 workspace = true
@@ -16,3 +19,15 @@ serde_json = "1"
 [dev-dependencies]
 craft-lit = { git = "https://github.com/craft-eda/craft-lit", rev = "3605336ead24a9022f84c5cea948fd69e3fe38a7" }
 downto-testdata = { path = "../downto-testdata" }
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+# Counts the bundled files a session parses. Every session of a process
+# shares the results for bundled files, so the count depends on what other
+# tests of the process analysed before: this one runs in a process of its
+# own.
+[[test]]
+name = "index"
+path = "tests/index.rs"
