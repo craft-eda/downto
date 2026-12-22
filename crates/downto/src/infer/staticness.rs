@@ -802,12 +802,7 @@ impl<'a> Stat<'a> {
 
     /// The class of declaration `k`, of this arena or another.
     fn decl(&mut self, k: &DeclKey) -> DeclStatic {
-        if let Some(i) = &k.instance {
-            // The typing of the arena of the instantiation is under way:
-            // the classes of its actuals are not known yet.
-            if self.facts.is_some() && instance::site_arena(&i.container) == self.arena {
-                return DeclStatic::default();
-            }
+        if k.instance.is_some() {
             return self.decl_query(k.clone());
         }
         if let Some(i) = &self.inst {

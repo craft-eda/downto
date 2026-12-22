@@ -22,7 +22,7 @@
 use super::{DeclStatic, Open, Stat, Static};
 use crate::db::{Db, Project};
 use crate::hir::{Actual as HirActual, DeclData, DeclKind, ObjectClass};
-use crate::resolve::{Arena, Container, DeclKey, Def, Res};
+use crate::resolve::{Container, DeclKey, Def, Res};
 use crate::ty;
 use crate::ty::{
     Shape as InstanceShape, association as instance_association, decl_kind as instance_decl_kind,
@@ -61,14 +61,6 @@ impl InstanceStatic {
             instance: Some(shape.inst.clone()),
             ..k.clone()
         })
-    }
-}
-
-/// The arena an instantiation is written in.
-pub(super) fn site_arena(site: &Container) -> Arena {
-    match site {
-        Container::Unit(u) => Arena::Unit(*u),
-        Container::Decl(k) => k.arena,
     }
 }
 

@@ -68,8 +68,8 @@ pub(crate) fn shape(
         }
         Uninstantiated::Package(Container::Decl(k)) => {
             // A generic package declared in a declarative part: its
-            // declarations only. Its body, if any, is not followed, so
-            // calls of its subprograms are deferred.
+            // declarations, below its region. Its body lies in the same
+            // arena, under the region of the body, and a call finds it.
             let k = k.uninstantiated();
             (k.arena, below(&k), None, None)
         }
