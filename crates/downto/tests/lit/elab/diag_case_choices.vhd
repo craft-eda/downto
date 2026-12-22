@@ -16,6 +16,8 @@
 -- CHECK-NEXT:   wide: not elaborated
 -- CHECK-NEXT:   lengths: not elaborated
 -- CHECK-NEXT:   value_length: not elaborated
+-- CHECK-NEXT:   repeated: not elaborated
+-- CHECK-NEXT:   incomplete: not elaborated
 -- CHECK-NEXT: t.vhd:216..217: error[DT0438]: value 3 of the subtype integer range 0 to 3 of this expression is given by no choice (LRM 11.8) (in instance :top)
 -- CHECK-NEXT: t.vhd:334..345: error[DT0439]: value run is given by more than one choice of this case generate statement (LRM 11.8) (in instance :top)
 -- CHECK-NEXT: t.vhd:421..422: error[DT0440]: choice value 4 is not a value of the subtype integer range 0 to 3 of the expression of this case generate statement (LRM 11.8) (in instance :top)
@@ -24,6 +26,8 @@
 -- CHECK-NEXT: t.vhd:625..634: error[DT0441]: the value of this expression has 3 elements and the choices 2 (LRM 11.8) (in instance :top)
 -- CHECK-NEXT: t.vhd:670..675: error[DT0441]: this choice has 3 elements and the first choice 2; the choices of a case generate statement have one length (LRM 11.8) (in instance :top)
 -- CHECK-NEXT: t.vhd:736..746: error[DT0441]: the value of this expression has 4 elements and the choices 3 (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:868..873: error[DT0439]: this value is given by more than one choice of this case generate statement (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:932..936: error[DT0438]: the choices give 2 of the 16777216 values of length 3 of this expression, without others (LRM 11.8) (in instance :top)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity top is
@@ -61,5 +65,13 @@ begin
   value_length : case mode & "d" generate
     when "abc" =>
     when others =>
+  end generate;
+  repeated : case mode generate
+    when "abc" =>
+    when "abc" =>
+    when others =>
+  end generate;
+  incomplete : case mode generate
+    when "abc" | "xyz" =>
   end generate;
 end architecture;
