@@ -73,6 +73,10 @@ pub struct EvalUnit {
     pub id: UnitId,
     pub path: Arc<str>,
     pub lines: Vec<String>,
+    /// The effects of evaluating declarations of the unit, by the path of
+    /// the declaration, in the order the declarations are evaluated; each
+    /// list is shared with the evaluated values, not copied.
+    pub effects: Vec<(String, Arc<[eval::Effect]>)>,
     pub metrics: EvalMetrics,
 }
 
@@ -185,6 +189,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
             );
             let mut metrics = EvalMetrics::default();
             let mut lines = Vec::new();
+            let mut effects = Vec::new();
             let printer = Printer { db, project };
             for arena in arenas(db, unit) {
                 let values = arena_values(db, project, arena);
@@ -237,6 +242,8 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                     }
                 }
                 let (file, ast, key) = crate::infer::split(arena);
+                let effects_of: BTreeMap<DeclId, &Arc<[eval::Effect]>> =
+                    values.effects.iter().map(|(d, l)| (*d, l)).collect();
                 let table = resolve::table_query(db, file, ast, key);
                 for (i, v) in values.decls.iter().enumerate() {
                     let Some(k) = table.key(DeclId(i as u32)) else {
@@ -311,6 +318,15 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                     };
                     if !is_bundled {
                         lines.push(line);
+                        // What evaluating the declaration wrote, recorded and
+                        // never performed.
+                        let d = DeclId(i as u32);
+                        if let Some(list) = effects_of.get(&d) {
+                            for fx in list.iter() {
+                                lines.push(format!("  effect: {}", effect_text(fx)));
+                            }
+                            effects.push((printer.path(k), Arc::clone(list)));
+                        }
                     }
                 }
             }
@@ -325,6 +341,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                     id,
                     path: path.clone(),
                     lines,
+                    effects,
                     metrics,
                 },
             ));
@@ -566,5 +583,19 @@ impl Printer<'_> {
             }
             Sub::Record(_) | Sub::Other(_) => None,
         }
+    }
+}
+
+/// An effect as the `eval` dump shows it: a quote in text is doubled, as in
+/// a string literal.
+fn effect_text(e: &eval::Effect) -> String {
+    let q = |s: &str| s.replace('"', "\"\"");
+    match e {
+        eval::Effect::Open { file, append } => format!(
+            "open \"{}\" for {}",
+            q(file),
+            if *append { "appending" } else { "writing" }
+        ),
+        eval::Effect::Line { file, text } => format!("line \"{}\" to \"{}\"", q(text), q(file)),
     }
 }

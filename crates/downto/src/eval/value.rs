@@ -172,6 +172,25 @@ impl ArrayData {
         }
     }
 
+    /// Remove the first `n` elements.
+    pub fn drop_front(&mut self, n: usize) {
+        let n = n.min(self.len());
+        match self {
+            Self::Bytes(v) => drop(v.drain(..n)),
+            Self::Ints(v) => drop(v.drain(..n)),
+            Self::Reals(v) => drop(v.drain(..n)),
+            Self::Boxed(v) => drop(v.drain(..n)),
+        }
+    }
+
+    /// The elements as bytes, when they are packed as bytes.
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Bytes(v) => Some(v),
+            _ => None,
+        }
+    }
+
     /// The elements `from..from + len`.
     pub fn range(&self, from: usize, len: usize) -> Self {
         match self {
@@ -296,6 +315,15 @@ impl ArrayVal {
     }
 }
 
+/// An object created by an allocator, in the storage of one evaluation:
+/// its slot and the generation of the slot when it was created, so that an
+/// access value kept after DEALLOCATE designates nothing (LRM 5.4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ptr {
+    pub slot: u32,
+    pub generation: u32,
+}
+
 /// A value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Value {
@@ -306,6 +334,17 @@ pub enum Value {
     /// The elements of a record value in the order of the record type's
     /// element declarations.
     Record(Arc<Vec<Value>>),
+    /// An access value: null, or the object it designates in the storage
+    /// of the evaluation that created it (LRM 5.4). Such values never
+    /// outlive that evaluation: no constant has an access type or an
+    /// access subelement.
+    Access(Option<Ptr>),
+    /// A file object of the evaluation under way, by its index there
+    /// (LRM 5.5).
+    File(u32),
+    /// An object of a protected type of the evaluation under way, by its
+    /// index there (LRM 5.6).
+    Protected(u32),
 }
 
 impl Value {
@@ -336,6 +375,20 @@ impl Value {
 
     pub fn array1(bounds: Bounds, data: ArrayData) -> Self {
         Self::Array(Arc::new(ArrayVal::one(bounds, data)))
+    }
+
+    /// Whether the value is or contains an access value, a file object or
+    /// a protected object: values of one evaluation, never kept beyond it.
+    pub fn holds_object(&self) -> bool {
+        match self {
+            Self::Access(_) | Self::File(_) | Self::Protected(_) => true,
+            Self::Array(a) => match &a.data {
+                ArrayData::Boxed(v) => v.iter().any(Self::holds_object),
+                _ => false,
+            },
+            Self::Record(r) => r.iter().any(Self::holds_object),
+            Self::Int(_) | Self::Real(_) => false,
+        }
     }
 }
 

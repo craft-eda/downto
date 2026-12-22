@@ -1,6 +1,7 @@
 //! Native tests of static evaluation: the corpus and standard library
 //! gates with their counts, the reject-corpus gate of the eval stage, and
-//! the reuse of evaluated packages across edits of their users.
+//! the reuse of evaluated packages across edits of their users; files the
+//! host supplies, collected effects and the growth of a line.
 use downto::SourceId;
 use downto::api::{EvalMetrics, EvalReport, Session};
 use std::time::Instant;
@@ -448,4 +449,521 @@ fn static_rule_reports_are_not_repeated_by_evaluation() {
     println!("{checked} fixtures and cases checked");
     assert!(checked > 1000, "{checked}");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+const READER: &str = "\
+use std.textio.all;
+package r is
+  impure function total(name : string) return integer;
+  impure function width(name : string) return integer;
+end package;
+package body r is
+  impure function total(name : string) return integer is
+    file fi : text open read_mode is name;
+    variable l : line;
+    variable n, s : integer := 0;
+    variable ok : boolean;
+  begin
+    while not endfile(fi) loop
+      readline(fi, l);
+      loop
+        read(l, n, ok);
+        exit when not ok;
+        s := s + n;
+      end loop;
+    end loop;
+    return s;
+  end function;
+  impure function width(name : string) return integer is
+    file fi : text open read_mode is name;
+    variable l : line;
+  begin
+    readline(fi, l);
+    return l'length;
+  end function;
+end package body;
+use work.r.all;
+package u is
+  constant sum : integer := total(\"data.txt\");
+  constant first : integer := width(\"data.txt\");
+end package;
+";
+
+/// A file the host supplies is read by evaluation (LRM 6.4.2.5, 16.4): a
+/// CR before the LF belongs to the end of the line. Supplying, changing
+/// and withdrawing the file evaluates again; without it the constants are
+/// deferred with no diagnostic.
+#[test]
+fn a_supplied_file_is_read_and_its_edits_evaluate_again() {
+    let mut s = session(&[("r.vhd", "work", READER)]);
+    let dump = |s: &Session| {
+        let report = s.eval(false);
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        downto::dump::eval(&report, Some(("work", "u")))
+    };
+    let text = dump(&s);
+    assert!(text.contains("sum : deferred (file)"), "{text}");
+    assert!(text.contains("first : deferred (file)"), "{text}");
+    s.set_virtual_file("data.txt", Some(b"1 2\r\n30\r\n".as_slice().into()));
+    let text = dump(&s);
+    assert!(text.contains("sum = 33"), "{text}");
+    assert!(text.contains("first = 3"), "{text}");
+    s.set_virtual_file("data.txt", Some(b"4 5 6".as_slice().into()));
+    let text = dump(&s);
+    assert!(text.contains("sum = 15"), "{text}");
+    assert!(text.contains("first = 5"), "{text}");
+    s.set_virtual_file("data.txt", None);
+    let text = dump(&s);
+    assert!(text.contains("sum : deferred (file)"), "{text}");
+}
+
+const WRITER: &str = "\
+use std.textio.all;
+package w is
+  impure function log(n : natural) return natural;
+end package;
+package body w is
+  impure function log(n : natural) return natural is
+    file fo : text open write_mode is \"evaluation_must_not_create_this.txt\";
+    variable l : line;
+  begin
+    for i in 1 to n loop
+      write(l, i);
+      writeline(fo, l);
+      write(l, string'(\"to output \"));
+      write(l, i);
+      writeline(output, l);
+    end loop;
+    return n;
+  end function;
+end package body;
+use work.w.all;
+package u is
+  constant c : natural := log(3);
+end package;
+";
+
+/// Writes to files and to OUTPUT are collected in order as effects of the
+/// declaration, the same on every evaluation, and never performed.
+#[test]
+fn effects_are_collected_in_order_and_not_performed() {
+    let name = "evaluation_must_not_create_this.txt";
+    let _ = std::fs::remove_file(name);
+    let run = || {
+        let s = session(&[("w.vhd", "work", WRITER)]);
+        let report = s.eval(false);
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        downto::dump::eval(&report, Some(("work", "u")))
+    };
+    let text = run();
+    let expected = [
+        "  constant work.u.c = 3",
+        &format!("    effect: open \"{name}\" for writing"),
+        &format!("    effect: line \"1\" to \"{name}\""),
+        "    effect: line \"to output 1\" to \"STD_OUTPUT\"",
+        &format!("    effect: line \"2\" to \"{name}\""),
+        "    effect: line \"to output 2\" to \"STD_OUTPUT\"",
+        &format!("    effect: line \"3\" to \"{name}\""),
+        "    effect: line \"to output 3\" to \"STD_OUTPUT\"",
+    ]
+    .join("\n");
+    assert!(text.contains(&expected), "{text}");
+    assert_eq!(text, run());
+    assert!(!std::path::Path::new(name).exists());
+}
+
+/// WRITE appends to a line in place: a line written one character at a
+/// time grows in time linear in its length. Ten times the characters may
+/// take at most twenty times as long, which a copy of the line per
+/// character exceeds.
+#[test]
+fn a_line_grows_in_linear_time() {
+    let time = |n: usize| {
+        let src = format!(
+            "use std.textio.all;\n\
+             package p is\n  impure function grow(n : natural) return natural;\nend package;\n\
+             package body p is\n  impure function grow(n : natural) return natural is\n    \
+             variable l : line;\n  begin\n    for i in 1 to n loop\n      write(l, 'x');\n    \
+             end loop;\n    return l'length;\n  end function;\nend package body;\n\
+             use work.p.all;\npackage u is\n  constant c : natural := grow({n});\nend package;\n"
+        );
+        let s = session(&[("p.vhd", "work", &src)]);
+        let start = Instant::now();
+        let report = s.eval(false);
+        let elapsed = start.elapsed();
+        let text = downto::dump::eval(&report, Some(("work", "u")));
+        assert!(text.contains(&format!("c = {n}")), "{text}");
+        elapsed
+    };
+    let _ = time(1000);
+    let small = time(50_000);
+    let large = time(500_000);
+    assert!(
+        large < small * 20,
+        "{small:?} for 50,000 characters, {large:?} for 500,000"
+    );
+}
+
+/// The dump of package `u` of a single file, and its diagnostics.
+fn dump_one(src: &str, files: &[(&str, &[u8])]) -> (String, Vec<String>) {
+    let mut s = session(&[("p.vhd", "work", src)]);
+    for (name, data) in files {
+        s.set_virtual_file(name, Some((*data).into()));
+    }
+    let report = s.eval(false);
+    (
+        downto::dump::eval(&report, Some(("work", "u"))),
+        diagnostics(&report),
+    )
+}
+
+const SPAM: &str = "\
+use std.textio.all;
+package p is
+  impure function spam(n : natural) return natural;
+  impure function wide(n : natural) return natural;
+end package;
+package body p is
+  impure function spam(n : natural) return natural is
+    variable l : line;
+  begin
+    for i in 1 to n loop
+      writeline(output, l);
+    end loop;
+    return n;
+  end function;
+  -- Holds 14 copies of the 1,001,000 characters of w.txt open at once,
+  -- then writes n lines of 1,000 characters to OUTPUT.
+  impure function hog(depth, n : natural) return natural is
+    file f : text open read_mode is \"w.txt\";
+    variable l : line;
+  begin
+    if depth > 0 then
+      return hog(depth - 1, n);
+    end if;
+    for i in 1 to n loop
+      write(l, string'(1 to 1000 => 'x'));
+      writeline(output, l);
+    end loop;
+    return n;
+  end function;
+  impure function wide(n : natural) return natural is
+    file fo : text open write_mode is \"w.txt\";
+    variable l : line;
+  begin
+    for i in 1 to 1000 loop
+      write(l, string'(1 to 1000 => 'x'));
+      writeline(fo, l);
+    end loop;
+    return hog(13, n);
+  end function;
+end package body;
+use work.p.all;
+package u is
+  constant few : natural := spam(65536);
+  constant many : natural := spam(65537);
+  constant short : natural := wide(500);
+  constant long : natural := wide(1000);
+end package;
+";
+
+/// Collected effects are bounded: at most 65,536 per declaration, and
+/// their text counts against the 2**24 elements of storage, each with a
+/// DT0408 at the call that would exceed it.
+#[test]
+fn collected_effects_are_bounded() {
+    let (text, diags) = dump_one(SPAM, &[]);
+    assert!(text.contains("constant work.u.few = 65536"), "{diags:?}");
+    assert!(text.contains("many : deferred (limit)"), "{diags:?}");
+    assert!(text.contains("constant work.u.short = 500"), "{diags:?}");
+    assert!(text.contains("long : deferred (limit)"), "{diags:?}");
+    assert_eq!(diags.len(), 2, "{diags:?}");
+    assert!(
+        diags[0].contains("DT0408") && diags[0].contains("more than 65536 effects"),
+        "{diags:?}"
+    );
+    assert!(
+        diags[1].contains("DT0408") && diags[1].contains("would hold more than 16777216"),
+        "{diags:?}"
+    );
+}
+
+/// The storage a protected object or a file object holds is given back
+/// when the scope that declares it ends: a call that creates one, made
+/// more times than the storage limit could hold them all at once,
+/// evaluates; holding them all at once stops at the limit.
+#[test]
+fn protected_and_file_objects_are_released_at_scope_exit() {
+    let fields: String = (0..100).map(|i| format!("    f{i} : integer;\n")).collect();
+    let src = format!(
+        "use std.textio.all;
+package p is
+  type rec is record
+{fields}  end record;
+  type box is protected
+    impure function get return integer;
+  end protected;
+  type recs is array (1 to 200) of rec;
+  type big is protected
+    impure function get return integer;
+  end protected;
+  impure function make(n : natural) return natural;
+  impure function keep(n : natural) return natural;
+  impure function open_it(n : natural) return natural;
+end package;
+package body p is
+  type box is protected body
+    variable r : rec;
+    impure function get return integer is
+    begin
+      return boolean'pos(r.f0 = integer'left) - 1;
+    end function;
+  end protected body;
+  type big is protected body
+    variable r : recs;
+    impure function get return integer is
+    begin
+      return 0;
+    end function;
+  end protected body;
+  impure function one return integer is
+    variable b : box;
+  begin
+    return b.get;
+  end function;
+  impure function make(n : natural) return natural is
+    variable s : natural := 0;
+  begin
+    for i in 1 to n loop
+      s := s + 1 + one;
+    end loop;
+    return s;
+  end function;
+  impure function keep(n : natural) return natural is
+    variable b : big;
+  begin
+    if n = 0 then
+      return 0;
+    end if;
+    return keep(n - 1) + 1;
+  end function;
+  impure function width return natural is
+    file f : text open read_mode is \"w.txt\";
+    variable l : line;
+  begin
+    readline(f, l);
+    return l'length;
+  end function;
+  impure function open_it(n : natural) return natural is
+    file fo : text open write_mode is \"w.txt\";
+    variable l : line;
+    variable s : natural := 0;
+  begin
+    for i in 1 to 1000 loop
+      write(l, string'(1 to 1000 => 'x'));
+      writeline(fo, l);
+    end loop;
+    for i in 1 to n loop
+      s := s + width;
+    end loop;
+    return s;
+  end function;
+end package body;
+use work.p.all;
+package u is
+  constant made : natural := make(200000);
+  constant kept : natural := keep(900);
+  constant opened : natural := open_it(20);
+end package;
+"
+    );
+    let (text, diags) = dump_one(&src, &[]);
+    assert!(
+        text.contains("constant work.u.made = 200000"),
+        "{text}\n{diags:?}"
+    );
+    assert!(
+        text.contains("constant work.u.opened = 20000"),
+        "{text}\n{diags:?}"
+    );
+    assert!(
+        text.contains("kept : deferred (limit)"),
+        "{text}\n{diags:?}"
+    );
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(
+        diags[0].contains("would hold more than 16777216"),
+        "{diags:?}"
+    );
+}
+
+/// READ consumes from the front of a line in time linear in what it
+/// consumes: reading a line one character at a time stays within the step
+/// limit, and twenty times the characters may take at most forty times
+/// as long. What is left of the line keeps index range 1 to its length.
+#[test]
+fn reading_a_line_takes_linear_time() {
+    let time = |n: usize| {
+        let src = format!(
+            "use std.textio.all;
+package p is
+  impure function eat(n : natural) return natural;
+end package;
+package body p is
+  impure function eat(n : natural) return natural is
+    variable l : line;
+    variable c : character;
+    variable s : natural := 0;
+  begin
+    write(l, string'(1 to n => 'x'));
+    write(l, string'(\"ab\"));
+    for i in 1 to n loop
+      read(l, c);
+      if c = 'x' then
+        s := s + 1;
+      end if;
+    end loop;
+    if l'length /= 2 or l(1) /= 'a' or l'right /= 2 then
+      return 0;
+    end if;
+    return s;
+  end function;
+end package body;
+use work.p.all;
+package u is
+  constant c : natural := eat({n});
+end package;
+"
+        );
+        let s = session(&[("p.vhd", "work", &src)]);
+        let start = Instant::now();
+        let report = s.eval(false);
+        let elapsed = start.elapsed();
+        let text = downto::dump::eval(&report, Some(("work", "u")));
+        assert!(text.contains(&format!("c = {n}")), "{text}");
+        elapsed
+    };
+    let _ = time(1000);
+    let small = time(20_000);
+    let large = time(400_000);
+    assert!(
+        large < small * 40,
+        "{small:?} for 20,000 characters, {large:?} for 400,000"
+    );
+}
+
+/// VHDL sources by path, and the files supplied to evaluation by name.
+type Input = (Vec<(String, String)>, Vec<(String, Vec<u8>)>);
+
+/// Strict mode changes nothing static evaluation computes for access
+/// values, protected objects, files and TEXTIO: the evaluated values, the
+/// effects, the limits on storage and effects and the deferrals for files
+/// are the same in both modes, with the files of the fixtures supplied.
+#[test]
+fn access_files_and_textio_evaluate_alike_in_both_modes() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit/eval");
+    let mut inputs: Vec<Input> = [
+        "access.vhd",
+        "diag_access.vhd",
+        "protected.vhd",
+        "textio.vhd",
+        "diag_textio.vhd",
+        "files.vhd",
+        "files_not_supplied.vhd",
+        "diag_files.vhd",
+        "output_file.vhd",
+        "to_string.vhd",
+    ]
+    .iter()
+    .map(|name| {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let (vhd, data): (Vec<_>, Vec<_>) = lit_files(&text)
+            .into_iter()
+            .partition(|(n, _)| n.ends_with(".vhd"));
+        let data = data.into_iter().map(|(n, b)| (n, b.into_bytes())).collect();
+        (vhd, data)
+    })
+    .collect();
+    for src in [READER, WRITER, SPAM] {
+        inputs.push((
+            vec![("p.vhd".to_owned(), src.to_owned())],
+            vec![("data.txt".to_owned(), b"1 2\r\n30\r\n".to_vec())],
+        ));
+    }
+    let (mut effects, mut limits) = (0, 0);
+    for (vhd, data) in inputs {
+        let mut s = Session::default();
+        for (i, (path, text)) in vhd.iter().enumerate() {
+            s.set_file(SourceId(i as u32), path, "work", text.as_str());
+        }
+        for (name, bytes) in &data {
+            s.set_virtual_file(name, Some(bytes.as_slice().into()));
+        }
+        let lenient = s.eval(false);
+        let facts = (downto::dump::eval(&lenient, None), diagnostics(&lenient));
+        s.set_strict(true);
+        let strict = s.eval(false);
+        let strict_facts = (downto::dump::eval(&strict, None), diagnostics(&strict));
+        assert_eq!(facts, strict_facts, "{:?}", vhd[0].0);
+        effects += facts.0.matches("effect: line").count();
+        limits += facts.1.iter().filter(|d| d.contains("DT0408")).count();
+    }
+    assert!(
+        effects > 0 && limits > 0,
+        "{effects} effects, {limits} limits"
+    );
+}
+
+/// No value static evaluation keeps is or contains an access value, a file
+/// object or a protected object, which belong to the evaluation that made
+/// them: evaluating every lit fixture trips no debug assertion of the
+/// evaluator, and the constant of an access type of the fixture defers.
+#[test]
+fn no_kept_value_holds_an_object() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|e| e == "vhd") {
+                out.push(p);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
+    let mut paths = Vec::new();
+    walk(&root, &mut paths);
+    assert!(paths.len() > 100);
+    for path in &paths {
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut parts: Vec<_> = lit_files(&text)
+            .into_iter()
+            .filter(|(n, _)| n.ends_with(".vhd"))
+            .collect();
+        if parts.is_empty() {
+            parts.push(("input.vhd".to_owned(), text));
+        }
+        let mut s = Session::default();
+        for (i, (name, body)) in parts.iter().enumerate() {
+            s.set_file(SourceId(i as u32), name, "work", body.as_str());
+        }
+        let report = s.eval(false);
+        let dump = downto::dump::eval(&report, None);
+        if path.ends_with("eval/diag_access_constant.vhd") {
+            assert!(dump.contains("bad_c : deferred (typing)"), "{dump}");
+            assert!(dump.contains("bad_read : deferred (typing)"), "{dump}");
+        }
+    }
 }
