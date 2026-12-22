@@ -2998,8 +2998,10 @@ impl<'a> Walker<'a> {
             if depth > 64 {
                 break;
             }
-            for (j, g) in groups.iter().enumerate() {
-                if crate::hir::is_record_group(&src, g) && j + 1 == groups.len() {
+            for g in &groups {
+                // Typing reports a record constraint that is not the last group
+                // (DT0309), so its element names are left to it there too.
+                if crate::hir::is_record_group(&src, g) {
                     for a in g {
                         let Actual::Expr(e) = a.actual else { continue };
                         match crate::hir::record_element(&src, e) {

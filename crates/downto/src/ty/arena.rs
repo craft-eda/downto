@@ -334,8 +334,25 @@ impl<'a> Typer<'a> {
     pub(super) fn type_actual(&mut self, e: ExprId) -> Result<Subtype, Untyped> {
         let before = self.issues.len();
         let s = if matches!(self.expr(e), Expr::Apply { .. }) {
-            let (mark, c) =
-                hir::applied_constraint(&|x| self.expr(x), e).ok_or(Untyped::Expression)?;
+            let (mark, c) = match hir::applied_constraint(&|x| self.expr(x), e) {
+                Some(Ok(mc)) => mc,
+                Some(Err(m)) => {
+                    // The groups after the mark form no constraint, as the
+                    // declaration grammar reads one: no subtype indication.
+                    let mark = hir::apply_groups(&|x| self.expr(x), e).map_or(e, |(m, _)| m);
+                    self.mark(mark)?;
+                    self.issue(
+                        code::CONSTRAINT,
+                        At::Expr(m.at),
+                        format!(
+                            "the groups after the type mark form no constraint, as {}, and the actual of a generic type is a subtype indication (LRM 5.3.2.1, 5.3.3, 6.5.7.2)",
+                            m.why
+                        ),
+                    );
+                    return Err(Untyped::Constraint);
+                }
+                None => return Err(Untyped::Expression),
+            };
             let mut s = self.mark(mark)?;
             s.constraint = Some(self.constraint(&s, &c, mark));
             s

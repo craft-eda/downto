@@ -336,7 +336,7 @@ impl Engine<'_> {
         // The expressions of its constraint, typed here.
         if applied {
             let t = self.mark(mark);
-            if let Some((_, c)) = crate::hir::applied_constraint(&|e| self.expr(e), top) {
+            if let Some(Ok((_, c))) = crate::hir::applied_constraint(&|e| self.expr(e), top) {
                 self.constraint(&c, t);
             }
         } else {

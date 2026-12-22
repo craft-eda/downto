@@ -1119,8 +1119,12 @@ impl<'a> Ev<'a> {
             // generic type can be: `bit_vector(1 downto 0)`,
             // `t(open)(3 downto 0)`, `r(f(0 to 1))`.
             Expr::Apply { .. } => {
-                let (mark, c) = crate::hir::applied_constraint(&|x| self.expr(x), e)
-                    .ok_or(Stop::NotStatic(Why::Typing))?;
+                // Groups that form no constraint were reported by typing
+                // (DT0309) and denote no subtype.
+                let Some(Ok((mark, c))) = crate::hir::applied_constraint(&|x| self.expr(x), e)
+                else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
                 self.fitting(mark, &c)?;
                 let base = self.mark(mark)?;
                 self.constrain(base, &c)

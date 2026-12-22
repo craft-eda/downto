@@ -42,7 +42,7 @@ pub use expr::{
     PathKind, PathSegment, Problem, RegionData, Resolution, Signals, Signature, SourceMap,
     SubtypeIndication, TypeDef, UnaryOp,
 };
-pub use expr::{applied_constraint, apply_groups, is_record_group, record_element};
+pub use expr::{Malformed, applied_constraint, apply_groups, is_record_group, record_element};
 pub use literal::{Literal, Real};
 pub use lower::code;
 pub use stmt::{
