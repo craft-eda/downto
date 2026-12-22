@@ -125,6 +125,29 @@ pub fn arena_static(db: &dyn Db, project: Project, arena: Arena) -> ArenaStatic 
 #[salsa::tracked(returns(clone), cycle_result = stat_decl_cycle)]
 pub fn stat_decl_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
     db.note_execution("stat_decl");
+    classify_decl(db, project, key, false)
+}
+
+/// [`stat_decl_query`] under the literal reading of LRM 9.4.2 i, j and
+/// 9.4.3 n, o, where a qualified expression or a conversion with a type
+/// mark that is not fully constrained is not static. Only strict mode asks for
+/// it (decision 0033).
+#[salsa::tracked(returns(clone), cycle_result = stat_decl_lit_cycle)]
+pub fn stat_decl_lit_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
+    db.note_execution("stat_decl_lit");
+    classify_decl(db, project, key, true)
+}
+
+fn stat_decl_lit_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _key: DeclKey,
+) -> DeclStatic {
+    DeclStatic::default()
+}
+
+fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: bool) -> DeclStatic {
     // A generic of an instance has the class of its actual (LRM 9.4.2 c),
     // which is not followed here.
     if key.instance.is_some() {
@@ -143,9 +166,10 @@ pub fn stat_decl_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStati
     NESTING.with(|n| n.set(depth + 1));
     let mut s = Stat::lazy(db, project, key.arena);
     s.query = true;
+    s.literal = literal;
     let out = s.own(d);
     NESTING.with(|n| n.set(depth));
-    mark_done(db, &key);
+    mark_done(db, &key, literal);
     out
 }
 
@@ -159,9 +183,12 @@ thread_local! {
     /// The declarations [`stat_decl_query`] has classified on this thread,
     /// for one database and revision, whose class the query returns from
     /// its memo.
-    static DONE: std::cell::RefCell<(usize, Option<salsa::Revision>, FastSet<DeclKey>)> =
-        std::cell::RefCell::new((0, None, FastSet::default()));
+    /// The second set holds those of [`stat_decl_lit_query`].
+    static DONE: std::cell::RefCell<Done> =
+        std::cell::RefCell::new((0, None, [FastSet::default(), FastSet::default()]));
 }
+
+type Done = (usize, Option<salsa::Revision>, [FastSet<DeclKey>; 2]);
 
 /// The tag of the database and revision `DONE` holds entries for.
 fn done_tag(db: &dyn Db) -> (usize, Option<salsa::Revision>) {
@@ -171,22 +198,22 @@ fn done_tag(db: &dyn Db) -> (usize, Option<salsa::Revision>) {
     )
 }
 
-fn mark_done(db: &dyn Db, key: &DeclKey) {
+fn mark_done(db: &dyn Db, key: &DeclKey, literal: bool) {
     let (at, rev) = done_tag(db);
     DONE.with(|d| {
         let mut d = d.borrow_mut();
         if (d.0, d.1) != (at, rev) {
-            *d = (at, rev, FastSet::default());
+            *d = (at, rev, [FastSet::default(), FastSet::default()]);
         }
-        d.2.insert(key.clone());
+        d.2[usize::from(literal)].insert(key.clone());
     });
 }
 
-fn is_done(db: &dyn Db, key: &DeclKey) -> bool {
+fn is_done(db: &dyn Db, key: &DeclKey, literal: bool) -> bool {
     let (at, rev) = done_tag(db);
     DONE.with(|d| {
         let d = d.borrow();
-        (d.0, d.1) == (at, rev) && d.2.contains(key)
+        (d.0, d.1) == (at, rev) && d.2[usize::from(literal)].contains(key)
     })
 }
 
@@ -288,6 +315,10 @@ pub(super) struct Stat<'a> {
     query: bool,
     /// Whether the arena is the package STANDARD.
     standard: bool,
+    /// The literal reading of LRM 9.4.2 i, j and 9.4.3 n, o, for strict
+    /// mode: a qualified expression or a conversion with a type mark that is
+    /// not fully constrained is not static (decision 0033).
+    pub(super) literal: bool,
 }
 
 fn src_clone(src: &Src) -> Src {
@@ -321,6 +352,7 @@ impl<'a> Stat<'a> {
             depth: 0,
             query: false,
             standard: is_standard(db, arena),
+            literal: false,
         }
     }
 
@@ -340,7 +372,7 @@ impl<'a> Stat<'a> {
     }
 
     /// A classifier that reads the typing of its arena when it needs it.
-    fn lazy(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+    pub(super) fn lazy(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
         Self::base(db, project, arena, stat_source(db, arena))
     }
 
@@ -627,10 +659,13 @@ impl<'a> Stat<'a> {
 
     /// The type mark of a qualified expression or conversion. One that is
     /// not fully constrained takes its constraints from the operand, and
-    /// the operand decides (a deliberate deviation from LRM 9.4.2 i, j,
-    /// which ask for a static subtype, as NVC 1.23.1 does; see decision
-    /// 0027).
+    /// the operand decides: a deviation from LRM 9.4.2 i, j and 9.4.3 n,
+    /// o, which ask for a static subtype (decisions 0027, 0033). Under the
+    /// literal reading such a mark makes the expression not static.
     fn operand_mark(&mut self, e: ExprId) -> Static {
+        if self.literal {
+            return self.mark(e);
+        }
         self.mark_full(e).0
     }
 
@@ -762,7 +797,15 @@ impl<'a> Stat<'a> {
                 None => DeclStatic::default(),
             };
         }
-        stat_decl_query(self.db, self.project, k.clone())
+        self.decl_query(k.clone())
+    }
+
+    fn decl_query(&self, k: DeclKey) -> DeclStatic {
+        if self.literal {
+            stat_decl_lit_query(self.db, self.project, k)
+        } else {
+            stat_decl_query(self.db, self.project, k)
+        }
     }
 
     /// The class of declaration `d` of this arena.
@@ -782,7 +825,7 @@ impl<'a> Stat<'a> {
             return *s;
         }
         let s = match self.table.key(d) {
-            Some(k) => stat_decl_query(self.db, self.project, k.clone()),
+            Some(k) => self.decl_query(k.clone()),
             None => DeclStatic::default(),
         };
         self.decls.insert(d, Slot::Done(s));
@@ -820,7 +863,11 @@ impl<'a> Stat<'a> {
         if matches!(self.decls.get(&d), Some(Slot::Done(_))) {
             return true;
         }
-        self.query && self.table.key(d).is_some_and(|k| is_done(self.db, k))
+        self.query
+            && self
+                .table
+                .key(d)
+                .is_some_and(|k| is_done(self.db, k, self.literal))
     }
 
     /// The declarations of this arena that the expressions of declaration

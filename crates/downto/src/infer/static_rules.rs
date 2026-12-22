@@ -19,12 +19,21 @@ use super::code;
 use super::engine::{Engine, Src};
 use super::model::Issue;
 use super::staticness::{Stat, Static};
+use super::strict::StaticNeed;
+use crate::base::strict;
 use crate::hir::{
     Choice, Decl, DeclData, DeclId, DeclKind, Entities, EntityClass, Expr, ExprId, ListKind, Mode,
     ObjectClass, StmtKind, TypeDef as HirTypeDef, Values, Waveforms,
 };
 use crate::resolve::{Def, Res};
 use crate::ty::{self, Class, DeclTy};
+
+/// What the default of an interface object is called in messages. The
+/// syntax of LRM 6.5.2 asks for a static expression there, by the italic
+/// prefix of its category alone (LRM 1.3.2 g); a default that is not static
+/// is a deviation, a warning outside strict mode (DT0902, decision 0033),
+/// and is evaluated where it is used like any other default.
+const DEFAULT_WHAT: &str = "the default expression of an interface object";
 
 /// One place that requires a class, with the clause and what it is.
 struct Need {
@@ -61,10 +70,17 @@ impl Engine<'_> {
             .map(|n| n.range || self.stat_is_range(n.e))
             .collect();
         // An expression already reported, as one of the wrong type, is not
-        // reported again for its class.
-        let reported: crate::base::FastSet<ExprId> =
-            self.out.issues.iter().map(|i| i.expr).collect();
+        // reported again for its class. A deviation is no error of the
+        // expression.
+        let reported: crate::base::FastSet<ExprId> = self
+            .out
+            .issues
+            .iter()
+            .filter(|i| strict::row(i.code).is_none())
+            .map(|i| i.expr)
+            .collect();
         let mut issues = Vec::new();
+        let mut passed = Vec::new();
         {
             let mut stat = Stat::new(
                 self.db,
@@ -83,7 +99,17 @@ impl Engine<'_> {
                 } else {
                     stat.expr(n.e)
                 };
-                if got == Static::Unknown || got >= n.want {
+                if got == Static::Unknown {
+                    continue;
+                }
+                if got >= n.want {
+                    passed.push(StaticNeed {
+                        e: n.e,
+                        want: n.want,
+                        range,
+                        what: n.what,
+                        clause: n.clause,
+                    });
                     continue;
                 }
                 let why = stat
@@ -94,8 +120,13 @@ impl Engine<'_> {
                 } else {
                     "not static"
                 };
+                let code = if n.what == DEFAULT_WHAT {
+                    strict::DYNAMIC_DEFAULT
+                } else {
+                    code::NOT_STATIC
+                };
                 issues.push(Issue {
-                    code: code::NOT_STATIC,
+                    code,
                     expr: n.e,
                     message: format!(
                         "{} is {class}{why}: it must be {} (LRM {})",
@@ -107,6 +138,7 @@ impl Engine<'_> {
             }
         }
         self.out.issues.extend(issues);
+        self.out.static_needs = passed;
     }
 
     fn stat_decl(&mut self, d: DeclId, decl: &Decl, needs: &mut Vec<Need>) {
@@ -189,7 +221,7 @@ impl Engine<'_> {
                     e: x,
                     want: Static::Global,
                     range: false,
-                    what: "the default expression of an interface object",
+                    what: DEFAULT_WHAT,
                     clause: "6.5.2, 9.4",
                 });
             }

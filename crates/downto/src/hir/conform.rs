@@ -4,9 +4,11 @@
 //! declaration, must be the same sequence of lexical elements.
 //!
 //! The comparison allows what both pinned reference tools allow: case and
-//! layout, the reserved word `pure`, an expanded name in place of a simple
-//! name and numeric literals of equal value written differently. An
-//! omitted mode or class is not the same as an explicit one.
+//! layout, an expanded name in place of a simple name and numeric literals
+//! of equal value written differently. An omitted mode or class is not the
+//! same as an explicit one. The reserved word `pure` is kept, so that name
+//! resolution can tell a specification that differs only by it, a
+//! deviation (`DT0905`), from one that does not conform.
 use crate::Kind;
 use crate::db::{Db, SourceFile, parse};
 use crate::index::{FileAstId, ast_id_map};
@@ -41,7 +43,7 @@ fn spec_part(node: &SyntaxNode) -> Option<SyntaxNode> {
 fn normalise(node: &SyntaxNode) -> Vec<String> {
     let tokens: Vec<(Kind, String)> = node
         .significant_tokens()
-        .filter(|t| !t.is_missing() && t.kind() != Kind::Pure)
+        .filter(|t| !t.is_missing())
         .map(|t| (t.kind(), t.text().to_owned()))
         .collect();
     let mut out = Vec::new();

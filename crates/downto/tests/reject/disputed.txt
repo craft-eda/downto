@@ -222,6 +222,7 @@ reject ghdl analyse
 expect ghdl attribute spec not in the same immediate scope as port "rxd"
 note nvc: analysis and elaboration complete without a diagnostic
 note ghdl: analyse fails: attribute spec not in the same immediate scope as port "rxd"
+strict
 
 case attribute-specification-misuse-others-then-named
 stage types

@@ -83,6 +83,7 @@ pub fn report(
         ..ExprsReport::default()
     };
     let mut keyed = Vec::new();
+    let strict = project.strict(db);
     for &file in project.files(db).iter() {
         let path = file.path(db);
         let is_bundled = matches!(file.origin(db), Origin::Bundled(_));
@@ -140,9 +141,18 @@ pub fn report(
                     });
                     (i.code, span, &i.message)
                 });
+                // The literal classification is computed for strict mode
+                // alone (decision 0033).
+                let literal = if strict {
+                    let (file, ast, key) = super::split(arena);
+                    super::strict_static_query(db, project, file, ast, key)
+                } else {
+                    Arc::default()
+                };
                 let expr_issues = inferred
                     .issues
                     .iter()
+                    .chain(literal.iter())
                     .map(|i| (i.code, r.span(&map, i.expr), &i.message));
                 for (code, span, message) in expr_issues
                     .collect::<Vec<_>>()

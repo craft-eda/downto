@@ -21,6 +21,9 @@
 #                                 analyse, elaborate, or for nvc initialise
 #   expect TOOL REGEX             extended regex the rejecting tool's output
 #                                 matches; it names the seeded defect
+#   strict                        the defect is a deviation of the table of
+#                                 decision 0033: downto diagnoses it only
+#                                 in strict mode, and the gates use it
 #
 # disputed.txt uses the same format for cases the tools disagree on. There a
 # tool may instead have `accept TOOL` or `crash TOOL`. Disputed cases are not
