@@ -240,6 +240,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     for (k, g) in h.generics.iter() {
         let (text, fact) = match g {
             Generic::Value(Ok(c)) => {
+                debug_assert!(!c.value.holds_object(), "a kept generic holds an object");
                 env.decls
                     .insert(k.clone(), DeclVal::Constant(Ok(c.clone())));
                 let fact = show.fact_value(&c.value, &c.sub);

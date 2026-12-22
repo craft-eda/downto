@@ -196,6 +196,11 @@ const ELAB_AT_USE: &[(&str, &str, usize)] = &[
         19,
     ),
     (
+        "elab-evaluation-error-null-dereference",
+        "elab-evaluation-error/null_dereference.vhd",
+        38,
+    ),
+    (
         "elab-range-violation-mux-default",
         "elab-range-violation/mux_default.vhd",
         18,
@@ -383,7 +388,7 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
         wrong.join("\n"),
         noisy.join("\n")
     );
-    assert_eq!((caught.len(), at_use.len(), total), (19, 19, 51));
+    assert_eq!((caught.len(), at_use.len(), total), (19, 20, 51));
 }
 
 const LEAF_A: &str = "entity leaf_a is

@@ -304,12 +304,19 @@ fn open(s: &Sub) -> bool {
     }
 }
 
-fn const_of(v: crate::eval::Value, sub: Sub, global: bool) -> Const {
-    Const {
+/// The value of a generic constant as it may be kept: one that is or holds
+/// an access value, a file object or a protected object belongs to the
+/// evaluation that made it, and no generic constant may be one (LRM 5.3.1,
+/// 6.5.2), so it defers.
+fn const_of(v: crate::eval::Value, sub: Sub, global: bool) -> Result<Const, Stop> {
+    if v.holds_object() {
+        return Err(Stop::NotStatic(Why::Typing));
+    }
+    Ok(Const {
         value: v,
         sub,
         global,
-    }
+    })
 }
 
 /// The generics and ports of one block, elaborated, in the order of their
@@ -425,7 +432,7 @@ pub(super) fn elaborate(
                             }
                         };
                         match ev.convert_to(ExprId(u32::MAX), v, &sub) {
-                            Ok((v, s)) => Ok(const_of(v, s, false)),
+                            Ok((v, s)) => const_of(v, s, false),
                             Err(_) => {
                                 let why = ev
                                     .take_issues()
@@ -442,7 +449,7 @@ pub(super) fn elaborate(
                             pev.global = false;
                             pev.expr_in(*x, Some(&sub)).and_then(|v| {
                                 let (v, s) = pev.convert_to(*x, v, &sub)?;
-                                Ok(const_of(v, s, pev.global))
+                                const_of(v, s, pev.global)
                             })
                         }
                     }
@@ -454,7 +461,7 @@ pub(super) fn elaborate(
                         match &local.generic {
                             Some(Generic::Value(Ok(c))) => {
                                 match ev.convert_to(ExprId(u32::MAX), c.value.clone(), &sub) {
-                                    Ok((v, s)) => Ok(const_of(v, s, c.global)),
+                                    Ok((v, s)) => const_of(v, s, c.global),
                                     Err(e) => {
                                         for i in ev.take_issues() {
                                             issues.push(ElabIssue {
@@ -487,7 +494,7 @@ pub(super) fn elaborate(
                             ev.global = false;
                             ev.expr_in(e, Some(&sub)).and_then(|v| {
                                 let (v, s) = ev.convert_to(e, v, &sub)?;
-                                Ok(const_of(v, s, ev.global))
+                                const_of(v, s, ev.global)
                             })
                         }
                         None => {
