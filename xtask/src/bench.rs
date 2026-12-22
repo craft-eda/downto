@@ -385,7 +385,7 @@ fn incremental(input: &Input) -> Result<String, String> {
             &file.library,
             file.text.as_str(),
         );
-        let _: usize = sessions.iter().map(|s| analyse(s)).sum();
+        let _: usize = sessions.iter().map(&analyse).sum();
         for s in sessions.iter() {
             s.take_executions();
         }
@@ -670,18 +670,6 @@ fn table(results: &Results) -> String {
             .max()
             .flatten()
             .map_or("-".into(), mib);
-        // The median of the instructions retired, in millions.
-        let counts: Vec<f64> = row
-            .instructions
-            .iter()
-            .flatten()
-            .map(|&n| n as f64)
-            .collect();
-        let instructions = if counts.is_empty() {
-            "-".into()
-        } else {
-            format!("{:.1}", spread(&counts).1 / 1e6)
-        };
         let _ = writeln!(
             out,
             "{:<7} {:<6} {:>5} {:>7} {:>9.1} {:>9.1} {:>9.1} {:>10} {:>9} {:>5}",
