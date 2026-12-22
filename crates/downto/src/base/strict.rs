@@ -47,6 +47,11 @@ pub const PURE_CONFORMANCE: &str = "DT0905";
 /// An array aggregate with an `others` choice enclosed in parentheses, in
 /// a place where the aggregate itself would determine its index range.
 pub const PAREN_OTHERS: &str = "DT0906";
+/// A call into the body of a subprogram instance or package instance
+/// declared immediately in a package, while that package or its body is
+/// elaborated, before the end of the package body where the instance's body
+/// is.
+pub const INSTANCE_EARLY_CALL: &str = "DT0907";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -90,6 +95,12 @@ pub const TABLE: &[Deviation] = &[
         code: PAREN_OTHERS,
         name: "parenthesised-others-aggregate",
         clause: "9.3.3.3",
+        default: None,
+    },
+    Deviation {
+        code: INSTANCE_EARLY_CALL,
+        name: "early-call-into-instance-body",
+        clause: "4.4, 4.9, 14.4.2.1, 14.4.2.2, 14.4.2.9",
         default: None,
     },
 ];

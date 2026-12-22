@@ -170,6 +170,15 @@ pub struct Inferred {
     /// The places that require a static expression and get one, for the
     /// literal classification of strict mode (decision 0033).
     pub static_needs: Vec<super::strict::StaticNeed>,
+    /// The subprogram each generic subprogram of a package or subprogram
+    /// instantiation of the arena denotes: its actual, or for `is <>` the
+    /// conforming subprogram visible at the instantiation (LRM 6.5.6.2),
+    /// by instantiation and formal.
+    pub generic_subprograms: Vec<(
+        crate::resolve::Container,
+        crate::resolve::DeclKey,
+        crate::ty::Overload,
+    )>,
 }
 
 /// An offset-free diagnostic at a declaration named by its key.

@@ -194,6 +194,43 @@ fn spec_region(
     path
 }
 
+/// The generics a subprogram body that completes the declaration `key`
+/// declares again (LRM 4.10), each with the generic of the declaration in
+/// the same position. Empty when the body is the declaration, or when the
+/// two lists differ in length.
+pub fn body_generics(db: &dyn Db, project: Project, key: &DeclKey) -> Vec<(DeclKey, DeclKey)> {
+    let Some(body) = subprogram_body_query(db, project, key.clone()) else {
+        return Vec::new();
+    };
+    let scope = hir::body_scope(db, body);
+    let arena = scope.parent.map_or(Arena::Unit(body.unit()), Arena::Body);
+    let Some(bd) = scope.decl else {
+        return Vec::new();
+    };
+    let generics = |arena: Arena, d: hir::DeclId| {
+        let (file, ast, k) = split(arena);
+        let table = crate::resolve::table_query(db, file, ast, k);
+        arena_tree(db, arena)
+            .interface_decls(d, hir::ListKind::Generic)
+            .into_iter()
+            .map(|g| table.key(g).cloned())
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
+    };
+    let (file, ast, k) = split(key.arena);
+    let Some(sd) = crate::resolve::table_query(db, file, ast, k).find(key) else {
+        return Vec::new();
+    };
+    if arena == key.arena && sd == bd {
+        return Vec::new();
+    }
+    let (own, spec) = (generics(arena, bd), generics(key.arena, sd));
+    if own.len() != spec.len() {
+        return Vec::new();
+    }
+    own.into_iter().zip(spec).collect()
+}
+
 pub(super) fn arena_tree(db: &dyn Db, arena: Arena) -> Arc<ItemTree> {
     match arena {
         Arena::Unit(u) => hir::item_tree(db, u),

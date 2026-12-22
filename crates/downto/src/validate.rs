@@ -194,6 +194,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
             for arena in arenas(db, unit) {
                 let values = arena_values(db, project, arena);
                 let mut issues = values.issues.clone();
+                issues.extend(eval::instance_issues(db, project, arena));
                 issues.extend(obligations(db, project, arena, &values, &mut metrics));
                 let map = source_map(db, arena);
                 for issue in issues {
@@ -225,7 +226,11 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                                     source: source.id(db),
                                     range: s..e,
                                 },
-                                if issue.severity == crate::eval::Severity::Warning {
+                                // A deviation of the strict table lets evaluation
+                                // continue too.
+                                if issue.severity == crate::eval::Severity::Warning
+                                    || crate::base::strict::row(issue.code).is_some()
+                                {
                                     "reported here"
                                 } else {
                                     "evaluation stopped here"

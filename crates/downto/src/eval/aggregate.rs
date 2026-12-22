@@ -21,6 +21,7 @@
 //! an aggregate whose choices do not cover its index range exactly once,
 //! or whose range choice runs against the aggregate, is left unevaluated.
 use super::direct::Ev;
+use super::instance::same_ty;
 use super::ops::{self, Fault, code};
 use super::subtype::{ArraySub, Num, Range, Sub};
 use super::value::{ArrayData, ArrayVal, Bounds, Dir, Value};
@@ -114,14 +115,14 @@ impl Ev<'_> {
         match first {
             Some(Sub::Record(r)) => {
                 let r = match hint {
-                    Some(Sub::Record(h)) if h.ty == *ty => h.clone(),
+                    Some(Sub::Record(h)) if same_ty(&h.ty, ty) => h.clone(),
                     _ => r,
                 };
                 self.record_aggregate(e, list, &r)
             }
             Some(Sub::Array(a)) => {
                 let ctx = match hint {
-                    Some(Sub::Array(h)) if h.ty == *ty => h.bounds.clone(),
+                    Some(Sub::Array(h)) if same_ty(&h.ty, ty) => h.bounds.clone(),
                     _ => None,
                 }
                 .filter(|b| b.len() == a.index.len());

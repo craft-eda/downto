@@ -313,7 +313,9 @@ impl ElabIssue {
                         source: at.unit().file.id(db),
                         range: s..e,
                     },
-                    if self.severity == Severity::Warning {
+                    if self.severity == Severity::Warning
+                        || crate::base::strict::row(self.code).is_some()
+                    {
                         "reported here"
                     } else {
                         "evaluation stopped here"
