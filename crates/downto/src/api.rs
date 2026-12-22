@@ -5,7 +5,7 @@
 //! The older single-request binding API ([`crate::Session`]) is separate and
 //! unchanged; it will become a shim over these queries.
 use crate::base::{FileId, Name, Span};
-use crate::db::{Db, ManifestUnit, Options, Origin, Project, SourceFile, parse};
+use crate::db::{Db, ManifestUnit, Options, Origin, Project, SourceFile, VirtualFiles, parse};
 use crate::hir;
 pub use crate::hir::{BodyKind, HirBody, HirReport, HirUnit};
 use crate::index::{self, Listing};
@@ -220,6 +220,7 @@ impl Default for Session {
             &db,
             bundled.iter().copied().collect(),
             Options::default(),
+            VirtualFiles::default(),
             false,
         );
         Self {
@@ -298,6 +299,24 @@ impl Session {
         };
         if self.project.options(&self.db) != options {
             self.project.set_options(&mut self.db).to(options);
+        }
+    }
+
+    /// Supply a file to static evaluation under the file logical name
+    /// `name` (LRM 6.4.2.5), or with `None` withdraw it. Evaluation reads
+    /// only the files supplied here, never the file system; a call that
+    /// opens any other file for reading is left unevaluated. None are
+    /// supplied by default.
+    pub fn set_virtual_file(&mut self, name: &str, contents: Option<Arc<[u8]>>) {
+        let mut files = (*self.project.virtual_files(&self.db)).clone();
+        let changed = match contents {
+            Some(c) => files.insert(name.into(), c.clone()).as_ref() != Some(&c),
+            None => files.remove(name).is_some(),
+        };
+        if changed {
+            self.project
+                .set_virtual_files(&mut self.db)
+                .to(VirtualFiles::new(files));
         }
     }
 

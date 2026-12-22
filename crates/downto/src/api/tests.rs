@@ -455,3 +455,72 @@ fn evaluated_constants_are_classified_static() {
         problems[..problems.len().min(40)].join("\n")
     );
 }
+
+/// A field or a number of digits as large as NATURAL allows is charged
+/// before any text that long is formed: each case stops at the limit
+/// (DT0408) having formed no text longer than the limit on elements.
+#[test]
+fn padding_is_charged_before_it_is_formed() {
+    let cases = [
+        "constant c : string := justify(\"a\", right, natural'high);",
+        "constant c : natural := f(0);",
+        "constant c : natural := g(0);",
+        "constant c : natural := h(0);",
+        "constant c : natural := k(0);",
+        "constant c : string := to_string(1.0, natural'high);",
+    ];
+    let body = "\
+use std.textio.all;
+package p is
+  function f(x : natural) return natural;
+  impure function g(x : natural) return natural;
+  impure function h(x : natural) return natural;
+  impure function k(x : natural) return natural;
+end package;
+package body p is
+  function f(x : natural) return natural is
+  begin
+    return justify(\"a\", left, natural'high)'length;
+  end function;
+  impure function g(x : natural) return natural is
+    variable l : line;
+  begin
+    write(l, 'a', left, natural'high);
+    return l'length;
+  end function;
+  impure function h(x : natural) return natural is
+    variable l : line;
+  begin
+    write(l, 1.0, right, 0, natural'high);
+    return l'length;
+  end function;
+  impure function k(x : natural) return natural is
+    variable l : line;
+  begin
+    hwrite(l, x\"1\", right, natural'high);
+    return l'length;
+  end function;
+end package body;
+";
+    for case in cases {
+        crate::eval::PADDED_LONGEST.with(|c| c.set(0));
+        let src = format!(
+            "{body}use std.textio.all;\nuse work.p.all;\npackage u is\n  {case}\nend package;\n"
+        );
+        let mut s = Session::default();
+        s.set_file(FileId(0), "p.vhd", "work", src.as_str());
+        let report = s.eval(false);
+        let text = crate::dump::eval(&report, Some(("work", "u")));
+        let codes: Vec<_> = report
+            .exprs
+            .types
+            .diagnostics
+            .iter()
+            .map(|(_, d)| d.code.to_string())
+            .collect();
+        assert!(text.contains("c : deferred (limit)"), "{case}\n{text}");
+        assert_eq!(codes, ["DT0408"], "{case}");
+        let longest = crate::eval::PADDED_LONGEST.with(std::cell::Cell::get);
+        assert!(longest < 1 << 25, "{case}: formed {longest} characters");
+    }
+}
