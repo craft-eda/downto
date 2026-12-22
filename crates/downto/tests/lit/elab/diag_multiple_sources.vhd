@@ -67,8 +67,7 @@
 -- CHECK-NEXT: t.vhd:1255..1265: note: a source
 -- CHECK-NEXT: t.vhd:1306..1324: note: a source
 -- CHECK-NEXT: t.vhd:792..814: error[DT0458]: signal per_block(0) is not resolved and has 2 sources: process gen(0):_p0 and process gen(1):_p0 (LRM 6.4.2.3) (in instance :top)
--- CHECK-NEXT: t.vhd:1362..1382: note: a source
--- CHECK-NEXT: t.vhd:1362..1382: note: a source
+-- CHECK-NEXT: t.vhd:1362..1382: note: 2 sources
 -- CHECK-NEXT: t.vhd:840..843: error[DT0458]: signal through_call is not resolved and has 2 sources: process _p8 and process _p9 (LRM 6.4.2.3) (in instance :top)
 -- CHECK-NEXT: t.vhd:1401..1419: note: a source
 -- CHECK-NEXT: t.vhd:1422..1442: note: a source

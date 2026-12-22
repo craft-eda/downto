@@ -18,20 +18,10 @@ use super::show::Show;
 use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::eval::{Severity, Sub, scalars};
+use crate::hir::{Expr, ExprId, Resolution};
 use crate::ir::FastMap;
-use crate::resolve::{Arena, DeclKey};
+use crate::resolve::{self, Arena, DeclKey, Def};
 use crate::ty::{self, DeclTy, ResolutionInd, Subtype, TypeKind};
-
-/// How the subtype a generic type denotes is resolved (LRM 6.5.3).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum TypeRes {
-    /// As the type or subtype its actual names.
-    Mark(DeclKey),
-    /// By the resolution function of its actual subtype indication.
-    Resolved,
-    /// Not known: never an error.
-    Unknown,
-}
 
 /// One elaborated signal or port of the block.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -84,7 +74,7 @@ struct Source {
 pub(super) struct Signals {
     pub roots: Vec<Root>,
     /// Where each root is reported: its subtype indication.
-    decl_at: Vec<Option<(Arena, hir_expr::ExprId)>>,
+    decl_at: Vec<Option<(Arena, ExprId)>>,
     sources: Vec<Vec<Source>>,
     /// The roots each declaration denotes, innermost last.
     scope: FastMap<DeclKey, Vec<u32>>,
@@ -97,11 +87,7 @@ pub(super) struct Signals {
     pub who: Vec<String>,
     /// The generic types of the instance and its blocks, with how the
     /// subtype each denotes is resolved.
-    pub types: FastMap<DeclKey, TypeRes>,
-}
-
-mod hir_expr {
-    pub(super) use crate::hir::ExprId;
+    pub types: FastMap<DeclKey, Res>,
 }
 
 impl Signals {
@@ -117,7 +103,7 @@ impl Signals {
         key: DeclKey,
         sub: Option<Sub>,
         port: bool,
-        at: Option<(Arena, hir_expr::ExprId)>,
+        at: Option<(Arena, ExprId)>,
     ) -> u32 {
         let id = self.roots.len() as u32;
         self.roots.push(Root {
@@ -207,12 +193,6 @@ impl Signals {
 
     /// The first scalars with two sources of a root that is not resolved
     /// there, as a diagnostic at the root's declaration.
-    ///
-    /// The sources of one process are merged into disjoint intervals, and
-    /// each association element is a source of its own, so two sources
-    /// that share a scalar are never of the same `by`: comparing each
-    /// source with the one before it that reaches farthest finds the first
-    /// shared scalar.
     fn check(
         &mut self,
         db: &dyn Db,
@@ -229,33 +209,23 @@ impl Signals {
         let r = &self.roots[root as usize];
         let sub = r.sub.clone()?;
         let mut resolution: Option<Option<Res>> = None;
-        // The source that reaches farthest so far.
-        let mut far: Option<usize> = None;
-        for (i, s) in sources.iter().enumerate() {
-            if let Some(f) = far
-                && sources[f].hi > s.lo
-                && sources[f].by != s.by
-            {
-                let lo = s.lo;
-                let hi = s.hi.min(sources[f].hi);
-                let res = resolution
-                    .get_or_insert_with(|| resolution_of(db, project, &self.types, &r.key));
-                if let Some(res) = res
-                    && resolved(res, &sub, lo, hi) == Some(false)
-                {
-                    return Some(self.report(show, root, &sub, &sources, (lo, hi)));
-                }
-            }
-            if far.is_none_or(|f| s.hi > sources[f].hi) {
-                far = Some(i);
-            }
-        }
-        None
+        let mut found = None;
+        shared(&sources, |lo, hi| {
+            let res =
+                resolution.get_or_insert_with(|| resolution_of(db, project, &self.types, &r.key));
+            found = res
+                .as_ref()
+                .and_then(|res| unresolved_run(res, &sub, lo, hi));
+            found.is_some()
+        });
+        let part = found?;
+        Some(self.report(show, root, &sub, &sources, part))
     }
 
     /// The report of the scalars `lo..hi` of a root that is not resolved,
-    /// with every source of any of them: the first few named and noted,
-    /// and how many there are.
+    /// with every source of any of them: the first few named, the places
+    /// of the first few noted, each place once with how many sources it
+    /// holds, and how many there are.
     fn report(
         &self,
         show: &Show<'_>,
@@ -288,10 +258,19 @@ impl Signals {
             Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
             _ => listed.join(""),
         };
-        let mut notes = of.iter().take(NAMED).map(|s| s.at);
+        // The processes of the blocks one generate statement represents
+        // share a place: one note for each place.
+        let mut places: Vec<((Arena, crate::eval::Loc), u32)> = Vec::new();
+        for s in &of {
+            match places.iter_mut().find(|(at, _)| *at == s.at) {
+                Some((_, n)) => *n += 1,
+                None => places.push((s.at, 1)),
+            }
+        }
+        places.truncate(NAMED);
         let (arena, loc) = match self.decl_at.get(root as usize).copied().flatten() {
             Some((arena, e)) => (arena, crate::eval::Loc::Expr(e)),
-            None => notes.next().unwrap_or(of[0].at),
+            None => places.first().map_or(of[0].at, |p| p.0),
         };
         ElabIssue {
             arena,
@@ -303,31 +282,70 @@ impl Signals {
                 names.join(", "),
                 of.len(),
             ),
-            related: notes.next(),
-            more: notes.collect(),
+            related: None,
+            more: places
+                .into_iter()
+                .map(|((a, l), n)| super::Note {
+                    arena: a,
+                    at: l,
+                    count: n,
+                })
+                .collect(),
         }
     }
 }
 
-/// Where a signal's subtype resolves its scalars (LRM 6.4.2.3).
-#[derive(Debug, Clone)]
-enum Res {
+/// Call `f` with the scalars `lo..hi` each source of `sources`, sorted by
+/// their first scalar, shares with a source before it, in order, until it
+/// returns true. Every scalar with two sources is in one of the calls.
+///
+/// The sources of one process are merged into disjoint intervals, and
+/// each association element is a source of its own, so two sources that
+/// share a scalar are never of the same `by`; a scalar of a source that
+/// some source before it has is a scalar of the one of those that reaches
+/// farthest.
+fn shared(sources: &[Source], f: impl FnMut(u64, u64) -> bool) {
+    sweep(sources.iter().map(|s| (s.lo, s.hi, s.by)), f);
+}
+
+/// [`shared`] over `(lo, hi, by)` triples.
+fn sweep(sources: impl Iterator<Item = (u64, u64, u32)>, mut f: impl FnMut(u64, u64) -> bool) {
+    // The source that reaches farthest so far.
+    let mut far: Option<(u64, u32)> = None;
+    for (lo, hi, by) in sources {
+        if let Some((fhi, fby)) = far
+            && fhi > lo
+        {
+            debug_assert_ne!(fby, by, "one source overlaps itself");
+            if f(lo, hi.min(fhi)) {
+                return;
+            }
+        }
+        if far.is_none_or(|(fhi, _)| hi > fhi) {
+            far = Some((hi, by));
+        }
+    }
+}
+
+/// Where the subtype of a signal resolves its scalars (LRM 6.4.2.3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Res {
     /// Resolved here and below.
     Yes,
     /// A scalar that is not resolved.
     No,
     /// An array whose elements resolve as this.
     Elements(Box<Res>),
-    /// A record whose fields resolve as these, in order.
+    /// A record whose elements resolve as these, in order.
     Fields(Vec<Res>),
-    /// Not known here, as for a generic type: never an error.
+    /// Not known, as after an error: never an error itself.
     Unknown,
 }
 
 fn resolution_of(
     db: &dyn Db,
     project: Project,
-    types: &FastMap<DeclKey, TypeRes>,
+    types: &FastMap<DeclKey, Res>,
     key: &DeclKey,
 ) -> Option<Res> {
     let s = match ty::decl_type(db, project, key) {
@@ -338,11 +356,56 @@ fn resolution_of(
     Some(of_subtype(&Cx { db, project, types }, &s, 0))
 }
 
+/// The resolution of the subtype the actual `x` of a generic type denotes
+/// (LRM 6.5.3), read in the block that holds the map, where `types` are
+/// the resolutions of the generic types in scope: a type mark, a mark with
+/// a constraint, or a subtype indication with a resolution indication.
+pub(super) fn actual_resolution(
+    db: &dyn Db,
+    project: Project,
+    types: &FastMap<DeclKey, Res>,
+    exprs: &[Expr],
+    res: &FastMap<ExprId, resolve::Res>,
+    x: ExprId,
+) -> Res {
+    let cx = Cx { db, project, types };
+    let (mut mark, ind) = match exprs.get(x.0 as usize) {
+        Some(Expr::Subtype(si)) => (si.mark, si.resolution.as_ref()),
+        _ => (x, None),
+    };
+    // A constraint written as indexing names the mark in its prefix.
+    for _ in 0..64 {
+        match exprs.get(mark.0 as usize) {
+            Some(Expr::Apply { prefix, .. }) => mark = *prefix,
+            Some(Expr::Paren(p)) => mark = *p,
+            _ => break,
+        }
+    }
+    let Some(resolve::Res::Def(Def::Decl(k))) = res.get(&mark) else {
+        return Res::Unknown;
+    };
+    let (of_mark, base) = match types.get(k) {
+        Some(r) => (r.clone(), None),
+        None => match ty::decl_type(db, project, k) {
+            DeclTy::Subtype(s) | DeclTy::Alias(ty::AliasTy::Type { subtype: s, .. }) => {
+                (of_subtype(&cx, &s, 0), Some(s.base))
+            }
+            DeclTy::Type(d) => (of_type(&cx, &d.ty, 0), Some(d.ty)),
+            _ => return Res::Unknown,
+        },
+    };
+    match (ind, base) {
+        (None, _) => of_mark,
+        (Some(r), Some(base)) => of_written(&cx, r, res, &base, 0),
+        (Some(_), None) => Res::Unknown,
+    }
+}
+
 /// What the resolution of a subtype is read with.
 struct Cx<'a> {
     db: &'a dyn Db,
     project: Project,
-    types: &'a FastMap<DeclKey, TypeRes>,
+    types: &'a FastMap<DeclKey, Res>,
 }
 
 fn of_subtype(cx: &Cx<'_>, s: &Subtype, depth: u32) -> Res {
@@ -353,31 +416,16 @@ fn of_subtype(cx: &Cx<'_>, s: &Subtype, depth: u32) -> Res {
         return of_indication(cx, r, &s.base, depth + 1);
     }
     if let Some(m) = &s.mark {
-        match ty::decl_type(cx.db, cx.project, m) {
-            DeclTy::Subtype(ms) => return of_subtype(cx, &ms, depth + 1),
-            // A generic type of the instance is resolved as its actual
-            // (LRM 6.5.3).
-            _ if cx.types.contains_key(m) => return of_generic(cx, m, depth + 1),
-            _ => {}
+        // A generic type of the instance is resolved as its actual
+        // (LRM 6.5.3).
+        if let Some(r) = cx.types.get(m) {
+            return r.clone();
+        }
+        if let DeclTy::Subtype(ms) = ty::decl_type(cx.db, cx.project, m) {
+            return of_subtype(cx, &ms, depth + 1);
         }
     }
     of_type(cx, &s.base, depth + 1)
-}
-
-/// The resolution of the subtype that the generic type `k` denotes.
-fn of_generic(cx: &Cx<'_>, k: &DeclKey, depth: u32) -> Res {
-    if depth > 64 {
-        return Res::Unknown;
-    }
-    match cx.types.get(k) {
-        Some(TypeRes::Resolved) => Res::Yes,
-        Some(TypeRes::Mark(m)) => match ty::decl_type(cx.db, cx.project, m) {
-            DeclTy::Subtype(s) => of_subtype(cx, &s, depth + 1),
-            DeclTy::Type(d) => of_type(cx, &d.ty, depth + 1),
-            _ => Res::Unknown,
-        },
-        _ => Res::Unknown,
-    }
 }
 
 fn of_type(cx: &Cx<'_>, t: &ty::Ty, depth: u32) -> Res {
@@ -385,9 +433,9 @@ fn of_type(cx: &Cx<'_>, t: &ty::Ty, depth: u32) -> Res {
         return Res::Unknown;
     }
     if let ty::Ty::Decl(k) = t
-        && cx.types.contains_key(k)
+        && let Some(r) = cx.types.get(k)
     {
-        return of_generic(cx, k, depth + 1);
+        return r.clone();
     }
     let Some(def) = ty::type_def(cx.db, cx.project, t) else {
         return Res::Unknown;
@@ -416,6 +464,7 @@ fn of_indication(cx: &Cx<'_>, r: &ResolutionInd, base: &ty::Ty, depth: u32) -> R
     }
     match r {
         ResolutionInd::Function(_) => Res::Yes,
+        ResolutionInd::Unknown => Res::Unknown,
         ResolutionInd::Element(inner) => {
             let Some(TypeKind::Array { element, .. }) =
                 ty::type_def(cx.db, cx.project, base).map(|d| d.kind)
@@ -443,47 +492,118 @@ fn of_indication(cx: &Cx<'_>, r: &ResolutionInd, base: &ty::Ty, depth: u32) -> R
     }
 }
 
-/// Whether every scalar `lo..hi` of an object of subtype `sub` is
-/// resolved; None when that is not known.
-fn resolved(res: &Res, sub: &Sub, lo: u64, hi: u64) -> Option<bool> {
+/// The resolution a resolution indication written in an actual gives to
+/// `base`; a function name that did not resolve gives none known.
+fn of_written(
+    cx: &Cx<'_>,
+    r: &Resolution,
+    res: &FastMap<ExprId, resolve::Res>,
+    base: &ty::Ty,
+    depth: u32,
+) -> Res {
+    if depth > 64 {
+        return Res::Unknown;
+    }
+    match r {
+        Resolution::Function(e) => match res.get(e) {
+            Some(resolve::Res::Def(_) | resolve::Res::Overloaded(_)) => Res::Yes,
+            _ => Res::Unknown,
+        },
+        Resolution::Element(inner) => match ty::type_def(cx.db, cx.project, base).map(|d| d.kind) {
+            Some(TypeKind::Array { element, .. }) => Res::Elements(Box::new(of_written(
+                cx,
+                inner,
+                res,
+                &element.base,
+                depth + 1,
+            ))),
+            _ => Res::Unknown,
+        },
+        Resolution::Record(list) => match ty::type_def(cx.db, cx.project, base).map(|d| d.kind) {
+            Some(TypeKind::Record { fields }) => Res::Fields(
+                fields
+                    .iter()
+                    .map(
+                        |(n, f)| match list.iter().find(|(m, _)| m.as_ref() == Some(n)) {
+                            Some((_, ind)) => of_written(cx, ind, res, &f.base, depth + 1),
+                            None => of_subtype(cx, f, depth + 1),
+                        },
+                    )
+                    .collect(),
+            ),
+            _ => Res::Unknown,
+        },
+        Resolution::Missing => Res::Unknown,
+    }
+}
+
+/// The first of the scalars `lo..hi` of an object of subtype `sub` that
+/// is not resolved, when `unresolved`; otherwise the first that is
+/// resolved or whose resolution is not known.
+fn first(res: &Res, sub: &Sub, lo: u64, hi: u64, unresolved: bool, depth: u32) -> Option<u64> {
+    if lo >= hi {
+        return None;
+    }
+    // Where the resolution is not known, no scalar is unresolved.
+    let unknown = if unresolved { None } else { Some(lo) };
+    if depth > 64 {
+        return unknown;
+    }
     match res {
-        Res::Yes => Some(true),
-        Res::No => Some(false),
-        Res::Unknown => None,
+        Res::No => unresolved.then_some(lo),
+        Res::Yes | Res::Unknown => unknown,
         Res::Elements(r) => {
-            let Sub::Array(a) = sub else { return None };
-            let es = scalars(&a.element)?;
-            if es == 0 || lo >= hi {
-                return Some(true);
+            let Sub::Array(a) = sub else { return unknown };
+            let Some(es) = scalars(&a.element).filter(|&n| n > 0) else {
+                return unknown;
+            };
+            let el = &a.element;
+            let (head, last) = (lo / es, (hi - 1) / es);
+            let off = head * es;
+            if let Some(x) = first(r, el, lo - off, (hi - off).min(es), unresolved, depth + 1) {
+                return Some(off + x);
             }
-            if hi - lo >= es {
-                return resolved(r, &a.element, 0, es);
+            if head == last {
+                return None;
             }
-            let (first, last) = (lo / es, (hi - 1) / es);
-            if first == last {
-                resolved(r, &a.element, lo - first * es, hi - first * es)
-            } else {
-                Some(
-                    resolved(r, &a.element, lo - first * es, es)?
-                        && resolved(r, &a.element, 0, hi - last * es)?,
-                )
+            // Every whole element between resolves alike.
+            if head + 1 < last
+                && let Some(x) = first(r, el, 0, es, unresolved, depth + 1)
+            {
+                return Some((head + 1) * es + x);
             }
+            let off = last * es;
+            first(r, el, 0, hi - off, unresolved, depth + 1).map(|x| off + x)
         }
         Res::Fields(rs) => {
-            let Sub::Record(rec) = sub else { return None };
+            let Sub::Record(rec) = sub else {
+                return unknown;
+            };
             let mut at = 0u64;
-            let mut all = true;
             for ((_, f), r) in rec.fields.iter().zip(rs) {
-                let n = scalars(f)?;
-                let (a, b) = (lo.max(at), hi.min(at + n));
-                if a < b {
-                    all &= resolved(r, f, a - at, b - at)?;
+                let Some(n) = scalars(f) else {
+                    return if unresolved { None } else { Some(lo.max(at)) };
+                };
+                let end = at.saturating_add(n);
+                let (a, b) = (lo.max(at), hi.min(end));
+                if a < b
+                    && let Some(x) = first(r, f, a - at, b - at, unresolved, depth + 1)
+                {
+                    return Some(at + x);
                 }
-                at += n;
+                at = end;
             }
-            Some(all)
+            None
         }
     }
+}
+
+/// The first run of the scalars `lo..hi` of an object of subtype `sub`
+/// that are not resolved.
+fn unresolved_run(res: &Res, sub: &Sub, lo: u64, hi: u64) -> Option<(u64, u64)> {
+    let a = first(res, sub, lo, hi, true, 0)?;
+    let b = first(res, sub, a, hi, false, 0).unwrap_or(hi);
+    Some((a, b))
 }
 
 /// The names of the parts of an object of subtype `sub` that make up its
@@ -513,6 +633,12 @@ fn part(
         out.push(format!("{prefix}(?)"));
         return;
     };
+    // A null part names no scalar; a part past the end names those it
+    // has.
+    let hi = hi.min(total);
+    if lo >= hi {
+        return;
+    }
     if lo == 0 && hi >= total {
         out.push(prefix);
         return;
@@ -522,7 +648,8 @@ fn part(
             let mut at = 0u64;
             for (n, f) in &r.fields {
                 let Some(size) = scalars(f) else { return };
-                let (a, b) = (lo.max(at), hi.min(at + size));
+                let end = at.saturating_add(size);
+                let (a, b) = (lo.max(at), hi.min(end));
                 if a < b {
                     part(
                         show,
@@ -534,7 +661,7 @@ fn part(
                         depth + 1,
                     );
                 }
-                at += size;
+                at = end;
             }
         }
         Sub::Array(a) => {
@@ -588,7 +715,7 @@ fn part(
             }
             if whole_lo < whole_hi {
                 if whole_hi - whole_lo == 1 || dims.len() != 1 {
-                    for e in whole_lo..whole_hi.min(whole_lo + 64) {
+                    for e in whole_lo..whole_hi.min(whole_lo.saturating_add(64)) {
                         out.push(format!("{prefix}({})", index(e)));
                     }
                 } else {
@@ -614,5 +741,75 @@ fn part(
             }
         }
         _ => out.push(format!("{prefix}(?)")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sweep;
+
+    /// A small generator of pseudo-random numbers, so that the test needs
+    /// no dependency and every run sees the same cases.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+    }
+
+    /// The sweep reports exactly the scalars that two sources share, the
+    /// first of them first, compared with a count per scalar, over random
+    /// sets of intervals each source of which is disjoint, as the sources
+    /// of one process or one association element are.
+    #[test]
+    fn the_sweep_finds_every_shared_scalar() {
+        const WIDTH: u64 = 48;
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..20_000 {
+            let mut sources: Vec<(u64, u64, u32)> = Vec::new();
+            let by_count = 1 + rng.below(5) as u32;
+            for by in 0..by_count {
+                // Disjoint intervals of one source, at least one scalar
+                // apart, as merging leaves them.
+                let mut at = rng.below(WIDTH / 2);
+                for _ in 0..rng.below(4) {
+                    let lo = at;
+                    let hi = lo + rng.below(10);
+                    if hi > WIDTH {
+                        break;
+                    }
+                    if lo < hi {
+                        sources.push((lo, hi, by));
+                    }
+                    at = hi + 1 + rng.below(8);
+                }
+            }
+            sources.sort();
+            let mut count = vec![0u32; WIDTH as usize];
+            for &(lo, hi, _) in &sources {
+                for x in lo..hi {
+                    count[x as usize] += 1;
+                }
+            }
+            let mut found = vec![false; WIDTH as usize];
+            let mut first = None;
+            sweep(sources.iter().copied(), |lo, hi| {
+                assert!(lo < hi, "an empty part in {sources:?}");
+                first.get_or_insert(lo);
+                for x in lo..hi {
+                    assert!(count[x as usize] >= 2, "scalar {x} of {sources:?}");
+                    found[x as usize] = true;
+                }
+                false
+            });
+            for x in 0..WIDTH as usize {
+                assert_eq!(found[x], count[x] >= 2, "scalar {x} of {sources:?}");
+            }
+            assert_eq!(first, count.iter().position(|&n| n >= 2).map(|x| x as u64));
+        }
     }
 }

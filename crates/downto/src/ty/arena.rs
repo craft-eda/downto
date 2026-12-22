@@ -1161,8 +1161,12 @@ impl<'a> Typer<'a> {
     }
 
     fn constrain(&mut self, s: &mut Subtype, si: &SubtypeIndication) {
+        // An indication with an error resolves in a way not known.
         if let Some(r) = &si.resolution {
-            s.resolution = self.resolution(r, &s.base, si.mark);
+            s.resolution = Some(
+                self.resolution(r, &s.base, si.mark)
+                    .unwrap_or(ResolutionInd::Unknown),
+            );
         }
         if let Some(c) = &si.constraint {
             s.constraint = Some(self.constraint(s, c, si.mark));
@@ -1767,9 +1771,10 @@ impl<'a> Typer<'a> {
                         let Some(name) = name else { continue };
                         match fields.iter().find(|(n, _)| n == name) {
                             Some((_, fs)) => {
-                                if let Some(x) = self.resolution(r, &fs.base, at) {
-                                    out.push((name.clone(), x));
-                                }
+                                let x = self
+                                    .resolution(r, &fs.base, at)
+                                    .unwrap_or(ResolutionInd::Unknown);
+                                out.push((name.clone(), x));
                             }
                             None => {
                                 let ty = self.ty_name(target);

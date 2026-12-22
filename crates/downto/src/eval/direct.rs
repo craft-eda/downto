@@ -1050,7 +1050,38 @@ impl<'a> Ev<'a> {
                 }
             }
             Expr::Missing => Err(Stop::Failed),
+            // A type mark with index constraints written as a name, as the
+            // actual of a generic type can be: `bit_vector(1 downto 0)`,
+            // and `t(0 to 1)(3 downto 0)` for an element constraint.
+            Expr::Apply { .. } => {
+                let (mark, c) = self.applied_constraint(e, None)?;
+                let base = self.mark(mark)?;
+                self.constrain(base, &c)
+            }
             _ => self.mark(e),
+        }
+    }
+
+    /// The type mark and array constraint of a name of the form of
+    /// indexing on a type mark, with `inner` as its element constraint.
+    fn applied_constraint(&self, e: ExprId, inner: Option<Constraint>) -> R<(ExprId, Constraint)> {
+        let Expr::Apply { prefix, args } = self.expr(e) else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let index = args
+            .iter()
+            .map(|a| match (a.formal, &a.actual) {
+                (None, crate::hir::Actual::Expr(x)) => Ok(*x),
+                _ => Err(Stop::NotStatic(Why::Typing)),
+            })
+            .collect::<R<Vec<_>>>()?;
+        let c = Constraint::Array {
+            index: Some(index),
+            element: inner.map(Box::new),
+        };
+        match self.expr(prefix) {
+            Expr::Apply { .. } => self.applied_constraint(prefix, Some(c)),
+            _ => Ok((prefix, c)),
         }
     }
 

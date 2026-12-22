@@ -109,9 +109,9 @@ impl InstCx<'_> {
                 if a < b {
                     self.resolve(
                         l.root,
-                        l.alo + (a - l.flo),
-                        l.alo + (b - l.flo),
-                        orig + (a - lo),
+                        l.alo.saturating_add(a - l.flo),
+                        l.alo.saturating_add(b - l.flo),
+                        orig.saturating_add(a - lo),
                         out,
                         depth + 1,
                     );
@@ -130,9 +130,9 @@ impl InstCx<'_> {
                         path: t.path.clone(),
                         name: t.name.clone(),
                         sub: t.sub.clone(),
-                        flo: orig + (a - lo),
-                        fhi: orig + (b - lo),
-                        alo: t.alo + (a - t.flo),
+                        flo: orig.saturating_add(a - lo),
+                        fhi: orig.saturating_add(b - lo),
+                        alo: t.alo.saturating_add(a - t.flo),
                     });
                 }
             }
@@ -143,7 +143,7 @@ impl InstCx<'_> {
             name: r.name.clone(),
             sub: r.sub.clone(),
             flo: orig,
-            fhi: orig + (hi - lo),
+            fhi: orig.saturating_add(hi - lo),
             alo: lo,
         });
     }
@@ -678,7 +678,12 @@ impl<'a> Walk<'a> {
                 inst.resolve(d.root, d.lo, d.hi, 0, &mut targets, 0);
                 for t in targets {
                     let parts = match &t.sub {
-                        Some(s) => super::drivers::parts(&show, s, t.alo, t.alo + (t.fhi - t.flo)),
+                        Some(s) => super::drivers::parts(
+                            &show,
+                            s,
+                            t.alo,
+                            t.alo.saturating_add(t.fhi - t.flo),
+                        ),
                         None => vec![String::new()],
                     };
                     for part in parts {
@@ -793,7 +798,14 @@ fn child_up(
         for l in ls {
             let hi = l.fhi.min(size);
             if l.flo < hi {
-                inst.resolve(l.root, l.alo, l.alo + (hi - l.flo), l.flo, &mut targets, 0);
+                inst.resolve(
+                    l.root,
+                    l.alo,
+                    l.alo.saturating_add(hi - l.flo),
+                    l.flo,
+                    &mut targets,
+                    0,
+                );
             }
         }
         up.insert(port.clone(), targets);

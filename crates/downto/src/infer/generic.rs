@@ -260,10 +260,19 @@ impl Engine<'_> {
 
     /// The actual of a generic type: a subtype indication (LRM 6.5.7.2).
     pub(super) fn type_actual(&mut self, x: ExprId) {
-        let mark = match self.expr(x) {
+        let mut mark = match self.expr(x) {
             Expr::Subtype(si) => si.mark,
             _ => x,
         };
+        // A type mark with index constraints written as indexing:
+        // `bit_vector(1 downto 0)`, outermost first.
+        let mut applied = Vec::new();
+        while let Expr::Apply { prefix, args } = self.expr(mark)
+            && applied.len() < 64
+        {
+            applied.push(args);
+            mark = prefix;
+        }
         let def = match self.res.get(&mark) {
             Some(Res::Def(d)) => d.clone(),
             _ => return,
@@ -284,7 +293,26 @@ impl Engine<'_> {
             }
             _ => false,
         };
-        if is_type {
+        if is_type && !applied.is_empty() {
+            let t = self.mark(mark);
+            let mut c: Option<crate::hir::Constraint> = None;
+            for args in applied {
+                let index = args
+                    .iter()
+                    .filter_map(|a| match (a.formal, &a.actual) {
+                        (None, crate::hir::Actual::Expr(r)) => Some(*r),
+                        _ => None,
+                    })
+                    .collect();
+                c = Some(crate::hir::Constraint::Array {
+                    index: Some(index),
+                    element: c.map(Box::new),
+                });
+            }
+            if let Some(c) = c {
+                self.constraint(&c, t);
+            }
+        } else if is_type {
             self.subtype(x);
         } else {
             let n = self.name_words(mark);

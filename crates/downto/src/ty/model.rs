@@ -135,6 +135,10 @@ pub enum ResolutionInd {
     Function(DeclKey),
     Element(Box<ResolutionInd>),
     Record(Vec<(Name, ResolutionInd)>),
+    /// An indication with an error already reported: how it resolves is
+    /// not known, so no rule that needs a resolved or an unresolved
+    /// subtype applies.
+    Unknown,
 }
 
 /// A subtype: a base type with the named subtype its mark denotes, a

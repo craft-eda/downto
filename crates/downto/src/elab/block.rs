@@ -26,10 +26,7 @@ pub enum Generic {
     Value(Result<Const, Stop>),
     /// A generic type: the subtype its actual denotes (LRM 6.5.3), with
     /// how that subtype is resolved, for the sources of signals of the type.
-    Type {
-        sub: Sub,
-        res: super::drivers::TypeRes,
-    },
+    Type { sub: Sub, res: super::drivers::Res },
     /// A generic subprogram or package, or a generic type whose actual is
     /// not known: not elaborated.
     Other,
@@ -703,7 +700,7 @@ fn process<'a>(
                         if let Some(p) = ev.signal_place(*target)
                             && let Some((root, base)) = cx.sigs.find(&p.key)
                         {
-                            cx.sigs.alias(key.clone(), root, base + p.lo);
+                            cx.sigs.alias(key.clone(), root, base.saturating_add(p.lo));
                         }
                     }
                 }
@@ -727,14 +724,13 @@ fn process<'a>(
     };
     let mut drives: Vec<super::drivers::Drive> = Vec::new();
     for l in &shape.drivers {
+        // A null slice drives no scalar (LRM 14.7.2).
         if let Some(p) = place(l.arena, l.expr, cev, cx)
+            && p.lo < p.hi
             && let Some((root, base)) = cx.sigs.find(&p.key)
+            && let (Some(lo), Some(hi)) = (base.checked_add(p.lo), base.checked_add(p.hi))
         {
-            drives.push(super::drivers::Drive {
-                root,
-                lo: base + p.lo,
-                hi: base + p.hi,
-            });
+            drives.push(super::drivers::Drive { root, lo, hi });
         }
     }
     db.note_steps("elab driver", drives.len());
@@ -781,13 +777,14 @@ fn process<'a>(
             (!v.is_empty()).then_some((false, v))
         }
     };
-    let sensitivity = sensitivity.map(|(all, v)| {
-        let mut seen = crate::base::FastSet::default();
-        (
-            all,
-            v.into_iter().filter(|n| seen.insert(n.clone())).collect(),
-        )
-    });
+    // Each signal once; a set of null slices alone names no signal.
+    let sensitivity = sensitivity
+        .map(|(all, v)| {
+            let mut seen = crate::base::FastSet::default();
+            let v: Vec<String> = v.into_iter().filter(|n| seen.insert(n.clone())).collect();
+            (all, v)
+        })
+        .filter(|(_, v)| !v.is_empty());
     for (arena, mut ev) in evs {
         if arena != carena {
             issues.extend(
@@ -855,7 +852,7 @@ impl Declared {
         }
         for (k, p) in self.aliases {
             if let Some((root, base)) = sigs.find(&p.key) {
-                sigs.alias(k, root, base + p.lo);
+                sigs.alias(k, root, base.saturating_add(p.lo));
             }
         }
     }
@@ -1263,35 +1260,42 @@ impl<'a> Elab<'a> {
             .collect()
     }
 
-    /// The formal of association `i` of a map, and whether the formal part
-    /// names it as a whole.
+    /// The formal of association `i` of a map, and how the formal part
+    /// names it.
     fn formal_of(
         &self,
         formals: &[(DeclKey, Mode)],
         i: usize,
         a: &hir::Assoc,
-    ) -> Option<(usize, bool)> {
+    ) -> Option<(usize, FormalPart)> {
         let Some(f) = a.formal else {
-            return (i < formals.len()).then_some((i, true));
+            return (i < formals.len()).then_some((i, FormalPart::Whole));
         };
         let is_formal = |k: &DeclKey| formals.iter().any(|(fk, _)| fk == k);
         let mut e = f;
-        let mut whole = true;
+        let mut whole = FormalPart::Whole;
         for _ in 0..1024 {
             match self.body.expr(e) {
                 hir::Expr::Apply { prefix, args } => {
-                    whole = false;
                     // A conversion names its formal in its argument.
                     e = match formal_key(self.res.get(prefix)) {
-                        Some(k) if !is_formal(&k) => match args.first().map(|a| &a.actual) {
-                            Some(hir::Actual::Expr(x)) => *x,
-                            _ => return None,
-                        },
-                        _ => *prefix,
+                        Some(k) if !is_formal(&k) => {
+                            if whole == FormalPart::Whole {
+                                whole = FormalPart::Converted;
+                            }
+                            match args.first().map(|a| &a.actual) {
+                                Some(hir::Actual::Expr(x)) => *x,
+                                _ => return None,
+                            }
+                        }
+                        _ => {
+                            whole = FormalPart::Part;
+                            *prefix
+                        }
                     };
                 }
                 hir::Expr::Selected { prefix, .. } if formal_key(self.res.get(&e)).is_none() => {
-                    whole = false;
+                    whole = FormalPart::Part;
                     e = *prefix;
                 }
                 hir::Expr::Paren(x) => e = *x,
@@ -1367,75 +1371,7 @@ impl<'a> Elab<'a> {
                 _ => None,
             })
             .collect();
-        let mut links: FastMap<usize, Vec<super::drivers::Link>> = FastMap::default();
-        for (i, a) in port_map.iter().enumerate() {
-            let hir::Actual::Expr(x) = a.actual else {
-                continue;
-            };
-            let Some((j, whole)) = self.formal_of(&formals, i, a) else {
-                continue;
-            };
-            if formals[j].1 == Mode::In {
-                continue;
-            }
-            // An actual of the form of a conversion names its signal in
-            // its argument (LRM 6.5.7.1).
-            let mut x = x;
-            let mut converted = false;
-            if let Some(crate::infer::Via::Overload(_) | crate::infer::Via::Conversion) =
-                self.cev.fact_via(x)
-                && let hir::Expr::Apply { args, .. } = self.body.expr(x)
-                && let [arg] = args.as_slice()
-                && let hir::Actual::Expr(y) = arg.actual
-            {
-                x = y;
-                converted = true;
-            }
-            let Some(p) = self.cev.signal_place(x) else {
-                continue;
-            };
-            let Some((root, base)) = self.sigs.find(&p.key) else {
-                continue;
-            };
-            // A formal associated as a whole with an actual with more
-            // scalars is associated with those from the left (6.5.7.1).
-            let mut hi = p.hi;
-            if whole
-                && !converted
-                && let Some(n) = sizes.get(j).copied().flatten()
-            {
-                hi = hi.min(p.lo + n);
-            }
-            // Each association element is a source of its own: two ports,
-            // or two parts of one, associated with one scalar are two
-            // sources of it (6.4.2.3).
-            // A part of a port is named with its association element.
-            let element = if whole {
-                String::new()
-            } else {
-                format!(", association {}", i + 1)
-            };
-            let who = self.sigs.who(format!(
-                "port {} of instance {}{element}",
-                super::walk::segment(&formals[j].0.name),
-                process_path(&self.rel, label)
-            ));
-            self.sigs.source(
-                root,
-                base + p.lo,
-                base + hi,
-                who,
-                (self.carena, crate::eval::Loc::Expr(x)),
-            );
-            if whole && !converted {
-                links.entry(j).or_default().push(super::drivers::Link {
-                    flo: 0,
-                    fhi: u64::MAX,
-                    root,
-                    alo: base + p.lo,
-                });
-            }
-        }
+        let links = self.association_sources(&formals, &sizes, port_map, "instance", label);
         // The ports of the design entity a component instance is bound to
         // are associated with the locals of the component (LRM 11.7.2).
         match (stmt, kind) {
@@ -1503,6 +1439,7 @@ impl<'a> Elab<'a> {
                         arena: carena,
                         exprs: &body.exprs,
                         res: &el.res,
+                        types: &el.sigs.types,
                         generic_map,
                         port_map,
                     },
@@ -1556,6 +1493,7 @@ impl<'a> Elab<'a> {
                         arena: carena,
                         exprs: &body.exprs,
                         res: &el.res,
+                        types: &el.sigs.types,
                         generic_map,
                         port_map,
                     },
@@ -1733,6 +1671,7 @@ impl<'a> Elab<'a> {
                     arena: carena,
                     exprs: &body.exprs,
                     res: &self.res,
+                    types: &self.sigs.types,
                     generic_map,
                     port_map,
                 },
@@ -1890,15 +1829,58 @@ impl<'a> Elab<'a> {
             return out;
         };
         let formals = self.port_formals(self.arch, region);
+        let sizes: Vec<Option<u64>> = formals
+            .iter()
+            .map(|(k, _)| {
+                ports
+                    .iter()
+                    .find(|(pk, _)| pk == k)
+                    .and_then(|(_, s)| s.as_ref().ok())
+                    .and_then(crate::eval::scalars)
+            })
+            .collect();
+        for (j, l) in self.association_sources(&formals, &sizes, port_map, "block", label) {
+            out.entry(formals[j].0.clone()).or_default().extend(l);
+        }
+        out
+    }
+
+    /// Add each association element of a port map whose formal has mode
+    /// out, inout, buffer or linkage as a source of the signal of this
+    /// block its actual names (LRM 6.4.2.3), and give the links of the
+    /// formals associated as a whole without a conversion, by formal.
+    /// `sizes` holds the number of scalars of each formal, when known.
+    fn association_sources(
+        &mut self,
+        formals: &[(DeclKey, Mode)],
+        sizes: &[Option<u64>],
+        port_map: &[hir::Assoc],
+        what: &str,
+        label: &Name,
+    ) -> FastMap<usize, Vec<super::drivers::Link>> {
+        let mut links: FastMap<usize, Vec<super::drivers::Link>> = FastMap::default();
         for (i, a) in port_map.iter().enumerate() {
             let hir::Actual::Expr(x) = a.actual else {
                 continue;
             };
-            let Some((j, whole)) = self.formal_of(&formals, i, a) else {
+            let Some((j, formal)) = self.formal_of(formals, i, a) else {
                 continue;
             };
             if formals[j].1 == Mode::In {
                 continue;
+            }
+            // An actual of the form of a conversion names its signal in
+            // its argument (LRM 6.5.7.1).
+            let mut x = x;
+            let mut converted = false;
+            if let Some(crate::infer::Via::Overload(_) | crate::infer::Via::Conversion) =
+                self.cev.fact_via(x)
+                && let hir::Expr::Apply { args, .. } = self.body.expr(x)
+                && let [arg] = args.as_slice()
+                && let hir::Actual::Expr(y) = arg.actual
+            {
+                x = y;
+                converted = true;
             }
             let Some(p) = self.cev.signal_place(x) else {
                 continue;
@@ -1906,49 +1888,48 @@ impl<'a> Elab<'a> {
             let Some((root, base)) = self.sigs.find(&p.key) else {
                 continue;
             };
-            // A whole formal associated with an actual with more scalars
-            // is associated with those from the left (6.5.7.1).
+            // A formal associated as a whole with an actual with more
+            // scalars is associated with those from the left (6.5.7.1).
+            let plain = formal == FormalPart::Whole && !converted;
             let mut hi = p.hi;
-            if whole
-                && let Some(n) = ports
-                    .iter()
-                    .find(|(k, _)| *k == formals[j].0)
-                    .and_then(|(_, s)| s.as_ref().ok())
-                    .and_then(crate::eval::scalars)
-            {
-                hi = hi.min(p.lo + n);
+            if plain && let Some(n) = sizes.get(j).copied().flatten() {
+                hi = hi.min(p.lo.saturating_add(n));
             }
-            let element = if whole {
-                String::new()
-            } else {
+            let (Some(alo), Some(ahi)) = (base.checked_add(p.lo), base.checked_add(hi)) else {
+                continue;
+            };
+            // Each association element is a source of its own: two ports,
+            // or two parts of one, associated with one scalar are two
+            // sources of it (6.4.2.3). A part of a port is named with its
+            // association element.
+            let element = if formal == FormalPart::Part {
                 format!(", association {}", i + 1)
+            } else {
+                String::new()
             };
             let who = self.sigs.who(format!(
-                "port {} of block {}{element}",
+                "port {} of {what} {}{element}",
                 super::walk::segment(&formals[j].0.name),
                 process_path(&self.rel, label)
             ));
             self.sigs.source(
                 root,
-                base + p.lo,
-                base + hi,
+                alo,
+                ahi,
                 who,
                 (self.carena, crate::eval::Loc::Expr(x)),
             );
-            if whole {
-                out.entry(formals[j].0.clone())
-                    .or_default()
-                    .push(super::drivers::Link {
-                        flo: 0,
-                        fhi: u64::MAX,
-                        root,
-                        alo: base + p.lo,
-                    });
+            if plain {
+                links.entry(j).or_default().push(super::drivers::Link {
+                    flo: 0,
+                    fhi: u64::MAX,
+                    root,
+                    alo,
+                });
             }
         }
-        out
+        links
     }
-
     /// Elaborate one block a generate statement represents: its region's
     /// declarations, each elaborated again, then its statements (LRM
     /// 14.5.3). `env` holds the generate parameter, if any; `conf` is the
@@ -2092,4 +2073,15 @@ fn formal_key(r: Option<&Res>) -> Option<DeclKey> {
         Res::Formal(Some(Def::Decl(k))) | Res::Def(Def::Decl(k)) => Some(k.uninstantiated()),
         _ => None,
     }
+}
+
+/// How the formal part of an association element names its formal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormalPart {
+    /// As a whole.
+    Whole,
+    /// Through a conversion of the whole formal (LRM 6.5.7.1).
+    Converted,
+    /// An element or slice of it.
+    Part,
 }

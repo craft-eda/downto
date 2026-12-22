@@ -824,6 +824,7 @@ impl<'a> Subst<'a> {
                     self.resolution(r);
                 }
             }
+            ResolutionInd::Unknown => {}
         }
     }
 

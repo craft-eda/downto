@@ -105,11 +105,11 @@ impl Ev<'_> {
                             key: p.key.clone(),
                             whole: p.whole.clone(),
                             lo,
-                            hi: lo + size,
+                            hi: lo.checked_add(size).ok_or(Stop::Failed)?,
                             sub: f.clone(),
                         }));
                     }
-                    lo += size;
+                    lo = lo.checked_add(size).ok_or(Stop::Failed)?;
                 }
                 Ok(None)
             }
@@ -144,12 +144,15 @@ impl Ev<'_> {
                         .and_then(|f| f.checked_add(o as u64))
                         .ok_or(Stop::Failed)?;
                 }
-                let lo = p.lo + flat * size;
+                let lo = flat
+                    .checked_mul(size)
+                    .and_then(|o| p.lo.checked_add(o))
+                    .ok_or(Stop::Failed)?;
                 Ok(Some(SignalPlace {
                     key: p.key.clone(),
                     whole: p.whole.clone(),
                     lo,
-                    hi: lo + size,
+                    hi: lo.checked_add(size).ok_or(Stop::Failed)?,
                     sub: a.element.clone(),
                 }))
             }
@@ -185,12 +188,18 @@ impl Ev<'_> {
                         u64::try_from(s.len()).map_err(|_| Stop::Failed)?,
                     )
                 };
-                let lo = p.lo + lo * size;
+                let lo = lo
+                    .checked_mul(size)
+                    .and_then(|o| p.lo.checked_add(o))
+                    .ok_or(Stop::Failed)?;
                 Ok(Some(SignalPlace {
                     key: p.key.clone(),
                     whole: p.whole.clone(),
                     lo,
-                    hi: lo + len * size,
+                    hi: len
+                        .checked_mul(size)
+                        .and_then(|n| lo.checked_add(n))
+                        .ok_or(Stop::Failed)?,
                     sub: Sub::constrained(a, vec![s]),
                 }))
             }

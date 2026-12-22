@@ -309,8 +309,17 @@ pub struct ElabIssue {
     pub message: String,
     /// Where in a called body evaluation stopped.
     pub related: Option<(Arena, eval::Loc)>,
-    /// Further related places, each noted as the first one is.
-    pub more: Vec<(Arena, eval::Loc)>,
+    /// Further related places, each noted as the first one is, with how
+    /// many of what the note names it holds.
+    pub more: Vec<Note>,
+}
+
+/// A related place of a diagnostic of elaboration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Note {
+    pub arena: Arena,
+    pub at: eval::Loc,
+    pub count: u32,
 }
 
 impl ElabIssue {
@@ -345,7 +354,8 @@ impl ElabIssue {
             format!("{} (in instance {path})", self.message),
         );
         d.severity = self.severity;
-        for (at, loc) in self.related.iter().chain(&self.more).copied() {
+        let more = self.more.iter().map(|n| (n.arena, n.at, n.count));
+        for (at, loc, count) in self.related.map(|(a, l)| (a, l, 1)).into_iter().chain(more) {
             let m = source_map(db, at);
             let node = match loc {
                 eval::Loc::Expr(x) => m.expr_node(x),
@@ -359,15 +369,18 @@ impl ElabIssue {
                         range: s..e,
                     },
                     if self.code == code::MULTIPLE_SOURCES {
-                        "a source"
+                        if count == 1 {
+                            "a source".to_owned()
+                        } else {
+                            format!("{count} sources")
+                        }
                     } else if self.severity == Severity::Warning
                         || crate::base::strict::row(self.code).is_some()
                     {
-                        "reported here"
+                        "reported here".to_owned()
                     } else {
-                        "evaluation stopped here"
-                    }
-                    .to_owned(),
+                        "evaluation stopped here".to_owned()
+                    },
                 ));
             }
         }

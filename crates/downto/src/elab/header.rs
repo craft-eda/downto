@@ -57,6 +57,8 @@ pub(super) enum Actuals<'x, 'a> {
         arena: Arena,
         exprs: &'x [Expr],
         res: &'x FastMap<ExprId, Res>,
+        /// The resolutions of the generic types in scope where the map is.
+        types: &'x FastMap<DeclKey, super::drivers::Res>,
         generic_map: Option<&'x [Assoc]>,
         port_map: Option<&'x [Assoc]>,
     },
@@ -470,7 +472,7 @@ pub(super) fn elaborate(
             // A generic type denotes the subtype of its actual (LRM 6.5.3),
             // which the generics and ports after it may name.
             let actual = match decl.kind {
-                DeclKind::InterfaceType => type_actual(slot, &mut actuals),
+                DeclKind::InterfaceType => type_actual(db, project, slot, &mut actuals),
                 _ => None,
             };
             match actual {
@@ -927,27 +929,24 @@ fn signal_actual(
 /// resolved: from an actual subtype indication of the map, evaluated in the
 /// enclosing block, or from the local generic type of a component.
 fn type_actual(
+    db: &dyn Db,
+    project: Project,
     slot: &Slot,
     actuals: &mut Actuals<'_, '_>,
-) -> Option<(Sub, super::drivers::TypeRes)> {
-    use super::drivers::TypeRes;
+) -> Option<(Sub, super::drivers::Res)> {
     match (slot, actuals) {
-        (Slot::Whole(x), Actuals::Map { ev, exprs, res, .. }) => {
+        (
+            Slot::Whole(x),
+            Actuals::Map {
+                ev,
+                exprs,
+                res,
+                types,
+                ..
+            },
+        ) => {
             let sub = ev.indication(*x).ok()?;
-            let mark = match exprs.get(x.0 as usize) {
-                Some(Expr::Subtype(si)) => match &si.resolution {
-                    Some(hir::Resolution::Function(_)) => {
-                        return Some((sub, TypeRes::Resolved));
-                    }
-                    Some(_) => return Some((sub, TypeRes::Unknown)),
-                    None => si.mark,
-                },
-                _ => *x,
-            };
-            let r = match res.get(&mark) {
-                Some(Res::Def(Def::Decl(k))) => TypeRes::Mark(k.clone()),
-                _ => TypeRes::Unknown,
-            };
+            let r = super::drivers::actual_resolution(db, project, types, exprs, res, *x);
             Some((sub, r))
         }
         (Slot::Local(i), Actuals::Bound { locals, .. }) => {
