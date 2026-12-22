@@ -103,6 +103,24 @@ pub struct DeclStatic {
     /// another prefix appropriate for a globally static attribute (LRM
     /// 9.4.3), `Unknown` otherwise.
     pub prefix: Static,
+    /// Whether it is on a cycle through an incomplete type (LRM 5.4.2), or
+    /// is defined through a declaration that is: its class is unknown, and
+    /// so is its class as a prefix, so that the cycle, reported once by
+    /// typing, reports nothing more.
+    pub cyclic: bool,
+}
+
+impl DeclStatic {
+    /// The class of a declaration whose classification needs itself, as
+    /// the queries of types that name each other by way of an incomplete
+    /// type (LRM 5.4.2) do.
+    fn cycle() -> Self {
+        DeclStatic {
+            cyclic: true,
+            prefix: Static::Unknown,
+            ..DeclStatic::default()
+        }
+    }
 }
 
 /// The static classes of every expression and declaration of an arena,
@@ -147,7 +165,7 @@ fn stat_decl_lit_cycle(
     _project: Project,
     _key: DeclKey,
 ) -> DeclStatic {
-    DeclStatic::default()
+    DeclStatic::cycle()
 }
 
 fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: bool) -> DeclStatic {
@@ -156,7 +174,24 @@ fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: bool) -> 
     let (base, inst) = if key.instance.is_some() {
         match instance::scope(db, project, &key) {
             Ok((base, inst)) => (base, Some(inst)),
-            Err(class) => return class,
+            // A declaration of an instance whose generics are not known
+            // here, as one of a formal generic package, is on a cycle or
+            // defined through one where its uninstantiated declaration is.
+            Err(mut class) => {
+                let base = key.uninstantiated();
+                if !class.cyclic && base.instance.is_none() {
+                    let of = if literal {
+                        stat_decl_lit_query(db, project, base)
+                    } else {
+                        stat_decl_query(db, project, base)
+                    };
+                    if of.cyclic {
+                        class.cyclic = true;
+                        class.prefix = Static::Unknown;
+                    }
+                }
+                return class;
+            }
         }
     } else {
         (key.clone(), None)
@@ -227,7 +262,7 @@ fn is_done(db: &dyn Db, key: &DeclKey, literal: bool) -> bool {
 }
 
 fn stat_decl_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> DeclStatic {
-    DeclStatic::default()
+    DeclStatic::cycle()
 }
 
 /// The resolution of each name expression of an arena, narrowed by
@@ -256,9 +291,9 @@ pub fn stat_res_query(
     Arc::new(StatRes(res))
 }
 
-/// For each declaration of an arena, whether it is defined through itself,
-/// as types that name each other by way of an incomplete type (LRM 5.4.2),
-/// or through a declaration that is. A name of a type, a subtype, an object
+/// For each declaration of an arena, whether it is on a cycle of the
+/// declarations of the arena, as types that name each other by way of an
+/// incomplete type (LRM 5.4.2). A name of a type, a subtype, an object
 /// or an alias in a subtype indication, a type definition, a record element,
 /// an alias target or an initial value links the declarations; the
 /// designated type of an access type does not, as it breaks such a cycle.
@@ -326,11 +361,9 @@ pub fn stat_cycles_query(
                         break;
                     }
                 }
-                let cyclic = members.len() > 1
-                    || links[v].iter().any(|w| w.0 as usize == v)
-                    || members
-                        .iter()
-                        .any(|&m| links[m].iter().any(|w| out[w.0 as usize]));
+                // A declaration cannot name itself, so a cycle has two
+                // members at least.
+                let cyclic = members.len() > 1;
                 for m in members {
                     out[m] = cyclic;
                 }
@@ -1041,10 +1074,20 @@ impl<'a> Stat<'a> {
     }
 
     /// The declarations of this arena that declaration `d` is defined
-    /// through, `d` itself included when it names itself: those named in
-    /// the expressions [`Self::reads`] walks, and for a record type those
-    /// named in the subtypes of its elements.
+    /// through ([`Self::link_keys`]).
     fn links(&self, d: DeclId) -> Vec<DeclId> {
+        self.link_keys(d)
+            .iter()
+            .filter(|k| k.arena == self.arena && k.instance.is_none())
+            .filter_map(|k| self.table.find(k))
+            .collect()
+    }
+
+    /// The declarations, of any arena or instance, that declaration `d` is
+    /// defined through: those named in the expressions [`Self::reads`]
+    /// walks, and for a record type those named in the subtypes of its
+    /// elements.
+    fn link_keys(&self, d: DeclId) -> Vec<DeclKey> {
         let mut todo: Vec<ExprId> = match self.src.decl(d) {
             DeclData::Object { subtype, init } => std::iter::once(*subtype).chain(*init).collect(),
             DeclData::File { subtype, .. } | DeclData::Subtype(subtype) => vec![*subtype],
@@ -1092,21 +1135,17 @@ impl<'a> Stat<'a> {
             if steps > 10_000 {
                 break;
             }
-            if let Some(k) = self.res_decl(e)
-                && k.arena == self.arena
-                && k.instance.is_none()
-                && let Some(x) = self.table.find(&k)
-            {
-                out.push(x);
+            if let Some(k) = self.res_decl(e) {
+                out.push(k);
             }
             stat_all_children(&self.src, e, &mut todo);
         }
         out
     }
 
-    /// Whether declaration `d` of this arena is defined through itself, or
-    /// through a declaration that is ([`stat_cycles_query`]).
-    fn cyclic(&self, d: DeclId) -> bool {
+    /// Whether declaration `d` of this arena is on a cycle of the
+    /// declarations of the arena ([`stat_cycles_query`]).
+    fn on_cycle(&self, d: DeclId) -> bool {
         let (file, ast, key) = super::split(self.arena);
         stat_cycles_query(self.db, self.project, file, ast, key)
             .0
@@ -1124,9 +1163,47 @@ impl<'a> Stat<'a> {
             }
         }
         self.db.note_steps("static declaration", 1);
-        let s = self.compute_decl(d);
+        let mut s = self.compute_decl(d);
+        // Only a declaration of unknown class can be defined through a
+        // cycle, as every declaration on one is of unknown class.
+        if s.subtype == Static::Unknown && self.cyclic(d) {
+            s.cyclic = true;
+            s.prefix = Static::Unknown;
+        }
         self.decls.insert(d, Slot::Done(s));
         s
+    }
+
+    /// Whether declaration `d` of this arena is on a cycle through an
+    /// incomplete type, or is defined through a declaration of any arena
+    /// or instance that is, a generic type of an instance whose actual is
+    /// included.
+    fn cyclic(&mut self, d: DeclId) -> bool {
+        let keys = self.link_keys(d);
+        if keys.is_empty() {
+            return false;
+        }
+        if self.on_cycle(d) {
+            return true;
+        }
+        let own = self.table.key(d).cloned();
+        keys.into_iter()
+            .any(|k| Some(&k) != own.as_ref() && self.decl(&k).cyclic)
+    }
+
+    /// Whether an expression names a declaration that is on a cycle or is
+    /// defined through one ([`Self::cyclic`]), as the actual of a generic
+    /// type.
+    pub(super) fn names_cyclic(&mut self, e: ExprId) -> bool {
+        let mut todo = vec![e];
+        let mut keys = Vec::new();
+        while let Some(x) = todo.pop() {
+            if let Some(k) = self.res_decl(x) {
+                keys.push(k);
+            }
+            stat_all_children(&self.src, x, &mut todo);
+        }
+        keys.iter().any(|k| self.decl(k).cyclic)
     }
 
     /// The subtype a declaration of this arena declares, as `DeclTy`.
@@ -1181,17 +1258,6 @@ impl<'a> Stat<'a> {
                 Static::Global
             }
         };
-        // The prefix class of a fully constrained subtype of class `s` that
-        // a type or subtype declaration declares (LRM 9.4.2 g, 9.4.3 l): a
-        // subtype defined through itself by way of an incomplete type, whose
-        // class is unknown, leaves the prefix unknown.
-        let mark_prefix = |s: Static, cyclic: bool| {
-            if cyclic && s == Static::Unknown {
-                s
-            } else {
-                object(s)
-            }
-        };
         match &decl.kind {
             // A constant explicitly declared (LRM 9.4.2 b, 9.4.3 e).
             DeclKind::Constant { deferred } => {
@@ -1234,6 +1300,7 @@ impl<'a> Stat<'a> {
                     have
                 };
                 DeclStatic {
+                    cyclic: false,
                     value,
                     subtype: have,
                     open: Open::Closed,
@@ -1266,6 +1333,7 @@ impl<'a> Stat<'a> {
                     object(have)
                 };
                 DeclStatic {
+                    cyclic: false,
                     value,
                     subtype: have,
                     open: Open::Closed,
@@ -1284,6 +1352,7 @@ impl<'a> Stat<'a> {
                     object(have)
                 };
                 DeclStatic {
+                    cyclic: false,
                     value: Static::None,
                     subtype: have,
                     open: Open::Closed,
@@ -1291,12 +1360,14 @@ impl<'a> Stat<'a> {
                 }
             }
             DeclKind::File => DeclStatic {
+                cyclic: false,
                 value: Static::None,
                 subtype: sub,
                 open: Open::Closed,
                 prefix: unknown,
             },
             DeclKind::Guard | DeclKind::LoopParameter => DeclStatic {
+                cyclic: false,
                 value: Static::None,
                 subtype: unknown,
                 open: Open::Closed,
@@ -1304,12 +1375,14 @@ impl<'a> Stat<'a> {
             },
             // A generate parameter (LRM 9.4.3 d).
             DeclKind::GenerateParameter => DeclStatic {
+                cyclic: false,
                 value: Static::Global,
                 subtype: unknown,
                 open: Open::Closed,
                 prefix: Static::Global,
             },
             DeclKind::EnumLiteral => DeclStatic {
+                cyclic: false,
                 value: Static::Local,
                 subtype: Static::Local,
                 open: Open::Closed,
@@ -1322,6 +1395,7 @@ impl<'a> Stat<'a> {
                     _ => unknown,
                 };
                 DeclStatic {
+                    cyclic: false,
                     value,
                     subtype: Static::Local,
                     open: Open::Closed,
@@ -1353,6 +1427,7 @@ impl<'a> Stat<'a> {
                     Static::Global
                 };
                 DeclStatic {
+                    cyclic: false,
                     value,
                     ..DeclStatic::default()
                 }
@@ -1392,6 +1467,7 @@ impl<'a> Stat<'a> {
                         Static::Global
                     };
                     DeclStatic {
+                        cyclic: false,
                         value,
                         subtype: seen,
                         open: Open::Closed,
@@ -1406,11 +1482,12 @@ impl<'a> Stat<'a> {
                     _ => (unknown, Open::Closed),
                 };
                 DeclStatic {
+                    cyclic: false,
                     value: unknown,
                     subtype: s,
                     open: o,
                     prefix: if o == Open::Closed {
-                        mark_prefix(s, s == Static::Unknown && self.cyclic(d))
+                        object(s)
                     } else {
                         Static::Global
                     },
@@ -1422,11 +1499,12 @@ impl<'a> Stat<'a> {
                     _ => (unknown, Open::Closed),
                 };
                 DeclStatic {
+                    cyclic: false,
                     value: unknown,
                     subtype: s,
                     open: o,
                     prefix: if o == Open::Closed {
-                        mark_prefix(s, s == Static::Unknown && self.cyclic(d))
+                        object(s)
                     } else {
                         Static::Global
                     },

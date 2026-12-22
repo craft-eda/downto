@@ -27,7 +27,7 @@
 -- CHECK-NEXT:   743..749 0 to 1 : local
 -- CHECK-NEXT:   743..744 0 : local
 -- CHECK-NEXT:   748..749 1 : local
--- CHECK-NEXT:   780..788 x'length : global
+-- CHECK-NEXT:   780..788 x'length : unknown
 -- CHECK-NEXT:   780..781 x : none
 -- CHECK-NEXT: work.gp package t.vhd
 -- CHECK-NEXT:   generic n : global subtype local
