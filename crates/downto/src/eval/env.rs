@@ -30,6 +30,43 @@ pub(crate) struct Env {
     /// The subtype each object alias of a signal views its object with
     /// (LRM 6.6.2 c), for an alias named as a port actual.
     pub(crate) aliases: FastMap<DeclKey, Sub>,
+    /// The environment of the enclosing block, consulted after this one:
+    /// a block nested in another shares its environment instead of
+    /// copying it.
+    pub(crate) parent: Option<Rc<Env>>,
+}
+
+impl Env {
+    /// An empty environment inside `parent`.
+    pub(crate) fn inside(parent: Rc<Env>) -> Self {
+        Self {
+            parent: Some(parent),
+            ..Self::default()
+        }
+    }
+
+    /// The value of declaration `key`, here or in an enclosing block.
+    pub(crate) fn decl(&self, key: &DeclKey) -> Option<&DeclVal> {
+        let mut env = self;
+        loop {
+            if let Some(v) = env.decls.get(key) {
+                return Some(v);
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
+
+    /// The subtype of the object alias `key`, here or in an enclosing
+    /// block.
+    pub(crate) fn alias(&self, key: &DeclKey) -> Option<&Sub> {
+        let mut env = self;
+        loop {
+            if let Some(s) = env.aliases.get(key) {
+                return Some(s);
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
 }
 
 /// The subtype `view` with each index range it leaves open taken from the
@@ -256,7 +293,7 @@ impl<'a> Ev<'a> {
                 let Some(k) = self.decl_of(e) else {
                     return Ok(None);
                 };
-                if let Some(s) = self.env.as_ref().and_then(|env| env.aliases.get(&k)) {
+                if let Some(s) = self.env.as_ref().and_then(|env| env.alias(&k)) {
                     return Ok(Some(s.clone()));
                 }
                 // A constant is an expression, whose value is checked.
@@ -327,5 +364,101 @@ impl<'a> Ev<'a> {
     /// Whether typing typed `e`; an actual it deferred has no value here.
     pub(crate) fn is_typed(&self, e: ExprId) -> bool {
         self.fact(e).is_some()
+    }
+}
+
+/// The value of one choice of a case generate statement: a value, or a
+/// discrete range standing for each of its values (LRM 11.8).
+#[derive(Debug, Clone)]
+pub(crate) enum GenChoice {
+    Value(Value),
+    Range(super::subtype::Range),
+}
+
+impl Ev<'_> {
+    /// Forget the elaborated values of `decls`, the declarations of a block
+    /// that a generate statement represents, so that each is evaluated again
+    /// in the environment of the next block it represents (LRM 14.5.3). They
+    /// are evaluated here, not deferred as static evaluation defers them.
+    pub(crate) fn forget(&mut self, decls: &[DeclId]) {
+        if let Own::Lazy(slots) = &mut self.own {
+            for d in decls {
+                if let Some(s) = slots.get_mut(d.0 as usize) {
+                    *s = Slot::Todo;
+                }
+            }
+        }
+        for d in decls {
+            if let Some(c) = self.conditional.get_mut(d.0 as usize) {
+                *c = None;
+            }
+        }
+    }
+
+    /// Replace the environment: that of the block being elaborated.
+    pub(crate) fn set_env(&mut self, env: Rc<Env>) {
+        self.replace_env(Some(env));
+    }
+
+    /// A discrete range as a scalar subtype of the type of its bounds, as a
+    /// generate parameter specification gives it (LRM 11.8, 14.5.3).
+    pub(crate) fn discrete_range(&mut self, e: ExprId) -> R<super::subtype::Scalar> {
+        self.discrete(e)
+    }
+
+    /// The value of a choice of a case generate alternative.
+    pub(crate) fn generate_choice(&mut self, x: ExprId) -> R<GenChoice> {
+        Ok(match self.choice(x)? {
+            super::aggregate::ChoiceVal::Value(v) => GenChoice::Value(v),
+            super::aggregate::ChoiceVal::Range(r) => GenChoice::Range(r),
+        })
+    }
+
+    /// The scalar subtype of type `ty` that is its whole base range, with
+    /// the class of its values (LRM 5.2.1).
+    pub(crate) fn base_scalar(&mut self, ty: &crate::ty::Ty) -> R<super::subtype::Scalar> {
+        let info = self.info(ty)?;
+        let kind = info.kind.ok_or(Stop::NotStatic(Why::Typing))?;
+        Ok(super::subtype::Scalar {
+            name: None,
+            ty: ty.clone(),
+            kind,
+            range: super::subtype::Range::ints(info.base.0, super::value::Dir::To, info.base.1),
+        })
+    }
+
+    /// The first subtype of type `ty`: its range for a scalar type.
+    pub(crate) fn first_subtype(&mut self, ty: &crate::ty::Ty) -> R<Sub> {
+        self.info(ty)?
+            .first
+            .clone()
+            .ok_or(Stop::NotStatic(Why::Typing))
+    }
+
+    /// The type typing gave expression `e`.
+    pub(crate) fn type_of(&self, e: ExprId) -> Option<crate::ty::Ty> {
+        self.fact(e).map(|t| t.ty.clone())
+    }
+
+    /// The expression `e` of the evaluator's arena.
+    pub(crate) fn expr_of(&self, e: ExprId) -> Expr {
+        self.expr(e)
+    }
+
+    /// The declaration that name `e` denotes, if typing resolved it to one.
+    pub(crate) fn named_decl(&self, e: ExprId) -> Option<DeclKey> {
+        self.decl_of(e)
+    }
+
+    /// The elaborated or static value of declaration `key`.
+    pub(crate) fn value_of(&mut self, key: &DeclKey) -> DeclVal {
+        self.decl_val(key)
+    }
+}
+
+impl Ev<'_> {
+    /// How typing took expression `e`: as a value, a call, a conversion.
+    pub(crate) fn fact_via(&self, e: ExprId) -> Option<Via> {
+        self.fact(e).map(|t| t.via.clone())
     }
 }

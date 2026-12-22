@@ -983,6 +983,14 @@ pub struct Imported {
     plain: Vec<Def>,
 }
 
+impl Imported {
+    /// The declarations that are not overloadable which the use clauses
+    /// make potentially visible, each once.
+    pub(crate) fn plain(&self) -> &[Def] {
+        &self.plain
+    }
+}
+
 /// The candidates for `name` from the first `upto` use clauses of a
 /// region, shared by every place after them.
 #[salsa::tracked(returns(clone), cycle_result = imported_cycle)]

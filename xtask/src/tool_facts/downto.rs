@@ -4,10 +4,11 @@
 //! The design's files are given in manifest order, which is the order in
 //! which the tools analyse them, so an entity instantiated without an
 //! architecture takes the one that comes last in that order (LRM 7.3.3).
-//! downto prints `pending PATH KIND` for a construct of a later slice: a
-//! generate or block statement, or a component or configuration instance.
-//! Those paths are returned apart, and every fact of a tool at or under one
-//! of them is left out of the comparison and counted as pending.
+//! downto prints `pending PATH KIND` for a construct it does not elaborate:
+//! a configuration instance or root, or a generate statement whose range,
+//! condition or expression has no known value. Those paths are returned
+//! apart, and every fact of a tool at or under one of them is left out of
+//! the comparison and counted as pending.
 use super::facts::{Facts, Kind};
 use downto::SourceId;
 use downto::api::{ArchDefault, ElabRequest, Session};
@@ -51,6 +52,7 @@ pub fn facts(design: &Design, top: &Top) -> Result<(Facts, Vec<String>, usize), 
         let kind = match word {
             "scope" => Kind::Scope,
             "instance" => Kind::Instance,
+            "alternative" => Kind::Alternative,
             "generic" => Kind::Generic,
             "port" => Kind::Port,
             "signal" => Kind::Signal,

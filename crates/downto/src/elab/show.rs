@@ -20,7 +20,7 @@ impl<'a> Show<'a> {
         }
     }
 
-    fn ty_name(ty: &Ty) -> String {
+    pub(super) fn ty_name(ty: &Ty) -> String {
         match ty {
             Ty::Decl(k) => k.name.to_string(),
             Ty::UniversalInteger => "universal_integer".into(),

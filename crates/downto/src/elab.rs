@@ -32,6 +32,8 @@
 //! the headers of that architecture, and for the instances whose headers
 //! it changes.
 mod block;
+mod component;
+mod generate;
 mod header;
 mod show;
 
@@ -72,6 +74,30 @@ pub mod code {
     pub const DEPTH: &str = "DT0434";
     /// The hierarchy has more instances than the limit.
     pub const INSTANCES: &str = "DT0435";
+    /// A value of the subtype or type of the expression of a case generate
+    /// statement that no choice gives (LRM 11.8).
+    pub const CHOICE_MISSING: &str = "DT0438";
+    /// A value that more than one choice of a case generate statement
+    /// gives (LRM 11.8).
+    pub const CHOICE_TWICE: &str = "DT0439";
+    /// A choice of a case generate statement whose value is not of the
+    /// subtype or type the choices must cover (LRM 11.8).
+    pub const CHOICE_OUTSIDE: &str = "DT0440";
+    /// Choices of a case generate statement over arrays of characters of
+    /// different lengths, or an expression of another length (LRM 11.8).
+    pub const CHOICE_LENGTH: &str = "DT0441";
+    /// A local of a component without a formal of the same simple name in
+    /// the entity of the default binding indication (LRM 7.3.3).
+    pub const NO_FORMAL: &str = "DT0442";
+    /// A local of a component and the formal of the same simple name of
+    /// another kind or type, or a local port of a mode that cannot be the
+    /// formal port's actual (LRM 7.3.3, 6.5.6.3).
+    pub const LOCAL_MISMATCH: &str = "DT0443";
+    /// A formal of a design entity bound to a component instance left
+    /// without an actual: a generic constant without a default, a port of
+    /// mode in without a default, or another port of an unconstrained
+    /// subtype (LRM 6.5.6.2, 6.5.6.3).
+    pub const UNASSOCIATED: &str = "DT0444";
 }
 
 /// How an architecture is chosen for an entity named without one, where
@@ -128,6 +154,10 @@ pub struct ElabMetrics {
     pub unknown_generics: usize,
     pub ports: usize,
     pub signals: usize,
+    /// Block statements and blocks generate statements represent.
+    pub blocks: usize,
+    /// Component instances bound to no design entity.
+    pub unbound: usize,
     /// Items left to later slices, by kind.
     pub pending: std::collections::BTreeMap<&'static str, usize>,
     pub diagnostics: usize,

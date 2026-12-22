@@ -236,7 +236,7 @@ pub(crate) struct Ev<'a> {
     pub global: bool,
     /// Per declaration, why its elaboration depends on more than the
     /// elaboration of its design unit; see [`conditional`].
-    conditional: Vec<Option<Why>>,
+    pub(super) conditional: Vec<Option<Why>>,
     /// Per declaration of this arena, whether it is a type or subtype
     /// whose evaluation met a globally static part, as a bound of type
     /// TIME: such a subtype is not locally static (LRM 9.4.2), and neither
@@ -459,7 +459,7 @@ impl<'a> Ev<'a> {
     /// The evaluated declaration of `key`: an object or subtype of a body
     /// being interpreted, a declaration of this arena, or one of another.
     pub(super) fn decl_val(&mut self, key: &DeclKey) -> DeclVal {
-        if let Some(v) = self.env.as_ref().and_then(|e| e.decls.get(key)) {
+        if let Some(v) = self.env.as_ref().and_then(|e| e.decl(key)) {
             return v.clone();
         }
         if key.instance.is_some() {
@@ -1126,7 +1126,7 @@ impl<'a> Ev<'a> {
     }
 
     /// A discrete range as a scalar subtype of the type of its bounds.
-    fn discrete(&mut self, e: ExprId) -> R<Scalar> {
+    pub(super) fn discrete(&mut self, e: ExprId) -> R<Scalar> {
         let (range, ty) = self.range(e)?;
         // A discrete range whose bounds are universal is of type INTEGER
         // (LRM 5.3.2.2); typing has converted its bounds already.
