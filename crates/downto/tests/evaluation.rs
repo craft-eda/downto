@@ -852,11 +852,19 @@ end package;
         elapsed
     };
     let _ = time(1000);
-    let small = time(20_000);
-    let large = time(400_000);
+    // The small size is timed twenty times over, so that both sizes run
+    // about as long and meet the same load from other tests: a short run
+    // escapes preemption that a long one cannot. Forty times one small run
+    // is twice the twenty. Of three interleaved rounds the least of each is
+    // kept, as load only lengthens a run.
+    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..3 {
+        small = small.min((0..20).map(|_| time(20_000)).sum());
+        large = large.min(time(400_000));
+    }
     assert!(
-        large < small * 40,
-        "{small:?} for 20,000 characters, {large:?} for 400,000"
+        large < small * 2,
+        "{small:?} for twenty runs of 20,000 characters, {large:?} for one of 400,000"
     );
 }
 
