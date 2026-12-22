@@ -31,6 +31,9 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod instance;
+pub(crate) use instance::instance_static_query;
+
 /// The static class of an expression, range or subtype. The order is that
 /// of combination: an expression is as static as its least static part,
 /// and a part that is not static makes it not static even where another
@@ -148,13 +151,18 @@ fn stat_decl_lit_cycle(
 }
 
 fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: bool) -> DeclStatic {
-    // A generic of an instance has the class of its actual (LRM 9.4.2 c),
-    // which is not followed here.
-    if key.instance.is_some() {
-        return DeclStatic::default();
-    }
-    let (file, ast, body) = super::split(key.arena);
-    let Some(d) = crate::resolve::table_query(db, file, ast, body).find(&key) else {
+    // A declaration seen through an instance is classified in the
+    // uninstantiated unit under the classes of the instance's generics.
+    let (base, inst) = if key.instance.is_some() {
+        match instance::scope(db, project, &key) {
+            Ok((base, inst)) => (base, Some(inst)),
+            Err(class) => return class,
+        }
+    } else {
+        (key.clone(), None)
+    };
+    let (file, ast, body) = super::split(base.arena);
+    let Some(d) = crate::resolve::table_query(db, file, ast, body).find(&base) else {
         return DeclStatic::default();
     };
     // Nested classifications that no preparation ordered are bounded, so
@@ -164,9 +172,10 @@ fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: bool) -> 
         return DeclStatic::default();
     }
     NESTING.with(|n| n.set(depth + 1));
-    let mut s = Stat::lazy(db, project, key.arena);
+    let mut s = Stat::lazy(db, project, base.arena);
     s.query = true;
     s.literal = literal;
+    s.inst = inst;
     let out = s.own(d);
     NESTING.with(|n| n.set(depth));
     mark_done(db, &key, literal);
@@ -319,6 +328,10 @@ pub(super) struct Stat<'a> {
     /// mode: a qualified expression or a conversion with a type mark that is
     /// not fully constrained is not static (decision 0033).
     pub(super) literal: bool,
+    /// The instance whose declarations this classifier classifies: the
+    /// classes of its generics, and the declarations of its unit seen
+    /// through it.
+    inst: Option<Arc<instance::InstanceStatic>>,
 }
 
 fn src_clone(src: &Src) -> Src {
@@ -353,6 +366,7 @@ impl<'a> Stat<'a> {
             query: false,
             standard: is_standard(db, arena),
             literal: false,
+            inst: None,
         }
     }
 
@@ -788,8 +802,21 @@ impl<'a> Stat<'a> {
 
     /// The class of declaration `k`, of this arena or another.
     fn decl(&mut self, k: &DeclKey) -> DeclStatic {
-        if k.instance.is_some() {
-            return DeclStatic::default();
+        if let Some(i) = &k.instance {
+            // The typing of the arena of the instantiation is under way:
+            // the classes of its actuals are not known yet.
+            if self.facts.is_some() && instance::site_arena(&i.container) == self.arena {
+                return DeclStatic::default();
+            }
+            return self.decl_query(k.clone());
+        }
+        if let Some(i) = &self.inst {
+            if let Some(g) = i.generic(k) {
+                return g;
+            }
+            if let Some(l) = i.lift(k) {
+                return self.decl_query(l);
+            }
         }
         if k.arena == self.arena {
             return match self.table.find(k) {
@@ -824,9 +851,16 @@ impl<'a> Stat<'a> {
         if let Some(Slot::Done(s)) = self.decls.get(&d) {
             return *s;
         }
-        let s = match self.table.key(d) {
-            Some(k) => self.decl_query(k.clone()),
-            None => DeclStatic::default(),
+        let s = match (self.table.key(d), &self.inst) {
+            (Some(k), Some(i)) => match i.generic(k) {
+                Some(g) => g,
+                None => {
+                    let k = i.lift(k).unwrap_or_else(|| k.clone());
+                    self.decl_query(k)
+                }
+            },
+            (Some(k), None) => self.decl_query(k.clone()),
+            (None, _) => DeclStatic::default(),
         };
         self.decls.insert(d, Slot::Done(s));
         s
@@ -867,7 +901,10 @@ impl<'a> Stat<'a> {
             && self
                 .table
                 .key(d)
-                .is_some_and(|k| is_done(self.db, k, self.literal))
+                .is_some_and(|k| match self.inst.as_ref().and_then(|i| i.lift(k)) {
+                    Some(l) => is_done(self.db, &l, self.literal),
+                    None => is_done(self.db, k, self.literal),
+                })
     }
 
     /// The declarations of this arena that the expressions of declaration

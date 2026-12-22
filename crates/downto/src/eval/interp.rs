@@ -34,7 +34,18 @@ type R<T> = Result<T, Stop>;
 /// The body a called subprogram resolves to, the declaration of the root
 /// arena that encloses it, if any, and whether the body is in the body of
 /// the package being elaborated.
-type Callee = (BodyId, Option<DeclId>, bool);
+type Callee = (BodyId, Option<DeclId>, bool, Link);
+
+/// The instances a call runs under (LRM 4.4, 4.9): that of the body, and
+/// that of the declaration whose parameter defaults apply, with that
+/// declaration when it is not the subprogram called, as for a generic
+/// subprogram (LRM 6.5.6.2).
+#[derive(Clone, Default)]
+pub(super) struct Link {
+    pub bscope: u32,
+    pub fscope: u32,
+    pub formal: Option<Rc<DeclKey>>,
+}
 /// A lowered body, per expression of it the slot of its own frame the
 /// expression names, and the context of its arena.
 type Lowered = (Arc<IrBody>, Rc<[u32]>, Rc<Cx>);
@@ -99,6 +110,8 @@ pub(super) struct Frame {
     owns: Vec<Value>,
     /// For the state of a protected object: the storage it holds.
     held: u64,
+    /// The instance the body belongs to, or 0.
+    scope: u32,
 }
 
 /// The frame of a [`Place`] in an object an allocator created, whose slot
@@ -143,11 +156,13 @@ pub(crate) struct Run {
     /// whether it is in the body of the package being elaborated.
     callees: FastMap<DeclKey, Result<Callee, Stop>>,
     /// The same, per call in a lowered body.
-    sites: FastMap<(Arena, ExprId), Result<Callee, Stop>>,
+    sites: FastMap<(Arena, ExprId, u32), Result<Callee, Stop>>,
+    /// The same as `callees`, for calls under an instance.
+    scoped_callees: FastMap<(u32, DeclKey), Result<Callee, Stop>>,
     /// The subtypes of the parameters and results
     /// of bodies declared in a design unit: they cannot depend on the
     /// frame of an enclosing call.
-    formals: FastMap<Arena, Rc<Formals>>,
+    formals: FastMap<(Arena, u32), Rc<Formals>>,
     pub(super) intrinsics: super::intrinsic::Cache,
     /// The objects allocators created, the file objects and the effects
     /// of the declaration being evaluated.
@@ -301,12 +316,24 @@ impl Ev<'_> {
     /// being evaluated, which is elaborated after the package (14.4.1);
     /// both are reported. The order of elaboration across units is left to
     /// elaboration.
-    fn callee_body(&mut self, at: ExprId, key: &DeclKey) -> R<BodyId> {
-        let found = match self.run.callees.get(key) {
-            Some(r) => *r,
+    fn callee_body(&mut self, at: ExprId, key: &DeclKey) -> R<(BodyId, Link)> {
+        let cur = self.inst.cur;
+        let cached = if cur == 0 {
+            self.run.callees.get(key).cloned()
+        } else {
+            self.run.scoped_callees.get(&(cur, key.clone())).cloned()
+        };
+        let found = match cached {
+            Some(r) => r,
             None => {
                 let r = self.find_callee(key);
-                self.run.callees.insert(key.clone(), r);
+                if cur == 0 {
+                    self.run.callees.insert(key.clone(), r.clone());
+                } else {
+                    self.run
+                        .scoped_callees
+                        .insert((cur, key.clone()), r.clone());
+                }
                 r
             }
         };
@@ -315,12 +342,13 @@ impl Ev<'_> {
 
     /// [`Self::callee_body`] for the call at `at` in a lowered body of
     /// `arena`, kept per call site.
-    fn site_body(&mut self, arena: Arena, at: ExprId, key: &DeclKey) -> R<BodyId> {
-        let found = match self.run.sites.get(&(arena, at)) {
-            Some(r) => *r,
+    fn site_body(&mut self, arena: Arena, at: ExprId, key: &DeclKey) -> R<(BodyId, Link)> {
+        let site = (arena, at, self.inst.cur);
+        let found = match self.run.sites.get(&site) {
+            Some(r) => r.clone(),
             None => {
                 let r = self.find_callee(key);
-                self.run.sites.insert((arena, at), r);
+                self.run.sites.insert(site, r.clone());
                 r
             }
         };
@@ -328,8 +356,8 @@ impl Ev<'_> {
     }
 
     /// The body `found` if it is elaborated when the call at `at` runs.
-    fn elaborated(&mut self, at: ExprId, key: &DeclKey, found: R<Callee>) -> R<BodyId> {
-        let (b, decl, in_own_body) = found?;
+    fn elaborated(&mut self, at: ExprId, key: &DeclKey, found: R<Callee>) -> R<(BodyId, Link)> {
+        let (b, decl, in_own_body, link) = found?;
         let later = matches!(
             (self.run.decls.last(), decl),
             (Some(&cur), Some(s)) if s > cur
@@ -351,14 +379,21 @@ impl Ev<'_> {
                 ),
             );
         }
-        Ok(b)
+        Ok((b, link))
     }
 
     /// The body of the subprogram `key` declares, the declaration of the
     /// root arena that encloses that body, if one does, and whether the
     /// body is in the package body of the root package.
     fn find_callee(&mut self, key: &DeclKey) -> R<Callee> {
-        let b = ir::callee(self.db, self.project, key).map_err(|g| Stop::NotStatic(why(g)))?;
+        let t = self.target(key)?;
+        let b = super::instance::body_of(self.db, self.project, &t)
+            .map_err(|g| Stop::NotStatic(why(g)))?;
+        let link = Link {
+            bscope: t.bscope,
+            fscope: t.fscope,
+            formal: (t.formal != *key).then(|| Rc::new(t.formal)),
+        };
         let root = self.root_arena();
         let scope = hir::body_scope(self.db, b);
         let parent = scope.parent.map_or(Arena::Unit(b.unit()), Arena::Body);
@@ -376,7 +411,7 @@ impl Ev<'_> {
         } else {
             false
         };
-        Ok((b, decl, in_own_body))
+        Ok((b, decl, in_own_body, link))
     }
 
     /// Stop at a limit, with a warning at `at` or at the call under way.
@@ -454,7 +489,10 @@ impl Ev<'_> {
         if let Some(v) = self.intrinsic_call(e, key, &actuals)? {
             return Ok(v);
         }
-        let body = match self.callee_body(e, key) {
+        if let Some(v) = self.implicit_generic(e, key, &actuals)? {
+            return Ok(v);
+        }
+        let (body, link) = match self.callee_body(e, key) {
             Ok(b) => b,
             Err(Stop::NotStatic(Why::Call)) => {
                 return match self.native_site(e, key, &actuals)? {
@@ -476,7 +514,8 @@ impl Ev<'_> {
         }
         let base = self.run.frames.len();
         let saved_cx = self.cx.clone();
-        let r = match self.enter(e, key, body, &actuals, Dest::Hole) {
+        let saved_scope = self.inst.cur;
+        let r = match self.enter(e, key, body, &actuals, Dest::Hole, &link) {
             Ok(frame) => {
                 let actuals_global = self.global;
                 self.run.frames.push(frame);
@@ -492,6 +531,7 @@ impl Ev<'_> {
         };
         self.run.frames.truncate(base);
         self.cx = saved_cx;
+        self.inst.cur = saved_scope;
         if top {
             self.run.site = None;
         }
@@ -523,10 +563,13 @@ impl Ev<'_> {
             release: false,
             owns: Vec::new(),
             held: 0,
+            scope: self.inst.cur,
         });
+        let saved_scope = self.inst.cur;
         let r = self.exec(base);
         self.run.frames.truncate(base);
         self.cx = saved_cx;
+        self.inst.cur = saved_scope;
         match r? {
             Some(v) => Ok(v),
             None => Err(Stop::NotStatic(Why::Typing)),
@@ -544,12 +587,20 @@ impl Ev<'_> {
         body: BodyId,
         actuals: &[Actual],
         dest: Dest,
+        via: &Link,
     ) -> R<Frame> {
         if self.run.frames.len() >= DEPTH {
             return self.limit(e, format!("more than {DEPTH} nested calls"));
         }
         let (ir, names, cx) = self.body(body);
-        let formals = self.formals(&ir)?;
+        // The subtypes of the formals are those of the body's instance;
+        // defaults are those of the declaration called, in its instance
+        // (LRM 6.5.6.2).
+        let caller_scope = std::mem::replace(&mut self.inst.cur, via.bscope);
+        let formals = self.formals(&ir);
+        self.inst.cur = caller_scope;
+        let formals = formals?;
+        let key = via.formal.as_deref().unwrap_or(key);
         let caller = self.cx.arena;
         let mut slots = vec![Slot::Empty; ir.slots.len()];
         let mut outs = Vec::new();
@@ -581,7 +632,12 @@ impl Ev<'_> {
                 Actual::Default => {
                     let default = self.default_of(key, spec_arena, i)?;
                     let v = match default {
-                        Some((arena, d)) => self.within(arena, |ev| ev.expr_in(d, Some(&fsub)))?,
+                        Some((arena, d)) => {
+                            self.inst.cur = via.fscope;
+                            let v = self.within(arena, |ev| ev.expr_in(d, Some(&fsub)));
+                            self.inst.cur = caller_scope;
+                            v?
+                        }
                         None => return Err(Stop::NotStatic(Why::Typing)),
                     };
                     (v, e)
@@ -646,13 +702,14 @@ impl Ev<'_> {
             release: false,
             owns: Vec::new(),
             held: 0,
+            scope: via.bscope,
         })
     }
 
     /// The subtypes of the parameters and the result of `ir`, evaluated
     /// where the body is declared.
     fn formals(&mut self, ir: &IrBody) -> R<Rc<Formals>> {
-        if let Some(f) = self.run.formals.get(&ir.arena) {
+        if let Some(f) = self.run.formals.get(&(ir.arena, self.inst.cur)) {
             return Ok(f.clone());
         }
         let mut params = Vec::with_capacity(ir.params.len());
@@ -673,7 +730,9 @@ impl Ev<'_> {
         };
         let f = Rc::new(Formals { params, result });
         if matches!(ir.parent, Arena::Unit(_)) {
-            self.run.formals.insert(ir.arena, f.clone());
+            self.run
+                .formals
+                .insert((ir.arena, self.inst.cur), f.clone());
         }
         Ok(f)
     }
@@ -731,6 +790,7 @@ impl Ev<'_> {
             if self.cx.arena != ir.arena {
                 self.cx = self.run.frames[fi].cx.clone();
             }
+            self.inst.cur = self.run.frames[fi].scope;
             let Some(op) = ir.code.get(pc) else {
                 return Err(Stop::NotStatic(Why::Unsupported));
             };
@@ -760,7 +820,18 @@ impl Ev<'_> {
                         }
                         continue;
                     }
-                    let body = match self.site_body(ir.arena, c.e, &c.callee) {
+                    if self.inst.cur != 0
+                        && let Some(v) = self.implicit_generic(c.e, &c.callee, actuals)?
+                    {
+                        let f = &mut self.run.frames[fi];
+                        match c.dest {
+                            Dest::Hole => f.holes.insert(c.e, v),
+                            Dest::Cond => f.conds.insert(c.e, v),
+                            Dest::Discard => {}
+                        }
+                        continue;
+                    }
+                    let (body, link) = match self.site_body(ir.arena, c.e, &c.callee) {
                         Ok(b) => b,
                         // A subprogram of STD may have a native body.
                         Err(Stop::NotStatic(Why::Call)) => {
@@ -785,7 +856,7 @@ impl Ev<'_> {
                         }
                         Err(s) => return Err(s),
                     };
-                    let frame = self.enter(c.e, &c.callee, body, actuals, c.dest)?;
+                    let frame = self.enter(c.e, &c.callee, body, actuals, c.dest, &link)?;
                     self.run.frames.push(frame);
                 }
                 Op::Implicit(c) => self.implicit_call(c)?,
@@ -878,6 +949,7 @@ impl Ev<'_> {
                     }
                     if let Some(caller) = self.run.frames.last() {
                         self.cx = caller.cx.clone();
+                        self.inst.cur = caller.scope;
                     }
                     self.copy_back(&frame)?;
                     let (call, dest) = (frame.call, frame.dest);
@@ -1658,12 +1730,15 @@ impl Ev<'_> {
             release: false,
             owns: Vec::new(),
             held: 0,
+            scope: self.inst.cur,
         });
+        let saved_scope = self.inst.cur;
         self.run.host += 1;
         let r = self.exec(base);
         self.run.host -= 1;
         self.run.frames.truncate(base);
         self.cx = saved_cx;
+        self.inst.cur = saved_scope;
         r?;
         // The state holds an element of storage, and the scalar elements
         // of the objects it declares, until the scope of the object ends.
@@ -1728,7 +1803,12 @@ impl Ev<'_> {
                 let Value::Protected(i) = v else {
                     return Err(Stop::NotStatic(Why::Protected));
                 };
-                let mut frame = self.enter(c.e, &c.callee, body, actuals, c.dest)?;
+                let link = Link {
+                    bscope: self.inst.cur,
+                    fscope: self.inst.cur,
+                    formal: None,
+                };
+                let mut frame = self.enter(c.e, &c.callee, body, actuals, c.dest, &link)?;
                 // A method of an object whose method is running, such as
                 // one the object passed itself to, is not evaluated.
                 let state = self
@@ -1753,7 +1833,12 @@ impl Ev<'_> {
                 let Some(state) = l else {
                     return Err(Stop::NotStatic(Why::Protected));
                 };
-                let mut frame = self.enter(c.e, &c.callee, body, actuals, c.dest)?;
+                let link = Link {
+                    bscope: self.inst.cur,
+                    fscope: self.inst.cur,
+                    formal: None,
+                };
+                let mut frame = self.enter(c.e, &c.callee, body, actuals, c.dest, &link)?;
                 frame.link = Some(state);
                 self.run.frames.push(frame);
             }

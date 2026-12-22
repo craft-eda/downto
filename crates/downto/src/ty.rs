@@ -31,6 +31,7 @@ mod lang;
 mod model;
 mod narrow;
 mod report;
+mod shape;
 
 pub use arena::{
     ArenaIndex, ArenaTypes, At, Issue, arena_index_query, arena_types, arena_types_query,
@@ -50,6 +51,7 @@ pub use model::{
 };
 pub use narrow::{bind_report, narrowed, narrowed_query, unit_bind_report, unit_bind_report_query};
 pub use report::{TypeMetrics, TypesReport, TypesUnit, report};
+pub(crate) use shape::{Shape, association, decl_kind, generic_map, shape};
 
 use crate::db::{Db, Project};
 use std::sync::Arc;

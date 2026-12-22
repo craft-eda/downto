@@ -48,6 +48,7 @@ pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
 pub(crate) use report::arenas;
 pub use report::{ExprsReport, ExprsUnit, report};
+pub(crate) use staticness::instance_static_query;
 pub(crate) use staticness::static_package;
 #[cfg(test)]
 pub(crate) use staticness::{Static, arena_static};

@@ -192,6 +192,10 @@ impl Cx {
         self.table.find(key)
     }
 
+    pub(crate) fn res_of(&self, e: ExprId) -> Option<&Res> {
+        self.res.get(&e)
+    }
+
     pub(crate) fn table_key(&self, d: DeclId) -> Option<DeclKey> {
         self.table.key(d).cloned()
     }
@@ -255,6 +259,9 @@ pub(crate) struct Ev<'a> {
     /// subtype for display: an element subtype that cannot be evaluated is
     /// left opaque instead of stopping.
     pub(super) shape: bool,
+    /// The instances of generic packages and subprograms met, and the one
+    /// the code being evaluated belongs to.
+    pub(crate) inst: super::instance::Scopes,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -295,6 +302,7 @@ impl<'a> Ev<'a> {
             global_subtypes: Vec::new(),
             run: super::interp::Run::default(),
             shape: false,
+            inst: super::instance::Scopes::default(),
         }
     }
 
@@ -470,8 +478,21 @@ impl<'a> Ev<'a> {
         if let Some(v) = self.env.as_ref().and_then(|e| e.decls.get(key)) {
             return v.clone();
         }
-        if key.instance.is_some() {
-            return DeclVal::Deferred(Why::Instance);
+        // A declaration of an instance, or of the uninstantiated unit of
+        // the instance the code being evaluated belongs to (LRM 4.4, 4.9).
+        if key.instance.is_some() || self.inst.cur != 0 {
+            if key.instance.is_none()
+                && !self.run.frames.is_empty()
+                && let Some(v) = self.frame_decl(key)
+            {
+                return v;
+            }
+            if let Some((s, k)) = self.scoped(key) {
+                return self.instance_decl(s, &k);
+            }
+            if key.instance.is_some() {
+                return DeclVal::Deferred(Why::Instance);
+            }
         }
         if !self.run.frames.is_empty()
             && let Some(v) = self.frame_decl(key)
@@ -526,6 +547,7 @@ impl<'a> Ev<'a> {
         // A declaration is evaluated in its own context, also when an
         // interpreted call reads it first: its errors are its own.
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
+        let scope = std::mem::replace(&mut self.inst.cur, self.inst.root);
         let run = self.run.enter_decl(d);
         let v = kept(self.compute_decl(d));
         // What a declaration left unevaluated has no effect.
@@ -541,6 +563,7 @@ impl<'a> Ev<'a> {
         }
         self.run.leave_decl(run);
         self.cx = cx;
+        self.inst.cur = scope;
         self.global = outer;
         debug_assert!(!holds_object(&v), "a kept value holds an object: {v:?}");
         if let Own::Lazy(slots) = &mut self.own {
@@ -819,6 +842,13 @@ impl<'a> Ev<'a> {
     // Types and subtypes
 
     pub(super) fn info(&mut self, ty: &Ty) -> R<Arc<TypeInfo>> {
+        // A type of an instance's uninstantiated unit, as the instance has
+        // it (LRM 4.9, 6.5.3).
+        if let Ty::Decl(k) = ty
+            && self.inst.depends_cur(k)
+        {
+            return self.scoped_info(ty);
+        }
         // Types repeat in a loop: comparing with the few seen last is
         // cheaper than hashing the declaration key.
         // Names tell most types apart before their regions are compared.
@@ -876,6 +906,13 @@ impl<'a> Ev<'a> {
             )),
             Ty::Error => Err(Stop::Failed),
             Ty::Decl(k) => {
+                // A generic type seen through an instance is the subtype
+                // of its actual (LRM 6.5.3).
+                if k.instance.is_some()
+                    && let Some(r) = self.instance_type_info(k)
+                {
+                    return r.map(|i| (*i).clone());
+                }
                 let def =
                     ty::type_def(self.db, self.project, ty).ok_or(Stop::NotStatic(Why::Typing))?;
                 let first = match self.decl_val(k) {
@@ -1300,7 +1337,10 @@ impl<'a> Ev<'a> {
             .cloned()
             .ok_or(Stop::NotStatic(Why::Typing))?;
         let (left, dir) = match hint.and_then(Sub::array) {
-            Some(h) if h.ty == *ty && h.bounds.as_ref().is_some_and(|b| b.len() == 1) => {
+            Some(h)
+                if super::instance::same_ty(&h.ty, ty)
+                    && h.bounds.as_ref().is_some_and(|b| b.len() == 1) =>
+            {
                 let b = h
                     .bounds
                     .as_ref()
@@ -1499,6 +1539,48 @@ impl<'a> Ev<'a> {
         };
         self.ops.insert(at, op.clone());
         Ok(op)
+    }
+
+    /// Apply the predefined operation `i` of type `ty` to `args`: a generic
+    /// subprogram whose actual is a predefined operator (LRM 6.5.6.2).
+    pub(super) fn apply_implicit(
+        &mut self,
+        e: ExprId,
+        ty: &Ty,
+        i: u32,
+        mut args: Vec<Value>,
+    ) -> R<Value> {
+        let ops = ty::implicit_ops(self.db, self.project, ty);
+        let op = ops.get(i as usize).ok_or(Stop::NotStatic(Why::Typing))?;
+        let params: Vec<Ty> = op.params.iter().map(|p| p.ty.clone()).collect();
+        let result = op.result.clone().ok_or(Stop::NotStatic(Why::Call))?;
+        let name = op.name.clone();
+        match (args.len(), params.as_slice()) {
+            (1, [p]) => {
+                let v = args.pop().ok_or(Stop::NotStatic(Why::Typing))?;
+                self.apply_unary(e, name.as_str(), p, &result, v)
+            }
+            (2, [p0, p1]) => {
+                let arith = match arith_op(name.as_str()) {
+                    Some(a) => {
+                        let rbase = self.info(&result)?.base;
+                        let kinds = (self.info(p0)?.kind, self.info(p1)?.kind);
+                        Some((a, kinds, rbase))
+                    }
+                    None => None,
+                };
+                let sig = OpSig {
+                    name,
+                    params: params.clone(),
+                    result,
+                    arith,
+                };
+                let r = args.pop().ok_or(Stop::NotStatic(Why::Typing))?;
+                let l = args.pop().ok_or(Stop::NotStatic(Why::Typing))?;
+                self.binary_values(e, &sig, l, r)
+            }
+            _ => Err(Stop::NotStatic(Why::Unsupported)),
+        }
     }
 
     /// The record subtype of the type of `e`.
@@ -2134,7 +2216,7 @@ impl<'a> Ev<'a> {
                                 .get(i)
                                 .cloned()
                                 .ok_or(Stop::NotStatic(Why::Typing))?;
-                            let related = ti.ty == fi.ty
+                            let related = super::instance::same_ty(&ti.ty, &fi.ty)
                                 || (matches!(ti.kind, Kind::Int) && matches!(fi.kind, Kind::Int));
                             if related {
                                 dims.push(*b);
@@ -2382,6 +2464,14 @@ impl<'a> Ev<'a> {
             return Err(Stop::NotStatic(Why::Attribute));
         };
         let name = d.as_str().to_owned();
+        if matches!(name.as_str(), "instance_name" | "path_name") {
+            // Globally static (LRM 9.4.3 j).
+            let Some(path) = self.package_path(prefix) else {
+                return Err(Stop::NotStatic(Why::Attribute));
+            };
+            self.global = true;
+            return self.string(&t.ty, &path, None);
+        }
         let array_attr = matches!(
             name.as_str(),
             "left" | "right" | "high" | "low" | "length" | "ascending"

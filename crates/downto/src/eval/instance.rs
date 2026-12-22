@@ -1,0 +1,868 @@
+//! Evaluation through instances of generic packages and subprograms (LRM
+//! 1076-2008 4.4, 4.9, 6.5.6.2, 6.5.7.2).
+//!
+//! An instance has the declarations of its uninstantiated package or
+//! subprogram, and in it each formal generic denotes what the generic map
+//! associates with it (LRM 4.4, 4.9). Evaluation does not copy the
+//! uninstantiated unit. A declaration of an instance is evaluated in the
+//! arena of the uninstantiated declaration under a *scope*: the instance,
+//! which says what each formal generic denotes there.
+//!
+//! - [`instance_info`] is one query per instantiation, keyed by the
+//!   instantiation (a package instance unit, or a package, interface
+//!   package or subprogram instance declaration). It evaluates the actual
+//!   of each formal generic constant, or its default (LRM 6.5.6.2),
+//!   converted to the formal's subtype, the subtype of each generic type's
+//!   actual, and records the subprogram and package each generic
+//!   subprogram and generic package denotes (LRM 6.5.6.2, 6.5.7.2). It
+//!   reads the instantiation's own arena and the uninstantiated unit, so
+//!   an edit of the actuals of another instance only re-runs this query
+//!   for that instance, whose unchanged result leaves everything else
+//!   reused.
+//! - [`instance_values`] is one query per instance and arena of the
+//!   uninstantiated package (its declaration, or its body). A declaration
+//!   whose value in the uninstantiated package does not wait for a generic
+//!   keeps that value; the others are evaluated with the generics of the
+//!   instance.
+//! - A body is lowered once by [`crate::ir::ir_body`], whatever instance
+//!   calls it: lowering reads no values. Each frame of the interpreter
+//!   runs under the scope of the instance its subprogram belongs to, and
+//!   the names of the uninstantiated package and the declarations of its
+//!   body denote those of that instance there.
+//!
+//! A formal generic constant of an instance is locally static when its
+//! declared subtype is locally static and its actual is a locally static
+//! expression (LRM 9.4.2 c); otherwise it is globally static (9.4.3 c).
+//! A formal left unassociated, or associated with `open`, has no
+//! associated actual (LRM 6.5.7.2), so it is globally static even when its
+//! default is locally static.
+use super::direct::{Cx, Ev, Own, Slot};
+use super::{ArenaValues, Const, DeclVal, Issue, Loc, Stop, Why, arena_values, needs_instance};
+use crate::base::FastMap;
+use crate::db::{Db, Project};
+use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, SubprogramForm};
+use crate::resolve::{Arena, Container, DeclKey, Def, Instance, Res, table_query};
+use crate::ty::{self, Overload, Shape, Ty, association, decl_kind, generic_map, shape};
+use std::rc::Rc;
+use std::sync::Arc;
+
+type R<T> = Result<T, Stop>;
+
+/// What an instantiation gives its formal generics.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct InstanceInfo {
+    /// None when the instantiation names no uninstantiated package or
+    /// subprogram that evaluation follows: its declarations are deferred.
+    pub shape: Option<Shape>,
+    /// The value of each formal generic constant and the subtype of each
+    /// generic type, by declaration of the uninstantiated arena.
+    pub values: Vec<(DeclId, DeclVal)>,
+    /// The subprogram each generic subprogram denotes, named where the
+    /// instantiation is (LRM 6.5.6.2).
+    pub subprograms: Vec<(DeclKey, Overload)>,
+    /// The instance each generic package denotes (LRM 6.5.5).
+    pub packages: Vec<(DeclKey, Container)>,
+    /// The instance the instantiation itself is seen through, when it is
+    /// declared in an uninstantiated package: its actuals are evaluated
+    /// under that instance.
+    pub outer: Option<Container>,
+    /// Failures of the actuals and defaults, at expressions of `site`.
+    pub issues: Vec<Issue>,
+    /// The arena of the instantiation, and the name of the uninstantiated
+    /// unit in it, where failures inside the instance are reported.
+    pub site: Option<(Arena, ExprId)>,
+}
+
+pub(crate) fn instance_info(db: &dyn Db, project: Project, site: Container) -> Arc<InstanceInfo> {
+    instance_info_query(db, project, site)
+}
+
+#[salsa::tracked(returns(clone), cycle_result = info_cycle)]
+pub(crate) fn instance_info_query(
+    db: &dyn Db,
+    project: Project,
+    site: Container,
+) -> Arc<InstanceInfo> {
+    db.note_execution("instance_info");
+    Arc::new(info(db, project, &site).unwrap_or_default())
+}
+
+fn info_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _site: Container,
+) -> Arc<InstanceInfo> {
+    Arc::default()
+}
+
+fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo> {
+    let types = ty::instance_types(db, project, site.clone());
+    let of = types.of.clone()?;
+    let shape = shape(db, project, site, &of)?;
+    let outer = match site {
+        Container::Decl(k) => k.instance.as_ref().map(|i| i.container.clone()),
+        Container::Unit(_) => None,
+    };
+    let packages: Vec<(DeclKey, Container)> = types
+        .actuals
+        .iter()
+        .filter_map(|(k, a)| match a {
+            ty::Actual::Package(c) => Some((k.clone(), c.clone())),
+            ty::Actual::Type(_) => None,
+        })
+        .collect();
+    let interface = matches!(
+        site,
+        Container::Decl(k) if matches!(decl_kind(db, k), Some(DeclKind::InterfacePackage { .. }))
+    );
+    let mapped = if interface {
+        None
+    } else {
+        generic_map(db, site)
+    };
+    let site_arena = mapped.as_ref().map(|(a, n, _)| (*a, *n));
+    let subprograms = match &mapped {
+        Some((arena, ..)) => crate::infer::infer_arena(db, project, *arena)
+            .generic_subprograms
+            .iter()
+            .filter(|(c, ..)| {
+                // The recorded site is the instantiation as declared.
+                match (c, site) {
+                    (Container::Decl(a), Container::Decl(b)) => *a == b.uninstantiated(),
+                    _ => c == site,
+                }
+            })
+            .map(|(_, f, o)| (f.clone(), o.clone()))
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut out = InstanceInfo {
+        shape: Some(shape.clone()),
+        values: Vec::new(),
+        subprograms,
+        packages,
+        outer: outer.clone(),
+        issues: Vec::new(),
+        site: site_arena,
+    };
+    // The generics of an interface package, or of an instantiation that
+    // evaluation does not follow, are unknown.
+    let Some((arena, name, map)) = mapped else {
+        let (file, ast, key) = crate::infer::split(shape.spec);
+        let table = table_query(db, file, ast, key);
+        for f in &types.formals {
+            if let Some(d) = table.find(&f.key) {
+                let unknown = Stop::NotStatic(Why::Generic);
+                out.values.push((
+                    d,
+                    match f.kind {
+                        DeclKind::InterfaceType => DeclVal::Subtype(Err(unknown)),
+                        _ => DeclVal::Constant(Err(unknown)),
+                    },
+                ));
+            }
+        }
+        return Some(out);
+    };
+    // A named association whose formal name resolution did not resolve,
+    // such as an operator symbol, leaves unknown which formal its actual
+    // is for, and whether the others take their defaults.
+    let mut at = Ev::lazy(db, project, arena);
+    if map.iter().any(|a| {
+        a.formal
+            .is_some_and(|f| !matches!(at.cx.res_of(f), Some(Res::Formal(Some(Def::Decl(_))))))
+    }) {
+        out.subprograms.clear();
+        let (file, ast, key) = crate::infer::split(shape.spec);
+        let table = table_query(db, file, ast, key);
+        for f in &types.formals {
+            if let Some(d) = table.find(&f.key) {
+                let unknown = Stop::NotStatic(Why::Typing);
+                out.values.push((
+                    d,
+                    match f.kind {
+                        DeclKind::InterfaceType => DeclVal::Subtype(Err(unknown)),
+                        _ => DeclVal::Constant(Err(unknown)),
+                    },
+                ));
+            }
+        }
+        return Some(out);
+    }
+    // The evaluator of the instantiation's arena, for the actuals, and the
+    // evaluator of the uninstantiated declarations, for the formals'
+    // subtypes and the defaults, which may read the generics before them.
+    if let Some(o) = &outer {
+        at.inst.cur = at.scope_id(o).unwrap_or(0);
+    }
+    let provisional = Arc::new(out.clone());
+    let cx = Rc::new(Cx::new(db, project, shape.spec));
+    let n = cx.tree().decls.len();
+    let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(vec![Slot::Todo; n]));
+    ev.global_subtypes = vec![false; n];
+    let root = ev.inst.register(site.clone(), provisional);
+    ev.inst.root = root;
+    ev.inst.cur = root;
+    let at_cx = at.cx.clone();
+    for (i, f) in types.formals.iter().enumerate() {
+        let Some(d) = ev.root_cx.table_find(&f.key) else {
+            continue;
+        };
+        let actual = association(|f| at_cx.res_of(f).cloned(), &map, i, &f.key);
+        let v = match f.kind {
+            DeclKind::InterfaceType => match actual {
+                Some(HirActual::Expr(x)) => DeclVal::Subtype(at.indication(*x)),
+                _ => DeclVal::Subtype(Err(Stop::NotStatic(Why::Typing))),
+            },
+            DeclKind::InterfaceObject { .. } => {
+                let (subtype, default) = match ev.decl_data(d) {
+                    Some(DeclData::Object { subtype, init }) => (subtype, init),
+                    _ => continue,
+                };
+                ev.global = false;
+                let sub = ev.indication(subtype);
+                let sub_global = ev.global;
+                let value = match (sub, actual) {
+                    (Err(s), _) => Err(s),
+                    // A formal whose subtype is not fully constrained takes
+                    // its constraints from its actual (LRM 6.5.6.2); it is
+                    // neither locally nor globally static by LRM 9.4.2 c and
+                    // 9.4.3 c, which ask for a static subtype.
+                    (Ok(sub), _) if !closed(&sub) => Err(Stop::NotStatic(Why::Generic)),
+                    (Ok(sub), Some(HirActual::Expr(x))) => {
+                        at.global = false;
+                        let r = at
+                            .expr_in(*x, Some(&sub))
+                            .and_then(|v| at.convert_to(*x, v, &sub));
+                        r.map(|(value, sub)| Const {
+                            value,
+                            sub,
+                            global: at.global || sub_global,
+                        })
+                    }
+                    // No actual: the default (LRM 6.5.6.2). An unassociated
+                    // formal has no associated actual (LRM 6.5.7.2), so it
+                    // is globally static (LRM 9.4.3 c).
+                    (Ok(sub), _) => match default {
+                        Some(x) => ev
+                            .expr_in(x, Some(&sub))
+                            .and_then(|v| ev.convert_to(x, v, &sub))
+                            .map(|(value, sub)| Const {
+                                value,
+                                sub,
+                                global: true,
+                            }),
+                        None => Err(Stop::NotStatic(Why::Typing)),
+                    },
+                };
+                super::direct::kept(DeclVal::Constant(value))
+            }
+            _ => continue,
+        };
+        ev.set_own(d, v.clone());
+        out.values.push((d, v));
+    }
+    out.issues = std::mem::take(&mut at.issues);
+    // A default that fails is reported at the instantiation, with a note
+    // at the default.
+    for issue in std::mem::take(&mut ev.issues) {
+        out.issues.push(Issue {
+            expr: name,
+            related: issue.related.or(Some((shape.spec, Loc::Expr(issue.expr)))),
+            ..issue
+        });
+    }
+    Some(out)
+}
+
+/// The evaluated declarations of `arena`, an arena of the uninstantiated
+/// package or subprogram of the instance `site`, in that instance.
+pub(crate) fn instance_values(
+    db: &dyn Db,
+    project: Project,
+    site: Container,
+    arena: Arena,
+) -> Arc<ArenaValues> {
+    instance_values_query(db, project, site, arena)
+}
+
+#[salsa::tracked(returns(clone), cycle_result = values_cycle)]
+pub(crate) fn instance_values_query(
+    db: &dyn Db,
+    project: Project,
+    site: Container,
+    arena: Arena,
+) -> Arc<ArenaValues> {
+    db.note_execution("instance_values");
+    let info = instance_info(db, project, site.clone());
+    let Some(shape) = &info.shape else {
+        return Arc::default();
+    };
+    if arena != shape.spec && Some(arena) != shape.body {
+        return Arc::default();
+    }
+    // A library package and its body are arenas of their own, evaluated
+    // apart from any instance: a declaration whose value there does not
+    // wait for a generic keeps it, and its failures are reported there
+    // once. The uninstantiated unit of an instance declared in a
+    // declarative part shares its arena with the code that may use the
+    // instance, whose evaluation must not wait on this one: there every
+    // declaration of the unit is evaluated here, and the others of the
+    // arena when the unit reads them.
+    let base = shape
+        .prefix
+        .is_empty()
+        .then(|| arena_values(db, project, arena));
+    let cx = Rc::new(Cx::new(db, project, arena));
+    let n = cx.tree().decls.len();
+    let mut slots = Vec::with_capacity(n);
+    let mut todo = Vec::new();
+    for i in 0..n {
+        let d = DeclId(i as u32);
+        let given = (arena == shape.spec)
+            .then(|| info.values.iter().find(|(x, _)| *x == d))
+            .flatten();
+        if let Some((_, g)) = given {
+            slots.push(Slot::Done(g.clone()));
+            continue;
+        }
+        let inside = cx.table_key(d).is_some_and(|k| shape.inside(&k));
+        match &base {
+            Some(b) => {
+                let v = b.decls.get(i).cloned().unwrap_or_default();
+                if inside && needs_instance(&v) {
+                    slots.push(Slot::Todo);
+                    todo.push(d);
+                } else {
+                    slots.push(Slot::Done(v));
+                }
+            }
+            None => {
+                slots.push(Slot::Todo);
+                if inside {
+                    todo.push(d);
+                }
+            }
+        }
+    }
+    let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(slots));
+    ev.global_subtypes = base
+        .as_ref()
+        .map(|b| b.global_subtypes.clone())
+        .unwrap_or_default();
+    ev.global_subtypes.resize(n, false);
+    let root = ev.inst.register(site, info.clone());
+    ev.inst.root = root;
+    ev.inst.cur = root;
+    for &d in &todo {
+        let _ = ev.own_decl(d);
+    }
+    // Declarations outside the unit, evaluated because it read them, are
+    // reported where they are, by the evaluation of their arena; so are
+    // those of an instance of a subprogram, whose generics its
+    // instantiation reports and whose parameters have no value here.
+    let issues = if base.is_some() || shape.subprogram.is_none() {
+        std::mem::take(&mut ev.issues)
+    } else {
+        Vec::new()
+    };
+    let decls = (0..n)
+        .map(|i| {
+            let d = DeclId(i as u32);
+            match &ev.own {
+                Own::Lazy(slots) => match slots.get(i) {
+                    Some(Slot::Done(v)) => v.clone(),
+                    _ if todo.contains(&d) => DeclVal::Deferred(Why::Cycle),
+                    _ => DeclVal::None,
+                },
+                Own::Done(v) => v.decls.get(i).cloned().unwrap_or_default(),
+            }
+        })
+        .collect();
+    Arc::new(ArenaValues {
+        decls,
+        global_subtypes: std::mem::take(&mut ev.global_subtypes),
+        issues,
+        shapes: Vec::new(),
+        effects: std::mem::take(&mut ev.effects),
+    })
+}
+
+fn values_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _site: Container,
+    _arena: Arena,
+) -> Arc<ArenaValues> {
+    Arc::default()
+}
+
+/// An instance an evaluator has met.
+pub(crate) struct Scope {
+    pub site: Container,
+    pub info: Arc<InstanceInfo>,
+}
+
+impl Scope {
+    fn shape(&self) -> Option<&Shape> {
+        self.info.shape.as_ref()
+    }
+}
+
+/// The instances an evaluator has met, by id: 0 is no instance.
+#[derive(Default)]
+pub(crate) struct Scopes {
+    list: Vec<Rc<Scope>>,
+    ids: FastMap<Container, u32>,
+    /// The instance the code being evaluated belongs to.
+    pub cur: u32,
+    /// The instance whose declarations the evaluator's own arena holds.
+    pub root: u32,
+    /// What is known of types under each instance.
+    pub(super) types: FastMap<(u32, Ty), R<Arc<super::direct::TypeInfo>>>,
+}
+
+impl Scopes {
+    pub(crate) fn register(&mut self, site: Container, info: Arc<InstanceInfo>) -> u32 {
+        self.list.push(Rc::new(Scope {
+            site: site.clone(),
+            info,
+        }));
+        let id = self.list.len() as u32;
+        self.ids.insert(site, id);
+        id
+    }
+
+    pub(crate) fn get(&self, id: u32) -> Option<Rc<Scope>> {
+        id.checked_sub(1)
+            .and_then(|i| self.list.get(i as usize))
+            .cloned()
+    }
+
+    /// Whether what `k` denotes depends on the current instance: it is a
+    /// declaration of its uninstantiated unit, or one seen through an
+    /// interface package or package instance declared there.
+    pub(crate) fn depends_cur(&self, k: &DeclKey) -> bool {
+        if self.cur == 0 {
+            return false;
+        }
+        match &k.instance {
+            None => self.inside_cur(k),
+            Some(j) => matches!(&j.container, Container::Decl(c) if self.inside_cur(c)),
+        }
+    }
+
+    /// Whether `k` is a declaration of the current instance's
+    /// uninstantiated unit, seen through no instance.
+    pub(crate) fn inside_cur(&self, k: &DeclKey) -> bool {
+        self.cur != 0
+            && self
+                .list
+                .get(self.cur as usize - 1)
+                .and_then(|s| s.shape())
+                .is_some_and(|s| s.inside(k))
+    }
+}
+
+/// What a call of a subprogram runs under instances: the subprogram whose
+/// body runs and the instance it belongs to, and the declaration whose
+/// parameter defaults apply, with its instance (LRM 6.5.6.2).
+#[derive(Debug, Clone)]
+pub(super) struct Target {
+    pub body: DeclKey,
+    pub bscope: u32,
+    pub formal: DeclKey,
+    pub fscope: u32,
+}
+
+impl Ev<'_> {
+    /// The id of the instance `site`, registered on first use; None when
+    /// evaluation does not follow its instantiation.
+    pub(crate) fn scope_id(&mut self, site: &Container) -> Option<u32> {
+        if let Some(&id) = self.inst.ids.get(site) {
+            return Some(id);
+        }
+        let info = instance_info(self.db, self.project, site.clone());
+        info.shape.as_ref()?;
+        Some(self.inst.register(site.clone(), info))
+    }
+
+    /// `c` as the current instance sees it: an interface package of the
+    /// instance denotes its actual (LRM 6.5.5), and a package instance
+    /// declared in the uninstantiated package is seen through the
+    /// instance.
+    fn map_container(&self, c: &Container) -> Container {
+        let Container::Decl(ck) = c else {
+            return c.clone();
+        };
+        if !self.inst.inside_cur(ck) {
+            return c.clone();
+        }
+        let Some(sc) = self.inst.get(self.inst.cur) else {
+            return c.clone();
+        };
+        if let Some((_, a)) = sc.info.packages.iter().find(|(k, _)| k == ck) {
+            return a.clone();
+        }
+        let Some(shape) = sc.shape() else {
+            return c.clone();
+        };
+        Container::Decl(DeclKey {
+            instance: Some(shape.inst.clone()),
+            ..ck.clone()
+        })
+    }
+
+    /// The instance a declaration belongs to as the code being evaluated
+    /// names it, with the declaration in the uninstantiated unit; None for
+    /// a declaration of no instance.
+    pub(super) fn scoped(&mut self, key: &DeclKey) -> Option<(u32, DeclKey)> {
+        if let Some(j) = &key.instance {
+            let c = self.map_container(&j.container);
+            let s = self.scope_id(&c)?;
+            return Some((s, key.uninstantiated()));
+        }
+        if self.inst.inside_cur(key) {
+            return Some((self.inst.cur, key.clone()));
+        }
+        None
+    }
+
+    /// The declaration `k` of the uninstantiated unit of instance `s`, as
+    /// that instance has it.
+    pub(super) fn instance_decl(&mut self, s: u32, k: &DeclKey) -> DeclVal {
+        let Some(sc) = self.inst.get(s) else {
+            return DeclVal::Deferred(Why::Instance);
+        };
+        let (file, ast, key) = crate::infer::split(k.arena);
+        let table = table_query(self.db, file, ast, key);
+        let Some(d) = table.find(k) else {
+            return DeclVal::Deferred(Why::Typing);
+        };
+        if s == self.inst.root && k.arena == self.root_arena() {
+            return self.own_decl(d);
+        }
+        let values = instance_values(self.db, self.project, sc.site.clone(), k.arena);
+        if values.global_subtypes.get(d.0 as usize) == Some(&true) {
+            self.global = true;
+        }
+        values
+            .decls
+            .get(d.0 as usize)
+            .cloned()
+            .unwrap_or(DeclVal::Deferred(Why::Generic))
+    }
+
+    /// Give the declaration `d` of the evaluator's own arena its value.
+    pub(super) fn set_own(&mut self, d: DeclId, v: DeclVal) {
+        if let Own::Lazy(slots) = &mut self.own
+            && let Some(s) = slots.get_mut(d.0 as usize)
+        {
+            *s = Slot::Done(v);
+        }
+    }
+
+    /// What a type of the current instance's uninstantiated unit is in
+    /// that instance: a generic type is the subtype of its actual (LRM
+    /// 6.5.3), named where the instantiation is; another type is the
+    /// type of the same declaration in the instance (LRM 4.9).
+    pub(super) fn scoped_info(&mut self, ty: &Ty) -> R<Arc<super::direct::TypeInfo>> {
+        let s = self.inst.cur;
+        if let Some(i) = self.inst.types.get(&(s, ty.clone())) {
+            return i.clone();
+        }
+        let Ty::Decl(k) = ty else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let Some(sc) = self.inst.get(s) else {
+            return Err(Stop::NotStatic(Why::Typing));
+        };
+        let r = if let Some(j) = &k.instance {
+            // A type seen through an interface package or a package
+            // instance declared in the unit.
+            let c = self.map_container(&j.container);
+            let lifted = Ty::Decl(DeclKey {
+                instance: Some(Arc::new(Instance {
+                    container: c,
+                    depth: j.depth,
+                })),
+                ..k.clone()
+            });
+            let saved = std::mem::replace(&mut self.inst.cur, 0);
+            let r = self.info(&lifted);
+            self.inst.cur = saved;
+            r
+        } else if matches!(decl_kind(self.db, k), Some(DeclKind::InterfaceType)) {
+            match ty::instance_types(self.db, self.project, sc.site.clone()).actual(k) {
+                Some(ty::Actual::Type(a)) => {
+                    let base = a.base.clone();
+                    let outer = match &sc.info.outer {
+                        Some(o) => self.scope_id(o).unwrap_or(0),
+                        None => 0,
+                    };
+                    let saved = std::mem::replace(&mut self.inst.cur, outer);
+                    let r = self.info(&base);
+                    self.inst.cur = saved;
+                    r
+                }
+                _ => Err(Stop::NotStatic(Why::Generic)),
+            }
+        } else {
+            match sc.shape() {
+                Some(shape) => {
+                    let lifted = Ty::Decl(DeclKey {
+                        instance: Some(shape.inst.clone()),
+                        ..k.clone()
+                    });
+                    self.info(&lifted)
+                }
+                None => Err(Stop::NotStatic(Why::Generic)),
+            }
+        };
+        self.inst.types.insert((s, ty.clone()), r.clone());
+        r
+    }
+
+    /// A generic type seen through an instance: the subtype of its actual.
+    pub(super) fn instance_type_info(
+        &mut self,
+        k: &DeclKey,
+    ) -> Option<R<Arc<super::direct::TypeInfo>>> {
+        if !matches!(decl_kind(self.db, k), Some(DeclKind::InterfaceType)) {
+            return None;
+        }
+        let (s, base) = self.scoped(k)?;
+        let saved = std::mem::replace(&mut self.inst.cur, s);
+        let r = self.scoped_info(&Ty::Decl(base));
+        self.inst.cur = saved;
+        Some(r)
+    }
+
+    /// What a call of `key` runs, where the code being evaluated names it.
+    pub(super) fn target(&mut self, key: &DeclKey) -> R<Target> {
+        let plain = |k: &DeclKey, s: u32| Target {
+            body: k.clone(),
+            bscope: s,
+            formal: k.clone(),
+            fscope: s,
+        };
+        let Some((s, k)) = self.scoped(key) else {
+            match decl_kind(self.db, key) {
+                // An instance of a subprogram runs the body of its
+                // uninstantiated subprogram, with the parameters and
+                // defaults of that subprogram (LRM 4.4).
+                Some(DeclKind::Subprogram {
+                    form: SubprogramForm::Instance,
+                    ..
+                }) => {
+                    let s = self
+                        .scope_id(&Container::Decl(key.clone()))
+                        .ok_or(Stop::NotStatic(Why::Instance))?;
+                    let u = self
+                        .inst
+                        .get(s)
+                        .and_then(|sc| sc.shape().and_then(|x| x.subprogram.clone()))
+                        .ok_or(Stop::NotStatic(Why::Instance))?;
+                    return Ok(plain(&u, s));
+                }
+                // A generic subprogram or an uninstantiated subprogram
+                // outside an instance denotes no subprogram yet.
+                Some(DeclKind::InterfaceSubprogram { .. })
+                | Some(DeclKind::Subprogram { generic: true, .. }) => {
+                    return Err(Stop::NotStatic(Why::Generic));
+                }
+                _ => {}
+            }
+            // A subprogram declared in a body belongs to the instance of
+            // the body that declares it.
+            let s = if matches!(key.arena, Arena::Body(_)) {
+                self.inst.cur
+            } else {
+                0
+            };
+            return Ok(plain(key, s));
+        };
+        let sc = self.inst.get(s).ok_or(Stop::NotStatic(Why::Instance))?;
+        // A generic subprogram denotes the subprogram associated with it,
+        // named where the instantiation is; the defaults of its parameters
+        // are those of the generic (LRM 6.5.6.2).
+        if matches!(
+            decl_kind(self.db, &k),
+            Some(DeclKind::InterfaceSubprogram { .. })
+        ) {
+            let Some((_, ov)) = sc.info.subprograms.iter().find(|(f, _)| *f == k) else {
+                return Err(Stop::NotStatic(Why::Generic));
+            };
+            let Overload::Decl(a) = ov.clone() else {
+                return Err(Stop::NotStatic(Why::Generic));
+            };
+            let outer = match &sc.info.outer {
+                Some(o) => self.scope_id(o).unwrap_or(0),
+                None => 0,
+            };
+            let saved = std::mem::replace(&mut self.inst.cur, outer);
+            let t = self.target(&a);
+            self.inst.cur = saved;
+            let mut t = t?;
+            t.formal = k;
+            t.fscope = s;
+            return Ok(t);
+        }
+        match decl_kind(self.db, &k) {
+            // An instance of a subprogram declared in the package.
+            Some(DeclKind::Subprogram {
+                form: SubprogramForm::Instance,
+                ..
+            }) => {
+                let lifted = DeclKey {
+                    instance: sc.shape().map(|x| x.inst.clone()),
+                    ..k.clone()
+                };
+                let s2 = self
+                    .scope_id(&Container::Decl(lifted))
+                    .ok_or(Stop::NotStatic(Why::Instance))?;
+                let u = self
+                    .inst
+                    .get(s2)
+                    .and_then(|x| x.shape().and_then(|y| y.subprogram.clone()))
+                    .ok_or(Stop::NotStatic(Why::Instance))?;
+                Ok(plain(&u, s2))
+            }
+            _ => Ok(plain(&k, s)),
+        }
+    }
+
+    /// The predefined operation a generic subprogram denotes, when the
+    /// actual associated with it is one (LRM 6.5.6.2, 6.5.7.2).
+    pub(super) fn implicit_actual(&mut self, key: &DeclKey) -> Option<(Ty, u32)> {
+        if self.inst.cur == 0 && key.instance.is_none() {
+            return None;
+        }
+        let (s, k) = self.scoped(key)?;
+        let sc = self.inst.get(s)?;
+        match sc.info.subprograms.iter().find(|(f, _)| *f == k) {
+            Some((_, Overload::Implicit(t, i))) => Some((t.clone(), *i)),
+            _ => None,
+        }
+    }
+}
+
+impl Ev<'_> {
+    /// A call of a generic subprogram whose actual is a predefined
+    /// operation: the operation applied to the values of the actuals (LRM
+    /// 6.5.6.2). None for any other call.
+    pub(super) fn implicit_generic(
+        &mut self,
+        e: ExprId,
+        key: &DeclKey,
+        actuals: &[crate::ir::Actual],
+    ) -> R<Option<super::Value>> {
+        let Some((ty, i)) = self.implicit_actual(key) else {
+            return Ok(None);
+        };
+        let mut args = Vec::with_capacity(actuals.len());
+        for a in actuals {
+            match a {
+                crate::ir::Actual::Value(x) => args.push(self.expr_in(*x, None)?),
+                _ => return Err(Stop::NotStatic(Why::Generic)),
+            }
+        }
+        // The operation is that of the type named where the instantiation
+        // is.
+        let outer = match self.scoped(key).and_then(|(s, _)| self.inst.get(s)) {
+            Some(sc) => match sc.info.outer.clone() {
+                Some(o) => self.scope_id(&o).unwrap_or(0),
+                None => 0,
+            },
+            None => 0,
+        };
+        let saved = std::mem::replace(&mut self.inst.cur, outer);
+        let r = self.apply_implicit(e, &ty, i, args);
+        self.inst.cur = saved;
+        r.map(Some)
+    }
+}
+
+/// The subprogram body of `t.body`: that of an uninstantiated subprogram
+/// too, which [`crate::ir::callee`] leaves alone outside an instance.
+pub(super) fn body_of(
+    db: &dyn Db,
+    project: Project,
+    t: &Target,
+) -> Result<hir::BodyId, crate::ir::Gap> {
+    if matches!(
+        decl_kind(db, &t.body),
+        Some(DeclKind::Subprogram { generic: true, .. })
+    ) {
+        return crate::ir::subprogram_body_query(db, project, t.body.clone())
+            .ok_or(crate::ir::Gap::Call);
+    }
+    crate::ir::callee(db, project, &t.body)
+}
+
+/// Whether the unit of `u` is a package instance.
+#[cfg(test)]
+pub(crate) fn is_package_instance(db: &dyn Db, u: crate::index::UnitSource) -> bool {
+    crate::resolve::unit_id(db, u)
+        .is_some_and(|i| i.kind == crate::index::UnitKind::PackageInstance)
+}
+
+/// Whether `sub` is fully constrained (LRM 5.1).
+fn closed(sub: &super::subtype::Sub) -> bool {
+    use super::subtype::Sub;
+    match sub {
+        Sub::Array(a) => a.bounds.is_some() && closed(&a.element),
+        Sub::Record(r) => r.fields.iter().all(|(_, s)| closed(s)),
+        _ => true,
+    }
+}
+
+/// Whether two types are the same declaration, seen through the same
+/// instance or not. The values of the declarations of an instance carry
+/// the types of the uninstantiated unit, and the code of the
+/// uninstantiated unit names them so, while code outside it names them
+/// through the instance (LRM 4.9); typing has matched the two already.
+pub(crate) fn same_ty(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Decl(x), Ty::Decl(y)) => {
+            x.name == y.name
+                && x.arena == y.arena
+                && x.which == y.which
+                && x.region == y.region
+                && (x.instance.is_none() || y.instance.is_none() || x.instance == y.instance)
+        }
+        _ => a == b,
+    }
+}
+
+impl Ev<'_> {
+    /// `'INSTANCE_NAME` or `'PATH_NAME` of `prefix` when it names a library
+    /// package or package instance: the package based path of LRM 16.2.5,
+    /// `:library:package:`, which holds no local item name for a package.
+    /// Within an instance of a library package the name of the
+    /// uninstantiated package denotes the instance (LRM 4.9).
+    pub(super) fn package_path(&mut self, prefix: ExprId) -> Option<String> {
+        let Some(Res::Def(Def::Unit(u))) = self.cx.res_of(prefix) else {
+            return None;
+        };
+        let mut unit = *u;
+        if let Some(sc) = self.inst.get(self.inst.cur)
+            && let Container::Unit(site) = &sc.site
+            && let Some(shape) = sc.shape()
+            && shape.spec == Arena::Unit(unit)
+            && shape.prefix.is_empty()
+        {
+            unit = *site;
+        }
+        let id = crate::resolve::unit_id(self.db, unit)?;
+        if !matches!(
+            id.kind,
+            crate::index::UnitKind::Package | crate::index::UnitKind::PackageInstance
+        ) {
+            return None;
+        }
+        Some(format!(":{}:{}:", id.library, id.primary))
+    }
+}
