@@ -15,8 +15,12 @@
 //! bound by a configuration specification or by default (7.3.1, 7.3.3)
 //! to one, or unbound; a block statement elaborates its header, its
 //! declarations and its statements (14.5.2); and a generate statement
-//! is replaced by the blocks it represents (14.5.3). Configuration
-//! instances, processes and drivers belong to later slices; each is shown
+//! is replaced by the blocks it represents (14.5.3); a process, or a
+//! statement equivalent to one, elaborates its declarative part and has
+//! a driver for each scalar of the longest static prefix of each target
+//! it assigns (14.5.5, 14.7.2). A signal that is not resolved has at most
+//! one source, a driver or a port of an instance or block (6.4.2.3).
+//! External names and PSL directives belong to later slices; each is shown
 //! as a pending item, without a diagnostic.
 //!
 //! Values come from the evaluator in the environment of the instance
@@ -40,12 +44,15 @@
 mod block;
 mod component;
 mod config;
+mod drivers;
 mod generate;
 mod header;
+mod process;
 mod show;
 
 pub use block::elab_block_query;
 pub use config::configuration_rejected_query;
+pub use process::{process_shape_query, shapes_query};
 
 use crate::base::{Diagnostic, Name, Span};
 use crate::db::{Db, Project};
@@ -139,6 +146,11 @@ pub mod code {
     /// are not fully bound, not all bound to one design entity, or bound to
     /// another architecture than the one it names (LRM 3.4.2, 3.4.3).
     pub const NOT_FULLY_BOUND: &str = "DT0457";
+    /// A scalar of a signal or port that is not resolved there with more
+    /// than one source: drivers of processes, or ports of mode out, inout,
+    /// buffer or linkage of the instances and blocks it is associated with
+    /// (LRM 6.4.2.3, 14.7.2).
+    pub const MULTIPLE_SOURCES: &str = "DT0458";
 }
 
 /// How an architecture is chosen for an entity named without one, where
@@ -199,6 +211,11 @@ pub struct ElabMetrics {
     pub blocks: usize,
     /// Component instances bound to no design entity.
     pub unbound: usize,
+    /// Process statements and statements equivalent to them.
+    pub processes: usize,
+    /// The drivers of the processes: per process, each signal or part of
+    /// one it drives.
+    pub drivers: usize,
     /// Items left to later slices, by kind.
     pub pending: std::collections::BTreeMap<&'static str, usize>,
     pub diagnostics: usize,
@@ -338,7 +355,9 @@ impl ElabIssue {
                         source: at.unit().file.id(db),
                         range: s..e,
                     },
-                    if self.severity == Severity::Warning
+                    if self.code == code::MULTIPLE_SOURCES {
+                        "another source"
+                    } else if self.severity == Severity::Warning
                         || crate::base::strict::row(self.code).is_some()
                     {
                         "reported here"

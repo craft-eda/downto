@@ -6,6 +6,8 @@
 -- which only gives the initial contents of its drivers (6.5.2); so the ok_
 -- instances report nothing, although some of their defaults lie outside
 -- the port's subtype.
+-- Instances that share an unresolved actual through ports of mode out,
+-- inout, buffer or linkage are its sources, which DT0458 reports (6.4.2.3).
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal s3 : bit_vector(2 downto 0)
@@ -43,6 +45,8 @@
 -- CHECK-NEXT:     port d : in bit_vector(2 downto 0)
 -- CHECK-NEXT:     port o : out integer range 0 to 3
 -- CHECK-NEXT: t.vhd:96..102: error[DT0401]: value of length 4 does not match the length 3 of bit_vector (in instance :top:bad_open)
+-- CHECK-NEXT: t.vhd:508..528: error[DT0458]: signal n has two sources, instance ok_expr and instance ok_signal, and is not resolved (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:712..784: note: another source
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is

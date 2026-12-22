@@ -12,8 +12,10 @@ use crate::elab::ElabReport;
 ///   signal s : bit_vector(3 downto 0)
 ///   u0: work.leaf(a)
 ///     generic w : natural = 4
-///   c0: pending component
-///   2 processes: pending
+///   c0: pending psl
+///   _p1: assignment
+///     sensitivity d
+///     drives s
 /// ```
 pub fn elab(report: &ElabReport) -> String {
     let mut out = String::new();

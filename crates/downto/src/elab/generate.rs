@@ -185,7 +185,8 @@ impl Elab<'_> {
             } else {
                 self.for_block_conf(label, &confs, v, &index, &mut reported, issues)
             };
-            let region = self.generated_block(region, stmts, env, conf, out);
+            let rel = format!("{}:{}({index})", self.rel, super::walk::segment(label));
+            let region = self.generated_block(region, stmts, env, conf, rel, out);
             blocks.push(Generated {
                 index: Some(index),
                 alternative: None,
@@ -210,6 +211,7 @@ impl Elab<'_> {
     /// (14.5.3).
     fn alternative(
         &mut self,
+        statement: &Name,
         what: &'static str,
         position: usize,
         region: RegionId,
@@ -221,7 +223,8 @@ impl Elab<'_> {
         }
         let env = self.copy_env();
         let label = self.alternative_label(region);
-        let region = self.generated_block(region, stmts, env, conf, Region::default());
+        let rel = format!("{}:{}", self.rel, super::walk::segment(statement));
+        let region = self.generated_block(region, stmts, env, conf, rel, Region::default());
         ChildKind::Generate {
             what,
             blocks: vec![Generated {
@@ -274,7 +277,7 @@ impl Elab<'_> {
             match holds {
                 Ok(true) => {
                     let conf = self.if_conf(label, alternatives, Some(i), issues);
-                    return self.alternative("if", i + 1, *region, stmts, conf);
+                    return self.alternative(label, "if", i + 1, *region, stmts, conf);
                 }
                 Ok(false) => {}
                 Err(s) => return Self::unknown(s),
@@ -433,7 +436,7 @@ impl Elab<'_> {
                     .collect();
                 let conf = self.alternative_conf(label, true, &labels, Some(i), issues);
                 let (_, region, stmts) = &alternatives[i];
-                self.alternative("case", i + 1, *region, stmts, conf)
+                self.alternative(label, "case", i + 1, *region, stmts, conf)
             }
             // Every value the expression can have is given by a choice
             // (11.8), so a value that none gives is an error whether or not

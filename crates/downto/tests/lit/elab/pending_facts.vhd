@@ -8,6 +8,8 @@
 -- CHECK-NEXT: instance :top:f0 leaf(a)
 -- CHECK-NEXT: pending :top:c generate
 -- CHECK-NEXT: port :top:f0 d in
+-- CHECK-NEXT: process :top:check
+-- CHECK-NEXT: process :top:p0
 -- CHECK-NEXT: scope :top
 -- CHECK-NEXT: scope :top:f0
 -- CHECK-NEXT: signal :top s

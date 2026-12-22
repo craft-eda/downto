@@ -6,6 +6,8 @@
 -- (DT0437, long_slice). An unconstrained port takes its index ranges from
 -- its actual, a slice keeping its own (5.3.2.2 e 3). Defaults are in
 -- diag_port_default.vhd.
+-- Instances that share an unresolved actual through ports of mode out,
+-- inout, buffer or linkage are its sources, which DT0458 reports (6.4.2.3).
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal s4 : bit_vector(3 downto 0)
@@ -53,6 +55,10 @@
 -- CHECK-NEXT:     port q : out bit_vector(3 downto 0)
 -- CHECK-NEXT:     port e : in bit_vector(3 downto 0)
 -- CHECK-NEXT:     port r : in bit_vector(0 to 0)
+-- CHECK-NEXT: t.vhd:345..367: error[DT0458]: signal s4 has two sources, instance ok_whole and instance bad_in, and is not resolved (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:517..580: note: another source
+-- CHECK-NEXT: t.vhd:383..405: error[DT0458]: signal s3 has two sources, instance bad_out and instance ok_slice, and is not resolved (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:650..764: note: another source
 -- CHECK-NEXT: t.vhd:558..560: error[DT0433]: the actual of port d lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_in)
 -- CHECK-NEXT: t.vhd:634..636: error[DT0433]: the actual of port q lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_out)
 -- CHECK-NEXT: t.vhd:828..830: warning[DT0437]: port d has fewer elements than its actual: 3 elements in the port and 4 in its actual; index 0 of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:long_slice)

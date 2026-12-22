@@ -155,6 +155,22 @@ impl<'a> Elab<'a> {
         let Some(locals) = self.locals(&comp, name, generic_map, port_map, issues) else {
             return ChildKind::Failed;
         };
+        // The number of scalars of each local port, which bounds the part
+        // of its actual it is associated with (LRM 6.5.7.1).
+        self.local_sizes = Some(
+            locals
+                .ports
+                .iter()
+                .map(|l| {
+                    let size = l
+                        .port
+                        .as_ref()
+                        .and_then(|r| r.as_ref().ok())
+                        .and_then(crate::eval::scalars);
+                    (l.key.clone(), size)
+                })
+                .collect(),
+        );
         let primary = match self.specification(label, &comp, region, issues) {
             Ok(s) => s,
             Err(()) => return ChildKind::Failed,
@@ -831,6 +847,7 @@ impl<'a> Elab<'a> {
             with_actuals = l;
             &with_actuals
         };
+        self.bound_ports = Some(bound_locals(&ports));
         self.bind_entity(
             entity,
             architecture.as_ref(),
@@ -933,6 +950,7 @@ impl<'a> Elab<'a> {
         let generics = by_name(&fg, &locals.generics);
         let ports = by_name(&fp, &locals.ports);
         let carena = self.carena;
+        self.bound_ports = Some(bound_locals(&ports));
         self.bind_entity(
             entity,
             None,
@@ -1157,6 +1175,18 @@ fn ports_of(slots: Vec<Slot>) -> Vec<Slot> {
         .map(|s| match s {
             Slot::Whole(_) => Slot::Parts,
             s => s,
+        })
+        .collect()
+}
+
+/// For each port of a bound entity, the local port of the component it
+/// is associated with as a whole, if any.
+fn bound_locals(ports: &[Slot]) -> Vec<Option<usize>> {
+    ports
+        .iter()
+        .map(|s| match s {
+            Slot::Local(i) => Some(*i),
+            _ => None,
         })
         .collect()
 }

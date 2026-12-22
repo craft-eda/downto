@@ -181,6 +181,8 @@ impl Default for Database {
                 .ingredient::<crate::eval::instance_values_query>()
                 .ingredient::<crate::elab::elab_block_query>()
                 .ingredient::<crate::elab::configuration_rejected_query>()
+                .ingredient::<crate::elab::shapes_query>()
+                .ingredient::<crate::elab::process_shape_query>()
                 .build(),
             executions: Arc::default(),
             steps: Arc::default(),

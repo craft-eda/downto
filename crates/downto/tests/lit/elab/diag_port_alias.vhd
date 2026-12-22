@@ -4,6 +4,8 @@
 -- the indication leaves them open. It is checked like the signal (14.3.5,
 -- DT0433, DT0436) and gives an unconstrained port its index ranges (5.3.2.2
 -- e 3), also through an alias of an alias or a slice of an alias.
+-- Instances that share an unresolved actual through ports of mode out,
+-- inout, buffer or linkage are its sources, which DT0458 reports (6.4.2.3).
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal s5 : bit_vector(4 downto 0)
@@ -34,6 +36,10 @@
 -- CHECK-NEXT:     port o : out bit_vector(3 downto 0)
 -- CHECK-NEXT:     port u : in bit_vector(4 downto 0)
 -- CHECK-NEXT:     port i : in integer range 0 to 7
+-- CHECK-NEXT: t.vhd:296..318: error[DT0458]: signal s5(2 downto 1) has two sources, instance ok_alias and instance bad_out, and is not resolved (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:786..841: note: another source
+-- CHECK-NEXT: t.vhd:334..356: error[DT0458]: signal s4 has two sources, instance ok_slice and instance bad_in, and is not resolved (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:720..783: note: another source
 -- CHECK-NEXT: t.vhd:761..763: error[DT0433]: the actual of port v lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_in)
 -- CHECK-NEXT: t.vhd:828..830: error[DT0433]: the actual of port o lacks elements of the port: 4 elements in the port and 3 in its actual (LRM 14.3.5) (in instance :top:bad_out)
 -- CHECK-NEXT: t.vhd:907..909: error[DT0436]: the actual's subtype integer is incompatible with the subtype integer range 0 to 7 of in port i (LRM 14.3.5, 5.2.1) (in instance :top:bad_scalar)

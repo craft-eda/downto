@@ -64,6 +64,89 @@ struct Visit {
     note: String,
     /// Whether an error was reported on the instance's association.
     faulty: bool,
+    /// The declared signals each port of the instance is associated with,
+    /// through the ports of the instances above it, by port name.
+    up: Rc<Ups>,
+}
+
+/// The declared signals the ports of an instance are associated with.
+type Ups = FastMap<Name, Vec<Target>>;
+
+/// The scalars `flo..fhi` of a port are the scalars from `alo` of the
+/// signal `name` declared in the region at `path`, of subtype `sub`.
+#[derive(Debug, Clone)]
+struct Target {
+    path: Rc<str>,
+    name: Name,
+    sub: Option<crate::eval::Sub>,
+    flo: u64,
+    fhi: u64,
+    alo: u64,
+}
+
+/// The instance whose block is being walked.
+struct InstCx<'b> {
+    path: &'b str,
+    roots: &'b [super::drivers::Root],
+    up: &'b Ups,
+}
+
+impl InstCx<'_> {
+    /// The declared signals the scalars `lo..hi` of root `root` of the
+    /// block are, following the ports of blocks and of the instance to the
+    /// signals they are associated with; `orig` is the scalar `lo` stands
+    /// for in the caller's numbering.
+    fn resolve(&self, root: u32, lo: u64, hi: u64, orig: u64, out: &mut Vec<Target>, depth: u32) {
+        let Some(r) = self.roots.get(root as usize) else {
+            return;
+        };
+        if depth > 256 || lo >= hi {
+            return;
+        }
+        if !r.up.is_empty() {
+            for l in &r.up {
+                let (a, b) = (lo.max(l.flo), hi.min(l.fhi));
+                if a < b {
+                    self.resolve(
+                        l.root,
+                        l.alo + (a - l.flo),
+                        l.alo + (b - l.flo),
+                        orig + (a - lo),
+                        out,
+                        depth + 1,
+                    );
+                }
+            }
+            return;
+        }
+        if r.port
+            && let Some(ts) = self.up.get(&r.name)
+            && !ts.is_empty()
+        {
+            for t in ts {
+                let (a, b) = (lo.max(t.flo), hi.min(t.fhi));
+                if a < b {
+                    out.push(Target {
+                        path: t.path.clone(),
+                        name: t.name.clone(),
+                        sub: t.sub.clone(),
+                        flo: orig + (a - lo),
+                        fhi: orig + (b - lo),
+                        alo: t.alo + (a - t.flo),
+                    });
+                }
+            }
+            return;
+        }
+        out.push(Target {
+            path: Rc::from(format!("{}{}", self.path, r.rel)),
+            name: r.name.clone(),
+            sub: r.sub.clone(),
+            flo: orig,
+            fhi: orig + (hi - lo),
+            alo: lo,
+        });
+    }
 }
 
 /// A path element: a basic identifier in lower case, an extended one as
@@ -195,6 +278,7 @@ impl<'a> Walk<'a> {
             ),
             note,
             faulty: false,
+            up: Rc::default(),
         });
         Ok(())
     }
@@ -301,7 +385,7 @@ impl<'a> Walk<'a> {
                 .generics
                 .iter()
                 .any(|(_, g)| matches!(g, Generic::Value(Err(Stop::Failed))));
-            if failed && (!b.region.children.is_empty() || b.region.processes > 0) {
+            if failed && (!b.region.children.is_empty() || !b.region.processes.is_empty()) {
                 self.lines.push(Line {
                     depth: v.depth + 1,
                     text: "statements: not elaborated, a generic has no value".to_owned(),
@@ -312,7 +396,7 @@ impl<'a> Walk<'a> {
             // block is elaborated from the formals alone, and what lies
             // beneath it would only repeat that error or, in a recursive
             // design, never end.
-            if v.faulty && (!b.region.children.is_empty() || b.region.processes > 0) {
+            if v.faulty && (!b.region.children.is_empty() || !b.region.processes.is_empty()) {
                 self.lines.push(Line {
                     depth: v.depth + 1,
                     text: "statements: not elaborated, its association has an error".to_owned(),
@@ -321,12 +405,18 @@ impl<'a> Walk<'a> {
             }
             let carena = Arena::Body(BodyId::Concurrent(v.header.arch));
             let mut next = Vec::new();
+            let inst = InstCx {
+                path: &v.path,
+                roots: &b.roots,
+                up: &v.up,
+            };
             self.children(
                 &b.region,
                 &v.path,
                 v.depth + 1,
                 v.level + 1,
                 carena,
+                &inst,
                 &mut next,
             );
             stack.extend(next.into_iter().rev());
@@ -351,6 +441,7 @@ impl<'a> Walk<'a> {
                     "signal"
                 }
                 ItemKind::Constant => "constant",
+                ItemKind::Variable => "variable",
             };
             out.push(Work::Line(depth, format!("{word} {name} {}", it.text)));
             match it.kind {
@@ -365,7 +456,7 @@ impl<'a> Walk<'a> {
                     }
                 }
                 ItemKind::Signal => self.facts.push(format!("signal {path} {name}")),
-                ItemKind::Guard | ItemKind::Constant => {}
+                ItemKind::Guard | ItemKind::Constant | ItemKind::Variable => {}
             }
             if let Some(bounds) = &it.bounds {
                 self.facts.push(format!("bounds {path} {name} {bounds}"));
@@ -376,6 +467,7 @@ impl<'a> Walk<'a> {
     /// The children of the block at `path`, whose lines are at `depth`, in
     /// an instance at depth `level` below the root: their lines and
     /// facts, and the instances to visit, in order, appended to `out`.
+    #[allow(clippy::too_many_arguments)]
     fn children(
         &mut self,
         r: &Region,
@@ -383,6 +475,7 @@ impl<'a> Walk<'a> {
         depth: usize,
         level: usize,
         carena: Arena,
+        inst: &InstCx<'_>,
         out: &mut Vec<Work>,
     ) {
         for c in &r.children {
@@ -437,6 +530,7 @@ impl<'a> Walk<'a> {
                         unit,
                         note,
                         faulty: c.issues.iter().any(|i| i.severity == Severity::Error),
+                        up: Rc::new(child_up(inst, header, &c.up)),
                     })));
                 }
                 ChildKind::Unbound { component } => {
@@ -455,7 +549,7 @@ impl<'a> Walk<'a> {
                     }
                     out.push(Work::Line(depth, format!("{label}: block")));
                     self.issues(&cpath, &inner.issues);
-                    self.block(inner, &cpath, depth + 1, level, carena, out);
+                    self.block(inner, &cpath, depth + 1, level, carena, inst, out);
                 }
                 ChildKind::Generate { what, blocks } => {
                     if blocks.is_empty() {
@@ -503,7 +597,7 @@ impl<'a> Walk<'a> {
                             .filter(|i| seen.insert((*i).clone()))
                             .collect();
                         self.issues(&gpath, fresh);
-                        self.block(&g.region, &gpath, depth + 1, level, carena, out);
+                        self.block(&g.region, &gpath, depth + 1, level, carena, inst, out);
                     }
                     self.shared.insert(key, seen);
                 }
@@ -519,17 +613,93 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        if r.processes > 0 {
-            out.push(Work::Line(
-                depth,
-                format!("processes: {} pending", r.processes),
-            ));
-            *self.metrics.pending.entry("process").or_default() += r.processes;
+        self.processes(r, path, depth, inst, out);
+    }
+
+    /// The processes of a block, after its children: each with its
+    /// sensitivity set, the constants and variables of its declarative
+    /// part and the signals it drives; the facts of each and of its drivers
+    /// on the declared signals its ports lead to.
+    fn processes(
+        &mut self,
+        r: &Region,
+        path: &str,
+        depth: usize,
+        inst: &InstCx<'_>,
+        out: &mut Vec<Work>,
+    ) {
+        if r.processes.is_empty() {
+            return;
+        }
+        let show = super::show::Show::new(self.db, self.project);
+        for p in &r.processes {
+            self.metrics.processes += 1;
+            let label = segment(&p.label);
+            let ppath = format!("{path}:{label}");
+            self.facts.push(format!("process {ppath}"));
+            let postponed = if p.postponed { "postponed " } else { "" };
+            out.push(Work::Line(depth, format!("{label}: {postponed}{}", p.word)));
+            if let Some((all, names)) = &p.sensitivity {
+                let names = names.join(", ");
+                out.push(Work::Line(
+                    depth + 1,
+                    if *all {
+                        format!("sensitivity all: {names}")
+                    } else {
+                        format!("sensitivity {names}")
+                    },
+                ));
+            }
+            for it in &p.items {
+                let word = match it.kind {
+                    ItemKind::Variable => "variable",
+                    _ => "constant",
+                };
+                out.push(Work::Line(
+                    depth + 1,
+                    format!("{word} {} {}", segment(&it.name), it.text),
+                ));
+            }
+            for d in &p.drives {
+                self.metrics.drivers += 1;
+                let Some(root) = inst.roots.get(d.root as usize) else {
+                    continue;
+                };
+                let name = segment(&root.name);
+                let parts = match &root.sub {
+                    Some(s) => super::drivers::parts(&show, s, d.lo, d.hi),
+                    None => vec![String::new()],
+                };
+                for part in parts {
+                    out.push(Work::Line(depth + 1, format!("drives {name}{part}")));
+                }
+                let mut targets = Vec::new();
+                inst.resolve(d.root, d.lo, d.hi, 0, &mut targets, 0);
+                for t in targets {
+                    let parts = match &t.sub {
+                        Some(s) => super::drivers::parts(&show, s, t.alo, t.alo + (t.fhi - t.flo)),
+                        None => vec![String::new()],
+                    };
+                    for part in parts {
+                        let part = if part.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {part}")
+                        };
+                        self.facts.push(format!(
+                            "driver {} {} {ppath}{part}",
+                            t.path,
+                            segment(&t.name)
+                        ));
+                    }
+                }
+            }
         }
     }
 
     /// A block statement or a block a generate statement represents; the
     /// caller reports the block's own issues.
+    #[allow(clippy::too_many_arguments)]
     fn block(
         &mut self,
         r: &Region,
@@ -537,12 +707,13 @@ impl<'a> Walk<'a> {
         depth: usize,
         level: usize,
         carena: Arena,
+        inst: &InstCx<'_>,
         out: &mut Vec<Work>,
     ) {
         self.metrics.blocks += 1;
         self.facts.push(format!("scope {path}"));
         self.items(r, path, depth, out);
-        self.children(r, path, depth, level, carena, out);
+        self.children(r, path, depth, level, carena, inst, out);
     }
 
     fn instance(&mut self, v: &Visit, b: &Block) {
@@ -597,4 +768,34 @@ impl<'a> Walk<'a> {
             metrics: self.metrics,
         }
     }
+}
+
+/// The declared signals each port of a design entity instance is
+/// associated with as a whole, from the links of its instance statement.
+fn child_up(
+    inst: &InstCx<'_>,
+    header: &Header,
+    links: &[(Name, Vec<super::drivers::Link>)],
+) -> Ups {
+    let mut up = Ups::default();
+    for (port, ls) in links {
+        let Some(size) = header
+            .ports
+            .iter()
+            .find(|(k, _)| k.name == *port)
+            .and_then(|(_, s)| s.as_ref().ok())
+            .and_then(crate::eval::scalars)
+        else {
+            continue;
+        };
+        let mut targets = Vec::new();
+        for l in ls {
+            let hi = l.fhi.min(size);
+            if l.flo < hi {
+                inst.resolve(l.root, l.alo, l.alo + (hi - l.flo), l.flo, &mut targets, 0);
+            }
+        }
+        up.insert(port.clone(), targets);
+    }
+    up
 }
