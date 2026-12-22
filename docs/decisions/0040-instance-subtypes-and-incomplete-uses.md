@@ -1,4 +1,4 @@
-# 0039 • Formal subtypes of concurrent instances and early uses of incomplete types
+# 0040 • Formal subtypes of concurrent instances and early uses of incomplete types
 
 Context: the generic map of a package or subprogram instantiation judged an aggregate with `others` against the subtype the formal has in the instance (0038). The generic and port maps of entity instances, component instances and blocks did not. They replaced a generic type by the base type of its actual only, so they skipped a formal of a generic type, or of a type of a generic package, and the port of such a type left open. Separately, typing reported a type declared by an incomplete type declaration before its full declaration only where it was the type mark of a subtype indication. `a'length` in a range, a qualified expression, a conversion or an alias before the full declaration was accepted.
 
