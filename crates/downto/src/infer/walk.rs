@@ -40,6 +40,7 @@ impl Engine<'_> {
             self.declaration(d, &data, &t);
         }
         self.declaration_rules(tree);
+        self.configuration_rules(tree);
         self.prot_rules(tree, types);
     }
 

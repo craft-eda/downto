@@ -1,7 +1,8 @@
 //! Elaboration of a design hierarchy (LRM 1076-2008 clause 14): the root
 //! design entity, the generics and ports of each instance with their
-//! values and subtypes, the declarations of each instance, and direct
-//! entity instantiations, recursively.
+//! values and subtypes, the declarations of each instance, its block
+//! statements and the blocks its generate statements represent, and its
+//! direct entity instances and bound component instances, recursively.
 //!
 //! The root is the block equivalent to its design entity (LRM 14.2). Each
 //! instance is elaborated in the order of 14.3 to 14.5: its generics, in
@@ -9,11 +10,14 @@
 //! at the root, or its default (14.3.3); its ports, with the index ranges
 //! of an unconstrained port from its actual (5.3.2.2 e, 14.3.5); the
 //! declarative part of the entity, then of the architecture (11.7.3,
-//! 14.4); then the statement part, where each direct entity instantiation
-//! is the block of its design entity (11.7.3, 14.5.4). Generate
-//! statements, block statements, component and configuration instances,
-//! processes and drivers belong to later slices; each is shown as a
-//! pending item, without a diagnostic.
+//! 14.4); then the statement part (14.5): a direct entity instance is the
+//! block of its design entity (11.7.3, 14.5.4); a component instance is
+//! bound by a configuration specification or by default (7.3.1, 7.3.3)
+//! to one, or unbound; a block statement elaborates its header, its
+//! declarations and its statements (14.5.2); and a generate statement
+//! is replaced by the blocks it represents (14.5.3). Configuration
+//! instances, processes and drivers belong to later slices; each is shown
+//! as a pending item, without a diagnostic.
 //!
 //! Values come from the evaluator in the environment of the instance
 //! ([`crate::eval::Env`]): a declaration whose static value waits for a
@@ -26,12 +30,16 @@
 //! ([`block::elab_block_query`]). Two instances with equal headers share
 //! its result, and the walk that builds the hierarchy gives each its own
 //! path, so every instance has its own identity in the dump and in its
-//! diagnostics. No value an instance computes in this slice depends on its
-//! path: `'PATH_NAME`, `'INSTANCE_NAME` and external names are not
-//! evaluated. An edit to one architecture runs the query again only for
-//! the headers of that architecture, and for the instances whose headers
-//! it changes.
+//! diagnostics. The same query elaborates the block statements and the
+//! generated blocks of the design entity, each block's environment inside
+//! that of the block around it. No value an instance computes in this
+//! slice depends on its path: `'PATH_NAME`, `'INSTANCE_NAME` and external
+//! names are not evaluated. An edit to one architecture runs the query
+//! again only for the headers of that architecture, and for the instances
+//! whose headers it changes.
 mod block;
+mod component;
+mod generate;
 mod header;
 mod show;
 
@@ -40,7 +48,6 @@ pub use block::elab_block_query;
 use crate::base::{Diagnostic, Name, Span};
 use crate::db::{Db, Project};
 use crate::eval::{self, Severity};
-use crate::hir::ExprId;
 use crate::index::{self, Expect, UnitKind, UnitLookup, UnitSource};
 use crate::resolve::Arena;
 use crate::validate::EvalReport;
@@ -72,6 +79,43 @@ pub mod code {
     pub const DEPTH: &str = "DT0434";
     /// The hierarchy has more instances than the limit.
     pub const INSTANCES: &str = "DT0435";
+    /// A value of the subtype or type of the expression of a case generate
+    /// statement that no choice gives, or the value of the expression when
+    /// no choice gives it (LRM 11.8).
+    pub const CHOICE_MISSING: &str = "DT0438";
+    /// A value that more than one choice of a case generate statement
+    /// gives (LRM 11.8).
+    pub const CHOICE_TWICE: &str = "DT0439";
+    /// A choice of a case generate statement whose value is not of the
+    /// subtype or type the choices must cover (LRM 11.8).
+    pub const CHOICE_OUTSIDE: &str = "DT0440";
+    /// Choices of a case generate statement over arrays of characters of
+    /// different lengths, or an expression of another length (LRM 11.8).
+    pub const CHOICE_LENGTH: &str = "DT0441";
+    /// A local of a component without a formal of the same simple name in
+    /// the entity of the binding, which has formals of that kind (LRM
+    /// 7.3.3).
+    pub const NO_FORMAL: &str = "DT0442";
+    /// A local of a component and the formal of the same simple name of
+    /// another kind or type, or a local port of a mode that cannot be the
+    /// formal port's actual (LRM 7.3.3, 6.5.6.3).
+    pub const LOCAL_MISMATCH: &str = "DT0443";
+    /// A formal of a design entity bound to a component instance left
+    /// without an actual: a generic constant without a default, a port of
+    /// mode in without a default, another port of an unconstrained subtype,
+    /// a generic type or package, or a generic subprogram without a default
+    /// (LRM 6.5.6.2, 6.5.6.3).
+    pub const UNASSOCIATED: &str = "DT0444";
+    /// A configuration specification that binds an instance a
+    /// configuration specification before it binds already (LRM 7.3.1).
+    pub const BOUND_TWICE: &str = "DT0445";
+    /// A local generic or port of a component left unconnected because the
+    /// bound entity has no formal of that kind, so the binding has no
+    /// default map aspect of that kind (LRM 7.3.3): a warning.
+    pub const LOCAL_UNCONNECTED: &str = "DT0446";
+    /// The closing report of the limit reports withheld beyond the most
+    /// one elaboration makes.
+    pub const WITHHELD: &str = "DT0447";
 }
 
 /// How an architecture is chosen for an entity named without one, where
@@ -128,6 +172,10 @@ pub struct ElabMetrics {
     pub unknown_generics: usize,
     pub ports: usize,
     pub signals: usize,
+    /// Block statements and blocks generate statements represent.
+    pub blocks: usize,
+    /// Component instances bound to no design entity.
+    pub unbound: usize,
     /// Items left to later slices, by kind.
     pub pending: std::collections::BTreeMap<&'static str, usize>,
     pub diagnostics: usize,
@@ -210,12 +258,12 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     Ok(out)
 }
 
-/// One offset-free diagnostic of elaboration, at an expression of an
-/// arena.
+/// One offset-free diagnostic of elaboration, at an expression or a
+/// statement of an arena.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ElabIssue {
     pub arena: Arena,
-    pub expr: ExprId,
+    pub at: eval::Loc,
     pub code: &'static str,
     pub severity: Severity,
     pub message: String,
@@ -227,7 +275,7 @@ impl ElabIssue {
     pub(crate) fn of(arena: Arena, i: eval::Issue) -> Self {
         Self {
             arena,
-            expr: i.expr,
+            at: eval::Loc::Expr(i.expr),
             code: i.code,
             severity: i.severity,
             message: i.message,
@@ -239,7 +287,11 @@ impl ElabIssue {
     fn diagnostic(&self, db: &dyn Db, path: &str) -> (Arc<str>, Diagnostic) {
         let map = source_map(db, self.arena);
         let unit = self.arena.unit();
-        let range = map.expr_node(self.expr).map_or(0..0, |(s, e, _)| s..e);
+        let node = match self.at {
+            eval::Loc::Expr(x) => map.expr_node(x),
+            eval::Loc::Stmt(s) => map.stmt_node(s),
+        };
+        let range = node.map_or(0..0, |(s, e, _)| s..e);
         let mut d = Diagnostic::error(
             self.code,
             Span {

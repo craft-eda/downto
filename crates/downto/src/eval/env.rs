@@ -30,6 +30,43 @@ pub(crate) struct Env {
     /// The subtype each object alias of a signal views its object with
     /// (LRM 6.6.2 c), for an alias named as a port actual.
     pub(crate) aliases: FastMap<DeclKey, Sub>,
+    /// The environment of the enclosing block, consulted after this one:
+    /// a block nested in another shares its environment instead of
+    /// copying it.
+    pub(crate) parent: Option<Rc<Env>>,
+}
+
+impl Env {
+    /// An empty environment inside `parent`.
+    pub(crate) fn inside(parent: Rc<Env>) -> Self {
+        Self {
+            parent: Some(parent),
+            ..Self::default()
+        }
+    }
+
+    /// The value of declaration `key`, here or in an enclosing block.
+    pub(crate) fn decl(&self, key: &DeclKey) -> Option<&DeclVal> {
+        let mut env = self;
+        loop {
+            if let Some(v) = env.decls.get(key) {
+                return Some(v);
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
+
+    /// The subtype of the object alias `key`, here or in an enclosing
+    /// block.
+    pub(crate) fn alias(&self, key: &DeclKey) -> Option<&Sub> {
+        let mut env = self;
+        loop {
+            if let Some(s) = env.aliases.get(key) {
+                return Some(s);
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
 }
 
 /// The subtype `view` with each index range it leaves open taken from the
@@ -246,63 +283,79 @@ impl<'a> Ev<'a> {
     /// signal or port, an element or a slice of one. An expression has the
     /// subtype of its value, given by [`Ev::convert_to`] instead.
     pub(crate) fn actual_sub(&mut self, e: ExprId) -> R<Option<Sub>> {
+        self.object_sub(e, false)
+    }
+
+    /// The subtype of the object a name `e` denotes: a constant, a signal,
+    /// a variable or an alias, an element or a slice of one, with or
+    /// without parentheses; by LRM 6.4.1 each subelement and each slice of
+    /// an object is an object too. Any other expression has none here.
+    pub(crate) fn name_sub(&mut self, e: ExprId) -> R<Option<Sub>> {
+        self.object_sub(e, true)
+    }
+
+    /// [`Ev::actual_sub`], or [`Ev::name_sub`] with `constants`.
+    fn object_sub(&mut self, e: ExprId, constants: bool) -> R<Option<Sub>> {
         let via = match self.fact(e) {
             Some(t) => t.via.clone(),
             None => return Err(self.untyped(e)),
         };
         match (self.expr(e), via) {
-            (Expr::Paren(x), _) => self.actual_sub(x),
+            (Expr::Paren(x), _) => self.object_sub(x, constants),
             (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {
                 let Some(k) = self.decl_of(e) else {
                     return Ok(None);
                 };
-                if let Some(s) = self.env.as_ref().and_then(|env| env.aliases.get(&k)) {
+                if let Some(s) = self.env.as_ref().and_then(|env| env.alias(&k)) {
                     return Ok(Some(s.clone()));
                 }
                 // A constant is an expression, whose value is checked.
                 match self.decl_val(&k) {
                     DeclVal::Object(s) => s.map(Some),
+                    DeclVal::Constant(c) if constants => c.map(|c| Some(c.sub)),
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
                     _ => Ok(None),
                 }
             }
             (Expr::Selected { prefix, suffix, .. }, Via::Element(name)) => {
                 let _ = suffix;
-                match self.actual_sub(prefix)? {
+                match self.object_sub(prefix, constants)? {
                     Some(Sub::Record(r)) => Ok(r.field(&name).map(|i| r.fields[i].1.clone())),
                     _ => Ok(None),
                 }
             }
             // Each index value must belong to the prefix's index range
             // (LRM 8.4).
-            (Expr::Apply { prefix, args }, Via::Index) => match self.actual_sub(prefix)? {
-                Some(Sub::Array(a)) if args.len() == a.index.len() => {
-                    if let Some(dims) = &a.bounds {
-                        for (i, (arg, b)) in args.iter().zip(dims.clone()).enumerate() {
-                            let crate::hir::Actual::Expr(x) = arg.actual else {
-                                continue;
-                            };
-                            let v = match self.expr_in(x, None) {
-                                Ok(v) => v.int(),
-                                Err(Stop::Failed) => return Err(Stop::Failed),
-                                Err(_) => None,
-                            };
-                            if let Some(v) = v
-                                && !b.contains(v)
-                            {
-                                return self.index_fault(prefix, x, i, v, b);
+            (Expr::Apply { prefix, args }, Via::Index) => {
+                match self.object_sub(prefix, constants)? {
+                    Some(Sub::Array(a)) if args.len() == a.index.len() => {
+                        if let Some(dims) = &a.bounds {
+                            for (i, (arg, b)) in args.iter().zip(dims.clone()).enumerate() {
+                                let crate::hir::Actual::Expr(x) = arg.actual else {
+                                    continue;
+                                };
+                                let v = match self.expr_in(x, None) {
+                                    Ok(v) => v.int(),
+                                    Err(Stop::Failed) => return Err(Stop::Failed),
+                                    Err(_) => None,
+                                };
+                                if let Some(v) = v
+                                    && !b.contains(v)
+                                {
+                                    return self.index_fault(prefix, x, i, v, b);
+                                }
                             }
                         }
+                        Ok(Some(a.element.clone()))
                     }
-                    Ok(Some(a.element.clone()))
+                    _ => Ok(None),
                 }
-                _ => Ok(None),
-            },
+            }
             // A slice has the bounds of its discrete range, which must
             // have the prefix's direction and, unless null, lie in its
             // index range (LRM 8.5).
             (Expr::Apply { prefix, args }, Via::Slice) => {
-                let Some(Sub::Array(a)) = self.actual_sub(prefix)? else {
+                let Some(Sub::Array(a)) = self.object_sub(prefix, constants)? else {
                     return Ok(None);
                 };
                 let [arg] = args.as_slice() else {
@@ -327,5 +380,91 @@ impl<'a> Ev<'a> {
     /// Whether typing typed `e`; an actual it deferred has no value here.
     pub(crate) fn is_typed(&self, e: ExprId) -> bool {
         self.fact(e).is_some()
+    }
+}
+
+/// The value of one choice of a case generate statement: a value, or a
+/// discrete range standing for each of its values (LRM 11.8).
+#[derive(Debug, Clone)]
+pub(crate) enum GenChoice {
+    Value(Value),
+    Range(super::subtype::Range),
+}
+
+impl Ev<'_> {
+    /// Forget the elaborated values of `decls`, the declarations of a block
+    /// that a generate statement represents, so that each is evaluated again
+    /// in the environment of the next block it represents (LRM 14.5.3). They
+    /// are evaluated here, not deferred as static evaluation defers them.
+    pub(crate) fn forget(&mut self, decls: &[DeclId]) {
+        if let Own::Lazy(slots) = &mut self.own {
+            for d in decls {
+                if let Some(s) = slots.get_mut(d.0 as usize) {
+                    *s = Slot::Todo;
+                }
+            }
+        }
+        for d in decls {
+            if let Some(c) = self.conditional.get_mut(d.0 as usize) {
+                *c = None;
+            }
+        }
+    }
+
+    /// Replace the environment: that of the block being elaborated.
+    pub(crate) fn set_env(&mut self, env: Rc<Env>) {
+        self.replace_env(Some(env));
+    }
+
+    /// A discrete range as a scalar subtype of the type of its bounds, as a
+    /// generate parameter specification gives it (LRM 11.8, 14.5.3).
+    pub(crate) fn discrete_range(&mut self, e: ExprId) -> R<super::subtype::Scalar> {
+        self.discrete(e)
+    }
+
+    /// The value of a choice of a case generate alternative.
+    pub(crate) fn generate_choice(&mut self, x: ExprId) -> R<GenChoice> {
+        Ok(match self.choice(x)? {
+            super::aggregate::ChoiceVal::Value(v) => GenChoice::Value(v),
+            super::aggregate::ChoiceVal::Range(r) => GenChoice::Range(r),
+        })
+    }
+
+    /// The scalar subtype of type `ty` that is its whole base range, with
+    /// the class of its values (LRM 5.2.1).
+    pub(crate) fn base_scalar(&mut self, ty: &crate::ty::Ty) -> R<super::subtype::Scalar> {
+        let info = self.info(ty)?;
+        let kind = info.kind.ok_or(Stop::NotStatic(Why::Typing))?;
+        Ok(super::subtype::Scalar {
+            name: None,
+            ty: ty.clone(),
+            kind,
+            range: super::subtype::Range::ints(info.base.0, super::value::Dir::To, info.base.1),
+        })
+    }
+
+    /// The first subtype of type `ty`: its range for a scalar type.
+    pub(crate) fn first_subtype(&mut self, ty: &crate::ty::Ty) -> R<Sub> {
+        self.info(ty)?
+            .first
+            .clone()
+            .ok_or(Stop::NotStatic(Why::Typing))
+    }
+
+    /// The type typing gave expression `e`.
+    pub(crate) fn type_of(&self, e: ExprId) -> Option<crate::ty::Ty> {
+        self.fact(e).map(|t| t.ty.clone())
+    }
+
+    /// The expression `e` of the evaluator's arena.
+    pub(crate) fn expr_of(&self, e: ExprId) -> Expr {
+        self.expr(e)
+    }
+}
+
+impl Ev<'_> {
+    /// How typing took expression `e`: as a value, a call, a conversion.
+    pub(crate) fn fact_via(&self, e: ExprId) -> Option<Via> {
+        self.fact(e).map(|t| t.via.clone())
     }
 }

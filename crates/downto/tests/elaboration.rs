@@ -2,7 +2,7 @@
 //! reject-corpus gate of the elab stage, the reuse of elaborated instances
 //! across edits, and the cost of elaboration in instances and ports.
 use downto::SourceId;
-use downto::api::{ArchDefault, ElabMetrics, ElabReport, ElabRequest, Session};
+use downto::api::{ArchDefault, ElabMetrics, ElabReport, ElabRequest, Session, Severity};
 use std::time::Instant;
 
 mod common;
@@ -121,7 +121,10 @@ fn corpus_tops_elaborate_cleanly() {
 /// The elab-stage reject cases elaboration diagnoses on their defect line:
 /// a generic value or an initial value outside its subtype, or of the
 /// wrong length, at the association or declaration that has it (LRM
-/// 14.3.3.2, 14.4.2.5).
+/// 14.3.3.2, 14.4.2.5), also in a generated block; an index outside its
+/// range in a generated block; a component whose local generics or ports
+/// the default binding cannot associate (LRM 7.3.3); and a binding to an
+/// architecture that does not exist (LRM 7.3.2.2).
 const ELAB_CAUGHT: &[&str] = &[
     "elab-range-violation-fifo-depth",
     "elab-range-violation-pwm-period",
@@ -130,13 +133,26 @@ const ELAB_CAUGHT: &[&str] = &[
     "elab-length-mismatch-header-mask",
     "elab-length-mismatch-record-field",
     "elab-length-mismatch-generic-default-vector",
+    "elab-range-violation-fir-taps",
+    "elab-range-violation-tree-split",
+    "elab-range-violation-chain-overrun",
+    "elab-range-violation-mux-split",
+    "elab-length-mismatch-lane-slice",
+    "misbound-component-instance-architecture",
+    "misbound-component-specification-architecture",
+    "misbound-component-default-generic",
+    "misbound-component-port-name",
+    "misbound-component-port-type",
+    "misbound-component-extra-generic",
+    "misbound-component-generic-type",
 ];
 
-/// The elab-stage reject cases whose defect is a generic value that is
-/// itself of its subtype, and whose error shows where the instance uses
-/// it: elaboration reports it at the elaborated declaration or association
-/// that fails, in the instance (DT-05), not on the defect line. Each entry
-/// is the case and the file and line of that report.
+/// The elab-stage reject cases whose defect is a value that is itself of
+/// its subtype, or a declaration a binding reads, and whose error shows
+/// where an instance uses it: elaboration reports it at the elaborated
+/// declaration or association that fails, in the instance (DT-05), not on
+/// the defect line. Each entry is the case and the file and line of that
+/// report.
 const ELAB_AT_USE: &[(&str, &str, usize)] = &[
     (
         "elab-assertion-failure-pow2-depth",
@@ -208,18 +224,75 @@ const ELAB_AT_USE: &[(&str, &str, usize)] = &[
         "elab-length-mismatch/crc_poly.vhd",
         18,
     ),
+    (
+        "elab-assertion-failure-generate-check",
+        "elab-assertion-failure/generate_check.vhd",
+        20,
+    ),
+    (
+        "elab-assertion-failure-fir-component",
+        "elab-assertion-failure/fir_component.vhd",
+        20,
+    ),
+    (
+        "elab-range-violation-ping-depth",
+        "elab-range-violation/ping_depth.vhd",
+        20,
+    ),
+    (
+        "elab-range-violation-shrink-step",
+        "elab-range-violation/shrink_step.vhd",
+        35,
+    ),
+    (
+        "elab-length-mismatch-prefix-level",
+        "elab-length-mismatch/prefix_level.vhd",
+        22,
+    ),
+    // The defect is a port missing from the entity; the binding reports
+    // it at the component's local port that has no formal (LRM 7.3.3).
+    (
+        "misbound-component-extra-port",
+        "misbound-component/extra_port.vhd",
+        54,
+    ),
+];
+
+/// Warnings an elab case is expected to get away from its defect line, its
+/// recorded sites and its use line: the case, the file, the line, the code
+/// and how many. The table is exact: a warning not listed fails the gate,
+/// and so does an entry whose count is not met. In both cases here the
+/// defect shrinks a port below its actual, whose extra elements are left
+/// unconnected (DT0437).
+const ELAB_WARNINGS: &[(&str, &str, usize, &str, usize)] = &[
+    (
+        "elab-range-violation-tree-split",
+        "elab-range-violation/tree_split.vhd",
+        25,
+        "DT0437",
+        3,
+    ),
+    (
+        "elab-range-violation-mux-split",
+        "elab-range-violation/mux_split.vhd",
+        25,
+        "DT0437",
+        3,
+    ),
 ];
 
 /// The elab stage gate on the reject corpus. Every case of
 /// [`ELAB_CAUGHT`] is rejected on its defect line or a recorded site, every
 /// case of [`ELAB_AT_USE`] at its listed use, and no other case is; no elab
-/// case gets a diagnostic of evaluation or elaboration on any other line,
-/// and no twin of any stage has a diagnostic. Any other case is left to a
-/// later slice: generate statements, component binding, external names,
-/// drivers, or a function the evaluator does not run.
+/// case gets a diagnostic of evaluation or elaboration on any other line
+/// beyond the warnings of [`ELAB_WARNINGS`], each of which it gets exactly
+/// as often as listed, and no twin of any stage has a diagnostic. Any other case is left to a
+/// later slice: external names, drivers, or a function the evaluator does
+/// not run.
 #[test]
 fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
     let mut wrong = Vec::new();
+    let mut warnings = std::collections::BTreeMap::<(String, String, usize, String), usize>::new();
     let mut noisy = Vec::new();
     let (mut caught, mut at_use, mut pending, mut total) = (Vec::new(), Vec::new(), Vec::new(), 0);
     let run = |r: &mut Reused,
@@ -259,6 +332,14 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
                 hit = true;
             } else if use_line == Some((f.path.as_str(), line)) {
                 used = true;
+            } else if d.severity == Severity::Warning
+                && ELAB_WARNINGS.iter().any(|(n, p, l, c, _)| {
+                    *n == case.name && *p == f.path && *l == line && *c == &*d.code
+                })
+            {
+                *warnings
+                    .entry((case.name.clone(), f.path.clone(), line, d.code.to_string()))
+                    .or_default() += 1;
             } else if d.code.starts_with("DT04") {
                 wrong.push(format!(
                     "{}: {path}:{line}: {}: {}",
@@ -281,6 +362,13 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
             ));
         }
     }
+    for (n, p, l, c, count) in ELAB_WARNINGS {
+        let key = ((*n).to_owned(), (*p).to_owned(), *l, (*c).to_owned());
+        let got = warnings.get(&key).copied().unwrap_or(0);
+        if got != *count {
+            wrong.push(format!("{n}: {p}:{l}: expected {count} {c}, got {got}"));
+        }
+    }
     let all_cases = common::reject::cases();
     let reports = pool::map(&all_cases, |c| c.name.clone(), Reused::new, |r, case| {
         let twin = case.twin()?;
@@ -294,11 +382,12 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
         }
     }
     println!(
-        "elab gate: {} of {total} rejected at the defect line or a recorded site, {} at a use of the defective value; {} wrong, {} noisy twins\ncaught {caught:#?}\nat use {at_use:#?}\nnot yet caught {pending:#?}",
+        "elab gate: {} of {total} rejected at the defect line or a recorded site, {} at a use of the defective value; {} wrong, {} noisy twins, {} expected warnings\ncaught {caught:#?}\nat use {at_use:#?}\nnot yet caught {pending:#?}\nexpected warnings {warnings:#?}",
         caught.len(),
         at_use.len(),
         wrong.len(),
-        noisy.len()
+        noisy.len(),
+        warnings.values().sum::<usize>()
     );
     assert!(
         wrong.is_empty() && noisy.is_empty(),
@@ -306,7 +395,7 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
         wrong.join("\n"),
         noisy.join("\n")
     );
-    assert_eq!((caught.len(), at_use.len(), total), (7, 14, 51));
+    assert_eq!((caught.len(), at_use.len(), total), (19, 20, 51));
 }
 
 const LEAF_A: &str = "entity leaf_a is
@@ -527,4 +616,190 @@ fn elaboration_work_is_linear_in_instances_and_ports() {
     // The two declarative parts start from the generics and ports; none
     // of the bindings before them copies anything.
     assert_eq!((small.3, large.3), (2 * 40, 2 * 80), "{small:?} {large:?}");
+}
+
+/// A root whose for generate statement represents `n` blocks, each with a
+/// constant from the parameter, a signal and an instance whose generic
+/// depends on the parameter's parity, so two headers in all.
+fn generated(n: usize) -> String {
+    format!(
+        "entity leaf is\n  generic (w : positive);\n  port (d : in bit_vector(w - 1 downto 0));\nend entity;\n\
+         architecture a of leaf is\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture a of top is\n  signal s : bit_vector(1 downto 0);\nbegin\n\
+         \x20 g : for i in 0 to {} generate\n    constant w : positive := i mod 2 + 1;\n    signal t : bit;\n  begin\n\
+         \x20   u : entity work.leaf generic map (w => w) port map (d => s(w - 1 downto 0));\n  end generate;\nend architecture;\n",
+        n - 1
+    )
+}
+
+/// `n` levels of for generate statements of two values each, nested, so
+/// 2 + 4 + ... + 2^n blocks, with a constant in each.
+fn nested(n: usize) -> String {
+    let mut src = String::from("entity top is\nend entity;\narchitecture a of top is\nbegin\n");
+    for l in 0..n {
+        src.push_str(&format!(
+            "{}g{l} : for i{l} in 0 to 1 generate\n{}constant c{l} : natural := i{l};\n{}begin\n",
+            "  ".repeat(l + 1),
+            "  ".repeat(l + 2),
+            "  ".repeat(l + 1)
+        ));
+    }
+    for l in (0..n).rev() {
+        src.push_str(&format!("{}end generate;\n", "  ".repeat(l + 1)));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// The work of elaborating a for generate statement grows linearly in the
+/// blocks it represents, up to 100,000 of them, and that of nested
+/// generate statements linearly in their blocks: each block copies the
+/// environment of its statement once, and its instances with equal
+/// headers share one elaboration.
+#[test]
+fn generate_work_is_linear_in_blocks() {
+    let run = |src: &str| {
+        let s = counting(&[("t.vhd", "work", src)]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let steps = s.take_steps();
+        let runs = s.take_executions();
+        let total: usize = steps.values().sum();
+        (
+            report.metrics.blocks,
+            report.metrics.instances,
+            runs.get("elab_block").copied().unwrap_or(0),
+            steps.get("elab environment copy").copied().unwrap_or(0),
+            total,
+        )
+    };
+    let (a, b, c) = (
+        run(&generated(25_000)),
+        run(&generated(50_000)),
+        run(&generated(100_000)),
+    );
+    assert_eq!((a.0, b.0, c.0), (25_000, 50_000, 100_000), "{a:?}");
+    assert_eq!((a.1, c.1), (25_001, 100_001), "{a:?} {c:?}");
+    // The root and the two headers of the leaf.
+    assert_eq!((a.2, c.2), (3, 3), "{a:?} {c:?}");
+    // One environment per block, and equal work for each further 25,000
+    // and 50,000 blocks.
+    assert_eq!(
+        (a.3 - a.0, b.3 - b.0),
+        (c.3 - c.0, c.3 - c.0),
+        "{a:?} {b:?} {c:?}"
+    );
+    assert_eq!(2 * (b.4 - a.4), c.4 - b.4, "{a:?} {b:?} {c:?}");
+    let (x, y, z) = (run(&nested(8)), run(&nested(9)), run(&nested(10)));
+    assert_eq!((x.0, y.0, z.0), (510, 1022, 2046));
+    // One environment per block, whatever its depth, which it shares with
+    // the blocks around it; the rest of the work grows with the source,
+    // by as much for each further level.
+    assert_eq!((x.3, y.3, z.3), (510, 1022, 2046), "{x:?} {y:?} {z:?}");
+    assert_eq!(
+        (y.4 - y.3) - (x.4 - x.3),
+        (z.4 - z.3) - (y.4 - y.3),
+        "{x:?} {y:?} {z:?}"
+    );
+}
+
+/// The limit on instances bounds the work of the query that elaborates a
+/// for generate statement, whatever its range: blocks and the instances in
+/// them count together, and the query stops one beyond the limit, so a
+/// range of 90 values with an instance in each block, under a limit of
+/// 100, generates about half the limit in blocks, not 90, and the walk
+/// reports one DT0435.
+#[test]
+fn the_limit_bounds_the_work_of_a_generate_statement() {
+    let s = counting(&[("t.vhd", "work", &generated(90))]);
+    let mut req = ElabRequest::new("work", "top");
+    req.max_instances = 100;
+    let report = s.elab(&req).expect("root");
+    let codes: Vec<String> = report
+        .diagnostics
+        .iter()
+        .map(|(_, d)| d.code.to_string())
+        .collect();
+    assert_eq!(codes, ["DT0435"], "{:?}", diagnostics(&report));
+    let steps = s.take_steps();
+    let copies = steps.get("elab environment copy").copied().unwrap_or(0);
+    // One for each block the query generates, a block and its instance at
+    // a time up to one beyond the limit, and a few for the root; 98 when
+    // the query counts blocks alone.
+    assert!(copies <= 60, "{copies} environment copies: {steps:?}");
+    assert_eq!(report.metrics.blocks, 50, "{:?}", report.metrics);
+}
+
+const GEN_TOP: &str = "entity top is
+end entity;
+architecture a of top is
+  signal s : bit_vector(3 downto 0);
+begin
+  ga : for i in 0 to 1 generate
+    constant w : positive := 4;
+  begin
+    u : entity work.leaf_a generic map (w => w) port map (d => s(w - 1 downto 0));
+  end generate;
+  gb : if true generate
+    v : entity work.leaf_b generic map (w => 2);
+  end generate;
+end architecture;
+";
+
+/// An edit inside the body of one generate statement elaborates again the
+/// design entity that holds it and the instances whose headers the edit
+/// changes, and reuses the others; an edit inside a generate body of an
+/// instantiated architecture elaborates again only that architecture's
+/// instances.
+#[test]
+fn an_edit_inside_a_generate_body_reelaborates_only_its_dependents() {
+    let leaf_b = LEAF_B.replace(
+        "  constant k : natural := w + 1;\nbegin\n",
+        "  constant k : natural := w + 1;\nbegin\n  g : for j in 1 to w generate\n    constant m : natural := j + 1;\n  begin\n  end generate;\n",
+    );
+    let mut s = session(&[
+        ("a.vhd", "work", LEAF_A),
+        ("b.vhd", "work", &leaf_b),
+        ("top.vhd", "work", GEN_TOP),
+    ]);
+    let req = ElabRequest::new("work", "top");
+    let first = s.elab(&req).expect("root");
+    assert!(diagnostics(&first).is_empty(), "{:?}", diagnostics(&first));
+    let runs = s.take_executions();
+    // top, leaf_a once for both blocks, leaf_b.
+    assert_eq!(runs.get("elab_block").copied(), Some(3), "{runs:?}");
+    // The constant feeding the instance's generic changes: top and the
+    // new header of leaf_a; leaf_b is reused.
+    s.set_file(
+        SourceId(2),
+        "top.vhd",
+        "work",
+        GEN_TOP.replace("constant w : positive := 4;", "constant w : positive := 3;"),
+    );
+    let second = s.elab(&req).expect("root");
+    assert!(
+        diagnostics(&second).is_empty(),
+        "{:?}",
+        diagnostics(&second)
+    );
+    let runs = s.take_executions();
+    assert_eq!(runs.get("elab_block").copied(), Some(2), "{runs:?}");
+    let text = downto::dump::elab(&second);
+    assert!(text.contains("constant k : natural = 6"), "{text}");
+    // An edit inside the generate body of leaf_b: leaf_b alone.
+    s.set_file(
+        SourceId(1),
+        "b.vhd",
+        "work",
+        leaf_b.replace("j + 1", "j + 2"),
+    );
+    let third = s.elab(&req).expect("root");
+    let runs = s.take_executions();
+    assert_eq!(runs.get("elab_block").copied(), Some(1), "{runs:?}");
+    let text = downto::dump::elab(&third);
+    assert!(text.contains("constant m : natural = 4"), "{text}");
 }
