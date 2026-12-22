@@ -173,6 +173,7 @@ impl Default for Database {
                 .ingredient::<crate::ir::ir_body_query>()
                 .ingredient::<crate::eval::arena_values_query>()
                 .ingredient::<crate::eval::real_literals_query>()
+                .ingredient::<crate::elab::elab_block_query>()
                 .build(),
             executions: Arc::default(),
             steps: Arc::default(),
@@ -647,5 +648,19 @@ impl Session {
     /// more through the lowered IR and the interpreter, and compare.
     pub fn eval_lowered(&self, bundled: bool) -> Lowered {
         crate::validate::lowered(&self.db, self.project, bundled)
+    }
+}
+
+pub use crate::elab::{ArchDefault, ElabMetrics, ElabReport, ElabRequest, Line as ElabLine};
+
+impl Session {
+    /// Elaborate the design hierarchy under the root `req` names (LRM
+    /// 14.2): each instance with its generic values, port subtypes,
+    /// declarations and direct entity instantiations, and the diagnostics
+    /// of every stage up to elaboration. An error is a usage error: the
+    /// root is missing, or a host generic names no generic or gives no
+    /// value of its subtype.
+    pub fn elab(&self, req: &ElabRequest) -> Result<ElabReport, String> {
+        crate::elab::report(&self.db, self.project, req)
     }
 }

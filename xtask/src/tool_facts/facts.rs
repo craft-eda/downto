@@ -78,6 +78,13 @@ impl Facts {
             .map(String::as_str)
     }
 
+    /// Remove the facts whose path `drop` selects; returns how many.
+    pub fn remove_paths(&mut self, drop: impl Fn(&str) -> bool) -> usize {
+        let before = self.0.len();
+        self.0.retain(|(_, path, _), _| !drop(path));
+        before - self.0.len()
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }

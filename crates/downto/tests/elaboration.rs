@@ -1,0 +1,518 @@
+//! Native tests of elaboration: the corpus gate over every top, the
+//! reject-corpus gate of the elab stage, the reuse of elaborated instances
+//! across edits, and the cost of elaboration in instances and ports.
+use downto::SourceId;
+use downto::api::{ArchDefault, ElabMetrics, ElabReport, ElabRequest, Session};
+use std::time::Instant;
+
+mod common;
+use common::corpus::designs;
+use common::reject::{Stage, cases_at, line_of};
+
+fn session(files: &[(&str, &str, &str)]) -> Session {
+    let mut s = Session::default();
+    for (i, (path, library, text)) in files.iter().enumerate() {
+        s.set_file(SourceId(i as u32), path, library, *text);
+    }
+    s
+}
+
+fn diagnostics(report: &ElabReport) -> Vec<String> {
+    report
+        .diagnostics
+        .iter()
+        .map(|(path, d)| format!("{path}:{:?}: {}: {}", d.span.range, d.code, d.message))
+        .collect()
+}
+
+fn request(library: &str, unit: &str, generics: &[(String, String)]) -> ElabRequest {
+    let mut req = ElabRequest::new(library, unit);
+    req.generics = generics.to_vec();
+    // The tools analyse the files in manifest order, so the most recently
+    // analysed architecture is the last one in that order (LRM 7.3.3).
+    req.arch_default = ArchDefault::LastInFileOrder;
+    req
+}
+
+fn add(total: &mut ElabMetrics, m: &ElabMetrics) {
+    total.instances += m.instances;
+    total.generics += m.generics;
+    total.unknown_generics += m.unknown_generics;
+    total.ports += m.ports;
+    total.signals += m.signals;
+    total.diagnostics += m.diagnostics;
+    for (k, v) in &m.pending {
+        *total.pending.entry(k).or_default() += v;
+    }
+}
+
+/// Every top and run line of the corpus elaborates with no diagnostic of
+/// any stage, down to the constructs of later slices, which are pending.
+/// Prints the counts per top and in total, and the time elaboration took.
+#[test]
+fn corpus_tops_elaborate_cleanly() {
+    let mut total = ElabMetrics::default();
+    let mut failures = Vec::new();
+    let mut table = String::new();
+    let mut tops = 0;
+    let mut without_pending = 0;
+    let mut elapsed = std::time::Duration::ZERO;
+    for design in &designs() {
+        let files: Vec<(&str, &str, &str)> = design
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+            .collect();
+        let s = session(&files);
+        // Evaluate first, so the time below is elaboration's alone.
+        let _ = s.eval(false);
+        for (n, top) in design.tops.iter().enumerate() {
+            tops += 1;
+            let start = Instant::now();
+            let report = s.elab(&request(&top.library, &top.unit, &top.generics));
+            elapsed += start.elapsed();
+            let report = match report {
+                Ok(r) => r,
+                Err(e) => {
+                    failures.push(format!("{} {}: {e}", design.name, n + 1));
+                    continue;
+                }
+            };
+            let m = &report.metrics;
+            if m.pending.keys().all(|k| *k == "process") {
+                without_pending += 1;
+            }
+            add(&mut total, m);
+            table.push_str(&format!(
+                "{} {} instances {} generics {} unknown {} ports {} signals {} pending {:?}\n",
+                design.name,
+                n + 1,
+                m.instances,
+                m.generics,
+                m.unknown_generics,
+                m.ports,
+                m.signals,
+                m.pending
+            ));
+            let all = diagnostics(&report);
+            if !all.is_empty() {
+                failures.push(format!("{} {}: {all:#?}", design.name, n + 1));
+            }
+        }
+    }
+    println!(
+        "{table}TOTAL {tops} tops ({without_pending} without pending blocks or instances): instances {} generics {} unknown {} ports {} signals {} pending {:?}\nelab time {:.3}s",
+        total.instances,
+        total.generics,
+        total.unknown_generics,
+        total.ports,
+        total.signals,
+        total.pending,
+        elapsed.as_secs_f64()
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(tops, 438);
+}
+
+/// The elab-stage reject cases elaboration diagnoses on their defect line:
+/// a generic value or an initial value outside its subtype, or of the
+/// wrong length, at the association or declaration that has it (LRM
+/// 14.3.3.2, 14.4.2.5).
+const ELAB_CAUGHT: &[&str] = &[
+    "elab-range-violation-fifo-depth",
+    "elab-range-violation-pwm-period",
+    "elab-range-violation-settle-time",
+    "elab-length-mismatch-reset-image",
+    "elab-length-mismatch-header-mask",
+    "elab-length-mismatch-record-field",
+    "elab-length-mismatch-generic-default-vector",
+];
+
+/// The elab-stage reject cases whose defect is a generic value that is
+/// itself of its subtype, and whose error shows where the instance uses
+/// it: elaboration reports it at the elaborated declaration or association
+/// that fails, in the instance (DT-05), not on the defect line. Each entry
+/// is the case and the file and line of that report.
+const ELAB_AT_USE: &[(&str, &str, usize)] = &[
+    (
+        "elab-assertion-failure-pow2-depth",
+        "elab-assertion-failure/pow2_depth.vhd",
+        27,
+    ),
+    (
+        "elab-assertion-failure-baud-tolerance",
+        "elab-assertion-failure/baud_tolerance.vhd",
+        21,
+    ),
+    (
+        "elab-assertion-failure-port-bound-check",
+        "elab-assertion-failure/port_bound_check.vhd",
+        28,
+    ),
+    (
+        "elab-assertion-failure-config-table",
+        "elab-assertion-failure/config_table.vhd",
+        35,
+    ),
+    (
+        "elab-evaluation-error-table-overrun",
+        "elab-evaluation-error/table_overrun.vhd",
+        28,
+    ),
+    (
+        "elab-evaluation-error-generic-divide",
+        "elab-evaluation-error/generic_divide.vhd",
+        17,
+    ),
+    (
+        "elab-evaluation-error-loop-overflow",
+        "elab-evaluation-error/loop_overflow.vhd",
+        18,
+    ),
+    (
+        "elab-evaluation-error-slice-overrun",
+        "elab-evaluation-error/slice_overrun.vhd",
+        29,
+    ),
+    (
+        "elab-evaluation-error-real-to-integer",
+        "elab-evaluation-error/real_to_integer.vhd",
+        19,
+    ),
+    (
+        "elab-range-violation-mux-default",
+        "elab-range-violation/mux_default.vhd",
+        18,
+    ),
+    (
+        "elab-range-violation-mode-val",
+        "elab-range-violation/mode_val.vhd",
+        19,
+    ),
+    (
+        "elab-length-mismatch-port-width",
+        "elab-length-mismatch/port_width.vhd",
+        41,
+    ),
+    (
+        "elab-length-mismatch-crc-poly",
+        "elab-length-mismatch/crc_poly.vhd",
+        18,
+    ),
+];
+
+/// The elab stage gate on the reject corpus. Every case of
+/// [`ELAB_CAUGHT`] is rejected on its defect line or a recorded site, every
+/// case of [`ELAB_AT_USE`] at its listed use, and no other case is; no elab
+/// case gets a diagnostic of evaluation or elaboration on any other line,
+/// and no twin of any stage has a diagnostic. Any other case is left to a
+/// later slice: generate statements, component binding, external names,
+/// drivers, or a function the evaluator does not run.
+#[test]
+fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
+    let mut wrong = Vec::new();
+    let mut noisy = Vec::new();
+    let (mut caught, mut at_use, mut pending, mut total) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    let run = |case_files: &[downto_testdata::File],
+               top: &Option<downto_testdata::Top>|
+     -> Option<ElabReport> {
+        let files: Vec<(&str, &str, &str)> = case_files
+            .iter()
+            .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+            .collect();
+        let top = top.as_ref()?;
+        session(&files)
+            .elab(&request(&top.library, &top.unit, &top.generics))
+            .ok()
+    };
+    for case in cases_at(Stage::Elab) {
+        total += 1;
+        let Some(report) = run(&case.files, &case.top) else {
+            wrong.push(format!("{}: the root does not elaborate", case.name));
+            continue;
+        };
+        let lines: Vec<(&str, usize)> =
+            std::iter::once((case.defect_path.as_str(), case.defect_line))
+                .chain(case.sites.iter().map(|(p, l)| (p.as_str(), *l)))
+                .collect();
+        let use_line = ELAB_AT_USE
+            .iter()
+            .find(|(n, ..)| *n == case.name)
+            .map(|(_, p, l)| (*p, *l));
+        let (mut hit, mut used) = (false, false);
+        for (path, d) in &report.diagnostics {
+            let Some(f) = case.files.iter().find(|f| f.path == path.as_ref()) else {
+                continue;
+            };
+            let line = line_of(&f.text, d.span.range.start);
+            if lines.contains(&(f.path.as_str(), line)) {
+                hit = true;
+            } else if use_line == Some((f.path.as_str(), line)) {
+                used = true;
+            } else if d.code.starts_with("DT04") {
+                wrong.push(format!(
+                    "{}: {path}:{line}: {}: {}",
+                    case.name, d.code, d.message
+                ));
+            }
+        }
+        let listed = ELAB_CAUGHT.contains(&case.name.as_str());
+        match (hit, used) {
+            (true, _) => caught.push(case.name.clone()),
+            (false, true) => at_use.push(case.name.clone()),
+            (false, false) => pending.push(case.name.clone()),
+        }
+        if listed != hit || use_line.is_some() != (used && !hit) {
+            wrong.push(format!(
+                "{}: listed {listed} at-use {} but reported at defect {hit} at use {used}: {:?}",
+                case.name,
+                use_line.is_some(),
+                diagnostics(&report)
+            ));
+        }
+    }
+    for case in common::reject::cases() {
+        if let Some(twin) = case.twin()
+            && let Some(report) = run(&twin.files, &case.top)
+        {
+            let all = diagnostics(&report);
+            if !all.is_empty() {
+                noisy.push(format!("{}: {all:?}", case.name));
+            }
+        }
+    }
+    println!(
+        "elab gate: {} of {total} rejected at the defect line or a recorded site, {} at a use of the defective value; {} wrong, {} noisy twins\ncaught {caught:#?}\nat use {at_use:#?}\nnot yet caught {pending:#?}",
+        caught.len(),
+        at_use.len(),
+        wrong.len(),
+        noisy.len()
+    );
+    assert!(
+        wrong.is_empty() && noisy.is_empty(),
+        "wrong:\n{}\ntwins:\n{}",
+        wrong.join("\n"),
+        noisy.join("\n")
+    );
+    assert_eq!((caught.len(), at_use.len(), total), (7, 13, 51));
+}
+
+const LEAF_A: &str = "entity leaf_a is
+  generic (w : positive := 4);
+  port (d : in bit_vector(w - 1 downto 0));
+end entity;
+architecture a of leaf_a is
+  constant k : natural := w * 2;
+begin
+end architecture;
+";
+
+const LEAF_B: &str = "entity leaf_b is
+  generic (w : positive := 4);
+end entity;
+architecture a of leaf_b is
+  constant k : natural := w + 1;
+begin
+end architecture;
+";
+
+const TOP: &str = "entity top is
+end entity;
+architecture a of top is
+  signal s : bit_vector(3 downto 0);
+begin
+  a0 : entity work.leaf_a port map (d => s);
+  a1 : entity work.leaf_a port map (d => s);
+  b0 : entity work.leaf_b generic map (w => 2);
+end architecture;
+";
+
+/// Two instances with equal headers share one elaboration and keep their
+/// own paths, and an edit inside one architecture elaborates again only
+/// the instances of that architecture: the root and the other entity's
+/// instances are reused.
+#[test]
+fn an_edit_of_one_architecture_reelaborates_only_its_instances() {
+    let mut s = session(&[
+        ("a.vhd", "work", LEAF_A),
+        ("b.vhd", "work", LEAF_B),
+        ("top.vhd", "work", TOP),
+    ]);
+    let req = ElabRequest::new("work", "top");
+    let first = s.elab(&req).expect("root");
+    assert!(diagnostics(&first).is_empty(), "{:?}", diagnostics(&first));
+    let runs = s.take_executions();
+    // top, leaf_a once for a0 and a1, leaf_b.
+    assert_eq!(runs.get("elab_block").copied(), Some(3), "{runs:?}");
+    assert!(
+        first
+            .facts
+            .contains(&"instance :top:a0 leaf_a(a)".to_owned())
+    );
+    assert!(
+        first
+            .facts
+            .contains(&"instance :top:a1 leaf_a(a)".to_owned())
+    );
+    s.set_file(
+        SourceId(1),
+        "b.vhd",
+        "work",
+        LEAF_B.replace("w + 1", "w + 2"),
+    );
+    let second = s.elab(&req).expect("root");
+    let runs = s.take_executions();
+    assert_eq!(runs.get("elab_block").copied(), Some(1), "{runs:?}");
+    let text = downto::dump::elab(&second);
+    assert!(text.contains("constant k : natural = 4"), "{text}");
+    assert!(text.contains("constant k : natural = 8"), "{text}");
+}
+
+/// The root elaborated with a named architecture, and host values of its
+/// generics.
+#[test]
+fn the_root_takes_a_named_architecture_and_host_generics() {
+    let s = session(&[(
+        "r.vhd",
+        "work",
+        "entity r is generic (n : natural := 1); end entity;
+architecture one of r is constant c : natural := n; begin end architecture;
+architecture two of r is constant c : natural := n * 2; begin end architecture;
+",
+    )]);
+    let mut req = ElabRequest::new("work", "r");
+    assert!(s.elab(&req).is_err());
+    req.architecture = Some("one".to_owned());
+    req.generics = vec![("N".to_owned(), "5".to_owned())];
+    let report = s.elab(&req).expect("root");
+    let text = downto::dump::elab(&report);
+    assert!(text.starts_with("r: work.r(one)\n"), "{text}");
+    assert!(text.contains("constant c : natural = 5"), "{text}");
+    req.architecture = Some("three".to_owned());
+    assert!(s.elab(&req).is_err());
+}
+
+#[test]
+fn a_root_architecture_analysed_twice_is_refused_with_a_reason() {
+    let s = session(&[
+        (
+            "r.vhd",
+            "work",
+            "entity r is end entity;\narchitecture a of r is begin end architecture;\narchitecture b of r is begin end architecture;\n",
+        ),
+        (
+            "b.vhd",
+            "work",
+            "architecture b of r is begin end architecture;\n",
+        ),
+    ]);
+    let mut req = ElabRequest::new("work", "r");
+    req.architecture = Some("b".to_owned());
+    let err = s.elab(&req).expect_err("ambiguous root");
+    assert_eq!(
+        err.to_string(),
+        "DT0430: entity work.r has more than one architecture b, so it names no single design entity"
+    );
+    req.architecture = Some("a".to_owned());
+    assert!(s.elab(&req).is_ok());
+}
+
+fn counting(files: &[(&str, &str, &str)]) -> Session {
+    let s = session(files);
+    s.count_steps();
+    s
+}
+
+/// A root with `n` instances of one entity, each with its own generic
+/// value and so its own header.
+fn many(n: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is\n  generic (w : positive);\n  port (d : in bit_vector(w - 1 downto 0));\nend entity;\n\
+         architecture a of leaf is\n  signal r : bit_vector(w - 1 downto 0);\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture a of top is\n",
+    );
+    src.push_str(&format!("  signal s : bit_vector({n} downto 1);\nbegin\n"));
+    for i in 1..=n {
+        src.push_str(&format!(
+            "  u{i} : entity work.leaf generic map (w => {i}) port map (d => s({i} downto 1));\n"
+        ));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// An entity with `p` generics, each depending on the one before, and `p`
+/// ports, instantiated once with every association by name.
+fn wide(p: usize) -> String {
+    let mut src = String::from("entity leaf is\n  generic (\n");
+    for i in 0..p {
+        let default = if i == 0 {
+            "1".to_owned()
+        } else {
+            format!("g{} + 1", i - 1)
+        };
+        let sep = if i + 1 == p { ");" } else { ";" };
+        src.push_str(&format!("    g{i} : positive := {default}{sep}\n"));
+    }
+    src.push_str("  port (\n");
+    for i in 0..p {
+        let sep = if i + 1 == p { ");" } else { ";" };
+        src.push_str(&format!(
+            "    d{i} : in bit_vector(g{i} - 1 downto 0){sep}\n"
+        ));
+    }
+    src.push_str(
+        "end entity;\narchitecture a of leaf is\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture a of top is\n",
+    );
+    for i in 0..p {
+        src.push_str(&format!("  signal s{i} : bit_vector({i} downto 0);\n"));
+    }
+    src.push_str("begin\n  u : entity work.leaf\n    generic map (");
+    let generics: Vec<String> = (0..p).map(|i| format!("g{i} => {}", i + 1)).collect();
+    src.push_str(&generics.join(", "));
+    src.push_str(")\n    port map (");
+    let ports: Vec<String> = (0..p).map(|i| format!("d{i} => s{i}")).collect();
+    src.push_str(&ports.join(", "));
+    src.push_str(");\nend architecture;\n");
+    src
+}
+
+/// The work of elaboration grows linearly in the number of instances and
+/// in the number of generics and ports of one instance: each instance with
+/// its own header is elaborated once, associations are matched to formals
+/// once each, and binding a generic or port never copies the environment
+/// of the ones before it.
+#[test]
+fn elaboration_work_is_linear_in_instances_and_ports() {
+    let run = |src: &str| {
+        let s = counting(&[("t.vhd", "work", src)]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let steps = s.take_steps();
+        let runs = s.take_executions();
+        (
+            report.metrics.instances,
+            runs.get("elab_block").copied().unwrap_or(0),
+            steps.get("elab association").copied().unwrap_or(0),
+            steps.get("elab environment copy").copied().unwrap_or(0),
+        )
+    };
+    let (small, large) = (run(&many(20)), run(&many(40)));
+    assert_eq!((small.0, small.1), (21, 21), "{small:?}");
+    assert_eq!((large.0, large.1), (41, 41), "{large:?}");
+    // Per instance: one generic, one port and their two associations.
+    assert_eq!((small.2, large.2), (80, 160));
+    // Per instance: the entity's and the architecture's declarative parts
+    // each start from the instance's generic and port.
+    assert_eq!(large.3 - small.3, 20 * 4, "{small:?} {large:?}");
+    let (small, large) = (run(&wide(20)), run(&wide(40)));
+    assert_eq!((small.2, large.2), (80, 160));
+    // The two declarative parts start from the generics and ports; none
+    // of the bindings before them copies anything.
+    assert_eq!((small.3, large.3), (2 * 40, 2 * 80), "{small:?} {large:?}");
+}

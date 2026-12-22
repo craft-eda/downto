@@ -4,10 +4,12 @@ use crate::index::{IndexReport, UnitInfo, UnitKind};
 use std::fmt::Write as _;
 
 mod bind;
+mod elab;
 mod eval;
 mod lowered;
 mod types;
 pub use bind::{BindCounts, bind};
+pub use elab::{elab, elab_facts};
 pub use eval::eval;
 pub use lowered::{hir, hir_with_digest};
 pub use types::{exprs, types};

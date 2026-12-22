@@ -102,7 +102,7 @@ impl TypeInfo {
 }
 
 /// The memo of the arena's own declarations.
-enum Own {
+pub(super) enum Own {
     /// Evaluated on demand, inside [`super::arena_values`].
     Lazy(Vec<Slot>),
     /// The finished result of the arena.
@@ -110,7 +110,7 @@ enum Own {
 }
 
 #[derive(Clone)]
-enum Slot {
+pub(super) enum Slot {
     Todo,
     Busy,
     Done(DeclVal),
@@ -222,7 +222,10 @@ pub(crate) struct Ev<'a> {
     pub(super) root_cx: Rc<Cx>,
     pub(super) cxs: FastMap<Arena, Rc<Cx>>,
     pub(super) lang: Arc<LangItems>,
-    own: Own,
+    pub(super) own: Own,
+    /// While an instance is elaborated: the values of its generics and of
+    /// the declarations that depend on them, read before anything else.
+    pub(super) env: Option<Rc<super::env::Env>>,
     types: FastMap<Ty, R<Arc<TypeInfo>>>,
     recent: Vec<(Ty, R<Arc<TypeInfo>>)>,
     /// The predefined operation of each operator expression, by arena.
@@ -259,7 +262,12 @@ fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
 
 impl<'a> Ev<'a> {
     fn base(db: &'a dyn Db, project: Project, arena: Arena, own: Own) -> Self {
-        let cx = Rc::new(Cx::new(db, project, arena));
+        Self::with_cx(db, project, Rc::new(Cx::new(db, project, arena)), own)
+    }
+
+    /// An evaluator over the arena of `cx`, a context built before.
+    pub(super) fn with_cx(db: &'a dyn Db, project: Project, cx: Rc<Cx>, own: Own) -> Self {
+        let arena = cx.arena;
         let conditional = conditional(db, arena, cx.src.tree());
         let mut cxs = FastMap::default();
         cxs.insert(arena, cx.clone());
@@ -272,6 +280,7 @@ impl<'a> Ev<'a> {
             cxs,
             lang: ty::lang_items_query(db, project),
             own,
+            env: None,
             types: FastMap::default(),
             recent: Vec::new(),
             ops: FastMap::default(),
@@ -287,6 +296,14 @@ impl<'a> Ev<'a> {
 
     pub(super) fn root_arena(&self) -> Arena {
         self.root
+    }
+
+    /// Replace the environment of an instance being elaborated. What was
+    /// learnt of types under the previous one is forgotten.
+    pub(super) fn replace_env(&mut self, env: Option<Rc<super::env::Env>>) {
+        self.env = env;
+        self.types.clear();
+        self.recent.clear();
     }
 
     /// The context of `arena`, built once per evaluator.
@@ -446,6 +463,9 @@ impl<'a> Ev<'a> {
     /// The evaluated declaration of `key`: an object or subtype of a body
     /// being interpreted, a declaration of this arena, or one of another.
     pub(super) fn decl_val(&mut self, key: &DeclKey) -> DeclVal {
+        if let Some(v) = self.env.as_ref().and_then(|e| e.decls.get(key)) {
+            return v.clone();
+        }
         if key.instance.is_some() {
             return DeclVal::Deferred(Why::Instance);
         }
@@ -1999,7 +2019,12 @@ impl<'a> Ev<'a> {
     /// not, has the direction of its prefix; only a null slice may have
     /// bounds outside the prefix's index range (LRM 8.5).
     pub(super) fn slice_of(&mut self, r: ExprId, a: &ArrayVal, s: Bounds) -> R<(usize, usize)> {
-        let b = a.dims[0];
+        self.slice_in(r, a.dims[0], s)
+    }
+
+    /// The offset and length of slice `s` of a prefix with the index range
+    /// `b`, checked as [`Ev::slice_of`] checks it.
+    pub(super) fn slice_in(&mut self, r: ExprId, b: Bounds, s: Bounds) -> R<(usize, usize)> {
         if s.dir != b.dir {
             let msg = format!(
                 "slice {} {} {} is {}, but its prefix has the index range {} {} {}",
@@ -2578,7 +2603,7 @@ impl<'a> Ev<'a> {
 
     /// T'VALUE: the value of `ty` whose string representation is `text`
     /// (LRM 16.2.2, 5.7), ignoring leading and trailing whitespace.
-    fn parse_value(&mut self, text: &str, ty: &Ty) -> R<Option<Value>> {
+    pub(super) fn parse_value(&mut self, text: &str, ty: &Ty) -> R<Option<Value>> {
         let info = self.info(ty)?;
         let s = text.trim_matches(|c: char| c == ' ' || c == '\u{a0}' || c == '\t');
         match info.kind {

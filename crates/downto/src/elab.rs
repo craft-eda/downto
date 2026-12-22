@@ -1,2 +1,284 @@
-//! Elaboration: a driver over a snapshot that builds the instance tree. Not
-//! yet implemented.
+//! Elaboration of a design hierarchy (LRM 1076-2008 clause 14): the root
+//! design entity, the generics and ports of each instance with their
+//! values and subtypes, the declarations of each instance, and direct
+//! entity instantiations, recursively.
+//!
+//! The root is the block equivalent to its design entity (LRM 14.2). Each
+//! instance is elaborated in the order of 14.3 to 14.5: its generics, in
+//! the order of the generic clause, each from its actual, a host override
+//! at the root, or its default (14.3.3); its ports, with the index ranges
+//! of an unconstrained port from its actual (5.3.2.2 e, 14.3.5); the
+//! declarative part of the entity, then of the architecture (11.7.3,
+//! 14.4); then the statement part, where each direct entity instantiation
+//! is the block of its design entity (11.7.3, 14.5.4). Generate
+//! statements, block statements, component and configuration instances,
+//! processes and drivers belong to later slices; each is shown as a
+//! pending item, without a diagnostic.
+//!
+//! Values come from the evaluator in the environment of the instance
+//! ([`crate::eval::Env`]): a declaration whose static value waits for a
+//! generic is evaluated again with the instance's generics, and checked
+//! against its subtype there (14.3.3.2, 14.4.2.5). What static evaluation
+//! already decided is not evaluated or reported again.
+//!
+//! One query elaborates one design entity for one header: the entity, the
+//! architecture, the generic values and the port subtypes
+//! ([`block::elab_block_query`]). Two instances with equal headers share
+//! its result, and the walk that builds the hierarchy gives each its own
+//! path, so every instance has its own identity in the dump and in its
+//! diagnostics. No value an instance computes in this slice depends on its
+//! path: `'PATH_NAME`, `'INSTANCE_NAME` and external names are not
+//! evaluated. An edit to one architecture runs the query again only for
+//! the headers of that architecture, and for the instances whose headers
+//! it changes.
+mod block;
+mod header;
+mod show;
+
+pub use block::elab_block_query;
+
+use crate::base::{Diagnostic, Name, Span};
+use crate::db::{Db, Project};
+use crate::eval::{self, Severity};
+use crate::hir::ExprId;
+use crate::index::{self, Expect, UnitKind, UnitLookup, UnitSource};
+use crate::resolve::Arena;
+use crate::validate::EvalReport;
+use std::sync::Arc;
+
+/// Diagnostic codes of elaboration.
+pub mod code {
+    /// An entity named by a direct instantiation or as the root has no
+    /// architecture of the given name, or none at all (LRM 11.7.1, 7.3.3).
+    pub const NO_ARCHITECTURE: &str = "DT0430";
+    /// An entity without an architecture named has several architectures,
+    /// and the host gave no policy to choose one (LRM 7.3.3; DT-02).
+    pub const ARCHITECTURE_CHOICE: &str = "DT0431";
+    /// A generic of the root without a default and without a value from
+    /// the host (LRM 6.5.6.2, 14.2).
+    pub const ROOT_GENERIC: &str = "DT0432";
+    /// A port whose signal actual has no matching element for some element
+    /// of the port (LRM 14.3.5).
+    pub const PORT_SHAPE: &str = "DT0433";
+    /// A signal actual with more elements than its port: legal, each
+    /// element of the port being associated with its match and the rest of
+    /// the actual left unconnected (LRM 14.3.5, 6.5.7.1); a warning.
+    pub const UNCONNECTED_ELEMENTS: &str = "DT0437";
+    /// A scalar signal actual whose subtype is incompatible with the
+    /// port's subtype, or the reverse, by the mode of the port (LRM 14.3.5,
+    /// 5.2.1).
+    pub const PORT_SUBTYPE: &str = "DT0436";
+    /// The hierarchy is deeper than the limit.
+    pub const DEPTH: &str = "DT0434";
+    /// The hierarchy has more instances than the limit.
+    pub const INSTANCES: &str = "DT0435";
+}
+
+/// How an architecture is chosen for an entity named without one, where
+/// the language takes the most recently analysed (LRM 7.3.3) and the
+/// project has no analysis history (DT-02).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ArchDefault {
+    /// The sole architecture; with several, a diagnostic lists them.
+    #[default]
+    Sole,
+    /// The architecture that comes last in the host's file order, and
+    /// within a file in source order: the host declares its file order to
+    /// be the order of analysis.
+    LastInFileOrder,
+}
+
+/// What to elaborate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElabRequest {
+    pub library: String,
+    pub unit: String,
+    pub architecture: Option<String>,
+    /// Host values of root generics, `NAME=VALUE`: a scalar as `'VALUE`
+    /// reads it, a string verbatim.
+    pub generics: Vec<(String, String)>,
+    pub arch_default: ArchDefault,
+    /// The deepest instance allowed, the root at depth 0.
+    pub max_depth: usize,
+    /// The most instances allowed, the root included.
+    pub max_instances: usize,
+}
+
+impl ElabRequest {
+    pub fn new(library: &str, unit: &str) -> Self {
+        Self {
+            library: library.to_owned(),
+            unit: unit.to_owned(),
+            architecture: None,
+            generics: Vec::new(),
+            arch_default: ArchDefault::Sole,
+            max_depth: 128,
+            max_instances: 1_000_000,
+        }
+    }
+}
+
+/// Counts of one elaboration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ElabMetrics {
+    pub instances: usize,
+    pub generics: usize,
+    /// Generics whose value is not known: a real, a generic type,
+    /// subprogram or package, or a value that is not evaluated.
+    pub unknown_generics: usize,
+    pub ports: usize,
+    pub signals: usize,
+    /// Items left to later slices, by kind.
+    pub pending: std::collections::BTreeMap<&'static str, usize>,
+    pub diagnostics: usize,
+}
+
+/// One line of the hierarchy dump, at a nesting depth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub depth: usize,
+    pub text: String,
+}
+
+/// The elaborated hierarchy and the diagnostics of every stage.
+#[derive(Debug, Clone, Default)]
+pub struct ElabReport {
+    /// The report of the stages before elaboration.
+    pub eval: EvalReport,
+    /// Diagnostics of every stage, elaboration included, sorted.
+    pub diagnostics: Vec<(Arc<str>, Diagnostic)>,
+    /// The hierarchy in source order.
+    pub lines: Vec<Line>,
+    /// The hierarchy as sorted facts (decision 0030).
+    pub facts: Vec<String>,
+    pub metrics: ElabMetrics,
+}
+
+/// The library unit an elaboration starts from.
+enum Root {
+    Entity(UnitSource),
+    /// A configuration: elaborated by a later slice.
+    Configuration(Name),
+}
+
+fn root_unit(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<Root, String> {
+    let lib = Name::new(&req.library);
+    let unit = Name::new(&req.unit);
+    match index::lookup_unit(db, project, lib, Expect::Primary, unit.clone(), None) {
+        UnitLookup::Found(id, src) if id.kind == UnitKind::Entity => Ok(Root::Entity(src)),
+        UnitLookup::Found(id, _) if id.kind == UnitKind::Configuration => {
+            Ok(Root::Configuration(unit))
+        }
+        UnitLookup::Found(..) | UnitLookup::WrongKind(_) => Err(format!(
+            "{}.{} is neither an entity nor a configuration",
+            req.library, req.unit
+        )),
+        UnitLookup::Missing => Err(format!("no unit {}.{}", req.library, req.unit)),
+        UnitLookup::Ambiguous(_) => Err(format!(
+            "{}.{} names more than one unit",
+            req.library, req.unit
+        )),
+    }
+}
+
+/// Elaborate the hierarchy `req` names. An error is a usage error: the
+/// root is missing or is not an entity or configuration, or a host
+/// generic names no generic or gives no value of its subtype.
+pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabReport, String> {
+    let root = root_unit(db, project, req)?;
+    let eval = crate::validate::report(db, project, false);
+    let mut walk = walk::Walk::new(db, project, req);
+    match root {
+        Root::Entity(entity) => walk.root(entity)?,
+        Root::Configuration(name) => walk.pending_root(&name),
+    }
+    let mut out = walk.finish();
+    let mut all = eval.exprs.types.diagnostics.clone();
+    all.append(&mut out.diagnostics);
+    all.sort_by(|(pa, a), (pb, b)| {
+        (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
+            pb,
+            b.span.range.start,
+            b.span.range.end,
+            b.code,
+            &b.message,
+        ))
+    });
+    all.dedup();
+    out.diagnostics = all;
+    out.eval = eval;
+    Ok(out)
+}
+
+/// One offset-free diagnostic of elaboration, at an expression of an
+/// arena.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ElabIssue {
+    pub arena: Arena,
+    pub expr: ExprId,
+    pub code: &'static str,
+    pub severity: Severity,
+    pub message: String,
+    /// Where in a called body evaluation stopped.
+    pub related: Option<(Arena, eval::Loc)>,
+}
+
+impl ElabIssue {
+    pub(crate) fn of(arena: Arena, i: eval::Issue) -> Self {
+        Self {
+            arena,
+            expr: i.expr,
+            code: i.code,
+            severity: i.severity,
+            message: i.message,
+            related: i.related,
+        }
+    }
+
+    /// The diagnostic, with the path of the instance it belongs to.
+    fn diagnostic(&self, db: &dyn Db, path: &str) -> (Arc<str>, Diagnostic) {
+        let map = source_map(db, self.arena);
+        let unit = self.arena.unit();
+        let range = map.expr_node(self.expr).map_or(0..0, |(s, e, _)| s..e);
+        let mut d = Diagnostic::error(
+            self.code,
+            Span {
+                source: unit.file.id(db),
+                range,
+            },
+            format!("{} (in instance {path})", self.message),
+        );
+        d.severity = self.severity;
+        if let Some((at, loc)) = self.related {
+            let m = source_map(db, at);
+            let node = match loc {
+                eval::Loc::Expr(x) => m.expr_node(x),
+                eval::Loc::Stmt(s) => m.stmt_node(s),
+            };
+            if let Some((s, e, _)) = node {
+                d.related.push((
+                    Span {
+                        source: at.unit().file.id(db),
+                        range: s..e,
+                    },
+                    if self.severity == Severity::Warning {
+                        "reported here"
+                    } else {
+                        "evaluation stopped here"
+                    }
+                    .to_owned(),
+                ));
+            }
+        }
+        (unit.file.path(db), d)
+    }
+}
+
+fn source_map(db: &dyn Db, arena: Arena) -> Arc<crate::hir::SourceMap> {
+    match arena {
+        Arena::Unit(u) => crate::hir::decl_exprs_with_source_map(db, u).1,
+        Arena::Body(b) => crate::hir::body_with_source_map(db, b).1,
+    }
+}
+
+mod walk;
