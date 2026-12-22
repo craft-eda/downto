@@ -168,6 +168,7 @@ impl Default for Database {
                 .ingredient::<crate::infer::effects_query>()
                 .ingredient::<crate::infer::call_rules_query>()
                 .ingredient::<crate::infer::stat_decl_query>()
+                .ingredient::<crate::infer::instance_static_query>()
                 .ingredient::<crate::infer::stat_res_query>()
                 .ingredient::<crate::infer::stat_decl_lit_query>()
                 .ingredient::<crate::infer::strict_static_query>()
@@ -176,6 +177,8 @@ impl Default for Database {
                 .ingredient::<crate::ir::ir_body_query>()
                 .ingredient::<crate::eval::arena_values_query>()
                 .ingredient::<crate::eval::real_literals_query>()
+                .ingredient::<crate::eval::instance_info_query>()
+                .ingredient::<crate::eval::instance_values_query>()
                 .ingredient::<crate::elab::elab_block_query>()
                 .ingredient::<crate::elab::configuration_rejected_query>()
                 .build(),

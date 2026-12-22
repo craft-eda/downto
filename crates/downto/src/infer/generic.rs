@@ -378,7 +378,11 @@ impl Engine<'_> {
         let Some((candidates, shown)) = self.named_subprograms(x) else {
             return;
         };
-        self.choose(x, &p, &candidates, &shown, formal, false);
+        if let Some(o) = self.choose(x, &p, &candidates, &shown, formal, false) {
+            self.out
+                .generic_subprograms
+                .push((site.clone(), formal.key.clone(), o));
+        }
     }
 
     /// The subprograms a subprogram name denotes, by its designator, with
@@ -420,10 +424,15 @@ impl Engine<'_> {
         }
         let candidates = self.visible(&formal.key.name);
         let shown = formal.key.name.to_string();
-        self.choose(at, &p, &candidates, &shown, formal, true);
+        if let Some(o) = self.choose(at, &p, &candidates, &shown, formal, true) {
+            self.out
+                .generic_subprograms
+                .push((site.clone(), formal.key.clone(), o));
+        }
     }
 
-    /// Report unless exactly one candidate conforms to `p`.
+    /// Report unless exactly one candidate conforms to `p`; return that
+    /// one.
     pub(super) fn choose(
         &mut self,
         at: ExprId,
@@ -432,9 +441,9 @@ impl Engine<'_> {
         shown: &str,
         formal: &Formal,
         default: bool,
-    ) {
+    ) -> Option<Overload> {
         if candidates.iter().any(|(_, c)| self.profile_unknown(c)) {
-            return;
+            return None;
         }
         let fits: Vec<&Overload> = candidates
             .iter()
@@ -448,7 +457,7 @@ impl Engine<'_> {
             " for"
         };
         match fits.as_slice() {
-            [_] => {}
+            [one] => return Some((*one).clone()),
             [] => self.issue(
                 code::GENERIC_ACTUAL,
                 at,
@@ -477,6 +486,7 @@ impl Engine<'_> {
                 );
             }
         }
+        None
     }
 
     pub(super) fn profile_unknown(&mut self, p: &Profile) -> bool {

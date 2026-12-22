@@ -852,11 +852,19 @@ end package;
         elapsed
     };
     let _ = time(1000);
-    let small = time(20_000);
-    let large = time(400_000);
+    // The small size is timed twenty times over, so that both sizes run
+    // about as long and meet the same load from other tests: a short run
+    // escapes preemption that a long one cannot. Forty times one small run
+    // is twice the twenty. Of three interleaved rounds the least of each is
+    // kept, as load only lengthens a run.
+    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..3 {
+        small = small.min((0..20).map(|_| time(20_000)).sum());
+        large = large.min(time(400_000));
+    }
     assert!(
-        large < small * 40,
-        "{small:?} for 20,000 characters, {large:?} for 400,000"
+        large < small * 2,
+        "{small:?} for twenty runs of 20,000 characters, {large:?} for one of 400,000"
     );
 }
 
@@ -965,5 +973,62 @@ fn no_kept_value_holds_an_object() {
             assert!(dump.contains("bad_c : deferred (typing)"), "{dump}");
             assert!(dump.contains("bad_read : deferred (typing)"), "{dump}");
         }
+    }
+}
+
+const GENERIC_PKG: &str = "package gp is
+  generic (constant W : natural := 1);
+  constant K : natural := W * 10;
+end package;
+";
+
+/// An edit of the actuals of one package instance evaluates that instance
+/// again and leaves the other instance of the same package reused: the
+/// queries of an instance are keyed by its instantiation (LRM 4.9).
+#[test]
+fn an_edit_of_one_instance_evaluates_that_instance_alone() {
+    let user = "package u is
+  constant a : natural := work.pa.K;
+  constant b : natural := work.pb.K;
+end package;
+";
+    let mut s = session(&[
+        ("gp.vhd", "work", GENERIC_PKG),
+        (
+            "pa.vhd",
+            "work",
+            "package pa is new work.gp generic map (W => 2);\n",
+        ),
+        (
+            "pb.vhd",
+            "work",
+            "package pb is new work.gp generic map (W => 5);\n",
+        ),
+        ("u.vhd", "work", user),
+    ]);
+    let first = s.eval(false);
+    assert!(diagnostics(&first).is_empty(), "{:?}", diagnostics(&first));
+    let text = downto::dump::eval(&first, Some(("work", "u")));
+    assert!(text.contains("constant work.u.a = 20"), "{text}");
+    assert!(text.contains("constant work.u.b = 50"), "{text}");
+    let _ = s.take_executions();
+    s.set_file(
+        SourceId(1),
+        "pa.vhd",
+        "work",
+        "package pa is new work.gp generic map (W => 3);\n",
+    );
+    let second = s.eval(false);
+    let runs = s.take_executions();
+    let text = downto::dump::eval(&second, Some(("work", "u")));
+    assert!(text.contains("constant work.u.a = 30"), "{text}");
+    assert!(text.contains("constant work.u.b = 50"), "{text}");
+    for (query, most) in [
+        ("instance_info", 1),
+        ("instance_values", 1),
+        ("instance_static", 1),
+    ] {
+        let n = runs.get(query).copied().unwrap_or(0);
+        assert!(n <= most, "{query} ran {n} times: {runs:?}");
     }
 }

@@ -1,10 +1,10 @@
 -- Under --strict, a name in the block configuration of an external block,
 -- or in its configuration items, that denotes a declaration visible there
 -- only through the block an enclosing block configuration configures is
--- the deviation DT0907, as the text does not extend that scope or
+-- the deviation DT0908, as the text does not extend that scope or
 -- visibility into such a block configuration (LRM 3.4.2, 12.2, 12.3).
--- Here lib2 comes from the
--- context of top(rtl) alone. The name keeps its denotation.
+-- Here lib2 comes from the context of top(rtl) alone. The name keeps its
+-- denotation.
 -- RUN: not downto bind --strict lib2=lib2.vhd t.vhd 2>&1 | FileCheck %s
 -- CHECK: lib2.c entity lib2.vhd
 -- CHECK-NEXT: lib2.c(x) architecture lib2.vhd
@@ -32,7 +32,7 @@
 -- CHECK-NEXT:   167..171 lib2 -> lib2@library
 -- CHECK-NEXT:   197..200 top -> work.top@entity
 -- CHECK-NEXT:   252..255 mid -> work.top(rtl).mid@component
--- CHECK-NEXT: t.vhd:415..419: error[DT0907]: lib2 is visible here only through a block that an enclosing block configuration configures, and that visibility does not extend into the block configuration of an external block (LRM 3.4.2, 12.2, 12.3)
+-- CHECK-NEXT: t.vhd:415..419: error[DT0908]: lib2 is visible here only through a block that an enclosing block configuration configures, and that visibility does not extend into the block configuration of an external block (LRM 3.4.2, 12.2, 12.3)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: lib2.vhd
 entity c is

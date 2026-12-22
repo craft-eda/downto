@@ -62,7 +62,7 @@ pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
 /// `outside` says that the place lies in an implicit block configuration
 /// of an external block, the frames of the configured blocks are left
 /// out. [`chain`] keeps them; a name that only they make visible is the
-/// deviation DT0907.
+/// deviation DT0908.
 pub(crate) fn text_chain(db: &dyn Db, project: Project, start: Frame, outside: bool) -> Vec<Frame> {
     walk_chain(db, project, start, Some(outside))
 }

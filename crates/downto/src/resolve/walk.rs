@@ -2280,7 +2280,7 @@ impl<'a> Walker<'a> {
     /// visible there only through a block an enclosing block configuration
     /// configures. The text does not extend their scope or visibility into
     /// such a block configuration (LRM 3.4.2, 12.2, 12.3); the name keeps
-    /// its denotation, and the place is the deviation DT0907.
+    /// its denotation, and the place is the deviation DT0908.
     fn outer_block_name(&mut self, e: ExprId, f: Frame, n: &Name, den: &Den) {
         let Den::Defs(defs) = den else { return };
         if defs.is_empty() || !matches!(self.arena, Arena::Unit(_)) || f.scope.arena != self.arena {

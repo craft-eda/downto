@@ -1,6 +1,6 @@
 -- A name in the block configuration of an external block visible there
 -- only through the block an enclosing block configuration configures is
--- DT0907 (LRM 3.4.2, 12.2, 12.3), accepted silently by default: lib2
+-- DT0908 (LRM 3.4.2, 12.2, 12.3), accepted silently by default: lib2
 -- denotes the library the context of top(rtl) names.
 -- RUN: downto bind lib2=lib2.vhd t.vhd 2>&1 | FileCheck %s
 -- CHECK: lib2.c entity lib2.vhd

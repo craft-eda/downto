@@ -2,7 +2,7 @@
 -- names a library that only the context of top(rtl) makes visible, and
 -- that visibility does not extend into the block configuration of an
 -- external block (LRM 3.4.2, 12.2, 12.3). The name is accepted by default
--- as the deviation DT0907 and binds x under m2; under m, with no item, x
+-- as the deviation DT0908 and binds x under m2; under m, with no item, x
 -- is unbound (7.3.3).
 -- RUN: downto elab --top work.cfg3 lib2=lib2.vhd t.vhd | FileCheck %s
 -- CHECK: top: work.top(rtl) [configuration cfg3]

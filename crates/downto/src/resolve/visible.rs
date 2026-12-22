@@ -272,7 +272,7 @@ fn resolve_name_cycle(
 /// the frames the text gives it ([`super::scope::text_chain`]), kept per
 /// place, mode and name. Default bindings are decided with it (LRM 3.4.2,
 /// 7.3.3), and names that it does not find where [`resolve_name_query`]
-/// does are the deviation DT0907.
+/// does are the deviation DT0908.
 #[salsa::tracked(returns(clone), cycle_result = text_name_cycle)]
 pub fn text_name_query(
     db: &dyn Db,
