@@ -19,7 +19,7 @@
 //! classes of the declarations keyed by the instance, so an edit of the
 //! actuals of one instance reclassifies the declarations of that instance
 //! only.
-use super::{DeclStatic, Open, Stat, Static};
+use super::{DeclStatic, Elements, Open, Shape, Stat, Static};
 use crate::db::{Db, Project};
 use crate::hir::{Actual as HirActual, DeclData, DeclKind, ObjectClass};
 use crate::resolve::{Container, DeclKey, Def, Res};
@@ -167,10 +167,11 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
         let actual = instance_association(|e| at.res(e).cloned(), &map, i, &f.key).cloned();
         let class = match &f.kind {
             DeclKind::InterfaceType => {
-                let (s, open) = match actual {
-                    Some(HirActual::Expr(x)) => at.subtype_full(x),
-                    _ => (Static::Unknown, Open::Closed),
+                let shape = match actual {
+                    Some(HirActual::Expr(x)) => at.subtype_shape(x),
+                    _ => Shape::default(),
                 };
+                let (s, open) = (shape.class, shape.open);
                 {
                     let cyclic = s == Static::Unknown
                         && matches!(actual, Some(HirActual::Expr(x)) if at.names_cyclic(x));
@@ -186,6 +187,7 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
                         } else {
                             Static::Global
                         },
+                        elements: shape.elements,
                     }
                 }
             }
@@ -229,6 +231,7 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
                     subtype: have,
                     open: Open::Closed,
                     prefix: object(have),
+                    elements: Elements::default(),
                 }
             }
             _ => continue,

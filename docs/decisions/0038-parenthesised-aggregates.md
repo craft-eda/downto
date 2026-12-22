@@ -25,3 +25,5 @@ Consequences:
 - An `others` aggregate in parentheses with a fully constrained context in a place no check covers, as the default of a fully constrained subprogram parameter, keeps the DT0906 label in strict mode.
 - Revert path: the change adds diagnostics and one row and alters no stored data, so reverting the commit restores the earlier behaviour.
 - This record supersedes the last sentence of the DT0906 row of [0033](0033-strict-mode.md), on a parenthesised subaggregate, and its consequence that one lit fixture skips the static report.
+
+Refined in part by [0040](0040-attribute-subtype-classes.md): a subtype declared by `'ELEMENT` has the class of the element subtype it denotes.
