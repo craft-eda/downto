@@ -4,6 +4,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+pub mod strict;
+
 pub use crate::{SourceId, Span};
 
 /// A host-assigned source identity. The syntax layer calls it `SourceId`.

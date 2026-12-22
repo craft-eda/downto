@@ -173,7 +173,12 @@ fn eval_stage_reject_cases_are_diagnosed_at_their_defect() {
             .iter()
             .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
             .collect();
-        let report = session(&files).eval(false);
+        let report = {
+            // A defect that is a deviation is diagnosed in strict mode only.
+            let mut s = session(&files);
+            s.set_strict(case.strict);
+            s.eval(false)
+        };
         let lines: Vec<(&str, usize)> =
             std::iter::once((case.defect_path.as_str(), case.defect_line))
                 .chain(case.sites.iter().map(|(p, l)| (p.as_str(), *l)))

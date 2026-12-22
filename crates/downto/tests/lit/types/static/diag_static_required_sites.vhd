@@ -1,6 +1,7 @@
 -- More places that require a static expression, and primaries that fall
--- short. An interface default is static (LRM 6.5.2); the value of an
--- attribute of a design unit and of 'FOREIGN is locally static (LRM 7.2);
+-- short. An interface default that is not static is DT0902, a warning by
+-- default (LRM 6.5.2); the value of an attribute of a design unit and of
+-- 'FOREIGN is locally static (LRM 7.2);
 -- the dimension of an array attribute is locally static (LRM 16.2.3), the
 -- time of 'DELAYED static (LRM 16.2.4), and the generate index of an
 -- external name static (LRM 8.7). An attribute of a parameter, port or
@@ -14,12 +15,12 @@
 -- condition not static; the simple name of an entity is only globally
 -- static (LRM 9.4.3 j).
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
--- CHECK: t.vhd:164..167: error[DT0386]: the default expression of an interface object is not static, as now is an impure function: it must be static (LRM 6.5.2, 9.4)
--- CHECK-NEXT: t.vhd:646..653: error[DT0386]: the default expression of an interface object is not static, as now_val is an impure function: it must be static (LRM 6.5.2, 9.4)
+-- CHECK: t.vhd:164..167: warning[DT0902]: the default expression of an interface object is not static, as now is an impure function: it must be static (LRM 6.5.2, 9.4)
+-- CHECK-NEXT: t.vhd:646..653: warning[DT0902]: the default expression of an interface object is not static, as now_val is an impure function: it must be static (LRM 6.5.2, 9.4)
 -- CHECK-NEXT: t.vhd:741..749: error[DT0386]: the value of this attribute specification is only globally static, as the subtype of g is not locally static: it must be locally static (LRM 7.2, 9.4.2)
 -- CHECK-NEXT: t.vhd:985..993: error[DT0386]: this choice is only globally static, as the subtype of s is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:1018..1019: error[DT0386]: this choice is not static, as k is a constant that is not locally static: it must be locally static (LRM 9.4.2, 10.9)
--- CHECK-NEXT: t.vhd:1115..1122: error[DT0386]: the default expression of an interface object is not static, as now_val is an impure function: it must be static (LRM 6.5.2, 9.4)
+-- CHECK-NEXT: t.vhd:1115..1122: warning[DT0902]: the default expression of an interface object is not static, as now_val is an impure function: it must be static (LRM 6.5.2, 9.4)
 -- CHECK-NEXT: t.vhd:1243..1260: error[DT0386]: the value of this attribute specification is only globally static, as g2 is a generic: it must be locally static (LRM 7.2, 9.4.2)
 -- CHECK-NEXT: t.vhd:1281..1292: error[DT0386]: the condition of an if generate statement is not static, as iget is an impure function: it must be static (LRM 11.8, 9.4)
 -- CHECK-NEXT: t.vhd:1548..1557: error[DT0386]: this choice is only globally static, as the subtype of pv is not locally static: it must be locally static (LRM 9.4.2, 10.9)

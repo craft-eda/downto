@@ -105,6 +105,9 @@ pub struct Case {
     /// Extended regular expression that each rejecting tool's output matches.
     pub expects: Vec<(String, String)>,
     pub notes: Vec<String>,
+    /// The defect is a deviation of the strict-mode table (decision 0033):
+    /// downto diagnoses it only in strict mode.
+    pub strict: bool,
 }
 
 impl Case {
@@ -192,9 +195,9 @@ pub fn classes(dir: &Path) -> Result<Vec<Class>, ManifestError> {
     Ok(classes)
 }
 
-const KEYWORDS: [&str; 14] = [
+const KEYWORDS: [&str; 15] = [
     "case", "stage", "class", "file", "top", "defect", "site", "seeded", "fix", "reject", "accept",
-    "crash", "expect", "note",
+    "crash", "expect", "note", "strict",
 ];
 
 /// Loads a reject manifest whose file paths are relative to `dir`. Only a
@@ -236,6 +239,7 @@ pub fn load(manifest: &Path, dir: &Path, gated: bool) -> Result<Vec<Case>, Manif
                 verdicts: Vec::new(),
                 expects: Vec::new(),
                 notes: Vec::new(),
+                strict: false,
             });
             continue;
         }
@@ -318,6 +322,8 @@ pub fn load(manifest: &Path, dir: &Path, gated: bool) -> Result<Vec<Case>, Manif
             }
             ["expect", "nvc" | "ghdl"] => return Err(bad("empty expect")),
             ["expect", ..] => return Err(bad("bad expect")),
+            ["strict"] => case.strict = true,
+            ["strict", ..] => return Err(bad("bad strict")),
             ["note", ..] => case
                 .notes
                 .push(line.trim_start()["note".len()..].trim().to_string()),
@@ -347,7 +353,7 @@ mod tests {
             "case c\nstage bind\nclass k\nfile work a.vhd\ntop work a G=1\n\
              defect a.vhd 2\nsite a.vhd 1\nseeded end;\nfix 2 end a;\n\
              reject nvc initialise\nreject ghdl analyse\nexpect nvc  x  y\n\
-             expect ghdl z\nnote why\n",
+             expect ghdl z\nnote why\nstrict\n",
             true,
         )
         .unwrap();
@@ -360,6 +366,7 @@ mod tests {
         assert_eq!(c.verdicts[0], ("nvc".into(), Verdict::RejectInitialise));
         assert_eq!(c.expects[0], ("nvc".into(), "x  y".into()));
         assert_eq!(c.notes, ["why"]);
+        assert!(c.strict);
         assert_eq!(c.defect_text(), "end;");
         let twin = c.twin().unwrap();
         assert_eq!(twin.files[0].text, "entity a is\nend a;\n");
@@ -387,6 +394,7 @@ mod tests {
             ("case a\nexpect nvc\n", true, "2: empty expect"),
             ("case a\nexpect vcs x\n", true, "2: bad expect"),
             ("case a\nfrob\n", true, "2: unknown keyword"),
+            ("case a\nstrict yes\n", true, "2: bad strict"),
             (
                 "case a\ntop work a G=\n",
                 true,
