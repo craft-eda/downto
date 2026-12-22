@@ -183,8 +183,9 @@ fn associate(
 /// dimension, at every level of arrays and records. With `short`, the first
 /// place where the actual has fewer elements than the port; without, the
 /// first where it has more, naming the index values of the actual left
-/// without a match.
-fn mismatch(show: &Show<'_>, formal: &Sub, actual: &Sub, short: bool) -> Option<String> {
+/// without a match. `of` names the level below the whole port and actual
+/// that is compared, such as `each element of ` in an array of arrays.
+fn mismatch(show: &Show<'_>, formal: &Sub, actual: &Sub, short: bool, of: &str) -> Option<String> {
     match (formal, actual) {
         (Sub::Array(f), Sub::Array(a)) => {
             if let (Some(fb), Some(ab)) = (&f.bounds, &a.bounds) {
@@ -198,7 +199,7 @@ fn mismatch(show: &Show<'_>, formal: &Sub, actual: &Sub, short: bool) -> Option<
                         String::new()
                     };
                     let mut text = format!(
-                        "{} elements in the port and {} in its actual{dim}",
+                        "{} elements in {of}the port and {} in {of}its actual{dim}",
                         x.len(),
                         y.len()
                     );
@@ -212,10 +213,10 @@ fn mismatch(show: &Show<'_>, formal: &Sub, actual: &Sub, short: bool) -> Option<
                         let first = (i128::from(y.left) + step * x.len() as i128) as i64;
                         let idx = a.index.get(d);
                         text.push_str(&if first == y.right {
-                            format!("; index {} of the actual", show.bound(first, idx))
+                            format!("; index {} of {of}the actual", show.bound(first, idx))
                         } else {
                             format!(
-                                "; indices {} {} {} of the actual",
+                                "; indices {} {} {} of {of}the actual",
                                 show.bound(first, idx),
                                 y.dir.word(),
                                 show.bound(y.right, idx)
@@ -225,11 +226,12 @@ fn mismatch(show: &Show<'_>, formal: &Sub, actual: &Sub, short: bool) -> Option<
                     return Some(text);
                 }
             }
-            mismatch(show, &f.element, &a.element, short)
+            let of = format!("each element of {of}");
+            mismatch(show, &f.element, &a.element, short, &of)
         }
         (Sub::Record(f), Sub::Record(a)) => {
             f.fields.iter().zip(&a.fields).find_map(|((n, x), (_, y))| {
-                mismatch(show, x, y, short).map(|m| format!("element {n}: {m}"))
+                mismatch(show, x, y, short, &format!("element {n} of {of}"))
             })
         }
         _ => None,
@@ -568,7 +570,7 @@ fn port_actual(
             }
             // LRM 14.3.5 requires a matching element of the actual for each
             // element of the formal.
-            if let Some(m) = mismatch(show, formal, &actual, true) {
+            if let Some(m) = mismatch(show, formal, &actual, true, "") {
                 report(
                     format!(
                         "the actual of port {name} lacks elements of the port: {m} (LRM 14.3.5)"
@@ -580,7 +582,7 @@ fn port_actual(
             // More elements in the actual are legal: each element of the
             // port is associated with its match (LRM 6.5.7.1), and the rest
             // of the actual is not connected to the port.
-            if let Some(m) = mismatch(show, formal, &actual, false) {
+            if let Some(m) = mismatch(show, formal, &actual, false, "") {
                 report(
                     format!(
                         "port {name} has fewer elements than its actual: {m} {} not connected to the port (LRM 14.3.5, 6.5.7.1)",

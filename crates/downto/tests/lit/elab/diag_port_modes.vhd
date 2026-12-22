@@ -36,7 +36,7 @@
 -- CHECK-NEXT:     port p : in pair
 -- CHECK-NEXT:     port f : buffer integer range 0 to 7
 -- CHECK-NEXT: t.vhd:765..767: warning[DT0437]: port l has fewer elements than its actual: 3 elements in the port and 4 in its actual; index 0 of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:ok_linkage)
--- CHECK-NEXT: t.vhd:925..927: warning[DT0437]: port p has fewer elements than its actual: element b: 2 elements in the port and 3 in its actual; index 3 of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:long_record)
+-- CHECK-NEXT: t.vhd:925..927: warning[DT0437]: port p has fewer elements than its actual: 2 elements in element b of the port and 3 in element b of its actual; index 3 of element b of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:long_record)
 -- CHECK-NEXT: t.vhd:1004..1006: error[DT0436]: the subtype integer range 0 to 7 of buffer port f is incompatible with the actual's subtype integer range 1 to 2 (LRM 14.3.5, 5.2.1) (in instance :top:bad_buffer)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd

@@ -19,8 +19,8 @@
 -- CHECK-NEXT:   bad_record: work.leaf(x)
 -- CHECK-NEXT:     port m : in arr(0 to 3)(7 downto 0)
 -- CHECK-NEXT:     port p : in pair
--- CHECK-NEXT: t.vhd:666..668: error[DT0433]: the actual of port m lacks elements of the port: 8 elements in the port and 4 in its actual (LRM 14.3.5) (in instance :top:bad_element)
--- CHECK-NEXT: t.vhd:736..738: error[DT0433]: the actual of port p lacks elements of the port: element a: 8 elements in the port and 4 in its actual (LRM 14.3.5) (in instance :top:bad_record)
+-- CHECK-NEXT: t.vhd:666..668: error[DT0433]: the actual of port m lacks elements of the port: 8 elements in each element of the port and 4 in each element of its actual (LRM 14.3.5) (in instance :top:bad_element)
+-- CHECK-NEXT: t.vhd:736..738: error[DT0433]: the actual of port p lacks elements of the port: 8 elements in element a of the port and 4 in element a of its actual (LRM 14.3.5) (in instance :top:bad_record)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package pk is
