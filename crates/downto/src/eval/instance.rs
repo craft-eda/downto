@@ -866,3 +866,58 @@ impl Ev<'_> {
         Some(format!(":{}:{}:", id.library, id.primary))
     }
 }
+
+/// The failures of the instantiations written in `arena`, reported there:
+/// those of an actual at the actual, and those of a default or of a
+/// declaration of the instance at the name of the uninstantiated unit, with
+/// a note where evaluation stopped.
+pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Vec<Issue> {
+    let mut sites = Vec::new();
+    if let Arena::Unit(u) = arena
+        && crate::resolve::unit_id(db, u)
+            .is_some_and(|i| i.kind == crate::index::UnitKind::PackageInstance)
+    {
+        sites.push(Container::Unit(u));
+    }
+    let (file, ast, key) = crate::infer::split(arena);
+    let table = table_query(db, file, ast, key);
+    let n = match arena {
+        Arena::Unit(u) => hir::decl_exprs(db, u).decls.len(),
+        Arena::Body(b) => hir::body(db, b).decl_data.len(),
+    };
+    for i in 0..n {
+        let Some(k) = table.key(DeclId(i as u32)) else {
+            continue;
+        };
+        if matches!(
+            decl_kind(db, k),
+            Some(
+                DeclKind::PackageInstance
+                    | DeclKind::Subprogram {
+                        form: SubprogramForm::Instance,
+                        ..
+                    }
+            )
+        ) {
+            sites.push(Container::Decl(k.clone()));
+        }
+    }
+    let mut out = Vec::new();
+    for site in sites {
+        let info = instance_info(db, project, site.clone());
+        out.extend(info.issues.iter().cloned());
+        let (Some(shape), Some((_, name))) = (&info.shape, info.site) else {
+            continue;
+        };
+        for a in std::iter::once(shape.spec).chain(shape.body) {
+            for issue in instance_values(db, project, site.clone(), a).issues.iter() {
+                out.push(Issue {
+                    expr: name,
+                    related: issue.related.or(Some((a, Loc::Expr(issue.expr)))),
+                    ..issue.clone()
+                });
+            }
+        }
+    }
+    out
+}
