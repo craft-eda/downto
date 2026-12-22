@@ -1,0 +1,112 @@
+-- Every instance within the limits is elaborated, so a declaration that fails
+-- for the generic values of some paths of a recursion is reported on each of
+-- them (DT0400), and each instance beyond the depth limit is reported
+-- (DT0434).
+-- RUN: not downto elab --max-depth 3 --top work.r t.vhd 2>&1 | FileCheck %s
+-- CHECK: r: work.r(a)
+-- CHECK-NEXT:   generic n : natural = 0
+-- CHECK-NEXT:   generic m : natural = 0
+-- CHECK-NEXT:   constant c : positive = 1
+-- CHECK-NEXT:   x: work.r(a)
+-- CHECK-NEXT:     generic n : natural = 1
+-- CHECK-NEXT:     generic m : natural = 0
+-- CHECK-NEXT:     constant c : positive = 1
+-- CHECK-NEXT:     x: work.r(a)
+-- CHECK-NEXT:       generic n : natural = 2
+-- CHECK-NEXT:       generic m : natural = 0
+-- CHECK-NEXT:       constant c : positive = 1
+-- CHECK-NEXT:       x: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         generic m : natural = 0
+-- CHECK-NEXT:         constant c : positive = 1
+-- CHECK-NEXT:         x: not elaborated
+-- CHECK-NEXT:         y: not elaborated
+-- CHECK-NEXT:       y: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         generic m : natural = 1
+-- CHECK-NEXT:         constant c : positive = 1
+-- CHECK-NEXT:         x: not elaborated
+-- CHECK-NEXT:         y: not elaborated
+-- CHECK-NEXT:     y: work.r(a)
+-- CHECK-NEXT:       generic n : natural = 2
+-- CHECK-NEXT:       generic m : natural = 1
+-- CHECK-NEXT:       constant c : positive = 1
+-- CHECK-NEXT:       x: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         generic m : natural = 1
+-- CHECK-NEXT:         constant c : positive = 1
+-- CHECK-NEXT:         x: not elaborated
+-- CHECK-NEXT:         y: not elaborated
+-- CHECK-NEXT:       y: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         generic m : natural = 2
+-- CHECK-NEXT:         constant c : ?
+-- CHECK-NEXT:         x: not elaborated
+-- CHECK-NEXT:         y: not elaborated
+-- CHECK-NEXT:   y: work.r(a)
+-- CHECK-NEXT:     generic n : natural = 1
+-- CHECK-NEXT:     generic m : natural = 1
+-- CHECK-NEXT:     constant c : positive = 1
+-- CHECK-NEXT:     x: work.r(a)
+-- CHECK-NEXT:       generic n : natural = 2
+-- CHECK-NEXT:       generic m : natural = 1
+-- CHECK-NEXT:       constant c : positive = 1
+-- CHECK-NEXT:       x: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         generic m : natural = 1
+-- CHECK-NEXT:         constant c : positive = 1
+-- CHECK-NEXT:         x: not elaborated
+-- CHECK-NEXT:         y: not elaborated
+-- CHECK-NEXT:       y: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         generic m : natural = 2
+-- CHECK-NEXT:         constant c : ?
+-- CHECK-NEXT:         x: not elaborated
+-- CHECK-NEXT:         y: not elaborated
+-- CHECK-NEXT:     y: work.r(a)
+-- CHECK-NEXT:       generic n : natural = 2
+-- CHECK-NEXT:       generic m : natural = 2
+-- CHECK-NEXT:       constant c : positive = 1
+-- CHECK-NEXT:       x: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         generic m : natural = 2
+-- CHECK-NEXT:         constant c : ?
+-- CHECK-NEXT:         x: not elaborated
+-- CHECK-NEXT:         y: not elaborated
+-- CHECK-NEXT:       y: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         generic m : natural = 3
+-- CHECK-NEXT:         constant c : ?
+-- CHECK-NEXT:         x: not elaborated
+-- CHECK-NEXT:         y: not elaborated
+-- CHECK-NEXT: t.vhd:122..143: error[DT0400]: value 0 is outside the range 1 to 2147483647 of positive (in instance :r:x:y:y)
+-- CHECK-NEXT: t.vhd:122..143: error[DT0400]: value 0 is outside the range 1 to 2147483647 of positive (in instance :r:y:x:y)
+-- CHECK-NEXT: t.vhd:122..143: error[DT0400]: value 0 is outside the range 1 to 2147483647 of positive (in instance :r:y:y:x)
+-- CHECK-NEXT: t.vhd:122..143: error[DT0400]: value 0 is outside the range 1 to 2147483647 of positive (in instance :r:y:y:y)
+-- CHECK-NEXT: t.vhd:164..170: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:x:x:x:x)
+-- CHECK-NEXT: t.vhd:164..170: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:x:x:y:x)
+-- CHECK-NEXT: t.vhd:164..170: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:x:y:x:x)
+-- CHECK-NEXT: t.vhd:164..170: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:x:y:y:x)
+-- CHECK-NEXT: t.vhd:164..170: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:y:x:x:x)
+-- CHECK-NEXT: t.vhd:164..170: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:y:x:y:x)
+-- CHECK-NEXT: t.vhd:164..170: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:y:y:x:x)
+-- CHECK-NEXT: t.vhd:164..170: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:y:y:y:x)
+-- CHECK-NEXT: t.vhd:218..224: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:x:x:x:y)
+-- CHECK-NEXT: t.vhd:218..224: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:x:x:y:y)
+-- CHECK-NEXT: t.vhd:218..224: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:x:y:x:y)
+-- CHECK-NEXT: t.vhd:218..224: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:x:y:y:y)
+-- CHECK-NEXT: t.vhd:218..224: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:y:x:x:y)
+-- CHECK-NEXT: t.vhd:218..224: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:y:x:y:y)
+-- CHECK-NEXT: t.vhd:218..224: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:y:y:x:y)
+-- CHECK-NEXT: t.vhd:218..224: error[DT0434]: this instance is at depth 4, deeper than the limit of 3 (in instance :r:y:y:y:y)
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+entity r is
+  generic (n : natural := 0; m : natural := 0);
+end entity;
+architecture a of r is
+  constant c : positive := 1 - (m / 2) * (n / 3);
+begin
+  x : entity work.r generic map (n => n + 1, m => m);
+  y : entity work.r generic map (n => n + 1, m => m + 1);
+end architecture;

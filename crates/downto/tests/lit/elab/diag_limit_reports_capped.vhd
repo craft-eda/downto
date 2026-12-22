@@ -1,0 +1,239 @@
+-- An elaboration makes at most 32 reports of the limits on depth and
+-- instances (DT0434, DT0435); every further instance or block beyond a limit
+-- is counted, and one closing report, DT0447, at the first of them, says how
+-- many. Here a recursion of two instances per level puts 64 instances beyond
+-- the depth limit.
+-- RUN: not downto elab --max-depth 5 --top work.r t.vhd 2>&1 | FileCheck %s
+-- CHECK: r: work.r(a)
+-- CHECK-NEXT:   generic n : natural = 0
+-- CHECK-NEXT:   x: work.r(a)
+-- CHECK-NEXT:     generic n : natural = 1
+-- CHECK-NEXT:     x: work.r(a)
+-- CHECK-NEXT:       generic n : natural = 2
+-- CHECK-NEXT:       x: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         x: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:         y: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:       y: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         x: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:         y: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:     y: work.r(a)
+-- CHECK-NEXT:       generic n : natural = 2
+-- CHECK-NEXT:       x: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         x: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:         y: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:       y: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         x: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:         y: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:   y: work.r(a)
+-- CHECK-NEXT:     generic n : natural = 1
+-- CHECK-NEXT:     x: work.r(a)
+-- CHECK-NEXT:       generic n : natural = 2
+-- CHECK-NEXT:       x: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         x: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:         y: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:       y: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         x: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:         y: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:     y: work.r(a)
+-- CHECK-NEXT:       generic n : natural = 2
+-- CHECK-NEXT:       x: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         x: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:         y: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:       y: work.r(a)
+-- CHECK-NEXT:         generic n : natural = 3
+-- CHECK-NEXT:         x: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:         y: work.r(a)
+-- CHECK-NEXT:           generic n : natural = 4
+-- CHECK-NEXT:           x: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT:           y: work.r(a)
+-- CHECK-NEXT:             generic n : natural = 5
+-- CHECK-NEXT:             x: not elaborated
+-- CHECK-NEXT:             y: not elaborated
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:x:x:x:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:x:x:y:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:x:y:x:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:x:y:y:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:y:x:x:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:y:x:y:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:y:y:x:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:y:y:y:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:x:x:x:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:x:x:y:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:x:y:x:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:x:y:y:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:y:x:x:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:y:x:y:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:y:y:x:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:y:y:y:x)
+-- CHECK-NEXT: t.vhd:96..102: error[DT0447]: 32 more instances or blocks beyond a limit are not reported one by one, after the first 32 such reports; this is the first of them (in instance :r:y:x:x:x:x:x)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:x:x:x:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:x:x:y:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:x:y:x:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:x:y:y:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:y:x:x:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:y:x:y:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:y:y:x:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:x:y:y:y:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:x:x:x:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:x:x:y:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:x:y:x:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:x:y:y:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:y:x:x:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:y:x:y:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:y:y:x:y)
+-- CHECK-NEXT: t.vhd:142..148: error[DT0434]: this instance is at depth 6, deeper than the limit of 5 (in instance :r:x:y:y:y:y:y)
+-- CHECK-NOT: {{[a-z]}}
+-- FILE: t.vhd
+entity r is
+  generic (n : natural := 0);
+end entity;
+architecture a of r is
+begin
+  x : entity work.r generic map (n => n + 1);
+  y : entity work.r generic map (n => n + 1);
+end architecture;
