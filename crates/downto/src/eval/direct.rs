@@ -170,11 +170,19 @@ pub(crate) fn arena_names_query(
         })
         .map(|i| i.expr)
         .collect();
+    // The constraints typing rejected: those of declarations, typed with
+    // their arena, and those of the actuals of generic types, typed with
+    // the expressions.
+    let declared = ty::arena_types(db, project, arena);
     let bad_constraints = infer
         .issues
         .iter()
         .filter(|i| i.code == ty::code::CONSTRAINT)
         .map(|i| i.expr)
+        .chain(declared.issues.iter().filter_map(|i| match i.at {
+            ty::At::Expr(e) if i.code == ty::code::CONSTRAINT => Some(e),
+            _ => None,
+        }))
         .collect();
     Arc::new(ArenaNames {
         res,
@@ -197,9 +205,9 @@ pub(crate) struct ArenaNames {
     /// are not evaluated there, so the evaluator reports nothing about them
     /// and a call that omits such an actual is deferred.
     pub(super) not_static: crate::base::FastSet<ExprId>,
-    /// Type marks and ranges of the actuals of generic types at which
-    /// typing reported a constraint that does not fit (DT0309): the
-    /// subtype such an actual denotes is not known.
+    /// Type marks and ranges of subtype indications at which typing
+    /// reported a constraint that does not fit (DT0309): the subtype such
+    /// an indication denotes is not known.
     pub(super) bad_constraints: crate::base::FastSet<ExprId>,
 }
 
@@ -1097,6 +1105,9 @@ impl<'a> Ev<'a> {
         self.rejected(e)?;
         match self.expr(e) {
             Expr::Subtype(ind) => {
+                if let Some(c) = &ind.constraint {
+                    self.fitting(ind.mark, c)?;
+                }
                 let base = self.mark(ind.mark)?;
                 match &ind.constraint {
                     None => Ok(base),
@@ -1104,14 +1115,13 @@ impl<'a> Ev<'a> {
                 }
             }
             Expr::Missing => Err(Stop::Failed),
-            // A type mark with index constraints written as a name, as the
-            // actual of a generic type can be: `bit_vector(1 downto 0)`,
-            // and `t(0 to 1)(3 downto 0)` for an element constraint.
+            // A subtype indication written as a name, as the actual of a
+            // generic type can be: `bit_vector(1 downto 0)`,
+            // `t(open)(3 downto 0)`, `r(f(0 to 1))`.
             Expr::Apply { .. } => {
-                let (mark, c) = self.applied_constraint(e, None)?;
-                if self.bad_constraint(mark, &c) {
-                    return Err(Stop::NotStatic(Why::Typing));
-                }
+                let (mark, c) = crate::hir::applied_constraint(&|x| self.expr(x), e)
+                    .ok_or(Stop::NotStatic(Why::Typing))?;
+                self.fitting(mark, &c)?;
                 let base = self.mark(mark)?;
                 self.constrain(base, &c)
             }
@@ -1119,48 +1129,44 @@ impl<'a> Ev<'a> {
         }
     }
 
-    /// Whether typing reported the constraint `c` of the type mark `mark`
-    /// as one that does not fit (DT0309).
-    fn bad_constraint(&self, mark: ExprId, c: &Constraint) -> bool {
+    /// Refuse the constraint `c` of the type mark `mark` when typing
+    /// reported it, or a range of it, as one that does not fit (DT0309):
+    /// the subtype of every indication is evaluated here, so none whose
+    /// constraint typing rejected is used.
+    fn fitting(&self, mark: ExprId, c: &Constraint) -> R<()> {
         let bad = &self.cx.names.bad_constraints;
         if bad.is_empty() {
-            return false;
+            return Ok(());
         }
         let mut hit = bad.contains(&mark);
-        let mut c = Some(c);
-        let mut depth = 0;
-        while let Some(Constraint::Array { index, element }) = c
+        let mut stack = vec![(c, 0u32)];
+        while let Some((c, depth)) = stack.pop()
             && !hit
-            && depth < 64
         {
-            hit = index.iter().flatten().any(|r| bad.contains(r));
-            c = element.as_deref();
-            depth += 1;
+            if depth > 64 {
+                break;
+            }
+            match c {
+                Constraint::Range(r) => hit = bad.contains(r),
+                Constraint::Array { index, element } => {
+                    hit = index.iter().flatten().any(|r| bad.contains(r));
+                    if let Some(el) = element {
+                        stack.push((el, depth + 1));
+                    }
+                }
+                Constraint::Record(list) => {
+                    stack.extend(
+                        list.iter()
+                            .filter_map(|(_, c)| c.as_ref())
+                            .map(|c| (c, depth + 1)),
+                    );
+                }
+            }
         }
-        hit
-    }
-
-    /// The type mark and array constraint of a name of the form of
-    /// indexing on a type mark, with `inner` as its element constraint.
-    fn applied_constraint(&self, e: ExprId, inner: Option<Constraint>) -> R<(ExprId, Constraint)> {
-        let Expr::Apply { prefix, args } = self.expr(e) else {
+        if hit {
             return Err(Stop::NotStatic(Why::Typing));
-        };
-        let index = args
-            .iter()
-            .map(|a| match (a.formal, &a.actual) {
-                (None, crate::hir::Actual::Expr(x)) => Ok(*x),
-                _ => Err(Stop::NotStatic(Why::Typing)),
-            })
-            .collect::<R<Vec<_>>>()?;
-        let c = Constraint::Array {
-            index: Some(index),
-            element: inner.map(Box::new),
-        };
-        match self.expr(prefix) {
-            Expr::Apply { .. } => self.applied_constraint(prefix, Some(c)),
-            _ => Ok((prefix, c)),
         }
+        Ok(())
     }
 
     fn constrain(&mut self, base: Sub, c: &Constraint) -> R<Sub> {

@@ -266,6 +266,8 @@ impl Signals {
         let mut slot: FastMap<(Arena, crate::eval::Loc), usize> = FastMap::default();
         db.note_steps("elab report source", of.len());
         for s in &of {
+            // The work of a lookup, counted as the places it could compare.
+            db.note_steps("elab report place", places.len());
             match slot.get(&s.at) {
                 Some(&i) => places[i].1 += 1,
                 None if places.len() < NAMED => {
@@ -275,7 +277,6 @@ impl Signals {
                 None => {}
             }
         }
-        db.note_steps("elab report place", places.len());
         let (arena, loc) = match self.decl_at.get(root as usize).copied().flatten() {
             Some((arena, e)) => (arena, crate::eval::Loc::Expr(e)),
             None => places.first().map_or(of[0].at, |p| p.0),

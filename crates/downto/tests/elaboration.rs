@@ -993,8 +993,11 @@ fn process_work_is_linear_in_statements() {
     };
     let (x, y, z) = (report(10_000), report(20_000), report(40_000));
     assert_eq!((x.0, z.0), (10_000, 40_000), "{x:?} {z:?}");
-    // Only the places the notes name are kept, whatever the sources.
-    assert_eq!((x.2, z.2), (4, 4), "{x:?} {z:?}");
+    // Each source is looked up among the places kept so far, and only
+    // the four places the notes name are kept: 0, 1, 2 and 3 places for
+    // the first sources, then 4 for each other one.
+    assert_eq!((x.2, z.2), (39_990, 159_990), "{x:?} {z:?}");
+    assert_eq!(2 * (y.2 - x.2), z.2 - y.2, "{x:?} {y:?} {z:?}");
     assert_eq!(2 * (y.1 - x.1), z.1 - y.1, "{x:?} {y:?} {z:?}");
 }
 

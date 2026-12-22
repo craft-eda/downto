@@ -845,7 +845,7 @@ impl Engine<'_> {
                 if f.kind == DeclKind::InterfaceType {
                     if matches!(s.part, Part::Whole) {
                         self.type_actual(x);
-                        let t = self.mark(x);
+                        let t = self.mark(self.actual_mark(x));
                         if let DeclTy::Type(d) = ty::decl_type(self.db, self.project, &f.key)
                             && let Some(slot) = actuals.types.iter_mut().find(|(g, _)| *g == d.ty)
                         {

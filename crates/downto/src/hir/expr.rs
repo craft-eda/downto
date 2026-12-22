@@ -493,3 +493,123 @@ impl SourceMap {
         self.stmt_of.get(&(start, end, kind)).copied()
     }
 }
+
+/// The type mark and the constraint of a subtype indication written as a
+/// name with parenthesised groups, as an actual of a generic type is
+/// parsed: `bit_vector(1 downto 0)`, `t(open)(3 downto 0)`, `r(f(0 to 1))`.
+/// Each group is read as the declaration grammar reads it (LRM 5.3.2.1,
+/// 5.3.3): a record constraint when its first element is a simple name
+/// followed by parenthesised groups, `(open)` for an open index, an index
+/// constraint otherwise, each later group the element constraint of the
+/// one before. None when `e` is not of that form or a group cannot be a
+/// constraint.
+pub fn applied_constraint(
+    expr: &dyn Fn(ExprId) -> Expr,
+    e: ExprId,
+) -> Option<(ExprId, Constraint)> {
+    let (mark, groups) = apply_groups(expr, e)?;
+    if groups.is_empty() {
+        return None;
+    }
+    Some((mark, groups_constraint(expr, &groups, 0)?))
+}
+
+/// The prefix of a chain of applications and its argument lists, innermost
+/// first.
+pub fn apply_groups(expr: &dyn Fn(ExprId) -> Expr, e: ExprId) -> Option<(ExprId, Vec<Vec<Assoc>>)> {
+    let mut groups = Vec::new();
+    let mut at = e;
+    while let Expr::Apply { prefix, args } = expr(at) {
+        if groups.len() >= 64 {
+            return None;
+        }
+        groups.push(args);
+        at = prefix;
+    }
+    groups.reverse();
+    Some((at, groups))
+}
+
+/// The simple name and the groups of `e` when it has the form of a record
+/// element constraint, `f(0 to 1)` or `f(open)(3 downto 0)`: an argument
+/// list of such elements, first, is read as a record constraint, as the
+/// declaration grammar reads one (LRM 5.3.3).
+pub fn record_element(
+    expr: &dyn Fn(ExprId) -> Expr,
+    e: ExprId,
+) -> Option<(ExprId, Vec<Vec<Assoc>>)> {
+    match apply_groups(expr, e) {
+        Some((p, g)) if !g.is_empty() && matches!(expr(p), Expr::Name(_)) => Some((p, g)),
+        _ => None,
+    }
+}
+
+/// Whether the argument list `group` of a subtype indication written as a
+/// name is a record constraint: its first element is a record element
+/// constraint.
+pub fn is_record_group(expr: &dyn Fn(ExprId) -> Expr, group: &[Assoc]) -> bool {
+    matches!(
+        group.first(),
+        Some(Assoc { formal: None, actual: Actual::Expr(x) }) if record_element(expr, *x).is_some()
+    )
+}
+
+fn groups_constraint(
+    expr: &dyn Fn(ExprId) -> Expr,
+    groups: &[Vec<Assoc>],
+    depth: u32,
+) -> Option<Constraint> {
+    let (first, rest) = groups.split_first()?;
+    if depth > 64 {
+        return None;
+    }
+    let element_of = |e: ExprId| record_element(expr, e);
+    if is_record_group(expr, first) {
+        // A record constraint takes no element constraint after it.
+        if !rest.is_empty() {
+            return None;
+        }
+        let mut list = Vec::new();
+        for a in first {
+            let Assoc {
+                formal: None,
+                actual: Actual::Expr(x),
+            } = a
+            else {
+                return None;
+            };
+            let (p, g) = element_of(*x)?;
+            let Expr::Name(n) = expr(p) else {
+                return None;
+            };
+            list.push((Some(n), Some(groups_constraint(expr, &g, depth + 1)?)));
+        }
+        return Some(Constraint::Record(list));
+    }
+    let index = match first.as_slice() {
+        [
+            Assoc {
+                formal: None,
+                actual: Actual::Open,
+            },
+        ] => None,
+        _ => Some(
+            first
+                .iter()
+                .map(|a| match a {
+                    Assoc {
+                        formal: None,
+                        actual: Actual::Expr(x),
+                    } => Some(*x),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?,
+        ),
+    };
+    let element = if rest.is_empty() {
+        None
+    } else {
+        Some(Box::new(groups_constraint(expr, rest, depth + 1)?))
+    };
+    Some(Constraint::Array { index, element })
+}

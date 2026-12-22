@@ -267,19 +267,39 @@ impl Engine<'_> {
     }
 
     /// The actual of a generic type: a subtype indication (LRM 6.5.7.2).
-    pub(super) fn type_actual(&mut self, x: ExprId) {
+    /// The type mark of the actual `x` of a generic type: that of its
+    /// subtype indication, written with constraints as indexing or not.
+    pub(super) fn actual_mark(&self, x: ExprId) -> ExprId {
         let mut mark = match self.expr(x) {
             Expr::Subtype(si) => si.mark,
             _ => x,
         };
-        // A type mark with index constraints written as indexing:
-        // `bit_vector(1 downto 0)`, outermost first.
-        let mut applied = Vec::new();
-        while let Expr::Apply { prefix, args } = self.expr(mark)
-            && applied.len() < 64
+        let mut depth = 0;
+        while let Expr::Apply { prefix, .. } = self.expr(mark)
+            && depth < 64
         {
-            applied.push(args);
             mark = prefix;
+            depth += 1;
+        }
+        mark
+    }
+
+    pub(super) fn type_actual(&mut self, x: ExprId) {
+        let top = match self.expr(x) {
+            Expr::Subtype(si) => si.mark,
+            _ => x,
+        };
+        // A type mark with constraints written as indexing:
+        // `bit_vector(1 downto 0)`, `t(open)(3 downto 0)`, `r(f(0 to 1))`.
+        let mut mark = top;
+        let mut applied = false;
+        let mut depth = 0;
+        while let Expr::Apply { prefix, .. } = self.expr(mark)
+            && depth < 64
+        {
+            applied = true;
+            mark = prefix;
+            depth += 1;
         }
         let def = match self.res.get(&mark) {
             Some(Res::Def(d)) => d.clone(),
@@ -301,22 +321,9 @@ impl Engine<'_> {
             }
             _ => false,
         };
-        if is_type && !applied.is_empty() {
+        if is_type && applied {
             let t = self.mark(mark);
-            let mut c: Option<crate::hir::Constraint> = None;
-            for args in applied {
-                let index = args
-                    .iter()
-                    .filter_map(|a| match (a.formal, &a.actual) {
-                        (None, crate::hir::Actual::Expr(r)) => Some(*r),
-                        _ => None,
-                    })
-                    .collect();
-                c = Some(crate::hir::Constraint::Array {
-                    index: Some(index),
-                    element: c.map(Box::new),
-                });
-            }
+            let c = crate::hir::applied_constraint(&|e| self.expr(e), top).map(|(_, c)| c);
             if let Some(c) = c {
                 self.constraint(&c, t);
                 self.indication_issues(x, Some((mark, &c)));
