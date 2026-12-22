@@ -384,20 +384,18 @@ pub(super) fn actual_resolution(
     let Some(resolve::Res::Def(Def::Decl(k))) = res.get(&mark) else {
         return Res::Unknown;
     };
-    let (of_mark, base) = match types.get(k) {
-        Some(r) => (r.clone(), None),
-        None => match ty::decl_type(db, project, k) {
-            DeclTy::Subtype(s) | DeclTy::Alias(ty::AliasTy::Type { subtype: s, .. }) => {
-                (of_subtype(&cx, &s, 0), Some(s.base))
-            }
-            DeclTy::Type(d) => (of_type(&cx, &d.ty, 0), Some(d.ty)),
-            _ => return Res::Unknown,
-        },
+    // A generic type of the enclosing instance is a type whose resolution
+    // is that of its own actual (see [`of_type`]).
+    let (of_mark, base) = match ty::decl_type(db, project, k) {
+        DeclTy::Subtype(s) | DeclTy::Alias(ty::AliasTy::Type { subtype: s, .. }) => {
+            (of_subtype(&cx, &s, 0), s.base)
+        }
+        DeclTy::Type(d) => (of_type(&cx, &d.ty, 0), d.ty),
+        _ => return Res::Unknown,
     };
-    match (ind, base) {
-        (None, _) => of_mark,
-        (Some(r), Some(base)) => of_written(&cx, r, res, &base, 0),
-        (Some(_), None) => Res::Unknown,
+    match ind {
+        None => of_mark,
+        Some(r) => of_written(&cx, r, res, &base, 0),
     }
 }
 
