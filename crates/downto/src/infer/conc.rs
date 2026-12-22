@@ -262,8 +262,9 @@ impl Engine<'_> {
         self.expr_issue(code, e, message);
     }
 
-    /// The generic and port maps of a component or entity instance. A
-    /// configuration instance is left to the configuration slice.
+    /// The generic and port maps of a component, entity or configuration
+    /// instance; those of a configuration instance associate the formals of
+    /// the entity at the root of its hierarchy (LRM 7.3.2.2, 11.7.1).
     pub(super) fn conc_instance(
         &mut self,
         unit: &InstantiatedUnit,
@@ -271,17 +272,69 @@ impl Engine<'_> {
         port_map: Option<&[Assoc]>,
     ) {
         let name = match unit {
-            InstantiatedUnit::Component { name, .. } | InstantiatedUnit::Entity { name, .. } => {
-                *name
-            }
-            InstantiatedUnit::Configuration(_) => {
-                return self.conc_defer(generic_map, port_map, Deferral::Association);
-            }
+            InstantiatedUnit::Component { name, .. }
+            | InstantiatedUnit::Entity { name, .. }
+            | InstantiatedUnit::Configuration(name) => *name,
         };
         let Some((arena, region)) = self.conc_interface_region(name) else {
             return self.conc_defer(generic_map, port_map, Deferral::Context);
         };
         self.conc_maps(arena, region, generic_map, port_map, Owner::Instance(name));
+    }
+
+    /// The generic map of a binding indication whose entity aspect names
+    /// the entity or configuration `name` (LRM 7.3.2.1, 7.3.2.2): each
+    /// actual associated as a whole with a generic constant has the type of
+    /// that formal. A formal left without an actual takes the default rules
+    /// of elaboration (7.3.3), so completeness is not judged here; any other
+    /// actual is deferred.
+    pub(super) fn conc_binding_generics(&mut self, name: ExprId, map: &[Assoc]) {
+        let Some((arena, region)) = self.conc_interface_region(name) else {
+            return self.conc_defer(Some(map), None, Deferral::Association);
+        };
+        self.conc_bound_generics(arena, region, map);
+    }
+
+    /// The generic map `map` of a binding indication whose formals are the
+    /// generics of the interface list `region` of `arena`.
+    pub(super) fn conc_bound_generics(&mut self, arena: Arena, region: RegionId, map: &[Assoc]) {
+        let formals = interfaces(self.db, arena, region, ListKind::Generic);
+        let mut actuals = Actuals::default();
+        for f in &formals {
+            match f.kind {
+                DeclKind::InterfaceType => {
+                    if let DeclTy::Type(d) = ty::decl_type(self.db, self.project, &f.key) {
+                        actuals.types.push((d.ty, None));
+                    }
+                }
+                DeclKind::InterfacePackage { .. } => actuals.packages.push(f.key.clone()),
+                _ => {}
+            }
+        }
+        let (slots, _, _) = self.conc_associate(&formals, map, ListKind::Generic);
+        let mut typed = vec![false; map.len()];
+        for (f, slots) in formals.iter().zip(&slots) {
+            for s in slots {
+                let Actual::Expr(x) = &map[s.assoc].actual else {
+                    continue;
+                };
+                if !matches!(f.kind, DeclKind::InterfaceObject { .. })
+                    || !matches!(s.part, Part::Whole)
+                    || s.conversion
+                {
+                    continue;
+                }
+                if let Some(t) = self.conc_formal_subtype(f, &actuals) {
+                    self.check(*x, &Want::Ty(t.base));
+                    typed[s.assoc] = true;
+                }
+            }
+        }
+        for (a, done) in map.iter().zip(typed) {
+            if let (Actual::Expr(x) | Actual::Inertial(x), false) = (&a.actual, done) {
+                self.defer_tree(*x, Deferral::Association);
+            }
+        }
     }
 
     /// `label : name ;` that names a component: an instance without maps.
@@ -313,9 +366,28 @@ impl Engine<'_> {
         match self.res.get(&name)? {
             Res::Def(Def::Unit(u)) => {
                 let u = *u;
-                let kind = crate::resolve::unit_id(self.db, u).map(|i| i.kind);
-                (kind == Some(crate::index::UnitKind::Entity))
-                    .then_some((Arena::Unit(u), ItemTree::ROOT))
+                match crate::resolve::unit_id(self.db, u).map(|i| i.kind)? {
+                    crate::index::UnitKind::Entity => Some((Arena::Unit(u), ItemTree::ROOT)),
+                    crate::index::UnitKind::Configuration => {
+                        let target = crate::index::context_of(self.db, self.project, u)
+                            .target
+                            .clone()?;
+                        match crate::index::lookup_unit(
+                            self.db,
+                            self.project,
+                            target.library,
+                            crate::index::Expect::Entity,
+                            target.primary,
+                            None,
+                        ) {
+                            crate::index::UnitLookup::Found(_, e) => {
+                                Some((Arena::Unit(e), ItemTree::ROOT))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
             }
             // A component seen through a package instance is left: the
             // types of its formals are those of the instance.

@@ -49,7 +49,72 @@ pub(super) fn interface_sub(pos: Pos) -> u32 {
 }
 
 /// The enclosing frames of a place, innermost first.
+///
+/// In the block configuration of an external block, or in one of its
+/// items, these are the frames the text gives the place ([`text_chain`]),
+/// so that no lookup there sees the declarations of the blocks the
+/// enclosing block configurations configure (LRM 3.4.2). Those frames are
+/// reachable from such a place only through [`fallback_frames`], for the
+/// deviation DT0908.
 pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
+    let text = in_external_configuration(db, start.scope).then_some(false);
+    walk_chain(db, project, start, text)
+}
+
+/// The frames that name resolution searched before the text was followed,
+/// for a place in the block configuration of an external block: those of
+/// [`text_chain`] with the blocks that enclosing block configurations
+/// configure. `None` elsewhere, where [`chain`] gives them already.
+///
+/// This is the only way to them from such a place. A caller searches them
+/// for a name only when the frames of [`chain`] give it no candidate at
+/// all, and then the name is the deviation DT0908.
+pub(crate) fn fallback_frames(db: &dyn Db, project: Project, at: Frame) -> Option<Vec<Frame>> {
+    in_external_configuration(db, at.scope).then(|| walk_chain(db, project, at, None))
+}
+
+/// The enclosing frames of a place in a configuration declaration as the
+/// text gives them (LRM 3.4.2): the scope and visibility of a declaration
+/// at the end of the declarative part of a configured block extend to the
+/// configuration items of its block configuration, except into the block
+/// configurations of external blocks, which only component configurations
+/// hold. Above such a block configuration, and above every one when
+/// `outside` says that the place lies in an implicit block configuration
+/// of an external block, the frames of the configured blocks are left
+/// out, as [`chain`] leaves them out there; [`fallback_frames`] keeps
+/// them, and a name that only they make visible is the deviation DT0908.
+pub(crate) fn text_chain(db: &dyn Db, project: Project, start: Frame, outside: bool) -> Vec<Frame> {
+    walk_chain(db, project, start, Some(outside))
+}
+
+/// Whether `scope` lies in the block configuration of an external block,
+/// which only a component configuration holds, or in one of its items:
+/// where [`text_chain`] and [`chain`] differ.
+pub(crate) fn in_external_configuration(db: &dyn Db, scope: ScopeId) -> bool {
+    if !matches!(scope.arena, Arena::Unit(_)) {
+        return false;
+    }
+    let held = items(db, scope.arena);
+    let tree = held.tree();
+    let mut r = Some(scope.region);
+    while let Some(cur) = r {
+        let Some(region) = tree.regions.get(cur.0 as usize) else {
+            return false;
+        };
+        if matches!(region.owner, Owner::BlockConfiguration { .. })
+            && region.parent.is_some_and(|p| {
+                matches!(tree.region(p).owner, Owner::ComponentConfiguration { .. })
+            })
+        {
+            return true;
+        }
+        r = region.parent;
+    }
+    false
+}
+
+/// The frames of [`chain`], or of [`text_chain`] when `text` is given.
+fn walk_chain(db: &dyn Db, project: Project, start: Frame, mut text: Option<bool>) -> Vec<Frame> {
     let mut frames = Vec::new();
     let mut cur = Some(start);
     let mut in_body = false;
@@ -120,7 +185,15 @@ pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
             // own enclosing configuration items; a component configuration
             // sees through its enclosing block configuration.
             (Owner::BlockConfiguration { .. }, _) => {
-                if let Some(t) = configured(db, project, f.scope) {
+                let extends = text != Some(true);
+                if text.is_some()
+                    && region.parent.is_some_and(|p| {
+                        matches!(tree.region(p).owner, Owner::ComponentConfiguration { .. })
+                    })
+                {
+                    text = Some(true);
+                }
+                if extends && let Some(t) = configured(db, project, f.scope) {
                     for frame in chain(db, project, t) {
                         if !frames.contains(&frame) {
                             frames.push(frame);
@@ -372,17 +445,38 @@ pub(crate) fn configured(db: &dyn Db, project: Project, scope: ScopeId) -> Optio
             label_region(db, outer, &name, index.as_ref())
         }
         Owner::ComponentConfiguration { .. } => {
-            let ex = exprs(db, scope.arena);
-            let RegionData::ComponentConfiguration {
-                binding: Some(binding),
-                ..
-            } = ex.region(parent)
-            else {
-                return None;
-            };
-            let Some(EntityAspect::Entity { name: e, .. }) = binding.aspect.as_ref() else {
-                return None;
-            };
+            let entity = cc_entity(db, project, scope.arena, parent)?;
+            let id = super::unit_id(db, entity)?;
+            architecture(db, project, &id.library, &id.primary, &name)
+        }
+        _ => None,
+    }
+}
+
+/// The entity the component configuration `comp_config` of `arena` binds
+/// its instances to, whose architecture a block configuration nested in it
+/// names (LRM 3.4.2, 3.4.3): that of its entity aspect, or, without one,
+/// that of the configuration specification of the configured block or of
+/// the default binding indication (7.3.1, 7.3.2.1, 7.3.3). None for a
+/// configuration or `open`, whose instances are not fully bound (7.3.2.2),
+/// which elaboration reports, and when the entity is not found.
+pub(crate) fn cc_entity(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    comp_config: RegionId,
+) -> Option<UnitSource> {
+    let Arena::Unit(unit) = arena else {
+        return None;
+    };
+    let held = items(db, arena);
+    let tree = held.tree();
+    let ex = exprs(db, arena);
+    let RegionData::ComponentConfiguration { binding, .. } = ex.region(comp_config) else {
+        return None;
+    };
+    match binding.as_ref().and_then(|b| b.aspect.as_ref()) {
+        Some(EntityAspect::Entity { name: e, .. }) => {
             let path = super::data::name_path(&ex, *e)?;
             let (library, entity) = match path.as_slice() {
                 [lib, e] if lib.as_str() == "work" => (unit.file.library(db), e.clone()),
@@ -390,10 +484,51 @@ pub(crate) fn configured(db: &dyn Db, project: Project, scope: ScopeId) -> Optio
                 [e] => (unit.file.library(db), e.clone()),
                 _ => return None,
             };
-            architecture(db, project, &library, &entity, &name)
+            match lookup_unit(db, project, library, Expect::Entity, entity, None) {
+                UnitLookup::Found(_, source) => Some(source),
+                _ => None,
+            }
         }
-        _ => None,
+        Some(_) => None,
+        None => {
+            let grand = tree.region(comp_config).parent?;
+            let block = configured(
+                db,
+                project,
+                ScopeId {
+                    arena,
+                    region: grand,
+                },
+            )?;
+            super::bound::configuration_entity(db, project, arena, comp_config, block, false)
+        }
     }
+}
+
+/// The entity of the primary binding indication of the instances of the
+/// component configuration `comp_config` of `arena`, which has no entity
+/// aspect of its own, so that its binding indication is incremental and
+/// associates the formals of that entity (LRM 7.3.2.1): the entity of the
+/// configuration specification of the configured block that applies, or
+/// the one the configuration it names configures. None without one.
+pub(crate) fn primary_entity(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    comp_config: RegionId,
+) -> Option<UnitSource> {
+    let held = items(db, arena);
+    let tree = held.tree();
+    let grand = tree.region(comp_config).parent?;
+    let block = configured(
+        db,
+        project,
+        ScopeId {
+            arena,
+            region: grand,
+        },
+    )?;
+    super::bound::configuration_entity(db, project, arena, comp_config, block, true)
 }
 
 fn architecture(
