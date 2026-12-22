@@ -50,7 +50,10 @@ pub(crate) struct InstanceStatic {
 impl InstanceStatic {
     /// The class of formal generic `k`, a key of the uninstantiated unit.
     pub(super) fn generic(&self, k: &DeclKey) -> Option<DeclStatic> {
-        self.generics.iter().find(|(g, _)| g == k).map(|(_, s)| *s)
+        self.generics
+            .iter()
+            .find(|(g, _)| g == k)
+            .map(|(_, s)| s.clone())
     }
 
     /// `k`, a declaration of the uninstantiated unit or its body, seen

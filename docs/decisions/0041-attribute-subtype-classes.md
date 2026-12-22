@@ -9,15 +9,18 @@ Alternatives:
 
 Decision:
 
-- The class of each declaration carries the classes of the element subtypes of the array subtype it declares or has, four levels deep. `'ELEMENT` takes the first of them, `'SUBTYPE` the subtype of the object, constrained as LRM 5.3.2.2 gives a constant, and `'BASE` the base type: locally static for a scalar, access or file type, not fully constrained for an array type, whose element subtype is the one its array definition gives, made a base type again at every depth for a constrained array definition (LRM 5.3.2.1, 9.4.2 f, 16.2.2, 16.2.3).
+- The class of each declaration carries the classes of the element subtypes of the array subtype it declares or has, as deep as the array types nest. The levels are shared between a type and its element subtype, so a deeper type costs one level more, not a copy. `'ELEMENT` takes the first of them, `'SUBTYPE` the subtype of the object, constrained as LRM 5.3.2.2 gives a constant, and `'BASE` the base type: locally static for a scalar, access or file type, not fully constrained for an array type, whose element subtype is the base type of a composite element subtype of its array definition, unbounded or constrained, again at every depth, and otherwise the element subtype as written (LRM 5.3.2.1, 9.4.2 f, 16.2.2, 16.2.3).
 - These classes apply wherever the subtype appears: as an attribute prefix, as a type mark and as the subtype of a declaration. An element subtype or object subtype that depends on a generic stays globally static, so its attributes as case choices remain DT0386.
 - `'BASE` used directly as a type mark, which typing reports as DT0330, is `unknown` and reports nothing more.
-- A deeper element subtype than four levels is `unknown`, which reports nothing.
+- An alias of an object takes, at each level of element subtypes its subtype indication leaves open, the element subtype of the object it denotes, which may be a slice, an indexed name or a record element (LRM 6.6.2).
+- The subtype each attribute of a chain denotes is classified once, so a chain of `n` attributes costs work linear in `n`.
 
 Consequences:
 
 - Five existing fixtures of `static` list the subtype column of a declaration made by `'ELEMENT` or `'SUBTYPE` as `unknown`; it is now `global`, the class the attributes of these declarations already had. Their diagnostics do not change.
 - New fixtures give each attribute a locally static and a globally static case.
+- A first version followed four levels of element subtypes and made the element of an unbounded array definition's base type the declared element subtype; the levels are now unbounded and the base type follows LRM 5.3.2.1 for both kinds of definition.
+- An attribute prefix written as a selected name of a record element stays `unknown`, as before; only an alias of one is followed.
 - Revert path: the change alters no stored data, so reverting the commit restores the earlier classes.
 - The number of this record is provisional and is the next free one when it merges.
 - This record refines the sentence of [0038](0038-parenthesised-aggregates.md) that a subtype declared by `'ELEMENT` keeps its globally static attributes: they now have the class of the element subtype, locally static when it is.

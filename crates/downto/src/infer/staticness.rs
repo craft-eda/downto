@@ -86,7 +86,7 @@ pub enum Open {
 }
 
 /// The static class of a declaration.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct DeclStatic {
     /// Of its name as a primary: a constant, generic, alias, literal or
     /// unit, or of a call of the function it declares.
@@ -113,55 +113,79 @@ pub struct DeclStatic {
     pub elements: Elements,
 }
 
-/// How many levels of element subtypes [`Elements`] follows.
-const ELEMENT_LEVELS: usize = 4;
-
 /// The element subtypes of an array subtype, outermost first, each with
-/// its class and how far it is from fully constrained. A level that is
-/// not followed, or of a subtype that is no array, is unknown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Elements([(Static, Open); ELEMENT_LEVELS]);
+/// its class and how far it is from fully constrained, as many levels deep
+/// as the array types nest. A level past the last, or of a subtype that is
+/// no array, is unknown. The levels are shared: an array type's levels are
+/// those of its element subtype behind one more, without a copy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Elements(Option<Arc<Level>>);
 
-impl Default for Elements {
-    fn default() -> Self {
-        Elements([(Static::Unknown, Open::Closed); ELEMENT_LEVELS])
-    }
+/// One level of [`Elements`].
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct Level {
+    first: (Static, Open),
+    rest: Elements,
 }
 
 impl Elements {
     /// The element subtype, outermost.
     fn first(&self) -> (Static, Open) {
-        self.0[0]
+        match &self.0 {
+            Some(l) => l.first,
+            None => (Static::Unknown, Open::Closed),
+        }
     }
 
     /// The element subtypes of the element subtype.
     fn inner(&self) -> Elements {
-        let mut out = Elements::default();
-        out.0[..ELEMENT_LEVELS - 1].copy_from_slice(&self.0[1..]);
-        out
+        match &self.0 {
+            Some(l) => l.rest.clone(),
+            None => Elements::default(),
+        }
     }
 
     /// The element subtypes of an array whose element subtype is `first`,
     /// with the element subtypes `rest`.
     fn of(first: (Static, Open), rest: Elements) -> Elements {
-        let mut out = Elements::default();
-        out.0[0] = first;
-        out.0[1..].copy_from_slice(&rest.0[..ELEMENT_LEVELS - 1]);
-        out
+        if first == (Static::Unknown, Open::Closed) && rest.0.is_none() {
+            return Elements::default();
+        }
+        Elements(Some(Arc::new(Level { first, rest })))
     }
 
     /// The element subtypes of an object whose declared subtype has these:
     /// an object has fully constrained element subtypes, each level that
     /// its declaration leaves open taking its constraints from `other`, as
     /// the initial value or actual gives them (LRM 5.3.2.2, 16.2.3).
-    fn of_object(self, other: Static) -> Elements {
-        let mut out = self;
-        for level in &mut out.0 {
-            if level.1 != Open::Closed {
-                *level = (level.0.min(other), Open::Closed);
-            }
-        }
-        out
+    fn of_object(&self, other: Static) -> Elements {
+        let Some(l) = &self.0 else {
+            return Elements::default();
+        };
+        let (class, open) = l.first;
+        let first = if open == Open::Closed {
+            (class, open)
+        } else {
+            (class.min(other), Open::Closed)
+        };
+        Elements::of(first, l.rest.of_object(other))
+    }
+
+    /// The element subtypes of an alias whose subtype indication gives
+    /// these, of an object whose element subtypes are `object`: each level
+    /// the indication leaves open takes its index ranges from the object
+    /// (LRM 6.6.2), and is as static as both.
+    fn of_alias(&self, object: &Elements) -> Elements {
+        let Some(l) = &self.0 else {
+            return Elements::default();
+        };
+        let (class, open) = l.first;
+        let first = if open == Open::Closed {
+            (class, open)
+        } else {
+            (class.min(object.first().0), Open::Closed)
+        };
+        Elements::of(first, l.rest.of_alias(&object.inner()))
     }
 }
 
@@ -216,7 +240,7 @@ impl DeclStatic {
         Shape {
             class: self.subtype,
             open: self.open,
-            elements: self.elements,
+            elements: self.elements.clone(),
             base: None,
         }
     }
@@ -479,7 +503,7 @@ fn stat_source(db: &dyn Db, arena: Arena) -> Src {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Slot {
     Busy,
     Done(DeclStatic),
@@ -531,6 +555,12 @@ pub(super) struct Stat<'a> {
     time: Option<Ty>,
     exprs: FastMap<ExprId, Static>,
     decls: FastMap<DeclId, Slot>,
+    /// The subtypes the attributes `'BASE`, `'SUBTYPE` and `'ELEMENT` denote,
+    /// each classified once, so that a chain of them is walked once.
+    attribute_shapes: FastMap<ExprId, Option<Shape>>,
+    /// The base types as subtypes, each classified once; a base type
+    /// being classified is of unknown class to itself.
+    base_shapes: FastMap<Ty, Shape>,
     /// Whether the arena is elaborated dynamically: a subprogram body,
     /// whose declarations are elaborated at each call (LRM 14.6).
     dynamic: bool,
@@ -576,6 +606,8 @@ impl<'a> Stat<'a> {
             table: crate::resolve::table_query(db, file, ast, key),
             time: lang.key(Lang::Time).map(|k| Ty::Decl(k.clone())),
             exprs: FastMap::default(),
+            attribute_shapes: FastMap::default(),
+            base_shapes: FastMap::default(),
             decls: FastMap::default(),
             dynamic: dynamic(db, arena),
             depth: 0,
@@ -924,6 +956,16 @@ impl<'a> Stat<'a> {
     /// the element subtype of its array subtype or object, fully
     /// constrained for an object.
     fn attribute_shape(&mut self, e: ExprId) -> Option<Shape> {
+        if let Some(s) = self.attribute_shapes.get(&e) {
+            return s.clone();
+        }
+        let s = self.attribute_shape_new(e);
+        self.attribute_shapes.insert(e, s.clone());
+        s
+    }
+
+    /// [`Self::attribute_shape`] of an attribute not classified yet.
+    fn attribute_shape_new(&mut self, e: ExprId) -> Option<Shape> {
         let Expr::Attribute {
             prefix, designator, ..
         } = self.src.expr(e).clone()
@@ -934,6 +976,7 @@ impl<'a> Stat<'a> {
         if !matches!(word.as_str(), "base" | "subtype" | "element") {
             return None;
         }
+        self.db.note_steps("static attribute subtype", 1);
         if !matches!(self.res(e), Some(Res::PredefinedAttribute)) {
             return Some(Shape::default());
         }
@@ -958,7 +1001,7 @@ impl<'a> Stat<'a> {
                 }
             }
             _ => match &p.base {
-                Some(b) => self.base_shape(b, 0),
+                Some(b) => self.base_shape(b),
                 None => Shape::default(),
             },
         })
@@ -986,13 +1029,126 @@ impl<'a> Stat<'a> {
         }
     }
 
+    /// Whether `e` is a selected name of a record element.
+    fn record_element(&mut self, e: ExprId) -> bool {
+        matches!(self.src.expr(e), Expr::Selected { all: false, .. })
+            && matches!(self.fact(e), Fact::Typed(t) if matches!(t.via, Via::Element(_)))
+    }
+
+    /// The element declaration that the selected name `e` of a record
+    /// element names, found among the element declarations of the record
+    /// type of its prefix.
+    fn field_key(&mut self, e: ExprId) -> Option<DeclKey> {
+        let Expr::Selected { prefix, .. } = self.src.expr(e).clone() else {
+            return None;
+        };
+        let Fact::Typed(t) = self.fact(e) else {
+            return None;
+        };
+        let Via::Element(name) = t.via.clone() else {
+            return None;
+        };
+        let Fact::Typed(p) = self.fact(prefix) else {
+            return None;
+        };
+        let Ty::Decl(record) = p.ty.clone() else {
+            return None;
+        };
+        let (file, ast, key) = super::split(record.arena);
+        let table = crate::resolve::table_query(self.db, file, ast, key);
+        let tree = arena_tree(self.db, record.arena);
+        let r = tree.decl(table.find(&record)?).region?;
+        let f = tree.region(r).entries.iter().find_map(|x| match x.kind {
+            hir::EntryKind::Decl(f)
+                if tree.decl(f).kind == DeclKind::Field
+                    && tree.decl(f).name == Some(name.clone()) =>
+            {
+                Some(f)
+            }
+            _ => None,
+        })?;
+        let mut k = table.key(f)?.clone();
+        k.instance = record.instance.clone();
+        Some(k)
+    }
+
+    /// The class of the subtype of the object a name denotes, fully
+    /// constrained, with its element subtypes: of an object declaration or
+    /// alias as classified; of a slice, the element subtypes of its prefix
+    /// with the index range of its discrete range; of an indexed name, the
+    /// element subtype of its prefix; of a record element, the subtype its
+    /// element declaration gives where that is fully constrained, otherwise
+    /// constrained as the record object is (LRM 5.3.2.2, 8.4, 8.5, 6.6.2).
+    fn object_shape(&mut self, e: ExprId) -> (Static, Elements) {
+        let unknown = (Static::Unknown, Elements::default());
+        if self.record_element(e) {
+            let Expr::Selected { prefix, .. } = self.src.expr(e).clone() else {
+                return unknown;
+            };
+            let Some(k) = self.field_key(e) else {
+                return unknown;
+            };
+            let field = self.decl(&k);
+            if field.open == Open::Closed {
+                return (field.subtype, field.elements);
+            }
+            let (record, _) = self.object_shape(prefix);
+            return (field.subtype.min(record), field.elements.of_object(record));
+        }
+        match self.src.expr(e).clone() {
+            Expr::Apply { prefix, args } => {
+                let via = match self.fact(e) {
+                    Fact::Typed(t) => Some(t.via.clone()),
+                    _ => None,
+                };
+                let (class, elements) = self.object_shape(prefix);
+                match via {
+                    Some(Via::Slice) => {
+                        let mut c = class;
+                        for r in args.iter().filter_map(|a| actual(&a.actual)) {
+                            c = c.min(self.range(r));
+                        }
+                        (c, elements)
+                    }
+                    Some(Via::Index) => (elements.first().0, elements.inner()),
+                    _ => unknown,
+                }
+            }
+            Expr::Name(_) | Expr::Selected { .. } => match self.res_decl(e) {
+                Some(k) => {
+                    let d = self.decl(&k);
+                    if d.cyclic {
+                        return unknown;
+                    }
+                    (d.subtype, d.elements)
+                }
+                None => unknown,
+            },
+            _ => unknown,
+        }
+    }
+
     /// The base type `base` as a subtype (LRM 5.1): a scalar, access or
     /// file type is a locally static subtype (LRM 9.4.2); a record type is
     /// the subtype its declaration declares; an array type is not fully
-    /// constrained, and the element subtype of the base type of a
-    /// constrained array definition is the base type of a composite
-    /// element subtype (LRM 5.3.2.1).
-    fn base_shape(&mut self, base: &Ty, depth: usize) -> Shape {
+    /// constrained. The element subtype of the base type of an array
+    /// definition, constrained or unbounded, is the base type of a
+    /// composite element subtype, and so again at every depth, and the
+    /// element subtype as written otherwise (LRM 5.3.2.1).
+    fn base_shape(&mut self, base: &Ty) -> Shape {
+        if let Some(s) = self.base_shapes.get(base) {
+            return s.clone();
+        }
+        // Only an erroneous type can be its own element type; it is of
+        // unknown class to itself.
+        self.base_shapes.insert(base.clone(), Shape::default());
+        let s = self.base_shape_new(base);
+        self.base_shapes.insert(base.clone(), s.clone());
+        s
+    }
+
+    /// [`Self::base_shape`] of a base type not classified yet.
+    fn base_shape_new(&mut self, base: &Ty) -> Shape {
         let Some(def) = ty::type_def(self.db, self.project, base) else {
             return Shape::default();
         };
@@ -1005,21 +1161,12 @@ impl<'a> Stat<'a> {
             return Shape::default();
         };
         s.base = Some(base.clone());
-        if let ty::TypeKind::Array {
-            element,
-            constrained,
-            ..
-        } = def.kind
-        {
+        if let ty::TypeKind::Array { element, .. } = def.kind {
             s.open = Open::Index;
             let composite = ty::type_def(self.db, self.project, &element.base)
                 .is_some_and(|t| matches!(t.class(), Class::Array | Class::Record));
-            if constrained && composite {
-                let e = if depth + 1 < ELEMENT_LEVELS {
-                    self.base_shape(&element.base, depth + 1)
-                } else {
-                    Shape::default()
-                };
+            if composite {
+                let e = self.base_shape(&element.base);
                 s.elements = Elements::of((e.class, e.open), e.elements);
             }
         }
@@ -1233,7 +1380,7 @@ impl<'a> Stat<'a> {
     /// end at the first repeated one instead of preparing it again.
     pub(super) fn own(&mut self, d: DeclId) -> DeclStatic {
         match self.decls.get(&d) {
-            Some(Slot::Done(s)) => return *s,
+            Some(Slot::Done(s)) => return s.clone(),
             Some(Slot::Busy) => return DeclStatic::default(),
             None => {}
         }
@@ -1251,7 +1398,7 @@ impl<'a> Stat<'a> {
             return self.own(d);
         }
         if let Some(Slot::Done(s)) = self.decls.get(&d) {
-            return *s;
+            return s.clone();
         }
         let s = match (self.table.key(d), &self.inst) {
             (Some(k), Some(i)) => match i.generic(k) {
@@ -1264,7 +1411,7 @@ impl<'a> Stat<'a> {
             (Some(k), None) => self.decl_query(k.clone()),
             (None, _) => DeclStatic::default(),
         };
-        self.decls.insert(d, Slot::Done(s));
+        self.decls.insert(d, Slot::Done(s.clone()));
         s
     }
 
@@ -1436,7 +1583,7 @@ impl<'a> Stat<'a> {
 
     fn own_one(&mut self, d: DeclId) -> DeclStatic {
         match self.decls.get(&d) {
-            Some(Slot::Done(s)) => return *s,
+            Some(Slot::Done(s)) => return s.clone(),
             Some(Slot::Busy) => return DeclStatic::default(),
             None => {
                 self.decls.insert(d, Slot::Busy);
@@ -1450,7 +1597,7 @@ impl<'a> Stat<'a> {
             s.cyclic = true;
             s.prefix = Static::Unknown;
         }
-        self.decls.insert(d, Slot::Done(s));
+        self.decls.insert(d, Slot::Done(s.clone()));
         s
     }
 
@@ -1735,15 +1882,9 @@ impl<'a> Stat<'a> {
                         return DeclStatic::default();
                     }
                     // The subtype of the aliased object, which also gives
-                    // the index ranges a subtype indication leaves open
-                    // (LRM 6.6.2).
-                    let (own, own_elements) = match self.res_decl(*target) {
-                        Some(k) => {
-                            let t = self.decl(&k);
-                            (t.subtype, t.elements)
-                        }
-                        None => (unknown, Elements::default()),
-                    };
+                    // the index ranges a subtype indication leaves open,
+                    // at each level of element subtypes (LRM 6.6.2).
+                    let (own, own_elements) = self.object_shape(*target);
                     let (seen, elements) = match subtype {
                         Some(s) => {
                             let s = self.subtype_shape(*s);
@@ -1751,7 +1892,7 @@ impl<'a> Stat<'a> {
                                 Open::Closed => s.class,
                                 _ => s.class.min(own),
                             };
-                            (c, s.elements.of_object(own))
+                            (c, s.elements.of_alias(&own_elements))
                         }
                         None => (own, own_elements),
                     };
@@ -1773,6 +1914,17 @@ impl<'a> Stat<'a> {
                     }
                 }
                 _ => DeclStatic::default(),
+            },
+            // A record element declaration: the subtype it gives, which the
+            // record object constrains where it is not fully constrained
+            // (LRM 5.3.3). It is no object, and no attribute prefix itself.
+            DeclKind::Field => DeclStatic {
+                cyclic: false,
+                value: unknown,
+                subtype: sub,
+                open,
+                prefix: unknown,
+                elements: els,
             },
             DeclKind::Subtype | DeclKind::Type(_) => {
                 let s = match &data {
@@ -2175,7 +2327,7 @@ pub fn report(db: &dyn Db, project: Project) -> super::ExprsReport {
                     let Some(span) = crate::resolve::decl_span(db, k) else {
                         continue;
                     };
-                    let c = classes.decls.get(i).copied().unwrap_or_default();
+                    let c = classes.decls.get(i).cloned().unwrap_or_default();
                     let class = if matches!(what, "type" | "subtype") {
                         // A subtype that is not fully constrained is not a
                         // static subtype (LRM 9.4.2, 9.4.3).
