@@ -450,3 +450,42 @@ fn configuration_items_are_found_by_value_and_label() {
         "{small} configuration items examined for 50 blocks and instances, {large} for 1000"
     );
 }
+
+/// An architecture whose case choice is `INTEGER` followed by `k`
+/// attributes `'BASE` and then `'HIGH`.
+fn base_chain(k: usize) -> String {
+    let mut src = String::from(
+        "entity e is end entity;\narchitecture a of e is\nbegin\n  process\n    \
+         variable v : integer := 0;\n  begin\n    case v is\n      when integer",
+    );
+    for _ in 0..k {
+        src.push_str("'base");
+    }
+    src.push_str("'high => null;\n      when others => null;\n    end case;\n    wait;\n  end process;\nend architecture;\n");
+    src
+}
+
+/// The subtype each attribute of a chain of `'BASE`, `'SUBTYPE` and
+/// `'ELEMENT` denotes is classified once, not again for each attribute
+/// whose prefix the chain is (LRM 9.4.2 f, 16.2.2).
+#[test]
+fn a_chain_of_subtype_attributes_is_classified_once_per_attribute() {
+    let steps = |k: usize| {
+        let src = base_chain(k);
+        let s = session(&[("e.vhd", "work", &src)]);
+        let report = s.statics();
+        assert!(
+            report.types.diagnostics.is_empty(),
+            "{:?}",
+            report.types.diagnostics
+        );
+        let runs = s.take_steps();
+        runs.get("static attribute subtype").copied().unwrap_or(0)
+    };
+    let (small, large) = (steps(10), steps(200));
+    assert!(small > 0, "no attribute subtype classified");
+    assert!(
+        large * 10 <= small * 200 * 2,
+        "{small} attribute subtypes classified for 10 attributes, {large} for 200"
+    );
+}
