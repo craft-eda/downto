@@ -529,6 +529,7 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
     let mut arch_default = api::ArchDefault::Sole;
     let mut max_depth = None;
     let mut max_instances = None;
+    let mut intrinsics = api::Intrinsics::On;
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     let mut options = true;
     let mut args = args.iter();
@@ -582,6 +583,8 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
             max_depth = Some(n.parse().map_err(|_| format!("--max-depth {n}"))?);
         } else if let Some(n) = value_of(text, "--max-instances", &mut args)? {
             max_instances = Some(n.parse().map_err(|_| format!("--max-instances {n}"))?);
+        } else if options && text == Some("--no-intrinsics") {
+            intrinsics = api::Intrinsics::Off;
         } else if text == Some("--") {
             options = false;
         } else if let Some(value) = value_of(text, "--std", &mut args)? {
@@ -620,6 +623,7 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
     }
     let mut session = api::Session::default();
     session.set_std(std);
+    session.set_intrinsics(intrinsics);
     add_files(&mut session, files)?;
     let report = session.elab(&req)?;
     let write = || -> io::Result<()> {
@@ -659,7 +663,7 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto exprs [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
        downto eval [--std=bundled|none] [--unit LIB.NAME] [--no-intrinsics] [--] [LIB=]PATH...
        downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|facts]
-                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--] [LIB=]PATH...
+                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--] [LIB=]PATH...
        downto static [--std=bundled|none] [--unit LIB.NAME] [--] [LIB=]PATH...
        downto lsp";
 
