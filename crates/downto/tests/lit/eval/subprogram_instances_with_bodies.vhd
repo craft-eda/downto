@@ -7,7 +7,11 @@
 -- body, in another package and in an architecture all evaluate. In a
 -- generic package, the body also reads the generics of the package
 -- instance it is seen through (LRM 4.9): `fw` in `q1`, whose actual is
--- `W`, and `g3`, an instance of `f` named through `q1`. NVC 1.23.1 gives
+-- `W`, and `g3`, an instance of `f` named through `q1`. The calls of `add3`
+-- and `g3` in `u`, and of `fw` and `swi` in the body of `gq`, run before
+-- the end of the package body where those instances' bodies are (LRM 4.4,
+-- 14.4.2.1); they are evaluated by default and are DT0907 under --strict
+-- (`strict/diag_strict_instance_early_call`). NVC 1.23.1 gives
 -- 9, 13, 6 and 1.5, gives 16 for `qb`, reading 0 for the generic of `fw`,
 -- and stops at elaboration of `g3`; GHDL 6.1.0 fails an internal
 -- assertion on the instantiation of such a subprogram.
