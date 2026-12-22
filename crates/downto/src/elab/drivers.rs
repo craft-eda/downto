@@ -11,7 +11,7 @@
 //! its sources are sorted by their first scalar and swept once: two sources
 //! that share a scalar of a signal that is not resolved there are an error.
 //! The work is n log n in the number of sources of the root, and no source
-//! is compared with more than the two that reach farthest before it.
+//! is compared with more than the one that reaches farthest before it.
 use super::ElabIssue;
 use super::code;
 use super::show::Show;
