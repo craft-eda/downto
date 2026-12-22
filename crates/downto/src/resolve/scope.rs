@@ -67,6 +67,32 @@ pub(crate) fn text_chain(db: &dyn Db, project: Project, start: Frame, outside: b
     walk_chain(db, project, start, Some(outside))
 }
 
+/// Whether `scope` lies in the block configuration of an external block,
+/// which only a component configuration holds, or in one of its items:
+/// where [`text_chain`] and [`chain`] differ.
+pub(crate) fn in_external_configuration(db: &dyn Db, scope: ScopeId) -> bool {
+    if !matches!(scope.arena, Arena::Unit(_)) {
+        return false;
+    }
+    let held = items(db, scope.arena);
+    let tree = held.tree();
+    let mut r = Some(scope.region);
+    while let Some(cur) = r {
+        let Some(region) = tree.regions.get(cur.0 as usize) else {
+            return false;
+        };
+        if matches!(region.owner, Owner::BlockConfiguration { .. })
+            && region.parent.is_some_and(|p| {
+                matches!(tree.region(p).owner, Owner::ComponentConfiguration { .. })
+            })
+        {
+            return true;
+        }
+        r = region.parent;
+    }
+    false
+}
+
 /// The frames of [`chain`], or of [`text_chain`] when `text` is given.
 fn walk_chain(db: &dyn Db, project: Project, start: Frame, mut text: Option<bool>) -> Vec<Frame> {
     let mut frames = Vec::new();

@@ -251,8 +251,33 @@ pub fn resolve_name_at_query(
     name: Name,
 ) -> Arc<Visible> {
     db.note_execution("resolve_name");
+    // In the block configuration of an external block, the declarations
+    // the text makes visible there decide (LRM 3.4.2, 12.2, 12.3); only a
+    // name they leave without any candidate falls back to the blocks the
+    // enclosing block configurations configure, the deviation DT0908.
+    if super::scope::in_external_configuration(db, scope) {
+        let text = text_name_query(db, project, scope, pos, false, name.clone());
+        if !text.candidates().is_empty() {
+            return text;
+        }
+    }
     let frames = chain(db, project, Frame { scope, pos });
     Arc::new(lookup(db, project, &frames, &name, None))
+}
+
+/// The frames a lookup of `name` at a place searches, as
+/// [`resolve_name_at_query`] chose them: in the block configuration of an
+/// external block, those the text gives ([`super::scope::text_chain`])
+/// when they give the name any candidate, else those of [`chain`].
+pub(crate) fn name_chain(db: &dyn Db, project: Project, at: Frame, name: &Name) -> Vec<Frame> {
+    if super::scope::in_external_configuration(db, at.scope)
+        && !text_name_query(db, project, at.scope, at.pos, false, name.clone())
+            .candidates()
+            .is_empty()
+    {
+        return super::scope::text_chain(db, project, at, false);
+    }
+    chain(db, project, at)
 }
 
 fn resolve_name_cycle(

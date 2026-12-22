@@ -32,7 +32,7 @@
 -- CHECK-NEXT:   167..171 lib2 -> lib2@library
 -- CHECK-NEXT:   197..200 top -> work.top@entity
 -- CHECK-NEXT:   252..255 mid -> work.top(rtl).mid@component
--- CHECK-NEXT: t.vhd:415..419: error[DT0908]: lib2 is visible here only through a block that an enclosing block configuration configures, and that visibility does not extend into the block configuration of an external block (LRM 3.4.2, 12.2, 12.3)
+-- CHECK-NEXT: t.vhd:415..419: error[DT0908]: the declarations visible here give lib2 no denotation, so it denotes one that a block an enclosing block configuration configures makes visible, although that visibility does not extend into the block configuration of an external block (LRM 3.4.2, 12.2, 12.3)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: lib2.vhd
 entity c is

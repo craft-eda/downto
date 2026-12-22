@@ -2276,44 +2276,32 @@ impl<'a> Walker<'a> {
     }
 
     /// A simple name `n` at `f` in the block configuration of an external
-    /// block, or in its configuration items, that denotes declarations
-    /// visible there only through a block an enclosing block configuration
-    /// configures. The text does not extend their scope or visibility into
-    /// such a block configuration (LRM 3.4.2, 12.2, 12.3); the name keeps
-    /// its denotation, and the place is the deviation DT0908.
+    /// block, or in its configuration items, that the declarations visible
+    /// there leave without any candidate, and that denotes declarations a
+    /// block an enclosing block configuration configures makes visible. The
+    /// text does not extend their scope or visibility into such a block
+    /// configuration (LRM 3.4.2, 12.2, 12.3); the name keeps its
+    /// denotation, and the place is the deviation DT0908.
     fn outer_block_name(&mut self, e: ExprId, f: Frame, n: &Name, den: &Den) {
         let Den::Defs(defs) = den else { return };
-        if defs.is_empty() || !matches!(self.arena, Arena::Unit(_)) || f.scope.arena != self.arena {
+        if defs.is_empty() || f.scope.arena != self.arena {
             return;
         }
-        let held = self.items.clone();
-        let tree = held.tree();
-        let mut r = Some(f.scope.region);
-        let mut external = false;
-        while let Some(cur) = r {
-            let region = tree.region(cur);
-            if matches!(region.owner, Owner::BlockConfiguration { .. })
-                && region.parent.is_some_and(|p| {
-                    matches!(tree.region(p).owner, Owner::ComponentConfiguration { .. })
-                })
-            {
-                external = true;
-                break;
-            }
-            r = region.parent;
-        }
-        if !external {
+        if !super::scope::in_external_configuration(self.db, f.scope) {
             return;
         }
+        // Where the text gives the name any candidate, name resolution took
+        // them (resolve_name_at_query); only a name it leaves without one
+        // denotes what the enclosing configured blocks make visible.
         let text = text_name_query(self.db, self.project, f.scope, f.pos, false, n.clone());
-        if defs.iter().any(|d| text.candidates().contains(d)) {
+        if !text.candidates().is_empty() {
             return;
         }
         self.issue(
             crate::base::strict::OUTER_BLOCK_NAME,
             self.expr_site(e),
             format!(
-                "{n} is visible here only through a block that an enclosing block configuration configures, and that visibility does not extend into the block configuration of an external block (LRM 3.4.2, 12.2, 12.3)"
+                "the declarations visible here give {n} no denotation, so it denotes one that a block an enclosing block configuration configures makes visible, although that visibility does not extend into the block configuration of an external block (LRM 3.4.2, 12.2, 12.3)"
             ),
         );
     }
