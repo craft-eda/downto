@@ -319,9 +319,11 @@ impl Engine<'_> {
             }
             if let Some(c) = c {
                 self.constraint(&c, t);
+                self.indication_issues(x, Some((mark, &c)));
             }
         } else if is_type {
             self.subtype(x);
+            self.indication_issues(x, None);
         } else {
             let n = self.name_words(mark);
             self.issue(
@@ -329,6 +331,18 @@ impl Engine<'_> {
                 mark,
                 format!("the actual of a generic type must denote a type or subtype, and {n} does not (LRM 6.5.7.2)"),
             );
+        }
+    }
+
+    /// Report a malformed constraint of the subtype indication `x` of an
+    /// actual of a generic type by the rules typing applies to every subtype
+    /// indication (LRM 6.3, DT0309).
+    fn indication_issues(&mut self, x: ExprId, applied: Option<(ExprId, &crate::hir::Constraint)>) {
+        let issues = ty::actual_indication_issues(self.db, self.project, self.arena, x, applied);
+        for i in issues {
+            if let ty::At::Expr(e) = i.at {
+                self.issue(i.code, e, i.message);
+            }
         }
     }
 

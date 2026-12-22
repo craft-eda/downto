@@ -33,6 +33,7 @@ mod narrow;
 mod report;
 mod shape;
 
+pub(crate) use arena::actual_indication_issues;
 pub use arena::{
     ArenaIndex, ArenaTypes, At, Issue, arena_index_query, arena_types, arena_types_query,
     decl_type, decl_type_query, type_def,

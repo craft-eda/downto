@@ -170,10 +170,17 @@ pub(crate) fn arena_names_query(
         })
         .map(|i| i.expr)
         .collect();
+    let bad_constraints = infer
+        .issues
+        .iter()
+        .filter(|i| i.code == ty::code::CONSTRAINT)
+        .map(|i| i.expr)
+        .collect();
     Arc::new(ArenaNames {
         res,
         bad_aggregates,
         not_static,
+        bad_constraints,
     })
 }
 
@@ -190,6 +197,10 @@ pub(crate) struct ArenaNames {
     /// are not evaluated there, so the evaluator reports nothing about them
     /// and a call that omits such an actual is deferred.
     pub(super) not_static: crate::base::FastSet<ExprId>,
+    /// Type marks and ranges of the actuals of generic types at which
+    /// typing reported a constraint that does not fit (DT0309): the
+    /// subtype such an actual denotes is not known.
+    pub(super) bad_constraints: crate::base::FastSet<ExprId>,
 }
 
 impl Cx {
@@ -1098,11 +1109,35 @@ impl<'a> Ev<'a> {
             // and `t(0 to 1)(3 downto 0)` for an element constraint.
             Expr::Apply { .. } => {
                 let (mark, c) = self.applied_constraint(e, None)?;
+                if self.bad_constraint(mark, &c) {
+                    return Err(Stop::NotStatic(Why::Typing));
+                }
                 let base = self.mark(mark)?;
                 self.constrain(base, &c)
             }
             _ => self.mark(e),
         }
+    }
+
+    /// Whether typing reported the constraint `c` of the type mark `mark`
+    /// as one that does not fit (DT0309).
+    fn bad_constraint(&self, mark: ExprId, c: &Constraint) -> bool {
+        let bad = &self.cx.names.bad_constraints;
+        if bad.is_empty() {
+            return false;
+        }
+        let mut hit = bad.contains(&mark);
+        let mut c = Some(c);
+        let mut depth = 0;
+        while let Some(Constraint::Array { index, element }) = c
+            && !hit
+            && depth < 64
+        {
+            hit = index.iter().flatten().any(|r| bad.contains(r));
+            c = element.as_deref();
+            depth += 1;
+        }
+        hit
     }
 
     /// The type mark and array constraint of a name of the form of

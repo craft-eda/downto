@@ -137,6 +137,32 @@ pub(crate) fn table(db: &dyn Db, arena: Arena) -> Arc<Table> {
     table_query(db, file, ast, key)
 }
 
+/// The issues of the subtype indication `e` written as the actual of a
+/// generic type in `arena`, checked by the rules of every subtype indication
+/// (LRM 6.3, 6.5.7.2): a subtype indication, or with `applied` a type mark
+/// with index constraints written as indexing (`bit_vector(1 downto 0)`),
+/// the mark and the constraint that indexing stands for.
+pub(crate) fn actual_indication_issues(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    e: ExprId,
+    applied: Option<(ExprId, &Constraint)>,
+) -> Vec<Issue> {
+    let mut t = Typer::open(db, project, arena);
+    match applied {
+        Some((mark, c)) => {
+            if let Ok(s) = t.mark(mark) {
+                t.constraint(&s, c, mark);
+            }
+        }
+        None => {
+            let _ = t.indication(e, Place::Plain);
+        }
+    }
+    t.issues
+}
+
 #[salsa::tracked(returns(clone), cycle_result = arena_types_cycle)]
 pub fn arena_types_query(
     db: &dyn Db,
