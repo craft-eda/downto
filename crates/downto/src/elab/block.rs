@@ -64,7 +64,7 @@ pub struct Item {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ChildKind {
-    /// A design entity, instantiated directly or bound to a component
+    /// A design entity, instantiated directly or the binding of a component
     /// instance, elaborated with this header.
     Instance {
         header: Header,
@@ -238,23 +238,25 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
                 let fact = show.fact_value(&c.value, &c.sub);
                 (
                     format!(": {} = {}", show.sub(&c.sub), show.value(&c.value, &c.sub)),
-                    fact,
+                    Some(fact),
                 )
             }
             Generic::Value(Err(s)) => {
                 env.decls.insert(k.clone(), DeclVal::Constant(Err(*s)));
-                (": ?".to_owned(), UNKNOWN.to_owned())
+                (": ?".to_owned(), Some(UNKNOWN.to_owned()))
             }
-            Generic::Other => (": ?".to_owned(), UNKNOWN.to_owned()),
+            // A generic type, subprogram or package: no generic constant,
+            // so no fact (0030).
+            Generic::Other => (": ?".to_owned(), None),
         };
-        if fact == UNKNOWN {
+        if fact.as_deref().is_none_or(|f| f == UNKNOWN) {
             unknown_generics += 1;
         }
         items.push(Item {
             kind: ItemKind::Generic,
             name: k.name.clone(),
             text,
-            fact: Some(fact),
+            fact,
             bounds: None,
         });
     }

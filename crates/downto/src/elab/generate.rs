@@ -622,7 +622,7 @@ impl Elab<'_> {
             let l = length.unwrap_or(0) as u32;
             let all = element_values.checked_pow(l);
             if all.is_none_or(|n| (seen.len() as u128) < n) {
-                let all = all.map_or_else(|| "more".to_owned(), |n| n.to_string());
+                let all = all.map_or_else(|| format!("{element_values}**{l}"), |n| n.to_string());
                 self.report(
                     issues,
                     selector,

@@ -1,7 +1,8 @@
 //! Elaboration of a design hierarchy (LRM 1076-2008 clause 14): the root
 //! design entity, the generics and ports of each instance with their
-//! values and subtypes, the declarations of each instance, and direct
-//! entity instantiations, recursively.
+//! values and subtypes, the declarations of each instance, its block
+//! statements and the blocks its generate statements represent, and its
+//! direct entity instances and bound component instances, recursively.
 //!
 //! The root is the block equivalent to its design entity (LRM 14.2). Each
 //! instance is elaborated in the order of 14.3 to 14.5: its generics, in
@@ -9,11 +10,14 @@
 //! at the root, or its default (14.3.3); its ports, with the index ranges
 //! of an unconstrained port from its actual (5.3.2.2 e, 14.3.5); the
 //! declarative part of the entity, then of the architecture (11.7.3,
-//! 14.4); then the statement part, where each direct entity instantiation
-//! is the block of its design entity (11.7.3, 14.5.4). Generate
-//! statements, block statements, component and configuration instances,
-//! processes and drivers belong to later slices; each is shown as a
-//! pending item, without a diagnostic.
+//! 14.4); then the statement part (14.5): a direct entity instance is the
+//! block of its design entity (11.7.3, 14.5.4); a component instance is
+//! bound by a configuration specification or by default (7.3.1, 7.3.3)
+//! to one, or unbound; a block statement elaborates its header, its
+//! declarations and its statements (14.5.2); and a generate statement
+//! is replaced by the blocks it represents (14.5.3). Configuration
+//! instances, processes and drivers belong to later slices; each is shown
+//! as a pending item, without a diagnostic.
 //!
 //! Values come from the evaluator in the environment of the instance
 //! ([`crate::eval::Env`]): a declaration whose static value waits for a
@@ -26,11 +30,13 @@
 //! ([`block::elab_block_query`]). Two instances with equal headers share
 //! its result, and the walk that builds the hierarchy gives each its own
 //! path, so every instance has its own identity in the dump and in its
-//! diagnostics. No value an instance computes in this slice depends on its
-//! path: `'PATH_NAME`, `'INSTANCE_NAME` and external names are not
-//! evaluated. An edit to one architecture runs the query again only for
-//! the headers of that architecture, and for the instances whose headers
-//! it changes.
+//! diagnostics. The same query elaborates the block statements and the
+//! generated blocks of the design entity, each block's environment inside
+//! that of the block around it. No value an instance computes in this
+//! slice depends on its path: `'PATH_NAME`, `'INSTANCE_NAME` and external
+//! names are not evaluated. An edit to one architecture runs the query
+//! again only for the headers of that architecture, and for the instances
+//! whose headers it changes.
 mod block;
 mod component;
 mod generate;

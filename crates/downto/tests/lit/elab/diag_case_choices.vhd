@@ -8,6 +8,7 @@
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   generic n : integer range 0 to 3 = 2
 -- CHECK-NEXT:   generic mode : string(1 to 3) = "abc" (1 to 3)
+-- CHECK-NEXT:   generic text16 : string(1 to 16) = "abcdefghijklmnop" (1 to 16)
 -- CHECK-NEXT:   constant st : state = run
 -- CHECK-NEXT:   missing: not elaborated
 -- CHECK-NEXT:   twice: not elaborated
@@ -18,20 +19,25 @@
 -- CHECK-NEXT:   value_length: not elaborated
 -- CHECK-NEXT:   repeated: not elaborated
 -- CHECK-NEXT:   incomplete: not elaborated
--- CHECK-NEXT: t.vhd:216..217: error[DT0438]: value 3 of the subtype integer range 0 to 3 of this expression is given by no choice (LRM 11.8) (in instance :top)
--- CHECK-NEXT: t.vhd:334..345: error[DT0439]: value run is given by more than one choice of this case generate statement (LRM 11.8) (in instance :top)
--- CHECK-NEXT: t.vhd:421..422: error[DT0440]: choice value 4 is not a value of the subtype integer range 0 to 3 of the expression of this case generate statement (LRM 11.8) (in instance :top)
--- CHECK-NEXT: t.vhd:499..505: error[DT0440]: this choice has 4 elements, so it is no value of the subtype of the expression, which has 3 (LRM 11.8) (in instance :top)
--- CHECK-NEXT: t.vhd:558..563: error[DT0438]: values -2147483648 to -1 of the type integer of this expression are given by no choice (LRM 11.8) (in instance :top)
--- CHECK-NEXT: t.vhd:625..634: error[DT0441]: the value of this expression has 3 elements and the choices 2 (LRM 11.8) (in instance :top)
--- CHECK-NEXT: t.vhd:670..675: error[DT0441]: this choice has 3 elements and the first choice 2; the choices of a case generate statement have one length (LRM 11.8) (in instance :top)
--- CHECK-NEXT: t.vhd:736..746: error[DT0441]: the value of this expression has 4 elements and the choices 3 (LRM 11.8) (in instance :top)
--- CHECK-NEXT: t.vhd:868..873: error[DT0439]: this value is given by more than one choice of this case generate statement (LRM 11.8) (in instance :top)
--- CHECK-NEXT: t.vhd:932..936: error[DT0438]: the choices give 2 of the 16777216 values of length 3 of this expression, without others (LRM 11.8) (in instance :top)
+-- CHECK-NEXT:   shorter: not elaborated
+-- CHECK-NEXT:   long: not elaborated
+-- CHECK-NEXT: t.vhd:275..276: error[DT0438]: value 3 of the subtype integer range 0 to 3 of this expression is given by no choice (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:393..404: error[DT0439]: value run is given by more than one choice of this case generate statement (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:480..481: error[DT0440]: choice value 4 is not a value of the subtype integer range 0 to 3 of the expression of this case generate statement (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:558..564: error[DT0440]: this choice has 4 elements, so it is no value of the subtype of the expression, which has 3 (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:617..622: error[DT0438]: values -2147483648 to -1 of the type integer of this expression are given by no choice (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:684..693: error[DT0441]: the value of this expression has 3 elements and the choices 2 (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:729..734: error[DT0441]: this choice has 3 elements and the first choice 2; the choices of a case generate statement have one length (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:795..805: error[DT0441]: the value of this expression has 4 elements and the choices 3 (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:927..932: error[DT0439]: this value is given by more than one choice of this case generate statement (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:991..995: error[DT0438]: the choices give 2 of the 16777216 values of length 3 of this expression, without others (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:1110..1114: error[DT0441]: this choice has 2 elements and the first choice 3; the choices of a case generate statement have one length (LRM 11.8) (in instance :top)
+-- CHECK-NEXT: t.vhd:1167..1173: error[DT0438]: the choices give 1 of the 256**16 values of length 16 of this expression, without others (LRM 11.8) (in instance :top)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity top is
-  generic (n : natural range 0 to 3 := 2; mode : string(1 to 3) := "abc");
+  generic (n : natural range 0 to 3 := 2; mode : string(1 to 3) := "abc";
+           text16 : string(1 to 16) := "abcdefghijklmnop");
 end entity;
 architecture rtl of top is
   type state is (idle, run, stop);
@@ -73,5 +79,13 @@ begin
   end generate;
   incomplete : case mode generate
     when "abc" | "xyz" =>
+  end generate;
+  shorter : case mode & "" generate
+    when "abc" =>
+    when "ab" =>
+    when others =>
+  end generate;
+  long : case text16 generate
+    when "abcdefghijklmnop" =>
   end generate;
 end architecture;

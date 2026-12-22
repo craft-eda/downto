@@ -21,9 +21,9 @@
 //! with its match (6.5.7.1), and the rest of the actual is unconnected,
 //! which is a warning.
 //!
-//! The formals of a design entity bound to a component instance take the
-//! locals of the component as actuals (11.7.2): the value of a local
-//! generic, and the subtype of a local port as a signal actual.
+//! When a component instance is bound, the formals of its design entity
+//! take the locals of the component as actuals (11.7.2): the value of a
+//! local generic, and the subtype of a local port as a signal actual.
 //!
 //! Not elaborated: the values of generic types, subprograms and packages,
 //! individual associations of a formal by its parts (5.3.2.2 e 2), and
