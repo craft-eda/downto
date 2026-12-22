@@ -611,8 +611,18 @@ fn process<'a>(
     let mut items = Vec::new();
     if let Some(b) = shape.body {
         let arena = Arena::Body(b);
-        let mut ev = Ev::elaborating(db, project, arena, cx.env.clone(), cx.cxs);
         let body = hir::body(db, b);
+        // The object aliases of the process are bound in an environment of
+        // its own inside the block's, which they would otherwise copy.
+        let aliases = body.locals.region(ItemTree::ROOT).entries.iter().any(|e| {
+            matches!(e.kind, EntryKind::Decl(d) if matches!(body.locals.decl(d).kind, DeclKind::Alias { .. }))
+        });
+        let env = if aliases {
+            Rc::new(crate::eval::Env::inside(cx.env.clone()))
+        } else {
+            cx.env.clone()
+        };
+        let mut ev = Ev::elaborating(db, project, arena, env, cx.cxs);
         let statics = crate::eval::arena_values(db, project, arena);
         let (f, a, k) = crate::infer::split(arena);
         let table = resolve::table_query(db, f, a, k);
@@ -1263,16 +1273,17 @@ impl<'a> Elab<'a> {
 
     /// The formal of association `i` of a map, and how the formal part
     /// names it.
+    /// `index` gives the position of each formal in the list.
     fn formal_of(
         &self,
-        formals: &[(DeclKey, Mode)],
+        index: &FastMap<DeclKey, usize>,
         i: usize,
         a: &hir::Assoc,
     ) -> Option<(usize, FormalPart)> {
         let Some(f) = a.formal else {
-            return (i < formals.len()).then_some((i, FormalPart::Whole));
+            return (i < index.len()).then_some((i, FormalPart::Whole));
         };
-        let is_formal = |k: &DeclKey| formals.iter().any(|(fk, _)| fk == k);
+        let is_formal = |k: &DeclKey| index.contains_key(k);
         let mut e = f;
         let mut whole = FormalPart::Whole;
         for _ in 0..1024 {
@@ -1304,10 +1315,7 @@ impl<'a> Elab<'a> {
             }
         }
         let k = formal_key(self.res.get(&e))?;
-        formals
-            .iter()
-            .position(|(fk, _)| *fk == k)
-            .map(|j| (j, whole))
+        index.get(&k).map(|&j| (j, whole))
     }
 
     /// The sources the ports of an instance of mode out, inout, buffer or
@@ -1359,18 +1367,19 @@ impl<'a> Elab<'a> {
             _ => return Vec::new(),
         };
         // The number of scalars of each formal port.
+        // The number of scalars of each formal, by formal, read once.
+        let known: FastMap<&DeclKey, Option<u64>> = match (&self.local_sizes, kind) {
+            (Some(l), _) => l.iter().map(|(k, n)| (k, *n)).collect(),
+            (None, ChildKind::Instance { header, .. }) => header
+                .ports
+                .iter()
+                .map(|(k, s)| (k, s.as_ref().ok().and_then(crate::eval::scalars)))
+                .collect(),
+            _ => FastMap::default(),
+        };
         let sizes: Vec<Option<u64>> = formals
             .iter()
-            .map(|(k, _)| match (&self.local_sizes, kind) {
-                (Some(l), _) => l.iter().find(|(lk, _)| lk == k).and_then(|(_, n)| *n),
-                (None, ChildKind::Instance { header, .. }) => header
-                    .ports
-                    .iter()
-                    .find(|(pk, _)| pk == k)
-                    .and_then(|(_, s)| s.as_ref().ok())
-                    .and_then(crate::eval::scalars),
-                _ => None,
-            })
+            .map(|(k, _)| known.get(k).copied().flatten())
             .collect();
         let links = self.association_sources(&formals, &sizes, port_map, "instance", label);
         // The ports of the design entity a component instance is bound to
@@ -1830,15 +1839,13 @@ impl<'a> Elab<'a> {
             return out;
         };
         let formals = self.port_formals(self.arch, region);
+        let known: FastMap<&DeclKey, Option<u64>> = ports
+            .iter()
+            .map(|(k, s)| (k, s.as_ref().ok().and_then(crate::eval::scalars)))
+            .collect();
         let sizes: Vec<Option<u64>> = formals
             .iter()
-            .map(|(k, _)| {
-                ports
-                    .iter()
-                    .find(|(pk, _)| pk == k)
-                    .and_then(|(_, s)| s.as_ref().ok())
-                    .and_then(crate::eval::scalars)
-            })
+            .map(|(k, _)| known.get(k).copied().flatten())
             .collect();
         for (j, l) in self.association_sources(&formals, &sizes, port_map, "block", label) {
             out.entry(formals[j].0.clone()).or_default().extend(l);
@@ -1859,12 +1866,17 @@ impl<'a> Elab<'a> {
         what: &str,
         label: &Name,
     ) -> FastMap<usize, Vec<super::drivers::Link>> {
+        let index: FastMap<DeclKey, usize> = formals
+            .iter()
+            .enumerate()
+            .map(|(j, (k, _))| (k.clone(), j))
+            .collect();
         let mut links: FastMap<usize, Vec<super::drivers::Link>> = FastMap::default();
         for (i, a) in port_map.iter().enumerate() {
             let hir::Actual::Expr(x) = a.actual else {
                 continue;
             };
-            let Some((j, formal)) = self.formal_of(formals, i, a) else {
+            let Some((j, formal)) = self.formal_of(&index, i, a) else {
                 continue;
             };
             if formals[j].1 == Mode::In {

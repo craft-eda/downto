@@ -179,6 +179,8 @@ impl Default for Database {
                 .ingredient::<crate::eval::real_literals_query>()
                 .ingredient::<crate::eval::instance_info_query>()
                 .ingredient::<crate::eval::instance_values_query>()
+                .ingredient::<crate::eval::generated_processes_query>()
+                .ingredient::<crate::eval::arena_names_query>()
                 .ingredient::<crate::elab::elab_block_query>()
                 .ingredient::<crate::elab::configuration_rejected_query>()
                 .ingredient::<crate::elab::shapes_query>()

@@ -240,7 +240,7 @@ pub(crate) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {
     }
 }
 
-fn join(file: SourceFile, unit: FileAstId, key: Option<BodyKey>) -> Arena {
+pub(crate) fn join(file: SourceFile, unit: FileAstId, key: Option<BodyKey>) -> Arena {
     let u = UnitSource { file, ast: unit };
     match key {
         None => Arena::Unit(u),

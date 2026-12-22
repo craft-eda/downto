@@ -161,11 +161,12 @@ impl<'a> Ev<'a> {
         let n = cx.tree().decls.len();
         let slots = (0..n)
             .map(|i| match values.decls.get(i) {
-                Some(v) if !needs_instance(v) => Slot::Done(v.clone()),
+                Some(v) if !needs_instance(v) => Slot::Shared,
                 _ => Slot::Todo,
             })
             .collect();
         let mut ev = Self::with_cx(db, project, cx, Own::Lazy(slots));
+        ev.shared = Some(values);
         ev.replace_env(Some(env));
         ev
     }

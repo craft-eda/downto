@@ -219,7 +219,7 @@ impl Signals {
             found.is_some()
         });
         let part = found?;
-        Some(self.report(show, root, &sub, &sources, part))
+        Some(self.report(db, show, root, &sub, &sources, part))
     }
 
     /// The report of the scalars `lo..hi` of a root that is not resolved,
@@ -228,6 +228,7 @@ impl Signals {
     /// holds, and how many there are.
     fn report(
         &self,
+        db: &dyn Db,
         show: &Show<'_>,
         root: u32,
         sub: &Sub,
@@ -260,14 +261,21 @@ impl Signals {
         };
         // The processes of the blocks one generate statement represents
         // share a place: one note for each place.
+        // The first few places in order, each with every source it holds.
         let mut places: Vec<((Arena, crate::eval::Loc), u32)> = Vec::new();
+        let mut slot: FastMap<(Arena, crate::eval::Loc), usize> = FastMap::default();
+        db.note_steps("elab report source", of.len());
         for s in &of {
-            match places.iter_mut().find(|(at, _)| *at == s.at) {
-                Some((_, n)) => *n += 1,
-                None => places.push((s.at, 1)),
+            match slot.get(&s.at) {
+                Some(&i) => places[i].1 += 1,
+                None if places.len() < NAMED => {
+                    slot.insert(s.at, places.len());
+                    places.push((s.at, 1));
+                }
+                None => {}
             }
         }
-        places.truncate(NAMED);
+        db.note_steps("elab report place", places.len());
         let (arena, loc) = match self.decl_at.get(root as usize).copied().flatten() {
             Some((arena, e)) => (arena, crate::eval::Loc::Expr(e)),
             None => places.first().map_or(of[0].at, |p| p.0),
@@ -477,11 +485,12 @@ fn of_indication(cx: &Cx<'_>, r: &ResolutionInd, base: &ty::Ty, depth: u32) -> R
             else {
                 return Res::Unknown;
             };
+            let list: FastMap<&Name, &ResolutionInd> = list.iter().map(|(n, r)| (n, r)).collect();
             Res::Fields(
                 fields
                     .iter()
-                    .map(|(n, f)| match list.iter().find(|(m, _)| m == n) {
-                        Some((_, ind)) => of_indication(cx, ind, &f.base, depth + 1),
+                    .map(|(n, f)| match list.get(n) {
+                        Some(ind) => of_indication(cx, ind, &f.base, depth + 1),
                         None => of_subtype(cx, f, depth + 1),
                     })
                     .collect(),
@@ -518,17 +527,21 @@ fn of_written(
             _ => Res::Unknown,
         },
         Resolution::Record(list) => match ty::type_def(cx.db, cx.project, base).map(|d| d.kind) {
-            Some(TypeKind::Record { fields }) => Res::Fields(
-                fields
+            Some(TypeKind::Record { fields }) => {
+                let list: FastMap<&Name, &Resolution> = list
                     .iter()
-                    .map(
-                        |(n, f)| match list.iter().find(|(m, _)| m.as_ref() == Some(n)) {
-                            Some((_, ind)) => of_written(cx, ind, res, &f.base, depth + 1),
+                    .filter_map(|(n, r)| Some((n.as_ref()?, r)))
+                    .collect();
+                Res::Fields(
+                    fields
+                        .iter()
+                        .map(|(n, f)| match list.get(n) {
+                            Some(ind) => of_written(cx, ind, res, &f.base, depth + 1),
                             None => of_subtype(cx, f, depth + 1),
-                        },
-                    )
-                    .collect(),
-            ),
+                        })
+                        .collect(),
+                )
+            }
             _ => Res::Unknown,
         },
         Resolution::Missing => Res::Unknown,

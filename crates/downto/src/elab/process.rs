@@ -675,6 +675,12 @@ impl<'a> Analyser<'a> {
             return Vec::new();
         };
         let formals = self.formals(e);
+        // The formals by name, for named association.
+        let by_name: crate::ir::FastMap<&Name, usize> = formals
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| Some((p.0.as_ref()?, i)))
+            .collect();
         let mut out = Vec::new();
         for (i, a) in args.iter().enumerate() {
             let Actual::Expr(x) = a.actual else { continue };
@@ -691,7 +697,7 @@ impl<'a> Analyser<'a> {
                         }
                     }
                     match self.expr(f) {
-                        Expr::Name(n) => formals.iter().find(|p| p.0.as_ref() == Some(n)),
+                        Expr::Name(n) => by_name.get(&n).and_then(|&i| formals.get(i)),
                         _ => None,
                     }
                 }

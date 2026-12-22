@@ -784,14 +784,13 @@ fn child_up(
     links: &[(Name, Vec<super::drivers::Link>)],
 ) -> Ups {
     let mut up = Ups::default();
+    let sizes: FastMap<&Name, Option<u64>> = header
+        .ports
+        .iter()
+        .map(|(k, s)| (&k.name, s.as_ref().ok().and_then(crate::eval::scalars)))
+        .collect();
     for (port, ls) in links {
-        let Some(size) = header
-            .ports
-            .iter()
-            .find(|(k, _)| k.name == *port)
-            .and_then(|(_, s)| s.as_ref().ok())
-            .and_then(crate::eval::scalars)
-        else {
+        let Some(size) = sizes.get(port).copied().flatten() else {
             continue;
         };
         let mut targets = Vec::new();

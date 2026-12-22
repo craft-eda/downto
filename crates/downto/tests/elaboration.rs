@@ -913,12 +913,24 @@ fn generated_processes(n: usize) -> String {
     )
 }
 
+/// A root with one unresolved signal that `n` concurrent assignments at
+/// `n` places drive.
+fn many_sources(n: usize) -> String {
+    let mut src = String::from("entity top is\nend entity;\narchitecture a of top is\n  signal s : bit;\nbegin\n");
+    for _ in 0..n {
+        src.push_str("  s <= '1';\n");
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
 /// The work of elaborating processes grows linearly in the statements: the
 /// shape of each process (its sensitivity and the prefixes it drives) is
 /// computed once per statement, each process is elaborated once per block
 /// with one driver per prefix, and the check of the sources of a signal
 /// takes each source once. A process in a generated block shares its
-/// shape with the others of its statement.
+/// shape with the others of its statement. A report of a signal with sources at
+/// many places counts each source once.
 #[test]
 fn process_work_is_linear_in_statements() {
     let run = |src: &str| {
@@ -964,6 +976,26 @@ fn process_work_is_linear_in_statements() {
     assert_eq!((x.1, z.1), (25_000, 100_000), "{x:?} {z:?}");
     assert_eq!((x.5, z.5), (1, 1), "{x:?} {z:?}");
     assert_eq!(2 * (y.6 - x.6), z.6 - y.6, "{x:?} {y:?} {z:?}");
+    // One report of a signal with sources at many places takes each
+    // source once, with every place counted in a map.
+    let report = |n: usize| {
+        let s = counting(&[("t.vhd", "work", &many_sources(n))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        let found = diagnostics(&report);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains(&format!("has {n} sources")), "{found:?}");
+        let steps = s.take_steps();
+        (
+            steps.get("elab report source").copied().unwrap_or(0),
+            steps.values().sum::<usize>(),
+            steps.get("elab report place").copied().unwrap_or(0),
+        )
+    };
+    let (x, y, z) = (report(10_000), report(20_000), report(40_000));
+    assert_eq!((x.0, z.0), (10_000, 40_000), "{x:?} {z:?}");
+    // Only the places the notes name are kept, whatever the sources.
+    assert_eq!((x.2, z.2), (4, 4), "{x:?} {z:?}");
+    assert_eq!(2 * (y.1 - x.1), z.1 - y.1, "{x:?} {y:?} {z:?}");
 }
 
 /// An edit of the body of one process elaborates again only the
@@ -1050,4 +1082,42 @@ end architecture;
             second.facts
         );
     }
+}
+
+/// A root whose environment holds a generic, with `n` processes that each
+/// drive one element of a signal through an object alias.
+fn aliased_processes(n: usize) -> String {
+    let mut src = format!(
+        "entity top is\n  generic (w : positive := {n});\nend entity;\narchitecture a of top is\n  signal s : bit_vector(0 to w - 1);\nbegin\n"
+    );
+    for i in 0..n {
+        src.push_str(&format!(
+            "  p{i} : process is\n    alias e : bit is s({i});\n  begin\n    e <= '1';\n    wait;\n  end process;\n"
+        ));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// The object alias of a process is bound in an environment of the
+/// process's own, so elaborating it copies nothing of the environment of
+/// its block: the copies the root makes do not grow with the processes,
+/// and each process drives the element its alias names.
+#[test]
+fn an_alias_of_a_process_copies_no_environment() {
+    let run = |n: usize| {
+        let s = counting(&[("t.vhd", "work", &aliased_processes(n))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        assert_eq!(report.metrics.drivers, n, "{:?}", report.metrics);
+        let steps = s.take_steps();
+        steps.get("elab environment copy").copied().unwrap_or(0)
+    };
+    let (a, b) = (run(100), run(200));
+    assert_eq!(a, b, "{a} and {b} environment copies");
+    assert!(a <= 2, "{a} environment copies");
 }
