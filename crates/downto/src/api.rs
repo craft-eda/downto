@@ -682,7 +682,13 @@ impl Session {
     /// of every stage up to elaboration. An error is a usage error: the
     /// root is missing, or a host generic names no generic or gives no
     /// value of its subtype.
+    ///
+    /// Deviations of the elaborated units take the severity of the session's
+    /// mode, as in the reports of the earlier stages.
     pub fn elab(&self, req: &ElabRequest) -> Result<ElabReport, String> {
-        crate::elab::report(&self.db, self.project, req)
+        let mut r = crate::elab::report(&self.db, self.project, req)?;
+        self.mode_types(&mut r.eval.exprs.types);
+        self.mode(&mut [&mut r.diagnostics]);
+        Ok(r)
     }
 }

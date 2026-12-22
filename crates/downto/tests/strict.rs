@@ -1,13 +1,14 @@
 //! Strict mode only adds diagnostics (decision 0033). Every lit fixture,
 //! every corpus design, every reject case and its positive twin, and the
-//! bundled libraries are analysed in both modes: the resolutions, types,
-//! expressions, static classes and values must be the same, every
+//! bundled libraries are analysed in both modes, and every corpus top and
+//! elab-stage lit fixture is elaborated in both: the resolutions, types,
+//! expressions, static classes, values and hierarchies must be the same, every
 //! diagnostic of the default mode must stay in strict mode, raised to an
 //! error where its code is a deviation, and every diagnostic strict mode
 //! adds must be an error with a code of the deviation table.
 mod common;
 use common::{corpus, reject};
-use downto::api::Session;
+use downto::api::{ArchDefault, ElabRequest, Intrinsics, Session};
 use downto::base::strict::{self, TABLE};
 use downto::base::{Diagnostic, Severity};
 use downto::{SourceId, dump};
@@ -83,11 +84,41 @@ fn compare(
     counts: &mut BTreeMap<&'static str, usize>,
     problems: &mut Vec<String>,
 ) {
-    s.set_strict(false);
     let statics = !NO_STATICS.contains(&what);
-    let lenient = run(s, bundled, statics);
+    compare_with(what, s, counts, problems, |s| run(s, bundled, statics));
+}
+
+/// Elaborate `req` in both modes and check the invariant, as [`compare`].
+fn compare_elab(
+    what: &str,
+    s: &mut Session,
+    req: &ElabRequest,
+    counts: &mut BTreeMap<&'static str, usize>,
+    problems: &mut Vec<String>,
+) {
+    compare_with(what, s, counts, problems, |s| match s.elab(req) {
+        Ok(r) => Run {
+            facts: vec![dump::elab(&r), dump::elab_facts(&r)],
+            diagnostics: r.diagnostics.iter().map(|(p, d)| key(p, d)).collect(),
+        },
+        Err(e) => Run {
+            facts: vec![e],
+            diagnostics: Vec::new(),
+        },
+    });
+}
+
+fn compare_with(
+    what: &str,
+    s: &mut Session,
+    counts: &mut BTreeMap<&'static str, usize>,
+    problems: &mut Vec<String>,
+    run: impl Fn(&Session) -> Run,
+) {
+    s.set_strict(false);
+    let lenient = run(s);
     s.set_strict(true);
-    let strict_run = run(s, bundled, statics);
+    let strict_run = run(s);
     s.set_strict(false);
     if lenient.facts != strict_run.facts {
         problems.push(format!("{what}: the facts differ between the modes"));
@@ -252,6 +283,107 @@ fn strict_mode_only_adds_diagnostics_on_the_corpus_and_the_bundled_libraries() {
             &mut problems,
         );
         report("bundled libraries", &bundled);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    });
+}
+
+/// The request, the intrinsics and the files of the `downto elab` RUN line
+/// of a lit fixture.
+fn elab_run(text: &str) -> Option<(ElabRequest, Intrinsics, Vec<String>)> {
+    let line = text.lines().find_map(|l| l.strip_prefix("-- RUN: "))?;
+    let line = line.split('|').next()?;
+    let mut words = line
+        .split_whitespace()
+        .skip_while(|w| *w != "downto")
+        .skip(1);
+    if words.next() != Some("elab") {
+        return None;
+    }
+    let mut req = ElabRequest::new("", "");
+    let mut intrinsics = Intrinsics::On;
+    let mut files = Vec::new();
+    while let Some(w) = words.next() {
+        match w {
+            "--top" => {
+                let top = words.next()?;
+                let (unit, arch) = match top.strip_suffix(')').and_then(|t| t.split_once('(')) {
+                    Some((u, a)) => (u, Some(a.to_owned())),
+                    None => (top, None),
+                };
+                let (library, name) = unit.split_once('.')?;
+                req.library = library.to_owned();
+                req.unit = name.to_owned();
+                req.architecture = arch;
+            }
+            "-g" => {
+                let (n, v) = words.next()?.split_once('=')?;
+                req.generics.push((n.to_owned(), v.to_owned()));
+            }
+            "--max-depth" => req.max_depth = words.next()?.parse().ok()?,
+            "--max-instances" => req.max_instances = words.next()?.parse().ok()?,
+            "--arch=last" => req.arch_default = ArchDefault::LastInFileOrder,
+            "--no-intrinsics" => intrinsics = Intrinsics::Off,
+            "--strict" | "2>&1" => {}
+            w if w.starts_with("--format=") => {}
+            w if w.ends_with(".vhd") => files.push(w.to_owned()),
+            w => panic!("unexpected word {w} in an elab RUN line"),
+        }
+    }
+    Some((req, intrinsics, files))
+}
+
+#[test]
+fn strict_mode_only_adds_diagnostics_on_the_elaboration_of_the_lit_fixtures() {
+    big(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit/elab");
+        let mut paths = Vec::new();
+        fixtures(&root, &mut paths);
+        paths.sort();
+        let (mut counts, mut problems) = (BTreeMap::new(), Vec::new());
+        for path in &paths {
+            let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
+            let name = path.strip_prefix(&root).unwrap().display().to_string();
+            let Some((req, intrinsics, names)) = elab_run(&text) else {
+                problems.push(format!("{name}: no elab RUN line"));
+                continue;
+            };
+            let files = parts(&text);
+            let refs: Vec<(&str, &str, &str)> = files
+                .iter()
+                .filter(|(n, _)| names.contains(n))
+                .map(|(n, t)| (n.as_str(), "work", t.as_str()))
+                .collect();
+            let mut s = session(&refs);
+            s.set_intrinsics(intrinsics);
+            compare_elab(&name, &mut s, &req, &mut counts, &mut problems);
+        }
+        report(&format!("elab lit fixtures ({})", paths.len()), &counts);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    });
+}
+
+#[test]
+fn strict_mode_only_adds_diagnostics_on_the_elaboration_of_the_corpus_tops() {
+    big(|| {
+        let (mut counts, mut problems) = (BTreeMap::new(), Vec::new());
+        let mut tops = 0;
+        for design in &corpus::designs() {
+            let files: Vec<(&str, &str, &str)> = design
+                .files
+                .iter()
+                .map(|f| (f.path.as_str(), f.library.as_str(), f.text.as_str()))
+                .collect();
+            let mut s = session(&files);
+            for (n, top) in design.tops.iter().enumerate() {
+                tops += 1;
+                let mut req = ElabRequest::new(&top.library, &top.unit);
+                req.generics = top.generics.clone();
+                req.arch_default = ArchDefault::LastInFileOrder;
+                let name = format!("{} top {}", design.name, n + 1);
+                compare_elab(&name, &mut s, &req, &mut counts, &mut problems);
+            }
+        }
+        report(&format!("corpus tops ({tops})"), &counts);
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     });
 }

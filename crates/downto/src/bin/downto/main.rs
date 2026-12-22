@@ -534,7 +534,7 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
 
 /// `downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]...
 /// [--format=text|facts] [--arch=sole|last] [--max-depth N]
-/// [--max-instances N] [--] [LIB=]PATH...`
+/// [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...`
 fn elab(args: &[OsString]) -> Result<ExitCode, String> {
     let mut std = api::StdLibraries::Bundled;
     let mut top = None;
@@ -544,6 +544,7 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
     let mut max_depth = None;
     let mut max_instances = None;
     let mut intrinsics = api::Intrinsics::On;
+    let mut strict = false;
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     let mut options = true;
     let mut args = args.iter();
@@ -599,6 +600,8 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
             max_instances = Some(n.parse().map_err(|_| format!("--max-instances {n}"))?);
         } else if options && text == Some("--no-intrinsics") {
             intrinsics = api::Intrinsics::Off;
+        } else if text == Some("--strict") {
+            strict = true;
         } else if text == Some("--") {
             options = false;
         } else if let Some(value) = value_of(text, "--std", &mut args)? {
@@ -637,6 +640,7 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
     }
     let mut session = api::Session::default();
     session.set_std(std);
+    session.set_strict(strict);
     session.set_intrinsics(intrinsics);
     add_files(&mut session, files)?;
     let report = session.elab(&req)?;
@@ -677,7 +681,7 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto exprs [--std=bundled|none] [--unit LIB.NAME] [--strict] [--] [LIB=]PATH...
        downto eval [--std=bundled|none] [--unit LIB.NAME] [--no-intrinsics] [--strict] [--] [LIB=]PATH...
        downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|facts]
-                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--] [LIB=]PATH...
+                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...
        downto static [--std=bundled|none] [--unit LIB.NAME] [--strict] [--] [LIB=]PATH...
        downto lsp";
 
