@@ -171,15 +171,22 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
                     Some(HirActual::Expr(x)) => at.subtype_full(x),
                     _ => (Static::Unknown, Open::Closed),
                 };
-                DeclStatic {
-                    value: Static::Unknown,
-                    subtype: s,
-                    open,
-                    prefix: if open == Open::Closed {
-                        object(s)
-                    } else {
-                        Static::Global
-                    },
+                {
+                    let cyclic = s == Static::Unknown
+                        && matches!(actual, Some(HirActual::Expr(x)) if at.names_cyclic(x));
+                    DeclStatic {
+                        cyclic,
+                        value: Static::Unknown,
+                        subtype: s,
+                        open,
+                        prefix: if cyclic {
+                            Static::Unknown
+                        } else if open == Open::Closed {
+                            object(s)
+                        } else {
+                            Static::Global
+                        },
+                    }
                 }
             }
             DeclKind::InterfaceObject {
@@ -217,6 +224,7 @@ fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<
                     _ => have.min(Static::Global),
                 };
                 DeclStatic {
+                    cyclic: false,
                     value,
                     subtype: have,
                     open: Open::Closed,

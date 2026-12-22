@@ -272,3 +272,4 @@ DT-05	api::tests::no_intrinsic_applies_within_its_own_package
 DT-05	an_edit_of_one_instance_evaluates_that_instance_alone
 DT-04	api::tests::evaluated_constants_are_classified_static
 DT-06	configuration_items_are_found_by_value_and_label
+DT-06	each_diagnostic_code_has_one_row_in_the_spec

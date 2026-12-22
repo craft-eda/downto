@@ -45,6 +45,7 @@ modules!(
     resolve = "resolve.rs",
     scaling = "scaling.rs",
     session = "session.rs",
+    spec = "spec.rs",
     stdlib = "stdlib.rs",
     strict = "strict.rs",
     syntax = "syntax.rs",

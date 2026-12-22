@@ -1324,10 +1324,32 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Whether type mark `at` is an attribute name whose innermost prefix
+    /// names a declaration other than the type of `s`.
+    fn through_other_type(&self, at: ExprId, s: &Subtype) -> bool {
+        let mut e = at;
+        let mut attribute = false;
+        while let Expr::Attribute { prefix, .. } = self.expr(e) {
+            e = prefix;
+            attribute = true;
+        }
+        attribute
+            && !matches!(
+                (self.index.res.get(&e), &s.mark),
+                (Some(Res::Def(Def::Decl(k))), Some(m)) if k == m
+            )
+    }
+
     /// Report a subtype its place does not admit (LRM 5.3.2.1, 5.3.3.1,
     /// 5.4.1, 5.4.2, 5.5.1, 6.4.2).
     fn check_place(&mut self, s: &Subtype, place: Place, at: ExprId) {
         if self.incomplete(s) && place != Place::Designated {
+            // An attribute of another type, as `b'element` of an array type
+            // `b` whose element is the incomplete type, uses that type
+            // through `b`, whose own definition is the use reported.
+            if self.through_other_type(at, s) {
+                return;
+            }
             let name = s
                 .mark
                 .as_ref()

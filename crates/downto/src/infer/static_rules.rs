@@ -260,7 +260,7 @@ impl Engine<'_> {
     /// Whether interface object `d` is a parameter of a subprogram body
     /// that completes a declaration, whose own copy of the default is
     /// checked there (LRM 4.10).
-    fn stat_completes(&self, d: DeclId) -> bool {
+    pub(super) fn stat_completes(&self, d: DeclId) -> bool {
         let tree = super::stmt::arena_tree(self.db, self.arena);
         let mut region = Some(tree.region_of_decl(d));
         for _ in 0..2 {

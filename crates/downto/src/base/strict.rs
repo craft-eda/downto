@@ -56,6 +56,9 @@ pub const INSTANCE_EARLY_CALL: &str = "DT0907";
 /// configuration items, that denotes a declaration visible there only
 /// through a block that an enclosing block configuration configures.
 pub const OUTER_BLOCK_NAME: &str = "DT0908";
+/// A subaggregate of a multidimensional aggregate, or a string or bit string
+/// literal in its place, enclosed in parentheses.
+pub const PAREN_SUBAGGREGATE: &str = "DT0909";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -111,6 +114,12 @@ pub const TABLE: &[Deviation] = &[
         code: OUTER_BLOCK_NAME,
         name: "outer-block-name-in-external-configuration",
         clause: "3.4.2, 12.2, 12.3",
+        default: None,
+    },
+    Deviation {
+        code: PAREN_SUBAGGREGATE,
+        name: "parenthesised-subaggregate",
+        clause: "9.3.3.3",
         default: None,
     },
 ];

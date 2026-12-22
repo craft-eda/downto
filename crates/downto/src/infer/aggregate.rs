@@ -232,15 +232,50 @@ impl Engine<'_> {
         let last = self.def(t).is_some_and(
             |d| matches!(d.kind, TypeKind::Array { ref indices, .. } if indices.len() == dim + 1),
         );
-        match self.expr(v) {
+        let inner = self.unparen(v);
+        match self.expr(inner) {
             Expr::Aggregate(list) => {
-                self.set_fact(v, Fact::typed(t.clone(), None, Via::Subaggregate));
+                self.set_fact(inner, Fact::typed(t.clone(), None, Via::Subaggregate));
                 self.array_aggregate(&list, t, dim);
             }
             Expr::Literal(Literal::String(text) | Literal::BitString(text)) if last => {
-                self.string_subaggregate(v, &text, t, element);
+                self.string_subaggregate(inner, &text, t, element);
             }
-            _ => self.defer_tree(v, Deferral::Aggregate),
+            _ => {
+                self.defer_tree(v, Deferral::Aggregate);
+                return;
+            }
+        }
+        if inner != v {
+            self.paren_subaggregate(v, inner);
+        }
+    }
+
+    /// A subaggregate, or a string literal in its place, enclosed in the
+    /// parentheses `v`: LRM 9.3.3.3 asks for an aggregate or a value of the
+    /// (n-1)-dimensional array, and a parenthesised expression is neither,
+    /// as an array type has no type of its rows. Typed as if the
+    /// parentheses were absent, a deviation (decision 0033).
+    fn paren_subaggregate(&mut self, v: ExprId, inner: ExprId) {
+        let fact = self
+            .out
+            .facts
+            .get(inner.0 as usize)
+            .cloned()
+            .unwrap_or_default();
+        let mut e = v;
+        while e != inner {
+            self.set_fact(e, fact.clone());
+            let Expr::Paren(x) = self.expr(e) else { break };
+            e = x;
+        }
+        if matches!(fact, Fact::Typed(_)) {
+            self.deviation(
+                strict::PAREN_SUBAGGREGATE,
+                v,
+                "a subaggregate enclosed in parentheses is neither an aggregate nor an array value, as a multidimensional array type has no type for its subarrays (LRM 9.3.3.3)"
+                    .to_owned(),
+            );
         }
     }
 
@@ -639,11 +674,19 @@ impl Engine<'_> {
         }
     }
 
+    /// Whether `e` is an aggregate, enclosed in any number of parentheses or
+    /// none: the checks of the contexts of LRM 9.3.3.3 see through them.
+    fn is_aggregate(&self, e: ExprId) -> bool {
+        matches!(self.expr(self.unparen(e)), Expr::Aggregate(_))
+    }
+
     /// An aggregate with others in a context whose subtype is `bound`
-    /// (LRM 9.3.3.3): reported where the subtype is not fully constrained.
+    /// (LRM 9.3.3.3): reported where the subtype is not fully constrained,
+    /// also when the aggregate is enclosed in parentheses, which give it no
+    /// index range either.
     fn others_in(&mut self, e: ExprId, bound: Bound) {
         if let Bound::Open(why) = bound
-            && matches!(self.expr(e), Expr::Aggregate(_))
+            && self.is_aggregate(e)
         {
             self.others_without_range(e, &why);
         }
@@ -655,6 +698,14 @@ impl Engine<'_> {
     /// reported.
     fn others_without_range(&mut self, e: ExprId, why: &str) {
         if let Some(x) = self.others_at(e) {
+            // With parentheses around it or without, the aggregate has no
+            // index range here, so it is not also the deviation of an
+            // aggregate in parentheses (DT0906).
+            if !self.paren_others.insert(x) {
+                self.out
+                    .issues
+                    .retain(|i| !(i.code == strict::PAREN_OTHERS && i.expr == x));
+            }
             self.issue(
                 code::AGGREGATE,
                 x,
@@ -666,10 +717,11 @@ impl Engine<'_> {
     }
 
     /// The typed aggregate `e`, or the first of its subaggregates, that has
-    /// an others choice.
+    /// an others choice; either may be enclosed in parentheses.
     fn others_at(&mut self, e: ExprId) -> Option<ExprId> {
         let mut stack = vec![e];
         while let Some(x) = stack.pop() {
+            let x = self.unparen(x);
             let Expr::Aggregate(list) = self.expr(x) else {
                 continue;
             };
@@ -721,27 +773,36 @@ impl Engine<'_> {
     /// The initial value or default `e` of the object declaration `d` of
     /// type `t`: an aggregate with others needs a constant, variable,
     /// signal, generic or port of a constrained array subtype (LRM 9.3.3.3
-    /// b, c, f, g).
+    /// b, c, f, g). A subprogram parameter is held to the same bound: no
+    /// context of the list names its default, so whether a constrained one
+    /// may take such an aggregate is open, but an unconstrained one never
+    /// can.
     pub(super) fn object_aggregate(&mut self, d: DeclId, e: ExprId, t: &DeclTy) {
-        if !matches!(self.expr(e), Expr::Aggregate(_)) {
+        if !self.is_aggregate(e) {
             return;
         }
         let DeclTy::Object(s) = t else { return };
         let Some(k) = self.table.key(d).cloned() else {
             return;
         };
-        let object = matches!(
-            self.decl_kind(&k),
+        let object = match self.decl_kind(&k) {
             Some(
                 DeclKind::Constant { .. }
-                    | DeclKind::Variable { .. }
-                    | DeclKind::Signal(_)
-                    | DeclKind::InterfaceObject {
-                        list: ListKind::Generic | ListKind::Port,
-                        ..
-                    }
-            )
-        );
+                | DeclKind::Variable { .. }
+                | DeclKind::Signal(_)
+                | DeclKind::InterfaceObject {
+                    list: ListKind::Generic | ListKind::Port,
+                    ..
+                },
+            ) => true,
+            // The body's copy of a declared subprogram's default is
+            // checked at the declaration (LRM 4.10).
+            Some(DeclKind::InterfaceObject {
+                list: ListKind::Parameter,
+                ..
+            }) => !self.stat_completes(d),
+            _ => false,
+        };
         if object {
             let bound = self.array_bound(s);
             self.others_in(e, bound);
@@ -752,7 +813,7 @@ impl Engine<'_> {
     /// declared subtype `s` in a map: an aggregate with others needs a
     /// fully constrained array subtype there (LRM 9.3.3.3 a).
     pub(super) fn map_aggregate(&mut self, s: &Subtype, x: ExprId) {
-        if matches!(self.expr(x), Expr::Aggregate(_)) {
+        if self.is_aggregate(x) {
             let bound = self.array_bound(s);
             self.others_in(x, bound);
         }
@@ -781,9 +842,7 @@ impl Engine<'_> {
         formal: Option<ExprId>,
         x: ExprId,
     ) {
-        if !matches!(self.expr(x), Expr::Aggregate(_))
-            || formal.is_some_and(|f| !matches!(self.expr(f), Expr::Name(_)))
-        {
+        if !self.is_aggregate(x) || formal.is_some_and(|f| !matches!(self.expr(f), Expr::Name(_))) {
             return;
         }
         let bound = match ov {
@@ -837,7 +896,7 @@ impl Engine<'_> {
     /// a function whose result subtype is a constrained array subtype (LRM
     /// 9.3.3.3 d).
     pub(super) fn return_aggregate(&mut self, e: ExprId) {
-        if !matches!(self.expr(e), Expr::Aggregate(_)) {
+        if !self.is_aggregate(e) {
             return;
         }
         let Arena::Body(id @ BodyId::Subprogram(u, _)) = self.arena else {
@@ -866,7 +925,7 @@ impl Engine<'_> {
     /// others needs an attribute of a constrained array subtype (LRM
     /// 9.3.3.3 h).
     pub(super) fn attribute_aggregate(&mut self, d: DeclId, e: ExprId) {
-        if !matches!(self.expr(e), Expr::Aggregate(_)) {
+        if !self.is_aggregate(e) {
             return;
         }
         let Some(name) = self.table.key(d).map(|k| k.name.clone()) else {
@@ -885,12 +944,24 @@ impl Engine<'_> {
         }
     }
 
+    /// The message `m` of an assertion or report, of type STRING: no place
+    /// of LRM 9.3.3.3 a to k, so an aggregate with others there has no
+    /// index range (LRM 10.3, 10.4).
+    pub(super) fn message_aggregate(&mut self, m: ExprId) {
+        if !self.is_aggregate(m) {
+            return;
+        }
+        let s = Subtype::of(self.lang_ty(crate::ty::Lang::String));
+        let bound = self.array_bound(&s);
+        self.others_in(m, bound);
+    }
+
     /// A choice `x` of the case selector `sel`: an aggregate with others
     /// needs a selector whose subtype is a locally static array subtype
     /// (LRM 9.3.3.3 j). Reported where the subtype has no index
     /// constraint, so it is not locally static.
     pub(super) fn choice_aggregate(&mut self, x: ExprId, sel: ExprId) {
-        if !matches!(self.expr(x), Expr::Aggregate(_)) {
+        if !self.is_aggregate(x) {
             return;
         }
         let bound = self.selector_bound(sel);
@@ -1565,7 +1636,7 @@ fn first_choice(choices: &[Choice]) -> Option<ExprId> {
 
 impl Engine<'_> {
     /// `e` without the parentheses around it.
-    fn unparen(&self, mut e: ExprId) -> ExprId {
+    pub(super) fn unparen(&self, mut e: ExprId) -> ExprId {
         while let Expr::Paren(x) = self.expr(e) {
             e = x;
         }

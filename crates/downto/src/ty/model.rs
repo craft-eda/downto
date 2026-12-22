@@ -415,6 +415,9 @@ pub struct OpParam {
     pub class: ObjectClass,
     pub mode: Mode,
     pub ty: Ty,
+    /// Whether the parameter has a default expression, as the Open_Kind
+    /// parameter of FILE_OPEN has (LRM 5.5.2).
+    pub default: bool,
 }
 
 /// How an overloadable candidate became visible at a place: a fact of

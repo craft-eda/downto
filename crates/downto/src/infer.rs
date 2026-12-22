@@ -54,7 +54,7 @@ pub(crate) use staticness::static_package;
 pub(crate) use staticness::{Classes, Static as StaticClass};
 #[cfg(test)]
 pub(crate) use staticness::{Static, arena_static};
-pub use staticness::{report as static_report, stat_decl_query, stat_res_query};
+pub use staticness::{report as static_report, stat_cycles_query, stat_decl_query, stat_res_query};
 pub use stmt::alias_query;
 pub(crate) use stmt::{Denotes, ObjClass, Origin, decl_denotes};
 
