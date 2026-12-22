@@ -12,12 +12,14 @@
 //!
 //! The choices of a case generate statement must give each value once and
 //! only once and no other value (11.8): the values of the subtype of the
-//! expression when it is the name of an object, a qualified expression or
-//! a type conversion, with parentheses or not; else the values of its type.
+//! expression when it is the name of an object, of an element or a slice
+//! of one, or of an alias, or a qualified expression or a type conversion,
+//! with parentheses or not; else the values of its type.
 //! For a one-dimensional array of characters every choice has the length
 //! of the others and of the expression, unless the only choice is `others`.
-//! A choice expression whose subtype is that of a function's return type
-//! mark is checked against the type, not the subtype: not decided here.
+//! The choices of a function call, whose domain is the subtype of its
+//! return type mark, are not checked against it; a value of the expression
+//! that no choice gives is an error whatever the domain.
 use super::block::{ChildKind, Elab, Generated, Item, ItemKind, Region};
 use super::{ElabIssue, code};
 use crate::base::{FastSet, Name};
@@ -67,10 +69,10 @@ impl Elab<'_> {
         });
     }
 
-    /// How many of `n` more blocks to generate: up to one beyond the limit,
-    /// which the walk reports; none when the blocks generated already go
-    /// beyond it, which the walk has reported.
-    fn budget(&mut self, n: usize) -> Option<usize> {
+    /// How many of `n` more blocks or instances to elaborate: up to one
+    /// beyond the limit, which the walk reports; none when those elaborated
+    /// already go beyond it, which the walk has reported.
+    pub(super) fn budget(&mut self, n: usize) -> Option<usize> {
         let room = (self.limit + 1).saturating_sub(self.generated).min(n);
         if room == 0 && n > 0 {
             return None;
@@ -121,12 +123,6 @@ impl Elab<'_> {
             self.limit_issue(Arena::Unit(self.arch), range, n, issues);
             return ChildKind::Failed;
         }
-        // Otherwise the walk counts every block against the limit with
-        // the instances around it and reports the first one beyond it, at
-        // its statement; one block beyond the limit is enough for that.
-        let Some(n) = self.budget(n as usize) else {
-            return ChildKind::Failed;
-        };
         // The parameter is of the base type of the discrete range (11.8,
         // 14.5.3 b).
         let base = match self.uev.base_scalar(&scalar.ty) {
@@ -135,13 +131,22 @@ impl Elab<'_> {
         };
         let mark = super::show::Show::ty_name(&scalar.ty);
         let sub = Sub::of_scalar(base);
-        let mut blocks = Vec::with_capacity(n as usize);
+        let mut blocks = Vec::new();
         let step: i64 = match b.dir {
             crate::eval::value::Dir::To => 1,
             crate::eval::value::Dir::Downto => -1,
         };
         let mut v = b.left;
         for i in 0..n {
+            // Otherwise the walk counts every block against the limit with
+            // the instances around it and reports the first one beyond it,
+            // at its statement; one block beyond the limit is enough.
+            if self.budget(1).is_none() {
+                if i == 0 {
+                    return ChildKind::Failed;
+                }
+                break;
+            }
             if i > 0 {
                 v += step;
             }

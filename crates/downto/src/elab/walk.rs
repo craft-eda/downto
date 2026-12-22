@@ -33,7 +33,7 @@ pub(super) struct Walk<'a> {
 /// What the walk still has to do, in order: visit an instance, or print a
 /// line.
 enum Work {
-    Visit(Visit),
+    Visit(Box<Visit>),
     Line(usize, String),
 }
 
@@ -209,10 +209,10 @@ impl<'a> Walk<'a> {
     /// every instance and block admitted; once it is reached, no further
     /// one is elaborated, and the first one refused is diagnosed.
     fn visit(&mut self, root: Visit) {
-        let mut stack = vec![Work::Visit(root)];
+        let mut stack = vec![Work::Visit(Box::new(root))];
         while let Some(w) = stack.pop() {
             let v = match w {
-                Work::Visit(v) => v,
+                Work::Visit(v) => *v,
                 Work::Line(depth, text) => {
                     self.lines.push(Line { depth, text });
                     continue;
@@ -368,7 +368,7 @@ impl<'a> Walk<'a> {
                     let note = component
                         .as_ref()
                         .map_or_else(String::new, |c| format!(" [component {}]", segment(c)));
-                    out.push(Work::Visit(Visit {
+                    out.push(Work::Visit(Box::new(Visit {
                         header: header.clone(),
                         path: cpath,
                         depth,
@@ -377,7 +377,7 @@ impl<'a> Walk<'a> {
                         unit,
                         note,
                         faulty: c.issues.iter().any(|i| i.severity == Severity::Error),
-                    }));
+                    })));
                 }
                 ChildKind::Unbound { component } => {
                     // An unbound instance has no block (LRM 14.5.4).
@@ -394,7 +394,8 @@ impl<'a> Walk<'a> {
                         continue;
                     }
                     out.push(Work::Line(depth, format!("{label}: block")));
-                    self.block(inner, &cpath, depth + 1, level, carena, out, None);
+                    self.issues(&cpath, &inner.issues);
+                    self.block(inner, &cpath, depth + 1, level, carena, out);
                 }
                 ChildKind::Generate { what, blocks } => {
                     if blocks.is_empty() {
@@ -430,15 +431,17 @@ impl<'a> Walk<'a> {
                             depth,
                             format!("{shown}: {what} generate{alternative}"),
                         ));
-                        self.block(
-                            &g.region,
-                            &gpath,
-                            depth + 1,
-                            level,
-                            carena,
-                            out,
-                            Some(&mut seen),
-                        );
+                        // A fault the blocks of one generate statement share,
+                        // as one that does not depend on the parameter, is
+                        // reported for the first block only.
+                        let fresh: Vec<&ElabIssue> = g
+                            .region
+                            .issues
+                            .iter()
+                            .filter(|i| seen.insert((*i).clone()))
+                            .collect();
+                        self.issues(&gpath, fresh);
+                        self.block(&g.region, &gpath, depth + 1, level, carena, out);
                     }
                 }
                 ChildKind::Pending(kind) => {
@@ -459,7 +462,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A block statement or a block a generate statement represents.
+    /// A block statement or a block a generate statement represents; the
+    /// caller reports the block's own issues.
     fn block(
         &mut self,
         r: &Region,
@@ -468,24 +472,9 @@ impl<'a> Walk<'a> {
         level: usize,
         carena: Arena,
         out: &mut Vec<Work>,
-        seen: Option<&mut FastSet<ElabIssue>>,
     ) {
         self.metrics.blocks += 1;
         self.facts.push(format!("scope {path}"));
-        match seen {
-            // A fault the blocks of one generate statement share, one
-            // that does not depend on the parameter, is reported for the
-            // first block only.
-            Some(seen) => {
-                let fresh: Vec<&ElabIssue> = r
-                    .issues
-                    .iter()
-                    .filter(|i| seen.insert((*i).clone()))
-                    .collect();
-                self.issues(path, fresh);
-            }
-            None => self.issues(path, &r.issues),
-        }
         self.items(r, path, depth, out);
         self.children(r, path, depth, level, carena, out);
     }

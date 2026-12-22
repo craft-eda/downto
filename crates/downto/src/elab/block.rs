@@ -5,6 +5,7 @@
 use super::header::{self, Actuals};
 use super::show::{Show, UNKNOWN};
 use super::{ArchDefault, ElabIssue, code};
+use crate::base::FastSet;
 use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::eval::{Const, Contexts, DeclVal, Env, Ev, Severity, Stop, Sub, needs_instance};
@@ -168,7 +169,7 @@ pub(super) struct Elab<'a> {
     pub(super) policy: ArchDefault,
     /// The most blocks the statement part may generate.
     pub(super) limit: usize,
-    /// The blocks generated so far.
+    /// The blocks generated and the instances elaborated so far.
     pub(super) generated: usize,
     pub(super) show: Show<'a>,
     pub(super) cxs: Contexts,
@@ -197,6 +198,9 @@ pub(super) struct Elab<'a> {
     /// Evaluators of the units that declare components, other than the
     /// architecture.
     pub(super) others: FastMap<UnitSource, Ev<'a>>,
+    /// The headers of the instances elaborated so far, so that equal ones,
+    /// as in the blocks of a generate statement, share their parts.
+    pub(super) headers: FastSet<Header>,
 }
 
 fn uses(
@@ -366,6 +370,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         cev,
         env,
         others: FastMap::default(),
+        headers: FastSet::default(),
     };
     let mut region = Region {
         items,
@@ -558,6 +563,16 @@ impl<'a> Elab<'a> {
         self.cev.set_env(self.env.clone());
     }
 
+    /// `header`, or an equal header elaborated before, whose parts it then
+    /// shares.
+    fn share(&mut self, header: Header) -> Header {
+        if let Some(h) = self.headers.get(&header) {
+            return h.clone();
+        }
+        self.headers.insert(header.clone());
+        header
+    }
+
     /// The environment of an inner block: empty, inside that of the block
     /// being elaborated, which it shares rather than copies.
     pub(super) fn copy_env(&self) -> Env {
@@ -619,6 +634,18 @@ impl<'a> Elab<'a> {
             let st = body.stmt(s);
             let label = st.label.clone().unwrap_or_else(|| Name::new("?"));
             let mut issues = Vec::new();
+            // Instances count against the limit with the generated blocks:
+            // beyond it the walk reports the first one refused and visits
+            // none after it.
+            if matches!(st.kind, StmtKind::Instance { .. }) && self.budget(1).is_none() {
+                out.children.push(Child {
+                    label,
+                    kind: ChildKind::Failed,
+                    at: crate::eval::Loc::Stmt(s),
+                    issues,
+                });
+                continue;
+            }
             let (kind, at) = match &st.kind {
                 StmtKind::Instance {
                     unit: InstantiatedUnit::Entity { name, architecture },
@@ -808,12 +835,12 @@ impl<'a> Elab<'a> {
         );
         match elaborate(self, &mut ev, issues) {
             Ok(h) => ChildKind::Instance {
-                header: Header {
+                header: self.share(Header {
                     entity,
                     arch,
                     generics: Arc::from(h.generics),
                     ports: Arc::from(h.ports),
-                },
+                }),
                 library: id.library.clone(),
                 entity: id.primary.clone(),
                 arch: arch_name,

@@ -9,10 +9,14 @@
 //! would be without the component declaration, or is in the library of the
 //! design unit that declares the component; failing all three it is
 //! `open` and the instance is unbound. Its architecture is named by the
-//! host's policy, as for an entity instantiated without one. The default
-//! generic and port maps associate each local with the formal of the same
-//! simple name, which must exist and have a type and mode the association
-//! allows; every other formal is `open`.
+//! host's policy, as for an entity instantiated without one. The binding
+//! has a default generic map aspect when the entity has formal generics,
+//! and a default port map aspect when it has formal ports; each associates
+//! each local with the formal of the same simple name, which must exist and
+//! have a type and mode the association allows, and every other formal is
+//! `open`. A local of a kind the entity has no formals of is unconnected.
+//! A configuration specification that binds a label already bound is an
+//! error of its elaboration (7.3.1).
 use super::block::{ChildKind, Elab, component_of};
 use super::header::{self, Actuals, Local, Locals, Slot};
 use super::{ElabIssue, code};

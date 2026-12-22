@@ -80,7 +80,8 @@ pub mod code {
     /// The hierarchy has more instances than the limit.
     pub const INSTANCES: &str = "DT0435";
     /// A value of the subtype or type of the expression of a case generate
-    /// statement that no choice gives (LRM 11.8).
+    /// statement that no choice gives, or the value of the expression when
+    /// no choice gives it (LRM 11.8).
     pub const CHOICE_MISSING: &str = "DT0438";
     /// A value that more than one choice of a case generate statement
     /// gives (LRM 11.8).
@@ -92,7 +93,8 @@ pub mod code {
     /// different lengths, or an expression of another length (LRM 11.8).
     pub const CHOICE_LENGTH: &str = "DT0441";
     /// A local of a component without a formal of the same simple name in
-    /// the entity of the default binding indication (LRM 7.3.3).
+    /// the entity of the binding, which has formals of that kind (LRM
+    /// 7.3.3).
     pub const NO_FORMAL: &str = "DT0442";
     /// A local of a component and the formal of the same simple name of
     /// another kind or type, or a local port of a mode that cannot be the
@@ -100,8 +102,9 @@ pub mod code {
     pub const LOCAL_MISMATCH: &str = "DT0443";
     /// A formal of a design entity bound to a component instance left
     /// without an actual: a generic constant without a default, a port of
-    /// mode in without a default, or another port of an unconstrained
-    /// subtype (LRM 6.5.6.2, 6.5.6.3).
+    /// mode in without a default, another port of an unconstrained subtype,
+    /// a generic type or package, or a generic subprogram without a default
+    /// (LRM 6.5.6.2, 6.5.6.3).
     pub const UNASSOCIATED: &str = "DT0444";
     /// A configuration specification that binds an instance a
     /// configuration specification before it binds already (LRM 7.3.1).
