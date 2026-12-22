@@ -1094,7 +1094,7 @@ impl<'a> Walker<'a> {
                         }
                     }
                 }
-                self.binding(binding, f, &comp);
+                self.binding_of(binding, f, &comp, None);
             }
             DeclData::Parameter(e) | DeclData::Unit(e) => self.expr(*e, f),
         }
@@ -1442,7 +1442,16 @@ impl<'a> Walker<'a> {
                         }
                     }
                     if let Some(b) = binding {
-                        self.binding(&b, f, &comp);
+                        // Without an entity aspect the binding indication is
+                        // incremental: its formals are those of the entity
+                        // of the primary binding (LRM 7.3.2.1).
+                        let primary = match b.aspect {
+                            None => {
+                                super::scope::primary_entity(self.db, self.project, self.arena, r)
+                            }
+                            Some(_) => None,
+                        };
+                        self.binding_of(&b, f, &comp, primary);
                     }
                     self.quiet = false;
                 }
@@ -1473,14 +1482,23 @@ impl<'a> Walker<'a> {
                 None => {
                     self.record(site.clone(), name, Res::Unresolved);
                     // The index reports a configuration's own architecture.
-                    let nested = parent.is_some_and(|p| {
-                        matches!(tree.region(p).owner, Owner::ComponentConfiguration { .. })
-                    });
-                    if nested {
+                    // Instances bound through a configuration, to open or to
+                    // no entity are not fully bound, which elaboration
+                    // reports (LRM 3.4.3, 7.3.2.2).
+                    let bound = parent
+                        .filter(|p| {
+                            matches!(tree.region(*p).owner, Owner::ComponentConfiguration { .. })
+                        })
+                        .and_then(|p| super::scope::cc_entity(self.db, self.project, self.arena, p))
+                        .and_then(|e| super::unit_id(self.db, e));
+                    if let Some(id) = bound {
                         self.issue(
                             code::UNDECLARED,
                             site,
-                            format!("no architecture {name} of the bound entity"),
+                            format!(
+                                "no architecture {name} of the bound entity {}.{}",
+                                id.library, id.primary
+                            ),
                         );
                     }
                 }
@@ -1668,7 +1686,15 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn binding(&mut self, binding: &Binding, f: Frame, component: &Den) {
+    /// `primary`: the entity whose formals an incremental binding
+    /// indication associates.
+    fn binding_of(
+        &mut self,
+        binding: &Binding,
+        f: Frame,
+        component: &Den,
+        primary: Option<UnitSource>,
+    ) {
         let target = match &binding.aspect {
             Some(EntityAspect::Entity { name, architecture }) => {
                 let d = self.name(*name, f, Want::Unit);
@@ -1696,6 +1722,7 @@ impl<'a> Walker<'a> {
             if let Some(map) = map {
                 let formals = match (&target, &binding.aspect) {
                     (Den::Defs(defs), _) => self.formals_of(defs, list),
+                    (_, None) if let Some(u) = primary => self.formals_of(&[Def::Unit(u)], list),
                     // Incremental binding (LRM 7.3.2.1): the formals belong
                     // to the entity of the primary binding, bound later.
                     (_, None) => Formals::Deferred,
@@ -2247,19 +2274,66 @@ impl<'a> Walker<'a> {
         den
     }
 
+    /// A simple name `n` at `f` in the block configuration of an external
+    /// block, or in its configuration items, that the declarations visible
+    /// there leave without any candidate, and that denotes declarations a
+    /// block an enclosing block configuration configures makes visible. The
+    /// text does not extend their scope or visibility into such a block
+    /// configuration (LRM 3.4.2, 12.2, 12.3); the name keeps its
+    /// denotation, and the place is the deviation DT0908.
+    fn outer_block_name(&mut self, site: Site, f: Frame, n: &Name, den: &Den) {
+        let Den::Defs(defs) = den else { return };
+        if defs.is_empty() || f.scope.arena != self.arena {
+            return;
+        }
+        if !super::scope::in_external_configuration(self.db, f.scope) {
+            return;
+        }
+        // Name resolution took the candidates the text gives, and the
+        // fallback frames only for a name they leave without one
+        // (lookup_at).
+        if super::visible::lookup_at(self.db, self.project, f, n, None).2 {
+            self.issue(
+                crate::base::strict::OUTER_BLOCK_NAME,
+                site,
+                super::visible::outer_block_message(n),
+            );
+        }
+    }
+
+    /// The frames to select the suffix of the selected name `e` with: the
+    /// ones that gave its root simple name its candidates ([`super::visible::lookup_at`]),
+    /// as an expanded name selects through them from an enclosing
+    /// construct (LRM 8.3).
+    fn prefix_frames(&self, e: ExprId, f: Frame) -> Vec<Frame> {
+        let mut cur = e;
+        for _ in 0..256 {
+            match self.exprs.expr(cur) {
+                Expr::Selected { prefix, .. } => cur = *prefix,
+                Expr::Name(n) => return super::visible::name_chain(self.db, self.project, f, n),
+                _ => break,
+            }
+        }
+        chain(self.db, self.project, f)
+    }
+
     fn name_one_here(&mut self, e: ExprId, f: Frame, want: Want, prefix_den: Option<Den>) -> Den {
         let mut prefix_den = prefix_den;
         match self.exprs.expr(e).clone() {
             Expr::Name(n) => {
                 let v = self.visible(f, &n);
-                self.simple(self.expr_site(e), &n, &v, want)
+                let den = self.simple(self.expr_site(e), &n, &v, want);
+                self.outer_block_name(self.expr_site(e), f, &n, &den);
+                den
             }
             Expr::Literal(lit @ Literal::Char(_)) => {
                 let Some(n) = lit.designator() else {
                     return Den::Silent;
                 };
                 let v = resolve_name(self.db, self.project, f, &n);
-                self.simple(self.expr_site(e), &n, &v, Want::Value)
+                let den = self.simple(self.expr_site(e), &n, &v, Want::Value);
+                self.outer_block_name(self.expr_site(e), f, &n, &den);
+                den
             }
             Expr::Selected { suffix, all, .. } => {
                 let p = prefix_den.take().unwrap_or(Den::Silent);
@@ -2548,7 +2622,7 @@ impl<'a> Walker<'a> {
                 Den::Silent
             }
             Den::Defs(defs) => {
-                let frames = chain(self.db, self.project, f);
+                let frames = self.prefix_frames(e, f);
                 match select(self.db, self.project, &frames, &defs, s) {
                     Selected::Defs(found) => {
                         if found.len() == 1 {
@@ -2639,6 +2713,7 @@ impl<'a> Walker<'a> {
             .collect();
         if let Some(a) = user.first() {
             self.record(site.clone(), d, Res::Def(a.clone()));
+            self.outer_block_name(site.clone(), f, d, &Den::Defs(vec![a.clone()]));
             if let Den::Defs(defs) = prefix
                 && let [Def::Decl(k)] = defs.as_slice()
             {
@@ -2808,8 +2883,10 @@ impl<'a> Walker<'a> {
                     let v = resolve_name(self.db, self.project, f, n);
                     match v.candidates().as_slice() {
                         [Def::Library(l)] => {
+                            let lib = vec![Def::Library(l.clone())];
+                            self.outer_block_name(site.clone(), f, n, &Den::Defs(lib.clone()));
                             self.record(site, n, Res::Def(Def::Library(l.clone())));
-                            defs = Some(vec![Def::Library(l.clone())]);
+                            defs = Some(lib);
                         }
                         _ => {
                             self.record(site.clone(), n, Res::Unresolved);
@@ -2824,7 +2901,11 @@ impl<'a> Walker<'a> {
                     continue;
                 }
                 let Some(prefix) = defs.take() else { return };
-                let frames = chain(self.db, self.project, f);
+                // The frames that resolved the library name (lookup_at).
+                let frames = match &names[0] {
+                    Some(first) => super::visible::name_chain(self.db, self.project, f, first),
+                    None => chain(self.db, self.project, f),
+                };
                 match select(self.db, self.project, &frames, &prefix, n) {
                     Selected::Defs(found) => {
                         let res = match found.as_slice() {

@@ -32,6 +32,7 @@
 //! decide between them in the types stage. Positions become byte ranges only
 //! in [`report`].
 pub use data::instantiated_query;
+mod bound;
 mod data;
 mod imports;
 mod report;
@@ -40,6 +41,7 @@ mod table;
 mod visible;
 mod walk;
 
+pub(crate) use bound::{default_entity, generate_parameter};
 pub use data::{instance_target, unit_id};
 pub use imports::{
     Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,
@@ -50,16 +52,19 @@ pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,
     report_with, resolved, unit_report, unit_report_query, unit_report_with,
 };
+#[cfg(test)]
+pub(crate) use scope::in_external_configuration;
+pub(crate) use scope::primary_entity;
 pub use scope::{
     Frame, arena_depth, body_parent, chain, decl_depth, enclosing, extends, region_path, same_part,
 };
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
-pub(crate) use visible::container_of;
 pub use visible::{
     Imported, Visible, alias_index_query, alias_members_query, candidates_at, decl_kind_query,
     imported_query, providers_index_query, providers_query, resolve_name_at_query,
-    resolve_name_query, subtype_mark_query,
+    resolve_name_query, subtype_mark_query, text_name_query,
 };
+pub(crate) use visible::{container_of, name_chain};
 pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};
 
 use crate::base::Name;

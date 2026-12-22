@@ -900,8 +900,12 @@ impl<'a> Engine<'a> {
             return;
         }
         let (scope, pos) = self.place;
-        let frames =
-            crate::resolve::chain(self.db, self.project, crate::resolve::Frame { scope, pos });
+        let frames = crate::resolve::name_chain(
+            self.db,
+            self.project,
+            crate::resolve::Frame { scope, pos },
+            name,
+        );
         for f in frames {
             let (file, ast, key) = super::split(f.scope.arena);
             let t = crate::resolve::table_query(self.db, file, ast, key);

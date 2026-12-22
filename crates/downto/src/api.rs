@@ -137,6 +137,7 @@ impl Default for Database {
                 .ingredient::<resolve::export_source_query>()
                 .ingredient::<resolve::region_imports_query>()
                 .ingredient::<resolve::resolve_name_at_query>()
+                .ingredient::<resolve::text_name_query>()
                 .ingredient::<resolve::alias_members_query>()
                 .ingredient::<resolve::imported_query>()
                 .ingredient::<resolve::alias_index_query>()
@@ -179,6 +180,7 @@ impl Default for Database {
                 .ingredient::<crate::eval::instance_info_query>()
                 .ingredient::<crate::eval::instance_values_query>()
                 .ingredient::<crate::elab::elab_block_query>()
+                .ingredient::<crate::elab::configuration_rejected_query>()
                 .build(),
             executions: Arc::default(),
             steps: Arc::default(),

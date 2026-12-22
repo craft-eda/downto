@@ -94,8 +94,55 @@ impl<'a> Walk<'a> {
 
     /// Elaborate the hierarchy under the root design entity `entity`.
     pub(super) fn root(&mut self, entity: UnitSource) -> Result<(), String> {
-        let id = unit_id_of(self.db, entity).ok_or("the root is not a library unit")?;
         let named = self.req.architecture.as_ref().map(|a| Name::new(a));
+        self.root_with(entity, named, None, String::new())
+    }
+
+    /// Elaborate the hierarchy the configuration declaration `unit` defines
+    /// (LRM 3.4.1, 14.2): its entity, with the architecture and under the
+    /// block configuration it names.
+    pub(super) fn configuration_root(&mut self, unit: UnitSource) -> Result<(), String> {
+        let name = unit_id_of(self.db, unit)
+            .map(|i| i.primary)
+            .ok_or("the root is not a library unit")?;
+        // A configuration rejected before elaboration elaborates nothing;
+        // the diagnostics of the earlier stages say why.
+        if *super::config::configuration_rejected_query(self.db, self.project, unit) {
+            self.lines.push(Line {
+                depth: 0,
+                text: format!("{}: not elaborated", segment(&name)),
+            });
+            return Ok(());
+        }
+        let c = super::config::configured(self.db, self.project, unit).ok_or_else(|| {
+            format!(
+                "configuration {} names no entity of its library",
+                segment(&name)
+            )
+        })?;
+        let named = match (&self.req.architecture, &c.arch) {
+            (Some(a), Some(b)) if Name::new(a) != *b => {
+                return Err(format!(
+                    "configuration {} configures architecture {}, not {a}",
+                    segment(&name),
+                    segment(b)
+                ));
+            }
+            (Some(a), None) => Some(Name::new(a)),
+            (_, b) => b.clone(),
+        };
+        let note = format!(" [configuration {}]", segment(&name));
+        self.root_with(c.entity, named, c.conf, note)
+    }
+
+    fn root_with(
+        &mut self,
+        entity: UnitSource,
+        named: Option<Name>,
+        config: Option<super::config::Conf>,
+        note: String,
+    ) -> Result<(), String> {
+        let id = unit_id_of(self.db, entity).ok_or("the root is not a library unit")?;
         let arch = block::architecture_of(
             self.db,
             self.project,
@@ -130,6 +177,8 @@ impl<'a> Walk<'a> {
             arch,
             generics: Arc::from(h.generics),
             ports: Arc::from(h.ports),
+            config,
+            place: None,
         };
         let path = format!(":{}", segment(&id.primary));
         self.issues(&path, &issues);
@@ -144,20 +193,10 @@ impl<'a> Walk<'a> {
                 segment(&id.library),
                 segment(&id.primary)
             ),
-            note: String::new(),
+            note,
             faulty: false,
         });
         Ok(())
-    }
-
-    /// A configuration as the root: elaborated by a later slice.
-    pub(super) fn pending_root(&mut self, name: &Name) {
-        let path = format!(":{}", segment(name));
-        self.lines.push(Line {
-            depth: 0,
-            text: format!("{}: pending configuration", segment(name)),
-        });
-        self.pending(&path, "configuration");
     }
 
     fn pending(&mut self, path: &str, kind: &'static str) {
@@ -357,6 +396,7 @@ impl<'a> Walk<'a> {
                     entity,
                     arch,
                     component,
+                    configuration,
                 } => {
                     if level > self.req.max_depth {
                         self.limit(
@@ -382,9 +422,12 @@ impl<'a> Walk<'a> {
                         segment(entity),
                         segment(arch)
                     );
-                    let note = component
+                    let mut note = component
                         .as_ref()
                         .map_or_else(String::new, |c| format!(" [component {}]", segment(c)));
+                    if let Some(c) = configuration {
+                        note.push_str(&format!(" [configuration {}]", segment(c)));
+                    }
                     out.push(Work::Visit(Box::new(Visit {
                         header: header.clone(),
                         path: cpath,

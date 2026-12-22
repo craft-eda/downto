@@ -37,6 +37,14 @@ pub struct Header {
     pub arch: UnitSource,
     pub generics: Arc<[(DeclKey, Generic)]>,
     pub ports: Arc<[(DeclKey, Result<Sub, Stop>)]>,
+    /// The block configuration that applies to the design entity's block
+    /// (LRM 3.4.2); none for an implicit one.
+    pub config: Option<super::config::Conf>,
+    /// Without one, the place within a configuration declaration of the
+    /// implicit block configuration of the design entity (3.4.3): that of
+    /// the explicit configuration item that holds it. Its default bindings
+    /// are made within the scope of the use clauses there (3.4.2, 7.3.3).
+    pub place: Option<super::config::Conf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,6 +82,8 @@ pub enum ChildKind {
         arch: Name,
         /// The component of a component instance.
         component: Option<Name>,
+        /// The configuration declaration the instance is bound through.
+        configuration: Option<Name>,
     },
     /// A component instance bound to no design entity, whose elaboration
     /// has no effect (LRM 7.3.3, 14.5.4).
@@ -132,6 +142,19 @@ pub struct Region {
     /// The issues of the block's own declarations and statements, reported
     /// with its path.
     pub issues: Vec<ElabIssue>,
+}
+
+/// How a design entity instance is reached: through a component, and
+/// through a configuration declaration, whose block configuration, or a
+/// block configuration of a component configuration, applies to it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Through {
+    pub(super) component: Option<Name>,
+    pub(super) configuration: Option<Name>,
+    pub(super) conf: Option<super::config::Conf>,
+    /// The place of the implicit block configuration of the design entity
+    /// when `conf` is none.
+    pub(super) place: Option<super::config::Conf>,
 }
 
 /// A design entity elaborated for one header.
@@ -204,6 +227,26 @@ pub(super) struct Elab<'a> {
     /// The headers of the instances elaborated so far, so that equal ones,
     /// as in the blocks of a generate statement, share their parts.
     pub(super) headers: FastSet<Header>,
+    /// The block configuration of the block being elaborated; none for an
+    /// implicit one (LRM 3.4.2).
+    pub(super) conf: Option<super::config::Conf>,
+    /// The innermost explicit block configuration that holds the block
+    /// being elaborated, within the design entity: the place of the
+    /// implicit component configurations of its instances (3.4.2), which
+    /// lies within the scope of the use clauses of that block configuration
+    /// and of those around it.
+    pub(super) scope: Option<super::config::Conf>,
+    /// Whether the design entity has an implicit block configuration under a
+    /// component configuration (3.4.3), so that `scope` lies outside it:
+    /// the declarations of the blocks the enclosing block configurations
+    /// configure are not visible there (3.4.2).
+    pub(super) outside: bool,
+    pub(super) conf_units: FastMap<UnitSource, Rc<super::config::ConfUnit>>,
+    pub(super) conf_items: FastMap<super::config::Conf, Rc<super::config::Items>>,
+    pub(super) conf_evs: FastMap<UnitSource, Ev<'a>>,
+    /// The design entity each component configuration with a block
+    /// configuration binds the instances of the block being elaborated to.
+    pub(super) cc_bound: FastMap<super::config::Conf, UnitSource>,
 }
 
 fn uses(
@@ -375,6 +418,13 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         env,
         others: FastMap::default(),
         headers: FastSet::default(),
+        conf: h.config,
+        scope: h.config.or(h.place),
+        outside: h.config.is_none() && h.place.is_some(),
+        conf_units: FastMap::default(),
+        conf_items: FastMap::default(),
+        conf_evs: FastMap::default(),
+        cc_bound: FastMap::default(),
     };
     let mut region = Region {
         items,
@@ -634,6 +684,7 @@ impl<'a> Elab<'a> {
         out: &mut Region,
     ) {
         let body = self.body.clone();
+        let cc_bound = std::mem::take(&mut self.cc_bound);
         for &s in stmts {
             let st = body.stmt(s);
             let label = st.label.clone().unwrap_or_else(|| Name::new("?"));
@@ -682,9 +733,15 @@ impl<'a> Elab<'a> {
                 ),
                 StmtKind::Instance {
                     unit: InstantiatedUnit::Configuration(name),
-                    ..
+                    generic_map,
+                    port_map,
                 } => (
-                    ChildKind::Pending("configuration"),
+                    self.configuration_instance(
+                        *name,
+                        generic_map.as_deref(),
+                        port_map.as_deref(),
+                        &mut issues,
+                    ),
                     crate::eval::Loc::Expr(*name),
                 ),
                 StmtKind::InstanceOrCall(e) => {
@@ -706,6 +763,7 @@ impl<'a> Elab<'a> {
                     ..
                 } => (
                     self.block_statement(
+                        &label,
                         *r,
                         generic_map.as_deref(),
                         port_map.as_deref(),
@@ -720,18 +778,18 @@ impl<'a> Elab<'a> {
                     parameter,
                     body: b,
                 } => (
-                    self.for_generate(*r, *parameter, b, &mut out.issues),
+                    self.for_generate(&label, *r, *parameter, b, &mut out.issues),
                     crate::eval::Loc::Stmt(s),
                 ),
                 StmtKind::IfGenerate { alternatives } => (
-                    self.if_generate(alternatives, &mut out.issues),
+                    self.if_generate(&label, alternatives, &mut out.issues),
                     crate::eval::Loc::Stmt(s),
                 ),
                 StmtKind::CaseGenerate {
                     selector,
                     alternatives,
                 } => (
-                    self.case_generate(*selector, alternatives, &mut out.issues),
+                    self.case_generate(&label, *selector, alternatives, &mut out.issues),
                     crate::eval::Loc::Stmt(s),
                 ),
                 k => {
@@ -748,6 +806,7 @@ impl<'a> Elab<'a> {
                 issues,
             });
         }
+        self.cc_bound = cc_bound;
     }
 
     /// A direct entity instantiation (LRM 11.7.3).
@@ -768,7 +827,60 @@ impl<'a> Elab<'a> {
             entity,
             architecture,
             (carena, name),
-            None,
+            Through::default(),
+            issues,
+            |el, ev, issues| {
+                let body = el.body.clone();
+                header::elaborate(
+                    el.db,
+                    el.project,
+                    ev,
+                    entity,
+                    ItemTree::ROOT,
+                    Actuals::Map {
+                        ev: &mut el.cev,
+                        arena: carena,
+                        exprs: &body.exprs,
+                        res: &el.res,
+                        generic_map,
+                        port_map,
+                    },
+                    issues,
+                )
+            },
+        )
+    }
+
+    /// A configuration instantiation (LRM 11.7.1): the design entity at the
+    /// root of the hierarchy the configuration defines, under its block
+    /// configuration, with the instance's maps (7.3.2.2, 14.5.4).
+    fn configuration_instance(
+        &mut self,
+        name: hir::ExprId,
+        generic_map: Option<&[hir::Assoc]>,
+        port_map: Option<&[hir::Assoc]>,
+        issues: &mut Vec<ElabIssue>,
+    ) -> ChildKind {
+        let Some(Res::Def(Def::Unit(cfg))) = self.res.get(&name) else {
+            return ChildKind::Failed;
+        };
+        let cfg = *cfg;
+        let Some(c) = super::config::configured(self.db, self.project, cfg) else {
+            return ChildKind::Failed;
+        };
+        let configuration = resolve::unit_id(self.db, cfg).map(|i| i.primary);
+        let entity = c.entity;
+        let carena = self.carena;
+        self.bind_entity(
+            entity,
+            c.arch.as_ref(),
+            (carena, name),
+            Through {
+                component: None,
+                configuration,
+                conf: c.conf,
+                place: None,
+            },
             issues,
             |el, ev, issues| {
                 let body = el.body.clone();
@@ -800,7 +912,7 @@ impl<'a> Elab<'a> {
         entity: UnitSource,
         architecture: Option<&Name>,
         at: (Arena, hir::ExprId),
-        component: Option<Name>,
+        through: Through,
         issues: &mut Vec<ElabIssue>,
         elaborate: impl FnOnce(
             &mut Self,
@@ -812,8 +924,24 @@ impl<'a> Elab<'a> {
         else {
             return ChildKind::Failed;
         };
-        let arch = match architecture_of(self.db, self.project, &id, architecture, self.policy) {
+        // A block configuration that applies to the design entity names its
+        // architecture (LRM 3.4.2). Where the binding names none, the most
+        // recently analysed one is taken when the binding is analysed
+        // (7.3.3): without an order of analysis, the one the block
+        // configuration names.
+        let conf_arch = through
+            .conf
+            .and_then(|c| super::config::block_name(self.db, c));
+        let (named, from_conf) = match (architecture, &conf_arch) {
+            (Some(a), _) => (Some(a.clone()), false),
+            (None, Some(b)) if self.policy == ArchDefault::Sole => (Some(b.clone()), true),
+            _ => (None, false),
+        };
+        let arch = match architecture_of(self.db, self.project, &id, named.as_ref(), self.policy) {
             Ok(a) => a,
+            // Name resolution reports a block configuration that names no
+            // architecture of the entity.
+            Err(_) if from_conf => return ChildKind::Failed,
             Err(ArchError { reported: true, .. }) => return ChildKind::Failed,
             Err(ArchError { code, message, .. }) => {
                 issues.push(ElabIssue {
@@ -830,6 +958,37 @@ impl<'a> Elab<'a> {
         let arch_name = resolve::unit_id(self.db, arch)
             .and_then(|i| i.secondary)
             .unwrap_or_else(|| Name::new("?"));
+        if let (Some(c), Some(b)) = (through.conf, &conf_arch)
+            && *b != arch_name
+        {
+            // Name resolution reports a block configuration that names no
+            // architecture of the entity.
+            if !matches!(
+                crate::index::lookup_unit(
+                    self.db,
+                    self.project,
+                    id.library.clone(),
+                    crate::index::Expect::Architecture,
+                    id.primary.clone(),
+                    Some(b.clone()),
+                ),
+                crate::index::UnitLookup::Found(..)
+            ) {
+                return ChildKind::Failed;
+            }
+            issues.push(ElabIssue {
+                arena: Arena::Unit(c.unit),
+                at: crate::eval::Loc::Region(c.region),
+                code: code::NOT_FULLY_BOUND,
+                severity: Severity::Error,
+                message: format!(
+                    "this block configuration names architecture {b}, but the instances are bound to architecture {arch_name} of entity {}.{} (LRM 3.4.2)",
+                    id.library, id.primary
+                ),
+                related: None,
+            });
+            return ChildKind::Failed;
+        }
         let mut ev = Ev::elaborating(
             self.db,
             self.project,
@@ -844,11 +1003,14 @@ impl<'a> Elab<'a> {
                     arch,
                     generics: Arc::from(h.generics),
                     ports: Arc::from(h.ports),
+                    config: through.conf,
+                    place: through.conf.map_or(through.place, |_| None),
                 }),
                 library: id.library.clone(),
                 entity: id.primary.clone(),
                 arch: arch_name,
-                component,
+                component: through.component,
+                configuration: through.configuration,
             },
             Err(_) => ChildKind::Failed,
         }
@@ -856,8 +1018,10 @@ impl<'a> Elab<'a> {
 
     /// A block statement: its header, its declarative part, then its
     /// statement part (LRM 11.2, 14.5.2).
+    #[allow(clippy::too_many_arguments)]
     fn block_statement(
         &mut self,
+        label: &Name,
         region: RegionId,
         generic_map: Option<&[hir::Assoc]>,
         port_map: Option<&[hir::Assoc]>,
@@ -870,6 +1034,12 @@ impl<'a> Elab<'a> {
             self.uev.forget(&decls);
             self.region_decls[region.0 as usize] = decls;
         }
+        // The block configuration of the block statement, if any (LRM
+        // 3.4.2); the block is elaborated under it.
+        let conf = self.conf_of_block(label, issues);
+        let outer = std::mem::replace(&mut self.conf, conf);
+        let outer_scope = self.scope;
+        self.scope = conf.or(self.scope);
         let parent = self.env.clone();
         let mut out = Region::default();
         let has_header = self
@@ -903,6 +1073,8 @@ impl<'a> Elab<'a> {
             );
             let Ok(h) = elaborated else {
                 self.put_env(parent);
+                self.conf = outer;
+                self.scope = outer_scope;
                 return ChildKind::Failed;
             };
             let mut env = self.copy_env();
@@ -982,20 +1154,27 @@ impl<'a> Elab<'a> {
         self.declarations(region, generated, &mut out);
         self.statements(stmts, region, generated, &mut out);
         self.put_env(parent);
+        self.conf = outer;
+        self.scope = outer_scope;
         ChildKind::Block(Box::new(out))
     }
 
     /// Elaborate one block a generate statement represents: its region's
     /// declarations, each elaborated again, then its statements (LRM
-    /// 14.5.3). `env` holds the generate parameter, if any.
+    /// 14.5.3). `env` holds the generate parameter, if any; `conf` is the
+    /// block configuration that applies to the block (3.4.2).
     pub(super) fn generated_block(
         &mut self,
         region: RegionId,
         stmts: &[StmtId],
         env: Env,
+        conf: Option<super::config::Conf>,
         mut out: Region,
     ) -> Region {
         let parent = self.env.clone();
+        let outer_scope = self.scope;
+        self.scope = conf.or(self.scope);
+        let outer = std::mem::replace(&mut self.conf, conf);
         let decls = std::mem::take(&mut self.region_decls[region.0 as usize]);
         self.uev.forget(&decls);
         self.region_decls[region.0 as usize] = decls;
@@ -1003,6 +1182,8 @@ impl<'a> Elab<'a> {
         self.declarations(region, true, &mut out);
         self.statements(stmts, region, true, &mut out);
         self.put_env(parent);
+        self.conf = outer;
+        self.scope = outer_scope;
         out
     }
 }
