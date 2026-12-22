@@ -419,12 +419,23 @@ impl<'a> Ev<'a> {
     /// A report without a place outside a call is placed at no expression.
     pub(super) fn report(&mut self, at: Option<super::Loc>, f: Fault, severity: super::Severity) {
         // The actuals of the outermost call are evaluated before its frame
-        // exists: their failures are their own.
+        // exists: their failures are their own. The defaults of its
+        // parameters are evaluated where the subprogram is declared, in
+        // another arena: their reports belong at the call.
+        let foreign = self.cx.arena != self.root_arena();
         let site = self
             .run
             .site
             .as_ref()
-            .filter(|_| !self.run.frames.is_empty());
+            .filter(|_| !self.run.frames.is_empty() || foreign);
+        // An expression is reported in the arena being evaluated only when
+        // it belongs to that arena, or the report would name an unrelated
+        // place.
+        debug_assert!(
+            site.is_some() || !foreign || at.is_none(),
+            "{}: report at an expression of another arena outside any call",
+            f.code
+        );
         let issue = match site {
             None => Issue {
                 code: f.code,

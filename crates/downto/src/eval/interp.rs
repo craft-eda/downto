@@ -428,8 +428,14 @@ impl Ev<'_> {
         } else {
             false
         };
-        let in_instance = !in_own_body && self.instance_body_in_root(t.bscope);
-        Ok((b, decl, in_own_body, in_instance, link))
+        // The body of an instance declared in the package runs as the
+        // generic-mapped body at the end of the package body (LRM 4.4,
+        // 4.9), wherever the uninstantiated body is: elaborating that one
+        // has no effect (LRM 14.4.2.2).
+        match self.instance_body_in_root(t.bscope) {
+            Some(report) => Ok((b, None, false, report, link)),
+            None => Ok((b, decl, in_own_body, false, link)),
+        }
     }
 
     /// Whether a body run under the instance `scope` is the body of a
@@ -437,14 +443,14 @@ impl Ev<'_> {
     /// the package being evaluated or in the package whose body is being
     /// evaluated, or in an instance of a package being evaluated in its
     /// own arena: that body is at the end of the package's body (LRM 4.4,
-    /// 4.9) and is elaborated there (LRM 14.4.2.2, 14.4.2.9).
-    fn instance_body_in_root(&self, scope: u32) -> bool {
+    /// 4.9) and is elaborated there (LRM 14.4.2.2, 14.4.2.9). None when
+    /// it is not; whether the package is elaborated, which an uninstantiated
+    /// package is not, when it is.
+    fn instance_body_in_root(&self, scope: u32) -> Option<bool> {
         let Arena::Unit(root) = self.root_arena() else {
-            return false;
+            return None;
         };
-        let Some(r) = crate::resolve::unit_id(self.db, root) else {
-            return false;
-        };
+        let r = crate::resolve::unit_id(self.db, root)?;
         let package = |a: Arena| match (r.kind, a) {
             (UnitKind::Package, a) => a == Arena::Unit(root),
             (UnitKind::PackageBody, Arena::Unit(u)) => crate::resolve::unit_id(self.db, u)
@@ -463,12 +469,7 @@ impl Ev<'_> {
                 && package(k.arena)
             {
                 let immediate = match &k.instance {
-                    // An uninstantiated package is not elaborated.
-                    None => {
-                        k.region.is_empty()
-                            && !matches!(k.arena, Arena::Unit(u)
-                                if crate::resolve::uninstantiated_unit(self.db, u))
-                    }
+                    None => k.region.is_empty(),
                     Some(j) => {
                         k.region.len() == j.depth as usize
                             && root_site.as_ref() == Some(&j.container)
@@ -479,7 +480,11 @@ impl Ev<'_> {
                 // of its subprograms, whose bodies are in its package body.
                 let runs_its_body = shape.subprogram.is_none() || id == scope;
                 if immediate && runs_its_body {
-                    return true;
+                    // An uninstantiated package is not elaborated.
+                    let elaborated = k.instance.is_some()
+                        || !matches!(k.arena, Arena::Unit(u)
+                            if crate::resolve::uninstantiated_unit(self.db, u));
+                    return Some(elaborated);
                 }
             }
             if sc.parent >= id {
@@ -487,7 +492,7 @@ impl Ev<'_> {
             }
             id = sc.parent;
         }
-        false
+        None
     }
 
     /// Stop at a limit, with a warning at `at` or at the call under way.
