@@ -56,7 +56,7 @@ impl Elab<'_> {
     fn limit_issue(&mut self, arena: Arena, at: ExprId, n: u128, issues: &mut Vec<ElabIssue>) {
         issues.push(ElabIssue {
             arena,
-            expr: at,
+            at: crate::eval::Loc::Expr(at),
             code: code::INSTANCES,
             severity: Severity::Error,
             message: format!(
@@ -65,6 +65,18 @@ impl Elab<'_> {
             ),
             related: None,
         });
+    }
+
+    /// How many of `n` more blocks to generate: up to one beyond the limit,
+    /// which the walk reports; none when the blocks generated already go
+    /// beyond it, which the walk has reported.
+    fn budget(&mut self, n: usize) -> Option<usize> {
+        let room = (self.limit + 1).saturating_sub(self.generated).min(n);
+        if room == 0 && n > 0 {
+            return None;
+        }
+        self.generated += room;
+        Some(room)
     }
 
     /// How a statement whose value is not known or failed is shown.
@@ -103,11 +115,18 @@ impl Elab<'_> {
             return ChildKind::Pending("generate");
         };
         let n = b.len();
-        if n > (self.limit.saturating_sub(self.generated)) as u128 {
+        // A range that alone has more values than the limit allows is
+        // reported here, at the range.
+        if n > self.limit as u128 {
             self.limit_issue(Arena::Unit(self.arch), range, n, issues);
             return ChildKind::Failed;
         }
-        self.generated += n as usize;
+        // Otherwise the walk counts every block against the limit with
+        // the instances around it and reports the first one beyond it, at
+        // its statement; one block beyond the limit is enough for that.
+        let Some(n) = self.budget(n as usize) else {
+            return ChildKind::Failed;
+        };
         // The parameter is of the base type of the discrete range (11.8,
         // 14.5.3 b).
         let base = match self.uev.base_scalar(&scalar.ty) {
@@ -178,14 +197,10 @@ impl Elab<'_> {
         position: usize,
         region: RegionId,
         stmts: &[StmtId],
-        issues: &mut Vec<ElabIssue>,
-        at: (Arena, ExprId),
     ) -> ChildKind {
-        if self.generated >= self.limit {
-            self.limit_issue(at.0, at.1, 1, issues);
+        if self.budget(1).is_none() {
             return ChildKind::Failed;
         }
-        self.generated += 1;
         let env = self.copy_env();
         let label = self.alternative_label(region);
         let region = self.generated_block(region, stmts, env, Region::default());
@@ -222,8 +237,7 @@ impl Elab<'_> {
             };
             match holds {
                 Ok(true) => {
-                    let at = cond.map_or((self.carena, ExprId(u32::MAX)), |c| (self.carena, c));
-                    return self.alternative("if", i + 1, *region, stmts, issues, at);
+                    return self.alternative("if", i + 1, *region, stmts);
                 }
                 Ok(false) => {}
                 Err(s) => return Self::unknown(s),
@@ -244,17 +258,10 @@ impl Elab<'_> {
         let via = self.cev.fact_via(e);
         let named: Option<Sub> = match (&expr, via) {
             (Expr::Paren(x), _) => return self.domain(*x, top),
-            (Expr::Name(_) | Expr::Selected { .. }, Some(Via::Value)) => {
-                match self.cev.named_decl(e) {
-                    Some(k) => match self.cev.value_of(&k) {
-                        DeclVal::Constant(Ok(c)) => Some(c.sub),
-                        DeclVal::Object(Ok(s)) => Some(s),
-                        DeclVal::Constant(Err(s)) | DeclVal::Object(Err(s)) => return Err(s),
-                        _ => None,
-                    },
-                    None => None,
-                }
-            }
+            // A name of an object, or of an element or a slice of one, is
+            // the name of an object (LRM 6.4.1).
+            (Expr::Name(_) | Expr::Selected { .. }, Some(Via::Value | Via::Element(_)))
+            | (Expr::Apply { .. }, Some(Via::Index | Via::Slice)) => self.cev.name_sub(e)?,
             (Expr::Qualified { mark, .. }, _) => Some(self.cev.indication(*mark)?),
             (Expr::Apply { prefix, .. }, Some(Via::Conversion)) => {
                 Some(self.cev.indication(*prefix)?)
@@ -382,22 +389,35 @@ impl Elab<'_> {
         match chosen {
             Some(i) => {
                 let (_, region, stmts) = &alternatives[i];
-                let at = (self.carena, selector);
-                self.alternative("case", i + 1, *region, stmts, issues, at)
+                self.alternative("case", i + 1, *region, stmts)
             }
-            // A value no choice gives: reported by the checks above when
-            // they apply.
-            None => ChildKind::Generate {
-                what: "case",
-                blocks: Vec::new(),
-            },
+            // Every value the expression can have is given by a choice
+            // (11.8), so a value that none gives is an error whether or not
+            // the checks above apply to the domain.
+            None => {
+                let shown = self
+                    .cev
+                    .type_of(selector)
+                    .and_then(|ty| self.cev.first_subtype(&ty).ok())
+                    .map_or_else(String::new, |s| format!(" {}", self.show.value(&value, &s)));
+                self.take_issues(issues);
+                self.report(
+                    issues,
+                    selector,
+                    code::CHOICE_MISSING,
+                    format!(
+                        "the value{shown} of this expression is given by no choice of this case generate statement (LRM 11.8)"
+                    ),
+                );
+                ChildKind::Failed
+            }
         }
     }
 
     fn report(&self, issues: &mut Vec<ElabIssue>, at: ExprId, code: &'static str, message: String) {
         issues.push(ElabIssue {
             arena: self.carena,
-            expr: at,
+            at: crate::eval::Loc::Expr(at),
             code,
             severity: Severity::Error,
             message,

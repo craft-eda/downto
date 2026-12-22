@@ -48,7 +48,6 @@ pub use block::elab_block_query;
 use crate::base::{Diagnostic, Name, Span};
 use crate::db::{Db, Project};
 use crate::eval::{self, Severity};
-use crate::hir::ExprId;
 use crate::index::{self, Expect, UnitKind, UnitLookup, UnitSource};
 use crate::resolve::Arena;
 use crate::validate::EvalReport;
@@ -246,12 +245,12 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     Ok(out)
 }
 
-/// One offset-free diagnostic of elaboration, at an expression of an
-/// arena.
+/// One offset-free diagnostic of elaboration, at an expression or a
+/// statement of an arena.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ElabIssue {
     pub arena: Arena,
-    pub expr: ExprId,
+    pub at: eval::Loc,
     pub code: &'static str,
     pub severity: Severity,
     pub message: String,
@@ -263,7 +262,7 @@ impl ElabIssue {
     pub(crate) fn of(arena: Arena, i: eval::Issue) -> Self {
         Self {
             arena,
-            expr: i.expr,
+            at: eval::Loc::Expr(i.expr),
             code: i.code,
             severity: i.severity,
             message: i.message,
@@ -275,7 +274,11 @@ impl ElabIssue {
     fn diagnostic(&self, db: &dyn Db, path: &str) -> (Arc<str>, Diagnostic) {
         let map = source_map(db, self.arena);
         let unit = self.arena.unit();
-        let range = map.expr_node(self.expr).map_or(0..0, |(s, e, _)| s..e);
+        let node = match self.at {
+            eval::Loc::Expr(x) => map.expr_node(x),
+            eval::Loc::Stmt(s) => map.stmt_node(s),
+        };
+        let range = node.map_or(0..0, |(s, e, _)| s..e);
         let mut d = Diagnostic::error(
             self.code,
             Span {

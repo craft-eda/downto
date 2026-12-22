@@ -508,7 +508,7 @@ impl<'a> Elab<'a> {
                 let mut report = |code, message: String| {
                     issues.push(ElabIssue {
                         arena: l.arena,
-                        expr: l.at,
+                        at: crate::eval::Loc::Expr(l.at),
                         code,
                         severity: Severity::Error,
                         message,

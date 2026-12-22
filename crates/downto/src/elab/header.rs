@@ -459,7 +459,7 @@ pub(super) fn elaborate(
                                         for i in ev.take_issues() {
                                             issues.push(ElabIssue {
                                                 arena: local.arena,
-                                                expr: local.at,
+                                                at: crate::eval::Loc::Expr(local.at),
                                                 code: i.code,
                                                 severity: i.severity,
                                                 message: format!(
@@ -494,7 +494,7 @@ pub(super) fn elaborate(
                             if let Actuals::Host(_) = actuals {
                                 issues.push(ElabIssue {
                                     arena: earena,
-                                    expr: subtype,
+                                    at: crate::eval::Loc::Expr(subtype),
                                     code: code::ROOT_GENERIC,
                                     severity: Severity::Error,
                                     message: format!(
@@ -506,7 +506,7 @@ pub(super) fn elaborate(
                             } else if bound {
                                 issues.push(ElabIssue {
                                     arena: earena,
-                                    expr: subtype,
+                                    at: crate::eval::Loc::Expr(subtype),
                                     code: code::UNASSOCIATED,
                                     severity: Severity::Error,
                                     message: format!(
@@ -592,7 +592,7 @@ pub(super) fn elaborate(
                         let mut report = |message: String, code, severity| {
                             issues.push(ElabIssue {
                                 arena: local.arena,
-                                expr: local.at,
+                                at: crate::eval::Loc::Expr(local.at),
                                 code,
                                 severity,
                                 message,
@@ -646,7 +646,7 @@ pub(super) fn elaborate(
             if let Some(fault) = fault {
                 issues.push(ElabIssue {
                     arena: earena,
-                    expr: subtype_at,
+                    at: crate::eval::Loc::Expr(subtype_at),
                     code: code::UNASSOCIATED,
                     severity: Severity::Error,
                     message: format!(
@@ -718,7 +718,7 @@ fn port_actual(
     let mut report = |message: String, code: &'static str, severity: Severity| {
         issues.push(ElabIssue {
             arena,
-            expr: x,
+            at: crate::eval::Loc::Expr(x),
             code,
             severity,
             message,

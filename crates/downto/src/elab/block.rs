@@ -111,8 +111,8 @@ pub struct Child {
     pub label: Name,
     pub kind: ChildKind,
     /// The instantiated unit's name, in the concurrent body; for another
-    /// statement, no expression.
-    pub at: hir::ExprId,
+    /// statement, the statement.
+    pub at: crate::eval::Loc,
     /// The issues of the child's header, reported with its path.
     pub issues: Vec<ElabIssue>,
 }
@@ -632,7 +632,7 @@ impl<'a> Elab<'a> {
                         port_map.as_deref(),
                         &mut issues,
                     ),
-                    *name,
+                    crate::eval::Loc::Expr(*name),
                 ),
                 StmtKind::Instance {
                     unit: InstantiatedUnit::Component { name, .. },
@@ -647,17 +647,20 @@ impl<'a> Elab<'a> {
                         port_map.as_deref(),
                         &mut issues,
                     ),
-                    *name,
+                    crate::eval::Loc::Expr(*name),
                 ),
                 StmtKind::Instance {
                     unit: InstantiatedUnit::Configuration(name),
                     ..
-                } => (ChildKind::Pending("configuration"), *name),
+                } => (
+                    ChildKind::Pending("configuration"),
+                    crate::eval::Loc::Expr(*name),
+                ),
                 StmtKind::InstanceOrCall(e) => {
                     if component_of(self.db, &self.res, *e).is_some() {
                         (
                             self.component_instance(&label, *e, region, None, None, &mut issues),
-                            *e,
+                            crate::eval::Loc::Expr(*e),
                         )
                     } else {
                         out.processes += 1;
@@ -679,7 +682,7 @@ impl<'a> Elab<'a> {
                         generated,
                         &mut issues,
                     ),
-                    hir::ExprId(u32::MAX),
+                    crate::eval::Loc::Stmt(s),
                 ),
                 StmtKind::ForGenerate {
                     region: r,
@@ -687,18 +690,18 @@ impl<'a> Elab<'a> {
                     body: b,
                 } => (
                     self.for_generate(*r, *parameter, b, &mut out.issues),
-                    hir::ExprId(u32::MAX),
+                    crate::eval::Loc::Stmt(s),
                 ),
                 StmtKind::IfGenerate { alternatives } => (
                     self.if_generate(alternatives, &mut out.issues),
-                    hir::ExprId(u32::MAX),
+                    crate::eval::Loc::Stmt(s),
                 ),
                 StmtKind::CaseGenerate {
                     selector,
                     alternatives,
                 } => (
                     self.case_generate(*selector, alternatives, &mut out.issues),
-                    hir::ExprId(u32::MAX),
+                    crate::eval::Loc::Stmt(s),
                 ),
                 k => {
                     if is_process(k) {
@@ -784,7 +787,7 @@ impl<'a> Elab<'a> {
             Err(ArchError { code, message, .. }) => {
                 issues.push(ElabIssue {
                     arena: at.0,
-                    expr: at.1,
+                    at: crate::eval::Loc::Expr(at.1),
                     code,
                     severity: Severity::Error,
                     message,

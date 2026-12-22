@@ -283,12 +283,25 @@ impl<'a> Ev<'a> {
     /// signal or port, an element or a slice of one. An expression has the
     /// subtype of its value, given by [`Ev::convert_to`] instead.
     pub(crate) fn actual_sub(&mut self, e: ExprId) -> R<Option<Sub>> {
+        self.object_sub(e, false)
+    }
+
+    /// The subtype of the object a name `e` denotes: a constant, a signal,
+    /// a variable or an alias, an element or a slice of one, with or
+    /// without parentheses (LRM 6.4.1: a subelement or a slice of an object
+    /// is an object). Any other expression has none here.
+    pub(crate) fn name_sub(&mut self, e: ExprId) -> R<Option<Sub>> {
+        self.object_sub(e, true)
+    }
+
+    /// [`Ev::actual_sub`], or [`Ev::name_sub`] with `constants`.
+    fn object_sub(&mut self, e: ExprId, constants: bool) -> R<Option<Sub>> {
         let via = match self.fact(e) {
             Some(t) => t.via.clone(),
             None => return Err(self.untyped(e)),
         };
         match (self.expr(e), via) {
-            (Expr::Paren(x), _) => self.actual_sub(x),
+            (Expr::Paren(x), _) => self.object_sub(x, constants),
             (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {
                 let Some(k) = self.decl_of(e) else {
                     return Ok(None);
@@ -299,47 +312,50 @@ impl<'a> Ev<'a> {
                 // A constant is an expression, whose value is checked.
                 match self.decl_val(&k) {
                     DeclVal::Object(s) => s.map(Some),
+                    DeclVal::Constant(c) if constants => c.map(|c| Some(c.sub)),
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
                     _ => Ok(None),
                 }
             }
             (Expr::Selected { prefix, suffix, .. }, Via::Element(name)) => {
                 let _ = suffix;
-                match self.actual_sub(prefix)? {
+                match self.object_sub(prefix, constants)? {
                     Some(Sub::Record(r)) => Ok(r.field(&name).map(|i| r.fields[i].1.clone())),
                     _ => Ok(None),
                 }
             }
             // Each index value must belong to the prefix's index range
             // (LRM 8.4).
-            (Expr::Apply { prefix, args }, Via::Index) => match self.actual_sub(prefix)? {
-                Some(Sub::Array(a)) if args.len() == a.index.len() => {
-                    if let Some(dims) = &a.bounds {
-                        for (i, (arg, b)) in args.iter().zip(dims.clone()).enumerate() {
-                            let crate::hir::Actual::Expr(x) = arg.actual else {
-                                continue;
-                            };
-                            let v = match self.expr_in(x, None) {
-                                Ok(v) => v.int(),
-                                Err(Stop::Failed) => return Err(Stop::Failed),
-                                Err(_) => None,
-                            };
-                            if let Some(v) = v
-                                && !b.contains(v)
-                            {
-                                return self.index_fault(prefix, x, i, v, b);
+            (Expr::Apply { prefix, args }, Via::Index) => {
+                match self.object_sub(prefix, constants)? {
+                    Some(Sub::Array(a)) if args.len() == a.index.len() => {
+                        if let Some(dims) = &a.bounds {
+                            for (i, (arg, b)) in args.iter().zip(dims.clone()).enumerate() {
+                                let crate::hir::Actual::Expr(x) = arg.actual else {
+                                    continue;
+                                };
+                                let v = match self.expr_in(x, None) {
+                                    Ok(v) => v.int(),
+                                    Err(Stop::Failed) => return Err(Stop::Failed),
+                                    Err(_) => None,
+                                };
+                                if let Some(v) = v
+                                    && !b.contains(v)
+                                {
+                                    return self.index_fault(prefix, x, i, v, b);
+                                }
                             }
                         }
+                        Ok(Some(a.element.clone()))
                     }
-                    Ok(Some(a.element.clone()))
+                    _ => Ok(None),
                 }
-                _ => Ok(None),
-            },
+            }
             // A slice has the bounds of its discrete range, which must
             // have the prefix's direction and, unless null, lie in its
             // index range (LRM 8.5).
             (Expr::Apply { prefix, args }, Via::Slice) => {
-                let Some(Sub::Array(a)) = self.actual_sub(prefix)? else {
+                let Some(Sub::Array(a)) = self.object_sub(prefix, constants)? else {
                     return Ok(None);
                 };
                 let [arg] = args.as_slice() else {
@@ -443,16 +459,6 @@ impl Ev<'_> {
     /// The expression `e` of the evaluator's arena.
     pub(crate) fn expr_of(&self, e: ExprId) -> Expr {
         self.expr(e)
-    }
-
-    /// The declaration that name `e` denotes, if typing resolved it to one.
-    pub(crate) fn named_decl(&self, e: ExprId) -> Option<DeclKey> {
-        self.decl_of(e)
-    }
-
-    /// The elaborated or static value of declaration `key`.
-    pub(crate) fn value_of(&mut self, key: &DeclKey) -> DeclVal {
-        self.decl_val(key)
     }
 }
 

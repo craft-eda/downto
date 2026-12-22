@@ -249,17 +249,41 @@ const ELAB_AT_USE: &[(&str, &str, usize)] = &[
     ),
 ];
 
+/// Warnings an elab case is expected to get away from its defect line, its
+/// recorded sites and its use line: the case, the file, the line, the code
+/// and how many. The table is exact: a warning not listed fails the gate,
+/// and so does an entry whose count is not met. In both cases here the
+/// defect shrinks a port below its actual, whose extra elements are left
+/// unconnected (DT0437).
+const ELAB_WARNINGS: &[(&str, &str, usize, &str, usize)] = &[
+    (
+        "elab-range-violation-tree-split",
+        "elab-range-violation/tree_split.vhd",
+        25,
+        "DT0437",
+        3,
+    ),
+    (
+        "elab-range-violation-mux-split",
+        "elab-range-violation/mux_split.vhd",
+        25,
+        "DT0437",
+        3,
+    ),
+];
+
 /// The elab stage gate on the reject corpus. Every case of
 /// [`ELAB_CAUGHT`] is rejected on its defect line or a recorded site, every
 /// case of [`ELAB_AT_USE`] at its listed use, and no other case is; no elab
-/// case gets an error of evaluation or elaboration on any other line,
-/// and no twin of any stage has a diagnostic. Any other case is left to a
+/// case gets a diagnostic of evaluation or elaboration on any other line
+/// beyond the warnings of [`ELAB_WARNINGS`], each of which it gets exactly
+/// as often as listed, and no twin of any stage has a diagnostic. Any other case is left to a
 /// later slice: external names, drivers, or a function the evaluator does
 /// not run.
 #[test]
 fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
     let mut wrong = Vec::new();
-    let mut warnings = Vec::new();
+    let mut warnings = std::collections::BTreeMap::<(String, String, usize, String), usize>::new();
     let mut noisy = Vec::new();
     let (mut caught, mut at_use, mut pending, mut total) = (Vec::new(), Vec::new(), Vec::new(), 0);
     let run = |case_files: &[downto_testdata::File],
@@ -298,13 +322,14 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
                 hit = true;
             } else if use_line == Some((f.path.as_str(), line)) {
                 used = true;
-            } else if d.severity == Severity::Warning {
-                // A warning rejects nothing: elements of an actual left
-                // unconnected by a port the defect shrank (DT0437).
-                warnings.push(format!(
-                    "{}: {path}:{line}: {}: {}",
-                    case.name, d.code, d.message
-                ));
+            } else if d.severity == Severity::Warning
+                && ELAB_WARNINGS.iter().any(|(n, p, l, c, _)| {
+                    *n == case.name && *p == f.path && *l == line && *c == &*d.code
+                })
+            {
+                *warnings
+                    .entry((case.name.clone(), f.path.clone(), line, d.code.to_string()))
+                    .or_default() += 1;
             } else if d.code.starts_with("DT04") {
                 wrong.push(format!(
                     "{}: {path}:{line}: {}: {}",
@@ -327,6 +352,13 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
             ));
         }
     }
+    for (n, p, l, c, count) in ELAB_WARNINGS {
+        let key = ((*n).to_owned(), (*p).to_owned(), *l, (*c).to_owned());
+        let got = warnings.get(&key).copied().unwrap_or(0);
+        if got != *count {
+            wrong.push(format!("{n}: {p}:{l}: expected {count} {c}, got {got}"));
+        }
+    }
     for case in common::reject::cases() {
         if let Some(twin) = case.twin()
             && let Some(report) = run(&twin.files, &case.top)
@@ -338,12 +370,12 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
         }
     }
     println!(
-        "elab gate: {} of {total} rejected at the defect line or a recorded site, {} at a use of the defective value; {} wrong, {} noisy twins, {} warnings elsewhere\ncaught {caught:#?}\nat use {at_use:#?}\nnot yet caught {pending:#?}\nwarnings elsewhere {warnings:#?}",
+        "elab gate: {} of {total} rejected at the defect line or a recorded site, {} at a use of the defective value; {} wrong, {} noisy twins, {} expected warnings\ncaught {caught:#?}\nat use {at_use:#?}\nnot yet caught {pending:#?}\nexpected warnings {warnings:#?}",
         caught.len(),
         at_use.len(),
         wrong.len(),
         noisy.len(),
-        warnings.len()
+        warnings.values().sum::<usize>()
     );
     assert!(
         wrong.is_empty() && noisy.is_empty(),

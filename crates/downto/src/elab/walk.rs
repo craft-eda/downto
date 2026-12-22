@@ -3,10 +3,10 @@
 use super::block::{self, Block, ChildKind, Generic, Header, ItemKind, Region, elab_block_query};
 use super::header::{self, Actuals};
 use super::{ElabIssue, ElabMetrics, ElabReport, ElabRequest, Line, code};
-use crate::base::{Diagnostic, Name};
+use crate::base::{Diagnostic, FastSet, Name};
 use crate::db::{Db, Project};
 use crate::eval::{Contexts, Env, Ev, Severity, Stop};
-use crate::hir::{BodyId, ExprId, ItemTree};
+use crate::hir::{BodyId, ItemTree};
 use crate::index::UnitSource;
 use crate::resolve::Arena;
 use crate::resolve::unit_id as unit_id_of;
@@ -26,6 +26,8 @@ pub(super) struct Walk<'a> {
     admitted: usize,
     /// Whether the limit was reached and reported.
     stopped: bool,
+    /// The statements reported beyond the depth limit.
+    deep: FastSet<(Arena, crate::eval::Loc)>,
 }
 
 /// What the walk still has to do, in order: visit an instance, or print a
@@ -70,6 +72,7 @@ impl<'a> Walk<'a> {
             diagnostics: Vec::new(),
             admitted: 1,
             stopped: false,
+            deep: FastSet::default(),
         }
     }
 
@@ -155,12 +158,19 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn limit(&mut self, arena: Arena, at: ExprId, code: &'static str, message: String, path: &str) {
+    fn limit(
+        &mut self,
+        arena: Arena,
+        at: crate::eval::Loc,
+        code: &'static str,
+        message: String,
+        path: &str,
+    ) {
         self.issues(
             path,
             &[ElabIssue {
                 arena,
-                expr: at,
+                at,
                 code,
                 severity: Severity::Error,
                 message,
@@ -172,20 +182,21 @@ impl<'a> Walk<'a> {
     /// Admit one more block under the limit; once the limit is reached the
     /// first block refused is diagnosed at `at`, and none after it is
     /// admitted.
-    fn admit(&mut self, arena: Arena, at: ExprId, what: &str, path: &str) -> bool {
+    fn admit(&mut self, arena: Arena, at: crate::eval::Loc, what: &str, path: &str) -> bool {
+        if self.stopped {
+            return false;
+        }
         if self.admitted >= self.req.max_instances {
-            if !self.stopped {
-                self.limit(
-                    arena,
-                    at,
-                    code::INSTANCES,
-                    format!(
-                        "this {what} is beyond the limit of {} instances",
-                        self.req.max_instances
-                    ),
-                    path,
-                );
-            }
+            self.limit(
+                arena,
+                at,
+                code::INSTANCES,
+                format!(
+                    "this {what} is beyond the limit of {} instances",
+                    self.req.max_instances
+                ),
+                path,
+            );
             self.stopped = true;
             return false;
         }
@@ -320,7 +331,17 @@ impl<'a> Walk<'a> {
                     arch,
                     component,
                 } => {
+                    // A statement with an instance beyond the depth limit
+                    // is reported once, at that instance, and none of its
+                    // instances elaborated after it is elaborated: in a
+                    // recursion the report would otherwise repeat for
+                    // each path, whose number can grow exponentially.
+                    if self.deep.contains(&(carena, c.at)) {
+                        out.push(Work::Line(depth, format!("{label}: not elaborated")));
+                        continue;
+                    }
                     if level > self.req.max_depth {
+                        self.deep.insert((carena, c.at));
                         self.limit(
                             carena,
                             c.at,
