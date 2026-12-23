@@ -1,0 +1,49 @@
+entity WORK.T.elab is
+end entity;
+
+architecture elab of WORK.T.elab is
+begin
+  T: block is
+    -- Instance WORK.T
+  begin
+    U1: block is
+      generic (
+        constant A : in STRING := "x"; constant Z : in STRING := "z";
+        constant B : in STRING := "b" );
+      generic map ("p", "q", "r");
+      -- Instance WORK.T.U1
+    begin
+    end block;
+
+    U2: block is
+      generic (
+        constant A : in STRING;
+        constant N : in INTEGER;
+        constant B : in STRING := "b" );
+      generic map ("p", 1, "q");
+      -- Instance WORK.T.U2
+    begin
+    end block;
+
+    U3: block is
+      generic (
+        constant A : in STRING;
+        constant N : in INTEGER;
+        constant B : in STRING := "b" );
+      generic map ("p", 1, "q", 2, "r");
+      -- Instance WORK.T.U3
+    begin
+    end block;
+
+    U4: block is
+      generic (
+        constant A : in STRING;
+        constant N : in INTEGER;
+        constant B : in STRING := "b" );
+      generic map ("p", 1, "q", 2, open);
+      -- Instance WORK.T.U4 (clone of WORK.T.U3)
+    begin
+    end block;
+  end block;
+end architecture;
+
