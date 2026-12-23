@@ -701,6 +701,7 @@ impl Engine<'_> {
     /// A diagnostic at an expression that keeps the expression's fact.
     pub(super) fn expr_issue(&mut self, code: &'static str, e: ExprId, message: String) {
         self.out.issues.push(Issue {
+            related: Vec::new(),
             code,
             expr: e,
             message,

@@ -126,6 +126,7 @@ impl Engine<'_> {
                     code::NOT_STATIC
                 };
                 issues.push(Issue {
+                    related: Vec::new(),
                     code,
                     expr: n.e,
                     message: format!(

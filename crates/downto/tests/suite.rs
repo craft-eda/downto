@@ -44,6 +44,7 @@ modules!(
     reject = "reject.rs",
     resolve = "resolve.rs",
     scaling = "scaling.rs",
+    serve = "serve.rs",
     session = "session.rs",
     spec = "spec.rs",
     stdlib = "stdlib.rs",

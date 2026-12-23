@@ -71,6 +71,7 @@ impl Engine<'_> {
                     self.formal_conversion_forbidden(&candidates, a, converter, &designator)
                 {
                     self.out.issues.push(Issue {
+                        related: Vec::new(),
                         code: code::ACTUAL,
                         expr: f,
                         message: why,

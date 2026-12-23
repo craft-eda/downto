@@ -190,20 +190,17 @@ pub fn report_with(
     out
 }
 
-fn is_primary(kind: UnitKind) -> bool {
+pub fn is_primary(kind: UnitKind) -> bool {
     !matches!(kind, UnitKind::Architecture | UnitKind::PackageBody)
 }
 
-/// The primary units other than `unit` that its name uses denote or
-/// select from, each with the first use.
-fn dependencies(db: &dyn Db, unit: UnitSource, uses: &[ResolvedUse]) -> Vec<(UnitSource, Span)> {
-    let mut out: Vec<(UnitSource, Span)> = Vec::new();
+/// The units other than `unit` that its name uses denote or select from,
+/// each with the range of its first use.
+pub fn used_units(unit: UnitSource, uses: &[ResolvedUse]) -> Vec<(UnitSource, Range<usize>)> {
+    let mut out: Vec<(UnitSource, Range<usize>)> = Vec::new();
     let mut add = |u: UnitSource, range: &Range<usize>| {
-        if u != unit
-            && unit_kind(db, u).is_some_and(is_primary)
-            && !out.iter().any(|(x, _)| *x == u)
-        {
-            out.push((u, span(db, unit, range.clone())));
+        if u != unit && !out.iter().any(|(x, _)| *x == u) {
+            out.push((u, range.clone()));
         }
     };
     let mut def_units = |def: &Def, range: &Range<usize>| match def {
@@ -240,6 +237,20 @@ fn dependencies(db: &dyn Db, unit: UnitSource, uses: &[ResolvedUse]) -> Vec<(Uni
     out
 }
 
+/// The primary units other than `unit` that its name uses denote or
+/// select from, each with the first use.
+pub fn dependencies(
+    db: &dyn Db,
+    unit: UnitSource,
+    uses: &[ResolvedUse],
+) -> Vec<(UnitSource, Span)> {
+    used_units(unit, uses)
+        .into_iter()
+        .filter(|(u, _)| unit_kind(db, *u).is_some_and(is_primary))
+        .map(|(u, range)| (u, span(db, unit, range)))
+        .collect()
+}
+
 type Node = (
     (Name, Name, i32, Option<Name>, Arc<str>, u32),
     UnitSource,
@@ -267,51 +278,14 @@ fn dependency_cycles(
             e
         })
         .collect();
+    let targets: Vec<Vec<usize>> = edges
+        .iter()
+        .map(|e| e.iter().map(|(j, _)| *j).collect())
+        .collect();
     let mut out = Vec::new();
-    let mut done = vec![false; graph.len()];
-    for start in 0..graph.len() {
-        if done[start] {
-            continue;
-        }
-        // The shortest path from `start` back to itself, by breadth.
-        let mut prev: Vec<Option<usize>> = vec![None; graph.len()];
-        let mut queue = std::collections::VecDeque::from([start]);
-        let mut seen = vec![false; graph.len()];
-        let mut back = None;
-        while let Some(i) = queue.pop_front() {
-            for (j, _) in &edges[i] {
-                if *j == start {
-                    back = Some(i);
-                    break;
-                }
-                if !seen[*j] && !done[*j] {
-                    seen[*j] = true;
-                    prev[*j] = Some(i);
-                    queue.push_back(*j);
-                }
-            }
-            if back.is_some() {
-                break;
-            }
-        }
-        let Some(mut last) = back else { continue };
-        let mut cycle = vec![last];
-        while let Some(p) = prev[last] {
-            cycle.push(p);
-            last = p;
-        }
-        if *cycle.last().unwrap_or(&start) != start {
-            cycle.push(start);
-        }
-        cycle.reverse();
-        for &i in &cycle {
-            done[i] = true;
-        }
-        let ids: Vec<String> = cycle
-            .iter()
-            .chain(std::iter::once(&start))
-            .map(|&i| unit_id(db, graph[i].1).map_or_else(|| "?".to_owned(), |id| id.to_string()))
-            .collect();
+    for cycle in shortest_cycles(&targets) {
+        let start = cycle[0];
+        let ids = cycle_ids(db, &cycle, |i| graph[i].1);
         let known = reported.iter().any(|(_, d)| {
             d.code == index::code::DEPENDENCY_CYCLE
                 && ids.iter().all(|id| d.message.contains(id.as_str()))
@@ -331,6 +305,64 @@ fn dependency_cycles(
                 format!("circular dependency: {}", ids.join(" -> ")),
             ),
         ));
+    }
+    out
+}
+
+/// The names of the units of a cycle of [`shortest_cycles`], its first
+/// unit repeated at the end.
+pub fn cycle_ids(db: &dyn Db, cycle: &[usize], unit: impl Fn(usize) -> UnitSource) -> Vec<String> {
+    cycle
+        .iter()
+        .chain(cycle.first())
+        .map(|&i| unit_id(db, unit(i)).map_or_else(|| "?".to_owned(), |id| id.to_string()))
+        .collect()
+}
+
+/// The cycles of a graph whose edges are sorted by target: from each node
+/// in turn that lies on no cycle found yet, the shortest path back to
+/// itself over such nodes, by breadth. Each cycle begins at that node.
+pub fn shortest_cycles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    let mut done = vec![false; edges.len()];
+    for start in 0..edges.len() {
+        if done[start] {
+            continue;
+        }
+        let mut prev: Vec<Option<usize>> = vec![None; edges.len()];
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut seen = vec![false; edges.len()];
+        let mut back = None;
+        while let Some(i) = queue.pop_front() {
+            for &j in &edges[i] {
+                if j == start {
+                    back = Some(i);
+                    break;
+                }
+                if !seen[j] && !done[j] {
+                    seen[j] = true;
+                    prev[j] = Some(i);
+                    queue.push_back(j);
+                }
+            }
+            if back.is_some() {
+                break;
+            }
+        }
+        let Some(mut last) = back else { continue };
+        let mut cycle = vec![last];
+        while let Some(p) = prev[last] {
+            cycle.push(p);
+            last = p;
+        }
+        if *cycle.last().unwrap_or(&start) != start {
+            cycle.push(start);
+        }
+        cycle.reverse();
+        for &i in &cycle {
+            done[i] = true;
+        }
+        out.push(cycle);
     }
     out
 }
