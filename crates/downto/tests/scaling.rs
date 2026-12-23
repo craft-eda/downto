@@ -627,3 +627,53 @@ fn an_alias_of_an_alias_reads_its_element_subtypes_directly() {
         );
     }
 }
+
+/// An architecture whose case choice and constant are each `head`
+/// followed by `k` attributes `word` and then `'HIGH` or `'LENGTH`.
+fn attribute_chain(head: &str, word: &str, k: usize) -> String {
+    let chain = format!("'{word}").repeat(k);
+    format!(
+        "entity e is end entity;\narchitecture a of e is\n  \
+         type u is array (natural range <>) of bit_vector;\n  \
+         signal s : integer;\n  signal w : u(0 to 1)(0 to 3);\n  \
+         subtype t is {head}{chain};\n  \
+         constant c : integer := {head}{chain}'high;\nbegin\n  process\n    \
+         variable v : integer := 0;\n  begin\n    case v is\n      \
+         when {head}{chain}'high => null;\n      when others => null;\n    \
+         end case;\n    wait;\n  end process;\nend architecture;\n"
+    )
+}
+
+/// A chain of `'BASE`, `'SUBTYPE` or `'ELEMENT` attributes of any length,
+/// legal or not, is typed, classified and evaluated on a small stack:
+/// beyond the nesting limit of expressions typing defers it as `depth`
+/// and reports nothing for it.
+#[test]
+fn long_attribute_chains_analyse_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let deep = 20_000;
+            for (head, word) in [
+                ("s'subtype", "base"),
+                ("s", "subtype"),
+                ("w", "element"),
+                ("integer", "base"),
+            ] {
+                let src = attribute_chain(head, word, deep);
+                let s = session(&[("e.vhd", "work", &src)]);
+                let exprs = downto::dump::exprs(&s.exprs(false, &[]), None);
+                assert!(exprs.contains("deferred (depth)"), "{head} {word}");
+                let statics = s.statics();
+                assert!(
+                    statics.types.diagnostics.is_empty(),
+                    "{head} {word}: {:?}",
+                    statics.types.diagnostics
+                );
+                let _ = s.eval(false);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

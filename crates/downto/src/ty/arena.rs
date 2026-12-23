@@ -1286,6 +1286,13 @@ impl<'a> Typer<'a> {
         match n.as_str() {
             "subtype" => Ok(attribute(s)),
             "base" => Ok(Subtype::of(s.base)),
+            // Of an object, the fully constrained element subtype; of an
+            // array subtype, its element subtype with the element
+            // constraints the subtype gives (LRM 16.2.3).
+            "element" if self.prefix_is_type(prefix) => {
+                super::element::element_subtype(&s, &mut |k| self.of_key(k))
+                    .ok_or(Untyped::Expression)
+            }
             "element" => match self.def_of(&s.base) {
                 Some(TypeDef {
                     kind: TypeKind::Array { element, .. },
@@ -1295,6 +1302,11 @@ impl<'a> Typer<'a> {
             },
             _ => Err(Untyped::Expression),
         }
+    }
+
+    /// Whether the prefix of an attribute names a type or subtype.
+    fn prefix_is_type(&mut self, prefix: ExprId) -> bool {
+        matches!(self.index.res.get(&prefix).cloned(), Some(Res::Def(Def::Decl(k))) if self.denotes_type(&k))
     }
 
     /// The subtype a named type, subtype or alias of either denotes.

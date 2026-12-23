@@ -48,7 +48,7 @@ use std::sync::Arc;
 pub(crate) mod contagion;
 
 /// How deeply nested an expression the engine follows before deferring.
-const MAX_DEPTH: u32 = 120;
+pub(super) const MAX_DEPTH: u32 = 120;
 /// How many candidate checks one arena may spend before deferring the
 /// rest: a guard against pathological overload sets.
 const BUDGET: u64 = 20_000_000;
@@ -300,7 +300,7 @@ pub(super) struct Engine<'a> {
     /// The scope and position of the expression being typed.
     pub place: (ScopeId, Pos),
     work: u64,
-    depth: u32,
+    pub(super) depth: u32,
     /// Types of parameters of this arena that typing found.
     pub local: HashMap<DeclKey, Ty>,
     /// How deeply complete contexts nest: 0 outside any.

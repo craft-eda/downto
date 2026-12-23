@@ -1262,7 +1262,18 @@ impl<'a> Stat<'a> {
             return None;
         };
         if k.instance.is_some() {
-            return None;
+            // An access type of an instance of a generic package: its
+            // definition classified in the uninstantiated package under
+            // the classes of the instance's generics (LRM 4.9, 9.4.2 c).
+            let (base, inst) = instance::scope(self.db, self.project, &k).ok()?;
+            let mut s = Stat::lazy(self.db, self.project, base.arena);
+            s.literal = self.literal;
+            s.inst = Some(inst);
+            let d = s.table.find(&base)?;
+            return match s.src.decl(d).clone() {
+                DeclData::Type(HirTypeDef::Access(e)) => Some(s.subtype_shape(e)),
+                _ => None,
+            };
         }
         if k.arena == self.arena && self.inst.is_none() {
             let d = self.table.find(&k)?;
@@ -1649,7 +1660,28 @@ impl<'a> Stat<'a> {
         if let Some(s) = self.attribute_shape(p) {
             return s.prefix();
         }
-        match (self.src.expr(p), self.res_decl(p)) {
+        match (self.src.expr(p).clone(), self.res_decl(p)) {
+            // The object an access value designates is a variable (LRM
+            // 5.4.1): of a locally static designated subtype it is a
+            // locally static prefix (LRM 9.4.2 f, g); not of an access
+            // type, it is appropriate for a globally static attribute
+            // (LRM 9.4.3).
+            (
+                Expr::Selected {
+                    prefix, all: true, ..
+                },
+                _,
+            ) => match self.designated(prefix) {
+                Some(s)
+                    if s.base.as_ref().is_some_and(|b| {
+                        ty::type_def(self.db, self.project, b)
+                            .is_some_and(|t| t.class() != Class::Access)
+                    }) =>
+                {
+                    s.prefix()
+                }
+                _ => Static::Unknown,
+            },
             (Expr::Name(_) | Expr::Selected { .. }, Some(k)) => self.decl(&k).prefix,
             _ => Static::Unknown,
         }
@@ -2434,6 +2466,17 @@ impl<'a> Stat<'a> {
                         "{n} is not an object of a locally static subtype, so {n}'{d} is not locally static"
                     )),
                     (Expr::Name(n), _) => Some(format!("the subtype of {n} is not locally static")),
+                    (
+                        Expr::Selected {
+                            prefix, all: true, ..
+                        },
+                        _,
+                    ) => match self.src.expr(*prefix) {
+                        Expr::Name(n) => Some(format!(
+                            "the designated subtype of the type of {n} is not locally static"
+                        )),
+                        _ => None,
+                    },
                     (Expr::Attribute { .. }, _) => {
                         let text = self.attribute_text(*prefix)?;
                         Some(format!("the subtype {text} denotes is not locally static"))

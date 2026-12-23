@@ -42,13 +42,12 @@ use std::collections::{HashMap, HashSet};
 enum Prefix {
     /// A type or subtype mark, or an attribute that denotes one, with
     /// whether its index ranges are defined by a constraint, when that is
-    /// known: always for scalar types. `base` holds when it denotes an
-    /// anonymous base type, whose composite elements are base types too
-    /// (LRM 5.3.2.1).
+    /// known: always for scalar types. `of` tells what constrains its
+    /// element subtypes in turn.
     Type {
         ty: Ty,
         constrained: Option<bool>,
-        base: bool,
+        of: Of,
     },
     /// A value of this type: an object or a function call.
     Value(Ty),
@@ -57,8 +56,27 @@ enum Prefix {
     Named,
     /// A prefix whose type is not known here.
     Unknown,
+    /// A chain of attribute prefixes nested deeper than typing follows.
+    Deep,
     /// An attribute prefix that is itself illegal, with the reason.
     Error(String),
+}
+
+/// The subtype a type prefix denotes, as far as its element subtypes go:
+/// what `'ELEMENT` of it denotes in turn (LRM 16.2.3).
+#[derive(Debug, Clone)]
+enum Of {
+    /// This subtype, with the constraints of the marks it names.
+    Sub(Box<Subtype>),
+    /// A fully constrained subtype, as the subtype of an object and
+    /// `'ELEMENT` of an object are (LRM 16.2.2, 16.2.3); its element
+    /// subtypes are fully constrained too (LRM 5.1).
+    Full,
+    /// An anonymous base type, whose composite elements are base types too
+    /// (LRM 5.3.2.1).
+    Base,
+    /// Not known here.
+    Unknown,
 }
 
 /// What an attribute name yields.
@@ -72,6 +90,8 @@ enum Yields {
     /// (LRM 16.2.2, 16.2.3), a discrete range but no value.
     Subtype(Option<Ty>),
     Defer,
+    /// A prefix nested deeper than typing follows: deferred as `depth`.
+    Deep,
     /// An illegal attribute name, with the message; None when an earlier
     /// stage reported it.
     Error(Option<String>),
@@ -186,23 +206,40 @@ impl Engine<'_> {
 
     /// The type a type mark prefix denotes, with whether it is constrained.
     fn type_prefix(&mut self, p: ExprId, t: Ty) -> Prefix {
-        let constrained = match self.res.get(&p).cloned() {
+        let of = match self.res.get(&p).cloned() {
             Some(Res::Def(Def::Decl(k))) => match ty::decl_type(self.db, self.project, &k) {
-                DeclTy::Type(def) => match def.kind {
-                    TypeKind::Array { constrained, .. } => Some(constrained),
-                    _ => Some(true),
-                },
+                DeclTy::Type(_) => Of::Sub(Box::new(Subtype {
+                    mark: Some(k),
+                    ..Subtype::of(t.clone())
+                })),
                 DeclTy::Subtype(s) | DeclTy::Alias(AliasTy::Type { subtype: s, .. }) => {
-                    self.constrained(&s)
+                    Of::Sub(Box::new(s))
                 }
-                _ => None,
+                _ => Of::Unknown,
             },
-            _ => None,
+            _ => Of::Unknown,
         };
+        let constrained = self.of_constrained(&t, &of);
         Prefix::Type {
             ty: t,
             constrained,
-            base: false,
+            of,
+        }
+    }
+
+    /// Whether the index ranges of a type prefix of type `t` that denotes
+    /// `of` are defined by a constraint, where that is known.
+    fn of_constrained(&mut self, t: &Ty, of: &Of) -> Option<bool> {
+        match of {
+            Of::Sub(s) => self.constrained(s),
+            Of::Full => Some(true),
+            // The base type of an array type is unbounded, even of one a
+            // constrained array definition declares (LRM 5.3.2.1).
+            Of::Base => match self.def(t).map(|d| d.kind) {
+                Some(TypeKind::Array { .. }) => Some(false),
+                _ => Some(true),
+            },
+            Of::Unknown => None,
         }
     }
 
@@ -244,24 +281,27 @@ impl Engine<'_> {
         if !matches!(self.res.get(&a), Some(Res::PredefinedAttribute)) {
             return Prefix::Unknown;
         }
+        // Each attribute of a chain is one level of nesting: beyond the
+        // nesting limit of expressions the chain is deferred.
+        if self.depth > super::engine::MAX_DEPTH {
+            return Prefix::Deep;
+        }
+        self.depth += 1;
         let inner = self.prefix_of(prefix);
+        self.depth -= 1;
         match (d.as_str(), inner) {
             (_, Prefix::Unknown) => Prefix::Unknown,
+            (_, Prefix::Deep) => Prefix::Deep,
             (_, Prefix::Error(m)) => Prefix::Error(m),
             ("base", Prefix::Type { ty, .. }) => {
                 if self.unknown(&ty) {
                     return Prefix::Unknown;
                 }
-                // The base type of an array type is unbounded, even of one
-                // a constrained array definition declares (LRM 5.3.2.1).
-                let constrained = match self.def(&ty).map(|d| d.kind) {
-                    Some(TypeKind::Array { .. }) => Some(false),
-                    _ => Some(true),
-                };
+                let constrained = self.of_constrained(&ty, &Of::Base);
                 Prefix::Type {
                     ty,
                     constrained,
-                    base: true,
+                    of: Of::Base,
                 }
             }
             ("base", _) => Prefix::Error("the prefix of 'base must be a type or subtype".into()),
@@ -269,22 +309,24 @@ impl Engine<'_> {
             ("subtype", Prefix::Value(ty)) if self.object_prefix(prefix) => Prefix::Type {
                 ty,
                 constrained: Some(true),
-                base: false,
+                of: Of::Full,
             },
             ("subtype", Prefix::Value(_)) => Prefix::Unknown,
             ("subtype", _) => Prefix::Error("the prefix of 'subtype must be an object".into()),
-            ("element", Prefix::Type { ty, base, .. }) => self.element_prefix(ty, false, base),
-            ("element", Prefix::Value(ty)) => self.element_prefix(ty, true, false),
+            ("element", Prefix::Type { ty, of, .. }) => self.element_prefix(ty, of),
+            ("element", Prefix::Value(ty)) => self.element_prefix(ty, Of::Full),
             ("element", _) => Prefix::Error("the prefix of 'element must be an array".into()),
             _ => Prefix::Unknown,
         }
     }
 
-    /// The element subtype of an array subtype, or the fully constrained
-    /// one of an array object (LRM 16.2.3). The element of a base type
-    /// (`base`) is the base type of a composite element subtype, and so a
-    /// base type itself, at any depth (LRM 5.3.2.1).
-    fn element_prefix(&mut self, ty: Ty, object: bool, base: bool) -> Prefix {
+    /// The element subtype of an array subtype, with the element
+    /// constraints the subtype gives it, or the fully constrained one of
+    /// an array object, or of a subtype that is fully constrained (LRM
+    /// 16.2.3, 5.1). The element of a base type is the base type of a
+    /// composite element subtype, and so a base type itself, at any depth
+    /// (LRM 5.3.2.1).
+    fn element_prefix(&mut self, ty: Ty, of: Of) -> Prefix {
         if self.unknown(&ty) {
             return Prefix::Unknown;
         }
@@ -299,17 +341,22 @@ impl Engine<'_> {
                     self.def(&element.base).map(|d| d.kind),
                     Some(TypeKind::Array { .. })
                 );
-                let constrained = if object {
-                    Some(true)
-                } else if base && composite {
-                    Some(false)
-                } else {
-                    self.constrained(&element)
+                let ty = element.base.clone();
+                let of = match of {
+                    Of::Full => Of::Full,
+                    Of::Base if composite => Of::Base,
+                    Of::Sub(s) => {
+                        let (db, project) = (self.db, self.project);
+                        let e = ty::element_subtype(&s, &mut |k| ty::decl_type(db, project, k));
+                        Of::Sub(Box::new(e.unwrap_or(element)))
+                    }
+                    Of::Base | Of::Unknown => Of::Sub(Box::new(element)),
                 };
+                let constrained = self.of_constrained(&ty, &of);
                 Prefix::Type {
-                    ty: element.base,
+                    ty,
                     constrained,
-                    base: base && composite,
+                    of,
                 }
             }
             Some(TypeKind::Interface) => Prefix::Error(format!(
@@ -555,6 +602,7 @@ impl Engine<'_> {
         let p = self.prefix_of(prefix);
         let t = match &p {
             Prefix::Unknown => return defer,
+            Prefix::Deep => return Info::of(Yields::Deep),
             Prefix::Error(m) => return Info::error(m.clone()),
             Prefix::Type { ty, .. } | Prefix::Value(ty) => Some(ty.clone()),
             Prefix::Named => None,
@@ -1164,6 +1212,7 @@ impl Engine<'_> {
             Yields::Range(None) | Yields::Subtype(None) | Yields::Defer => {
                 Some(Deferral::Attribute)
             }
+            Yields::Deep => Some(Deferral::Depth),
         }
     }
 
@@ -1183,7 +1232,7 @@ impl Engine<'_> {
             Yields::Value(t) => self.of(&t),
             // An illegal attribute name fits nothing and taints its parent.
             Yields::Error(_) | Yields::Subtype(_) => Set::default(),
-            Yields::Range(_) | Yields::Defer => Set {
+            Yields::Range(_) | Yields::Defer | Yields::Deep => Set {
                 any: true,
                 ..Set::default()
             },
@@ -1263,7 +1312,7 @@ impl Engine<'_> {
                     "attribute 'base is allowed only as the prefix of another attribute".into(),
                 ),
                 Prefix::Error(m) => Some(m),
-                Prefix::Unknown => None,
+                Prefix::Unknown | Prefix::Deep => None,
                 _ => Some("the prefix of 'base must be a type or subtype".into()),
             },
             "subtype" | "element" => match self.subtype_attribute(mark, prefix, &d) {
@@ -1342,6 +1391,10 @@ impl Engine<'_> {
                 self.defer_tree(e, Deferral::Attribute);
                 None
             }
+            Yields::Deep => {
+                self.defer_tree(e, Deferral::Depth);
+                None
+            }
             Yields::Error(m) => {
                 self.attr_error(e, a, args, m);
                 None
@@ -1372,6 +1425,10 @@ impl Engine<'_> {
             }
             Yields::Error(m) => {
                 self.attr_error(e, a, args, m);
+                None
+            }
+            Yields::Deep => {
+                self.defer_tree(e, Deferral::Depth);
                 None
             }
             _ => {

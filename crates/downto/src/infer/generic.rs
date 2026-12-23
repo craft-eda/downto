@@ -344,13 +344,68 @@ impl Engine<'_> {
         }
         // The subtype, checked by the rules of every subtype indication
         // (LRM 6.3, DT0309).
+        // Only the issues within the actual: those of the declarations it
+        // denotes are reported where they are typed, once.
         let (sub, issues) = ty::type_actual(self.db, self.project, self.arena, x);
-        for i in issues {
-            if let ty::At::Expr(e) = i.at {
-                self.issue(i.code, e, i.message);
+        if !issues.is_empty() {
+            let within = self.tree_of(x);
+            for i in issues {
+                if let ty::At::Expr(e) = i.at
+                    && within.contains(&e)
+                {
+                    self.issue(i.code, e, i.message);
+                }
             }
         }
         sub
+    }
+
+    /// The expressions of the tree rooted at `x`, subtype indications and
+    /// their constraints included.
+    fn tree_of(&self, x: ExprId) -> Vec<ExprId> {
+        fn constraint(c: &crate::hir::Constraint, out: &mut Vec<ExprId>) {
+            match c {
+                crate::hir::Constraint::Range(r) => out.push(*r),
+                crate::hir::Constraint::Array { index, element } => {
+                    out.extend(index.iter().flatten().copied());
+                    if let Some(el) = element {
+                        constraint(el, out);
+                    }
+                }
+                crate::hir::Constraint::Record(list) => {
+                    for c in list.iter().filter_map(|(_, c)| c.as_ref()) {
+                        constraint(c, out);
+                    }
+                }
+            }
+        }
+        let mut seen = Vec::new();
+        let mut stack = vec![x];
+        while let Some(e) = stack.pop() {
+            if seen.contains(&e) || seen.len() > 4096 {
+                continue;
+            }
+            seen.push(e);
+            match self.expr(e) {
+                Expr::Subtype(si) => {
+                    stack.push(si.mark);
+                    if let Some(c) = &si.constraint {
+                        constraint(c, &mut stack);
+                    }
+                }
+                Expr::Apply { prefix, args } => {
+                    stack.push(prefix);
+                    for a in args.iter() {
+                        stack.extend(a.formal);
+                        if let Actual::Expr(v) | Actual::Inertial(v) = a.actual {
+                            stack.push(v);
+                        }
+                    }
+                }
+                ref other => super::engine::children(other, &mut stack),
+            }
+        }
+        seen
     }
 
     /// The actual of a generic package: an instance of the formal's
