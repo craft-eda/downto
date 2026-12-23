@@ -35,17 +35,17 @@ commands:
                                       tool's finish lines (textio, or a
                                       report with a line break) counts as a
                                       finish
+  corpus --self-test                  check the run classifier against fake
+                                      tools
   conform [--jobs N] [--write] [DESIGN[:N] ...]
                                       compare downto's elaboration facts with
                                       NVC's and GHDL's for every corpus top,
                                       reading generics through a wrapper of
                                       external names; write
-                                      target/conform/summary.txt and, on a full
-                                      run, fail when it differs from
-                                      xtask/conform-expected.txt (--write
-                                      records it)
-  corpus --self-test                 check the run classifier against fake
-                                      tools
+                                      target/conform/summary.txt and fail when
+                                      it differs from xtask/conform-expected.txt,
+                                      or on a run of selected tops when their
+                                      rows differ (--write records a full run)
   reject [--disputed] [CASE ...]      check that both tools reject every
                                       reject-corpus case as recorded
   reject --self-test                  check the reject classifier against
