@@ -68,6 +68,81 @@ impl Header {
     pub fn objects_only(&self) -> bool {
         self.generics.iter().all(|g| g.object)
     }
+
+    /// The constant generics a probe can declare again, in order, and the
+    /// names of the other constants. A generic type, subprogram or package
+    /// cannot be declared in a probe, so a constant whose subtype
+    /// indication names one of them, or names a constant that cannot be
+    /// declared, cannot be either. A subtype indication in a generic clause
+    /// can name only the context and the generics declared before it, as
+    /// the header starts the entity (LRM 3.2.2, 12.2), so one that names no
+    /// generic the probe leaves out denotes the same subtype in the probe.
+    pub fn declarable(&self) -> (Vec<Item>, Vec<String>) {
+        let mut blocked: Vec<String> = Vec::new();
+        let mut kept = Vec::new();
+        let mut excluded = Vec::new();
+        for g in &self.generics {
+            if !g.object {
+                blocked.extend(g.names.iter().cloned());
+            } else if identifiers(&g.subtype).any(|w| blocked.contains(&w)) {
+                blocked.extend(g.names.iter().cloned());
+                excluded.extend(g.names.iter().cloned());
+            } else {
+                kept.push(g.clone());
+            }
+        }
+        (kept, excluded)
+    }
+}
+
+/// The identifiers of `text` outside literals, basic ones in lower case.
+fn identifiers(text: &str) -> impl Iterator<Item = String> + '_ {
+    let b = text.as_bytes();
+    let mut i = 0;
+    let mut prev = b' ';
+    std::iter::from_fn(move || {
+        while i < b.len() {
+            let c = b[i];
+            match c {
+                b'"' => {
+                    i += 1 + text[i + 1..].find('"').map_or(b.len(), |e| e + 1);
+                }
+                b'\\' => {
+                    let end = text[i + 1..].find('\\').map_or(b.len(), |e| i + e + 2);
+                    let word = text[i..end].to_string();
+                    i = end;
+                    prev = b'\\';
+                    return Some(word);
+                }
+                b'\''
+                    if b.get(i + 2) == Some(&b'\'')
+                        && !(prev.is_ascii_alphanumeric() || prev == b')') =>
+                {
+                    i += 3
+                }
+                c if c.is_ascii_alphabetic() => {
+                    let end = text[i..]
+                        .find(|d: char| !(d.is_ascii_alphanumeric() || d == '_'))
+                        .map_or(b.len(), |e| i + e);
+                    // A based or decimal literal's letters are no name.
+                    let number = i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'#');
+                    let word = text[i..end].to_ascii_lowercase();
+                    i = end;
+                    prev = b'a';
+                    if !number {
+                        return Some(word);
+                    }
+                }
+                _ => {
+                    if !c.is_ascii_whitespace() {
+                        prev = c;
+                    }
+                    i += 1;
+                }
+            }
+        }
+        None
+    })
 }
 
 /// `text` with every comment replaced by spaces, line breaks kept; string
@@ -202,8 +277,20 @@ fn item(text: &str) -> Option<Item> {
         first.as_str(),
         "type" | "function" | "procedure" | "pure" | "impure" | "package"
     ) {
+        // The designator after the reserved words: `pure function f`.
+        let mut at = after;
+        let mut word = first;
+        while matches!(word.as_str(), "pure" | "impure") {
+            (word, at) = next_word(text, at).map(|(w, _, e)| (w, e))?;
+        }
+        let rest = text[at..].trim_start();
+        let name = match rest.chars().next() {
+            Some('"') => rest[..rest[1..].find('"').map_or(rest.len(), |e| e + 2)].to_string(),
+            Some('\\') => rest[..rest[1..].find('\\').map_or(rest.len(), |e| e + 2)].to_string(),
+            _ => next_word(rest, 0).map(|(w, _, _)| w).unwrap_or_default(),
+        };
         return Some(Item {
-            names: Vec::new(),
+            names: vec![name],
             object: false,
             subtype: String::new(),
             default: None,
@@ -648,6 +735,63 @@ end entity Rotator;";
         assert!(h.generics.is_empty());
         assert_eq!(h.ports[0].subtype, "bit");
         assert_eq!(header("architecture a of e is begin end;"), None);
+    }
+
+    /// Headers shaped like those of corpus designs bitonic_sorter, dp_ram
+    /// and sat_audio: the constants a probe can declare next to generics
+    /// that are no constants.
+    #[test]
+    fn constants_beside_generic_types_subprograms_and_packages() {
+        let h = header(
+            "entity e is generic (
+               type element_t;
+               function less(a, b : element_t) return boolean;
+               UP : boolean;
+               W : element_t;
+               V : bit_vector(0 to 3);
+               D : integer_vector(0 to W'length);
+               pure function \"+\"(a, b : element_t) return element_t;
+               impure function \\Rnd\\ return natural;
+               procedure step;
+               package fx is new work.fixed_g generic map (<>);
+               N : fx.word_t;
+               M : natural range 0 to elementx_t'high
+             );
+             end;",
+        )
+        .unwrap();
+        let names: Vec<&str> = h.generics.iter().map(|g| g.names[0].as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "element_t",
+                "less",
+                "up",
+                "w",
+                "v",
+                "d",
+                "\"+\"",
+                "\\Rnd\\",
+                "step",
+                "fx",
+                "n",
+                "m"
+            ]
+        );
+        let (kept, excluded) = h.declarable();
+        let kept: Vec<&str> = kept.iter().map(|g| g.names[0].as_str()).collect();
+        assert_eq!(kept, ["up", "v", "m"]);
+        assert_eq!(excluded, ["w", "d", "n"]);
+        let only_constants =
+            header("entity e is generic (a : natural; b : bit_vector(a downto 0)); end;");
+        assert_eq!(only_constants.unwrap().declarable().1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn identifiers_outside_literals() {
+        let words: Vec<String> =
+            identifiers("t(\"abc\" & 'x', 16#FF#, 2.0e3, \\Ext\\) range s'high").collect();
+        assert_eq!(words, ["t", "\\Ext\\", "range", "s", "high"]);
     }
 
     #[test]

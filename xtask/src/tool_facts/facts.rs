@@ -270,6 +270,43 @@ fn string_end(text: &str, open: usize) -> Option<usize> {
     })
 }
 
+/// Whether every string literal of `text`, read as [`split_top`] reads
+/// them, is closed before the end of `text`.
+pub fn strings_closed(text: &str) -> bool {
+    let mut chars = text.char_indices().peekable();
+    let mut prev: Option<char> = None;
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => match string_end(text, i) {
+                None => return false,
+                Some(end) => {
+                    while chars.peek().is_some_and(|&(j, _)| j <= end) {
+                        chars.next();
+                    }
+                }
+            },
+            '\\' => match text[i + 1..].find('\\') {
+                None => return true,
+                Some(e) => {
+                    while chars.peek().is_some_and(|&(j, _)| j <= i + 1 + e) {
+                        chars.next();
+                    }
+                }
+            },
+            '\'' if !prev.is_some_and(|p| p.is_ascii_alphanumeric() || p == ')')
+                && text[i..].len() >= 3
+                && text.as_bytes()[i + 2] == b'\'' =>
+            {
+                chars.next();
+                chars.next();
+            }
+            _ => {}
+        }
+        prev = Some(c);
+    }
+    true
+}
+
 /// Splits `text` at each `sep` outside parentheses, string and character
 /// literals and extended identifiers.
 pub fn split_top(text: &str, sep: char) -> Vec<&str> {
