@@ -55,7 +55,9 @@ pub use model::{
     Param, Profile, ResolutionInd, Signature, Subtype, Ty, TypeDef, TypeKind, Untyped, Visibility,
 };
 pub use narrow::{bind_report, narrowed, narrowed_query, unit_bind_report, unit_bind_report_query};
-pub use report::{TypeMetrics, TypesReport, TypesUnit, report, unit_diagnostics};
+pub use report::{
+    TypeMetrics, TypesReport, TypesUnit, decl_line, implicit_line, report, unit_diagnostics,
+};
 pub(crate) use shape::{Shape, association, decl_kind, generic_map, shape};
 
 use crate::db::{Db, Project};

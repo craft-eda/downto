@@ -7,10 +7,18 @@ mod common;
 use common::lsp::{self, Client, Options};
 use common::mutate::Rng;
 use common::pool;
+use downto::api::Target;
 use downto::serve::{self, Config, ProjectFile, Server};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+/// Whether navigation is compared with a fresh server after every check and
+/// at every name: in a release build, which the gates run beside the
+/// scaling tests. A debug build compares after a fixed sample of checks per
+/// sequence and at most `SAMPLED` names per buffer.
+const EXHAUSTIVE: bool = !cfg!(debug_assertions);
+const SAMPLED: usize = 16;
 
 /// A client and a server driven one step at a time: after each step the
 /// server has handled every message and published.
@@ -20,6 +28,11 @@ struct Live {
     server: Server,
     published: BTreeMap<String, Vec<String>>,
     transcript: String,
+    /// The checks so far.
+    checks: usize,
+    /// The checks after which a debug build compares navigation with a
+    /// fresh server; a release build compares after every check.
+    navigate: BTreeSet<usize>,
 }
 
 impl Live {
@@ -31,6 +44,8 @@ impl Live {
             server,
             published: BTreeMap::new(),
             transcript: String::new(),
+            checks: 0,
+            navigate: BTreeSet::new(),
         }
     }
 
@@ -49,7 +64,7 @@ impl Live {
         }
     }
 
-    fn check(&self, what: &str) {
+    fn check(&mut self, what: &str) {
         let differences = lsp::agreement(&self.opts, &self.client, &self.published);
         assert!(
             differences.is_empty(),
@@ -57,7 +72,147 @@ impl Live {
             differences.join(""),
             self.transcript
         );
+        let n = self.checks;
+        self.checks += 1;
+        if EXHAUSTIVE || self.navigate.contains(&n) {
+            self.check_navigation(what);
+        } else if self.navigate.contains(&(n + 1)) {
+            // Build the index of references before the compared step, so
+            // that the comparison sees it kept current across that step.
+            self.references_at_start();
+        }
     }
+
+    /// A references request at the start of a buffer or project file,
+    /// which builds the index of references at the first such request.
+    fn references_at_start(&mut self) {
+        let Some(part) = self.client.texts.keys().next().cloned() else {
+            return;
+        };
+        let at = json!({"textDocument":{"uri":lsp::uri(&part)},"position":{"line":0,"character":0},"context":{"includeDeclaration":true}});
+        let msg = json!({"jsonrpc":"2.0","id":"warm","method":"textDocument/references","params":at});
+        self.server.handle(Ok(msg), &mut Vec::new()).unwrap();
+    }
+
+    /// Navigation after the edits equals that of a fresh server given the
+    /// same texts: the occurrences of every file, and the references the
+    /// server answers from its index at each occurrence of an open buffer.
+    fn check_navigation(&mut self, what: &str) {
+        // Project files as last saved.
+        let mut config = self.opts.config.clone();
+        for f in &mut config.files {
+            let part = f.path.strip_prefix(lsp::ROOT).unwrap_or(&f.path);
+            if let Some(saved) = self.client.saved.get(part) {
+                f.text = saved.clone();
+            }
+        }
+        let mut fresh = Server::new(config);
+        let mut client = Client::default();
+        client.initialize(self.client.init.clone());
+        let mut order: Vec<&String> = self.client.joined.iter().collect();
+        order.extend(self.client.open.iter().filter(|p| !self.client.joined.contains(p)));
+        for part in order {
+            if self.client.open.contains(part) {
+                client.open(part, &self.client.texts[part]);
+            }
+        }
+        let mut out = Vec::new();
+        for msg in lsp::frames(&client.input) {
+            fresh.handle(Ok(msg), &mut out).unwrap();
+        }
+        fresh.publish(&mut out).unwrap();
+        let want = navigation(&fresh);
+        assert_eq!(navigation(&self.server), want, "{what}: navigation differs from a fresh server");
+        // References at every occurrence of each open buffer: the
+        // occurrences of any file that share a target with it.
+        let mut by_target: BTreeMap<&String, BTreeSet<(String, usize, usize)>> = BTreeMap::new();
+        for (path, occurrences) in &want {
+            for (range, _, targets) in occurrences {
+                for t in targets {
+                    by_target.entry(t).or_default().insert((path.clone(), range.0, range.1));
+                }
+            }
+        }
+        for part in self.client.open.clone() {
+            let text = &self.client.texts[&part];
+            let Some(occurrences) = want.get(&part) else {
+                continue;
+            };
+            // A debug build asks at most `SAMPLED` evenly spread names.
+            let stride = if EXHAUSTIVE { 1 } else { occurrences.len().div_ceil(SAMPLED).max(1) };
+            for (range, _, targets) in occurrences.iter().step_by(stride) {
+                let mut expected = BTreeSet::new();
+                for t in targets {
+                    for (path, start, end) in &by_target[t] {
+                        let t = &self.client.texts[path];
+                        expected.insert(json!({"uri":lsp::uri(path),"range":{"start":pos(t, *start),"end":pos(t, *end)}}).to_string());
+                    }
+                }
+                let at = json!({"textDocument":{"uri":lsp::uri(&part)},"position":pos(text, range.0),"context":{"includeDeclaration":true}});
+                let mut out = Vec::new();
+                let msg = json!({"jsonrpc":"2.0","id":"refs","method":"textDocument/references","params":at});
+                self.server.handle(Ok(msg), &mut out).unwrap();
+                let reply = lsp::frames(&out).into_iter().find(|m| m["id"] == "refs").unwrap();
+                let got: BTreeSet<String> = reply["result"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|v| v.to_string())
+                    .collect();
+                assert_eq!(got, expected, "{what}: references at {part} {range:?} of {targets:?}\n{text}\n{want:?}");
+            }
+        }
+    }
+}
+
+/// The protocol position of a byte of a text.
+fn pos(text: &str, byte: usize) -> Value {
+    let (line, character) = lsp::position(text, byte);
+    json!({"line":line,"character":character})
+}
+
+/// A file's occurrences as range, whether it is a defining name, and its
+/// targets, each as the location of its defining name or else its
+/// description.
+type Occurrences = Vec<((usize, usize), bool, Vec<String>)>;
+
+/// The occurrences of every file of a server, by path: what definition,
+/// references and highlights answer from.
+fn navigation(server: &Server) -> BTreeMap<String, Occurrences> {
+    let session = server.session();
+    // Project files have paths, buffers their URIs.
+    let part = |id: downto::SourceId| -> Option<String> {
+        let path = session.path(id)?;
+        let path = path.strip_prefix("file://").unwrap_or(&path);
+        path.strip_prefix(lsp::ROOT).map(str::to_owned)
+    };
+    let mut out: BTreeMap<String, Occurrences> = BTreeMap::new();
+    for i in 0..1024 {
+        let id = downto::SourceId(i);
+        let (Some(name), Some(marks)) = (part(id), session.marks(id)) else {
+            continue;
+        };
+        let list = out.entry(name).or_default();
+        for o in &marks.occurrences {
+            let targets = o
+                .targets
+                .iter()
+                .map(|t| match (session.target_span(t), t) {
+                    (Some(s), _) if part(s.source).is_some() => {
+                        format!("{}@{}..{}", part(s.source).unwrap(), s.range.start, s.range.end)
+                    }
+                    (_, Target::Implicit(_, n)) => {
+                        format!("{} #{n}", session.describe_target(t, ""))
+                    }
+                    _ => session.describe_target(t, ""),
+                })
+                .collect();
+            list.push(((o.range.start, o.range.end), o.declaration, targets));
+        }
+        list.sort();
+        list.dedup();
+    }
+    out
 }
 
 /// Byte offsets of the character boundaries of `text`.
@@ -206,6 +361,9 @@ fn edits_agree_with_batch(input: &Input, seed: u64, steps: usize) {
         client.open(part, &texts[part]);
     }
     let mut live = Live::new(opts, client);
+    // Navigation after one check drawn from the seed; after every check in
+    // a release build.
+    live.navigate = BTreeSet::from([seed as usize % (steps + 2)]);
     live.step();
     live.check(&format!("{name}: opened"));
     for step in 0..steps {
@@ -226,6 +384,32 @@ fn edits_agree_with_batch(input: &Input, seed: u64, steps: usize) {
     }
     live.step();
     live.check(&format!("{name}: closed"));
+}
+
+/// Once a references request has built the index, an edit that adds a use
+/// of a declaration in another file, then one that removes a use, leave
+/// references equal to those of a fresh server: the index follows each
+/// checked file.
+#[test]
+fn references_follow_edits_after_the_index_is_built() {
+    let p = "package p is\n  constant k : integer := 1;\nend package;\n";
+    let one = "package u is\n  constant c : integer := work.p.k;\nend package;\n";
+    let two = "package u is\n  constant c : integer := work.p.k;\n  constant d : integer := work.p.k + c;\nend package;\n";
+    let texts = BTreeMap::from([("p.vhd".to_owned(), p.to_owned()), ("u.vhd".to_owned(), one.to_owned())]);
+    let opts = lsp::options(&["p.vhd".to_owned()], &texts).unwrap();
+    let mut client = Client::default();
+    client.texts.insert("p.vhd".to_owned(), p.to_owned());
+    client.saved.insert("p.vhd".to_owned(), p.to_owned());
+    client.initialize(json!({}));
+    client.open("u.vhd", one);
+    let mut live = Live::new(opts, client);
+    live.step();
+    live.references_at_start();
+    for (what, text) in [("a use added", two), ("a use removed", one)] {
+        live.client.replace("u.vhd", text);
+        live.step();
+        live.check_navigation(what);
+    }
 }
 
 /// After any sequence of edits, split into random ranged changes, the
@@ -463,6 +647,83 @@ fn an_edit_reanalyses_only_its_own_units() {
     }
     assert_eq!(small_work.checked, 1, "{small_work:?}");
     assert_eq!(small_work.rendered, 1, "{small_work:?}");
+}
+
+/// The query executions of an edit of the last package's body, once the
+/// server indexed references, and of navigation requests at the body's use
+/// of the package's constant, with `count` packages in the project; and
+/// the replies.
+fn work_of_requests(count: usize) -> (BTreeMap<&'static str, usize>, Vec<Value>) {
+    let mut server = Server::new(Config {
+        files: packages(count),
+        ..Config::default()
+    });
+    let last = format!("file:///work/p{}.vhd", count - 1);
+    let mut client = Client::default();
+    client.initialize(json!({}));
+    client.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":last,"languageId":"vhdl","version":1,"text":packages(count)[count - 1].text}}}));
+    // A first request for references builds the index over the project,
+    // once; the edit after it keeps the index current.
+    client.send(json!({"id":"index","method":"textDocument/references","params":{"textDocument":{"uri":last},"position":{"line":7,"character":15},"context":{"includeDeclaration":true}}}));
+    let mut out = Vec::new();
+    for msg in lsp::frames(&std::mem::take(&mut client.input)) {
+        server.handle(Ok(msg), &mut out).unwrap();
+    }
+    server.publish(&mut out).unwrap();
+    server.session().take_executions();
+    // The edit, with the index kept current, then the requests.
+    client.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":last,"version":2},"contentChanges":[{"range":{"start":{"line":7,"character":13},"end":{"line":7,"character":14}},"text":"-"}]}}));
+    for msg in lsp::frames(&client.input) {
+        server.handle(Ok(msg), &mut out).unwrap();
+    }
+    server.publish(&mut out).unwrap();
+    // `k` in `return x - k;`.
+    let at = json!({"textDocument":{"uri":last},"position":{"line":7,"character":15}});
+    let mut refs = at.clone();
+    refs["context"] = json!({"includeDeclaration":true});
+    let requests = [
+        ("textDocument/definition", at.clone()),
+        ("textDocument/references", refs),
+        ("textDocument/documentHighlight", at.clone()),
+        ("textDocument/hover", at),
+        ("textDocument/documentSymbol", json!({"textDocument":{"uri":last}})),
+    ];
+    let mut replies = Vec::new();
+    for (i, (method, params)) in requests.into_iter().enumerate() {
+        out.clear();
+        let msg = json!({"jsonrpc":"2.0","id":i,"method":method,"params":params});
+        server.handle(Ok(msg), &mut out).unwrap();
+        let reply = lsp::frames(&out).into_iter().find(|m| m["id"] == i).unwrap();
+        replies.push(reply["result"].clone());
+    }
+    (server.session().take_executions(), replies)
+}
+
+/// A navigation request costs the same however large the project: with 32,
+/// 256 and 1024 unrelated packages, definition, references, highlights,
+/// hover and document symbols, and the edit before them that keeps the
+/// index of references current, execute the same queries, counted rather
+/// than timed, and find the same locations.
+#[test]
+fn a_navigation_request_reads_only_its_own_units() {
+    let (small, small_replies) = work_of_requests(32);
+    for count in [256, 1024] {
+        let (large, large_replies) = work_of_requests(count);
+        assert_eq!(small, large, "with 32 packages {small:?}, with {count} {large:?}");
+        let rename = |v: &Value| v.to_string().replace(&format!("p{}.vhd", count - 1), "p31.vhd");
+        // Locations agree; hover and symbols name the package.
+        let large: Vec<String> = large_replies[..3].iter().map(rename).collect();
+        let small: Vec<String> = small_replies[..3].iter().map(|v| v.to_string()).collect();
+        assert_eq!(small, large);
+    }
+    // The answers are those of the edited text: the constant's declaration
+    // and its use.
+    assert_eq!(small_replies[0]["range"]["start"], json!({"line":1,"character":11}));
+    assert_eq!(small_replies[1].as_array().map(Vec::len), Some(2));
+    // Nothing walks every unit.
+    for walk in ["report", "structure", "cycles", "file symbols"] {
+        assert!(small.get(walk).copied().unwrap_or(0) <= 1, "{walk}: {small:?}");
+    }
 }
 
 /// A burst of queued changes to several files is analysed once, after the
@@ -770,6 +1031,7 @@ fn published_diagnostics_follow_name_resolution_shifts() {
             }
             client.initialize(json!({}));
             let mut live = Live::new(opts, client);
+            live.navigate = BTreeSet::from([*seed as usize % 25]);
             live.step();
             live.check(&format!("seed {seed}: initial"));
             let mut log = Vec::new();
@@ -807,3 +1069,4 @@ fn published_diagnostics_follow_name_resolution_shifts() {
         },
     );
 }
+

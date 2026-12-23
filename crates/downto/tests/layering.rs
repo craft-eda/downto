@@ -24,6 +24,7 @@ const LAYERS: &[&[&str]] = &[
     &["eval"],
     &["validate"],
     &["elab"],
+    &["nav"],
     &["session", "binding"],
     &["dump"],
     &["api"],
