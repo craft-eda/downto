@@ -397,12 +397,23 @@ pub fn stat_decl_ext_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclS
     classify_decl(db, project, key, Reading::External)
 }
 
+/// [`stat_decl_query`] under the literal reading of LRM 9.4.2 and 9.4.3
+/// for composite subtypes, where an array or record constraint imposed on
+/// a type mark whose subtype is not unconstrained forms no static subtype.
+/// Only strict mode asks for it (DT0913).
+#[salsa::tracked(returns(clone), cycle_result = stat_decl_lit_cycle)]
+pub fn stat_decl_step_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
+    db.note_execution("stat_decl_step");
+    classify_decl(db, project, key, Reading::SecondStep)
+}
+
 /// The class of declaration `key` under `reading`.
 fn decl_query_of(db: &dyn Db, project: Project, key: DeclKey, reading: Reading) -> DeclStatic {
     match reading {
         Reading::Default => stat_decl_query(db, project, key),
         Reading::Marks => stat_decl_lit_query(db, project, key),
         Reading::External => stat_decl_ext_query(db, project, key),
+        Reading::SecondStep => stat_decl_step_query(db, project, key),
     }
 }
 
@@ -417,6 +428,12 @@ pub(crate) enum Reading {
     Marks,
     /// An external constant name is not static (LRM 9.4.3; DT0912).
     External,
+    /// A static array or record subtype is formed only by a constraint
+    /// imposed on an unconstrained type (LRM 5.1, 9.4.2, 9.4.3), so one
+    /// imposed on a mark whose subtype is already constrained, as `(open)`
+    /// over a mark that gives the index ranges or a record constraint over
+    /// a record subtype that has one, forms none (DT0913).
+    SecondStep,
 }
 
 impl Reading {
@@ -425,6 +442,7 @@ impl Reading {
             Self::Default => 0,
             Self::Marks => 1,
             Self::External => 2,
+            Self::SecondStep => 3,
         }
     }
 }
@@ -493,13 +511,14 @@ thread_local! {
     /// The declarations [`stat_decl_query`] has classified on this thread,
     /// for one database and revision, whose class the query returns from
     /// its memo.
-    /// The second and third sets hold those of [`stat_decl_lit_query`] and
-    /// [`stat_decl_ext_query`].
+    /// The second, third and fourth sets hold those of
+    /// [`stat_decl_lit_query`], [`stat_decl_ext_query`] and
+    /// [`stat_decl_step_query`].
     static DONE: std::cell::RefCell<Done> =
-        std::cell::RefCell::new((0, None, [FastSet::default(), FastSet::default(), FastSet::default()]));
+        std::cell::RefCell::new((0, None, Default::default()));
 }
 
-type Done = (usize, Option<salsa::Revision>, [FastSet<DeclKey>; 3]);
+type Done = (usize, Option<salsa::Revision>, [FastSet<DeclKey>; 4]);
 
 /// The tag of the database and revision `DONE` holds entries for.
 fn done_tag(db: &dyn Db) -> (usize, Option<salsa::Revision>) {
@@ -514,11 +533,7 @@ fn mark_done(db: &dyn Db, key: &DeclKey, literal: Reading) {
     DONE.with(|d| {
         let mut d = d.borrow_mut();
         if (d.0, d.1) != (at, rev) {
-            *d = (
-                at,
-                rev,
-                [FastSet::default(), FastSet::default(), FastSet::default()],
-            );
+            *d = (at, rev, Default::default());
         }
         d.2[literal.slot()].insert(key.clone());
     });
@@ -1574,6 +1589,33 @@ impl<'a> Stat<'a> {
         self.mark_full(e).0
     }
 
+    /// The class, under the literal reading of DT0913, of the subtype that
+    /// constraint `c` forms on a type mark whose subtype is `prior` as the
+    /// type stage gives it, where the default reading gives it `class`. An
+    /// array or record constraint imposed on a composite subtype that is
+    /// not unconstrained forms no static subtype (LRM 5.1, 9.4.2, 9.4.3).
+    /// An access subtype is no composite subtype, and is static whatever
+    /// constrains it. Where the type stage gives no subtype, as for a mark
+    /// written as an attribute, the constraint is taken to form one, as by
+    /// the default reading.
+    fn second_step_class(
+        &self,
+        c: &Constraint,
+        prior: Option<&ty::Subtype>,
+        class: Static,
+    ) -> Static {
+        if matches!(c, Constraint::Range(_)) || class < Static::Global {
+            return class;
+        }
+        let (db, project) = (self.db, self.project);
+        match prior {
+            Some(p) if !ty::unconstrained(p, &mut |k| ty::decl_type(db, project, k)) => {
+                Static::None
+            }
+            _ => class,
+        }
+    }
+
     /// A subtype indication, type mark or discrete range written as a
     /// subtype, with how far it is from fully constrained.
     fn subtype_full(&mut self, e: ExprId) -> (Static, Open) {
@@ -1590,12 +1632,18 @@ impl<'a> Stat<'a> {
                 let m = self.mark_shape(si.mark);
                 let prior = self.mark_subtype(si.mark);
                 match &si.constraint {
-                    Some(c) => Shape {
-                        class: self.constraint(c, m.class),
-                        open: self.close(c, m.open, &m.elements, prior.clone()),
-                        elements: self.constrain_elements(c, m.elements, prior),
-                        base: m.base,
-                    },
+                    Some(c) => {
+                        let mut class = self.constraint(c, m.class);
+                        if self.literal == Reading::SecondStep {
+                            class = self.second_step_class(c, prior.as_ref(), class);
+                        }
+                        Shape {
+                            class,
+                            open: self.close(c, m.open, &m.elements, prior.clone()),
+                            elements: self.constrain_elements(c, m.elements, prior),
+                            base: m.base,
+                        }
+                    }
                     None => m,
                 }
             }
@@ -1731,8 +1779,12 @@ impl<'a> Stat<'a> {
         };
         let element = mark.and_then(|m| self.element_of(&m));
         let (class, open) = elements.first();
+        let mut level = self.constraint(ec, class);
+        if self.literal == Reading::SecondStep {
+            level = self.second_step_class(ec, element.as_ref(), level);
+        }
         let first = (
-            self.constraint(ec, class),
+            level,
             self.close(ec, open, &elements.inner(), element.clone()),
         );
         let rest = self.constrain_elements(ec, elements.inner(), element);

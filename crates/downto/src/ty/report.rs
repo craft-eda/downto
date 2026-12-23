@@ -293,7 +293,23 @@ impl<'a> Render<'a> {
         }
         match &s.mark {
             Some(m) => out.push_str(&self.path(m)),
-            None => out.push_str(&self.ty(&s.base)),
+            None => {
+                out.push_str(&self.ty(&s.base));
+                // A subtype without a mark is the base type. Where the type
+                // declaration declares a subtype of an anonymous type, its
+                // name denotes that subtype, so the base type is `T'base`
+                // (LRM 5.3.2.1, 5.3.3).
+                if let Ty::Decl(k) = &s.base {
+                    let (db, project) = (self.db, self.project);
+                    let named = Subtype {
+                        mark: Some(k.clone()),
+                        ..Subtype::of(s.base.clone())
+                    };
+                    if !super::unconstrained(&named, &mut |k| super::decl_type(db, project, k)) {
+                        out.push_str("'base");
+                    }
+                }
+            }
         }
         out.push_str(constraint);
         let base_is_mark = match (&s.mark, &s.base) {
