@@ -1261,10 +1261,13 @@ impl Engine<'_> {
                         Some(t)
                     } else if t != subtype.base {
                         let (found, wanted) = (self.ty_name(&t), self.ty_name(&subtype.base));
-                        self.issue(
+                        let related =
+                            self.type_sites(Some(&subtype.base), std::slice::from_ref(&t));
+                        self.issue_with(
                             code::MISMATCH,
                             x,
                             format!("expression of type {found} where type {wanted} is required"),
+                            related,
                         );
                         return;
                     } else {

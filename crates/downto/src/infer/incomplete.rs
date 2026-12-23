@@ -91,6 +91,7 @@ impl Engine<'_> {
             } else if before {
                 reported.insert(*e);
                 self.out.issues.push(Issue {
+                    related: Vec::new(),
                     code: code::CIRCULAR,
                     expr: *e,
                     message: format!(

@@ -129,6 +129,9 @@ pub struct Issue {
     pub code: &'static str,
     pub expr: ExprId,
     pub message: String,
+    /// Declarations the diagnostic names as related sites, with their
+    /// notes, in order.
+    pub related: Vec<(crate::resolve::DeclKey, &'static str)>,
 }
 
 /// An offset-free diagnostic of a statement rule, placed at the statement.

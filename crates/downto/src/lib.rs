@@ -4,7 +4,7 @@
 //! `tests/layering.rs` enforces: `base`, the syntax layer (`lexer`, `syntax`,
 //! `parser`), `db`, `index`, `hir`, `resolve`, `ty`, `infer`, `ir`, `eval`,
 //! `validate` and `elab`, then the older `session` and `binding` prototype,
-//! then `dump` and `api`. See docs/decisions/0010-semantic-architecture.md.
+//! then `dump` and `api`, and above them the language server, `serve`. See docs/decisions/0010-semantic-architecture.md.
 use std::ops::Range;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -68,5 +68,6 @@ pub mod index;
 mod infer;
 mod ir;
 pub mod resolve;
+pub mod serve;
 pub mod ty;
 mod validate;

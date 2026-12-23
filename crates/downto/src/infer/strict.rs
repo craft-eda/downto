@@ -39,6 +39,7 @@ impl Engine<'_> {
     pub(super) fn deviation(&mut self, code: &'static str, e: ExprId, message: String) {
         debug_assert!(strict::row(code).is_some(), "{code} is not a deviation");
         self.out.issues.push(Issue {
+            related: Vec::new(),
             code,
             expr: e,
             message,
@@ -74,6 +75,7 @@ pub fn strict_static_query(
                 .why(n.e, n.want)
                 .map_or_else(String::new, |w| format!(", as {w}"));
             out.push(Issue {
+                related: Vec::new(),
                 code: strict::OPEN_MARK_STATIC,
                 expr: n.e,
                 message: format!(
@@ -101,6 +103,7 @@ pub fn strict_static_query(
                 .why(n.e, n.want)
                 .map_or_else(String::new, |w| format!(", as {w}"));
             out.push(Issue {
+                related: Vec::new(),
                 code: strict::EXTERNAL_STATIC,
                 expr: n.e,
                 message: format!(
