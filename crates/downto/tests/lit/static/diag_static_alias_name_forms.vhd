@@ -1,7 +1,7 @@
 -- Each form of name an alias can denote has its subtype by its own rule,
 -- per level of element subtypes, and a form that is not followed is
 -- unknown and reports nothing (LRM 5.3.3, 6.6.2, 8.3 to 8.5, 9.4.2,
--- 9.4.3, 10.9, 16.2.3):
+-- 8.7, 9.4.3, 10.9, 16.2.3):
 -- a slice has the range of its discrete range and the element subtypes of
 -- its prefix, so a2, a slice of a constant whose index range depends on a
 -- generic, is locally static, and as1, whose range does, is not; an
@@ -12,7 +12,10 @@
 -- of a locally static record object (ar); an alias of an alias has its
 -- subtype (aa); an alias of a port whose subtype is not fully constrained
 -- is globally static, as the port is (ap, p); an alias of an attribute
--- name, a dereference or an external name is not followed (at, ad, ax).
+-- name or a dereference is not followed (at, ad); an alias of an
+-- external name has the subtype of its subtype indication where that is
+-- fully constrained (ax locally static, ay globally static) and is not
+-- followed otherwise (az).
 -- A slice, indexed name or record element as an attribute prefix is not
 -- followed either.
 -- RUN: not downto static t.vhd 2>&1 | FileCheck %s
@@ -110,99 +113,112 @@
 -- CHECK-NEXT:   alias at : none subtype unknown
 -- CHECK-NEXT:   897..907 sv'delayed : none
 -- CHECK-NEXT:   897..899 sv : none
--- CHECK-NEXT:   alias ax : unknown subtype unknown
+-- CHECK-NEXT:   alias ax : unknown subtype local
 -- CHECK-NEXT:   923..966 <<constant .fm.k : bit_vector(3 downto 0)>> : unknown
--- CHECK-NEXT:   1012..1013 0 : local
+-- CHECK-NEXT:   alias ay : unknown subtype global
+-- CHECK-NEXT:   982..1023 <<signal .fm.q : bit_vector(g downto 0)>> : unknown
+-- CHECK-NEXT:   alias az : unknown subtype unknown
+-- CHECK-NEXT:   1039..1068 <<signal .fm.r : bit_vector>> : unknown
+-- CHECK-NEXT:   1114..1115 0 : local
 -- CHECK-NEXT:   alias ad : none subtype unknown
--- CHECK-NEXT:   1070..1076 pv.all : none
--- CHECK-NEXT:   1070..1072 pv : none
--- CHECK-NEXT:   1095..1096 n : none
--- CHECK-NEXT:   1111..1133 a2'subtype'length + 10 : local
--- CHECK-NEXT:   1111..1128 a2'subtype'length : local
--- CHECK-NEXT:   1131..1133 10 : local
--- CHECK-NEXT:   1154..1168 a2'length + 11 : local
--- CHECK-NEXT:   1154..1163 a2'length : local
--- CHECK-NEXT:   1154..1156 a2 : global
--- CHECK-NEXT:   1166..1168 11 : local
--- CHECK-NEXT:   1189..1211 a2'element'length + 12 : local
--- CHECK-NEXT:   1189..1206 a2'element'length : local
--- CHECK-NEXT:   1209..1211 12 : local
--- CHECK-NEXT:   1232..1254 a4'element'length + 20 : local
--- CHECK-NEXT:   1232..1249 a4'element'length : local
--- CHECK-NEXT:   1252..1254 20 : local
--- CHECK-NEXT:   1275..1289 a4'length + 21 : global
--- CHECK-NEXT:   1275..1284 a4'length : global
--- CHECK-NEXT:   1275..1277 a4 : none
--- CHECK-NEXT:   1287..1289 21 : local
--- CHECK-NEXT:   1310..1325 as1'length + 30 : global
--- CHECK-NEXT:   1310..1320 as1'length : global
--- CHECK-NEXT:   1310..1313 as1 : global
--- CHECK-NEXT:   1323..1325 30 : local
--- CHECK-NEXT:   1346..1360 ai'length + 40 : local
--- CHECK-NEXT:   1346..1355 ai'length : local
--- CHECK-NEXT:   1346..1348 ai : global
--- CHECK-NEXT:   1358..1360 40 : local
--- CHECK-NEXT:   1381..1396 aee'length + 50 : local
--- CHECK-NEXT:   1381..1391 aee'length : local
--- CHECK-NEXT:   1381..1384 aee : global
--- CHECK-NEXT:   1394..1396 50 : local
--- CHECK-NEXT:   1417..1432 ass'length + 60 : local
--- CHECK-NEXT:   1417..1427 ass'length : local
--- CHECK-NEXT:   1417..1420 ass : global
--- CHECK-NEXT:   1430..1432 60 : local
--- CHECK-NEXT:   1453..1476 ass'element'length + 61 : local
--- CHECK-NEXT:   1453..1471 ass'element'length : local
--- CHECK-NEXT:   1474..1476 61 : local
--- CHECK-NEXT:   1497..1519 ar'element'length + 70 : local
--- CHECK-NEXT:   1497..1514 ar'element'length : local
--- CHECK-NEXT:   1517..1519 70 : local
--- CHECK-NEXT:   1540..1554 ap'length + 80 : global
--- CHECK-NEXT:   1540..1549 ap'length : global
--- CHECK-NEXT:   1540..1542 ap : none
--- CHECK-NEXT:   1552..1554 80 : local
--- CHECK-NEXT:   1575..1588 p'length + 81 : global
--- CHECK-NEXT:   1575..1583 p'length : global
--- CHECK-NEXT:   1575..1576 p : none
--- CHECK-NEXT:   1586..1588 81 : local
--- CHECK-NEXT:   1609..1623 aa'length + 90 : local
--- CHECK-NEXT:   1609..1618 aa'length : local
--- CHECK-NEXT:   1609..1611 aa : global
--- CHECK-NEXT:   1621..1623 90 : local
--- CHECK-NEXT:   1644..1659 at'length + 100 : unknown
--- CHECK-NEXT:   1644..1653 at'length : unknown
--- CHECK-NEXT:   1644..1646 at : none
--- CHECK-NEXT:   1656..1659 100 : local
--- CHECK-NEXT:   1680..1695 ad'length + 110 : unknown
--- CHECK-NEXT:   1680..1689 ad'length : unknown
--- CHECK-NEXT:   1680..1682 ad : none
--- CHECK-NEXT:   1692..1695 110 : local
--- CHECK-NEXT:   1716..1731 ax'length + 111 : unknown
--- CHECK-NEXT:   1716..1725 ax'length : unknown
--- CHECK-NEXT:   1716..1718 ax : unknown
--- CHECK-NEXT:   1728..1731 111 : local
--- CHECK-NEXT:   1752..1775 cg(0 to 1)'length + 120 : unknown
--- CHECK-NEXT:   1752..1769 cg(0 to 1)'length : unknown
--- CHECK-NEXT:   1752..1762 cg(0 to 1) : global
--- CHECK-NEXT:   1752..1754 cg : global
--- CHECK-NEXT:   1755..1761 0 to 1 : local
--- CHECK-NEXT:   1755..1756 0 : local
--- CHECK-NEXT:   1760..1761 1 : local
--- CHECK-NEXT:   1772..1775 120 : local
--- CHECK-NEXT:   1796..1814 cg(1)'length + 121 : unknown
--- CHECK-NEXT:   1796..1808 cg(1)'length : unknown
--- CHECK-NEXT:   1796..1801 cg(1) : global
--- CHECK-NEXT:   1796..1798 cg : global
--- CHECK-NEXT:   1799..1800 1 : local
--- CHECK-NEXT:   1811..1814 121 : local
--- CHECK-NEXT:   1835..1852 sr.f'length + 122 : unknown
--- CHECK-NEXT:   1835..1846 sr.f'length : unknown
--- CHECK-NEXT:   1835..1839 sr.f : none
--- CHECK-NEXT:   1835..1837 sr : none
--- CHECK-NEXT:   1849..1852 122 : local
--- CHECK-NEXT: t.vhd:1275..1289: error[DT0386]: this choice is only globally static, as the subtype of a4 is not locally static: it must be locally static (LRM 9.4.2, 10.9)
--- CHECK-NEXT: t.vhd:1310..1325: error[DT0386]: this choice is only globally static, as the subtype of as1 is not locally static: it must be locally static (LRM 9.4.2, 10.9)
--- CHECK-NEXT: t.vhd:1540..1554: error[DT0386]: this choice is only globally static, as the subtype of ap is not locally static: it must be locally static (LRM 9.4.2, 10.9)
--- CHECK-NEXT: t.vhd:1575..1588: error[DT0386]: this choice is only globally static, as the subtype of p is not locally static: it must be locally static (LRM 9.4.2, 10.9)
+-- CHECK-NEXT:   1172..1178 pv.all : none
+-- CHECK-NEXT:   1172..1174 pv : none
+-- CHECK-NEXT:   1197..1198 n : none
+-- CHECK-NEXT:   1213..1235 a2'subtype'length + 10 : local
+-- CHECK-NEXT:   1213..1230 a2'subtype'length : local
+-- CHECK-NEXT:   1233..1235 10 : local
+-- CHECK-NEXT:   1256..1270 a2'length + 11 : local
+-- CHECK-NEXT:   1256..1265 a2'length : local
+-- CHECK-NEXT:   1256..1258 a2 : global
+-- CHECK-NEXT:   1268..1270 11 : local
+-- CHECK-NEXT:   1291..1313 a2'element'length + 12 : local
+-- CHECK-NEXT:   1291..1308 a2'element'length : local
+-- CHECK-NEXT:   1311..1313 12 : local
+-- CHECK-NEXT:   1334..1356 a4'element'length + 20 : local
+-- CHECK-NEXT:   1334..1351 a4'element'length : local
+-- CHECK-NEXT:   1354..1356 20 : local
+-- CHECK-NEXT:   1377..1391 a4'length + 21 : global
+-- CHECK-NEXT:   1377..1386 a4'length : global
+-- CHECK-NEXT:   1377..1379 a4 : none
+-- CHECK-NEXT:   1389..1391 21 : local
+-- CHECK-NEXT:   1412..1427 as1'length + 30 : global
+-- CHECK-NEXT:   1412..1422 as1'length : global
+-- CHECK-NEXT:   1412..1415 as1 : global
+-- CHECK-NEXT:   1425..1427 30 : local
+-- CHECK-NEXT:   1448..1462 ai'length + 40 : local
+-- CHECK-NEXT:   1448..1457 ai'length : local
+-- CHECK-NEXT:   1448..1450 ai : global
+-- CHECK-NEXT:   1460..1462 40 : local
+-- CHECK-NEXT:   1483..1498 aee'length + 50 : local
+-- CHECK-NEXT:   1483..1493 aee'length : local
+-- CHECK-NEXT:   1483..1486 aee : global
+-- CHECK-NEXT:   1496..1498 50 : local
+-- CHECK-NEXT:   1519..1534 ass'length + 60 : local
+-- CHECK-NEXT:   1519..1529 ass'length : local
+-- CHECK-NEXT:   1519..1522 ass : global
+-- CHECK-NEXT:   1532..1534 60 : local
+-- CHECK-NEXT:   1555..1578 ass'element'length + 61 : local
+-- CHECK-NEXT:   1555..1573 ass'element'length : local
+-- CHECK-NEXT:   1576..1578 61 : local
+-- CHECK-NEXT:   1599..1621 ar'element'length + 70 : local
+-- CHECK-NEXT:   1599..1616 ar'element'length : local
+-- CHECK-NEXT:   1619..1621 70 : local
+-- CHECK-NEXT:   1642..1656 ap'length + 80 : global
+-- CHECK-NEXT:   1642..1651 ap'length : global
+-- CHECK-NEXT:   1642..1644 ap : none
+-- CHECK-NEXT:   1654..1656 80 : local
+-- CHECK-NEXT:   1677..1690 p'length + 81 : global
+-- CHECK-NEXT:   1677..1685 p'length : global
+-- CHECK-NEXT:   1677..1678 p : none
+-- CHECK-NEXT:   1688..1690 81 : local
+-- CHECK-NEXT:   1711..1725 aa'length + 90 : local
+-- CHECK-NEXT:   1711..1720 aa'length : local
+-- CHECK-NEXT:   1711..1713 aa : global
+-- CHECK-NEXT:   1723..1725 90 : local
+-- CHECK-NEXT:   1746..1761 at'length + 100 : unknown
+-- CHECK-NEXT:   1746..1755 at'length : unknown
+-- CHECK-NEXT:   1746..1748 at : none
+-- CHECK-NEXT:   1758..1761 100 : local
+-- CHECK-NEXT:   1782..1797 ad'length + 110 : unknown
+-- CHECK-NEXT:   1782..1791 ad'length : unknown
+-- CHECK-NEXT:   1782..1784 ad : none
+-- CHECK-NEXT:   1794..1797 110 : local
+-- CHECK-NEXT:   1818..1833 ax'length + 111 : local
+-- CHECK-NEXT:   1818..1827 ax'length : local
+-- CHECK-NEXT:   1818..1820 ax : unknown
+-- CHECK-NEXT:   1830..1833 111 : local
+-- CHECK-NEXT:   1854..1869 ay'length + 112 : global
+-- CHECK-NEXT:   1854..1863 ay'length : global
+-- CHECK-NEXT:   1854..1856 ay : unknown
+-- CHECK-NEXT:   1866..1869 112 : local
+-- CHECK-NEXT:   1890..1905 az'length + 113 : unknown
+-- CHECK-NEXT:   1890..1899 az'length : unknown
+-- CHECK-NEXT:   1890..1892 az : unknown
+-- CHECK-NEXT:   1902..1905 113 : local
+-- CHECK-NEXT:   1926..1949 cg(0 to 1)'length + 120 : unknown
+-- CHECK-NEXT:   1926..1943 cg(0 to 1)'length : unknown
+-- CHECK-NEXT:   1926..1936 cg(0 to 1) : global
+-- CHECK-NEXT:   1926..1928 cg : global
+-- CHECK-NEXT:   1929..1935 0 to 1 : local
+-- CHECK-NEXT:   1929..1930 0 : local
+-- CHECK-NEXT:   1934..1935 1 : local
+-- CHECK-NEXT:   1946..1949 120 : local
+-- CHECK-NEXT:   1970..1988 cg(1)'length + 121 : unknown
+-- CHECK-NEXT:   1970..1982 cg(1)'length : unknown
+-- CHECK-NEXT:   1970..1975 cg(1) : global
+-- CHECK-NEXT:   1970..1972 cg : global
+-- CHECK-NEXT:   1973..1974 1 : local
+-- CHECK-NEXT:   1985..1988 121 : local
+-- CHECK-NEXT:   2009..2026 sr.f'length + 122 : unknown
+-- CHECK-NEXT:   2009..2020 sr.f'length : unknown
+-- CHECK-NEXT:   2009..2013 sr.f : none
+-- CHECK-NEXT:   2009..2011 sr : none
+-- CHECK-NEXT:   2023..2026 122 : local
+-- CHECK-NEXT: t.vhd:1377..1391: error[DT0386]: this choice is only globally static, as the subtype of a4 is not locally static: it must be locally static (LRM 9.4.2, 10.9)
+-- CHECK-NEXT: t.vhd:1412..1427: error[DT0386]: this choice is only globally static, as the subtype of as1 is not locally static: it must be locally static (LRM 9.4.2, 10.9)
+-- CHECK-NEXT: t.vhd:1642..1656: error[DT0386]: this choice is only globally static, as the subtype of ap is not locally static: it must be locally static (LRM 9.4.2, 10.9)
+-- CHECK-NEXT: t.vhd:1677..1690: error[DT0386]: this choice is only globally static, as the subtype of p is not locally static: it must be locally static (LRM 9.4.2, 10.9)
+-- CHECK-NEXT: t.vhd:1854..1869: error[DT0386]: this choice is only globally static, as the subtype of ay is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity fm is
@@ -233,6 +249,8 @@ architecture a of fm is
   alias aa is a2;
   alias at is sv'delayed;
   alias ax is <<constant .fm.k : bit_vector(3 downto 0)>>;
+  alias ay is <<signal .fm.q : bit_vector(g downto 0)>>;
+  alias az is <<signal .fm.r : bit_vector>>;
 begin
   process
     variable n : integer := 0;
@@ -257,6 +275,8 @@ begin
       when at'length + 100 => null;
       when ad'length + 110 => null;
       when ax'length + 111 => null;
+      when ay'length + 112 => null;
+      when az'length + 113 => null;
       when cg(0 to 1)'length + 120 => null;
       when cg(1)'length + 121 => null;
       when sr.f'length + 122 => null;
