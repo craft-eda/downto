@@ -1,7 +1,7 @@
 -- A dereference has the designated subtype of its access type, as the
 -- access type definition writes it: globally static for one that depends
 -- on a generic (dg) and locally static for one that does not (dl; LRM
--- 5.3.2.2, 9.3.7). An external name has the subtype of its indication,
+-- 5.3.2.2, 5.4.1, 9.3.7). An external name has the subtype of its indication,
 -- whose expressions typing does not visit: a call of a function that is
 -- not one of LRM 9.4.2 e, a conversion of a generic or an element of a
 -- constant that depends on a generic is not locally static (x1 to x4; LRM

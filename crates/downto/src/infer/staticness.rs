@@ -1281,9 +1281,9 @@ impl<'a> Stat<'a> {
     }
 
     /// The class as an attribute prefix of an alias of an object seen with
-    /// subtype class `seen`. Where the subtype is not followed, the class
-    /// is the one the alias had before names were followed: global, the
-    /// class of a prefix whose subtype is not known to be locally static.
+    /// subtype class `seen`. An alias whose subtype is not followed is
+    /// globally static as a prefix, the class of a prefix whose subtype is
+    /// not known to be locally static.
     /// The one exception is an alias of an attribute name, as `S'DELAYED`,
     /// whose subtype is that of `S` and may be locally static (LRM 16.2.4):
     /// `unknown`.
