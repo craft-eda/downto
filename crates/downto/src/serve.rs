@@ -216,7 +216,6 @@ pub struct Server {
     /// project by exact URI.
     libraries: Value,
     related: bool,
-    incremental: bool,
     initialized: bool,
     shutdown: bool,
     dirty: bool,
@@ -288,7 +287,6 @@ impl Server {
             next: 0,
             libraries: Value::Null,
             related: false,
-            incremental: false,
             initialized: false,
             shutdown: false,
             dirty: false,
@@ -448,16 +446,12 @@ impl Server {
         if let Some(strict) = options["strict"].as_bool() {
             self.session.set_strict(strict);
         }
-        self.incremental = options["sync"] == "incremental";
-        // Full sync keeps the plain kind of 0003, which an existing test
-        // asserts; incremental sync is advertised with its options, which
-        // ask for the `didSave` that returning a closed project file to its
-        // text on disk relies on.
-        let sync = if self.incremental {
-            json!({"openClose":true,"change":2,"save":{"includeText":false}})
-        } else {
-            json!(1)
-        };
+        // Incremental sync unless the client asks for full sync, in the
+        // options form (TextDocumentSyncOptions), which asks for the
+        // `didSave` that returning a closed project file to its text on
+        // disk relies on. Whole-document changes are applied either way.
+        let change = if options["sync"] == "full" { 1 } else { 2 };
+        let sync = json!({"openClose":true,"change":change,"save":{"includeText":false}});
         json!({"capabilities":{
             "textDocumentSync":sync,
             "positionEncoding":"utf-16",

@@ -8,7 +8,7 @@ use crate::base::{Diagnostic, Span};
 use crate::db::{Db, Origin, Project};
 use crate::hir::{self, BodyId, ExprId, SourceMap};
 use crate::index::{UnitId, UnitKind, UnitSource, file_units};
-use crate::resolve::{self, Arena, Def};
+use crate::resolve::{self, Arena, DeclKey, Def};
 use crate::ty::{self, Overload, Ty, TypesReport};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -149,18 +149,20 @@ pub fn report(
                 } else {
                     Arc::default()
                 };
-                let expr_issues = inferred
-                    .issues
-                    .iter()
-                    .chain(literal.iter())
-                    .map(|i| (i.code, r.span(&map, i.expr), &i.message));
-                for (code, span, message) in expr_issues
+                let expr_issues = inferred.issues.iter().chain(literal.iter()).map(|i| {
+                    let related = related_sites(db, &i.related);
+                    (i.code, r.span(&map, i.expr), &i.message, related)
+                });
+                let decl_issues = decl_issues.map(|(c, s, m)| (c, s, m, Vec::new()));
+                let key_issues = key_issues.map(|(c, s, m)| (c, s, m, Vec::new()));
+                for (code, span, message, related) in expr_issues
                     .collect::<Vec<_>>()
                     .into_iter()
                     .chain(decl_issues)
                     .chain(key_issues)
                 {
-                    let d = Diagnostic::error(code, span, message.clone());
+                    let mut d = Diagnostic::error(code, span, message.clone());
+                    d.related = related;
                     // An expression the parser could not take whole was
                     // reported by the parser.
                     let syntax = out.types.diagnostics.iter().any(|(p, x)| {
@@ -407,7 +409,8 @@ pub fn unit_diagnostics(
             Arc::default()
         };
         for i in inferred.issues.iter().chain(literal.iter()) {
-            let d = Diagnostic::error(i.code, span(&map, i.expr), i.message.clone());
+            let mut d = Diagnostic::error(i.code, span(&map, i.expr), i.message.clone());
+            d.related = related_sites(db, &i.related);
             out.push((d, true));
         }
         for i in &inferred.decl_issues {
@@ -442,4 +445,13 @@ pub fn unit_diagnostics(
         }
     }
     out
+}
+
+/// The sites of the declarations an issue names as related, with their
+/// notes; a declaration without a span is left out.
+fn related_sites(db: &dyn Db, related: &[(DeclKey, &'static str)]) -> Vec<(Span, String)> {
+    related
+        .iter()
+        .filter_map(|(k, note)| Some((resolve::decl_span(db, k)?, (*note).to_owned())))
+        .collect()
 }
