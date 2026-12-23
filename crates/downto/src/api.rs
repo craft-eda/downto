@@ -811,7 +811,7 @@ impl Session {
     }
 }
 
-pub use crate::nav::{Marks, Occurrence, Symbol, SymbolKind, Target};
+pub use crate::nav::{Marks, Occurrence, Symbol, SymbolKind, Target, TypingChoice};
 
 impl Session {
     /// The name occurrences of the host file `id`, sorted by range: each
@@ -848,6 +848,25 @@ impl Session {
     /// prints for its value where it has one.
     pub fn hover(&self, target: &Target) -> Vec<String> {
         crate::nav::hover(&self.db, self.project, target)
+    }
+
+    /// A subprogram, enumeration literal or predefined operation in the
+    /// words `downto exprs` names the overload typing chose.
+    pub fn overload_text(&self, target: &Target) -> Option<String> {
+        crate::nav::overload_text(&self.db, self.project, target)
+    }
+
+    /// The overload typing chose for each expression of the host file `id`
+    /// that it resolved to one, with the expression's byte range, as
+    /// [`Session::exprs`] names it; `None` for an unknown file.
+    pub fn typing_choices(&self, id: FileId) -> Option<Vec<TypingChoice>> {
+        let file = *self.files.get(&id)?;
+        Some(crate::nav::typing_choices(&self.db, self.project, file))
+    }
+
+    /// What an alias with a signature denotes.
+    pub fn alias_target(&self, target: &Target) -> Option<Target> {
+        crate::nav::alias_target(&self.db, self.project, target)
     }
 
     /// The declarations of the host file `id` as a tree of symbols, in

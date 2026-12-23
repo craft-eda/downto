@@ -1,5 +1,5 @@
 //! The name occurrences of a design unit and what each denotes.
-use crate::base::{FastMap, Name, Span};
+use crate::base::{FastMap, FastSet, Name, Span};
 use crate::db::{Db, Project, SourceFile, parse};
 use crate::hir::{
     self, Actual, Choice, DeclId, DeclKind, EntryKind, Expr, ExprId, ItemTree, Owner, RegionId,
@@ -123,11 +123,13 @@ pub fn unit_marks_query(
         file,
         nodes: resolve::Nodes::default(),
         occurrences: Vec::new(),
+        configured: configured_components(db, unit),
     };
     out.unit_name(unit);
     for arena in crate::infer::arenas(db, unit) {
         out.arena(arena);
     }
+    out.closing_names(unit);
     Arc::new(Marks::new(out.occurrences))
 }
 
@@ -147,6 +149,51 @@ pub fn file_marks_query(db: &dyn Db, project: Project, file: SourceFile) -> Arc<
     Arc::new(Marks::new(occurrences))
 }
 
+/// An overload typing chose for an expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypingChoice {
+    /// The byte range of the expression.
+    pub range: Range<usize>,
+    /// What typing chose: members of instances keyed in their instance.
+    pub target: Target,
+    /// The expression is in the pathname of an external name, which
+    /// `downto exprs` does not print.
+    pub external: bool,
+}
+
+/// The overload typing chose for each expression of `file` that it
+/// resolved to one, as `downto exprs` prints it after `via`. For checking
+/// navigation against typing.
+pub fn typing_choices(db: &dyn Db, project: Project, file: SourceFile) -> Vec<TypingChoice> {
+    let mut out = Vec::new();
+    for s in index::file_units(db, file).units().iter() {
+        let unit = UnitSource { file, ast: s.ast };
+        for arena in crate::infer::arenas(db, unit) {
+            let typing = crate::infer::infer_arena(db, project, arena);
+            let (_, map) = exprs_of(db, arena);
+            let facts = typing
+                .facts
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (ExprId(i as u32), f, false));
+            let external = typing.external_facts.iter().map(|(e, f)| (*e, f, true));
+            for (e, f, external) in facts.chain(external) {
+                if let Fact::Typed(t) = f
+                    && let Via::Overload(o) = &t.via
+                    && let Some((start, end, _)) = map.expr_node(e)
+                {
+                    out.push(TypingChoice {
+                        range: start..end,
+                        target: overload_target(o),
+                        external,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The defining name of a target in the current text, when it has one: a
 /// declaration other than an implicit one, or a design unit.
 pub fn target_span(db: &dyn Db, target: &Target) -> Option<Span> {
@@ -162,6 +209,31 @@ pub fn target_span(db: &dyn Db, target: &Target) -> Option<Span> {
         }
         _ => None,
     }
+}
+
+/// The simple names of the components that the configuration
+/// specifications of a unit name, as written.
+fn configured_components(db: &dyn Db, unit: UnitSource) -> FastSet<Name> {
+    let mut out = FastSet::default();
+    let Some(root) = ast_node(db, unit, unit.ast) else {
+        return out;
+    };
+    for spec in root
+        .descendants()
+        .filter(|n| n.kind() == K::ComponentSpecification)
+    {
+        let last = spec.significant_tokens().filter(|t| {
+            !t.is_missing()
+                && matches!(
+                    t.kind(),
+                    crate::Kind::Identifier | crate::Kind::ExtendedIdentifier
+                )
+        });
+        if let Some(t) = last.last() {
+            out.insert(Name::new(t.text()));
+        }
+    }
+    out
 }
 
 fn ast_node(db: &dyn Db, unit: UnitSource, ast: FileAstId) -> Option<SyntaxNode> {
@@ -291,6 +363,9 @@ struct Collect<'a> {
     file: SourceFile,
     nodes: resolve::Nodes,
     occurrences: Vec<Occurrence>,
+    /// The components a configuration specification of the unit names:
+    /// their instances are not taken to have their default binding.
+    configured: FastSet<Name>,
 }
 
 impl Collect<'_> {
@@ -304,6 +379,54 @@ impl Collect<'_> {
                 targets,
                 declaration,
             });
+        }
+    }
+
+    /// A closing name repeats the designator or label of the construct it
+    /// ends (LRM 3, 4, 5, 10, 11): it denotes what the first name of the
+    /// construct that it spells denotes. A closing name that spells none is
+    /// no occurrence.
+    fn closing_names(&mut self, unit: UnitSource) {
+        let Some(root) = ast_node(self.db, unit, unit.ast) else {
+            return;
+        };
+        let text = self.file.text(self.db);
+        let mut order: Vec<usize> = (0..self.occurrences.len()).collect();
+        order.sort_by_key(|&i| self.occurrences[i].range.start);
+        let starts: Vec<usize> = order
+            .iter()
+            .map(|&i| self.occurrences[i].range.start)
+            .collect();
+        let mut found = Vec::new();
+        for closing in root.descendants().filter(|n| n.kind() == K::ClosingName) {
+            let Some(token) = closing.significant_tokens().find(|t| !t.is_missing()) else {
+                continue;
+            };
+            let range = token.text_range();
+            let name = Name::new(token.text());
+            // The construct is the node that holds `end`, or for a record
+            // type definition the declaration around it.
+            let owner = closing.parent();
+            let outer = owner.as_ref().and_then(|o| o.parent());
+            for construct in [owner, outer].into_iter().flatten() {
+                let span = construct.text_range();
+                let first = starts.partition_point(|&s| s < span.start);
+                let hit = order[first..]
+                    .iter()
+                    .map(|&i| &self.occurrences[i])
+                    .take_while(|o| o.range.start < range.start)
+                    .find(|o| {
+                        text.get(o.range.clone())
+                            .is_some_and(|t| Name::new(t) == name)
+                    });
+                if let Some(o) = hit {
+                    found.push((range.clone(), o.targets.clone()));
+                    break;
+                }
+            }
+        }
+        for (range, targets) in found {
+            self.push(range, targets, false);
         }
     }
 
@@ -342,13 +465,78 @@ impl Collect<'_> {
             },
             t => t,
         };
+        let names = defining_names(db, &self.nodes, arena);
+        // The alias declaration whose name with a signature each expression
+        // is: the signature selects one subprogram or literal (LRM 6.6.3).
+        let aliased: FastMap<ExprId, DeclKey> = {
+            let data: Vec<hir::DeclData> = match arena {
+                Arena::Unit(u) => hir::decl_exprs(db, u).decls.clone(),
+                Arena::Body(b) => hir::body(db, b).decl_data.clone(),
+            };
+            names
+                .iter()
+                .filter_map(|(id, k, _)| match data.get(id.0 as usize) {
+                    Some(hir::DeclData::Alias {
+                        target,
+                        signature: Some(_),
+                        ..
+                    }) => Some((*target, k.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        // The component names of the arena's component instantiations.
+        let instances: FastSet<ExprId> = match arena {
+            Arena::Body(b) => hir::body(db, b)
+                .stmts
+                .iter()
+                .filter_map(|s| match &s.kind {
+                    hir::StmtKind::Instance {
+                        unit: hir::InstantiatedUnit::Component { name, .. },
+                        ..
+                    } => Some(*name),
+                    hir::StmtKind::InstanceOrCall(e) => Some(*e),
+                    _ => None,
+                })
+                .collect(),
+            Arena::Unit(_) => FastSet::default(),
+        };
         for u in &resolved.uses {
             let targets = match &u.res {
-                Res::Def(d) | Res::Formal(Some(d)) => vec![Target::Def(d.clone())],
+                // The predefined operations of a type: typing chose one. Those
+                // of a generic type seen through an instance are the
+                // operations of its actual (LRM 6.5.3), which typing names.
+                Res::Def(d @ Def::Implicit(_)) => match &u.site {
+                    Site::Expr(a, e) if *a == arena => vec![
+                        self.chosen(&typing, &links, *e)
+                            .and_then(|t| self.among(t, std::slice::from_ref(d)))
+                            .unwrap_or_else(|| Target::Def(d.clone())),
+                    ],
+                    _ => vec![Target::Def(d.clone())],
+                },
+                Res::Def(d) => {
+                    let mut v = vec![Target::Def(d.clone())];
+                    // An instance of a component no configuration
+                    // specification binds names, beside the component, the
+                    // entity of its default binding (LRM 7.3.3).
+                    if let (Def::Decl(k), Site::Expr(a, e), Some(at)) = (d, &u.site, u.at)
+                        && *a == arena
+                        && instances.contains(e)
+                        && !self.configured.contains(&k.name)
+                        && matches!(ty::decl_kind(db, k), Some(DeclKind::Component))
+                        && let Some(entity) =
+                            resolve::default_entity(db, self.project, &[at], false, k)
+                    {
+                        v.push(Target::Def(Def::Unit(entity)));
+                    }
+                    v
+                }
+                Res::Formal(Some(d)) => vec![Target::Def(d.clone())],
                 Res::Overloaded(ds) => match &u.site {
                     Site::Expr(a, e) if *a == arena => {
                         match self
                             .chosen(&typing, &links, *e)
+                            .or_else(|| self.signature_target(aliased.get(e)?))
                             .and_then(|t| self.among(t, ds))
                         {
                             Some(t) => vec![t],
@@ -358,9 +546,11 @@ impl Collect<'_> {
                     _ => ds.iter().map(|d| Target::Def(d.clone())).collect(),
                 },
                 Res::Deferred(Defer::Field) => match &u.site {
-                    Site::Expr(a, e) if *a == arena => {
-                        self.element(&typing, &exprs, *e).into_iter().collect()
-                    }
+                    Site::Expr(a, e) if *a == arena => self
+                        .element(&typing, &exprs, *e)
+                        .or_else(|| self.chosen(&typing, &links, *e))
+                        .into_iter()
+                        .collect(),
                     _ => Vec::new(),
                 },
                 Res::Deferred(Defer::Choice) => match &u.site {
@@ -393,7 +583,7 @@ impl Collect<'_> {
             }
         }
         self.operators(arena, &exprs, &map, &typing);
-        self.definitions(arena, &resolved.specs);
+        self.definitions(&names, &resolved.specs);
     }
 
     /// The subprogram, operator or enumeration literal typing chose for the
@@ -407,6 +597,16 @@ impl Collect<'_> {
             _ => None,
         };
         via(e).or_else(|| via(*links.call_of_name.get(&e)?))
+    }
+
+    /// What the signature of the alias declaration `alias` selects.
+    fn signature_target(&self, alias: &DeclKey) -> Option<Target> {
+        match ty::decl_type(self.db, self.project, alias) {
+            ty::DeclTy::Alias(ty::AliasTy::Subprogram { target, .. }) => {
+                Some(overload_target(&target))
+            }
+            _ => None,
+        }
     }
 
     /// The candidate of name resolution that denotes `chosen`: the chosen
@@ -426,6 +626,14 @@ impl Collect<'_> {
                 _ => None,
             };
             if of.is_some_and(|of| ds.iter().any(|d| plain(d) == of)) {
+                return Some(chosen);
+            }
+            // The operations of a type seen through an instance are those of
+            // its actual (LRM 6.5.3), which typing names.
+            if ds
+                .iter()
+                .any(|d| matches!(d, Def::Implicit(k) if k.instance.is_some()))
+            {
                 return Some(chosen);
             }
         }
@@ -495,6 +703,9 @@ impl Collect<'_> {
         if let Some(k) = links.choices.get(&e) {
             return Some(Target::Def(Def::Decl(k.clone())));
         }
+        if let Some(t) = self.chosen(typing, links, e) {
+            return Some(t);
+        }
         let aggregate = *links.aggregate_of_choice.get(&e)?;
         let Some(Fact::Typed(t)) = typing.fact(aggregate) else {
             return None;
@@ -562,9 +773,13 @@ impl Collect<'_> {
     /// The defining name of each declaration of the arena. A subprogram
     /// body, protected type body or nested package body that completes a
     /// declaration names that declaration.
-    fn definitions(&mut self, arena: Arena, specs: &[(DeclKey, DeclKey)]) {
+    fn definitions(
+        &mut self,
+        names: &[(DeclId, DeclKey, Range<usize>)],
+        specs: &[(DeclKey, DeclKey)],
+    ) {
         let completes: FastMap<&DeclKey, &DeclKey> = specs.iter().map(|(b, s)| (b, s)).collect();
-        for (_, k, range) in defining_names(self.db, &self.nodes, arena) {
+        for (_, k, range) in names.iter().cloned() {
             match completes.get(&k) {
                 Some(spec) => {
                     self.push(range, vec![Target::Def(Def::Decl((*spec).clone()))], false)

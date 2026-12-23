@@ -43,3 +43,57 @@ fn named(db: &dyn Db, def: &Def, name: &crate::base::Name) -> String {
         None => text,
     }
 }
+
+/// A subprogram, enumeration literal or predefined operation in the words
+/// `downto exprs` names the overload it chose: `lib.unit.name[n]`, or
+/// `implicit NAME [PARAMETER TYPES] of TYPE`. `None` for another target.
+pub fn overload_text(db: &dyn Db, project: Project, target: &Target) -> Option<String> {
+    let ty_text = |t: &crate::ty::Ty| match t {
+        crate::ty::Ty::Decl(k) => {
+            let text = resolve::describe(db, &Def::Decl(k.clone()), &k.name);
+            text.rsplit_once('@')
+                .map_or(text.clone(), |(p, _)| p.to_owned())
+        }
+        crate::ty::Ty::UniversalInteger => "universal_integer".into(),
+        crate::ty::Ty::UniversalReal => "universal_real".into(),
+        crate::ty::Ty::Error => "?".into(),
+    };
+    match target {
+        Target::Def(Def::Decl(k)) => {
+            let text = resolve::describe(db, &Def::Decl(k.clone()), &k.name);
+            Some(
+                text.rsplit_once('@')
+                    .map_or(text.clone(), |(p, _)| p.to_owned()),
+            )
+        }
+        Target::Implicit(t, i) => {
+            let ops = crate::ty::implicit_ops(db, project, t);
+            let op = ops.get(*i as usize)?;
+            let params: Vec<String> = op.signature().params.iter().map(ty_text).collect();
+            Some(format!(
+                "implicit {} [{}] of {}",
+                op.name,
+                params.join(", "),
+                ty_text(t)
+            ))
+        }
+        Target::Def(_) => None,
+    }
+}
+
+/// What an alias declaration with a signature denotes: the subprogram,
+/// enumeration literal or predefined operation its signature selects.
+pub fn alias_target(db: &dyn Db, project: Project, target: &Target) -> Option<Target> {
+    let Target::Def(Def::Decl(k)) = target else {
+        return None;
+    };
+    match crate::ty::decl_type(db, project, k) {
+        crate::ty::DeclTy::Alias(crate::ty::AliasTy::Subprogram { target, .. }) => {
+            Some(match target {
+                crate::ty::Overload::Decl(k) => Target::Def(Def::Decl(k)),
+                crate::ty::Overload::Implicit(t, n) => Target::Implicit(t, n),
+            })
+        }
+        _ => None,
+    }
+}

@@ -19,8 +19,9 @@ mod hover;
 mod marks;
 mod symbols;
 
-pub use hover::hover;
+pub use hover::{alias_target, hover, overload_text};
 pub use marks::{
-    Marks, Occurrence, Target, file_marks, file_marks_query, target_span, unit_marks_query,
+    Marks, Occurrence, Target, TypingChoice, file_marks, file_marks_query, target_span,
+    typing_choices, unit_marks_query,
 };
 pub use symbols::{Symbol, SymbolKind, file_symbols, file_symbols_query};

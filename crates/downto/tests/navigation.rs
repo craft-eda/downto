@@ -133,6 +133,19 @@ struct Counts {
     occurrences: usize,
     typed: usize,
     targets: usize,
+    defaults: usize,
+    vias: usize,
+    checked: usize,
+    /// Typing choices in the pathnames of external names.
+    external: usize,
+    /// Occurrences of overloadable declarations in no expression typing
+    /// chose an overload for.
+    unchosen: usize,
+    /// Overloads typing chose that no occurrence denotes, by the class
+    /// that explains it.
+    allowed: Vec<(&'static str, String)>,
+    missing: Vec<String>,
+    wrong: Vec<String>,
 }
 
 /// The checks of one input; the first disagreement fails it.
@@ -184,16 +197,45 @@ fn check(name: &str, files: &[(String, String, String)]) -> Counts {
                 files[f].0, u.range.start, u.range.end, u.name, u.text
             );
             match &u.res {
-                Res::Def(d) | Res::Formal(Some(d)) => {
+                Res::Def(d) => {
                     let want = Target::Def(d.clone()).plain();
                     assert_eq!(session.target_span(&want), u.target, "{what}");
                     let want = declared(want);
                     assert_eq!(found.len(), 1, "{what}: {found:?}");
-                    assert_eq!(found[0].targets, vec![want.clone()], "{what}");
+                    match (&found[0].targets[0], d) {
+                        // The predefined operations of a type: the occurrence
+                        // names the one typing chose (checked in part 2).
+                        (Target::Implicit(t, _), Def::Implicit(of)) => {
+                            counts.typed += 1;
+                            // Through an instance: those of the actual.
+                            if of.instance.is_none() {
+                                let downto::ty::Ty::Decl(k) = t else {
+                                    panic!("{what}: {t:?}");
+                                };
+                                assert_eq!(Target::Def(Def::Implicit(k.clone())), want, "{what}");
+                            }
+                        }
+                        (t, _) => assert_eq!(*t, want, "{what}"),
+                    }
+                    // An instance of a component also names the entity of
+                    // its default binding, which has the component's name.
+                    if let [_, entity] = found[0].targets.as_slice() {
+                        counts.defaults += 1;
+                        assert!(u.text.ends_with("@component"), "{what}");
+                        let text = session.describe_target(entity, "");
+                        assert!(text.ends_with(&format!(".{}@entity", u.name.as_str())), "{what}: {text}");
+                    } else {
+                        assert_eq!(found[0].targets.len(), 1, "{what}");
+                    }
                     assert!(
-                        matches!(u.category, Category::Declaration | Category::Label | Category::Formal),
+                        matches!(u.category, Category::Declaration | Category::Label),
                         "{what}"
                     );
+                }
+                Res::Formal(Some(d)) => {
+                    let want = declared(Target::Def(d.clone()).plain());
+                    assert_eq!(found.len(), 1, "{what}: {found:?}");
+                    assert_eq!(found[0].targets, vec![want], "{what}");
                 }
                 Res::Overloaded(ds) => {
                     assert_eq!(found.len(), 1, "{what}: {found:?}");
@@ -207,10 +249,16 @@ fn check(name: &str, files: &[(String, String, String)]) -> Counts {
                             Target::Def(_) => candidates.contains(t),
                             // A predefined operation is a candidate as the
                             // implicit operations of its type.
-                            Target::Implicit(downto::ty::Ty::Decl(k), _) => {
-                                candidates.contains(&Target::Def(Def::Implicit(k.clone())))
+                            Target::Implicit(downto::ty::Ty::Decl(k), _)
+                                if candidates.contains(&Target::Def(Def::Implicit(k.clone()))) =>
+                            {
+                                true
                             }
-                            Target::Implicit(..) => false,
+                            // Those of a generic type seen through an
+                            // instance are the operations of its actual.
+                            Target::Implicit(..) => ds
+                                .iter()
+                                .any(|d| matches!(d, Def::Implicit(k) if k.instance.is_some())),
                         };
                         assert!(
                             ok,
@@ -238,7 +286,103 @@ fn check(name: &str, files: &[(String, String, String)]) -> Counts {
             }
         }
     }
-    // 2. Definition answers each occurrence with the defining names of its
+    // 2. Every overload typing chose has an occurrence in the expression
+    //    that denotes it, and every occurrence of a subprogram, enumeration
+    //    literal or predefined operation denotes what the innermost such
+    //    expression chose. What typing chose is what `downto exprs` names
+    //    after `via`.
+    let exprs = session.exprs(false, &[]);
+    let mut via_lines: BTreeMap<(String, usize, usize), BTreeSet<String>> = BTreeMap::new();
+    for unit in &exprs.units {
+        for line in &unit.lines {
+            if let Some((range, via)) = via_of(line) {
+                via_lines
+                    .entry((unit.path.to_string(), range.start, range.end))
+                    .or_default()
+                    .insert(via);
+            }
+        }
+    }
+    for (f, m) in marks.iter().enumerate() {
+        if first[files[f].0.as_str()] != f {
+            continue;
+        }
+        let path = format!("/work/{}", files[f].0);
+        let choices = session.typing_choices(downto::SourceId(f as u32)).unwrap();
+        let occs: Vec<_> = m.occurrences.iter().filter(|o| !o.declaration).collect();
+        for c in &choices {
+            counts.vias += 1;
+            let (range, chose) = (&c.range, &c.target);
+            let text = session.overload_text(chose).unwrap();
+            // `downto exprs` leaves the pathnames of external names out.
+            if c.external {
+                counts.external += 1;
+            } else {
+                let lines = via_lines.get(&(path.clone(), range.start, range.end));
+                assert!(
+                    lines.is_some_and(|l| l.contains(&text)),
+                    "{name}: {path} {range:?}: typing chose {text}, exprs prints {lines:?}"
+                );
+            }
+            let plain = chose.clone().plain();
+            let mut class = None;
+            for o in occs
+                .iter()
+                .filter(|o| o.range.start >= range.start && o.range.end <= range.end)
+            {
+                for t in &o.targets {
+                    if *t == plain {
+                        class = Some("chosen");
+                    } else if class.is_none()
+                        && session.alias_target(t).is_some_and(|a| aliases(session, a, &plain))
+                    {
+                        class = Some("alias");
+                    }
+                }
+            }
+            let what = format!("{name}: {} {range:?} via {text}", files[f].0);
+            match class {
+                Some("chosen") => {}
+                Some(c) => counts.allowed.push((c, what)),
+                _ => counts.missing.push(what),
+            }
+        }
+        for o in &occs {
+            let [t] = o.targets.as_slice() else {
+                continue;
+            };
+            let overloadable = match t {
+                Target::Implicit(..) => true,
+                Target::Def(Def::Decl(_)) => {
+                    let text = session.describe_target(t, "");
+                    ["@function", "@procedure", "@literal"].iter().any(|k| text.ends_with(k))
+                }
+                _ => false,
+            };
+            if !overloadable {
+                continue;
+            }
+            let Some(c) = choices
+                .iter()
+                .filter(|c| c.range.start <= o.range.start && o.range.end <= c.range.end)
+                .min_by_key(|c| c.range.end - c.range.start)
+            else {
+                counts.unchosen += 1;
+                continue;
+            };
+            counts.checked += 1;
+            if *t != c.target.clone().plain() {
+                counts.wrong.push(format!(
+                    "{name}: {} {:?} denotes {}, typing chose {}",
+                    files[f].0,
+                    o.range,
+                    session.overload_text(t).unwrap_or_default(),
+                    session.overload_text(&c.target).unwrap_or_default()
+                ));
+            }
+        }
+    }
+    // 3. Definition answers each occurrence with the defining names of its
     //    targets in the session's files.
     let mut inverse: BTreeMap<String, (usize, usize, BTreeSet<String>)> = BTreeMap::new();
     let mut expected: Vec<(usize, std::ops::Range<usize>, Value)> = Vec::new();
@@ -286,7 +430,7 @@ fn check(name: &str, files: &[(String, String, String)]) -> Counts {
         let got = nav.request("textDocument/definition", nav.at(f, range.start));
         assert_eq!(got, want, "{name}: definition at {} {range:?}", files[f].0);
     }
-    // 3. References at a defining name are the occurrences whose definition
+    // 4. References at a defining name are the occurrences whose definition
     //    includes it, and with includeDeclaration the defining name too;
     //    document highlights are those of its document with it.
     for (loc, (tf, start, uses)) in &inverse {
@@ -346,6 +490,76 @@ fn definition_agrees_with_bind_and_references_invert_it() {
     let uses: usize = counts.iter().map(|c| c.uses).sum();
     let typed: usize = counts.iter().map(|c| c.typed).sum();
     let targets: usize = counts.iter().map(|c| c.targets).sum();
-    // The inputs exercise what typing decides as well as what binding does.
-    assert!(uses > 80_000 && typed > 8_000 && targets > 18_000, "{uses} {typed} {targets}");
+    let vias: usize = counts.iter().map(|c| c.vias).sum();
+    let checked: usize = counts.iter().map(|c| c.checked).sum();
+    let defaults: usize = counts.iter().map(|c| c.defaults).sum();
+    let external: usize = counts.iter().map(|c| c.external).sum();
+    let unchosen: usize = counts.iter().map(|c| c.unchosen).sum();
+    let missing: Vec<&String> = counts.iter().flat_map(|c| &c.missing).collect();
+    let wrong: Vec<&String> = counts.iter().flat_map(|c| &c.wrong).collect();
+    let mut allowed: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for c in &counts {
+        for (class, what) in &c.allowed {
+            allowed.entry(class).or_default().push(what);
+        }
+    }
+    // Every overload typing chose has an occurrence that denotes it, but for
+    // the classes the specification lists (SV2.2): a name that denotes an
+    // alias navigates to the alias, where typing went through the
+    // subprogram it aliases.
+    assert!(missing.is_empty(), "{} chosen overloads without an occurrence: {missing:#?}", missing.len());
+    assert!(wrong.is_empty(), "{} occurrences against typing: {wrong:#?}", wrong.len());
+    let classes: Vec<&str> = allowed.keys().copied().collect();
+    assert_eq!(classes, ["alias"], "{allowed:#?}");
+    let aliases = allowed["alias"].len();
+    assert!(
+        uses > 80_000
+            && typed > 9_000
+            && targets > 18_000
+            && vias > 25_000
+            && checked > 25_000
+            && defaults > 100
+            && external > 0
+            && aliases < 100,
+        "uses {uses} typed {typed} targets {targets} vias {vias} checked {checked} \
+         defaults {defaults} external {external} unchosen {unchosen} aliases {aliases}"
+    );
+    eprintln!(
+        "uses {uses} typed {typed} targets {targets} vias {vias} checked {checked} \
+         defaults {defaults} external {external} unchosen {unchosen} aliases {aliases}"
+    );
+}
+
+/// The range and the overload of a line of `downto exprs` that names what
+/// typing chose after `via`; not a condition operator's line.
+fn via_of(line: &str) -> Option<(std::ops::Range<usize>, String)> {
+    let line = line.trim_start();
+    let (range, rest) = line.split_once(' ')?;
+    let (start, end) = range.split_once("..")?;
+    let (_, what) = rest.rsplit_once(" : ")?;
+    if what.starts_with("condition via ") {
+        return None;
+    }
+    let (_, via) = what.split_once(" via ")?;
+    Some((start.parse().ok()?..end.parse().ok()?, via.to_owned()))
+}
+
+/// Whether an alias whose name with a signature denotes `aliased` denotes
+/// what typing chose: the same overload, or, for an alias of an operation
+/// of a generic type seen through an instance, the operation of the same
+/// designator of the actual (LRM 6.5.3).
+fn aliases(session: &downto::api::Session, aliased: Target, chose: &Target) -> bool {
+    let aliased = aliased.plain();
+    if aliased == *chose {
+        return true;
+    }
+    let (Target::Implicit(downto::ty::Ty::Decl(k), _), Target::Implicit(..)) = (&aliased, chose) else {
+        return false;
+    };
+    let generic = session.describe_target(&Target::Def(Def::Decl(k.clone())), "");
+    let designator = |t: &Target| {
+        let text = session.overload_text(t)?;
+        Some(text.strip_prefix("implicit ")?.split_once(" [")?.0.to_owned())
+    };
+    generic.ends_with("@generic-type") && designator(&aliased).is_some() && designator(&aliased) == designator(chose)
 }

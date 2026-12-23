@@ -89,19 +89,68 @@ impl Server {
 
     /// The occurrence at a request's position: the name whose range holds
     /// the byte, or else the name that ends there, as when the cursor
-    /// follows a name.
+    /// follows a name. In a file named in several libraries it denotes what
+    /// it denotes in any of them.
     fn occurrence(&self, p: &Value) -> Result<Option<(FileId, api::Occurrence)>, ()> {
         let Some((ids, byte)) = self.at(p)? else {
             return Ok(None);
         };
-        let id = ids[0];
-        let Some(marks) = self.session.marks(id) else {
-            return Ok(None);
-        };
-        let found = marks
-            .at(byte)
-            .or_else(|| byte.checked_sub(1).and_then(|b| marks.at(b)));
-        Ok(found.map(|o| (id, o.clone())))
+        let mut found: Option<api::Occurrence> = None;
+        for &id in &ids {
+            let Some(marks) = self.session.marks(id) else {
+                continue;
+            };
+            let Some(o) = marks
+                .at(byte)
+                .or_else(|| byte.checked_sub(1).and_then(|b| marks.at(b)))
+            else {
+                continue;
+            };
+            match &mut found {
+                None => found = Some(o.clone()),
+                Some(f) if f.range == o.range => {
+                    for t in &o.targets {
+                        if !f.targets.contains(t) {
+                            f.targets.push(t.clone());
+                        }
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(found.map(|o| (ids[0], o)))
+    }
+
+    /// The targets with those they are in the other libraries of a file
+    /// named in several: the declarations whose defining names lie where
+    /// theirs do, so that references find the uses through every library.
+    fn with_copies(&self, targets: &[Target]) -> Vec<Target> {
+        let mut out = targets.to_vec();
+        for t in targets {
+            let Some(span) = self.session.target_span(t) else {
+                continue;
+            };
+            let Some(ids) = self
+                .files
+                .get(&span.source)
+                .and_then(|f| self.keys.get(&f.key))
+            else {
+                continue;
+            };
+            for &id in ids.iter().filter(|&&id| id != span.source) {
+                let Some(marks) = self.session.marks(id) else {
+                    continue;
+                };
+                if let Some(o) = marks.at(span.range.start).filter(|o| o.range == span.range) {
+                    for c in &o.targets {
+                        if !out.contains(c) {
+                            out.push(c.clone());
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The location of a target's defining name in a file of the session;
@@ -117,7 +166,8 @@ impl Server {
             return Some(Value::Null);
         };
         let mut found: Vec<Value> = o.targets.iter().filter_map(|t| self.location(t)).collect();
-        found.dedup();
+        let mut seen = BTreeSet::new();
+        found.retain(|v| seen.insert(v.to_string()));
         Some(match found.len() {
             0 => Value::Null,
             1 => found.pop().unwrap_or(Value::Null),
@@ -132,8 +182,9 @@ impl Server {
         let Some((_, o)) = self.occurrence(p).ok()? else {
             return Some(Value::Null);
         };
+        let targets = self.with_copies(&o.targets);
         let mut files: BTreeSet<FileId> = BTreeSet::new();
-        for t in &o.targets {
+        for t in &targets {
             files.extend(self.refs.get(t).into_iter().flatten());
         }
         let mut found: Vec<(String, usize, Value)> = Vec::new();
@@ -142,8 +193,7 @@ impl Server {
                 continue;
             };
             for m in &marks.occurrences {
-                if (declarations || !m.declaration)
-                    && m.targets.iter().any(|t| o.targets.contains(t))
+                if (declarations || !m.declaration) && m.targets.iter().any(|t| targets.contains(t))
                 {
                     let range = self.range(file, &m.range);
                     found.push((
@@ -167,10 +217,11 @@ impl Server {
         };
         let file = &self.files[&id];
         let marks = self.session.marks(id)?;
+        let targets = self.with_copies(&o.targets);
         let list: Vec<Value> = marks
             .occurrences
             .iter()
-            .filter(|m| m.targets.iter().any(|t| o.targets.contains(t)))
+            .filter(|m| m.targets.iter().any(|t| targets.contains(t)))
             .map(|m| json!({"range":self.range(file, &m.range),"kind":1}))
             .collect();
         Some(Value::Array(list))
