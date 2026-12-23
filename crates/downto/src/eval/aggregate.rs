@@ -144,7 +144,7 @@ impl Ev<'_> {
         let n = r.fields.len();
         let mut values: Vec<Option<Value>> = vec![None; n];
         let mut next = 0usize;
-        for a in list {
+        for (ai, a) in list.iter().enumerate() {
             let targets: Vec<usize> = match &a.choices {
                 None => {
                     next += 1;
@@ -176,7 +176,12 @@ impl Ev<'_> {
                     return Err(Stop::NotStatic(Why::Typing));
                 };
                 let sub = sub.clone();
-                let v = self.expr_in(a.value, Some(&sub))?;
+                let v = match self.expr_in(a.value, Some(&sub)) {
+                    Ok(v) => v,
+                    Err(s) => {
+                        return Err(self.probe_rest(s, list[ai + 1..].iter().map(|a| a.value)));
+                    }
+                };
                 // Each element belongs to the subtype of its element.
                 let v = self.conform(a.value, v, &sub)?;
                 values[i] = Some(v);
@@ -223,7 +228,8 @@ impl Ev<'_> {
         // The direction a range choice with a value of the aggregate type
         // gives, without a context (LRM 9.3.3.3).
         let mut run_dir: Option<Dir> = None;
-        for assoc in list {
+        for (ai, assoc) in list.iter().enumerate() {
+            let rest = || list[ai + 1..].iter().map(|a| a.value);
             if let Some(choices) = &assoc.choices
                 && matches!(choices.as_slice(), [Choice::Others])
             {
@@ -233,7 +239,10 @@ impl Ev<'_> {
             let whole = last && n == 1 && self.fact(assoc.value).is_some_and(|t| t.ty == *ty);
             let part = if last {
                 if whole {
-                    let v = self.expr_in(assoc.value, None)?;
+                    let v = match self.expr_in(assoc.value, None) {
+                        Ok(v) => v,
+                        Err(s) => return Err(self.probe_rest(s, rest())),
+                    };
                     let Value::Array(x) = v else {
                         return Err(Stop::NotStatic(Why::Typing));
                     };
@@ -243,10 +252,17 @@ impl Ev<'_> {
                     }
                     Part::Run(items)
                 } else {
-                    Part::Each(one(a, self.element_of(assoc.value, &a.element)?))
+                    match self.element_of(assoc.value, &a.element) {
+                        Ok(v) => Part::Each(one(a, v)),
+                        Err(s) => return Err(self.probe_rest(s, rest())),
+                    }
                 }
             } else {
-                let (dims, items) = self.subaggregate(assoc.value, ty, a, dim + 1, inner_ctx)?;
+                let (dims, items) = match self.subaggregate(assoc.value, ty, a, dim + 1, inner_ctx)
+                {
+                    Ok(x) => x,
+                    Err(s) => return Err(self.probe_rest(s, rest())),
+                };
                 self.same_bounds(assoc.value, &mut inner, dims)?;
                 Part::Each(items)
             };

@@ -51,6 +51,12 @@ pub mod code {
     pub const ERROR_REPORT: &str = "DT0412";
     /// A call of a subprogram whose body is certainly not elaborated yet.
     pub const EARLY: &str = "DT0413";
+    /// A warning: while library packages are elaborated, a read of a
+    /// deferred constant before the package body that holds its full
+    /// declaration, on a cycle of package bodies, where that body gives the
+    /// value; the result is not defined, so the read has no value (LRM
+    /// 4.8, 14.2).
+    pub const DEFERRED_EARLY: &str = "DT0468";
     /// An index of an array aggregate given by no choice or by more than
     /// one.
     pub const COVERAGE: &str = "DT0414";

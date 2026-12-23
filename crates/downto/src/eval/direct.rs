@@ -328,6 +328,13 @@ pub(crate) struct Ev<'a> {
     /// the name that reads it, and the place.
     pub(super) watch: Option<Rc<std::cell::RefCell<crate::base::FastSet<DeclKey>>>>,
     pub(super) alias_reads: Vec<(DeclKey, Arena, ExprId, u32)>,
+    /// While library packages are elaborated, the progress of their
+    /// elaboration (LRM 14.2).
+    pub(super) library: Option<Rc<super::env::Library>>,
+    /// While library packages are elaborated, the declarations of this
+    /// arena evaluated since the last mark, so that an evaluation that
+    /// waits for another part can be undone.
+    journal: Vec<u32>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -374,6 +381,8 @@ impl<'a> Ev<'a> {
             place: 0,
             watch: None,
             alias_reads: Vec::new(),
+            library: None,
+            journal: Vec::new(),
         }
     }
 
@@ -384,6 +393,7 @@ impl<'a> Ev<'a> {
     /// Replace the environment of an instance being elaborated. What was
     /// learnt of types under the previous one is forgotten.
     pub(super) fn replace_env(&mut self, env: Option<Rc<super::env::Env>>) {
+        self.library = env.as_ref().and_then(|e| e.library());
         self.env = env;
         self.types.clear();
         self.recent.clear();
@@ -577,6 +587,33 @@ impl<'a> Ev<'a> {
         if let Some(v) = self.env.as_ref().and_then(|e| e.decl(key)) {
             return v.clone();
         }
+        let Some(library) = self.library.clone() else {
+            return self.decl_val_here(key);
+        };
+        library.accesses.set(library.accesses.get() + 1);
+        if let Some(v) = library.live.borrow().get(key) {
+            return v.clone();
+        }
+        let v = self.decl_val_here(key);
+        // While library packages are elaborated, a value only the
+        // elaboration of another part gives makes that part needed (LRM
+        // 14.2), as does one static evaluation could not give, as on a
+        // cycle of the units; the access fails when it closes a cycle.
+        if super::left_to_elaboration(&v)
+            && let Some(u) = library_unit(key)
+        {
+            library.access(
+                u,
+                super::env::NeedKind::Decl,
+                super::env::Target::Decl(key.clone()),
+            );
+        }
+        v
+    }
+
+    /// The value of declaration `key` apart from the environment and the
+    /// values of library packages elaborated so far.
+    fn decl_val_here(&mut self, key: &DeclKey) -> DeclVal {
         // A declaration of an instance, or of the uninstantiated unit of
         // the instance the code being evaluated belongs to (LRM 4.4, 4.9).
         if key.instance.is_some() || self.inst.cur != 0 {
@@ -620,14 +657,84 @@ impl<'a> Ev<'a> {
                 if values.global_subtypes.get(d.0 as usize) == Some(&true) {
                     self.global = true;
                 }
-                values
+                let v = values
                     .decls
                     .get(d.0 as usize)
                     .cloned()
-                    .unwrap_or(DeclVal::Deferred(Why::Typing))
+                    .unwrap_or(DeclVal::Deferred(Why::Typing));
+                // During elaboration a deferred constant of a library
+                // package has the value of its full declaration, which the
+                // package body elaborated before any block that uses the
+                // package (LRM 4.8, 14.2).
+                if matches!(v, DeclVal::Deferred(Why::DeferredConstant))
+                    && self.env.is_some()
+                    && let Some((body, full)) =
+                        super::deferred_full_query(self.db, self.project, key.clone())
+                {
+                    let values = super::arena_values(self.db, self.project, body);
+                    if values.global_subtypes.get(full.0 as usize) == Some(&true) {
+                        self.global = true;
+                    }
+                    return values.decls.get(full.0 as usize).cloned().unwrap_or(v);
+                }
+                v
             }
             None => DeclVal::Deferred(Why::Typing),
         }
+    }
+
+    /// After `stop` ended the evaluation of an operand, the operands
+    /// `rest` beside it, which would be evaluated whatever its value: while
+    /// the declaration being elaborated waits for library parts, they are
+    /// evaluated too, to find every part it needs in one evaluation.
+    pub(super) fn probe_rest(
+        &mut self,
+        stop: Stop,
+        rest: impl IntoIterator<Item = ExprId>,
+    ) -> Stop {
+        if self.library.as_ref().is_some_and(|l| l.probing()) {
+            for x in rest {
+                let _ = self.expr_in(x, None);
+            }
+        }
+        stop
+    }
+
+    /// Where the evaluation of the next declaration starts, for
+    /// [`Self::rollback`] to undo it.
+    pub(crate) fn checkpoint(&mut self) -> Mark {
+        self.journal.clear();
+        Mark {
+            issues: self.issues.len(),
+            effects: self.effects.len(),
+            externals: self.externals.len(),
+            alias_reads: self.alias_reads.len(),
+        }
+    }
+
+    /// Undo what was evaluated since `mark`, as for a declaration of a
+    /// library package that waits for another part to be elaborated
+    /// first: the declarations evaluated are evaluated again, and what was
+    /// learnt meanwhile of types, parameters and designated subtypes, which
+    /// may have read values that part gives, is forgotten.
+    pub(crate) fn rollback(&mut self, mark: Mark) {
+        self.issues.truncate(mark.issues);
+        self.effects.truncate(mark.effects);
+        self.externals.truncate(mark.externals);
+        self.alias_reads.truncate(mark.alias_reads);
+        for d in self.journal.drain(..) {
+            let i = d as usize;
+            if let Own::Lazy(slots) = &mut self.own {
+                slots[i] = Slot::Todo;
+            }
+            if let Some(g) = self.global_subtypes.get_mut(i) {
+                *g = false;
+            }
+        }
+        self.types.clear();
+        self.recent.clear();
+        self.inst.types.clear();
+        self.run.forget();
     }
 
     /// The evaluated declaration `d` of this arena.
@@ -674,6 +781,9 @@ impl<'a> Ev<'a> {
         debug_assert!(!holds_object(&v), "a kept value holds an object: {v:?}");
         if let Own::Lazy(slots) = &mut self.own {
             slots[i] = Slot::Done(v.clone());
+            if self.library.is_some() {
+                self.journal.push(d.0);
+            }
         }
         v
     }
@@ -1592,6 +1702,51 @@ impl<'a> Ev<'a> {
         }
     }
 
+    /// While library packages are elaborated, a read of deferred constant
+    /// `key` whose value only the elaboration of the package body that
+    /// holds its full declaration gives, before that body is elaborated:
+    /// None when the read may go on; otherwise it has no value, and when
+    /// it closes a cycle of parts that wait for each other it is reported,
+    /// as the result is not defined (LRM 4.8, 14.2).
+    fn early_deferred(&self, key: &DeclKey) -> Option<Option<Fault>> {
+        let library = self.library.as_ref()?;
+        if key.instance.is_some() || library.live.borrow().contains_key(key) {
+            return None;
+        }
+        let (body, full) = super::deferred_full_query(self.db, self.project, key.clone())?;
+        let values = super::arena_values(self.db, self.project, body);
+        let v = values.decls.get(full.0 as usize)?;
+        if !(super::waits_for_object(v) || super::needs_elaboration(v)) {
+            return None;
+        }
+        let (f, a, k) = crate::infer::split(body);
+        let full = crate::resolve::table_query(self.db, f, a, k)
+            .key(full)?
+            .clone();
+        match library.access(
+            body.unit(),
+            super::env::NeedKind::Deferred,
+            super::env::Target::Decl(full),
+        ) {
+            super::env::Access::Free => return None,
+            super::env::Access::Need | super::env::Access::Silent => return Some(None),
+            super::env::Access::Report => {}
+        }
+        let package = crate::resolve::unit_id(self.db, key.arena.unit())
+            .map_or_else(|| "?".to_string(), |id| id.primary.to_string());
+        Some(Some(Fault::new(
+            code::DEFERRED_EARLY,
+            format!(
+                "the deferred constant {} is read before its full declaration, in the body of \
+                 package {package}, is elaborated: the elaboration of that body waits, before \
+                 it reaches the full declaration, for the part that reads it, so the parts wait \
+                 for each other, the result is not defined and the read has no value (LRM 4.8, \
+                 14.2)",
+                key.name
+            ),
+        )))
+    }
+
     fn name(&mut self, e: ExprId, t: &Typed) -> R<Value> {
         if let Via::Overload(o) = &t.via {
             return match o {
@@ -1646,6 +1801,15 @@ impl<'a> Ev<'a> {
             return Err(Stop::NotStatic(Why::Typing));
         };
         self.note_alias(&k, e);
+        if self.library.is_some()
+            && let Some(f) = self.early_deferred(&k)
+        {
+            // The result is not defined (LRM 4.8): the read has no value.
+            if let Some(f) = f {
+                self.report(Some(super::Loc::Expr(e)), f, super::Severity::Warning);
+            }
+            return Err(Stop::NotStatic(Why::Order));
+        }
         match self.decl_val(&k) {
             DeclVal::Unit(u) => {
                 if let DeclTy::Unit(ut) = ty::decl_type(self.db, self.project, &k) {
@@ -1863,7 +2027,13 @@ impl<'a> Ev<'a> {
 
     fn apply_binary(&mut self, e: ExprId, sig: &OpSig, lhs: ExprId, rhs: ExprId) -> R<Value> {
         let name = sig.name.as_str();
-        let l = self.expr_in(lhs, None)?;
+        let l = match self.expr_in(lhs, None) {
+            Ok(l) => l,
+            // The right operand of a short-circuit operation may not be
+            // evaluated (LRM 9.2.1); that of any other one is.
+            Err(s) if logic_op(name).is_none() => return Err(self.probe_rest(s, [rhs])),
+            Err(s) => return Err(s),
+        };
         // The short-circuit operations of BIT and BOOLEAN (LRM 9.2.1).
         if let (Some(op), Value::Int(a)) = (logic_op(name), &l)
             && let Some(r) = ops::short_circuit(op, *a == 1)
@@ -3308,6 +3478,29 @@ pub(super) fn elements(v: &Value) -> u64 {
         Value::Array(_) | Value::Record(_) => super::store::scalars(v),
         _ => 0,
     }
+}
+
+/// The design unit whose elaboration elaborates declaration `key`: its
+/// own, or that of the package instance it is seen through.
+fn library_unit(key: &DeclKey) -> Option<crate::index::UnitSource> {
+    match &key.instance {
+        Some(i) => match &i.container {
+            crate::resolve::Container::Decl(k) => library_unit(k),
+            _ => None,
+        },
+        None => match key.arena {
+            Arena::Unit(u) => Some(u),
+            Arena::Body(_) => None,
+        },
+    }
+}
+
+/// Where the evaluation of a declaration started; see [`Ev::checkpoint`].
+pub(crate) struct Mark {
+    issues: usize,
+    effects: usize,
+    externals: usize,
+    alias_reads: usize,
 }
 
 #[cfg(test)]

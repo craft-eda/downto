@@ -1,14 +1,14 @@
 -- A library package is elaborated at the start of the first block that uses
 -- it, before the header of that block (LRM 14.2): used first by an instance
 -- after the one whose generic its constant names, the package reads the
--- generic in order. The constant has no value in the hierarchy, as the
--- values of a library package are those of its own evaluation.
+-- generic in order, and the generic default that reads the constant has
+-- the value of the generic.
 -- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   first: work.leaf(a)
 -- CHECK-NEXT:     generic g : integer = 3
 -- CHECK-NEXT:   second: work.user(a)
--- CHECK-NEXT:     generic u : ?
+-- CHECK-NEXT:     generic u : integer = 3
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package pk is

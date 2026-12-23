@@ -41,6 +41,8 @@ pub(super) struct Walk<'a> {
     pub(super) inputs: FastMap<Arc<str>, Arc<super::external::ExtIn>>,
     /// The object aliases of signals that library packages declare.
     pub(super) lib_aliases: Arc<[super::external::LibraryAlias]>,
+    /// The values elaboration gave the declarations of library packages.
+    pub(super) lib_values: crate::eval::LibValues,
     /// Every region of the hierarchy by path, for binding external names.
     pub(super) index: super::external::Index,
     root_name: Option<Name>,
@@ -187,6 +189,7 @@ impl<'a> Walk<'a> {
             first_withheld_path: String::new(),
             inputs: FastMap::default(),
             lib_aliases: Arc::from(Vec::new()),
+            lib_values: Default::default(),
             index: super::external::Index::new(!*crate::eval::project_externals_query(db, project)),
             root_name: None,
         }
@@ -268,6 +271,10 @@ impl<'a> Walk<'a> {
                 .map(|(_, a, e, b)| ((*a, *e), b.clone()))
                 .collect();
             env.ext = Some(Rc::new(map));
+        }
+        // A default of the root may read a library package (LRM 14.2).
+        if !self.lib_values.is_empty() {
+            env.lib = Some(self.lib_values.map.clone());
         }
         let mut ev = Ev::elaborating(
             self.db,
@@ -420,9 +427,10 @@ impl<'a> Walk<'a> {
                 header.ext = Some(i);
             }
             // The aliases library packages declare, which any unit may name.
-            if !self.lib_aliases.is_empty() {
+            if !self.lib_aliases.is_empty() || !self.lib_values.is_empty() {
                 let mut e = header.ext.as_deref().cloned().unwrap_or_default();
                 e.aliases = self.lib_aliases.clone();
+                e.lib = self.lib_values.clone();
                 header.ext = Some(Arc::new(e));
             }
             let b: Arc<Block> = elab_block_query(
