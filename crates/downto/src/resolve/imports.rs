@@ -54,7 +54,8 @@ pub fn exports_query(db: &dyn Db, project: Project, c: Container) -> Arc<Exports
     Arc::new(compute_exports(db, project, &c).unwrap_or_default())
 }
 
-fn exports_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _c: Container) -> Arc<Exports> {
+fn exports_cycle(db: &dyn Db, _id: salsa::Id, _project: Project, _c: Container) -> Arc<Exports> {
+    db.note_execution("binding cycle");
     Arc::default()
 }
 
@@ -94,13 +95,14 @@ pub fn exported_query(
 }
 
 fn exported_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _c: Container,
     _item: Option<Name>,
     _name: Name,
 ) -> Arc<[Def]> {
+    db.note_execution("binding cycle");
     Arc::from([])
 }
 
@@ -135,11 +137,12 @@ pub fn export_source_query(db: &dyn Db, project: Project, c: Container) -> Expor
 }
 
 fn export_source_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _c: Container,
 ) -> ExportSource {
+    db.note_execution("binding cycle");
     ExportSource::Nothing
 }
 
@@ -623,12 +626,13 @@ pub fn region_imports_query(
 }
 
 fn imports_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _upto: u32,
 ) -> Arc<RegionImports> {
+    db.note_execution("binding cycle");
     Arc::default()
 }
 

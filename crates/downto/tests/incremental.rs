@@ -61,6 +61,11 @@ enum Decl {
     Alias(String, String),
     /// A use clause of a declarative part (second generator).
     Use(String),
+    /// A nested package (second generator).
+    Nested(String, Vec<Decl>),
+    /// A package instantiation with an optional actual for its generic
+    /// `k` (second generator).
+    Inst(String, String, Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -68,12 +73,19 @@ struct Pkg {
     name: String,
     uses: Vec<String>,
     decls: Vec<Decl>,
+    /// Declares the generic `k` (second generator).
+    generic: bool,
 }
+
+/// A context declaration of the second generator: its file slot, name
+/// and clauses, each a use clause name or `context L.C`.
+type Ctx = (usize, String, Vec<String>);
 
 #[derive(Clone, Debug)]
 struct Model {
     /// Per file slot: library, packages, whether the entity lives there.
     files: Vec<(String, Vec<Pkg>, bool)>,
+    contexts: Vec<Ctx>,
     ent_uses: Vec<String>,
     ent_decls: Vec<Decl>,
     refs: Vec<String>,
@@ -86,6 +98,11 @@ const NAMES: &[&str] = &[
 const TYPES: &[&str] = &["integer", "boolean", "t", "u", "natural", "bit"];
 
 fn rand_name(r: &mut Rng) -> String {
+    // The second generator also declares names of packages, which then
+    // hide the packages from their declarations on.
+    if r.wide && r.chance(10) {
+        return format!("p{}", r.below(5));
+    }
     let n = NAMES[r.below(NAMES.len())];
     if r.chance(3) {
         format!("{n}{}", r.below(3))
@@ -127,27 +144,85 @@ fn rand_decl(r: &mut Rng) -> Decl {
     }
 }
 
-/// A declaration of the second generator naming a package: an alias, a
-/// subtype or a use clause whose name selects from a package through its
-/// library or by its simple name, possibly its own package.
-fn naming_decl(r: &mut Rng) -> Decl {
+/// A name of the second generator denoting a package: through its library,
+/// by its simple name, or as `q0` or `q1`, which aliases of packages,
+/// nested packages and instances declare, so that its first segment may
+/// be made visible from another package.
+fn naming_prefix(r: &mut Rng) -> String {
     let package = format!("p{}", r.below(5));
-    let prefix = match r.below(4) {
+    match r.below(5) {
         0 => format!("work.{package}"),
         1 => format!("lib2.{package}"),
+        2 => format!("q{}", r.below(2)),
         _ => package,
-    };
-    match r.below(3) {
+    }
+}
+
+/// A declaration of the second generator naming a package: an alias, a
+/// subtype or a use clause whose name selects from a package, possibly its
+/// own; an alias of a package; a nested package; or an instantiation,
+/// possibly with a generic actual selected from another package.
+fn naming_decl(r: &mut Rng) -> Decl {
+    let prefix = naming_prefix(r);
+    let q = format!("q{}", r.below(2));
+    match r.below(6) {
         0 => Decl::Use(if r.chance(3) {
             format!("{prefix}.all")
         } else {
             format!("{prefix}.{}", rand_name(r))
         }),
         1 => Decl::Alias(rand_name(r), format!("{prefix}.{}", rand_name(r))),
-        _ => Decl::Sub(
+        2 => Decl::Sub(
             rand_name(r),
             format!("{prefix}.{}", ["t", "u", "color", "t2"][r.below(4)]),
         ),
+        3 => Decl::Alias(q, prefix),
+        4 => Decl::Nested(
+            q,
+            (0..r.below(3))
+                .map(|_| match rand_decl(r) {
+                    Decl::Func(n, t) => Decl::Const(n, t, "0".into()),
+                    Decl::Nested(n, _) => Decl::Const(n, "integer".into(), "0".into()),
+                    d => d,
+                })
+                .collect(),
+        ),
+        _ => {
+            let actual = r
+                .chance(2)
+                .then(|| format!("{}.{}", naming_prefix(r), rand_name(r)));
+            Decl::Inst(q, prefix, actual)
+        }
+    }
+}
+
+/// A clause of a context declaration of the second generator.
+fn context_clause(r: &mut Rng) -> String {
+    let p = format!("p{}", r.below(5));
+    match r.below(5) {
+        0 => "lib2.all".into(),
+        1 => format!("lib2.{p}.all"),
+        2 => format!("lib2.{p}.{}", rand_name(r)),
+        3 => format!("lib2.{p}"),
+        _ => format!("context lib2.c{}", r.below(3)),
+    }
+}
+
+/// A context declaration of the second generator.
+fn rand_context(r: &mut Rng, files: usize) -> Ctx {
+    (
+        r.below(files),
+        format!("c{}", r.below(3)),
+        (0..1 + r.below(3)).map(|_| context_clause(r)).collect(),
+    )
+}
+
+/// `use NAME;`, or a context reference as written.
+fn clause(u: &str) -> String {
+    if u.starts_with("context ") {
+        format!("{u};\n")
+    } else {
+        format!("use {u};\n")
     }
 }
 
@@ -170,6 +245,19 @@ fn render_decl(d: &Decl, body: bool, out: &mut String) {
         )),
         Decl::Alias(n, o) => out.push_str(&format!("  alias {n} is {o};\n")),
         Decl::Use(u) => out.push_str(&format!("  use {u};\n")),
+        Decl::Nested(n, ds) => {
+            out.push_str(&format!("  package {n} is\n"));
+            for d in ds {
+                render_decl(d, false, out);
+            }
+            out.push_str("  end package;\n");
+        }
+        Decl::Inst(n, t, a) => match a {
+            Some(a) => out.push_str(&format!(
+                "  package {n} is new {t} generic map (k => {a});\n"
+            )),
+            None => out.push_str(&format!("  package {n} is new {t};\n")),
+        },
     }
 }
 
@@ -180,12 +268,22 @@ fn render(m: &Model) -> Texts {
     let mut out = Vec::new();
     for (i, (lib, pkgs, ent)) in m.files.iter().enumerate() {
         let mut s = String::new();
+        for (_, name, clauses) in m.contexts.iter().filter(|c| c.0 == i) {
+            s.push_str(&format!("context {name} is\n  library lib2;\n"));
+            for c in clauses {
+                s.push_str(&format!("  {}", clause(c)));
+            }
+            s.push_str("end context;\n");
+        }
         for p in pkgs {
             s.push_str("library lib2; library ieee;\n");
             for u in &p.uses {
-                s.push_str(&format!("use {u};\n"));
+                s.push_str(&clause(u));
             }
             s.push_str(&format!("package {} is\n", p.name));
+            if p.generic {
+                s.push_str("  generic (k : integer := 0);\n");
+            }
             for d in &p.decls {
                 render_decl(d, false, &mut s);
             }
@@ -203,7 +301,7 @@ fn render(m: &Model) -> Texts {
         if *ent {
             s.push_str("library lib2; library ieee;\n");
             for u in &m.ent_uses {
-                s.push_str(&format!("use {u};\n"));
+                s.push_str(&clause(u));
             }
             s.push_str("entity e is end entity;\narchitecture a of e is\n");
             for d in &m.ent_decls {
@@ -244,6 +342,9 @@ fn rand_use(r: &mut Rng, m: &Model) -> String {
         .iter()
         .flat_map(|(_, ps, _)| ps.iter().map(|p| p.name.clone()))
         .collect();
+    if r.wide && r.chance(6) {
+        return format!("context lib2.c{}", r.below(3));
+    }
     let lib = ["work", "lib2", "ieee"][r.below(3)];
     if lib == "ieee" {
         return "ieee.std_logic_1164.all".into();
@@ -266,6 +367,7 @@ fn rand_use(r: &mut Rng, m: &Model) -> String {
 fn initial(r: &mut Rng) -> Model {
     let mut m = Model {
         files: vec![],
+        contexts: vec![],
         ent_uses: vec![],
         ent_decls: vec![],
         refs: vec![],
@@ -280,6 +382,7 @@ fn initial(r: &mut Rng) -> Model {
                 name: format!("p{}", r.below(5)),
                 uses: vec![],
                 decls: (0..r.below(6)).map(|_| rand_decl(r)).collect(),
+                generic: r.wide && r.chance(4),
             });
         }
         m.files.push((lib.into(), pkgs, i == nf - 1));
@@ -298,7 +401,41 @@ fn initial(r: &mut Rng) -> Model {
     }
     m.ent_decls = (0..r.below(4)).map(|_| rand_decl(r)).collect();
     m.refs = (0..1 + r.below(6)).map(|_| rand_name(r)).collect();
+    if r.wide {
+        m.contexts = (0..r.below(3)).map(|_| rand_context(r, nf)).collect();
+    }
     m
+}
+
+/// An edit of the context declarations of the second generator: add or
+/// remove one, add or remove a clause, or move one to another file.
+fn edit_context(r: &mut Rng, m: &mut Model) -> String {
+    let nf = m.files.len();
+    if m.contexts.is_empty() || r.chance(4) {
+        let c = rand_context(r, nf);
+        m.contexts.push(c);
+        return "add context".into();
+    }
+    let i = r.below(m.contexts.len());
+    match r.below(4) {
+        0 => {
+            m.contexts.remove(i);
+            "remove context".into()
+        }
+        1 => {
+            let c = context_clause(r);
+            m.contexts[i].2.push(c);
+            "add context clause".into()
+        }
+        2 => {
+            m.contexts[i].2.pop();
+            "remove context clause".into()
+        }
+        _ => {
+            m.contexts[i].0 = r.below(nf);
+            "move context".into()
+        }
+    }
 }
 
 fn edit(r: &mut Rng, m: &mut Model) -> String {
@@ -306,6 +443,9 @@ fn edit(r: &mut Rng, m: &mut Model) -> String {
     let all_pk: Vec<(usize, usize)> = (0..nf)
         .flat_map(|f| (0..m.files[f].1.len()).map(move |p| (f, p)))
         .collect();
+    if r.wide && r.chance(6) {
+        return edit_context(r, m);
+    }
     match r.below(12) {
         0 if !all_pk.is_empty() => {
             let (f, p) = all_pk[r.below(all_pk.len())];
@@ -316,7 +456,12 @@ fn edit(r: &mut Rng, m: &mut Model) -> String {
             let i = r.below(ds.len());
             let nn = rand_name(r);
             match &mut ds[i] {
-                Decl::Const(n, ..) | Decl::Sub(n, _) | Decl::Alias(n, _) | Decl::Incomplete(n) => {
+                Decl::Const(n, ..)
+                | Decl::Sub(n, _)
+                | Decl::Alias(n, _)
+                | Decl::Incomplete(n)
+                | Decl::Nested(n, _)
+                | Decl::Inst(n, ..) => {
                     *n = nn.clone()
                 }
                 Decl::Enum(n, l) => {
@@ -423,6 +568,7 @@ fn edit(r: &mut Rng, m: &mut Model) -> String {
                     name: format!("p{}", r.below(5)),
                     uses: vec![],
                     decls: (0..r.below(4)).map(|_| rand_decl(r)).collect(),
+                    generic: r.wide && r.chance(4),
                 });
                 format!("add pkg {f}")
             } else {
@@ -446,8 +592,13 @@ fn edit(r: &mut Rng, m: &mut Model) -> String {
     }
 }
 
+/// The recoveries from query cycles that the cuts of name resolution and of
+/// instances in units that depend on themselves leave unreachable.
+const RECOVERIES: &[&str] = &["binding cycle", "instance info cycle", "instance static cycle"];
+
 /// Everything compared: the dumps and diagnostics of every stage, static
-/// classes included.
+/// classes included, and the number of [`RECOVERIES`] since the previous
+/// snapshot.
 fn snapshot(s: &Session) -> String {
     let b = s.resolve(false);
     let mut out = dump::bind(&b, None, true);
@@ -461,9 +612,34 @@ fn snapshot(s: &Session) -> String {
     let e = s.eval(false);
     out.push_str(&dump::eval(&e, None));
     out.push_str(&format!("{:?}\n", e.metrics.diagnostics));
+    let e = s.take_executions();
+    let recoveries: usize = RECOVERIES
+        .iter()
+        .map(|k| e.get(k).copied().unwrap_or(0))
+        .sum();
+    out.push_str(&format!("cycle recoveries: {recoveries}\n"));
     out
 }
 
+/// Whether a snapshot's session recovered from no query cycle that a cut
+/// should prevent ([`RECOVERIES`]) since the previous snapshot: their
+/// fallbacks are not a solution of the queries, so no input may need them.
+fn cycle_free(snapshot: &str) -> bool {
+    snapshot.ends_with("cycle recoveries: 0\n")
+}
+
+
+/// The first line where an incremental snapshot differs from a fresh one.
+fn difference(got: &str, want: &str) -> String {
+    let (mut g, mut w) = (got.lines(), want.lines());
+    loop {
+        match (g.next(), w.next()) {
+            (None, None) => return "equal; a cycle recovery".into(),
+            (a, b) if a != b => return format!("incremental: {a:?}\nfresh:       {b:?}"),
+            _ => {}
+        }
+    }
+}
 /// Bring a session holding `prev` to `now`, touching changed slots only.
 fn apply(s: &mut Session, prev: &[Option<(String, String)>], now: &[Option<(String, String)>]) {
     for (i, f) in now.iter().enumerate() {
@@ -505,7 +681,10 @@ fn sequences(wide: bool) -> Vec<String> {
         let mut s = Session::default();
         let mut prev = render(&m);
         apply(&mut s, &[], &prev);
-        let _ = snapshot(&s);
+        if !cycle_free(&snapshot(&s)) {
+            failures.push(format!("seed {seed}: a binding cycle at the start\nfiles: {prev:#?}"));
+            continue;
+        }
         let mut log = Vec::new();
         for step in 0..steps {
             log.push(edit(&mut r, &mut m));
@@ -517,9 +696,11 @@ fn sequences(wide: bool) -> Vec<String> {
                 let _ = s.resolve(false);
             }
             compared += 1;
-            if snapshot(&s) != fresh(&now) {
+            let (got, want) = (snapshot(&s), fresh(&now));
+            if got != want || !cycle_free(&got) || !cycle_free(&want) {
                 failures.push(format!(
-                    "seed {seed} step {step} after {log:?}\nfiles: {now:#?}"
+                    "seed {seed} step {step} after {log:?}\n{}\nfiles: {now:#?}",
+                    difference(&got, &want)
                 ));
                 break;
             }
@@ -583,7 +764,9 @@ fn edited_matches_fresh(before: &Texts, after: &Texts) {
     apply(&mut s, &[], before);
     let _ = snapshot(&s);
     apply(&mut s, before, after);
-    assert_eq!(snapshot(&s), fresh(after));
+    let (got, want) = (snapshot(&s), fresh(after));
+    assert!(cycle_free(&got) && cycle_free(&want), "{want}");
+    assert_eq!(got, want);
 }
 
 fn files(f0: &str, rest: &[(&str, &str)]) -> Texts {
@@ -656,7 +839,10 @@ fn package_using_itself_matches_fresh() {
     edited_matches_fresh(&before, &after);
 }
 
-/// Two packages whose aliases name each other through their library.
+/// Two packages whose aliases name each other through their library: the
+/// mutual dependence is reported once (DT0211), and the alias that names a
+/// package on the cycle denotes nothing, so the subprogram it is a homograph
+/// of is not reported as hidden by it (DT0214).
 #[test]
 fn aliases_naming_each_other_match_fresh() {
     let pa = "package pa is\n  alias g is work.pb.m;\n  function g(x : bit) return bit;\n  type n is (r, s);\nend package;\n";
@@ -669,10 +855,20 @@ fn aliases_naming_each_other_match_fresh() {
     edited_matches_fresh(&before, &after);
     let before = files(&client("use work.pa.all;\n"), &[("work", pa), ("work", pb)]);
     edited_matches_fresh(&before, &after);
+    let mut s = Session::default();
+    apply(&mut s, &[], &after);
+    let codes: Vec<_> = s.resolve(false).diagnostics.iter().map(|d| d.1.code).collect();
+    assert_eq!(
+        codes.iter().filter(|c| **c == "DT0211").count(),
+        1,
+        "{codes:?}"
+    );
+    assert!(!codes.contains(&"DT0214"), "{codes:?}");
 }
 
 /// The lit fixtures whose names, types, static classes or instances name
-/// each other or themselves, as texts in analysis order.
+/// each other or themselves, by their names or a cycle diagnostic they
+/// expect (DT0209, DT0210, DT0211), as texts in analysis order.
 fn cycle_fixtures() -> Vec<(String, Texts)> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
     let mut paths = Vec::new();
@@ -685,6 +881,9 @@ fn cycle_fixtures() -> Vec<(String, Texts)> {
             ["cycle", "circular", "each_other", "itself", "own_"]
                 .iter()
                 .any(|k| name.contains(k))
+                || std::fs::read_to_string(p).is_ok_and(|t| {
+                    ["DT0209", "DT0210", "DT0211"].iter().any(|c| t.contains(c))
+                })
         })
         .filter_map(|p| {
             let parts = common::edits::fixture_parts(&std::fs::read_to_string(&p).unwrap());
@@ -708,6 +907,7 @@ fn cycle_fixtures_answer_alike_in_any_order() {
     assert!(fixtures.len() >= 60, "{}", fixtures.len());
     for (name, texts) in &fixtures {
         let expected = fresh(texts);
+        assert!(cycle_free(&expected), "{name}: a binding cycle");
         let mut s = Session::default();
         apply(&mut s, &[], texts);
         let _ = s.eval(false);
@@ -720,9 +920,11 @@ fn cycle_fixtures_answer_alike_in_any_order() {
             without[i] = None;
             let mut s = Session::default();
             apply(&mut s, &[], texts);
-            let _ = snapshot(&s);
+            assert!(cycle_free(&snapshot(&s)), "{name}: a cycle recovery");
             apply(&mut s, texts, &without);
-            assert_eq!(snapshot(&s), fresh(&without), "{name}: file {i} removed");
+            let want = fresh(&without);
+            assert!(cycle_free(&want), "{name}: file {i} removed: a cycle recovery");
+            assert_eq!(snapshot(&s), want, "{name}: file {i} removed");
             apply(&mut s, &without, texts);
             assert_eq!(snapshot(&s), expected, "{name}: file {i} given back");
         }

@@ -293,13 +293,14 @@ pub(crate) fn name_chain(db: &dyn Db, project: Project, at: Frame, name: &Name) 
 }
 
 fn resolve_name_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _pos: Pos,
     _name: Name,
 ) -> Arc<Visible> {
+    db.note_execution("binding cycle");
     Arc::new(Visible {
         cycle: true,
         ..Visible::default()
@@ -325,7 +326,7 @@ pub fn text_name_query(
 }
 
 fn text_name_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
@@ -333,6 +334,7 @@ fn text_name_cycle(
     _outside: bool,
     _name: Name,
 ) -> Arc<Visible> {
+    db.note_execution("binding cycle");
     Arc::new(Visible {
         cycle: true,
         ..Visible::default()
@@ -461,11 +463,12 @@ pub fn alias_members_query(
 }
 
 fn alias_members_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _alias: DeclKey,
 ) -> Arc<BTreeMap<Name, Vec<Def>>> {
+    db.note_execution("binding cycle");
     Arc::default()
 }
 
@@ -780,12 +783,13 @@ pub fn alias_index_query(
 }
 
 fn alias_index_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _chunks: u32,
 ) -> Arc<BTreeMap<Name, Vec<(Pos, Def)>>> {
+    db.note_execution("binding cycle");
     Arc::default()
 }
 
@@ -1169,12 +1173,13 @@ pub fn providers_index_query(
 }
 
 fn providers_index_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _upto: u32,
 ) -> Arc<Providers> {
+    db.note_execution("binding cycle");
     Arc::default()
 }
 
@@ -1205,24 +1210,26 @@ pub fn providers_query(
 }
 
 fn providers_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _upto: u32,
     _name: Name,
 ) -> Arc<[u32]> {
+    db.note_execution("binding cycle");
     Arc::from([])
 }
 
 fn imported_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _upto: u32,
     _name: Name,
 ) -> Arc<Imported> {
+    db.note_execution("binding cycle");
     Arc::default()
 }
 
@@ -1741,11 +1748,12 @@ pub(crate) fn base_of(db: &dyn Db, project: Project, mut def: Def) -> Def {
 }
 
 fn subtype_mark_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _file: crate::db::SourceFile,
     _key: DeclKey,
 ) -> Option<Def> {
+    db.note_execution("binding cycle");
     None
 }
