@@ -5,12 +5,12 @@
 -- stands (LRM 14.4, 14.5), so such a name may denote objects of instances
 -- and blocks before it but not after it. Of two blocks naming each other's
 -- constants, the first is reported, and a constant that names itself is
--- not elaborated where it is read. An alias declares a name only, and a
--- process reads its signals during simulation, so both may name objects
--- elaborated later.
+-- not elaborated where it is read. A name read too early gets no value.
+-- An alias declares a name only, and a process reads its signals during
+-- simulation, so both may name objects elaborated later.
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
--- CHECK-NEXT:   constant early : integer = 1
+-- CHECK-NEXT:   constant early : ?
 -- CHECK-NEXT:   constant itself : ?
 -- CHECK-NEXT:   external constant .top.later.g : integer -> :top:later:g
 -- CHECK-NEXT:   external signal .top.later.s : bit -> :top:later:s
@@ -22,13 +22,13 @@
 -- CHECK-NEXT:   external signal .top.before.s : bit -> :top:before:s
 -- CHECK-NEXT:   first: block
 -- CHECK-NEXT:     constant mine : integer = 1
--- CHECK-NEXT:     constant theirs : integer = 1
+-- CHECK-NEXT:     constant theirs : ?
 -- CHECK-NEXT:     external constant .top.second.mine : integer -> :top:second:mine
 -- CHECK-NEXT:   second: block
 -- CHECK-NEXT:     constant mine : integer = 1
 -- CHECK-NEXT:     external constant .top.first.mine : integer -> :top:first:mine
 -- CHECK-NEXT:   before: work.leaf(a)
--- CHECK-NEXT:     generic g : integer = 1
+-- CHECK-NEXT:     generic g : ?
 -- CHECK-NEXT:     port d : in bit
 -- CHECK-NEXT:     signal s : bit
 -- CHECK-NEXT:   later: work.leaf(a)

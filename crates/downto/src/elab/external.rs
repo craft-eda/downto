@@ -61,8 +61,11 @@ pub struct Obj {
     pub sub: Option<Sub>,
     /// The value of a constant, or why it is not known.
     pub value: Option<Result<Const, Stop>>,
-    /// Its place in the order of elaboration of the instance.
+    /// Its place in the order of elaboration of the instance: the
+    /// declaration or statement, and within a header the generic or port
+    /// (LRM 14.3.2, 14.3.3), or 0.
     pub tick: u32,
+    pub place: u32,
 }
 
 /// How an external name is met during the elaboration of its instance.
@@ -73,9 +76,8 @@ pub enum Role {
     /// Elaboration needs the object, but not its value: an alias, a
     /// sensitivity list, the target of a driver.
     Bind,
-    /// Read as a primary of an expression evaluated during elaboration,
-    /// or an actual of a port map: the object must be elaborated already
-    /// (LRM 14.2).
+    /// Read during elaboration, or associated as a port actual: each such
+    /// read is an [`ExtRead`].
     Read,
 }
 
@@ -92,13 +94,39 @@ pub struct ExtUse {
     pub arena: Arena,
     pub expr: ExprId,
     pub role: Role,
-    /// Where in the order of elaboration of the instance it is read.
-    pub tick: u32,
     /// The value and type of the index of each pathname element that has
     /// one, by element.
     pub index: Vec<Option<Result<IndexValue, Stop>>>,
     /// The subtype of its subtype indication.
     pub view: Result<Sub, Stop>,
+}
+
+/// Where an external name is read during elaboration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ReadKind {
+    /// In a declaration, a header or a statement of a concurrent region,
+    /// or in a subprogram called there.
+    #[default]
+    Elab,
+    /// In the declarative part of a process (LRM 14.5.5).
+    Process,
+}
+
+/// One read, during elaboration, of an external name or of an alias of
+/// one (LRM 14.2): the object must be elaborated already.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExtRead {
+    /// The name, by its index in the instance's names.
+    pub name: usize,
+    /// Its place in the order of elaboration of the instance.
+    pub tick: u32,
+    pub place: u32,
+    /// The name that reads: the external name, or a name of an alias.
+    pub arena: Arena,
+    pub at: crate::eval::Loc,
+    /// The alias read, if it is one.
+    pub alias: Option<Name>,
+    pub kind: ReadKind,
 }
 
 /// A driver that a process of one instance has, through an external
@@ -316,9 +344,15 @@ pub(super) struct Rec {
     /// The concurrent regions being elaborated, innermost last, with their
     /// paths.
     pub(super) open: Vec<(UnitSource, RegionId, Arc<str>)>,
-    /// The external name each object alias of one denotes, by alias: its
-    /// region and the name.
-    pub(super) aliases: FastMap<DeclKey, (Arc<str>, Arena, ExprId)>,
+    /// The external name each object alias of one denotes, by alias.
+    pub(super) aliases: FastMap<DeclKey, usize>,
+    /// The name last noted of each expression.
+    last: FastMap<(Arena, ExprId), usize>,
+    /// The reads of the names during elaboration, each once per place.
+    pub(super) reads: Vec<ExtRead>,
+    read_seen: crate::base::FastSet<(usize, Arena, crate::eval::Loc)>,
+    /// Where the reads being met are.
+    pub(super) kind: ReadKind,
     /// Whether the instance above elaborated the header.
     nested: bool,
 }
@@ -405,18 +439,91 @@ impl Rec {
     }
 
     /// Note the names `ev` met since the last call, in region `rel`, with
-    /// role `role`.
+    /// role `role`, and with [`Role::Read`] the reads of aliases of them.
     pub(super) fn drain(&mut self, ev: &mut crate::eval::Ev<'_>, rel: &str, role: Role) {
         let met = ev.take_externals();
-        if self.none() && met.is_empty() {
+        let alias_reads = ev.take_alias_reads();
+        if self.none() && met.is_empty() && alias_reads.is_empty() {
             return;
         }
-        for (arena, e) in met {
-            self.note(ev, rel, arena, e, role);
+        for (arena, e, place) in met {
+            self.note(ev, rel, arena, e, role, place);
+        }
+        if role != Role::Read {
+            return;
+        }
+        for (k, arena, e, place) in alias_reads {
+            let Some(&i) = self.aliases.get(&k) else {
+                continue;
+            };
+            self.read(
+                i,
+                arena,
+                crate::eval::Loc::Expr(e),
+                place,
+                Some(k.name.clone()),
+            );
         }
     }
 
-    /// Note one name, met in region `rel` with role `role`.
+    /// Note alias `key`, declared with the name `target`
+    /// of `ev`'s arena, when that name is an external name, a part of one,
+    /// or an alias of one, or a part of such an alias: its reads during
+    /// elaboration are then reads of that external name (LRM 6.6.2, 14.2).
+    pub(super) fn alias(&mut self, ev: &mut crate::eval::Ev<'_>, key: &DeclKey, target: ExprId) {
+        let arena = ev.arena();
+        let mut e = target;
+        let mut name = None;
+        for _ in 0..256 {
+            if let Some(k) = ev.denotes(e) {
+                name = self.aliases.get(&k).cloned();
+                break;
+            }
+            match ev.expr_of(e) {
+                Expr::External { .. } => {
+                    name = self.last.get(&(arena, e)).copied();
+                    break;
+                }
+                Expr::Paren(x) => e = x,
+                Expr::Apply { prefix, .. } | Expr::Selected { prefix, .. } => e = prefix,
+                _ => break,
+            }
+        }
+        if let Some(n) = name {
+            self.aliases.insert(key.clone(), n);
+            ev.watch_alias(key.clone());
+        }
+    }
+
+    /// Note a read of name `i` by the name at `at` of `arena`, at the
+    /// current place, through `alias` if given.
+    fn read(
+        &mut self,
+        i: usize,
+        arena: Arena,
+        at: crate::eval::Loc,
+        place: u32,
+        alias: Option<Name>,
+    ) {
+        if self.uses[i].role < Role::Read {
+            self.uses[i].role = Role::Read;
+        }
+        if !self.read_seen.insert((i, arena, at)) {
+            return;
+        }
+        self.reads.push(ExtRead {
+            name: i,
+            tick: self.tick,
+            place,
+            arena,
+            at,
+            alias,
+            kind: self.kind,
+        });
+    }
+
+    /// Note one name, met in region `rel` with role `role` at header place
+    /// `place`.
     pub(super) fn note(
         &mut self,
         ev: &mut crate::eval::Ev<'_>,
@@ -424,6 +531,7 @@ impl Rec {
         arena: Arena,
         e: ExprId,
         role: Role,
+        place: u32,
     ) {
         // The region of the name is where it is written, which may enclose
         // the one being elaborated: an alias read in an inner block.
@@ -438,60 +546,52 @@ impl Rec {
         };
         let rel = Arc::<str>::from(rel);
         let key = (rel.clone(), arena, e);
-        if let Some(&i) = self.seen.get(&key) {
-            let u = &mut self.uses[i];
-            if role > u.role {
-                u.role = role;
-                u.tick = self.tick;
+        let i = match self.seen.get(&key) {
+            Some(&i) => {
+                if role > self.uses[i].role {
+                    self.uses[i].role = role;
+                }
+                i
             }
-            return;
-        }
-        let Some((_, path, subtype)) = external_of(ev.db(), arena, e) else {
-            return;
-        };
-        // A name of another arena, such as the body of a function called
-        // while a declaration is elaborated, is evaluated with the
-        // expressions of its own arena; a fault doing so is no fault of the
-        // place being elaborated.
-        let issues = ev.issues.len();
-        let project = self.project;
-        let (index, view) = ev.in_arena(arena, |ev| {
-            let index = path
-                .segments
-                .iter()
-                .map(|s| s.index.map(|x| index_value(ev, project, x)))
-                .collect::<Vec<_>>();
-            (index, ev.indication(subtype))
-        });
-        if ev.arena() != arena {
-            ev.issues.truncate(issues);
-        }
-        let _ = ev.take_externals();
-        self.seen.insert(key.clone(), self.uses.len());
-        self.uses.push(ExtUse {
-            rel: key.0,
-            arena,
-            expr: e,
-            role,
-            tick: self.tick,
-            index,
-            view,
-        });
-    }
-
-    /// Note an alias of an external name associated as a port actual at
-    /// the current place: its object must be elaborated already (LRM
-    /// 14.2).
-    pub(super) fn actual_alias(&mut self, key: &DeclKey) {
-        let Some((rel, arena, e)) = self.aliases.get(key).cloned() else {
-            return;
-        };
-        if let Some(&i) = self.seen.get(&(rel, arena, e)) {
-            let u = &mut self.uses[i];
-            if u.role < Role::Read {
-                u.role = Role::Read;
-                u.tick = self.tick;
+            None => {
+                let Some((_, path, subtype)) = external_of(ev.db(), arena, e) else {
+                    return;
+                };
+                // A name of another arena, such as the body of a function
+                // called while a declaration is elaborated, is evaluated
+                // with the expressions of its own arena; a fault doing so is
+                // no fault of the place being elaborated.
+                let issues = ev.issues.len();
+                let project = self.project;
+                let (index, view) = ev.in_arena(arena, |ev| {
+                    let index = path
+                        .segments
+                        .iter()
+                        .map(|s| s.index.map(|x| index_value(ev, project, x)))
+                        .collect::<Vec<_>>();
+                    (index, ev.indication(subtype))
+                });
+                if ev.arena() != arena {
+                    ev.issues.truncate(issues);
+                }
+                let _ = ev.take_externals();
+                let _ = ev.take_alias_reads();
+                let i = self.uses.len();
+                self.seen.insert(key.clone(), i);
+                self.last.insert((arena, e), i);
+                self.uses.push(ExtUse {
+                    rel: key.0,
+                    arena,
+                    expr: e,
+                    role,
+                    index,
+                    view,
+                });
+                i
             }
+        };
+        if role == Role::Read {
+            self.read(i, arena, crate::eval::Loc::Expr(e), place, None);
         }
     }
 
@@ -565,7 +665,7 @@ impl Rec {
             let ev = evs.entry(s.arena).or_insert_with(|| {
                 crate::eval::Ev::elaborating(db, project, s.arena, env.clone(), cxs)
             });
-            self.note(ev, rel, s.arena, s.expr, Role::Runtime);
+            self.note(ev, rel, s.arena, s.expr, Role::Runtime, 0);
         }
     }
 }
@@ -744,6 +844,8 @@ impl Index {
         let mut out = Bound::default();
         let mut ins: FastMap<Arc<str>, ExtIn> = FastMap::default();
         for (ii, inst) in self.insts.iter().enumerate() {
+            let mut binds: Vec<(ExtBind, Option<(usize, usize)>)> =
+                Vec::with_capacity(inst.block.uses.len());
             for u in &inst.block.uses {
                 let issue = |code: &'static str, message: String| ElabIssue {
                     arena: u.arena,
@@ -766,26 +868,26 @@ impl Index {
                     related: None,
                     more: Vec::new(),
                 };
-                let bind = match self.bind_one(db, project, ii, u) {
-                    Ok((b, late)) => {
-                        if let Some((code, message)) = late {
-                            out.issues
-                                .push((inst.path.to_string(), issue(code, message)));
-                        }
-                        b
-                    }
+                let (bind, at) = match self.bind_one(db, project, ii, u) {
+                    Ok(b) => b,
                     Err(Some((code, message))) => {
                         out.issues
                             .push((inst.path.to_string(), issue(code, message)));
+                        (
+                            ExtBind {
+                                target: None,
+                                what: ExtWhat::None(Stop::Failed),
+                            },
+                            None,
+                        )
+                    }
+                    Err(None) => (
                         ExtBind {
                             target: None,
                             what: ExtWhat::None(Stop::Failed),
-                        }
-                    }
-                    Err(None) => ExtBind {
-                        target: None,
-                        what: ExtWhat::None(Stop::Failed),
-                    },
+                        },
+                        None,
+                    ),
                 };
                 // A view whose elements outnumber the object's.
                 if let (Some(_), Ok(view)) = (&bind.target, &u.view)
@@ -796,12 +898,71 @@ impl Index {
                     i.code = code::VIEW_LONGER;
                     out.issues.push((inst.path.to_string(), i));
                 }
-                ins.entry(inst.path.clone()).or_default().binds.push((
-                    u.rel.clone(),
-                    u.arena,
-                    u.expr,
-                    bind,
+                binds.push((bind, at));
+            }
+            // Each read during elaboration of an object not yet elaborated
+            // (LRM 14.2). Such a read gets no value, so a value only ever
+            // flows from an object to a place after it in the order of
+            // elaboration.
+            for r in &inst.block.reads {
+                let Some((b, Some((ti, oi)))) = binds.get_mut(r.name) else {
+                    continue;
+                };
+                let (ti, oi) = (*ti, *oi);
+                let obj = &self.insts[ti].block.objs[oi];
+                let Some(own) = late(&inst.key, r.tick, r.place, &self.insts[ti].key, obj) else {
+                    continue;
+                };
+                let how = match &r.alias {
+                    Some(a) => format!(
+                        "alias {} of the external name is read",
+                        super::walk::segment(a)
+                    ),
+                    None => "the external name is read".to_owned(),
+                };
+                let path = b.target.clone().unwrap_or_else(|| Arc::from("?"));
+                let why = if own {
+                    "the name is in its own declaration"
+                } else {
+                    "it is elaborated after this place"
+                };
+                let (code, message) = match r.kind {
+                    ReadKind::Elab => {
+                        b.what = ExtWhat::None(Stop::Failed);
+                        (
+                            code::NOT_YET_ELABORATED,
+                            format!(
+                                "{} at {path} is not yet elaborated where {how} during elaboration: {why} (LRM 14.2)",
+                                super::walk::segment(&obj.name)
+                            ),
+                        )
+                    }
+                    ReadKind::Process => (
+                        crate::base::strict::PROCESS_EARLY_EXTERNAL,
+                        format!(
+                            "{} at {path} is not yet elaborated where {how} in the declarative part of a process: {why} (LRM 14.2, 14.5.5)",
+                            super::walk::segment(&obj.name)
+                        ),
+                    ),
+                };
+                out.issues.push((
+                    inst.path.to_string(),
+                    ElabIssue {
+                        arena: r.arena,
+                        at: r.at,
+                        code,
+                        severity: Severity::Error,
+                        message,
+                        related: None,
+                        more: Vec::new(),
+                    },
                 ));
+            }
+            if !binds.is_empty() {
+                let entry = ins.entry(inst.path.clone()).or_default();
+                for (u, (bind, _)) in inst.block.uses.iter().zip(binds) {
+                    entry.binds.push((u.rel.clone(), u.arena, u.expr, bind));
+                }
             }
             for r in &inst.block.remote {
                 let Some(t) = self.target_of(&r.target) else {
@@ -846,7 +1007,8 @@ impl Index {
         Some((r.inst, o))
     }
 
-    /// Bind external name `u` of instance `ii`: the object, or the fault,
+    /// Bind external name `u` of instance `ii`: the object, with its
+    /// instance and index there when it is in the hierarchy, or the fault,
     /// or None for a fault reported already.
     #[allow(clippy::type_complexity)]
     fn bind_one(
@@ -855,7 +1017,7 @@ impl Index {
         project: Project,
         ii: usize,
         u: &ExtUse,
-    ) -> Result<(ExtBind, Option<(&'static str, String)>), Option<(&'static str, String)>> {
+    ) -> Result<(ExtBind, Option<(usize, usize)>), Option<(&'static str, String)>> {
         db.note_steps("elab external bind", 1);
         let (class, path, _) = external_of(db, u.arena, u.expr).ok_or(None)?;
         if path.kind == PathKind::Package {
@@ -888,38 +1050,7 @@ impl Index {
                 ),
             )));
         }
-        // Read during elaboration, or a port actual: the object must have
-        // been elaborated before (LRM 14.2).
-        // The name is bound all the same, so that what depends on it is
-        // elaborated and not reported again.
-        let mut late = None;
-        if u.role == Role::Read {
-            let here = {
-                let mut k = self.insts[ii].key.clone();
-                k.push(u.tick);
-                k
-            };
-            let there = {
-                let mut k = inst.key.clone();
-                k.push(obj.tick);
-                k
-            };
-            if there >= here {
-                late = Some((
-                    code::NOT_YET_ELABORATED,
-                    format!(
-                        "{} at {} is not yet elaborated where the external name is read during elaboration: {} (LRM 14.2)",
-                        super::walk::segment(name),
-                        t.path,
-                        if there == here {
-                            "the name is in its own declaration"
-                        } else {
-                            "it is elaborated after this place"
-                        }
-                    ),
-                ));
-            }
-        }
+        let late = Some((t.inst, t.obj));
         let Some(sub) = obj
             .sub
             .clone()
@@ -1303,6 +1434,17 @@ impl Index {
     }
 }
 
+/// Whether object `obj` of the instance whose key is `there` is elaborated
+/// at or after place `tick`, `place` of the instance whose key is `here`
+/// (LRM 14.2): the places of the statements that lead to each, then the
+/// place within its instance. Some(true) when the object is declared at
+/// that place, so the read is part of its own elaboration.
+fn late(here: &[u32], tick: u32, place: u32, there: &[u32], obj: &Obj) -> Option<bool> {
+    let read: Vec<u32> = here.iter().copied().chain([tick, place]).collect();
+    let object: Vec<u32> = there.iter().copied().chain([obj.tick, obj.place]).collect();
+    (object >= read).then(|| object.starts_with(&read))
+}
+
 /// Whether package unit `p` has a generic clause.
 fn generic(db: &dyn Db, p: UnitSource) -> bool {
     let tree = hir::item_tree(db, p);
@@ -1415,23 +1557,4 @@ fn view_mismatch(db: &dyn Db, project: Project, view: &Sub, object: &Sub) -> Opt
             "{v} elements where it has {o}: some of its elements have no matching element in the view"
         )
     })
-}
-
-/// The external name a name of an object, or of a part of one, starts
-/// from, if any: `<<signal .a.b : t>>(3).f`.
-pub(super) fn external_root(db: &dyn Db, arena: Arena, e: ExprId) -> Option<ExprId> {
-    let get = |x: ExprId| match arena {
-        Arena::Unit(u) => hir::decl_exprs(db, u).exprs.get(x.0 as usize).cloned(),
-        Arena::Body(b) => hir::body(db, b).exprs.get(x.0 as usize).cloned(),
-    };
-    let mut e = e;
-    for _ in 0..256 {
-        match get(e)? {
-            Expr::External { .. } => return Some(e),
-            Expr::Paren(x) => e = x,
-            Expr::Apply { prefix, .. } | Expr::Selected { prefix, .. } => e = prefix,
-            _ => return None,
-        }
-    }
-    None
 }

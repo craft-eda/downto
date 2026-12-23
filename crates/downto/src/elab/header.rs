@@ -462,7 +462,10 @@ pub(super) fn elaborate(
     let bound = matches!(actuals, Actuals::Bound { .. });
     let show = Show::new(db, project);
     let mut out_generics = Vec::with_capacity(generics.len());
-    for ((d, k), slot) in generics.iter().zip(&gslots) {
+    for (i, ((d, k), slot)) in generics.iter().zip(&gslots).enumerate() {
+        // Each generic has a place of its own in the order of elaboration
+        // (LRM 14.3.2), as each port after them.
+        set_place(ev, &mut actuals, i + 1);
         let decl = tree.decl(*d);
         let DeclKind::InterfaceObject {
             class: ObjectClass::Constant,
@@ -623,7 +626,8 @@ pub(super) fn elaborate(
     }
     // Ports, in the environment of every generic (LRM 14.3.4, 14.3.5).
     let mut out_ports = Vec::with_capacity(ports.len());
-    for ((d, k), slot) in ports.iter().zip(&pslots) {
+    for (j, ((d, k), slot)) in ports.iter().zip(&pslots).enumerate() {
+        set_place(ev, &mut actuals, generics.len() + 1 + j);
         let decl = tree.decl(*d);
         let mode = match decl.kind {
             DeclKind::InterfaceObject { mode, .. } => mode,
@@ -770,6 +774,7 @@ pub(super) fn elaborate(
         ev.bind_instance(k.clone(), DeclVal::Object(sub.clone()));
         out_ports.push((k.clone(), sub));
     }
+    set_place(ev, &mut actuals, 0);
     for i in ev.take_issues() {
         issues.push(ElabIssue::of(earena, i));
     }
@@ -782,6 +787,16 @@ pub(super) fn elaborate(
         generics: out_generics,
         ports: out_ports,
     })
+}
+
+/// Give what `ev` and the evaluator of the actuals evaluate next place
+/// `place` of the header.
+fn set_place(ev: &mut Ev<'_>, actuals: &mut Actuals<'_, '_>, place: usize) {
+    let place = u32::try_from(place).unwrap_or(u32::MAX);
+    ev.place = place;
+    if let Actuals::Map { ev: pev, .. } = actuals {
+        pev.place = place;
+    }
 }
 
 /// Whether the scalar subtype `a` is compatible with `b`: its range is

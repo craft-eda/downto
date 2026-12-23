@@ -221,6 +221,7 @@ pub struct Block {
     /// signals of other instances (LRM 8.7).
     pub objs: Vec<super::external::Obj>,
     pub uses: Vec<super::external::ExtUse>,
+    pub reads: Vec<super::external::ExtRead>,
     pub remote: Vec<super::external::Remote>,
 }
 
@@ -363,7 +364,11 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     let etree = hir::item_tree(db, h.entity);
     let (ef, ea, ek) = crate::infer::split(Arena::Unit(h.entity));
     let etable = resolve::table_query(db, ef, ea, ek);
+    // The generics, then the ports, each elaborated in turn (LRM 14.3.2,
+    // 14.3.3): each has a place of its own, from 1.
+    let mut slot = 0;
     for (k, g) in h.generics.iter() {
+        slot += 1;
         let (text, fact) = match g {
             Generic::Value(Ok(c)) => {
                 debug_assert!(!c.value.holds_object(), "a kept generic holds an object");
@@ -408,7 +413,8 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
                 Generic::Value(v) => Some(v.clone()),
                 _ => None,
             },
-            tick: 0,
+            tick: slot,
+            place: 0,
         });
         items.push(Item {
             kind: ItemKind::Generic,
@@ -419,10 +425,10 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         });
     }
     let edata = hir::decl_exprs(db, h.entity);
-    rec.tick = 1;
     let mut sigs = super::drivers::Signals::default();
     sigs.types.extend(gtypes);
     for (k, s) in h.ports.iter() {
+        slot += 1;
         env.decls.insert(k.clone(), DeclVal::Object(s.clone()));
         let at = etable
             .find(k)
@@ -439,7 +445,8 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
             key: k.clone(),
             sub: s.as_ref().ok().cloned(),
             value: None,
-            tick: 0,
+            tick: slot,
+            place: 0,
         });
         let mode = etable
             .find(k)
@@ -460,6 +467,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
             bounds: Some(bounds),
         });
     }
+    rec.tick = slot + 1;
     // The entity declarative part (LRM 11.7.3, 14.4.1).
     {
         let arena = Arena::Unit(h.entity);
@@ -622,6 +630,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         roots: std::mem::take(&mut el.sigs.roots),
         objs: std::mem::take(&mut el.ext.objs),
         uses: std::mem::take(&mut el.ext.uses),
+        reads: std::mem::take(&mut el.ext.reads),
         remote: std::mem::take(&mut el.ext.remote),
     }
 }
@@ -710,6 +719,11 @@ fn process<'a>(
             )
         };
         let anew = statics.decls.iter().any(generated);
+        // The initial values of variables are evaluated where they may read
+        // an external name or an alias of one.
+        let external = crate::eval::arena_externals(db, arena) || ev.watching();
+        // Reads in the declarative part of a process (LRM 14.5.5).
+        cx.ext.kind = super::external::ReadKind::Process;
         if anew {
             let all: Vec<hir::DeclId> = (0..statics.decls.len() as u32).map(hir::DeclId).collect();
             ev.forget(&all);
@@ -751,7 +765,7 @@ fn process<'a>(
                             // when the declaration did not wait for a
                             // generic.
                             if let Some(init) = init
-                                && again
+                                && (again || external)
                             {
                                 ev.global = false;
                                 let _ = ev
@@ -801,7 +815,13 @@ fn process<'a>(
                 super::external::Role::Read
             };
             cx.ext.drain(&mut ev, cx.rel, role);
+            if let (DeclKind::Alias { .. }, Some(DeclData::Alias { target, .. })) =
+                (&decl.kind, data)
+            {
+                cx.ext.alias(&mut ev, &key, *target);
+            }
         }
+        cx.ext.kind = super::external::ReadKind::Elab;
         issues.extend(
             ev.take_issues()
                 .into_iter()
@@ -1116,10 +1136,7 @@ fn declarations(
                 }
             }
             rec.drain(ev, rel, super::external::Role::Bind);
-            if let Some(x) = super::external::external_root(db, arena, *target) {
-                rec.aliases
-                    .insert(key.clone(), (std::sync::Arc::from(rel), arena, x));
-            }
+            rec.alias(ev, key, *target);
             // An alias of an external constant, or of an alias of one, has
             // its value (6.6.2); static evaluation left it to elaboration.
             if matches!(stat, None | Some(DeclVal::None)) && crate::eval::arena_externals(db, arena)
@@ -1147,6 +1164,7 @@ fn declarations(
                 sub: ev.env_alias(key),
                 value: None,
                 tick: rec.tick,
+                place: 0,
             });
             rec.tick += 1;
             continue;
@@ -1178,6 +1196,7 @@ fn declarations(
                 _ => None,
             },
             tick: rec.tick,
+            place: 0,
         });
         rec.tick += 1;
         match (&decl.kind, &v) {
@@ -1265,35 +1284,6 @@ impl<'a> Elab<'a> {
             region,
             &rel,
         );
-    }
-
-    /// Note the aliases of external names that the port map `map`
-    /// associates as actuals at the current place (LRM 14.2).
-    fn alias_actuals(&mut self, map: &[hir::Assoc]) {
-        if self.ext.aliases.is_empty() {
-            return;
-        }
-        for a in map {
-            let (hir::Actual::Expr(x) | hir::Actual::Inertial(x)) = a.actual else {
-                continue;
-            };
-            let mut x = x;
-            for _ in 0..256 {
-                match self.body.expr(x) {
-                    hir::Expr::Paren(p) => x = *p,
-                    hir::Expr::Apply { prefix, .. } | hir::Expr::Selected { prefix, .. }
-                        if !matches!(self.res.get(&x), Some(Res::Def(Def::Decl(_)))) =>
-                    {
-                        x = *prefix
-                    }
-                    _ => break,
-                }
-            }
-            if let Some(Res::Def(Def::Decl(k))) = self.res.get(&x) {
-                let k = k.clone();
-                self.ext.actual_alias(&k);
-            }
-        }
     }
 
     /// Take the environment of the block being elaborated, to extend it.
@@ -1564,13 +1554,6 @@ impl<'a> Elab<'a> {
                 }
                 _ => Vec::new(),
             };
-            if let StmtKind::Instance {
-                port_map: Some(map),
-                ..
-            } = &st.kind
-            {
-                self.alias_actuals(map);
-            }
             let rel = self.rel.clone();
             self.ext
                 .drain(&mut self.uev, &rel, super::external::Role::Read);
@@ -2045,9 +2028,6 @@ impl<'a> Elab<'a> {
                 .drain(&mut self.uev, &rel, super::external::Role::Read);
             self.ext
                 .drain(&mut self.cev, &rel, super::external::Role::Read);
-            if let Some(map) = port_map {
-                self.alias_actuals(map);
-            }
             let Ok(h) = elaborated else {
                 self.put_env(parent);
                 self.conf = outer;
@@ -2061,8 +2041,12 @@ impl<'a> Elab<'a> {
             block_links = self.block_links(label, region, port_map, &h.ports);
             self.rel = format!("{outer_rel}:{}", super::walk::segment(label));
             let mut env = self.copy_env();
+            // Each generic, then each port, has a place of its own within
+            // the block statement (LRM 14.3.2, 14.3.3).
+            let mut slot = 0;
             env.ext = self.ext.map(&self.rel);
             for (k, g) in &h.generics {
+                slot += 1;
                 let v = match g {
                     Generic::Value(v) => v.clone(),
                     Generic::Type { sub, res } => {
@@ -2106,11 +2090,12 @@ impl<'a> Elab<'a> {
                     sub: None,
                     value: Some(v.clone()),
                     tick: self.ext.tick,
+                    place: slot,
                 });
-                self.ext.tick += 1;
                 env.decls.insert(k.clone(), DeclVal::Constant(v));
             }
             for (k, s) in &h.ports {
+                slot += 1;
                 let mode = self
                     .table
                     .find(k)
@@ -2156,8 +2141,8 @@ impl<'a> Elab<'a> {
                     sub: s.as_ref().ok().cloned(),
                     value: None,
                     tick: self.ext.tick,
+                    place: slot,
                 });
-                self.ext.tick += 1;
                 env.decls.insert(k.clone(), DeclVal::Object(s.clone()));
             }
             self.put_env(Rc::new(env));

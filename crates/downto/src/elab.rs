@@ -313,9 +313,6 @@ fn root_unit(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<Root, S
     }
 }
 
-/// The most walks of the hierarchy that binding external names repeats.
-const MAX_ROUNDS: usize = 8;
-
 /// Elaborate the hierarchy `req` names. An error is a usage error: the
 /// root is missing or is not an entity or configuration, or a host
 /// generic names no generic or gives no value of its subtype.
@@ -326,8 +323,19 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     // names changes what an instance's header holds: the value of an
     // external constant can change the hierarchy beneath it, and a driver
     // through an external name adds a source to a signal elsewhere.
+    //
+    // The walks reach a fixed point. A read of an object not yet
+    // elaborated gets no value (LRM 14.2), so each value read flows from an
+    // object to a place after it in the order of elaboration, and what is
+    // before a place depends on nothing after it. After walk `n`, every
+    // place whose values depend on a chain of fewer than `n` external names
+    // has its final values, and a chain is no longer than the names of the
+    // hierarchy: the walks stop after at most that many and two more. The
+    // bound is checked all the same, and so is a repeated state, which the
+    // argument excludes.
     let mut inputs = Default::default();
-    let mut round = 0;
+    let mut round = 0usize;
+    let mut states: crate::base::FastSet<u64> = crate::base::FastSet::default();
     let mut out = loop {
         round += 1;
         let mut walk = walk::Walk::new(db, project, req);
@@ -340,7 +348,21 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
             break walk.finish();
         }
         let bound = walk.index.bind(db, project);
-        if bound.inputs == walk.inputs || round >= MAX_ROUNDS {
+        let names: usize = walk.index.insts.iter().map(|i| i.block.uses.len()).sum();
+        let state = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            let mut keys: Vec<_> = bound.inputs.iter().collect();
+            keys.sort_by(|a, b| a.0.cmp(b.0));
+            keys.hash(&mut h);
+            h.finish()
+        };
+        let stable = bound.inputs == walk.inputs;
+        debug_assert!(
+            stable || (round <= names + 2 && !states.contains(&state)),
+            "the binding of external names reaches no fixed point"
+        );
+        if stable || round > names + 2 || !states.insert(state) {
             walk.external_issues(bound.issues);
             break walk.finish();
         }

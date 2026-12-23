@@ -199,6 +199,7 @@ impl Elab<'_> {
                     global: true,
                 })),
                 tick: self.ext.tick,
+                place: 0,
             });
             self.ext.tick += 1;
             let region = self.generated_block(region, stmts, env, conf, rel, out);

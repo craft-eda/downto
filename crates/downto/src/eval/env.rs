@@ -198,6 +198,8 @@ pub(crate) fn needs_instance(v: &DeclVal) -> bool {
 #[derive(Default)]
 pub(crate) struct Contexts {
     cxs: FastMap<Arena, Rc<Cx>>,
+    /// The aliases of external names elaboration watches the reads of.
+    pub(crate) watch: Rc<std::cell::RefCell<crate::base::FastSet<DeclKey>>>,
 }
 
 impl Contexts {
@@ -236,6 +238,7 @@ impl<'a> Ev<'a> {
             .collect();
         let mut ev = Self::with_cx(db, project, cx, Own::Lazy(slots));
         ev.shared = Some(values);
+        ev.watch = Some(contexts.watch.clone());
         ev.replace_env(Some(env));
         ev
     }
@@ -292,8 +295,9 @@ impl<'a> Ev<'a> {
     /// elaboration can bind it (LRM 8.7).
     pub(super) fn external_bind(&mut self, e: ExprId) -> Option<ExtBind> {
         let arena = self.cx.arena;
-        if self.externals.last() != Some(&(arena, e)) {
-            self.externals.push((arena, e));
+        let met = (arena, e, self.place);
+        if self.externals.last() != Some(&met) {
+            self.externals.push(met);
         }
         self.env.as_ref()?.external(arena, e).cloned()
     }
@@ -313,9 +317,27 @@ impl<'a> Ev<'a> {
         self.cx.arena
     }
 
-    /// The external names met since the last call, by arena, each once,
-    /// in the order they were first met.
-    pub(crate) fn take_externals(&mut self) -> Vec<(Arena, ExprId)> {
+    /// The reads of watched aliases met since the last call: the alias,
+    /// the arena and name that read it, and the place.
+    pub(crate) fn take_alias_reads(&mut self) -> Vec<(DeclKey, Arena, ExprId, u32)> {
+        std::mem::take(&mut self.alias_reads)
+    }
+
+    /// Whether elaboration watches the reads of any alias.
+    pub(crate) fn watching(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| !w.borrow().is_empty())
+    }
+
+    /// Watch the reads of alias `key` of an external name.
+    pub(crate) fn watch_alias(&mut self, key: DeclKey) {
+        if let Some(w) = &self.watch {
+            w.borrow_mut().insert(key);
+        }
+    }
+
+    /// The external names met since the last call, by arena, each once
+    /// per place, in the order they were first met.
+    pub(crate) fn take_externals(&mut self) -> Vec<(Arena, ExprId, u32)> {
         let mut v = std::mem::take(&mut self.externals);
         let mut seen = crate::base::FastSet::default();
         v.retain(|x| seen.insert(*x));
@@ -470,6 +492,7 @@ impl<'a> Ev<'a> {
                 let Some(k) = self.decl_of(e) else {
                     return Ok(None);
                 };
+                self.note_alias(&k, e);
                 if let Some(s) = self.env.as_ref().and_then(|env| env.alias(&k)) {
                     return Ok(Some(s.clone()));
                 }
@@ -623,6 +646,11 @@ impl Ev<'_> {
     /// The expression `e` of the evaluator's arena.
     pub(crate) fn expr_of(&self, e: ExprId) -> Expr {
         self.expr(e)
+    }
+
+    /// The declaration name `e` of the evaluator's arena denotes, if any.
+    pub(crate) fn denotes(&self, e: ExprId) -> Option<DeclKey> {
+        self.decl_of(e)
     }
 }
 
