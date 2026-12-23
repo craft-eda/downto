@@ -42,6 +42,8 @@ fn add(total: &mut ElabMetrics, m: &ElabMetrics) {
     total.unknown_generics += m.unknown_generics;
     total.ports += m.ports;
     total.signals += m.signals;
+    total.processes += m.processes;
+    total.drivers += m.drivers;
     total.diagnostics += m.diagnostics;
     for (k, v) in &m.pending {
         *total.pending.entry(k).or_default() += v;
@@ -88,7 +90,7 @@ fn corpus_tops_elaborate_cleanly() {
             }
             add(&mut total, m);
             table.push_str(&format!(
-                "{} {} instances {} generics {} unknown {} ports {} signals {} pending {:?}\n",
+                "{} {} instances {} generics {} unknown {} ports {} signals {} processes {} drivers {} pending {:?}\n",
                 design.name,
                 n + 1,
                 m.instances,
@@ -96,6 +98,8 @@ fn corpus_tops_elaborate_cleanly() {
                 m.unknown_generics,
                 m.ports,
                 m.signals,
+                m.processes,
+                m.drivers,
                 m.pending
             ));
             let all = diagnostics(&report);
@@ -105,12 +109,14 @@ fn corpus_tops_elaborate_cleanly() {
         }
     }
     println!(
-        "{table}TOTAL {tops} tops ({without_pending} without pending blocks or instances): instances {} generics {} unknown {} ports {} signals {} pending {:?}\nelab time {:.3}s",
+        "{table}TOTAL {tops} tops ({without_pending} without pending blocks or instances): instances {} generics {} unknown {} ports {} signals {} processes {} drivers {} pending {:?}\nelab time {:.3}s",
         total.instances,
         total.generics,
         total.unknown_generics,
         total.ports,
         total.signals,
+        total.processes,
+        total.drivers,
         total.pending,
         elapsed.as_secs_f64()
     );
@@ -119,6 +125,10 @@ fn corpus_tops_elaborate_cleanly() {
     // Configuration declarations, as the root and in bindings, are
     // elaborated (LRM 3.4, 14.2).
     assert_eq!(total.pending.get("configuration"), None, "{:?}", total.pending);
+    // Processes and the statements equivalent to them are elaborated with
+    // their drivers (LRM 14.5.5, 14.7.2).
+    assert_eq!(total.pending.get("process"), None, "{:?}", total.pending);
+    assert!(total.processes > 0 && total.drivers > 0);
 }
 
 /// The elab-stage reject cases elaboration diagnoses on their defect line:
@@ -127,7 +137,8 @@ fn corpus_tops_elaborate_cleanly() {
 /// 14.3.3.2, 14.4.2.5), also in a generated block; an index outside its
 /// range in a generated block; a component whose local generics or ports
 /// the default binding cannot associate (LRM 7.3.3); and a binding to an
-/// architecture that does not exist (LRM 7.3.2.2).
+/// architecture that does not exist (LRM 7.3.2.2); and a signal that is not
+/// resolved with two sources, at its declaration (LRM 6.4.2.3).
 const ELAB_CAUGHT: &[&str] = &[
     "elab-range-violation-fifo-depth",
     "elab-range-violation-pwm-period",
@@ -148,6 +159,10 @@ const ELAB_CAUGHT: &[&str] = &[
     "misbound-component-port-type",
     "misbound-component-extra-generic",
     "misbound-component-generic-type",
+    "unresolved-multiple-drivers-ready-two-processes",
+    "unresolved-multiple-drivers-lane-state",
+    "unresolved-multiple-drivers-port-and-process",
+    "unresolved-multiple-drivers-tristate-bus",
 ];
 
 /// The elab-stage reject cases whose defect is a value that is itself of
@@ -259,6 +274,19 @@ const ELAB_AT_USE: &[(&str, &str, usize)] = &[
         "misbound-component/extra_port.vhd",
         54,
     ),
+    // The defect is the second source of a signal that is not resolved;
+    // the error is reported at the signal's declaration, with each source
+    // named and the second one as a related place (LRM 6.4.2.3).
+    (
+        "unresolved-multiple-drivers-record-field",
+        "unresolved-multiple-drivers/record_field.vhd",
+        19,
+    ),
+    (
+        "unresolved-multiple-drivers-integer-level",
+        "unresolved-multiple-drivers/integer_level.vhd",
+        14,
+    ),
 ];
 
 /// Warnings an elab case is expected to get away from its defect line, its
@@ -290,8 +318,7 @@ const ELAB_WARNINGS: &[(&str, &str, usize, &str, usize)] = &[
 /// case gets a diagnostic of evaluation or elaboration on any other line
 /// beyond the warnings of [`ELAB_WARNINGS`], each of which it gets exactly
 /// as often as listed, and no twin of any stage has a diagnostic. Any other case is left to a
-/// later slice: external names, drivers, or a function the evaluator does
-/// not run.
+/// later slice: external names, or a function the evaluator does not run.
 #[test]
 fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
     let mut wrong = Vec::new();
@@ -398,7 +425,7 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
         wrong.join("\n"),
         noisy.join("\n")
     );
-    assert_eq!((caught.len(), at_use.len(), total), (19, 20, 51));
+    assert_eq!((caught.len(), at_use.len(), total), (23, 22, 51));
 }
 
 /// Disputed cases that elaboration rules on following the LRM text (see
@@ -855,4 +882,245 @@ fn an_edit_inside_a_generate_body_reelaborates_only_its_dependents() {
     assert_eq!(runs.get("elab_block").copied(), Some(1), "{runs:?}");
     let text = downto::dump::elab(&third);
     assert!(text.contains("constant m : natural = 4"), "{text}");
+}
+
+/// A root with `n` concurrent signal assignments, each driving its own
+/// element of one signal and reading another, and `n` processes, each
+/// with a variable and an assignment to an element of a third signal.
+fn statements(n: usize) -> String {
+    let mut src = format!(
+        "entity top is\nend entity;\narchitecture a of top is\n  signal a, s, t : bit_vector(0 to {});\nbegin\n",
+        n - 1
+    );
+    for i in 0..n {
+        src.push_str(&format!("  s({i}) <= a({i}) after 1 ns;\n"));
+        src.push_str(&format!(
+            "  p{i} : process (a) is\n    variable v : bit := '0';\n  begin\n    t({i}) <= v xor a({i});\n  end process;\n"
+        ));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// A root whose for generate statement represents `n` blocks, each with
+/// a process that drives its own element of one signal.
+fn generated_processes(n: usize) -> String {
+    format!(
+        "entity top is\nend entity;\narchitecture a of top is\n  signal s : bit_vector(0 to {last});\nbegin\n\
+         \x20 g : for i in 0 to {last} generate\n    p : process is\n      variable v : bit := '1';\n    begin\n\
+         \x20     s(i) <= v;\n      wait;\n    end process;\n  end generate;\nend architecture;\n",
+        last = n - 1
+    )
+}
+
+/// A root with one unresolved signal that `n` concurrent assignments at
+/// `n` places drive.
+fn many_sources(n: usize) -> String {
+    let mut src = String::from("entity top is\nend entity;\narchitecture a of top is\n  signal s : bit;\nbegin\n");
+    for _ in 0..n {
+        src.push_str("  s <= '1';\n");
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// The work of elaborating processes grows linearly in the statements: the
+/// shape of each process (its sensitivity and the prefixes it drives) is
+/// computed once per statement, each process is elaborated once per block
+/// with one driver per prefix, and the check of the sources of a signal
+/// takes each source once. A process in a generated block shares its
+/// shape with the others of its statement. A report of a signal with sources at
+/// many places counts each source once.
+#[test]
+fn process_work_is_linear_in_statements() {
+    let run = |src: &str| {
+        let s = counting(&[("t.vhd", "work", src)]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let steps = s.take_steps();
+        let runs = s.take_executions();
+        let total: usize = steps.values().sum();
+        let step = |k: &str| steps.get(k).copied().unwrap_or(0);
+        (
+            report.metrics.processes,
+            report.metrics.drivers,
+            step("elab process"),
+            step("elab driver"),
+            step("elab source"),
+            runs.get("process_shape").copied().unwrap_or(0),
+            total,
+        )
+    };
+    let (a, b, c) = (
+        run(&statements(500)),
+        run(&statements(1000)),
+        run(&statements(2000)),
+    );
+    assert_eq!((a.0, b.0, c.0), (1000, 2000, 4000), "{a:?}");
+    assert_eq!((a.1, c.1), (1000, 4000), "{a:?} {c:?}");
+    assert_eq!((a.2, a.3, a.4), (1000, 1000, 1000), "{a:?}");
+    assert_eq!((c.2, c.3, c.4), (4000, 4000, 4000), "{c:?}");
+    // One shape query per process statement with a body of its own.
+    assert_eq!((a.5, c.5), (500, 2000), "{a:?} {c:?}");
+    assert_eq!(2 * (b.6 - a.6), c.6 - b.6, "{a:?} {b:?} {c:?}");
+    let (x, y, z) = (
+        run(&generated_processes(25_000)),
+        run(&generated_processes(50_000)),
+        run(&generated_processes(100_000)),
+    );
+    assert_eq!((x.0, z.0), (25_000, 100_000), "{x:?} {z:?}");
+    assert_eq!((x.1, z.1), (25_000, 100_000), "{x:?} {z:?}");
+    assert_eq!((x.5, z.5), (1, 1), "{x:?} {z:?}");
+    assert_eq!(2 * (y.6 - x.6), z.6 - y.6, "{x:?} {y:?} {z:?}");
+    // One report of a signal with sources at many places takes each
+    // source once, with every place counted in a map.
+    let report = |n: usize| {
+        let s = counting(&[("t.vhd", "work", &many_sources(n))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        let found = diagnostics(&report);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains(&format!("has {n} sources")), "{found:?}");
+        let steps = s.take_steps();
+        (
+            steps.get("elab report source").copied().unwrap_or(0),
+            steps.values().sum::<usize>(),
+            steps.get("elab report place").copied().unwrap_or(0),
+        )
+    };
+    let (x, y, z) = (report(10_000), report(20_000), report(40_000));
+    assert_eq!((x.0, z.0), (10_000, 40_000), "{x:?} {z:?}");
+    // Each source is looked up among the places kept so far, and only
+    // the four places the notes name are kept: 0, 1, 2 and 3 places for
+    // the first sources, then 4 for each other one.
+    assert_eq!((x.2, z.2), (39_990, 159_990), "{x:?} {z:?}");
+    assert_eq!(2 * (y.2 - x.2), z.2 - y.2, "{x:?} {y:?} {z:?}");
+    assert_eq!(2 * (y.1 - x.1), z.1 - y.1, "{x:?} {y:?} {z:?}");
+}
+
+/// An edit of the body of one process elaborates again only the
+/// instances of its architecture and computes again only the shape of
+/// that process; the root, the other entity's instances and their
+/// processes are reused, and the drivers the edit adds reach the root's
+/// signal.
+#[test]
+fn an_edit_of_one_process_body_reelaborates_only_its_instances() {
+    let leaf_a = "entity leaf_a is
+  port (q : out bit);
+end entity;
+architecture a of leaf_a is
+begin
+  drive : process is
+  begin
+    q <= '1';
+    wait;
+  end process;
+end architecture;
+";
+    let leaf_b = "entity leaf_b is
+  port (q : out bit_vector(1 downto 0));
+end entity;
+architecture a of leaf_b is
+begin
+  drive : process is
+  begin
+    q(0) <= '1';
+    wait;
+  end process;
+end architecture;
+";
+    let top = "entity top is
+end entity;
+architecture a of top is
+  signal x, y : bit;
+  signal v, w : bit_vector(1 downto 0);
+begin
+  a0 : entity work.leaf_a port map (q => x);
+  a1 : entity work.leaf_a port map (q => y);
+  b0 : entity work.leaf_b port map (q => v);
+  b1 : entity work.leaf_b port map (q => w);
+end architecture;
+";
+    let mut s = session(&[
+        ("a.vhd", "work", leaf_a),
+        ("b.vhd", "work", leaf_b),
+        ("top.vhd", "work", top),
+    ]);
+    let req = ElabRequest::new("work", "top");
+    let first = s.elab(&req).expect("root");
+    assert!(diagnostics(&first).is_empty(), "{:?}", diagnostics(&first));
+    let runs = s.take_executions();
+    // top, leaf_a once for a0 and a1, leaf_b once for b0 and b1.
+    assert_eq!(runs.get("elab_block").copied(), Some(3), "{runs:?}");
+    assert_eq!(runs.get("process_shape").copied(), Some(2), "{runs:?}");
+    assert!(
+        first
+            .facts
+            .contains(&"driver :top v :top:b0:drive (0)".to_owned()),
+        "{:?}",
+        first.facts
+    );
+    s.set_file(
+        SourceId(1),
+        "b.vhd",
+        "work",
+        leaf_b.replace("q(0) <= '1';", "q <= \"10\";"),
+    );
+    let second = s.elab(&req).expect("root");
+    assert!(
+        diagnostics(&second).is_empty(),
+        "{:?}",
+        diagnostics(&second)
+    );
+    let runs = s.take_executions();
+    assert_eq!(runs.get("elab_block").copied(), Some(1), "{runs:?}");
+    assert_eq!(runs.get("process_shape").copied(), Some(1), "{runs:?}");
+    for fact in ["driver :top v :top:b0:drive", "driver :top w :top:b1:drive"] {
+        assert!(
+            second.facts.contains(&fact.to_owned()),
+            "{fact} {:?}",
+            second.facts
+        );
+    }
+}
+
+/// A root whose environment holds a generic, with `n` processes that each
+/// drive one element of a signal through an object alias.
+fn aliased_processes(n: usize) -> String {
+    let mut src = format!(
+        "entity top is\n  generic (w : positive := {n});\nend entity;\narchitecture a of top is\n  signal s : bit_vector(0 to w - 1);\nbegin\n"
+    );
+    for i in 0..n {
+        src.push_str(&format!(
+            "  p{i} : process is\n    alias e : bit is s({i});\n  begin\n    e <= '1';\n    wait;\n  end process;\n"
+        ));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// The object alias of a process is bound in an environment of the
+/// process's own, so elaborating it copies nothing of the environment of
+/// its block: the copies the root makes do not grow with the processes,
+/// and each process drives the element its alias names.
+#[test]
+fn an_alias_of_a_process_copies_no_environment() {
+    let run = |n: usize| {
+        let s = counting(&[("t.vhd", "work", &aliased_processes(n))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        assert_eq!(report.metrics.drivers, n, "{:?}", report.metrics);
+        let steps = s.take_steps();
+        steps.get("elab environment copy").copied().unwrap_or(0)
+    };
+    let (a, b) = (run(100), run(200));
+    assert_eq!(a, b, "{a} and {b} environment copies");
+    assert!(a <= 2, "{a} environment copies");
 }

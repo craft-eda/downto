@@ -24,7 +24,11 @@ use std::sync::Arc;
 pub enum Generic {
     /// A generic constant, or why its value is not known.
     Value(Result<Const, Stop>),
-    /// A generic type, subprogram or package: not elaborated in this slice.
+    /// A generic type: the subtype its actual denotes (LRM 6.5.3), with
+    /// how that subtype is resolved, for the sources of signals of the type.
+    Type { sub: Sub, res: super::drivers::Res },
+    /// A generic subprogram or package, or a generic type whose actual is
+    /// not known: not elaborated.
     Other,
 }
 
@@ -56,6 +60,8 @@ pub enum ItemKind {
     /// facts: 0030 extracts the signals a block declares explicitly.
     Guard,
     Constant,
+    /// A variable of a process.
+    Variable,
 }
 
 /// One generic, port, signal or constant of a block, printed.
@@ -129,6 +135,30 @@ pub struct Child {
     pub at: crate::eval::Loc,
     /// The issues of the child's header, reported with its path.
     pub issues: Vec<ElabIssue>,
+    /// For a design entity instance, the parts of the signals of this
+    /// block that each of its ports of mode out, inout, buffer or linkage
+    /// is associated with as a whole, by port name.
+    pub up: Vec<(Name, Vec<super::drivers::Link>)>,
+}
+
+/// A process statement or a concurrent statement equivalent to one,
+/// elaborated (LRM 14.5.5).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Proc {
+    /// Its label, or the implicit label `_pN` of an unlabelled one (LRM
+    /// 19.4.2.3).
+    pub label: Name,
+    /// `process`, `assignment`, `call` or `assertion`.
+    pub word: &'static str,
+    pub postponed: bool,
+    /// The names of its sensitivity set as the dump prints them, and
+    /// whether it is that of `all`; none without a sensitivity list or
+    /// clause.
+    pub sensitivity: Option<(bool, Vec<String>)>,
+    /// The constants and variables of its declarative part.
+    pub items: Vec<Item>,
+    /// The scalars of each signal of the block it drives, in order.
+    pub drives: Vec<super::drivers::Drive>,
 }
 
 /// The declarations and statements of one block.
@@ -137,8 +167,8 @@ pub struct Region {
     pub items: Vec<Item>,
     pub children: Vec<Child>,
     /// Process statements and the concurrent statements equivalent to
-    /// processes: elaborated by a later slice.
-    pub processes: usize,
+    /// processes, in order.
+    pub processes: Vec<Proc>,
     /// The issues of the block's own declarations and statements, reported
     /// with its path.
     pub issues: Vec<ElabIssue>,
@@ -162,6 +192,9 @@ pub(super) struct Through {
 pub struct Block {
     pub region: Region,
     pub unknown_generics: usize,
+    /// The signals and ports of the block and of the blocks within it, as
+    /// the drives of its processes name them.
+    pub roots: Vec<super::drivers::Root>,
 }
 
 #[salsa::tracked(returns(clone))]
@@ -247,6 +280,21 @@ pub(super) struct Elab<'a> {
     /// The design entity each component configuration with a block
     /// configuration binds the instances of the block being elaborated to.
     pub(super) cc_bound: FastMap<super::config::Conf, UnitSource>,
+    /// The signals and ports of the block and the sources of each.
+    pub(super) sigs: super::drivers::Signals,
+    /// The path of the block being elaborated relative to the instance.
+    pub(super) rel: String,
+    /// The sequence number of the next process statement or equivalent
+    /// statement of the region being elaborated (LRM 19.4.2.3).
+    pub(super) next_process: usize,
+    /// The shapes of the processes of the architecture.
+    pub(super) shapes: Arc<super::process::Shapes>,
+    /// For the component instance being bound, the local port each port
+    /// of the bound entity is associated with as a whole.
+    pub(super) bound_ports: Option<Vec<Option<usize>>>,
+    /// For the component instance being elaborated, the number of scalars
+    /// of each local port.
+    pub(super) local_sizes: Option<Vec<(DeclKey, Option<u64>)>>,
 }
 
 fn uses(
@@ -277,6 +325,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     let mut items = Vec::new();
     let mut issues: Vec<ElabIssue> = Vec::new();
     let mut unknown_generics = 0;
+    let mut gtypes = Vec::new();
     let etree = hir::item_tree(db, h.entity);
     let (ef, ea, ek) = crate::infer::split(Arena::Unit(h.entity));
     let etable = resolve::table_query(db, ef, ea, ek);
@@ -296,8 +345,17 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
                 env.decls.insert(k.clone(), DeclVal::Constant(Err(*s)));
                 (": ?".to_owned(), Some(UNKNOWN.to_owned()))
             }
-            // A generic type, subprogram or package: no generic constant,
-            // so no fact (0030).
+            // A generic type denotes the subtype of its actual (LRM 6.5.3);
+            // it is no generic constant, so it has no fact (0030), and the
+            // dump shows no value.
+            Generic::Type { sub, res } => {
+                env.decls
+                    .insert(k.clone(), DeclVal::Subtype(Ok(sub.clone())));
+                gtypes.push((k.clone(), res.clone()));
+                (": ?".to_owned(), None)
+            }
+            // A generic subprogram or package: no generic constant, so no
+            // fact.
             Generic::Other => (": ?".to_owned(), None),
         };
         if fact.as_deref().is_none_or(|f| f == UNKNOWN) {
@@ -311,8 +369,18 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
             bounds: None,
         });
     }
+    let edata = hir::decl_exprs(db, h.entity);
+    let mut sigs = super::drivers::Signals::default();
+    sigs.types.extend(gtypes);
     for (k, s) in h.ports.iter() {
         env.decls.insert(k.clone(), DeclVal::Object(s.clone()));
+        let at = etable
+            .find(k)
+            .and_then(|d| match edata.decls.get(d.0 as usize) {
+                Some(DeclData::Object { subtype, .. }) => Some((Arena::Unit(h.entity), *subtype)),
+                _ => None,
+            });
+        sigs.declare("", k.clone(), s.as_ref().ok().cloned(), true, at);
         let mode = etable
             .find(k)
             .map(|d| match etree.decl(d).kind {
@@ -351,6 +419,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
             env.decls.insert(k, v);
         }
         env.aliases.extend(added.aliases);
+        added.signals.register(&mut sigs, "", arena);
         issues.extend(
             ev.take_issues()
                 .into_iter()
@@ -358,13 +427,50 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         );
     }
     // The entity statement part holds only passive processes and
-    // statements equivalent to them.
-    let ebody = hir::body(db, BodyId::Concurrent(h.entity));
-    let processes = ebody
-        .top
-        .iter()
-        .filter(|&&s| is_process(&ebody.stmt(s).kind))
-        .count();
+    // statements equivalent to them (LRM 11.3); their sequence numbers
+    // come first (19.4.2.3).
+    let mut processes = Vec::new();
+    let mut next_process = 0;
+    {
+        let ebody = hir::body(db, BodyId::Concurrent(h.entity));
+        if !ebody.top.is_empty() {
+            let earena = Arena::Body(BodyId::Concurrent(h.entity));
+            let shapes = super::process::shapes(db, project, h.entity);
+            let env = Rc::new(env.clone());
+            db.note_steps("elab environment copy", 1);
+            let mut ev = Ev::elaborating(db, project, earena, env.clone(), &mut cxs);
+            for &s in &ebody.top {
+                let st = ebody.stmt(s);
+                let Some(shape) = shapes.get(s) else {
+                    continue;
+                };
+                let label = implicit_label(st.label.as_ref(), &mut next_process);
+                let mut cx = ProcCx {
+                    db,
+                    project,
+                    show: &show,
+                    cxs: &mut cxs,
+                    env: env.clone(),
+                    sigs: &mut sigs,
+                    rel: "",
+                };
+                processes.push(process(
+                    &mut cx,
+                    &mut ev,
+                    earena,
+                    s,
+                    label,
+                    shape,
+                    &mut issues,
+                ));
+            }
+            issues.extend(
+                ev.take_issues()
+                    .into_iter()
+                    .map(|i| ElabIssue::of(earena, i)),
+            );
+        }
+    }
     // The architecture's declarative part, then its statement part.
     let arch = h.arch;
     let aarena = Arena::Unit(arch);
@@ -425,33 +531,323 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         conf_items: FastMap::default(),
         conf_evs: FastMap::default(),
         cc_bound: FastMap::default(),
+        sigs,
+        rel: String::new(),
+        next_process,
+        shapes: super::process::shapes(db, project, arch),
+        bound_ports: None,
+        local_sizes: None,
     };
     let mut region = Region {
         items,
         children: Vec::new(),
-        processes: 0,
+        processes,
         issues,
     };
     el.declarations(ItemTree::ROOT, false, &mut region);
     el.statements(&body.top, ItemTree::ROOT, false, &mut region);
-    region.processes += processes;
+    let show = Show::new(db, project);
+    el.sigs.leave(db, project, &show, 0, &mut region.issues);
     Block {
         region,
         unknown_generics,
+        roots: std::mem::take(&mut el.sigs.roots),
     }
 }
 
-/// Whether a concurrent statement is a process or equivalent to one (LRM
-/// 11.3 to 11.6).
-fn is_process(k: &StmtKind) -> bool {
-    matches!(
-        k,
-        StmtKind::Process { .. }
-            | StmtKind::SignalAssign { .. }
-            | StmtKind::Assert { .. }
-            | StmtKind::Call(_)
-            | StmtKind::Psl
-    )
+/// The label of a process statement or equivalent statement: its own, or
+/// the implicit label `_pN` with its sequence number (LRM 19.4.2.3), which
+/// every such statement of the region takes, labelled or not.
+fn implicit_label(label: Option<&Name>, next: &mut usize) -> Name {
+    let n = *next;
+    *next += 1;
+    match label {
+        Some(l) => l.clone(),
+        None => Name::new(&format!("_p{n}")),
+    }
+}
+
+/// What the elaboration of a process reads and adds to.
+pub(super) struct ProcCx<'c, 'a> {
+    pub(super) db: &'a dyn Db,
+    pub(super) project: Project,
+    pub(super) show: &'c Show<'a>,
+    pub(super) cxs: &'c mut Contexts,
+    pub(super) env: Rc<Env>,
+    pub(super) sigs: &'c mut super::drivers::Signals,
+    /// The path of the block being elaborated relative to the instance.
+    pub(super) rel: &'c str,
+}
+
+/// The path of a statement relative to the instance, for messages:
+/// `label`, or `b:label` within block `b`.
+fn process_path(rel: &str, label: &Name) -> String {
+    let rel = rel.strip_prefix(':').unwrap_or(rel);
+    if rel.is_empty() {
+        super::walk::segment(label)
+    } else {
+        format!("{rel}:{}", super::walk::segment(label))
+    }
+}
+
+/// Elaborate a process statement or a statement equivalent to one, `s` of
+/// the concurrent body `carena` evaluated by `cev` (LRM 14.5.5): its
+/// declarative part, then its drivers (14.7.2), each a source of its signal
+/// (6.4.2.3); with its sensitivity set for the dump.
+fn process<'a>(
+    cx: &mut ProcCx<'_, 'a>,
+    cev: &mut Ev<'a>,
+    carena: Arena,
+    s: StmtId,
+    label: Name,
+    shape: &super::process::Shape,
+    issues: &mut Vec<ElabIssue>,
+) -> Proc {
+    let db = cx.db;
+    let project = cx.project;
+    cx.db.note_steps("elab process", 1);
+    let mark = cx.sigs.mark();
+    let mut evs: FastMap<Arena, Ev<'a>> = FastMap::default();
+    let mut items = Vec::new();
+    if let Some(b) = shape.body {
+        let arena = Arena::Body(b);
+        let body = hir::body(db, b);
+        // The object aliases of the process are bound in an environment of
+        // its own inside the block's, which they would otherwise copy.
+        let aliases = body.locals.region(ItemTree::ROOT).entries.iter().any(|e| {
+            matches!(e.kind, EntryKind::Decl(d) if matches!(body.locals.decl(d).kind, DeclKind::Alias { .. }))
+        });
+        let env = if aliases {
+            Rc::new(crate::eval::Env::inside(cx.env.clone()))
+        } else {
+            cx.env.clone()
+        };
+        let mut ev = Ev::elaborating(db, project, arena, env, cx.cxs);
+        let statics = crate::eval::arena_values(db, project, arena);
+        let (f, a, k) = crate::infer::split(arena);
+        let table = resolve::table_query(db, f, a, k);
+        // The declarations of a process in a generated block are elaborated
+        // for each block anew (LRM 14.5.3).
+        let generated = |v: &DeclVal| {
+            matches!(
+                v,
+                DeclVal::Constant(Err(Stop::NotStatic(crate::eval::Why::Generate)))
+                    | DeclVal::Object(Err(Stop::NotStatic(crate::eval::Why::Generate)))
+                    | DeclVal::Subtype(Err(Stop::NotStatic(crate::eval::Why::Generate)))
+            )
+        };
+        let anew = statics.decls.iter().any(generated);
+        if anew {
+            let all: Vec<hir::DeclId> = (0..statics.decls.len() as u32).map(hir::DeclId).collect();
+            ev.forget(&all);
+        }
+        for e in &body.locals.region(ItemTree::ROOT).entries {
+            let EntryKind::Decl(d) = e.kind else {
+                continue;
+            };
+            let decl = body.locals.decl(d);
+            let Some(key) = table.key(d) else {
+                continue;
+            };
+            let data = body.decl_data.get(d.0 as usize);
+            let again = anew || statics.decls.get(d.0 as usize).is_none_or(needs_instance);
+            match (&decl.kind, data) {
+                (DeclKind::Constant { deferred: false }, _) => {
+                    let text = match ev.decl(d) {
+                        DeclVal::Constant(Ok(c)) => format!(
+                            ": {} = {}",
+                            cx.show.sub(&c.sub),
+                            cx.show.value(&c.value, &c.sub)
+                        ),
+                        _ => ": ?".to_owned(),
+                    };
+                    items.push(Item {
+                        kind: ItemKind::Constant,
+                        name: key.name.clone(),
+                        text,
+                        fact: None,
+                        bounds: None,
+                    });
+                }
+                (DeclKind::Variable { .. }, Some(DeclData::Object { init, .. })) => {
+                    let v = ev.decl(d);
+                    let text = match &v {
+                        DeclVal::Object(Ok(sub)) => {
+                            // The initial value must belong to the subtype
+                            // (LRM 14.4.2.5 b); static evaluation checked it
+                            // when the declaration did not wait for a
+                            // generic.
+                            if let Some(init) = init
+                                && again
+                            {
+                                ev.global = false;
+                                let _ = ev
+                                    .expr_in(*init, Some(sub))
+                                    .and_then(|x| ev.convert_to(*init, x, sub));
+                            }
+                            format!(": {}", cx.show.sub(sub))
+                        }
+                        _ => ": ?".to_owned(),
+                    };
+                    items.push(Item {
+                        kind: ItemKind::Variable,
+                        name: key.name.clone(),
+                        text,
+                        fact: None,
+                        bounds: None,
+                    });
+                }
+                (
+                    DeclKind::Alias { .. },
+                    Some(DeclData::Alias {
+                        subtype, target, ..
+                    }),
+                ) => {
+                    // An object alias of a signal names the part of it the
+                    // drives of the process name through it.
+                    if let Ok(Some(view)) = ev.alias_view(*subtype, *target) {
+                        ev.bind_alias(key.clone(), view);
+                        if let Some(p) = ev.signal_place(*target)
+                            && let Some((root, base)) = cx.sigs.find(&p.key)
+                        {
+                            cx.sigs.alias(key.clone(), root, base.saturating_add(p.lo));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        issues.extend(
+            ev.take_issues()
+                .into_iter()
+                .map(|i| ElabIssue::of(arena, i)),
+        );
+        evs.insert(arena, ev);
+    }
+    // The part a name denotes, and when it has no scalar the name with
+    // its steps evaluated, if `written`.
+    let mut place =
+        |arena: Arena, e: hir::ExprId, written: bool, cev: &mut Ev<'a>, cx: &mut ProcCx<'_, 'a>| {
+            let ev = if arena == carena {
+                cev
+            } else {
+                evs.entry(arena)
+                    .or_insert_with(|| Ev::elaborating(db, project, arena, cx.env.clone(), cx.cxs))
+            };
+            let p = ev.signal_place(e);
+            let name = match &p {
+                Some(p) if written && p.lo >= p.hi => ev.written_place(e),
+                _ => None,
+            };
+            (p, name)
+        };
+    let mut drives: Vec<super::drivers::Drive> = Vec::new();
+    for l in &shape.drivers {
+        // A null slice drives no scalar (LRM 14.7.2).
+        if let (Some(p), _) = place(l.arena, l.expr, false, cev, cx)
+            && p.lo < p.hi
+            && let Some((root, base)) = cx.sigs.find(&p.key)
+            && let (Some(lo), Some(hi)) = (base.checked_add(p.lo), base.checked_add(p.hi))
+        {
+            drives.push(super::drivers::Drive { root, lo, hi });
+        }
+    }
+    db.note_steps("elab driver", drives.len());
+    drives.sort_by_key(|d| (d.root, d.lo, d.hi));
+    let mut merged: Vec<super::drivers::Drive> = Vec::with_capacity(drives.len());
+    for d in drives {
+        match merged.last_mut() {
+            Some(m) if m.root == d.root && d.lo <= m.hi => m.hi = m.hi.max(d.hi),
+            _ => merged.push(d),
+        }
+    }
+    if !merged.is_empty() {
+        let by = cx
+            .sigs
+            .who(format!("process {}", process_path(cx.rel, &label)));
+        for d in &merged {
+            cx.sigs
+                .source(d.root, d.lo, d.hi, by, (carena, crate::eval::Loc::Stmt(s)));
+        }
+    }
+    let mut render = |l: &super::process::Lsp, cev: &mut Ev<'a>, cx: &mut ProcCx<'_, 'a>| {
+        let attribute = l
+            .attribute
+            .as_ref()
+            .map_or_else(String::new, |a| format!("'{a}"));
+        match place(l.arena, l.expr, true, cev, cx) {
+            // A name of a part with no scalar is printed as written, with
+            // its index values: the sensitivity list names it (LRM 11.3).
+            (Some(_), Some((key, steps))) => {
+                vec![format!(
+                    "{}{}{attribute}",
+                    key.name,
+                    written(cx.show, &steps)
+                )]
+            }
+            (Some(p), None) => super::drivers::parts(cx.show, &p.whole, p.lo, p.hi)
+                .into_iter()
+                .map(|part| format!("{}{part}{attribute}", p.key.name))
+                .collect::<Vec<_>>(),
+            (None, _) => vec![format!("{UNKNOWN}{attribute}")],
+        }
+    };
+    use super::process::Sens;
+    let sensitivity = match &shape.sensitivity {
+        Sens::None => None,
+        Sens::List(v) => Some((false, v.iter().flat_map(|l| render(l, cev, cx)).collect())),
+        Sens::All(v) => Some((true, v.iter().flat_map(|l| render(l, cev, cx)).collect())),
+        Sens::Implicit { names, guard } => {
+            let mut v: Vec<String> = names.iter().flat_map(|l| render(l, cev, cx)).collect();
+            if *guard {
+                v.push("guard".to_owned());
+            }
+            (!v.is_empty()).then_some((false, v))
+        }
+    };
+    // Each name once.
+    let sensitivity = sensitivity.map(|(all, v)| {
+        let mut seen = crate::base::FastSet::default();
+        let v: Vec<String> = v.into_iter().filter(|n| seen.insert(n.clone())).collect();
+        (all, v)
+    });
+    for (arena, mut ev) in evs {
+        if arena != carena {
+            issues.extend(
+                ev.take_issues()
+                    .into_iter()
+                    .map(|i| ElabIssue::of(arena, i)),
+            );
+        }
+    }
+    cx.sigs.leave(db, project, cx.show, mark, issues);
+    Proc {
+        label,
+        word: shape.word,
+        postponed: shape.postponed,
+        sensitivity,
+        items,
+        drives: merged,
+    }
+}
+
+/// The steps of a name after its prefix: `.f`, `(3)`, `(5 downto 6)`.
+fn written(show: &Show<'_>, steps: &[crate::eval::NameStep]) -> String {
+    use crate::eval::NameStep;
+    let mut out = String::new();
+    for s in steps {
+        match s {
+            NameStep::Field(n) => {
+                out.push_str(&format!(".{n}"));
+            }
+            NameStep::Index(v) => {
+                let v: Vec<String> = v.iter().map(|(i, x)| show.bound(*i, x.as_ref())).collect();
+                out.push_str(&format!("({})", v.join(", ")));
+            }
+            NameStep::Slice(a) => out.push_str(&show.group(a)),
+        }
+    }
+    out
 }
 
 /// The component declaration a name of a component instantiation
@@ -481,6 +877,30 @@ pub(super) fn component_of(
 pub(super) struct Added {
     pub(super) decls: Vec<(DeclKey, DeclVal)>,
     pub(super) aliases: Vec<(DeclKey, Sub)>,
+    pub(super) signals: Declared,
+}
+
+/// The signals a region declares, with their subtypes and subtype
+/// indications, and the parts of signals its object aliases denote.
+#[derive(Default)]
+pub(super) struct Declared {
+    signals: Vec<(DeclKey, Option<Sub>, Option<hir::ExprId>)>,
+    aliases: Vec<(DeclKey, crate::eval::SignalPlace)>,
+}
+
+impl Declared {
+    /// Declare the signals and aliases in the region of `sigs` being
+    /// elaborated, whose path relative to the instance is `rel`.
+    pub(super) fn register(self, sigs: &mut super::drivers::Signals, rel: &str, arena: Arena) {
+        for (k, sub, at) in self.signals {
+            sigs.declare(rel, k, sub, false, at.map(|e| (arena, e)));
+        }
+        for (k, p) in self.aliases {
+            if let Some((root, base)) = sigs.find(&p.key) {
+                sigs.alias(k, root, base.saturating_add(p.lo));
+            }
+        }
+    }
 }
 
 /// Elaborate the declarations of `region` of `unit` with `ev`, an
@@ -535,6 +955,9 @@ fn declarations(
             if let Ok(Some(s)) = ev.alias_view(*subtype, *target) {
                 added.aliases.push((key.clone(), s.clone()));
                 ev.bind_alias(key.clone(), s);
+                if let Some(p) = ev.signal_place(*target) {
+                    added.signals.aliases.push((key.clone(), p));
+                }
             }
             continue;
         }
@@ -565,6 +988,14 @@ fn declarations(
                         .expr_in(*init, Some(sub))
                         .and_then(|x| ev.convert_to(*init, x, sub));
                 }
+                let at = match data.decls.get(d.0 as usize) {
+                    Some(DeclData::Object { subtype, .. }) => Some(*subtype),
+                    _ => None,
+                };
+                added
+                    .signals
+                    .signals
+                    .push((key.clone(), s.as_ref().ok().cloned(), at));
                 let (text, bounds) = match s {
                     Ok(s) => (show.sub(s), show.bounds(s)),
                     Err(_) => (UNKNOWN.to_owned(), UNKNOWN.to_owned()),
@@ -655,7 +1086,7 @@ impl<'a> Elab<'a> {
     /// Elaborate the declarations of `region` of the architecture into
     /// the block being elaborated.
     pub(super) fn declarations(&mut self, region: RegionId, generated: bool, out: &mut Region) {
-        let added = declarations(
+        let mut added = declarations(
             self.db,
             self.project,
             &self.show,
@@ -666,6 +1097,8 @@ impl<'a> Elab<'a> {
             &mut out.items,
         );
         self.take_issues(&mut out.issues);
+        let rel = self.rel.clone();
+        std::mem::take(&mut added.signals).register(&mut self.sigs, &rel, Arena::Unit(self.arch));
         if !added.decls.is_empty() || !added.aliases.is_empty() {
             let mut env = self.take_env();
             env.decls.extend(added.decls);
@@ -698,6 +1131,46 @@ impl<'a> Elab<'a> {
                     kind: ChildKind::Failed,
                     at: crate::eval::Loc::Stmt(s),
                     issues,
+                    up: Vec::new(),
+                });
+                continue;
+            }
+            // A process statement or a statement equivalent to one.
+            let shapes = self.shapes.clone();
+            if let Some(shape) = shapes.get(s) {
+                let label = implicit_label(st.label.as_ref(), &mut self.next_process);
+                let mut issues = Vec::new();
+                let show = Show::new(self.db, self.project);
+                let mut cx = ProcCx {
+                    db: self.db,
+                    project: self.project,
+                    show: &show,
+                    cxs: &mut self.cxs,
+                    env: self.env.clone(),
+                    sigs: &mut self.sigs,
+                    rel: &self.rel,
+                };
+                let p = process(
+                    &mut cx,
+                    &mut self.cev,
+                    self.carena,
+                    s,
+                    label,
+                    shape,
+                    &mut issues,
+                );
+                out.processes.push(p);
+                out.issues.extend(issues);
+                self.take_issues(&mut out.issues);
+                continue;
+            }
+            if matches!(st.kind, StmtKind::Psl) {
+                out.children.push(Child {
+                    label,
+                    kind: ChildKind::Pending("psl"),
+                    at: crate::eval::Loc::Stmt(s),
+                    issues,
+                    up: Vec::new(),
                 });
                 continue;
             }
@@ -751,7 +1224,6 @@ impl<'a> Elab<'a> {
                             crate::eval::Loc::Expr(*e),
                         )
                     } else {
-                        out.processes += 1;
                         continue;
                     }
                 }
@@ -792,21 +1264,191 @@ impl<'a> Elab<'a> {
                     self.case_generate(&label, *selector, alternatives, &mut out.issues),
                     crate::eval::Loc::Stmt(s),
                 ),
-                k => {
-                    if is_process(k) {
-                        out.processes += 1;
-                    }
-                    continue;
-                }
+                _ => continue,
             };
+            // The ports of an instance of mode out, inout, buffer or
+            // linkage are sources of the signals they are associated with
+            // (LRM 6.4.2.3).
+            let up = match &st.kind {
+                StmtKind::Instance { port_map, .. } => {
+                    self.instance_sources(&label, &st.kind, &kind, port_map.as_deref())
+                }
+                _ => Vec::new(),
+            };
+            self.bound_ports = None;
+            self.local_sizes = None;
             out.children.push(Child {
                 label,
                 kind,
                 at,
                 issues,
+                up,
             });
         }
         self.cc_bound = cc_bound;
+    }
+
+    /// The ports of mode out, inout, buffer or linkage of the formal port
+    /// list of `region` of `unit`, with their modes, in order.
+    fn port_formals(&self, unit: UnitSource, region: RegionId) -> Vec<(DeclKey, Mode)> {
+        let tree = hir::item_tree(self.db, unit);
+        let (f, a, k) = crate::infer::split(Arena::Unit(unit));
+        let table = resolve::table_query(self.db, f, a, k);
+        header::interface(&tree, &table, region, hir::ListKind::Port)
+            .into_iter()
+            .map(|(d, k)| {
+                let mode = match tree.decl(d).kind {
+                    DeclKind::InterfaceObject { mode, .. } => mode,
+                    _ => Mode::In,
+                };
+                (k, mode)
+            })
+            .collect()
+    }
+
+    /// The formal of association `i` of a map, and how the formal part
+    /// names it.
+    /// `index` gives the position of each formal in the list.
+    fn formal_of(
+        &self,
+        index: &FastMap<DeclKey, usize>,
+        i: usize,
+        a: &hir::Assoc,
+    ) -> Option<(usize, FormalPart)> {
+        let Some(f) = a.formal else {
+            return (i < index.len()).then_some((i, FormalPart::Whole));
+        };
+        let is_formal = |k: &DeclKey| index.contains_key(k);
+        let mut e = f;
+        let mut whole = FormalPart::Whole;
+        for _ in 0..1024 {
+            match self.body.expr(e) {
+                hir::Expr::Apply { prefix, args } => {
+                    // A conversion names its formal in its argument.
+                    e = match formal_key(self.res.get(prefix)) {
+                        Some(k) if !is_formal(&k) => {
+                            if whole == FormalPart::Whole {
+                                whole = FormalPart::Converted;
+                            }
+                            match args.first().map(|a| &a.actual) {
+                                Some(hir::Actual::Expr(x)) => *x,
+                                _ => return None,
+                            }
+                        }
+                        _ => {
+                            whole = FormalPart::Part;
+                            *prefix
+                        }
+                    };
+                }
+                hir::Expr::Selected { prefix, .. } if formal_key(self.res.get(&e)).is_none() => {
+                    whole = FormalPart::Part;
+                    e = *prefix;
+                }
+                hir::Expr::Paren(x) => e = *x,
+                _ => break,
+            }
+        }
+        let k = formal_key(self.res.get(&e))?;
+        index.get(&k).map(|&j| (j, whole))
+    }
+
+    /// The sources the ports of an instance of mode out, inout, buffer or
+    /// linkage are of the signals of this block their actuals name (LRM
+    /// 6.4.2.3), and for a design entity instance, the signals each of its
+    /// ports is associated with as a whole, by the name of the port of the
+    /// design entity.
+    fn instance_sources(
+        &mut self,
+        label: &Name,
+        stmt: &StmtKind,
+        kind: &ChildKind,
+        port_map: Option<&[hir::Assoc]>,
+    ) -> Vec<(Name, Vec<super::drivers::Link>)> {
+        let Some(port_map) = port_map else {
+            return Vec::new();
+        };
+        // The ports of a component instance are sources whether it is bound
+        // or not (6.4.2.3); an instance not elaborated for a fault reported
+        // for it associates nothing.
+        if !matches!(kind, ChildKind::Instance { .. } | ChildKind::Unbound { .. }) {
+            return Vec::new();
+        }
+        let formals = match (stmt, kind) {
+            (
+                StmtKind::Instance {
+                    unit: InstantiatedUnit::Component { name, .. },
+                    ..
+                },
+                _,
+            ) => {
+                let Some(c) = component_of(self.db, &self.res, *name) else {
+                    return Vec::new();
+                };
+                let Arena::Unit(u) = c.arena else {
+                    return Vec::new();
+                };
+                let (f, a, k) = crate::infer::split(c.arena);
+                let table = resolve::table_query(self.db, f, a, k);
+                let tree = hir::item_tree(self.db, u);
+                let Some(region) = table.find(&c).and_then(|d| tree.decl(d).region) else {
+                    return Vec::new();
+                };
+                self.port_formals(u, region)
+            }
+            (_, ChildKind::Instance { header, .. }) => {
+                self.port_formals(header.entity, ItemTree::ROOT)
+            }
+            _ => return Vec::new(),
+        };
+        // The number of scalars of each formal port.
+        // The number of scalars of each formal, by formal, read once.
+        let known: FastMap<&DeclKey, Option<u64>> = match (&self.local_sizes, kind) {
+            (Some(l), _) => l.iter().map(|(k, n)| (k, *n)).collect(),
+            (None, ChildKind::Instance { header, .. }) => header
+                .ports
+                .iter()
+                .map(|(k, s)| (k, s.as_ref().ok().and_then(crate::eval::scalars)))
+                .collect(),
+            _ => FastMap::default(),
+        };
+        let sizes: Vec<Option<u64>> = formals
+            .iter()
+            .map(|(k, _)| known.get(k).copied().flatten())
+            .collect();
+        let links = self.association_sources(&formals, &sizes, port_map, "instance", label);
+        // The ports of the design entity a component instance is bound to
+        // are associated with the locals of the component (LRM 11.7.2).
+        match (stmt, kind) {
+            (
+                StmtKind::Instance {
+                    unit: InstantiatedUnit::Component { .. },
+                    ..
+                },
+                ChildKind::Instance { header, .. },
+            ) => {
+                let Some(bound) = self.bound_ports.take() else {
+                    return Vec::new();
+                };
+                header
+                    .ports
+                    .iter()
+                    .zip(bound)
+                    .filter_map(|((k, _), local)| {
+                        let l = links.get(&local?)?;
+                        Some((k.name.clone(), l.clone()))
+                    })
+                    .collect()
+            }
+            _ => {
+                let mut v: Vec<_> = links
+                    .into_iter()
+                    .map(|(j, l)| (formals[j].0.name.clone(), l))
+                    .collect();
+                v.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+                v
+            }
+        }
     }
 
     /// A direct entity instantiation (LRM 11.7.3).
@@ -842,6 +1484,7 @@ impl<'a> Elab<'a> {
                         arena: carena,
                         exprs: &body.exprs,
                         res: &el.res,
+                        types: &el.sigs.types,
                         generic_map,
                         port_map,
                     },
@@ -895,6 +1538,7 @@ impl<'a> Elab<'a> {
                         arena: carena,
                         exprs: &body.exprs,
                         res: &el.res,
+                        types: &el.sigs.types,
                         generic_map,
                         port_map,
                     },
@@ -951,6 +1595,7 @@ impl<'a> Elab<'a> {
                     severity: Severity::Error,
                     message,
                     related: None,
+                    more: Vec::new(),
                 });
                 return ChildKind::Failed;
             }
@@ -986,6 +1631,7 @@ impl<'a> Elab<'a> {
                     id.library, id.primary
                 ),
                 related: None,
+                more: Vec::new(),
             });
             return ChildKind::Failed;
         }
@@ -1040,6 +1686,10 @@ impl<'a> Elab<'a> {
         let outer = std::mem::replace(&mut self.conf, conf);
         let outer_scope = self.scope;
         self.scope = conf.or(self.scope);
+        let mark = self.sigs.mark();
+        let outer_rel = self.rel.clone();
+        let outer_next = std::mem::replace(&mut self.next_process, 0);
+        let mut block_links: FastMap<DeclKey, Vec<super::drivers::Link>>;
         let parent = self.env.clone();
         let mut out = Region::default();
         let has_header = self
@@ -1066,6 +1716,7 @@ impl<'a> Elab<'a> {
                     arena: carena,
                     exprs: &body.exprs,
                     res: &self.res,
+                    types: &self.sigs.types,
                     generic_map,
                     port_map,
                 },
@@ -1075,12 +1726,31 @@ impl<'a> Elab<'a> {
                 self.put_env(parent);
                 self.conf = outer;
                 self.scope = outer_scope;
+                self.next_process = outer_next;
                 return ChildKind::Failed;
             };
+            // The ports of the block of mode out, inout, buffer or linkage
+            // are sources of the signals of the enclosing block their
+            // actuals name (LRM 6.4.2.3), evaluated there (11.2).
+            block_links = self.block_links(label, region, port_map, &h.ports);
+            self.rel = format!("{outer_rel}:{}", super::walk::segment(label));
             let mut env = self.copy_env();
             for (k, g) in &h.generics {
                 let v = match g {
                     Generic::Value(v) => v.clone(),
+                    Generic::Type { sub, res } => {
+                        out.items.push(Item {
+                            kind: ItemKind::Generic,
+                            name: k.name.clone(),
+                            text: ": ?".to_owned(),
+                            fact: None,
+                            bounds: None,
+                        });
+                        env.decls
+                            .insert(k.clone(), DeclVal::Subtype(Ok(sub.clone())));
+                        self.sigs.types.insert(k.clone(), res.clone());
+                        continue;
+                    }
                     Generic::Other => Err(Stop::NotStatic(crate::eval::Why::Unsupported)),
                 };
                 let text = match &v {
@@ -1123,12 +1793,31 @@ impl<'a> Elab<'a> {
                     fact: None,
                     bounds: None,
                 });
+                let at = self
+                    .table
+                    .find(k)
+                    .and_then(|d| match self.data.decls.get(d.0 as usize) {
+                        Some(DeclData::Object { subtype, .. }) => {
+                            Some((Arena::Unit(self.arch), *subtype))
+                        }
+                        _ => None,
+                    });
+                let rel = self.rel.clone();
+                let id = self
+                    .sigs
+                    .declare(&rel, k.clone(), s.as_ref().ok().cloned(), false, at);
+                if let Some(l) = block_links.remove(k) {
+                    self.sigs.roots[id as usize].up = l;
+                }
                 env.decls.insert(k.clone(), DeclVal::Object(s.clone()));
             }
             self.put_env(Rc::new(env));
         } else {
             let copy = self.copy_env();
             self.put_env(Rc::new(copy));
+        }
+        if !has_header {
+            self.rel = format!("{outer_rel}:{}", super::walk::segment(label));
         }
         // The implicit signal GUARD of a block with a guard condition
         // (LRM 11.2) is a declaration of the block.
@@ -1153,12 +1842,142 @@ impl<'a> Elab<'a> {
         }
         self.declarations(region, generated, &mut out);
         self.statements(stmts, region, generated, &mut out);
+        self.leave(mark, &mut out.issues);
+        self.rel = outer_rel;
+        self.next_process = outer_next;
         self.put_env(parent);
         self.conf = outer;
         self.scope = outer_scope;
         ChildKind::Block(Box::new(out))
     }
 
+    /// Leave the regions opened since `mark`, checking the sources of the
+    /// signals they declare (LRM 6.4.2.3).
+    pub(super) fn leave(&mut self, mark: usize, issues: &mut Vec<ElabIssue>) {
+        let show = Show::new(self.db, self.project);
+        self.sigs.leave(self.db, self.project, &show, mark, issues);
+    }
+
+    /// The links of the ports of a block statement of mode out, inout,
+    /// buffer or linkage associated as a whole, by port, after adding
+    /// each as a source of the signal of the enclosing block its actual
+    /// names (LRM 6.4.2.3).
+    fn block_links(
+        &mut self,
+        label: &Name,
+        region: RegionId,
+        port_map: Option<&[hir::Assoc]>,
+        ports: &[(DeclKey, Result<Sub, Stop>)],
+    ) -> FastMap<DeclKey, Vec<super::drivers::Link>> {
+        let mut out: FastMap<DeclKey, Vec<super::drivers::Link>> = FastMap::default();
+        let Some(port_map) = port_map else {
+            return out;
+        };
+        let formals = self.port_formals(self.arch, region);
+        let known: FastMap<&DeclKey, Option<u64>> = ports
+            .iter()
+            .map(|(k, s)| (k, s.as_ref().ok().and_then(crate::eval::scalars)))
+            .collect();
+        let sizes: Vec<Option<u64>> = formals
+            .iter()
+            .map(|(k, _)| known.get(k).copied().flatten())
+            .collect();
+        for (j, l) in self.association_sources(&formals, &sizes, port_map, "block", label) {
+            out.entry(formals[j].0.clone()).or_default().extend(l);
+        }
+        out
+    }
+
+    /// Add each association element of a port map whose formal has mode
+    /// out, inout, buffer or linkage as a source of the signal of this
+    /// block its actual names (LRM 6.4.2.3), and give the links of the
+    /// formals associated as a whole without a conversion, by formal.
+    /// `sizes` holds the number of scalars of each formal, when known.
+    fn association_sources(
+        &mut self,
+        formals: &[(DeclKey, Mode)],
+        sizes: &[Option<u64>],
+        port_map: &[hir::Assoc],
+        what: &str,
+        label: &Name,
+    ) -> FastMap<usize, Vec<super::drivers::Link>> {
+        let index: FastMap<DeclKey, usize> = formals
+            .iter()
+            .enumerate()
+            .map(|(j, (k, _))| (k.clone(), j))
+            .collect();
+        let mut links: FastMap<usize, Vec<super::drivers::Link>> = FastMap::default();
+        for (i, a) in port_map.iter().enumerate() {
+            let hir::Actual::Expr(x) = a.actual else {
+                continue;
+            };
+            let Some((j, formal)) = self.formal_of(&index, i, a) else {
+                continue;
+            };
+            if formals[j].1 == Mode::In {
+                continue;
+            }
+            // An actual of the form of a conversion names its signal in
+            // its argument (LRM 6.5.7.1).
+            let mut x = x;
+            let mut converted = false;
+            if let Some(crate::infer::Via::Overload(_) | crate::infer::Via::Conversion) =
+                self.cev.fact_via(x)
+                && let hir::Expr::Apply { args, .. } = self.body.expr(x)
+                && let [arg] = args.as_slice()
+                && let hir::Actual::Expr(y) = arg.actual
+            {
+                x = y;
+                converted = true;
+            }
+            let Some(p) = self.cev.signal_place(x) else {
+                continue;
+            };
+            let Some((root, base)) = self.sigs.find(&p.key) else {
+                continue;
+            };
+            // A formal associated as a whole with an actual with more
+            // scalars is associated with those from the left (6.5.7.1).
+            let plain = formal == FormalPart::Whole && !converted;
+            let mut hi = p.hi;
+            if plain && let Some(n) = sizes.get(j).copied().flatten() {
+                hi = hi.min(p.lo.saturating_add(n));
+            }
+            let (Some(alo), Some(ahi)) = (base.checked_add(p.lo), base.checked_add(hi)) else {
+                continue;
+            };
+            // Each association element is a source of its own: two ports,
+            // or two parts of one, associated with one scalar are two
+            // sources of it (6.4.2.3). A part of a port is named with its
+            // association element.
+            let element = if formal == FormalPart::Part {
+                format!(", association {}", i + 1)
+            } else {
+                String::new()
+            };
+            let who = self.sigs.who(format!(
+                "port {} of {what} {}{element}",
+                super::walk::segment(&formals[j].0.name),
+                process_path(&self.rel, label)
+            ));
+            self.sigs.source(
+                root,
+                alo,
+                ahi,
+                who,
+                (self.carena, crate::eval::Loc::Expr(x)),
+            );
+            if plain {
+                links.entry(j).or_default().push(super::drivers::Link {
+                    flo: 0,
+                    fhi: u64::MAX,
+                    root,
+                    alo,
+                });
+            }
+        }
+        links
+    }
     /// Elaborate one block a generate statement represents: its region's
     /// declarations, each elaborated again, then its statements (LRM
     /// 14.5.3). `env` holds the generate parameter, if any; `conf` is the
@@ -1169,8 +1988,12 @@ impl<'a> Elab<'a> {
         stmts: &[StmtId],
         env: Env,
         conf: Option<super::config::Conf>,
+        rel: String,
         mut out: Region,
     ) -> Region {
+        let mark = self.sigs.mark();
+        let outer_rel = std::mem::replace(&mut self.rel, rel);
+        let outer_next = std::mem::replace(&mut self.next_process, 0);
         let parent = self.env.clone();
         let outer_scope = self.scope;
         self.scope = conf.or(self.scope);
@@ -1181,6 +2004,9 @@ impl<'a> Elab<'a> {
         self.put_env(Rc::new(env));
         self.declarations(region, true, &mut out);
         self.statements(stmts, region, true, &mut out);
+        self.leave(mark, &mut out.issues);
+        self.rel = outer_rel;
+        self.next_process = outer_next;
         self.put_env(parent);
         self.conf = outer;
         self.scope = outer_scope;
@@ -1287,4 +2113,23 @@ pub(super) fn architecture_of(
             })
         }
     }
+}
+
+/// The formal a name of a formal part denotes.
+fn formal_key(r: Option<&Res>) -> Option<DeclKey> {
+    match r? {
+        Res::Formal(Some(Def::Decl(k))) | Res::Def(Def::Decl(k)) => Some(k.uninstantiated()),
+        _ => None,
+    }
+}
+
+/// How the formal part of an association element names its formal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormalPart {
+    /// As a whole.
+    Whole,
+    /// Through a conversion of the whole formal (LRM 6.5.7.1).
+    Converted,
+    /// An element or slice of it.
+    Part,
 }

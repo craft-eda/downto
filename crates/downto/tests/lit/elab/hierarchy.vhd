@@ -6,13 +6,15 @@
 -- keeping the actual's own ranges (5.3.2.2 e 3), and the entity's
 -- declarations before the architecture's (11.7.3, 14.4.1). The two mid
 -- instances are equal, positional and named maps alike, and each has its
--- own path. Processes are left to a later slice.
+-- own path. Each process shows its implicit label (19.4.2.3), its
+-- sensitivity (11.6) and the longest static prefixes it drives (14.7.2).
 -- RUN: downto elab --top work.top t.vhd | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   generic width : positive = 8
 -- CHECK-NEXT:   signal clk : bit
 -- CHECK-NEXT:   signal a : bit_vector(7 downto 0)
 -- CHECK-NEXT:   signal b : bit_vector(7 downto 0)
+-- CHECK-NEXT:   signal e : bit_vector(7 downto 0)
 -- CHECK-NEXT:   signal c : bit_vector(3 downto 0)
 -- CHECK-NEXT:   m0: work.mid(rtl)
 -- CHECK-NEXT:     generic n : positive = 8
@@ -30,7 +32,9 @@
 -- CHECK-NEXT:       signal mem : mem_t
 -- CHECK-NEXT:       signal r : bit_vector(7 downto 0)
 -- CHECK-NEXT:       constant last : natural = 7
--- CHECK-NEXT:       processes: 1 pending
+-- CHECK-NEXT:       _p0: assignment
+-- CHECK-NEXT:         sensitivity r
+-- CHECK-NEXT:         drives q
 -- CHECK-NEXT:   m1: work.mid(rtl)
 -- CHECK-NEXT:     generic n : positive = 8
 -- CHECK-NEXT:     port clk : in bit
@@ -47,7 +51,9 @@
 -- CHECK-NEXT:       signal mem : mem_t
 -- CHECK-NEXT:       signal r : bit_vector(7 downto 0)
 -- CHECK-NEXT:       constant last : natural = 7
--- CHECK-NEXT:       processes: 1 pending
+-- CHECK-NEXT:       _p0: assignment
+-- CHECK-NEXT:         sensitivity r
+-- CHECK-NEXT:         drives q
 -- CHECK-NEXT:   l0: work.leaf(rtl)
 -- CHECK-NEXT:     generic w : positive = 4
 -- CHECK-NEXT:     generic mode : mode_t = idle
@@ -59,8 +65,12 @@
 -- CHECK-NEXT:     signal mem : mem_t
 -- CHECK-NEXT:     signal r : bit_vector(3 downto 0)
 -- CHECK-NEXT:     constant last : natural = 3
--- CHECK-NEXT:     processes: 1 pending
--- CHECK-NEXT:   processes: 1 pending
+-- CHECK-NEXT:     _p0: assignment
+-- CHECK-NEXT:       sensitivity r
+-- CHECK-NEXT:       drives q
+-- CHECK-NEXT:   _p0: assignment
+-- CHECK-NEXT:     sensitivity clk
+-- CHECK-NEXT:     drives clk
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package defs is
@@ -104,11 +114,11 @@ entity top is
 end entity;
 architecture rtl of top is
   signal clk : bit;
-  signal a, b : bit_vector(width - 1 downto 0);
+  signal a, b, e : bit_vector(width - 1 downto 0);
   signal c : bit_vector(3 downto 0);
 begin
   m0 : entity work.mid generic map (n => width) port map (clk, a, b);
-  m1 : entity work.mid generic map (n => width) port map (clk => clk, d => a, q => b);
+  m1 : entity work.mid generic map (n => width) port map (clk => clk, d => a, q => e);
   l0 : entity work.leaf generic map (w => 4, init => "1010") port map (clk => clk, d => a(5 downto 2), q => c);
   clk <= not clk after 5 ns;
 end architecture;

@@ -325,8 +325,53 @@ impl<'a> Typer<'a> {
         }
     }
     /// The subtype the actual of a generic type denotes.
+    /// The subtype the actual `e` of a generic type denotes, a subtype
+    /// indication checked by the rules of every subtype indication (LRM
+    /// 6.3, 6.5.7.2). Written as a name with parenthesised groups, as an
+    /// actual can be (`bit_vector(1 downto 0)`, `t(open)(3 downto 0)`,
+    /// `r(f(0 to 1))`), its groups are the constraint
+    /// [`hir::applied_constraint`] reads them as.
     pub(super) fn type_actual(&mut self, e: ExprId) -> Result<Subtype, Untyped> {
-        self.indication(e, Place::Plain)
+        let before = self.issues.len();
+        let s = if matches!(self.expr(e), Expr::Apply { .. }) {
+            let (mark, c) = match hir::applied_constraint(&|x| self.expr(x), e) {
+                Some(Ok(mc)) => mc,
+                Some(Err(m)) => {
+                    // The groups after the mark form no constraint, as the
+                    // declaration grammar reads one: no subtype indication.
+                    let mark = hir::apply_groups(&|x| self.expr(x), e).map_or(e, |(m, _)| m);
+                    self.mark(mark)?;
+                    self.issue(
+                        code::CONSTRAINT,
+                        At::Expr(m.at),
+                        format!(
+                            "the groups after the type mark form no constraint, as {}, and the actual of a generic type is a subtype indication (LRM 5.3.2.1, 5.3.3, 6.5.7.2)",
+                            m.why
+                        ),
+                    );
+                    return Err(Untyped::Constraint);
+                }
+                None => return Err(Untyped::Expression),
+            };
+            let mut s = self.mark(mark)?;
+            s.constraint = Some(self.constraint(&s, &c, mark));
+            s
+        } else {
+            self.indication(e, Place::Plain)?
+        };
+        // One whose constraint does not fit denotes no subtype an instance
+        // could be judged with.
+        if self.issues[before..]
+            .iter()
+            .any(|i| i.code == code::CONSTRAINT)
+        {
+            return Err(Untyped::Constraint);
+        }
+        Ok(s)
+    }
+    /// The diagnostics of what this typer typed.
+    pub(super) fn into_issues(self) -> Vec<Issue> {
+        self.issues
     }
     pub(super) fn type_of(&mut self, k: &DeclKey) -> DeclTy {
         self.of_key(k)
@@ -1187,8 +1232,12 @@ impl<'a> Typer<'a> {
     }
 
     fn constrain(&mut self, s: &mut Subtype, si: &SubtypeIndication) {
+        // An indication with an error resolves in a way not known.
         if let Some(r) = &si.resolution {
-            s.resolution = self.resolution(r, &s.base, si.mark);
+            s.resolution = Some(
+                self.resolution(r, &s.base, si.mark)
+                    .unwrap_or(ResolutionInd::Unknown),
+            );
         }
         if let Some(c) = &si.constraint {
             s.constraint = Some(self.constraint(s, c, si.mark));
@@ -1815,9 +1864,10 @@ impl<'a> Typer<'a> {
                         let Some(name) = name else { continue };
                         match fields.iter().find(|(n, _)| n == name) {
                             Some((_, fs)) => {
-                                if let Some(x) = self.resolution(r, &fs.base, at) {
-                                    out.push((name.clone(), x));
-                                }
+                                let x = self
+                                    .resolution(r, &fs.base, at)
+                                    .unwrap_or(ResolutionInd::Unknown);
+                                out.push((name.clone(), x));
                             }
                             None => {
                                 let ty = self.ty_name(target);

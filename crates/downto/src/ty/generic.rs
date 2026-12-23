@@ -823,6 +823,7 @@ impl<'a> Subst<'a> {
                     self.resolution(r);
                 }
             }
+            ResolutionInd::Unknown => {}
         }
     }
 
@@ -911,7 +912,15 @@ pub fn mapped_type(
 }
 
 /// The subtype the actual `e` of a generic type in `arena` denotes, None
-/// when it denotes none (LRM 6.5.7.2).
-pub fn type_actual(db: &dyn Db, project: Project, arena: Arena, e: ExprId) -> Option<Subtype> {
-    Typer::open(db, project, arena).type_actual(e).ok()
+/// when it denotes none (LRM 6.5.7.2), with the diagnostics of checking it
+/// as a subtype indication.
+pub fn type_actual(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    e: ExprId,
+) -> (Option<Subtype>, Vec<super::Issue>) {
+    let mut t = Typer::open(db, project, arena);
+    let s = t.type_actual(e).ok();
+    (s, t.into_issues())
 }

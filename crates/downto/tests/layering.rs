@@ -456,3 +456,47 @@ fn layering_check_places_types_between_resolution_and_inference() {
         1
     );
 }
+
+/// Every tracked query of the library is registered with the storage of
+/// its database, that of `api.rs` or of the file that builds a database of
+/// its own: an unregistered one panics the first time it runs, which only
+/// the inputs that reach it would show.
+#[test]
+fn every_tracked_query_is_registered() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let api = code(&std::fs::read_to_string(src.join("api.rs")).unwrap());
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    files.sort();
+    let mut queries = Vec::new();
+    for path in files {
+        let text = code(&std::fs::read_to_string(&path).unwrap());
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            if !line.trim_start().starts_with("#[salsa::tracked") {
+                continue;
+            }
+            // The function the attribute applies to, after any further
+            // attributes and its visibility.
+            let name = lines[i + 1..].iter().take(8).find_map(|l| {
+                let at = l.find("fn ")?;
+                let rest = &l[at + 3..];
+                Some(identifier(rest).to_owned())
+            });
+            match name {
+                Some(n) if !n.is_empty() => queries.push((path.clone(), n, text.clone())),
+                _ => panic!("no function after a tracked attribute in {}", path.display()),
+            }
+        }
+    }
+    assert!(queries.len() > 50, "{} tracked queries found", queries.len());
+    let missing: Vec<String> = queries
+        .iter()
+        .filter(|(_, n, own)| {
+            let registry = if own.contains("Storage::builder()") { own } else { &api };
+            !registry.contains(&format!("::{n}>()")) && !registry.contains(&format!("<{n}>()"))
+        })
+        .map(|(p, n, _)| format!("{n} ({})", p.display()))
+        .collect();
+    assert!(missing.is_empty(), "tracked queries not registered in api.rs: {missing:?}");
+}

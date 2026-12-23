@@ -44,5 +44,5 @@ architecture rtl of top is
 begin
   direct : component leaf generic map (w => 4) port map (d => s, q => r);
   defaulted : leaf port map (d => s(2 downto 0), q => open);
-  none : other port map (q => r);
+  none : other port map (q => open);
 end architecture;

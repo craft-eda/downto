@@ -114,6 +114,8 @@ pub(super) enum Slot {
     Todo,
     Busy,
     Done(DeclVal),
+    /// The value in [`Ev::shared`], which no instance changes.
+    Shared,
 }
 
 /// What evaluation reads of one arena: its expressions and declarations,
@@ -124,8 +126,76 @@ pub(crate) struct Cx {
     pub(crate) arena: Arena,
     src: Src,
     infer: Arc<Inferred>,
-    res: FastMap<ExprId, Res>,
+    names: Arc<ArenaNames>,
     table: Arc<Table>,
+}
+
+/// The resolution and typing facts of the expressions of an arena that
+/// evaluation reads.
+#[salsa::tracked(returns(clone), no_eq)]
+pub(crate) fn arena_names_query(
+    db: &dyn Db,
+    project: Project,
+    file: crate::db::SourceFile,
+    unit_ast: crate::index::FileAstId,
+    key: Option<crate::hir::BodyKey>,
+) -> Arc<ArenaNames> {
+    let arena = crate::infer::join(file, unit_ast, key);
+    let resolved = ty::narrowed(db, project, arena);
+    let mut res = FastMap::default();
+    for u in &resolved.uses {
+        if let Site::Expr(a, e) = &u.site
+            && *a == arena
+        {
+            res.entry(*e).or_insert_with(|| u.res.clone());
+        }
+    }
+    let infer = infer_arena(db, project, arena);
+    for (e, k) in &infer.choices {
+        res.insert(*e, Res::Def(Def::Decl(k.clone())));
+    }
+    let bad_aggregates = infer
+        .issues
+        .iter()
+        .filter(|i| {
+            i.code == crate::infer::code::AGGREGATE || i.code == crate::infer::code::NO_ELEMENT
+        })
+        .map(|i| i.expr)
+        .collect();
+    let not_static = infer
+        .issues
+        .iter()
+        .filter(|i| {
+            i.code == crate::infer::code::NOT_STATIC || i.code == crate::infer::code::DEFAULT
+        })
+        .map(|i| i.expr)
+        .collect();
+    // The constraints typing rejected: those of declarations, typed with
+    // their arena, and those of the actuals of generic types, typed with
+    // the expressions.
+    let declared = ty::arena_types(db, project, arena);
+    let bad_constraints = infer
+        .issues
+        .iter()
+        .filter(|i| i.code == ty::code::CONSTRAINT)
+        .map(|i| i.expr)
+        .chain(declared.issues.iter().filter_map(|i| match i.at {
+            ty::At::Expr(e) if i.code == ty::code::CONSTRAINT => Some(e),
+            _ => None,
+        }))
+        .collect();
+    Arc::new(ArenaNames {
+        res,
+        bad_aggregates,
+        not_static,
+        bad_constraints,
+    })
+}
+
+/// What evaluation reads of the resolution and typing of the expressions of
+/// one arena, computed once per arena rather than once per evaluator.
+pub(crate) struct ArenaNames {
+    res: FastMap<ExprId, Res>,
     /// Expressions at which typing reported an aggregate or record element
     /// error (DT0319, DT0316): their aggregates have no value.
     pub(super) bad_aggregates: crate::base::FastSet<ExprId>,
@@ -135,49 +205,30 @@ pub(crate) struct Cx {
     /// are not evaluated there, so the evaluator reports nothing about them
     /// and a call that omits such an actual is deferred.
     pub(super) not_static: crate::base::FastSet<ExprId>,
+    /// Type marks and ranges of subtype indications at which typing
+    /// reported a constraint that does not fit (DT0309): the subtype such
+    /// an indication denotes is not known.
+    pub(super) bad_constraints: crate::base::FastSet<ExprId>,
 }
 
 impl Cx {
     pub(crate) fn new(db: &dyn Db, project: Project, arena: Arena) -> Self {
-        let resolved = ty::narrowed(db, project, arena);
-        let mut res = FastMap::default();
-        for u in &resolved.uses {
-            if let Site::Expr(a, e) = &u.site
-                && *a == arena
-            {
-                res.entry(*e).or_insert_with(|| u.res.clone());
-            }
-        }
-        let infer = infer_arena(db, project, arena);
-        for (e, k) in &infer.choices {
-            res.insert(*e, Res::Def(Def::Decl(k.clone())));
-        }
-        let bad_aggregates = infer
-            .issues
-            .iter()
-            .filter(|i| {
-                i.code == crate::infer::code::AGGREGATE || i.code == crate::infer::code::NO_ELEMENT
-            })
-            .map(|i| i.expr)
-            .collect();
-        let not_static = infer
-            .issues
-            .iter()
-            .filter(|i| {
-                i.code == crate::infer::code::NOT_STATIC || i.code == crate::infer::code::DEFAULT
-            })
-            .map(|i| i.expr)
-            .collect();
         let (file, ast, key) = crate::infer::split(arena);
         Self {
             arena,
             src: arena_parts(db, arena),
-            infer,
-            res,
+            infer: infer_arena(db, project, arena),
+            names: arena_names_query(db, project, file, ast, key),
             table: table_query(db, file, ast, key),
-            bad_aggregates,
-            not_static,
         }
+    }
+
+    pub(super) fn bad_aggregates(&self) -> &crate::base::FastSet<ExprId> {
+        &self.names.bad_aggregates
+    }
+
+    pub(super) fn not_static(&self) -> &crate::base::FastSet<ExprId> {
+        &self.names.not_static
     }
 
     pub(crate) fn expr_at(&self, e: ExprId) -> Expr {
@@ -193,7 +244,7 @@ impl Cx {
     }
 
     pub(crate) fn res_of(&self, e: ExprId) -> Option<&Res> {
-        self.res.get(&e)
+        self.names.res.get(&e)
     }
 
     pub(crate) fn table_key(&self, d: DeclId) -> Option<DeclKey> {
@@ -206,7 +257,7 @@ impl Cx {
 
     /// The expressions of the arena that name a declaration, with it.
     pub(crate) fn decl_uses(&self) -> impl Iterator<Item = (ExprId, &DeclKey)> {
-        self.res.iter().filter_map(|(e, r)| match r {
+        self.names.res.iter().filter_map(|(e, r)| match r {
             Res::Def(Def::Decl(k)) => Some((*e, k)),
             _ => None,
         })
@@ -231,6 +282,9 @@ pub(crate) struct Ev<'a> {
     pub(super) cxs: FastMap<Arena, Rc<Cx>>,
     pub(super) lang: Arc<LangItems>,
     pub(super) own: Own,
+    /// The values static evaluation computed for the arena, which the
+    /// slots marked [`Slot::Shared`] read instead of holding a copy.
+    pub(super) shared: Option<Arc<ArenaValues>>,
     /// While an instance is elaborated: the values of its generics and of
     /// the declarations that depend on them, read before anything else.
     pub(super) env: Option<Rc<super::env::Env>>,
@@ -303,6 +357,7 @@ impl<'a> Ev<'a> {
             run: super::interp::Run::default(),
             shape: false,
             inst: super::instance::Scopes::default(),
+            shared: None,
         }
     }
 
@@ -384,7 +439,7 @@ impl<'a> Ev<'a> {
     /// Whether typing reported `e` as not static enough for its place:
     /// it is then left unevaluated, without a diagnostic of its own.
     fn rejected(&self, e: ExprId) -> R<()> {
-        if !self.cx.not_static.is_empty() && self.cx.not_static.contains(&e) {
+        if !self.cx.not_static().is_empty() && self.cx.not_static().contains(&e) {
             return Err(Stop::NotStatic(Why::Typing));
         }
         Ok(())
@@ -474,7 +529,7 @@ impl<'a> Ev<'a> {
     }
 
     pub(super) fn decl_of(&self, e: ExprId) -> Option<DeclKey> {
-        match self.cx.res.get(&e) {
+        match self.cx.res_of(e) {
             Some(Res::Def(Def::Decl(k))) => Some(k.clone()),
             _ => None,
         }
@@ -549,6 +604,13 @@ impl<'a> Ev<'a> {
             Own::Done(v) => return v.decls.get(i).cloned().unwrap_or(DeclVal::None),
             Own::Lazy(slots) => match slots.get(i) {
                 Some(Slot::Done(v)) => return v.clone(),
+                Some(Slot::Shared) => {
+                    return self
+                        .shared
+                        .as_ref()
+                        .and_then(|v| v.decls.get(i).cloned())
+                        .unwrap_or(DeclVal::None);
+                }
                 Some(Slot::Busy) => return DeclVal::Deferred(Why::Cycle),
                 Some(Slot::Todo) => slots[i] = Slot::Busy,
                 None => return DeclVal::None,
@@ -1043,6 +1105,9 @@ impl<'a> Ev<'a> {
         self.rejected(e)?;
         match self.expr(e) {
             Expr::Subtype(ind) => {
+                if let Some(c) = &ind.constraint {
+                    self.fitting(ind.mark, c)?;
+                }
                 let base = self.mark(ind.mark)?;
                 match &ind.constraint {
                     None => Ok(base),
@@ -1050,8 +1115,62 @@ impl<'a> Ev<'a> {
                 }
             }
             Expr::Missing => Err(Stop::Failed),
+            // A subtype indication written as a name, as the actual of a
+            // generic type can be: `bit_vector(1 downto 0)`,
+            // `t(open)(3 downto 0)`, `r(f(0 to 1))`.
+            Expr::Apply { .. } => {
+                // Groups that form no constraint were reported by typing
+                // (DT0309) and denote no subtype.
+                let Some(Ok((mark, c))) = crate::hir::applied_constraint(&|x| self.expr(x), e)
+                else {
+                    return Err(Stop::NotStatic(Why::Typing));
+                };
+                self.fitting(mark, &c)?;
+                let base = self.mark(mark)?;
+                self.constrain(base, &c)
+            }
             _ => self.mark(e),
         }
+    }
+
+    /// Refuse the constraint `c` of the type mark `mark` when typing
+    /// reported it, or a range of it, as one that does not fit (DT0309):
+    /// the subtype of every indication is evaluated here, so none whose
+    /// constraint typing rejected is used.
+    fn fitting(&self, mark: ExprId, c: &Constraint) -> R<()> {
+        let bad = &self.cx.names.bad_constraints;
+        if bad.is_empty() {
+            return Ok(());
+        }
+        let mut hit = bad.contains(&mark);
+        let mut stack = vec![(c, 0u32)];
+        while let Some((c, depth)) = stack.pop()
+            && !hit
+        {
+            if depth > 64 {
+                break;
+            }
+            match c {
+                Constraint::Range(r) => hit = bad.contains(r),
+                Constraint::Array { index, element } => {
+                    hit = index.iter().flatten().any(|r| bad.contains(r));
+                    if let Some(el) = element {
+                        stack.push((el, depth + 1));
+                    }
+                }
+                Constraint::Record(list) => {
+                    stack.extend(
+                        list.iter()
+                            .filter_map(|(_, c)| c.as_ref())
+                            .map(|c| (c, depth + 1)),
+                    );
+                }
+            }
+        }
+        if hit {
+            return Err(Stop::NotStatic(Why::Typing));
+        }
+        Ok(())
     }
 
     fn constrain(&mut self, base: Sub, c: &Constraint) -> R<Sub> {
@@ -2971,17 +3090,33 @@ fn conditional(db: &dyn Db, arena: Arena, tree: &ItemTree) -> Vec<Option<Why>> {
 }
 
 /// The processes of a unit's statement part that lie in a generate
-/// statement, at any depth of blocks and generates.
+/// statement, at any depth of blocks and generates: computed once per
+/// unit, as each process body asks for it.
 fn generated_processes(
     db: &dyn Db,
     unit: crate::index::UnitSource,
-) -> Vec<crate::index::FileAstId> {
+) -> Arc<crate::base::FastSet<crate::index::FileAstId>> {
+    generated_processes_query(db, unit.file, unit.ast)
+}
+
+#[salsa::tracked(returns(clone))]
+pub(crate) fn generated_processes_query(
+    db: &dyn Db,
+    file: crate::db::SourceFile,
+    unit_ast: crate::index::FileAstId,
+) -> Arc<crate::base::FastSet<crate::index::FileAstId>> {
+    let unit = crate::index::UnitSource {
+        file,
+        ast: unit_ast,
+    };
     let body = hir::body(db, hir::BodyId::Concurrent(unit));
-    let mut out = Vec::new();
+    let mut out = crate::base::FastSet::default();
     let mut stack: Vec<(hir::StmtId, bool)> = body.top.iter().map(|&s| (s, false)).collect();
     while let Some((s, inside)) = stack.pop() {
         match &body.stmt(s).kind {
-            hir::StmtKind::Process { ast } if inside => out.push(*ast),
+            hir::StmtKind::Process { ast } if inside => {
+                out.insert(*ast);
+            }
             hir::StmtKind::Block { body: b, .. } => stack.extend(b.iter().map(|&x| (x, inside))),
             hir::StmtKind::ForGenerate { body: b, .. } => {
                 stack.extend(b.iter().map(|&x| (x, true)));
@@ -2999,7 +3134,7 @@ fn generated_processes(
             _ => {}
         }
     }
-    out
+    Arc::new(out)
 }
 
 fn flip(d: Dir) -> Dir {

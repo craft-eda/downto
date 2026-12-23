@@ -80,11 +80,11 @@ architecture rtl of top is
   for l4 : gate use configuration work.gate_cfg generic map (d1, d2);
 begin
   l1 : gate port map (x, y, z);
-  l2 : gate port map (x, y, z);
-  l3 : gate port map (x, y, z);
-  l4 : gate port map (x, y, z);
-  l5 : gate port map (x, y, z);
-  l6 : configuration work.gate_cfg generic map (d1 => 5) port map (x, y, z);
+  l2 : gate port map (x, y, open);
+  l3 : gate port map (x, y, open);
+  l4 : gate port map (x, y, open);
+  l5 : gate port map (x, y, open);
+  l6 : configuration work.gate_cfg generic map (d1 => 5) port map (x, y, open);
 end architecture;
 configuration cfg of top is
   for rtl

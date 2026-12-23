@@ -6,8 +6,11 @@
 -- ranges of one level joined by `, `, `record` for a record or array
 -- elements that are records, and those of an unconstrained port from its
 -- actual (5.3.2.2 e 3).
+-- Each process carries its implicit label (19.4.2.3), and a driver fact
+-- names the declared signal an out port of an instance reaches.
 -- RUN: downto elab --format=facts --top work.top t.vhd | FileCheck %s
--- CHECK: bounds :top x (1 downto 0)
+-- CHECK: bounds :top w (1 downto 0)
+-- CHECK-NEXT: bounds :top x (1 downto 0)
 -- CHECK-NEXT: bounds :top y (1 downto 0)
 -- CHECK-NEXT: bounds :top z (1 downto 0)
 -- CHECK-NEXT: bounds :top:u0 d (1 downto 0)
@@ -28,6 +31,9 @@
 -- CHECK-NEXT: bounds :top:u2 p record
 -- CHECK-NEXT: bounds :top:u2 ps (1 to 2)record
 -- CHECK-NEXT: bounds :top:u2 q (1 downto 0)
+-- CHECK-NEXT: driver :top w :top:u2:_p0
+-- CHECK-NEXT: driver :top y :top:u0:_p0
+-- CHECK-NEXT: driver :top z :top:u1:_p0
 -- CHECK-NEXT: generic :top:u0 delay 1000000 fs
 -- CHECK-NEXT: generic :top:u0 name "c"
 -- CHECK-NEXT: generic :top:u0 neg -3
@@ -50,10 +56,14 @@
 -- CHECK-NEXT: port :top:u1 q out
 -- CHECK-NEXT: port :top:u2 d in
 -- CHECK-NEXT: port :top:u2 q out
+-- CHECK-NEXT: process :top:u0:_p0
+-- CHECK-NEXT: process :top:u1:_p0
+-- CHECK-NEXT: process :top:u2:_p0
 -- CHECK-NEXT: scope :top
 -- CHECK-NEXT: scope :top:u0
 -- CHECK-NEXT: scope :top:u1
 -- CHECK-NEXT: scope :top:u2
+-- CHECK-NEXT: signal :top w
 -- CHECK-NEXT: signal :top x
 -- CHECK-NEXT: signal :top y
 -- CHECK-NEXT: signal :top z
@@ -91,9 +101,9 @@ end architecture;
 entity top is
 end entity;
 architecture rtl of top is
-  signal x, y, z : bit_vector(1 downto 0);
+  signal w, x, y, z : bit_vector(1 downto 0);
 begin
   u0 : entity work.cell port map (d => x, q => y);
   u1 : entity work.cell port map (d => x, q => z);
-  u2 : entity work.cell generic map (name => "say ""hi""", delay => 2 us) port map (d => x, q => z);
+  u2 : entity work.cell generic map (name => "say ""hi""", delay => 2 us) port map (d => x, q => w);
 end architecture;

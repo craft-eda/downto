@@ -131,6 +131,27 @@ pub struct ArenaStatic {
     pub decls: Vec<DeclStatic>,
 }
 
+/// The static classes of the expressions and ranges of one arena, computed
+/// on demand, for the longest static prefixes of names (LRM 8.1) that
+/// elaboration takes drivers and sensitivity sets from.
+pub(crate) struct Classes<'a>(Stat<'a>);
+
+impl<'a> Classes<'a> {
+    pub(crate) fn new(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+        Self(Stat::lazy(db, project, arena))
+    }
+
+    /// The class of expression `e`.
+    pub(crate) fn expr(&mut self, e: ExprId) -> Static {
+        self.0.expr(e)
+    }
+
+    /// The class of a discrete range `e`, of either form or a subtype.
+    pub(crate) fn range(&mut self, e: ExprId) -> Static {
+        self.0.range(e)
+    }
+}
+
 /// Classify every expression and declaration of an arena.
 pub fn arena_static(db: &dyn Db, project: Project, arena: Arena) -> ArenaStatic {
     let mut s = Stat::lazy(db, project, arena);

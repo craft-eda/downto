@@ -302,7 +302,7 @@ fn object(class: ObjClass, origin: Origin, k: &DeclKey) -> Denotes {
 }
 
 /// What a declaration denotes as an object.
-pub(super) fn decl_denotes(db: &dyn Db, project: Project, k: &DeclKey) -> Denotes {
+pub(crate) fn decl_denotes(db: &dyn Db, project: Project, k: &DeclKey) -> Denotes {
     let Some(kind) = kind_of(db, k) else {
         return Denotes::Unknown;
     };
