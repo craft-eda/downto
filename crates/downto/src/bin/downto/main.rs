@@ -213,7 +213,7 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
         stdout.write_all(dump::units(&report).as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in &report.diagnostics {
+        for (path, d) in by_source(&session, &report.diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -331,7 +331,7 @@ fn hir(args: &[OsString]) -> Result<ExitCode, String> {
         stdout.write_all(dump::hir_with_digest(&report, filter, bodies, digest).as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in &report.diagnostics {
+        for (path, d) in by_source(&session, &report.diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -407,7 +407,7 @@ fn bind(args: &[OsString]) -> Result<ExitCode, String> {
         stdout.write_all(dump::bind(&report, filter, candidates).as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in &report.diagnostics {
+        for (path, d) in by_source(&session, &report.diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -559,7 +559,7 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
         stdout.write_all(text.as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in &report.diagnostics {
+        for (path, d) in by_source(&session, &report.diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -700,7 +700,7 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
         stdout.write_all(text.as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in &report.diagnostics {
+        for (path, d) in by_source(&session, &report.diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -803,4 +803,34 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::from(2)
+}
+
+/// Diagnostics labelled with the path of the file their range lies in,
+/// which may differ from the file of the unit that raised them, such as a
+/// subprogram declaration without a body, reported from the package body
+/// at the declaration. Sorted again by that path, position, code and
+/// message; the order is otherwise the report's.
+fn by_source<'a>(
+    session: &api::Session,
+    list: &'a [(std::sync::Arc<str>, api::Diagnostic)],
+) -> Vec<(std::sync::Arc<str>, &'a api::Diagnostic)> {
+    let mut out: Vec<(std::sync::Arc<str>, &api::Diagnostic)> = list
+        .iter()
+        .map(|(path, d)| {
+            (
+                session.path(d.span.source).unwrap_or_else(|| path.clone()),
+                d,
+            )
+        })
+        .collect();
+    out.sort_by(|(pa, a), (pb, b)| {
+        (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
+            pb,
+            b.span.range.start,
+            b.span.range.end,
+            b.code,
+            &b.message,
+        ))
+    });
+    out
 }
