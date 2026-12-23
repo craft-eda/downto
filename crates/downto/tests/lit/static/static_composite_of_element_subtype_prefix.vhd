@@ -1,7 +1,7 @@
 -- The 'LENGTH of an array type whose element is a subtype declared by
 -- 'ELEMENT is classified globally static, not of unknown class (LRM 9.4.3);
 -- an element of a signal is a signal (LRM 6.4.1), so as an attribute
--- prefix it is appropriate for a globally static attribute, and the
+-- prefix it may carry a globally static attribute (LRM 9.4.3), and the
 -- 'LENGTH of an element of such a subtype is globally static (LRM 9.4.3).
 -- RUN: downto static t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.co entity t.vhd
