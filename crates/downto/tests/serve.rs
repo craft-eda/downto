@@ -228,32 +228,6 @@ fn edits_agree_with_batch(input: &Input, seed: u64, steps: usize) {
     live.check(&format!("{name}: closed"));
 }
 
-/// The parts of a lit fixture with their libraries: `LIB=PART` on its RUN
-/// line names a library, otherwise work.
-fn fixture_parts(text: &str) -> Vec<(String, String, String)> {
-    let mut parts: Vec<(String, String, String)> = Vec::new();
-    let mut libraries = BTreeMap::new();
-    for line in text.split_inclusive('\n') {
-        if let Some(name) = line.trim_end().strip_prefix("-- FILE: ") {
-            parts.push((name.to_owned(), String::new(), String::new()));
-        } else if let Some(last) = parts.last_mut() {
-            last.2.push_str(line);
-        } else if let Some(run) = line.trim_end().strip_prefix("-- RUN: ") {
-            for arg in run.split_whitespace() {
-                if let Some((lib, part)) = arg.split_once('=')
-                    && !lib.starts_with('-')
-                {
-                    libraries.insert(part.to_owned(), lib.to_ascii_lowercase());
-                }
-            }
-        }
-    }
-    for part in &mut parts {
-        part.1 = libraries.get(&part.0).cloned().unwrap_or_else(|| "work".to_owned());
-    }
-    parts
-}
-
 /// After any sequence of edits, split into random ranged changes, the
 /// published diagnostics equal those of batch eval on the same texts: over
 /// every corpus design and a sample of the lit fixtures of the analysing
@@ -279,7 +253,7 @@ fn published_diagnostics_equal_batch_after_random_edits() {
         // Every third fixture of each stage.
         for path in paths.iter().step_by(3) {
             let text = std::fs::read_to_string(path).unwrap();
-            let parts = fixture_parts(&text);
+            let parts = common::edits::fixture_parts(&text);
             if !parts.is_empty() {
                 let name = path.strip_prefix(&root).unwrap().display().to_string();
                 inputs.push((name, parts));
@@ -682,7 +656,7 @@ fn file_diagnostics_equal_batch_eval() {
         paths.sort();
         for path in &paths {
             let text = std::fs::read_to_string(path).unwrap();
-            let mut parts = fixture_parts(&text);
+            let mut parts = common::edits::fixture_parts(&text);
             if parts.is_empty() {
                 parts.push(("input.vhd".to_owned(), "work".to_owned(), text));
             }

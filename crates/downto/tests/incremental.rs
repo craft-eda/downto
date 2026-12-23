@@ -1,7 +1,7 @@
 //! Incremental analysis against fresh sessions. After every edit of a
 //! random sequence, a long-lived session reports exactly what a fresh
-//! session over the same texts reports: the bind, types, exprs and eval
-//! dumps and their diagnostics. What resolution gives must not depend on
+//! session over the same texts reports: the bind, types, exprs, static and
+//! eval dumps and their diagnostics. What resolution gives must not depend on
 //! the edit history, nor on the order in which its queries run.
 //!
 //! Two generators edit packages, an entity and their use clauses: the
@@ -14,6 +14,8 @@
 //! alone. `PAIR_SEED=N`, with `PAIR_WIDE=1` for the second generator,
 //! finds the first pair of states (k -> last) of seed N whose single edit
 //! already diverges.
+mod common;
+
 use downto::SourceId;
 use downto::api::Session;
 use downto::dump;
@@ -444,7 +446,8 @@ fn edit(r: &mut Rng, m: &mut Model) -> String {
     }
 }
 
-/// Everything compared: the dumps and diagnostics of every stage.
+/// Everything compared: the dumps and diagnostics of every stage, static
+/// classes included.
 fn snapshot(s: &Session) -> String {
     let b = s.resolve(false);
     let mut out = dump::bind(&b, None, true);
@@ -454,6 +457,7 @@ fn snapshot(s: &Session) -> String {
     out.push_str(&format!("{:?}\n", t.diagnostics));
     let x = s.exprs(false, &[]);
     out.push_str(&dump::exprs(&x, None));
+    out.push_str(&dump::exprs(&s.statics(), None));
     let e = s.eval(false);
     out.push_str(&dump::eval(&e, None));
     out.push_str(&format!("{:?}\n", e.metrics.diagnostics));
@@ -665,4 +669,62 @@ fn aliases_naming_each_other_match_fresh() {
     edited_matches_fresh(&before, &after);
     let before = files(&client("use work.pa.all;\n"), &[("work", pa), ("work", pb)]);
     edited_matches_fresh(&before, &after);
+}
+
+/// The lit fixtures whose names, types, static classes or instances name
+/// each other or themselves, as texts in analysis order.
+fn cycle_fixtures() -> Vec<(String, Texts)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
+    let mut paths = Vec::new();
+    common::edits::lit_fixtures(&root, &mut paths);
+    paths.sort();
+    paths
+        .into_iter()
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            ["cycle", "circular", "each_other", "itself", "own_"]
+                .iter()
+                .any(|k| name.contains(k))
+        })
+        .filter_map(|p| {
+            let parts = common::edits::fixture_parts(&std::fs::read_to_string(&p).unwrap());
+            let texts: Texts = parts
+                .into_iter()
+                .map(|(_, lib, text)| Some((lib, text)))
+                .collect();
+            let name = p.strip_prefix(&root).unwrap().display().to_string();
+            (!texts.is_empty()).then_some((name, texts))
+        })
+        .collect()
+}
+
+/// Whatever stage is asked first, and after any one file is removed and
+/// given back, a fixture on a cycle reports what a fresh session does: the
+/// recovery of each query cycle gives one answer whichever of its queries
+/// is entered first or recomputed alone.
+#[test]
+fn cycle_fixtures_answer_alike_in_any_order() {
+    let fixtures = cycle_fixtures();
+    assert!(fixtures.len() >= 60, "{}", fixtures.len());
+    for (name, texts) in &fixtures {
+        let expected = fresh(texts);
+        let mut s = Session::default();
+        apply(&mut s, &[], texts);
+        let _ = s.eval(false);
+        let _ = s.statics();
+        let _ = s.exprs(false, &[]);
+        let _ = s.types(false, &[]);
+        assert_eq!(snapshot(&s), expected, "{name}: stages asked last first");
+        for i in 0..texts.len() {
+            let mut without = texts.clone();
+            without[i] = None;
+            let mut s = Session::default();
+            apply(&mut s, &[], texts);
+            let _ = snapshot(&s);
+            apply(&mut s, texts, &without);
+            assert_eq!(snapshot(&s), fresh(&without), "{name}: file {i} removed");
+            apply(&mut s, &without, texts);
+            assert_eq!(snapshot(&s), expected, "{name}: file {i} given back");
+        }
+    }
 }

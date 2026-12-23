@@ -240,14 +240,20 @@ pub fn project_cycles(db: &dyn Db, project: Project) -> Arc<Vec<Cycle>> {
 }
 
 /// The messages of the circular dependencies the index, lowering and
-/// resolution report, which [`super::report`] does not report again.
+/// resolution report, context reference cycles included, which
+/// [`super::report`] does not report again.
 #[salsa::tracked(returns(clone))]
 pub fn cycle_notes(db: &dyn Db, project: Project) -> Arc<Vec<String>> {
     db.note_execution("cycle notes");
     let mut out: Vec<String> = index::structure(db, project)
         .issues
         .iter()
-        .filter(|i| i.code == index::code::DEPENDENCY_CYCLE)
+        .filter(|i| {
+            matches!(
+                i.code,
+                index::code::DEPENDENCY_CYCLE | index::code::CONTEXT_CYCLE
+            )
+        })
         .map(|i| i.message.clone())
         .collect();
     for &file in project.files(db).iter() {

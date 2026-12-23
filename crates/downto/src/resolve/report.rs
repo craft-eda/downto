@@ -259,7 +259,8 @@ type Node = (
 
 /// Circular dependencies among primary units through names that the index
 /// does not see (LRM 13.5): one diagnostic per cycle, at the first unit's
-/// use of the next, unless the index reported the cycle.
+/// use of the next, unless the index reported the cycle, as a dependency
+/// cycle or a context reference cycle.
 fn dependency_cycles(
     db: &dyn Db,
     graph: &[Node],
@@ -286,8 +287,10 @@ fn dependency_cycles(
         let start = cycle[0];
         let ids = cycle_ids(db, &cycle, |i| graph[i].1);
         let known = reported.iter().any(|(_, d)| {
-            d.code == index::code::DEPENDENCY_CYCLE
-                && ids.iter().all(|id| d.message.contains(id.as_str()))
+            matches!(
+                d.code,
+                index::code::DEPENDENCY_CYCLE | index::code::CONTEXT_CYCLE
+            ) && ids.iter().all(|id| d.message.contains(id.as_str()))
         });
         if known {
             continue;
