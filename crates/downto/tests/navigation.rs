@@ -199,7 +199,21 @@ fn check(name: &str, files: &[(String, String, String)]) -> Counts {
             match &u.res {
                 Res::Def(d) => {
                     let want = Target::Def(d.clone()).plain();
-                    assert_eq!(session.target_span(&want), u.target, "{what}");
+                    match d {
+                        // `bind` prints no location for the alternative of
+                        // a generate statement; its label is the defining
+                        // name.
+                        Def::Alternative(_, label) => {
+                            let span = session.target_span(&want).expect(&what);
+                            let file = &files[file_of(span.source)].2;
+                            assert_eq!(
+                                downto::base::Name::new(&file[span.range.clone()]),
+                                *label,
+                                "{what}"
+                            );
+                        }
+                        _ => assert_eq!(session.target_span(&want), u.target, "{what}"),
+                    }
                     let want = declared(want);
                     assert_eq!(found.len(), 1, "{what}: {found:?}");
                     match (&found[0].targets[0], d) {

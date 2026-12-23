@@ -13,6 +13,13 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// Whether navigation is compared with a fresh server after every check and
+/// at every name: in a release build, which the gates run beside the
+/// scaling tests. A debug build compares after a fixed sample of checks per
+/// sequence and at most `SAMPLED` names per buffer.
+const EXHAUSTIVE: bool = !cfg!(debug_assertions);
+const SAMPLED: usize = 16;
+
 /// A client and a server driven one step at a time: after each step the
 /// server has handled every message and published.
 struct Live {
@@ -21,6 +28,11 @@ struct Live {
     server: Server,
     published: BTreeMap<String, Vec<String>>,
     transcript: String,
+    /// The checks so far.
+    checks: usize,
+    /// The checks after which a debug build compares navigation with a
+    /// fresh server; a release build compares after every check.
+    navigate: BTreeSet<usize>,
 }
 
 impl Live {
@@ -32,6 +44,8 @@ impl Live {
             server,
             published: BTreeMap::new(),
             transcript: String::new(),
+            checks: 0,
+            navigate: BTreeSet::new(),
         }
     }
 
@@ -58,7 +72,11 @@ impl Live {
             differences.join(""),
             self.transcript
         );
-        self.check_navigation(what);
+        let n = self.checks;
+        self.checks += 1;
+        if EXHAUSTIVE || self.navigate.contains(&n) {
+            self.check_navigation(what);
+        }
     }
 
     /// Navigation after the edits equals that of a fresh server given the
@@ -105,7 +123,9 @@ impl Live {
             let Some(occurrences) = want.get(&part) else {
                 continue;
             };
-            for (range, _, targets) in occurrences {
+            // A debug build asks at most `SAMPLED` evenly spread names.
+            let stride = if EXHAUSTIVE { 1 } else { occurrences.len().div_ceil(SAMPLED).max(1) };
+            for (range, _, targets) in occurrences.iter().step_by(stride) {
                 let mut expected = BTreeSet::new();
                 for t in targets {
                     for (path, start, end) in &by_target[t] {
@@ -326,6 +346,9 @@ fn edits_agree_with_batch(input: &Input, seed: u64, steps: usize) {
         client.open(part, &texts[part]);
     }
     let mut live = Live::new(opts, client);
+    // Navigation after one check drawn from the seed; after every check in
+    // a release build.
+    live.navigate = BTreeSet::from([seed as usize % (steps + 2)]);
     live.step();
     live.check(&format!("{name}: opened"));
     for step in 0..steps {
@@ -967,6 +990,7 @@ fn published_diagnostics_follow_name_resolution_shifts() {
             }
             client.initialize(json!({}));
             let mut live = Live::new(opts, client);
+            live.navigate = BTreeSet::from([*seed as usize % 25]);
             live.step();
             live.check(&format!("seed {seed}: initial"));
             let mut log = Vec::new();
