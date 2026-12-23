@@ -1,4 +1,4 @@
-# 0047 • Reuse of the bundled libraries within a process
+# 0050 • Reuse of the bundled libraries within a process
 
 Context: [0011](0011-bundled-standard-libraries.md) shares the parse, the AST ids and the unit summaries of each bundled file between the sessions of a process, and [0017](0017-bundled-unit-manifest.md) parses only the bundled files a project reaches. Each session still lowered every bundled unit and body it reached. The corpus measurement and the test workers create a session per design, so a sampled profile of corpus binding spent about 15 % of its time lowering STD and IEEE units again, and more dropping those results with each session. A single command line run also paid for work that no output needs: it decoded and copied all 22 IEEE files to read the few it reaches, allocated a string for every token of every file it parsed, and dropped its whole database before exiting.
 
