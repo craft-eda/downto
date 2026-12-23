@@ -44,6 +44,8 @@ fn add(total: &mut ElabMetrics, m: &ElabMetrics) {
     total.signals += m.signals;
     total.processes += m.processes;
     total.drivers += m.drivers;
+    total.externals += m.externals;
+    total.bound_externals += m.bound_externals;
     total.diagnostics += m.diagnostics;
     for (k, v) in &m.pending {
         *total.pending.entry(k).or_default() += v;
@@ -109,7 +111,7 @@ fn corpus_tops_elaborate_cleanly() {
         }
     }
     println!(
-        "{table}TOTAL {tops} tops ({without_pending} without pending blocks or instances): instances {} generics {} unknown {} ports {} signals {} processes {} drivers {} pending {:?}\nelab time {:.3}s",
+        "{table}TOTAL {tops} tops ({without_pending} without pending blocks or instances): instances {} generics {} unknown {} ports {} signals {} processes {} drivers {} externals {} bound {} pending {:?}\nelab time {:.3}s",
         total.instances,
         total.generics,
         total.unknown_generics,
@@ -117,6 +119,8 @@ fn corpus_tops_elaborate_cleanly() {
         total.signals,
         total.processes,
         total.drivers,
+        total.externals,
+        total.bound_externals,
         total.pending,
         elapsed.as_secs_f64()
     );
@@ -129,6 +133,9 @@ fn corpus_tops_elaborate_cleanly() {
     // their drivers (LRM 14.5.5, 14.7.2).
     assert_eq!(total.pending.get("process"), None, "{:?}", total.pending);
     assert!(total.processes > 0 && total.drivers > 0);
+    // Every external name of the corpus is bound to its object (LRM 8.7).
+    assert!(total.externals > 0);
+    assert_eq!(total.externals, total.bound_externals);
 }
 
 /// The elab-stage reject cases elaboration diagnoses on their defect line:
@@ -137,8 +144,13 @@ fn corpus_tops_elaborate_cleanly() {
 /// 14.3.3.2, 14.4.2.5), also in a generated block; an index outside its
 /// range in a generated block; a component whose local generics or ports
 /// the default binding cannot associate (LRM 7.3.3); and a binding to an
-/// architecture that does not exist (LRM 7.3.2.2); and a signal that is not
-/// resolved with two sources, at its declaration (LRM 6.4.2.3).
+/// architecture that does not exist (LRM 7.3.2.2); a signal that is not
+/// resolved with two sources, at its declaration (LRM 6.4.2.3); and an
+/// external name whose pathname names no object, or an object of another
+/// class or type, or one of a for generate statement's blocks that does
+/// not exist (LRM 8.7). Of these the view longer than its object is a
+/// warning: its extra elements match no element of the object, which the
+/// text allows (LRM 8.7, 9.2.3).
 const ELAB_CAUGHT: &[&str] = &[
     "elab-range-violation-fifo-depth",
     "elab-range-violation-pwm-period",
@@ -163,6 +175,12 @@ const ELAB_CAUGHT: &[&str] = &[
     "unresolved-multiple-drivers-lane-state",
     "unresolved-multiple-drivers-port-and-process",
     "unresolved-multiple-drivers-tristate-bus",
+    "external-name-mismatch-missing-object",
+    "external-name-mismatch-wrong-class",
+    "external-name-mismatch-wrong-type",
+    "external-name-mismatch-generate-index",
+    "external-name-mismatch-length",
+    "external-name-mismatch-variable-class",
 ];
 
 /// The elab-stage reject cases whose defect is a value that is itself of
@@ -318,7 +336,7 @@ const ELAB_WARNINGS: &[(&str, &str, usize, &str, usize)] = &[
 /// case gets a diagnostic of evaluation or elaboration on any other line
 /// beyond the warnings of [`ELAB_WARNINGS`], each of which it gets exactly
 /// as often as listed, and no twin of any stage has a diagnostic. Any other case is left to a
-/// later slice: external names, or a function the evaluator does not run.
+/// later slice: a function the evaluator does not run.
 #[test]
 fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
     let mut wrong = Vec::new();
@@ -425,7 +443,7 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
         wrong.join("\n"),
         noisy.join("\n")
     );
-    assert_eq!((caught.len(), at_use.len(), total), (23, 22, 51));
+    assert_eq!((caught.len(), at_use.len(), total), (29, 22, 51));
 }
 
 /// Disputed cases that elaboration rules on following the LRM text (see
@@ -1123,4 +1141,362 @@ fn an_alias_of_a_process_copies_no_environment() {
     let (a, b) = (run(100), run(200));
     assert_eq!(a, b, "{a} and {b} environment copies");
     assert!(a <= 2, "{a} environment copies");
+}
+
+/// A root with `m` instances of a leaf, each with its own generic and so
+/// its own header, a block whose `n` constants each read a constant of one
+/// of them through an external name, and a for generate statement whose
+/// `n` blocks each alias a signal of the first one through an external
+/// name.
+fn externals(n: usize, m: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is\n  generic (id : natural);\nend entity;\n\
+         architecture a of leaf is\n  constant k : natural := id * 2;\n  signal s : bit;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture a of top is\nbegin\n",
+    );
+    for i in 0..m {
+        src.push_str(&format!(
+            "  u{i} : entity work.leaf generic map (id => {i});\n"
+        ));
+    }
+    src.push_str("  b : block\n");
+    for j in 0..n {
+        src.push_str(&format!(
+            "    constant c{j} : natural := << constant .top.u{}.k : natural >>;\n",
+            j % m
+        ));
+    }
+    src.push_str("  begin\n  end block;\n");
+    src.push_str(&format!(
+        "  g : for i in 0 to {} generate\n    alias x is << signal .top.u0.s : bit >>;\n  begin\n  end generate;\nend architecture;\n",
+        n - 1
+    ));
+    src
+}
+
+/// Binding external names grows linearly in the names and the instances
+/// they name: each name is bound once in each walk of the hierarchy, by
+/// steps along its pathname, the walk is repeated a fixed number of times,
+/// and an instance finds the bindings of each of its regions without
+/// searching those of the others.
+#[test]
+fn external_name_work_is_linear_in_names_and_instances() {
+    let run = |n: usize, m: usize| {
+        let s = counting(&[("t.vhd", "work", &externals(n, m))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        assert_eq!(report.metrics.externals, 2 * n, "{:?}", report.metrics);
+        assert_eq!(report.metrics.bound_externals, 2 * n);
+        let text = downto::dump::elab(&report);
+        assert!(
+            text.contains(&format!("constant c{} : natural = {}", n - 1, 2 * ((n - 1) % m))),
+            "{text}"
+        );
+        let steps = s.take_steps();
+        let runs = s.take_executions();
+        let elab: usize = steps
+            .iter()
+            .filter(|(k, _)| k.starts_with("elab"))
+            .map(|(_, v)| v)
+            .sum();
+        (
+            steps.get("elab external bind").copied().unwrap_or(0),
+            steps.get("elab external step").copied().unwrap_or(0),
+            runs.get("elab_block").copied().unwrap_or(0),
+            elab,
+        )
+    };
+    let (a, b, c) = (run(200, 50), run(400, 100), run(800, 200));
+    // Each name bound in each of the same number of walks, by the three
+    // steps of its pathname.
+    assert_eq!((2 * a.0, 2 * b.0), (b.0, c.0), "{a:?} {b:?} {c:?}");
+    assert_eq!((3 * a.0, 3 * b.0), (a.1, b.1), "{a:?} {b:?} {c:?}");
+    // Each leaf elaborated once, as the binding changes nothing in its
+    // header, and the root once in each of the two walks.
+    assert_eq!((a.2, b.2, c.2), (52, 102, 202), "{a:?} {b:?} {c:?}");
+    // The rest of the work of elaboration, by as much for each doubling.
+    assert_eq!(2 * (b.3 - a.3), c.3 - b.3, "{a:?} {b:?} {c:?}");
+}
+
+/// The value of an external constant follows edits of the unit that
+/// declares its object and of the unit that names it: after each edit the
+/// dump holds the new value, and the instances of a third unit that takes
+/// no part are reused.
+#[test]
+fn an_edit_of_a_named_object_or_of_the_name_is_seen_through_external_names() {
+    let target = "entity target is
+end entity;
+architecture a of target is
+  constant k : natural := 4;
+  signal s : bit;
+begin
+end architecture;
+";
+    let reader = "entity reader is
+end entity;
+architecture a of reader is
+  constant seen : natural := << constant .top.t.k : natural >>;
+begin
+  watch : process (<< signal .top.t.s : bit >>) is
+  begin
+  end process;
+end architecture;
+";
+    let other = "entity other is
+end entity;
+architecture a of other is
+  constant c : natural := 1;
+begin
+end architecture;
+";
+    let top = "entity top is
+end entity;
+architecture a of top is
+begin
+  t : entity work.target;
+  r : entity work.reader;
+  o : entity work.other;
+end architecture;
+";
+    let mut s = session(&[
+        ("target.vhd", "work", target),
+        ("reader.vhd", "work", reader),
+        ("other.vhd", "work", other),
+        ("top.vhd", "work", top),
+    ]);
+    let req = ElabRequest::new("work", "top");
+    let first = s.elab(&req).expect("root");
+    assert!(diagnostics(&first).is_empty(), "{:?}", diagnostics(&first));
+    let text = downto::dump::elab(&first);
+    assert!(text.contains("constant seen : natural = 4"), "{text}");
+    s.take_executions();
+    s.set_file(
+        SourceId(0),
+        "target.vhd",
+        "work",
+        target.replace(":= 4", ":= 6"),
+    );
+    let second = s.elab(&req).expect("root");
+    assert!(diagnostics(&second).is_empty(), "{:?}", diagnostics(&second));
+    let text = downto::dump::elab(&second);
+    assert!(text.contains("constant seen : natural = 6"), "{text}");
+    assert!(text.contains("sensitivity :top:t:s"), "{text}");
+    let runs = s.take_executions();
+    // The target and the reader, whose binding changed; never the other.
+    assert_eq!(runs.get("elab_block").copied(), Some(2), "{runs:?}");
+    s.set_file(
+        SourceId(1),
+        "reader.vhd",
+        "work",
+        reader.replace(
+            "<< constant .top.t.k : natural >>",
+            "<< constant .top.t.k : natural >> * 10",
+        ),
+    );
+    let third = s.elab(&req).expect("root");
+    assert!(diagnostics(&third).is_empty(), "{:?}", diagnostics(&third));
+    let text = downto::dump::elab(&third);
+    assert!(text.contains("constant seen : natural = 60"), "{text}");
+    let runs = s.take_executions();
+    // Only the reader: once in the walk without bindings and once in the
+    // walk with them.
+    assert_eq!(runs.get("elab_block").copied(), Some(2), "{runs:?}");
+    // A name that no longer finds its object is reported where it is.
+    s.set_file(
+        SourceId(0),
+        "target.vhd",
+        "work",
+        target.replace("constant k", "constant j"),
+    );
+    let fourth = s.elab(&req).expect("root");
+    let d = diagnostics(&fourth);
+    assert!(
+        d.iter().any(|x| x.starts_with("reader.vhd:") && x.contains("DT0461")),
+        "{d:?}"
+    );
+}
+
+/// Elaboration and its dump never panic on mutated fixtures with external
+/// names, in the default mode or in strict mode.
+#[test]
+fn mutated_external_names_elaborate_without_panicking() {
+    let mut paths = Vec::new();
+    common::edits::lit_fixtures(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit/elab"),
+        &mut paths,
+    );
+    paths.sort();
+    let inputs: Vec<String> = paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .filter(|t| t.contains("<<"))
+        .collect();
+    assert!(inputs.len() >= 10, "{}", inputs.len());
+    let per_input = 600usize.div_ceil(inputs.len());
+    let (total, _) = common::mutate::each_mutation(
+        &inputs,
+        0x0E87_E2A1_0000_0005,
+        per_input,
+        Session::default,
+        |s, m| {
+            s.set_file(SourceId(0), "m.vhd", "work", m);
+            // Both modes: strict mode adds the deviations of the table.
+            for strict in [false, true] {
+                s.set_strict(strict);
+                if let Ok(report) = s.elab(&ElabRequest::new("work", "top")) {
+                    let _ = downto::dump::elab(&report);
+                }
+            }
+        },
+    );
+    assert!(total >= 600, "{total}");
+}
+
+/// A root with `n` object aliases in its architecture: of a signal, or of
+/// an external name of a signal when `external` holds.
+fn aliases(n: usize, external: bool) -> String {
+    let mut src = String::from(
+        "entity top is\nend entity;\narchitecture a of top is\n  signal s : bit;\n",
+    );
+    for j in 0..n {
+        if external {
+            src.push_str(&format!("  alias a{j} is << signal .top.s : bit >>;\n"));
+        } else {
+            src.push_str(&format!("  alias a{j} is s;\n"));
+        }
+    }
+    src.push_str("begin\nend architecture;\n");
+    src
+}
+
+/// Many object aliases in one region cost work linear in their number:
+/// following the name of each alias looks up the resolution of its own
+/// expressions and copies nothing of its arena, with or without external
+/// names. In a project without external names, elaboration does not
+/// follow them at all.
+#[test]
+fn alias_work_is_linear_in_the_aliases_of_one_region() {
+    // An entity elsewhere in the project with an external name.
+    let other = "entity other is\nend entity;\narchitecture a of other is\n  \
+                 signal t : bit;\n  alias b is << signal .other.t : bit >>;\nbegin\nend architecture;\n";
+    for (external, elsewhere) in [(false, false), (false, true), (true, false)] {
+        let run = |n: usize| {
+            let mut src = aliases(n, external);
+            if elsewhere {
+                src.push_str(other);
+            }
+            let s = counting(&[("t.vhd", "work", &src)]);
+            let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+            assert!(
+                diagnostics(&report).is_empty(),
+                "{:?}",
+                diagnostics(&report)
+            );
+            let steps = s.take_steps();
+            let runs = s.take_executions();
+            (
+                steps.get("infer alias name").copied().unwrap_or(0),
+                runs.get("alias_res").copied().unwrap_or(0),
+                steps
+                    .iter()
+                    .filter(|(k, _)| k.starts_with("elab"))
+                    .map(|(_, v)| v)
+                    .sum::<usize>(),
+            )
+        };
+        let (a, b, c) = (run(1000), run(2000), run(4000));
+        // One step for each alias, each time its name is followed.
+        assert_eq!((2 * a.0, 2 * b.0), (b.0, c.0), "{external} {a:?} {b:?} {c:?}");
+        if external || elsewhere {
+            assert!(a.0 >= 1000, "{a:?}");
+        } else {
+            assert_eq!(c.0, 0, "{c:?}");
+        }
+        // The resolution of the arena's names is computed once.
+        assert!(a.1 <= 2 && c.1 <= 2, "{a:?} {c:?}");
+        assert_eq!(2 * (b.2 - a.2), c.2 - b.2, "{external} {a:?} {b:?} {c:?}");
+    }
+}
+
+/// A hierarchy of chains of `n` external constants, each value one more
+/// than the one it reads, in several shapes: instances whose generics read
+/// the instance before them, from the root; architectures that read the
+/// instance before them, beside them; generics that read an instance two
+/// levels down; and `n` architectures that all read one instance.
+fn chains(n: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is\n  generic (g : integer);\nend entity;\n\
+         architecture a of leaf is\n  constant c : integer := g;\nbegin\nend architecture;\n\
+         entity wrap is\n  generic (g : integer);\nend entity;\n\
+         architecture a of wrap is\nbegin\n  v : entity work.leaf generic map (g => g);\nend architecture;\n\
+         entity reader is\n  generic (k : integer);\nend entity;\n\
+         architecture a of reader is\n  constant c : integer := << constant .top.u0.c : integer >> + k;\nbegin\nend architecture;\n\
+         entity e0 is\nend entity;\narchitecture a of e0 is\n  constant c : integer := 1;\nbegin\nend architecture;\n",
+    );
+    for i in 1..=n {
+        src.push_str(&format!(
+            "entity e{i} is\nend entity;\narchitecture a of e{i} is\n  constant c : integer := << constant .top.s{}.c : integer >> + 1;\nbegin\nend architecture;\n",
+            i - 1
+        ));
+    }
+    src.push_str("entity top is\nend entity;\narchitecture a of top is\nbegin\n");
+    src.push_str("  u0 : entity work.leaf generic map (g => 1);\n");
+    src.push_str("  w0 : entity work.wrap generic map (g => 1);\n");
+    src.push_str("  s0 : entity work.e0;\n");
+    for i in 1..=n {
+        let p = i - 1;
+        src.push_str(&format!(
+            "  u{i} : entity work.leaf generic map (g => << constant .top.u{p}.c : integer >> + 1);\n\
+             \x20 w{i} : entity work.wrap generic map (g => << constant .top.w{p}.v.c : integer >> + 1);\n\
+             \x20 s{i} : entity work.e{i};\n\
+             \x20 r{i} : entity work.reader generic map (k => {i});\n"
+        ));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// A chain of external names costs work linear in its length: each value
+/// settles in the walk that reaches it, whether an instance reads an
+/// instance below it while it elaborates or an instance elaborated before
+/// it, so the walks do not repeat once per link.
+#[test]
+fn external_chain_work_is_linear() {
+    let run = |n: usize| {
+        let s = counting(&[("t.vhd", "work", &chains(n))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let text = downto::dump::elab(&report);
+        let last = n + 1;
+        for (what, line) in [
+            ("generic", format!("  u{n}: work.leaf(a)\n    generic g : integer = {last}\n")),
+            ("nested", format!("  w{n}: work.wrap(a)\n    generic g : integer = {last}\n")),
+            ("beside", format!("  s{n}: work.e{n}(a)\n    constant c : integer = {last}\n")),
+            ("fan-in", format!("  r{n}: work.reader(a)\n    generic k : integer = {n}\n    constant c : integer = {last}\n")),
+        ] {
+            assert!(text.contains(&line), "{what} {n}:\n{text}");
+        }
+        let steps = s.take_steps();
+        let runs = s.take_executions();
+        (
+            steps.get("elab external bind").copied().unwrap_or(0),
+            runs.get("elab_block").copied().unwrap_or(0),
+        )
+    };
+    let (a, b, c) = (run(20), run(40), run(80));
+    // Each name is bound once per walk, in as many walks however long the
+    // chains are.
+    assert_eq!(2 * (b.0 - a.0), c.0 - b.0, "{a:?} {b:?} {c:?}");
+    assert!(c.0 <= 3 * 4 * 80 + 40, "{c:?}");
+    // Each instance is elaborated for a bounded number of headers.
+    assert!(c.1 <= 4 * 5 * 80, "{a:?} {b:?} {c:?}");
+    assert!(c.1 - b.1 <= 2 * (b.1 - a.1) + 20, "{a:?} {b:?} {c:?}");
 }

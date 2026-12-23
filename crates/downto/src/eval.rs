@@ -43,8 +43,11 @@ pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
 pub(crate) use direct::{Ev, arena_names_query, generated_processes_query};
-pub(crate) use env::{Contexts, Env, GenChoice, fill, needs_instance};
-pub(crate) use instance::{instance_info_query, instance_issues, instance_values_query};
+pub(crate) use env::{
+    Contexts, Env, ExtBind, ExtMap, ExtWhat, GenChoice, Local, LocalObjects, fill, needs_instance,
+    waits_for_object,
+};
+pub(crate) use instance::{instance_info_query, instance_issues, instance_values_query, same_ty};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
 use crate::db::{Db, Project, SourceFile};
@@ -108,6 +111,9 @@ pub enum Why {
     /// 6.4.2.5), a file object declared outside the call, or a file
     /// operation this slice does not evaluate.
     File,
+    /// An external name, whose object elaboration binds in the design
+    /// hierarchy (LRM 8.7).
+    External,
 }
 
 impl Why {
@@ -132,6 +138,7 @@ impl Why {
             Why::Overlap => "overlap",
             Why::File => "file",
             Why::Dangling => "dangling",
+            Why::External => "external",
         }
     }
 }
@@ -350,4 +357,77 @@ fn deferred(v: &DeclVal) -> bool {
             | DeclVal::Object(Err(Stop::NotStatic(_)))
             | DeclVal::Unit(Err(Stop::NotStatic(_)))
     )
+}
+
+/// Whether the expressions of an arena hold an external name (LRM 8.7),
+/// whose object elaboration binds.
+pub fn arena_externals(db: &dyn Db, arena: Arena) -> bool {
+    let (file, ast, key) = crate::infer::split(arena);
+    *arena_externals_query(db, file, ast, key)
+}
+
+/// Whether evaluating the declarations of an arena may read an external
+/// name: some arena of the project holds one, the arena itself or another
+/// whose subprograms it may call. The bundled libraries hold none.
+pub fn reaches_externals(db: &dyn Db, project: Project, _arena: Arena) -> bool {
+    *project_externals_query(db, project)
+}
+
+/// Whether any arena of the project outside the bundled libraries holds an
+/// external name.
+#[salsa::tracked]
+pub fn project_externals_query(db: &dyn Db, project: Project) -> bool {
+    project.files(db).iter().any(|&file| {
+        // An external name starts with `<<`: a file without the two
+        // characters holds none, and its expressions are not scanned.
+        !matches!(file.origin(db), crate::db::Origin::Bundled(_))
+            && file.text(db).contains("<<")
+            && crate::index::file_units(db, file).units().iter().any(|s| {
+                let u = crate::index::UnitSource { file, ast: s.ast };
+                unit_arenas(db, u)
+                    .into_iter()
+                    .any(|a| arena_externals(db, a))
+            })
+    })
+}
+
+/// The arena of `unit`, then each of its bodies, the bodies nested in a
+/// body after it.
+pub(crate) fn unit_arenas(db: &dyn Db, unit: crate::index::UnitSource) -> Vec<Arena> {
+    fn walk(
+        db: &dyn Db,
+        unit: crate::index::UnitSource,
+        b: crate::hir::BodyId,
+        out: &mut Vec<Arena>,
+        depth: u32,
+    ) {
+        out.push(Arena::Body(b));
+        if depth > 256 {
+            return;
+        }
+        let body = crate::hir::body(db, b);
+        for n in crate::hir::nested_bodies(&body, unit) {
+            walk(db, unit, n, out, depth + 1);
+        }
+    }
+    let mut out = vec![Arena::Unit(unit)];
+    for &b in crate::hir::bodies(db, unit).iter() {
+        walk(db, unit, b, &mut out, 0);
+    }
+    out
+}
+
+#[salsa::tracked]
+pub fn arena_externals_query(
+    db: &dyn Db,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> bool {
+    let arena = crate::infer::join(file, unit_ast, key);
+    let external = |e: &crate::hir::Expr| matches!(e, crate::hir::Expr::External { .. });
+    match arena {
+        Arena::Unit(u) => crate::hir::decl_exprs(db, u).exprs.iter().any(external),
+        Arena::Body(b) => crate::hir::body(db, b).exprs.iter().any(external),
+    }
 }

@@ -170,6 +170,12 @@ pub struct Inferred {
     /// The places that require a static expression and get one, for the
     /// literal classification of strict mode (decision 0033).
     pub static_needs: Vec<super::strict::StaticNeed>,
+    /// The typing of the expressions within an external name, the indices
+    /// of its pathname and the constraint of its subtype indication, by
+    /// expression: elaboration evaluates them (LRM 8.7), and they are kept
+    /// apart from `facts`, which list the expressions of the arena's
+    /// declarations and statements.
+    pub external_facts: Vec<(ExprId, Fact)>,
     /// The subprogram each generic subprogram of a package or subprogram
     /// instantiation of the arena denotes: its actual, or for `is <>` the
     /// conforming subprogram visible at the instantiation (LRM 6.5.6.2),
@@ -179,6 +185,21 @@ pub struct Inferred {
         crate::resolve::DeclKey,
         crate::ty::Overload,
     )>,
+}
+
+impl Inferred {
+    /// The typing of expression `e`, including one within an external
+    /// name.
+    pub fn fact(&self, e: ExprId) -> Option<&Fact> {
+        match self.facts.get(e.0 as usize) {
+            Some(Fact::None) | None if !self.external_facts.is_empty() => self
+                .external_facts
+                .binary_search_by_key(&e, |x| x.0)
+                .ok()
+                .map(|i| &self.external_facts[i].1),
+            f => f,
+        }
+    }
 }
 
 /// An offset-free diagnostic at a declaration named by its key.

@@ -187,16 +187,52 @@ impl Elab<'_> {
                 self.for_block_conf(label, &confs, v, &index, &mut reported, issues)
             };
             let rel = format!("{}:{}({index})", self.rel, super::walk::segment(label));
+            if self.ext.on {
+                self.ext.object(super::external::Obj {
+                    rel: std::sync::Arc::from(rel.as_str()),
+                    name: key.name.clone(),
+                    class: super::external::Class::Constant,
+                    key: key.clone(),
+                    sub: None,
+                    value: Some(Ok(Const {
+                        value: Value::Int(v),
+                        sub: sub.clone(),
+                        global: true,
+                    })),
+                    tick: self.ext.tick,
+                    place: 0,
+                });
+            }
+            self.ext.tick += 1;
             let region = self.generated_block(region, stmts, env, conf, rel, out);
             blocks.push(Generated {
                 index: Some(index),
                 alternative: None,
+                value: Some(v),
                 region,
             });
         }
         ChildKind::Generate {
             what: "for",
             blocks,
+            param: Some(super::external::Param {
+                ty: sub.ty().clone(),
+                left: b.left,
+                right: b.right,
+                ascending: matches!(b.dir, crate::eval::value::Dir::To),
+                mark: mark.to_string(),
+                integer: matches!(scalar.kind, crate::eval::Kind::Int),
+                range: format!(
+                    "{} {} {}",
+                    self.show.bound(b.left, Some(&scalar)),
+                    if matches!(b.dir, crate::eval::value::Dir::To) {
+                        "to"
+                    } else {
+                        "downto"
+                    },
+                    self.show.bound(b.right, Some(&scalar))
+                ),
+            }),
         }
     }
 
@@ -228,9 +264,11 @@ impl Elab<'_> {
         let region = self.generated_block(region, stmts, env, conf, rel, Region::default());
         ChildKind::Generate {
             what,
+            param: None,
             blocks: vec![Generated {
                 index: None,
                 alternative: Some((label, position)),
+                value: None,
                 region,
             }],
         }
@@ -288,6 +326,7 @@ impl Elab<'_> {
         ChildKind::Generate {
             what: "if",
             blocks: Vec::new(),
+            param: None,
         }
     }
 

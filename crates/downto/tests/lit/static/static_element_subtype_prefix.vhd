@@ -12,7 +12,7 @@
 -- CHECK-NEXT:   108..109 1 : local
 -- CHECK-NEXT:   117..118 0 : local
 -- CHECK-NEXT:   type la : subtype none
--- CHECK-NEXT:   subtype e : subtype unknown
+-- CHECK-NEXT:   subtype e : subtype global
 -- CHECK-NEXT:   constant c_len : global subtype local
 -- CHECK-NEXT:   227..235 e'length : global
 -- CHECK-NEXT:   constant c_high : global subtype local

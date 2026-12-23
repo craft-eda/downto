@@ -445,33 +445,36 @@ fn alias_name(
     let Some(d) = table.find(alias) else {
         return Err(Denotes::Unknown);
     };
-    let (target, exprs): (ExprId, Vec<Expr>) = match arena {
+    // The expressions of the arena, shared rather than copied, and the
+    // resolution of each of its names by a lookup: each alias of an arena
+    // costs the length of its own name.
+    let unit_exprs;
+    let body_exprs;
+    let (target, exprs): (ExprId, &[Expr]) = match arena {
         Arena::Unit(u) => {
-            let x = hir::decl_exprs(db, u);
-            match x.decls.get(d.0 as usize) {
-                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
+            unit_exprs = hir::decl_exprs(db, u);
+            match unit_exprs.decls.get(d.0 as usize) {
+                Some(DeclData::Alias { target, .. }) => (*target, &unit_exprs.exprs),
                 _ => return Err(Denotes::Unknown),
             }
         }
         Arena::Body(b) => {
-            let x = hir::body(db, b);
-            match x.decl_data.get(d.0 as usize) {
-                Some(DeclData::Alias { target, .. }) => (*target, x.exprs.clone()),
+            body_exprs = hir::body(db, b);
+            match body_exprs.decl_data.get(d.0 as usize) {
+                Some(DeclData::Alias { target, .. }) => (*target, &body_exprs.exprs),
                 _ => return Err(Denotes::Unknown),
             }
         }
     };
-    let resolved = ty::narrowed(db, project, arena);
-    let res = |e: ExprId| {
-        resolved.uses.iter().find_map(|u| match &u.site {
-            Site::Expr(a, x) if *a == arena && *x == e => Some(u.res.clone()),
-            _ => None,
-        })
-    };
+    let names = alias_res_query(db, project, file, unit_ast, key);
+    let res = |e: ExprId| names.0.get(&e).cloned();
     // The prefix chain of the aliased name down to its root.
     let mut e = target;
     let mut steps = Vec::new();
     for _ in 0..64 {
+        // The work of following the name: its own expressions, never the
+        // whole arena.
+        db.note_steps("infer alias name", 1);
         match exprs.get(e.0 as usize) {
             Some(Expr::Name(_)) => break,
             Some(Expr::Selected { all: true, .. }) => return Err(designated()),
@@ -509,6 +512,65 @@ fn alias_name(
     Ok((k, steps))
 }
 
+/// The resolution of each name expression of an arena, narrowed by
+/// profile, for following the names of object aliases.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AliasRes(crate::base::FastMap<ExprId, Res>);
+
+#[salsa::tracked(returns(clone))]
+pub fn alias_res_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> std::sync::Arc<AliasRes> {
+    db.note_execution("alias_res");
+    let arena = super::join(file, unit_ast, key);
+    // The expressions of the names the aliases of the arena declare: only
+    // their resolutions are kept.
+    let unit_exprs;
+    let body_exprs;
+    let (decls, exprs): (&[DeclData], &[Expr]) = match arena {
+        Arena::Unit(u) => {
+            unit_exprs = hir::decl_exprs(db, u);
+            (&unit_exprs.decls, &unit_exprs.exprs)
+        }
+        Arena::Body(b) => {
+            body_exprs = hir::body(db, b);
+            (&body_exprs.decl_data, &body_exprs.exprs)
+        }
+    };
+    let mut wanted: crate::base::FastSet<ExprId> = crate::base::FastSet::default();
+    let mut todo: Vec<ExprId> = decls
+        .iter()
+        .filter_map(|d| match d {
+            DeclData::Alias { target, .. } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    while let Some(e) = todo.pop() {
+        if wanted.insert(e)
+            && let Some(x) = exprs.get(e.0 as usize)
+        {
+            super::engine::children(x, &mut todo);
+        }
+    }
+    let mut res = crate::base::FastMap::default();
+    if !wanted.is_empty() {
+        let resolved = ty::narrowed(db, project, arena);
+        for u in &resolved.uses {
+            if let Site::Expr(a, e) = &u.site
+                && *a == arena
+                && wanted.contains(e)
+            {
+                res.entry(*e).or_insert_with(|| u.res.clone());
+            }
+        }
+    }
+    std::sync::Arc::new(AliasRes(res))
+}
+
 fn alias_cycle(
     _db: &dyn Db,
     _id: salsa::Id,
@@ -531,7 +593,7 @@ fn designated() -> Denotes {
     })
 }
 
-fn external(class: crate::hir::ExternalClass) -> Denotes {
+pub(crate) fn external(class: crate::hir::ExternalClass) -> Denotes {
     let class = match class {
         crate::hir::ExternalClass::Constant => ObjClass::Constant,
         crate::hir::ExternalClass::Signal => ObjClass::Signal,

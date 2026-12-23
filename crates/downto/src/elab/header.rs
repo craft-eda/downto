@@ -462,7 +462,10 @@ pub(super) fn elaborate(
     let bound = matches!(actuals, Actuals::Bound { .. });
     let show = Show::new(db, project);
     let mut out_generics = Vec::with_capacity(generics.len());
-    for ((d, k), slot) in generics.iter().zip(&gslots) {
+    for (i, ((d, k), slot)) in generics.iter().zip(&gslots).enumerate() {
+        // Each generic has a place of its own in the order of elaboration
+        // (LRM 14.3.2), as each port after them.
+        set_place(ev, &mut actuals, i + 1);
         let decl = tree.decl(*d);
         let DeclKind::InterfaceObject {
             class: ObjectClass::Constant,
@@ -621,8 +624,11 @@ pub(super) fn elaborate(
         ev.bind_instance(k.clone(), DeclVal::Constant(value.clone()));
         out_generics.push((k.clone(), Generic::Value(value)));
     }
-    // Ports, in the environment of every generic (LRM 14.3.4, 14.3.5).
+    // Ports, in the environment of every generic (LRM 14.3.4, 14.3.5). Every
+    // port is elaborated before any port association (14.3.1), so the
+    // associations have one place after that of the ports.
     let mut out_ports = Vec::with_capacity(ports.len());
+    set_place(ev, &mut actuals, generics.len() + 2);
     for ((d, k), slot) in ports.iter().zip(&pslots) {
         let decl = tree.decl(*d);
         let mode = match decl.kind {
@@ -641,6 +647,32 @@ pub(super) fn elaborate(
         // evaluated (LRM 14.3.5).
         let mut unconnected = false;
         let mut unconstrained = false;
+        // The actuals of a port associated by its parts name the signals
+        // they associate, and the external names among them are read here
+        // (LRM 14.2); the associations themselves are not checked.
+        if let (
+            Slot::Parts,
+            Actuals::Map {
+                ev: pev,
+                exprs,
+                res,
+                port_map: Some(map),
+                ..
+            },
+        ) = (slot, &mut actuals)
+            && *crate::eval::project_externals_query(db, project)
+        {
+            for a in map.iter() {
+                let (Some(f), Actual::Expr(x) | Actual::Inertial(x)) = (a.formal, &a.actual) else {
+                    continue;
+                };
+                if root_formal(exprs, res, f).as_ref() == Some(k) && pev.is_typed(*x) {
+                    let before = pev.issues.len();
+                    let _ = pev.actual_sub(*x);
+                    pev.issues.truncate(before);
+                }
+            }
+        }
         let sub = match (formal, slot, &mut actuals) {
             (Err(s), ..) => Err(s),
             (Ok(f), Slot::Whole(x), Actuals::Map { ev: pev, arena, .. }) => {
@@ -770,6 +802,7 @@ pub(super) fn elaborate(
         ev.bind_instance(k.clone(), DeclVal::Object(sub.clone()));
         out_ports.push((k.clone(), sub));
     }
+    set_place(ev, &mut actuals, 0);
     for i in ev.take_issues() {
         issues.push(ElabIssue::of(earena, i));
     }
@@ -782,6 +815,16 @@ pub(super) fn elaborate(
         generics: out_generics,
         ports: out_ports,
     })
+}
+
+/// Give what `ev` and the evaluator of the actuals evaluate next place
+/// `place` of the header.
+fn set_place(ev: &mut Ev<'_>, actuals: &mut Actuals<'_, '_>, place: usize) {
+    let place = u32::try_from(place).unwrap_or(u32::MAX);
+    ev.place = place;
+    if let Actuals::Map { ev: pev, .. } = actuals {
+        pev.place = place;
+    }
 }
 
 /// Whether the scalar subtype `a` is compatible with `b`: its range is

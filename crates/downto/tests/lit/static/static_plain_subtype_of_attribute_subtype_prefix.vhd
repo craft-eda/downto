@@ -17,10 +17,10 @@
 -- CHECK-NEXT:   196..197 w : global
 -- CHECK-NEXT:   200..201 1 : local
 -- CHECK-NEXT:   209..210 0 : local
--- CHECK-NEXT:   subtype e : subtype unknown
--- CHECK-NEXT:   subtype pe : subtype unknown
--- CHECK-NEXT:   subtype s : subtype unknown
--- CHECK-NEXT:   subtype ps : subtype unknown
+-- CHECK-NEXT:   subtype e : subtype global
+-- CHECK-NEXT:   subtype pe : subtype global
+-- CHECK-NEXT:   subtype s : subtype global
+-- CHECK-NEXT:   subtype ps : subtype global
 -- CHECK-NEXT:   constant c_e : global subtype local
 -- CHECK-NEXT:   334..343 pe'length : global
 -- CHECK-NEXT:   constant c_s : global subtype local
