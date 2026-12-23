@@ -32,8 +32,8 @@
 //! `TIMEOUT` sets the per-command wall-clock limit in seconds (default 120).
 //! A tool whose version differs from the pin is an error unless
 //! `ALLOW_UNPINNED=1`.
-mod downto;
-mod facts;
+pub mod downto;
+pub mod facts;
 mod ghdl;
 mod nvc;
 
@@ -109,12 +109,26 @@ pub fn main(args: &[String]) -> i32 {
         name.push_str(&format!(" {g}={v}"));
     }
     sink.outln(format!("# design {} top {n}: {name}", design.name));
+    // downto first: the wrapper pass reads its units and values.
+    let ours = downto::facts(design, top);
     let mut results: Vec<(&str, Facts)> = Vec::new();
     let mut status = 0;
     for tool in &tools {
-        let extracted = extract(tool, design, top, &dir, &out_dir, limit);
+        let extracted = crate::conform::tool_facts(
+            tool,
+            design,
+            top,
+            &dir,
+            &out_dir,
+            limit,
+            ours.as_ref().ok(),
+        );
         match extracted {
-            Ok(f) => {
+            Ok((f, w)) => {
+                sink.outln(format!("# {tool} wrapper: {}", w.describe()));
+                for m in &w.mismatches {
+                    sink.outln(format!("# {tool} wrapper value differs from the dump: {m}"));
+                }
                 let text: String = f.lines().iter().map(|l| format!("{l}\n")).collect();
                 let _ = std::fs::write(out_dir.join(format!("{tool}.facts")), text);
                 results.push((tool, f));
@@ -158,8 +172,13 @@ pub fn main(args: &[String]) -> i32 {
     }
     // downto's facts against each tool's, outside the constructs downto
     // leaves to later slices.
-    match downto::facts(design, top) {
-        Ok((ours, pending, errors)) => {
+    match ours {
+        Ok(downto::Ours {
+            facts: ours,
+            pending,
+            errors,
+            ..
+        }) => {
             let _ = std::fs::write(
                 out_dir.join("downto.facts"),
                 ours.lines()
@@ -194,18 +213,48 @@ pub fn main(args: &[String]) -> i32 {
     status
 }
 
+/// The facts of a first elaboration, and the libraries the design was
+/// analysed into, for the wrapper pass.
+pub struct Extraction {
+    pub facts: Facts,
+    /// The scratch directory; removed on drop.
+    pub work: TempDir,
+    /// The directory holding the tool's libraries.
+    pub libraries: String,
+}
+
 /// Analyses the design with `tool`, elaborates `top` and reads its facts.
-fn extract(
+pub fn extract(
     tool: &str,
     design: &Design,
     top: &Top,
     corpus: &Path,
     out: &Path,
     limit: Duration,
-) -> Result<Facts, String> {
+) -> Result<Extraction, String> {
     let work = TempDir::new_in(out, &format!("{tool}.")).map_err(|e| e.to_string())?;
     let libraries = libs(work.path(), tool);
     std::fs::create_dir_all(&libraries).map_err(|e| e.to_string())?;
+    let facts = first_pass(tool, design, top, corpus, out, limit, &work, &libraries)?;
+    Ok(Extraction {
+        facts,
+        work,
+        libraries,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn first_pass(
+    tool: &str,
+    design: &Design,
+    top: &Top,
+    corpus: &Path,
+    out: &Path,
+    limit: Duration,
+    work: &TempDir,
+    libraries: &str,
+) -> Result<Facts, String> {
+    let libraries = libraries.to_string();
     let log = out.join(format!("{tool}-analyse.log"));
     let _ = std::fs::write(&log, "");
     for file in &design.files {
@@ -264,8 +313,13 @@ fn extract(
         if status != Status::Exited(0) {
             return Err(format!("nvc --cover-export failed ({status:?})"));
         }
-        let read =
-            |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+        // NVC 1.23.1 can write the value of an array of integers into the
+        // VCD as raw memory, which is no text; only the header is read.
+        let read = |p: &Path| {
+            std::fs::read(p)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .map_err(|e| format!("{}: {e}", p.display()))
+        };
         let overridden: Vec<String> = top.generics.iter().map(|(g, _)| g.clone()).collect();
         nvc::facts(&read(&cover)?, &read(&dump)?, &read(&vcd)?, &overridden)
     } else {
