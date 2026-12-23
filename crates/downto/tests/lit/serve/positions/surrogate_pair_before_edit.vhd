@@ -4,7 +4,7 @@
 -- on the missing operand, and the diagnostic before the edit is reported
 -- in code units.
 -- RUN: downto serve session | FileCheck %s
--- CHECK: reply "init" {"capabilities":{"definitionProvider":true,"positionEncoding":"utf-16","textDocumentSync":{"change":2,"openClose":true,"save":{"includeText":false}}}}
+-- CHECK: reply "init" {"capabilities":{"declarationProvider":true,"definitionProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"positionEncoding":"utf-16","referencesProvider":true,"textDocumentSync":{"change":2,"openClose":true,"save":{"includeText":false}},"workspaceSymbolProvider":true}}
 -- CHECK-NEXT: publish a.vhd v1
 -- CHECK-NEXT: 1:55-1:55 error DT0101 expected an expression
 -- CHECK-NEXT: reply 1 null

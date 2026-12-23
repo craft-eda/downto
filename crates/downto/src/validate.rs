@@ -383,6 +383,45 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
 /// The constants the direct evaluator evaluated, compared with the same
 /// initial values lowered with each operand an operation of its own and
 /// run by the interpreter.
+/// The line [`report`] prints for the declaration `key` when static
+/// evaluation gives it a value: `constant lib.unit.name = value`, the range
+/// of a type or subtype, or the position number of a physical unit. None
+/// for a declaration in an instance and for any other outcome. For the
+/// language server's hover.
+pub fn decl_value_line(db: &dyn Db, project: Project, key: &resolve::DeclKey) -> Option<String> {
+    let arena = key.arena;
+    let (file, ast, k) = crate::infer::split(arena);
+    let table = resolve::table_query(db, file, ast, k);
+    let d = table.find(key)?;
+    if table.key(d) != Some(key) {
+        return None;
+    }
+    let values = arena_values(db, project, arena);
+    let printer = Printer { db, project };
+    let p = printer.path(key);
+    match values.decls.get(d.0 as usize)? {
+        DeclVal::Constant(Ok(c)) => Some(format!(
+            "constant {p} = {}",
+            printer.value(&c.value, &c.sub)
+        )),
+        DeclVal::Subtype(Ok(s)) => {
+            let kind = match &ty::decl_type(db, project, key) {
+                ty::DeclTy::Type(_) => "type",
+                _ => "subtype",
+            };
+            printer.sub(s).map(|text| format!("{kind} {p} = {text}"))
+        }
+        DeclVal::Unit(Ok(u)) => match ty::decl_type(db, project, key) {
+            ty::DeclTy::Unit(t) => Some(format!(
+                "unit {p} = {}",
+                printer.scalar(&Value::Int(*u), &t, Kind::Phys)
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lowered {
     pub compared: usize,
