@@ -228,7 +228,7 @@ impl<'a> Ev<'a> {
         // Static evaluation stops at an external name as at any object; in
         // an arena that has one, such a declaration is evaluated again with
         // the names bound.
-        let external = super::arena_externals(db, arena);
+        let external = super::reaches_externals(db, project, arena);
         let slots = (0..n)
             .map(|i| match values.decls.get(i) {
                 Some(v) if external && waits_for_object(v) => Slot::Todo,

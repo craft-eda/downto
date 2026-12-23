@@ -184,6 +184,7 @@ impl Default for Database {
                 .ingredient::<crate::eval::generated_processes_query>()
                 .ingredient::<crate::eval::arena_names_query>()
                 .ingredient::<crate::eval::arena_externals_query>()
+                .ingredient::<crate::eval::project_externals_query>()
                 .ingredient::<crate::elab::elab_block_query>()
                 .ingredient::<crate::elab::configuration_rejected_query>()
                 .ingredient::<crate::elab::shapes_query>()

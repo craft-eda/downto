@@ -193,10 +193,8 @@ pub struct ExtSite {
 /// a generate statement.
 #[salsa::tracked(returns(clone))]
 pub fn external_sites_query(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<[ExtSite]> {
-    let mut arenas = vec![Arena::Unit(unit), Arena::Body(BodyId::Concurrent(unit))];
-    arenas.extend(hir::bodies(db, unit).iter().map(|b| Arena::Body(*b)));
     let mut out = Vec::new();
-    for arena in arenas {
+    for arena in crate::eval::unit_arenas(db, unit) {
         let n = match arena {
             Arena::Unit(u) => hir::decl_exprs(db, u)
                 .exprs

@@ -365,6 +365,54 @@ pub fn arena_externals(db: &dyn Db, arena: Arena) -> bool {
     *arena_externals_query(db, file, ast, key)
 }
 
+/// Whether evaluating the declarations of `arena` may read an external
+/// name: the arena holds one, or another arena of the project does, whose
+/// subprograms the arena may call.
+pub fn reaches_externals(db: &dyn Db, project: Project, arena: Arena) -> bool {
+    arena_externals(db, arena) || *project_externals_query(db, project)
+}
+
+/// Whether any arena of the project outside the bundled libraries holds an
+/// external name.
+#[salsa::tracked]
+pub fn project_externals_query(db: &dyn Db, project: Project) -> bool {
+    project.files(db).iter().any(|&file| {
+        !matches!(file.origin(db), crate::db::Origin::Bundled(_))
+            && crate::index::file_units(db, file).units().iter().any(|s| {
+                let u = crate::index::UnitSource { file, ast: s.ast };
+                unit_arenas(db, u)
+                    .into_iter()
+                    .any(|a| arena_externals(db, a))
+            })
+    })
+}
+
+/// The arena of `unit`, then each of its bodies, the bodies nested in a
+/// body after it.
+pub(crate) fn unit_arenas(db: &dyn Db, unit: crate::index::UnitSource) -> Vec<Arena> {
+    fn walk(
+        db: &dyn Db,
+        unit: crate::index::UnitSource,
+        b: crate::hir::BodyId,
+        out: &mut Vec<Arena>,
+        depth: u32,
+    ) {
+        out.push(Arena::Body(b));
+        if depth > 256 {
+            return;
+        }
+        let body = crate::hir::body(db, b);
+        for n in crate::hir::nested_bodies(&body, unit) {
+            walk(db, unit, n, out, depth + 1);
+        }
+    }
+    let mut out = vec![Arena::Unit(unit)];
+    for &b in crate::hir::bodies(db, unit).iter() {
+        walk(db, unit, b, &mut out, 0);
+    }
+    out
+}
+
 #[salsa::tracked]
 pub fn arena_externals_query(
     db: &dyn Db,

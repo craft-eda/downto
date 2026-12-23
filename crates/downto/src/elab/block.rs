@@ -749,7 +749,7 @@ fn process<'a>(
         let anew = statics.decls.iter().any(generated);
         // The initial values of variables are evaluated where they may read
         // an external name or an alias of one.
-        let external = crate::eval::arena_externals(db, arena) || ev.watching();
+        let external = crate::eval::reaches_externals(db, project, arena) || ev.watching();
         // Reads in the declarative part of a process (LRM 14.5.5).
         cx.ext.kind = super::external::ReadKind::Process;
         if anew {
@@ -1214,7 +1214,7 @@ fn declarations(
         // A declaration static evaluation left to an object may read an
         // external name, which elaboration binds (LRM 8.7).
         let external = stat.is_some_and(crate::eval::waits_for_object)
-            && crate::eval::arena_externals(db, arena);
+            && crate::eval::reaches_externals(db, project, arena);
         let again = generated || stat.is_some_and(needs_instance) || external;
         let v = if again {
             let v = ev.decl(d);
@@ -1246,7 +1246,7 @@ fn declarations(
                 init: Some(init), ..
             }),
         ) = (&decl.kind, &v, data.decls.get(d.0 as usize))
-            && (again || crate::eval::arena_externals(db, arena))
+            && (again || crate::eval::reaches_externals(db, project, arena))
         {
             // The initial value must belong to the subtype (LRM 14.4.2.5
             // b); static evaluation checked it when the subtype did not
