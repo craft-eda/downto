@@ -1321,7 +1321,7 @@ end architecture;
 }
 
 /// Elaboration and its dump never panic on mutated fixtures with external
-/// names.
+/// names, in the default mode or in strict mode.
 #[test]
 fn mutated_external_names_elaborate_without_panicking() {
     let mut paths = Vec::new();
@@ -1344,8 +1344,12 @@ fn mutated_external_names_elaborate_without_panicking() {
         Session::default,
         |s, m| {
             s.set_file(SourceId(0), "m.vhd", "work", m);
-            if let Ok(report) = s.elab(&ElabRequest::new("work", "top")) {
-                let _ = downto::dump::elab(&report);
+            // Both modes: strict mode adds the deviations of the table.
+            for strict in [false, true] {
+                s.set_strict(strict);
+                if let Ok(report) = s.elab(&ElabRequest::new("work", "top")) {
+                    let _ = downto::dump::elab(&report);
+                }
             }
         },
     );

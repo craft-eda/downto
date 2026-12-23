@@ -645,6 +645,31 @@ pub(super) fn elaborate(
         // evaluated (LRM 14.3.5).
         let mut unconnected = false;
         let mut unconstrained = false;
+        // The actuals of a port associated by its parts name the signals
+        // they associate, and the external names among them are read here
+        // (LRM 14.2); the associations themselves are not checked.
+        if let (
+            Slot::Parts,
+            Actuals::Map {
+                ev: pev,
+                exprs,
+                res,
+                port_map: Some(map),
+                ..
+            },
+        ) = (slot, &mut actuals)
+        {
+            for a in map.iter() {
+                let (Some(f), Actual::Expr(x) | Actual::Inertial(x)) = (a.formal, &a.actual) else {
+                    continue;
+                };
+                if root_formal(exprs, res, f).as_ref() == Some(k) && pev.is_typed(*x) {
+                    let before = pev.issues.len();
+                    let _ = pev.actual_sub(*x);
+                    pev.issues.truncate(before);
+                }
+            }
+        }
         let sub = match (formal, slot, &mut actuals) {
             (Err(s), ..) => Err(s),
             (Ok(f), Slot::Whole(x), Actuals::Map { ev: pev, arena, .. }) => {

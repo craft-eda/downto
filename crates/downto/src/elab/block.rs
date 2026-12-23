@@ -1223,6 +1223,45 @@ fn declarations(
         } else {
             stat.cloned().unwrap_or_default()
         };
+        // The actuals of a package instance are read when it is elaborated
+        // (LRM 14.4.2.1); evaluation of the instance itself does not follow
+        // the hierarchy, so their external names are noted here.
+        if decl.kind == DeclKind::PackageInstance
+            && crate::eval::arena_externals(db, arena)
+            && let Some(DeclData::Package {
+                generic_map: Some(map),
+                ..
+            }) = data.decls.get(d.0 as usize)
+        {
+            let roots = map.iter().filter_map(|a| match a.actual {
+                hir::Actual::Expr(x) | hir::Actual::Inertial(x) => Some(x),
+                _ => None,
+            });
+            rec.actuals(ev, rel, roots.collect());
+        }
+        if let (
+            DeclKind::Signal(_),
+            DeclVal::Object(Ok(sub)),
+            Some(DeclData::Object {
+                init: Some(init), ..
+            }),
+        ) = (&decl.kind, &v, data.decls.get(d.0 as usize))
+            && (again || crate::eval::arena_externals(db, arena))
+        {
+            // The initial value must belong to the subtype (LRM 14.4.2.5
+            // b); static evaluation checked it when the subtype did not
+            // depend on a generic and the signal was not in a generate
+            // statement. It is read here, with the external names in it;
+            // a failure static evaluation reported is not reported again.
+            let issues = ev.issues.len();
+            ev.global = false;
+            let _ = ev
+                .expr_in(*init, Some(sub))
+                .and_then(|x| ev.convert_to(*init, x, sub));
+            if !again {
+                ev.issues.truncate(issues);
+            }
+        }
         rec.drain(ev, rel, super::external::Role::Read);
         rec.objs.push(super::external::Obj {
             rel: std::sync::Arc::from(rel),
@@ -1256,23 +1295,6 @@ fn declarations(
         rec.tick += 1;
         match (&decl.kind, &v) {
             (DeclKind::Signal(_), DeclVal::Object(s)) => {
-                if let (
-                    Ok(sub),
-                    Some(DeclData::Object {
-                        init: Some(init), ..
-                    }),
-                ) = (s, data.decls.get(d.0 as usize))
-                    && again
-                {
-                    // The initial value must belong to the subtype (LRM
-                    // 14.4.2.5 b); static evaluation checked it when the
-                    // subtype did not depend on a generic and the signal
-                    // was not in a generate statement.
-                    ev.global = false;
-                    let _ = ev
-                        .expr_in(*init, Some(sub))
-                        .and_then(|x| ev.convert_to(*init, x, sub));
-                }
                 let at = match data.decls.get(d.0 as usize) {
                     Some(DeclData::Object { subtype, .. }) => Some(*subtype),
                     _ => None,

@@ -531,6 +531,32 @@ impl Rec {
         }
     }
 
+    /// Note as reads at the current place the external names written in
+    /// the expressions `roots` of `ev`'s arena, and the names in them of
+    /// aliases of external names.
+    pub(super) fn actuals(&mut self, ev: &mut crate::eval::Ev<'_>, rel: &str, roots: Vec<ExprId>) {
+        let arena = ev.arena();
+        let mut todo = roots;
+        while let Some(e) = todo.pop() {
+            let x = ev.expr_of(e);
+            match &x {
+                Expr::External { .. } => {
+                    self.note(ev, rel, arena, e, Role::Read, 0);
+                    continue;
+                }
+                Expr::Name(_) => {
+                    if let Some(k) = ev.denotes(e)
+                        && let Some(&i) = self.aliases.get(&k)
+                    {
+                        self.read(i, arena, crate::eval::Loc::Expr(e), 0, Some(k.name.clone()));
+                    }
+                }
+                _ => {}
+            }
+            crate::infer::expr_children(&x, &mut todo);
+        }
+    }
+
     /// Note the package or package instance `key` declared in region
     /// `rel` at the current place, with the constants, signals and shared
     /// variables it declares (LRM 8.7).
