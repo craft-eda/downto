@@ -131,6 +131,7 @@ pub fn unit_marks_query(
     }
     out.alternatives(unit);
     out.closing_names(unit);
+    out.unbind();
     Arc::new(Marks::new(out.occurrences))
 }
 
@@ -230,13 +231,14 @@ pub fn target_span(db: &dyn Db, target: &Target) -> Option<Span> {
     }
 }
 
-/// The ranges of the component names of the component instances of a unit
-/// that a configuration specification binds: one in the declarative part
-/// immediately enclosing the instance that names the instance's component
-/// and lists its label, or `others` or `all` (LRM 7.3.1). The component is
-/// matched by its simple name as written.
-fn bound_instances(db: &dyn Db, unit: UnitSource) -> FastSet<(usize, usize)> {
-    let mut out = FastSet::default();
+/// The component instances of a unit that a configuration specification
+/// may bind: one in the declarative part immediately enclosing the instance
+/// that lists its label, or `others` or `all` (LRM 7.3.1). Each as the range
+/// of the instance's component name and that of the specification's; the
+/// specification binds the instance when both denote the same component
+/// declaration.
+fn bound_instances(db: &dyn Db, unit: UnitSource) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut out = Vec::new();
     let Some(root) = ast_node(db, unit, unit.ast) else {
         return out;
     };
@@ -255,7 +257,7 @@ fn bound_instances(db: &dyn Db, unit: UnitSource) -> FastSet<(usize, usize)> {
         .descendants()
         .filter(|n| n.kind() == K::ComponentSpecification)
     {
-        let Some(component) = identifiers(&spec).last().map(|t| Name::new(t.text())) else {
+        let Some(component) = identifiers(&spec).last().map(|t| t.text_range()) else {
             continue;
         };
         let list = spec.children().find(|c| c.kind() == K::InstantiationList);
@@ -307,11 +309,8 @@ fn bound_instances(db: &dyn Db, unit: UnitSource) -> FastSet<(usize, usize)> {
                 .children()
                 .find(|c| c.kind() == K::Label)
                 .and_then(|l| identifiers(&l).first().map(|t| Name::new(t.text())));
-            if Name::new(last.text()) == component
-                && (every || label.is_some_and(|l| labels.contains(&l)))
-            {
-                let r = last.text_range();
-                out.insert((r.start, r.end));
+            if every || label.is_some_and(|l| labels.contains(&l)) {
+                out.push((last.text_range(), component.clone()));
             }
         }
     }
@@ -446,8 +445,8 @@ struct Collect<'a> {
     nodes: resolve::Nodes,
     occurrences: Vec<Occurrence>,
     /// The component names of the instances a configuration specification
-    /// binds: they are not taken to have their default binding.
-    bound: FastSet<(usize, usize)>,
+    /// may bind, each with the component name of the specification.
+    bound: Vec<(Range<usize>, Range<usize>)>,
 }
 
 impl Collect<'_> {
@@ -550,6 +549,32 @@ impl Collect<'_> {
         }
     }
 
+    /// An instance that a configuration specification binds has no default
+    /// binding (LRM 7.3.1, 7.3.3): its component name keeps the component
+    /// alone where the specification names the same component declaration.
+    fn unbind(&mut self) {
+        let at: FastMap<(usize, usize), usize> = self
+            .occurrences
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| !o.declaration)
+            .map(|(i, o)| ((o.range.start, o.range.end), i))
+            .collect();
+        for (instance, spec) in std::mem::take(&mut self.bound) {
+            let (Some(&i), Some(&s)) = (
+                at.get(&(instance.start, instance.end)),
+                at.get(&(spec.start, spec.end)),
+            ) else {
+                continue;
+            };
+            if self.occurrences[i].targets.len() > 1
+                && self.occurrences[i].targets.first() == self.occurrences[s].targets.first()
+            {
+                self.occurrences[i].targets.truncate(1);
+            }
+        }
+    }
+
     /// The name of a design unit is the defining name of the unit; the name
     /// of a package body names the package it completes.
     fn unit_name(&mut self, unit: UnitSource) {
@@ -636,14 +661,13 @@ impl Collect<'_> {
                 },
                 Res::Def(d) => {
                     let mut v = vec![Target::Def(d.clone())];
-                    // An instance of a component that no configuration
-                    // specification binds (LRM 7.3.1) names, beside the component, the
-                    // entity of its default binding (LRM 7.3.3).
+                    // An instance of a component names, beside the
+                    // component, the entity of its default binding (LRM
+                    // 7.3.3), unless a configuration specification binds
+                    // it: see `unbind`.
                     if let (Def::Decl(k), Site::Expr(a, e), Some(at)) = (d, &u.site, u.at)
                         && *a == arena
                         && instances.contains(e)
-                        && !resolve::locate(db, &self.nodes, &u.site)
-                            .is_some_and(|s| self.bound.contains(&(s.range.start, s.range.end)))
                         && matches!(ty::decl_kind(db, k), Some(DeclKind::Component))
                         && let Some(entity) =
                             resolve::default_entity(db, self.project, &[at], false, k)

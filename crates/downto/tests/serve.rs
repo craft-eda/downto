@@ -76,7 +76,22 @@ impl Live {
         self.checks += 1;
         if EXHAUSTIVE || self.navigate.contains(&n) {
             self.check_navigation(what);
+        } else if self.navigate.contains(&(n + 1)) {
+            // Build the index of references before the compared step, so
+            // that the comparison sees it kept current across that step.
+            self.references_at_start();
         }
+    }
+
+    /// A references request at the start of a buffer or project file,
+    /// which builds the index of references at the first such request.
+    fn references_at_start(&mut self) {
+        let Some(part) = self.client.texts.keys().next().cloned() else {
+            return;
+        };
+        let at = json!({"textDocument":{"uri":lsp::uri(&part)},"position":{"line":0,"character":0},"context":{"includeDeclaration":true}});
+        let msg = json!({"jsonrpc":"2.0","id":"warm","method":"textDocument/references","params":at});
+        self.server.handle(Ok(msg), &mut Vec::new()).unwrap();
     }
 
     /// Navigation after the edits equals that of a fresh server given the
@@ -369,6 +384,32 @@ fn edits_agree_with_batch(input: &Input, seed: u64, steps: usize) {
     }
     live.step();
     live.check(&format!("{name}: closed"));
+}
+
+/// Once a references request has built the index, an edit that adds a use
+/// of a declaration in another file, then one that removes a use, leave
+/// references equal to those of a fresh server: the index follows each
+/// checked file.
+#[test]
+fn references_follow_edits_after_the_index_is_built() {
+    let p = "package p is\n  constant k : integer := 1;\nend package;\n";
+    let one = "package u is\n  constant c : integer := work.p.k;\nend package;\n";
+    let two = "package u is\n  constant c : integer := work.p.k;\n  constant d : integer := work.p.k + c;\nend package;\n";
+    let texts = BTreeMap::from([("p.vhd".to_owned(), p.to_owned()), ("u.vhd".to_owned(), one.to_owned())]);
+    let opts = lsp::options(&["p.vhd".to_owned()], &texts).unwrap();
+    let mut client = Client::default();
+    client.texts.insert("p.vhd".to_owned(), p.to_owned());
+    client.saved.insert("p.vhd".to_owned(), p.to_owned());
+    client.initialize(json!({}));
+    client.open("u.vhd", one);
+    let mut live = Live::new(opts, client);
+    live.step();
+    live.references_at_start();
+    for (what, text) in [("a use added", two), ("a use removed", one)] {
+        live.client.replace("u.vhd", text);
+        live.step();
+        live.check_navigation(what);
+    }
 }
 
 /// After any sequence of edits, split into random ranged changes, the
