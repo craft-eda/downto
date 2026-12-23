@@ -86,11 +86,12 @@ pub(crate) fn instance_static_query(
 }
 
 fn instance_static_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _site: Container,
 ) -> Arc<InstanceStatic> {
+    db.note_execution("instance static cycle");
     Arc::default()
 }
 
@@ -129,6 +130,11 @@ fn object(s: Static) -> Static {
 }
 
 fn classify_generics(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceStatic> {
+    // A unit that depends on itself (LRM 13.5, reported as DT0211) gives
+    // its instances no classes: classifying them would need themselves.
+    if crate::resolve::site_depends_on_itself(db, project, site) {
+        return None;
+    }
     let types = ty::instance_types(db, project, site.clone());
     let of = types.of.clone()?;
     let shape = instance_shape(db, project, site, &of)?;

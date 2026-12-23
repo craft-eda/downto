@@ -97,15 +97,21 @@ pub(crate) fn instance_info_query(
 }
 
 fn info_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _site: Container,
 ) -> Arc<InstanceInfo> {
+    db.note_execution("instance info cycle");
     Arc::default()
 }
 
 fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo> {
+    // A unit that depends on itself (LRM 13.5, reported as DT0211) gives
+    // its instances no values: evaluating them would need themselves.
+    if crate::resolve::site_depends_on_itself(db, project, site) {
+        return None;
+    }
     let types = ty::instance_types(db, project, site.clone());
     let of = types.of.clone()?;
     let shape = shape(db, project, site, &of)?;

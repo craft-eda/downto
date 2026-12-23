@@ -33,6 +33,7 @@ modules!(
     hir_facts = "hir_facts.rs",
     hir_literals = "hir_literals.rs",
     hir_scopes = "hir_scopes.rs",
+    incremental = "incremental.rs",
     intrinsics = "intrinsics.rs",
     layering = "layering.rs",
     lexer = "lexer.rs",

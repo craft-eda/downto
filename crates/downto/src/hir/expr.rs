@@ -686,3 +686,42 @@ fn groups_constraint(
     };
     Ok(Constraint::Array { index, element })
 }
+
+/// The direct children of an expression, in reverse source order.
+pub fn expr_children(e: &Expr, out: &mut Vec<ExprId>) {
+    match e {
+        Expr::Missing | Expr::Literal(_) | Expr::Name(_) | Expr::Subtype(_) => {}
+        Expr::Physical { unit, .. } => out.push(*unit),
+        Expr::Selected { prefix, .. } | Expr::Attribute { prefix, .. } => out.push(*prefix),
+        Expr::Apply { prefix, args } => {
+            for a in args.iter().rev() {
+                if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
+                    out.push(x);
+                }
+            }
+            out.push(*prefix);
+        }
+        Expr::External { .. } => {}
+        Expr::Qualified { operand, .. } => out.push(*operand),
+        Expr::Allocator(x) | Expr::Paren(x) => out.push(*x),
+        Expr::Aggregate(list) => {
+            for el in list.iter().rev() {
+                out.push(el.value);
+                for c in el.choices.iter().flatten() {
+                    if let Choice::Expr(x) = c {
+                        out.push(*x);
+                    }
+                }
+            }
+        }
+        Expr::Unary { operand, .. } => out.push(*operand),
+        Expr::Binary { lhs, rhs, .. } => {
+            out.push(*rhs);
+            out.push(*lhs);
+        }
+        Expr::Range { left, right, .. } => {
+            out.push(*right);
+            out.push(*left);
+        }
+    }
+}
