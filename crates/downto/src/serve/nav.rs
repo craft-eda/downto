@@ -43,7 +43,16 @@ pub(super) fn capabilities(caps: &mut Value) {
 
 impl Server {
     /// Answer a request of [`METHODS`]; `None` for bad parameters.
-    pub(super) fn navigate(&self, method: &str, p: &Value) -> Option<Value> {
+    pub(super) fn navigate(&mut self, method: &str, p: &Value) -> Option<Value> {
+        if method == "textDocument/references" && !self.indexed {
+            // The index is built at the first request that needs it, and
+            // kept current from then on by each check.
+            self.indexed = true;
+            let ids: Vec<FileId> = self.files.keys().copied().collect();
+            for id in ids {
+                self.index(id);
+            }
+        }
         match method {
             "textDocument/definition" | "textDocument/declaration" => self.definition(p),
             "textDocument/references" => {

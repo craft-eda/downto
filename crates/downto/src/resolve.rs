@@ -54,6 +54,7 @@ pub use report::{
     unit_report_query, unit_report_with, used_units,
 };
 pub(crate) use report::{Nodes, locate};
+pub(crate) use scope::extended_unit;
 #[cfg(test)]
 pub(crate) use scope::in_external_configuration;
 pub(crate) use scope::primary_entity;

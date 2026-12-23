@@ -299,3 +299,5 @@ DT-01	queued_changes_to_several_files_are_analysed_once
 DT-01	published_diagnostics_follow_name_resolution_shifts
 DT-01	windows_paths_have_file_uris
 DT-01	full_sync_applies_whole_documents
+DT-01	definition_agrees_with_bind_and_references_invert_it
+DT-01	a_navigation_request_reads_only_its_own_units

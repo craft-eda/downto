@@ -585,6 +585,83 @@ fn an_edit_reanalyses_only_its_own_units() {
     assert_eq!(small_work.rendered, 1, "{small_work:?}");
 }
 
+/// The query executions of an edit of the last package's body, once the
+/// server indexed references, and of navigation requests at the body's use
+/// of the package's constant, with `count` packages in the project; and
+/// the replies.
+fn work_of_requests(count: usize) -> (BTreeMap<&'static str, usize>, Vec<Value>) {
+    let mut server = Server::new(Config {
+        files: packages(count),
+        ..Config::default()
+    });
+    let last = format!("file:///work/p{}.vhd", count - 1);
+    let mut client = Client::default();
+    client.initialize(json!({}));
+    client.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":last,"languageId":"vhdl","version":1,"text":packages(count)[count - 1].text}}}));
+    // A first request for references builds the index over the project,
+    // once; the edit after it keeps the index current.
+    client.send(json!({"id":"index","method":"textDocument/references","params":{"textDocument":{"uri":last},"position":{"line":7,"character":15},"context":{"includeDeclaration":true}}}));
+    let mut out = Vec::new();
+    for msg in lsp::frames(&std::mem::take(&mut client.input)) {
+        server.handle(Ok(msg), &mut out).unwrap();
+    }
+    server.publish(&mut out).unwrap();
+    server.session().take_executions();
+    // The edit, with the index kept current, then the requests.
+    client.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":last,"version":2},"contentChanges":[{"range":{"start":{"line":7,"character":13},"end":{"line":7,"character":14}},"text":"-"}]}}));
+    for msg in lsp::frames(&client.input) {
+        server.handle(Ok(msg), &mut out).unwrap();
+    }
+    server.publish(&mut out).unwrap();
+    // `k` in `return x - k;`.
+    let at = json!({"textDocument":{"uri":last},"position":{"line":7,"character":15}});
+    let mut refs = at.clone();
+    refs["context"] = json!({"includeDeclaration":true});
+    let requests = [
+        ("textDocument/definition", at.clone()),
+        ("textDocument/references", refs),
+        ("textDocument/documentHighlight", at.clone()),
+        ("textDocument/hover", at),
+        ("textDocument/documentSymbol", json!({"textDocument":{"uri":last}})),
+    ];
+    let mut replies = Vec::new();
+    for (i, (method, params)) in requests.into_iter().enumerate() {
+        out.clear();
+        let msg = json!({"jsonrpc":"2.0","id":i,"method":method,"params":params});
+        server.handle(Ok(msg), &mut out).unwrap();
+        let reply = lsp::frames(&out).into_iter().find(|m| m["id"] == i).unwrap();
+        replies.push(reply["result"].clone());
+    }
+    (server.session().take_executions(), replies)
+}
+
+/// A navigation request costs the same however large the project: with 32,
+/// 256 and 1024 unrelated packages, definition, references, highlights,
+/// hover and document symbols, and the edit before them that keeps the
+/// index of references current, execute the same queries, counted rather
+/// than timed, and find the same locations.
+#[test]
+fn a_navigation_request_reads_only_its_own_units() {
+    let (small, small_replies) = work_of_requests(32);
+    for count in [256, 1024] {
+        let (large, large_replies) = work_of_requests(count);
+        assert_eq!(small, large, "with 32 packages {small:?}, with {count} {large:?}");
+        let rename = |v: &Value| v.to_string().replace(&format!("p{}.vhd", count - 1), "p31.vhd");
+        // Locations agree; hover and symbols name the package.
+        let large: Vec<String> = large_replies[..3].iter().map(rename).collect();
+        let small: Vec<String> = small_replies[..3].iter().map(|v| v.to_string()).collect();
+        assert_eq!(small, large);
+    }
+    // The answers are those of the edited text: the constant's declaration
+    // and its use.
+    assert_eq!(small_replies[0]["range"]["start"], json!({"line":1,"character":11}));
+    assert_eq!(small_replies[1].as_array().map(Vec::len), Some(2));
+    // Nothing walks every unit.
+    for walk in ["report", "structure", "cycles", "file symbols"] {
+        assert!(small.get(walk).copied().unwrap_or(0) <= 1, "{walk}: {small:?}");
+    }
+}
+
 /// A burst of queued changes to several files is analysed once, after the
 /// last of them.
 #[test]

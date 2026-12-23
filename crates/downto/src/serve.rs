@@ -247,6 +247,9 @@ pub struct Server {
     marks: HashMap<FileId, Arc<api::Marks>>,
     /// The files with an occurrence of each target.
     refs: HashMap<api::Target, BTreeSet<FileId>>,
+    /// Whether `marks` and `refs` hold every file: from the first
+    /// request for references on.
+    indexed: bool,
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -309,6 +312,7 @@ impl Server {
             work: Work::default(),
             marks: HashMap::new(),
             refs: HashMap::new(),
+            indexed: false,
         };
         for f in config.files {
             let Some(id) = server.fresh_id() else {
@@ -870,7 +874,9 @@ impl Server {
         for &id in &check {
             // What a checked file's names denote may have changed with it;
             // no other file's can have.
-            self.index(id);
+            if self.indexed {
+                self.index(id);
+            }
             let diagnostics = self.session.file_diagnostics(id);
             self.work.checked += 1;
             if self

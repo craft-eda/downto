@@ -307,11 +307,21 @@ impl Collect<'_> {
         }
     }
 
-    /// The name of a design unit is the defining name of the unit.
+    /// The name of a design unit is the defining name of the unit; the name
+    /// of a package body names the package it completes.
     fn unit_name(&mut self, unit: UnitSource) {
-        let target = Target::Def(Def::Unit(unit));
-        if let Some(span) = target_span(self.db, &target) {
-            self.push(span.range, vec![target], true);
+        let own = Target::Def(Def::Unit(unit));
+        let package = match resolve::unit_id(self.db, unit) {
+            Some(id) if id.kind == index::UnitKind::PackageBody => {
+                resolve::extended_unit(self.db, self.project, unit, index::UnitKind::PackageBody)
+            }
+            _ => None,
+        };
+        if let Some(span) = target_span(self.db, &own) {
+            match package {
+                Some(p) => self.push(span.range, vec![Target::Def(Def::Unit(p))], false),
+                None => self.push(span.range, vec![own], true),
+            }
         }
     }
 
