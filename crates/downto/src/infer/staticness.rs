@@ -1742,9 +1742,7 @@ impl<'a> Stat<'a> {
                 Constraint::Array {
                     index,
                     element: Some(ec),
-                } if open == Open::Deep
-                    || (open == Open::Both && (index.is_some() || !nested)) =>
-                {
+                } if open == Open::Deep || (open == Open::Both && (index.is_some() || !nested)) => {
                     open = elements.first().1;
                     elements = elements.inner();
                     mark = mark.and_then(|m| self.element_of(&m));
