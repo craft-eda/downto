@@ -424,12 +424,12 @@ fn build(
         keys: vec![None; n_decls],
         at: vec![(ItemTree::ROOT, Pos::START); n_decls],
         lookup: (0..n_regions as u32).map(RegionId).collect(),
-        path_regions: FastMap::default(),
-        by_key: FastMap::default(),
+        path_regions: FastMap::with_capacity_and_hasher(n_regions, Default::default()),
+        by_key: FastMap::with_capacity_and_hasher(n_decls, Default::default()),
         ordinals: Vec::new(),
         shapes: BTreeMap::new(),
         region_paths: Vec::new(),
-        homographs: FastMap::default(),
+        homographs: FastMap::with_capacity_and_hasher(n_decls, Default::default()),
         attribute_specs: FastMap::default(),
         bodies: FastMap::default(),
         context_end: Pos::START,
@@ -454,7 +454,7 @@ fn build(
         }
     }
     // Positions of declarations, flattened into their lookup region.
-    let mut entries: Vec<(RegionId, Pos, EntryKind)> = Vec::new();
+    let mut entries: Vec<(RegionId, Pos, EntryKind)> = Vec::with_capacity(n_decls);
     for (i, region) in tree.regions.iter().enumerate() {
         let r = RegionId(i as u32);
         if matches!(region.owner, Owner::Interface(_)) {
@@ -509,20 +509,29 @@ fn build(
         .collect();
     let mut nth: Vec<Homograph> = vec![Homograph::default(); n_decls];
     let mut ordinals: Vec<u32> = vec![0; n_decls];
-    let mut counts: FastMap<(RegionId, Name), u32> = FastMap::default();
-    let mut same: FastMap<(RegionId, Name, Arc<str>), u32> = FastMap::default();
     let mut home: Vec<RegionId> = vec![ItemTree::ROOT; n_decls];
     // An incomplete type declaration and the full declaration that
     // completes it declare one type (LRM 5.8): the full declaration is its
     // identity, and names of the incomplete one denote it.
     let mut completed_by: Vec<Option<DeclId>> = vec![None; n_decls];
-    for i in 0..n_regions {
-        let mut list: Vec<DeclId> = Vec::new();
+    // Per region, reused: its declarations, the open incomplete types and
+    // the counts of each designator and of each designator and profile.
+    // Only a region of its own lookup has declarations here, as interface
+    // lists contribute to their owner's.
+    let mut list: Vec<DeclId> = Vec::new();
+    let mut open: FastMap<&Name, DeclId> = FastMap::default();
+    let mut counts: FastMap<&Name, u32> = FastMap::default();
+    let mut same: FastMap<(&Name, Arc<str>), u32> = FastMap::default();
+    for (i, &lookup) in t.lookup.iter().enumerate() {
+        list.clear();
         collect_decls(tree, RegionId(i as u32), &mut list);
-        let mut open: BTreeMap<Name, DeclId> = BTreeMap::new();
-        for d in list {
+        if list.is_empty() {
+            continue;
+        }
+        open.clear();
+        for &d in &list {
             let decl = tree.decl(d);
-            let Some(name) = decl.name.clone() else {
+            let Some(name) = &decl.name else {
                 continue;
             };
             match decl.kind {
@@ -530,31 +539,28 @@ fn build(
                     open.entry(name).or_insert(d);
                 }
                 DeclKind::Type(_) => {
-                    if let Some(incomplete) = open.remove(&name) {
+                    if let Some(incomplete) = open.remove(name) {
                         completed_by[incomplete.0 as usize] = Some(d);
                     }
                 }
                 _ => {}
             }
         }
-    }
-    for (i, &lookup) in t.lookup.iter().enumerate() {
-        let r = RegionId(i as u32);
-        let mut list: Vec<DeclId> = Vec::new();
-        collect_decls(tree, r, &mut list);
-        for d in list {
+        counts.clear();
+        same.clear();
+        for &d in &list {
             home[d.0 as usize] = lookup;
-            let Some(name) = tree.decl(d).name.clone() else {
+            let Some(name) = &tree.decl(d).name else {
                 continue;
             };
             if completed_by[d.0 as usize].is_some() {
                 continue;
             }
-            let c = counts.entry((lookup, name.clone())).or_default();
+            let c = counts.entry(name).or_default();
             ordinals[d.0 as usize] = *c;
             *c += 1;
             let profile = profile(tree, d, &literal_types);
-            let c = same.entry((lookup, name, profile.clone())).or_default();
+            let c = same.entry((name, profile.clone())).or_default();
             nth[d.0 as usize] = Homograph { profile, nth: *c };
             *c += 1;
         }
@@ -860,6 +866,11 @@ fn profile(tree: &ItemTree, d: DeclId, literal_types: &FastMap<Src, Name>) -> Ar
             }
         }
         _ => {}
+    }
+    if out.is_empty() {
+        // Most declarations: one shared empty profile.
+        static EMPTY: std::sync::OnceLock<Arc<str>> = std::sync::OnceLock::new();
+        return EMPTY.get_or_init(|| Arc::from("")).clone();
     }
     Arc::from(out)
 }

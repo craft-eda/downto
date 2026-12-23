@@ -426,6 +426,8 @@ struct Described {
     sets: FastMap<(Arc<[Def]>, Name), Vec<String>>,
     /// The defining name of each definition a use denotes.
     targets: FastMap<Def, Option<Span>>,
+    /// Whether each definition a use denotes is a label.
+    labels: FastMap<Def, bool>,
 }
 
 impl Described {
@@ -443,6 +445,16 @@ impl Described {
         let t = def_span_in(db, nodes, def);
         self.targets.insert(def.clone(), t.clone());
         t
+    }
+
+    fn is_label(&mut self, db: &dyn Db, def: &Def) -> bool {
+        if let Some(&l) = self.labels.get(def) {
+            return l;
+        }
+        let l = matches!(def, Def::Alternative(..))
+            || matches!(decl_kind(db, def), Some(DeclKind::Label(_)));
+        self.labels.insert(def.clone(), l);
+        l
     }
 
     fn candidates(&mut self, db: &dyn Db, defs: &Arc<[Def]>, name: &Name) -> Vec<String> {
@@ -478,9 +490,7 @@ fn resolved_use(
     let (category, text) = match res {
         Res::Def(def) => {
             target = described.target(db, nodes, def);
-            let label = matches!(def, Def::Alternative(..))
-                || matches!(decl_kind(db, def), Some(DeclKind::Label(_)));
-            let category = if label {
+            let category = if described.is_label(db, def) {
                 Category::Label
             } else {
                 Category::Declaration

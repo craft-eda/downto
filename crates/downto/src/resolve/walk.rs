@@ -217,6 +217,19 @@ impl<'a> Walker<'a> {
         super::visible::resolve_name_in(self.db, self.project, f, n, &self.own)
     }
 
+    /// The kind of the declaration a definition denotes: from this arena's
+    /// own item tree for its own declarations, which this resolution reads
+    /// already, and through [`decl_kind`] for those of other arenas.
+    fn kind_of(&self, def: &Def) -> Option<DeclKind> {
+        match def {
+            Def::Decl(k) if k.instance.is_none() && k.arena == self.arena => {
+                let d = self.table.find(k)?;
+                Some(self.items.tree().decl(d).kind.clone())
+            }
+            _ => decl_kind(self.db, def),
+        }
+    }
+
     fn record(&mut self, site: Site, name: &Name, res: Res) {
         // A design unit naming itself through its library: it would have to
         // be analysed before itself (LRM 13.5). Its simple name, which
@@ -992,7 +1005,7 @@ impl<'a> Walker<'a> {
                     && defs.iter().all(|def| {
                         matches!(def, Def::Implicit(_))
                             || matches!(
-                                decl_kind(self.db, def),
+                                self.kind_of(def),
                                 Some(
                                     DeclKind::Subprogram { .. }
                                         | DeclKind::InterfaceSubprogram { .. }
@@ -1157,7 +1170,7 @@ impl<'a> Walker<'a> {
             let attrs: Vec<Def> = v
                 .candidates()
                 .into_iter()
-                .filter(|c| matches!(decl_kind(self.db, c), Some(DeclKind::Attribute)))
+                .filter(|c| matches!(self.kind_of(c), Some(DeclKind::Attribute)))
                 .collect();
             match attrs.as_slice() {
                 [] => {
@@ -1195,7 +1208,7 @@ impl<'a> Walker<'a> {
                     site.clone(),
                     format!(
                         "{designator} denotes {}, not a named entity of class {}",
-                        match decl_kind(self.db, first) {
+                        match self.kind_of(first) {
                             Some(DeclKind::Type(k)) if names_subtype(k) => format!(
                                 "the named subtype of an anonymous type declared as {}",
                                 what(self.db, first)
@@ -1298,7 +1311,7 @@ impl<'a> Walker<'a> {
         use crate::hir::ObjectClass as O;
         let unit = |k: UnitKind| matches!(def, Def::Unit(u) if unit_kind(self.db, *u) == Some(k));
         let kind = match def {
-            Def::Decl(_) => decl_kind(self.db, def),
+            Def::Decl(_) => self.kind_of(def),
             Def::Unit(_) => None,
             _ => return true,
         };
@@ -1647,7 +1660,7 @@ impl<'a> Walker<'a> {
         };
         let [comp] = comp.as_slice() else { return };
         // A component name of the wrong kind is reported already.
-        if !matches!(decl_kind(self.db, comp), Some(DeclKind::Component)) {
+        if !matches!(self.kind_of(comp), Some(DeclKind::Component)) {
             return;
         }
         let Arena::Unit(unit) = k.arena else { return };
@@ -1669,7 +1682,7 @@ impl<'a> Walker<'a> {
                 let at = Frame::new(k.arena, region, Pos::END);
                 if let Some(other) = resolve_path(self.db, self.project, at, &path)
                     && other != *comp
-                    && matches!(decl_kind(self.db, &other), Some(DeclKind::Component))
+                    && matches!(self.kind_of(&other), Some(DeclKind::Component))
                 {
                     self.issue(
                         code::WRONG_KIND,
@@ -1939,7 +1952,7 @@ impl<'a> Walker<'a> {
                     let outside = match v.candidates().as_slice() {
                         [def @ Def::Decl(k)]
                             if matches!(
-                                decl_kind(self.db, def),
+                                self.kind_of(def),
                                 Some(DeclKind::Label(LabelClass::Loop))
                             ) =>
                         {
@@ -2505,7 +2518,7 @@ impl<'a> Walker<'a> {
 
     /// Whether a definition is of the kind its place needs.
     fn fits(&self, def: &Def, want: Want) -> bool {
-        let kind = decl_kind(self.db, def);
+        let kind = self.kind_of(def);
         match want {
             Want::Type => matches!(
                 kind,
@@ -2730,7 +2743,7 @@ impl<'a> Walker<'a> {
         let user: Vec<Def> = v
             .candidates()
             .into_iter()
-            .filter(|c| matches!(decl_kind(self.db, c), Some(DeclKind::Attribute)))
+            .filter(|c| matches!(self.kind_of(c), Some(DeclKind::Attribute)))
             .collect();
         if let Some(a) = user.first() {
             self.record(site.clone(), d, Res::Def(a.clone()));
@@ -2997,7 +3010,7 @@ impl<'a> Walker<'a> {
             Some(Expr::Name(n)) => list.iter().find(|(x, _)| x == n).map(|(_, d)| d),
             Some(_) => None,
         };
-        def.is_some_and(|d| decl_kind(self.db, d) == Some(DeclKind::InterfaceType))
+        def.is_some_and(|d| self.kind_of(d) == Some(DeclKind::InterfaceType))
     }
 
     /// The actual of a generic type, a subtype indication (LRM 6.5.7.2).
@@ -3111,7 +3124,7 @@ impl<'a> Walker<'a> {
                         !v.candidates().iter().any(|d| {
                             matches!(d, Def::Library(_) | Def::Unit(_))
                                 || matches!(
-                                    decl_kind(self.db, d),
+                                    self.kind_of(d),
                                     Some(
                                         DeclKind::Package { .. }
                                             | DeclKind::PackageInstance
@@ -3127,7 +3140,7 @@ impl<'a> Walker<'a> {
                         let v = self.resolve_name(f, n);
                         !v.candidates().iter().any(|d| {
                             matches!(
-                                decl_kind(self.db, d),
+                                self.kind_of(d),
                                 Some(
                                     DeclKind::Subprogram { .. }
                                         | DeclKind::InterfaceSubprogram { .. }
