@@ -8,14 +8,16 @@
 //! times its work with [`Instant`] and, on Linux, reads its own peak
 //! resident set (`VmHWM`) from `/proc/self/status`; on macOS the parent runs
 //! it under `/usr/bin/time -l`, which reports the child's maximum resident
-//! set size. Elsewhere peak memory is not reported.
+//! set size, and the instructions the child retired, which unlike its time
+//! do not depend on the load of the machine. Elsewhere neither is reported.
 //!
 //! Each row of [`STAGES`] runs every stage up to and including itself, as a
 //! host asking for that stage's result would; the timings are cumulative.
 //! Nothing is compared with a threshold.
 use crate::util::root;
-use downto::api::{Session, StdLibraries};
+use downto::api::{ArchDefault, ElabRequest, Session, StdLibraries};
 use downto::{Kind, Source, SourceId, SyntaxKind};
+use downto_testdata::Top;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,8 +31,8 @@ enum Work {
     /// Applied to each file on its own.
     Text(fn(Source) -> usize),
     /// Applied to a session holding one design (the corpus) or all bundled
-    /// files (the standard libraries).
-    Project(fn(&Session) -> usize),
+    /// files (the standard libraries), with the tops of the design.
+    Project(fn(&Session, &[Top]) -> usize),
 }
 
 #[derive(Clone, Copy)]
@@ -40,7 +42,7 @@ struct Stage {
 }
 
 /// The measured stages in pipeline order. A later stage is one more line.
-/// The incremental measurement re-analyses with the last project stage.
+/// The incremental measurement re-analyses with the eval stage.
 const STAGES: &[Stage] = &[
     Stage {
         name: "lex",
@@ -52,23 +54,37 @@ const STAGES: &[Stage] = &[
     },
     Stage {
         name: "units",
-        work: Work::Project(|s| s.units().diagnostics.len()),
+        work: Work::Project(|s, _| s.units().diagnostics.len()),
     },
     Stage {
         name: "hir",
-        work: Work::Project(|s| s.hir().diagnostics.len()),
+        work: Work::Project(|s, _| s.hir().diagnostics.len()),
     },
     Stage {
         name: "bind",
-        work: Work::Project(|s| s.resolve(false).diagnostics.len()),
+        work: Work::Project(|s, _| s.resolve(false).diagnostics.len()),
     },
     Stage {
         name: "types",
-        work: Work::Project(|s| s.types(false, &[]).diagnostics.len()),
+        work: Work::Project(|s, _| s.types(false, &[]).diagnostics.len()),
     },
     Stage {
         name: "eval",
-        work: Work::Project(|s| s.eval(false).exprs.types.diagnostics.len()),
+        work: Work::Project(|s, _| s.eval(false).exprs.types.diagnostics.len()),
+    },
+    // Every top of the design, as the corpus gate elaborates them.
+    Stage {
+        name: "elab",
+        work: Work::Project(|s, tops| {
+            let mut n = s.eval(false).exprs.types.diagnostics.len();
+            for top in tops {
+                let mut req = ElabRequest::new(&top.library, &top.unit);
+                req.generics = top.generics.clone();
+                req.arch_default = ArchDefault::LastInFileOrder;
+                n += s.elab(&req).map_or(1, |r| r.diagnostics.len());
+            }
+            n
+        }),
     },
 ];
 
@@ -100,6 +116,8 @@ struct InputFile {
 struct Input {
     std: StdLibraries,
     designs: Vec<Vec<InputFile>>,
+    /// The tops of each design.
+    tops: Vec<Vec<Top>>,
 }
 
 impl Input {
@@ -132,13 +150,16 @@ fn load(set: &str) -> Result<Input, String> {
                     })
                     .collect(),
             ],
+            tops: vec![Vec::new()],
         }),
         "corpus" => {
             let dir = corpus_dir();
             let designs = downto_testdata::corpus::load(&dir.join("manifest.txt"), &dir)
                 .map_err(|e| e.to_string())?;
+            let tops = designs.iter().map(|d| d.tops.clone()).collect();
             Ok(Input {
                 std: StdLibraries::Bundled,
+                tops,
                 designs: designs
                     .into_iter()
                     .map(|d| {
@@ -161,6 +182,7 @@ fn load(set: &str) -> Result<Input, String> {
                 library: "work".into(),
                 text: "entity e is\nend entity;\n".into(),
             }]],
+            tops: vec![Vec::new()],
         }),
         _ => Err(format!("unknown input set {set}")),
     }
@@ -194,8 +216,8 @@ fn run_stage(stage: &Stage, input: &Input) -> (f64, usize) {
             }
         }
         Work::Project(f) => {
-            for design in &input.designs {
-                diagnostics += f(&session(input, design));
+            for (design, tops) in input.designs.iter().zip(&input.tops) {
+                diagnostics += f(&session(input, design), tops);
             }
         }
     }
@@ -296,18 +318,18 @@ fn edit_target(input: &Input) -> Option<(usize, usize, usize, usize)> {
 }
 
 /// Load every design into its own session, analyse all of them with the
-/// last project stage, edit one file and analyse all of them again. Each
+/// eval stage, edit one file and analyse all of them again. Each
 /// step reports the time for all designs and for the edited design alone,
 /// and the query executions it caused.
 fn incremental(input: &Input) -> Result<String, String> {
-    let analyse = STAGES
+    let eval = STAGES
         .iter()
-        .rev()
         .find_map(|s| match s.work {
-            Work::Project(f) => Some(f),
-            Work::Text(_) => None,
+            Work::Project(f) if s.name == "eval" => Some(f),
+            _ => None,
         })
-        .ok_or("no project stage")?;
+        .ok_or("no eval stage")?;
+    let analyse = |s: &Session| eval(s, &[]);
     let (d, f, comment, sequence) = edit_target(input).ok_or("no file to edit")?;
     let file = &input.designs[d][f];
     let mut sessions: Vec<Session> = Vec::new();
@@ -363,7 +385,7 @@ fn incremental(input: &Input) -> Result<String, String> {
             &file.library,
             file.text.as_str(),
         );
-        let _: usize = sessions.iter().map(analyse).sum();
+        let _: usize = sessions.iter().map(&analyse).sum();
         for s in sessions.iter() {
             s.take_executions();
         }
@@ -382,6 +404,8 @@ struct Row {
     diagnostics: usize,
     seconds: Vec<f64>,
     peak_rss: Vec<Option<u64>>,
+    /// The instructions each sample retired, where the system reports them.
+    instructions: Vec<Option<u64>>,
 }
 
 /// One step of the incremental measurement over all runs.
@@ -474,6 +498,14 @@ fn sample(child: &Path, args: &[&str]) -> Result<Vec<(String, String)>, String> 
     {
         pairs.push(("peak_rss".into(), bytes.to_string()));
     }
+    if timed
+        && let Some(n) = stderr
+            .lines()
+            .find(|l| l.trim_end().ends_with("instructions retired"))
+            .and_then(|l| l.split_whitespace().next())
+    {
+        pairs.push(("instructions".into(), n.to_string()));
+    }
     Ok(pairs)
 }
 
@@ -494,6 +526,7 @@ fn measure(child: &Path, set: &str, stage: &str, runs: usize) -> Result<Row, Str
         diagnostics: 0,
         seconds: Vec::new(),
         peak_rss: Vec::new(),
+        instructions: Vec::new(),
     };
     for _ in 0..runs {
         let pairs = sample(child, &[set, stage])?;
@@ -502,6 +535,7 @@ fn measure(child: &Path, set: &str, stage: &str, runs: usize) -> Result<Row, Str
         row.diagnostics = row.diagnostics.max(value(&pairs, "diagnostics")?);
         row.seconds.push(value(&pairs, "seconds")?);
         row.peak_rss.push(value(&pairs, "peak_rss").ok());
+        row.instructions.push(value(&pairs, "instructions").ok());
     }
     Ok(row)
 }
@@ -651,6 +685,33 @@ fn table(results: &Results) -> String {
             row.diagnostics
         );
     }
+    // The instructions each sample retired do not depend on the load of
+    // the machine, unlike its time.
+    let counted: Vec<(&Row, f64)> = results
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let counts: Vec<f64> = row
+                .instructions
+                .iter()
+                .flatten()
+                .map(|&n| n as f64)
+                .collect();
+            (!counts.is_empty()).then(|| (row, spread(&counts).1))
+        })
+        .collect();
+    if !counted.is_empty() {
+        let _ = writeln!(out, "\ninstructions retired, median, millions");
+        for (row, median) in counted {
+            let _ = writeln!(
+                out,
+                "{:<7} {:<6} {:>12.1}",
+                row.set,
+                row.stage,
+                median / 1e6
+            );
+        }
+    }
     if let Some(file) = &results.edited {
         let _ = writeln!(
             out,
@@ -730,15 +791,21 @@ fn json(results: &Results) -> String {
                 .iter()
                 .map(|p| p.map_or("null".into(), |b| b.to_string()))
                 .collect();
+            let instructions: Vec<String> = row
+                .instructions
+                .iter()
+                .map(|p| p.map_or("null".into(), |n| n.to_string()))
+                .collect();
             format!(
-                "    {{\"set\": {}, \"stage\": {}, \"files\": {}, \"lines\": {}, \"diagnostics\": {}, {}, \"lines_per_second\": {rate}, \"peak_rss_bytes\": [{}]}}",
+                "    {{\"set\": {}, \"stage\": {}, \"files\": {}, \"lines\": {}, \"diagnostics\": {}, {}, \"lines_per_second\": {rate}, \"peak_rss_bytes\": [{}], \"instructions\": [{}]}}",
                 json_string(&row.set),
                 json_string(&row.stage),
                 row.files,
                 row.lines,
                 row.diagnostics,
                 json_seconds(&row.seconds),
-                peak.join(", ")
+                peak.join(", "),
+                instructions.join(", ")
             )
         })
         .collect();

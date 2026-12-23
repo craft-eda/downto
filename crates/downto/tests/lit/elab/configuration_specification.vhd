@@ -70,9 +70,9 @@ architecture rtl of top is
   for others : leaf use entity work.leaf(a);
 begin
   u0 : leaf port map (d => s, q => r);
-  u1 : leaf generic map (w => 5) port map (d => s, q => r);
-  u2 : leaf port map (d => s, q => r);
-  u3 : leaf port map (d => s, q => r);
-  u4 : leaf port map (d => s, q => r);
-  u5 : leaf port map (d => s, q => r);
+  u1 : leaf generic map (w => 5) port map (d => s, q => open);
+  u2 : leaf port map (d => s, q => open);
+  u3 : leaf port map (d => s, q => open);
+  u4 : leaf port map (d => s, q => open);
+  u5 : leaf port map (d => s, q => open);
 end architecture;

@@ -82,8 +82,8 @@ architecture rtl of top is
   signal s : bit;
 begin
   by_hidden : component cell port map (q => s);
-  by_visible : component util.pk.thing port map (q => s);
-  by_library : component util.pk.gadget port map (q => s);
-  visible_first : component util.pk.widget port map (q => s);
-  unbound : component util.pk.nothing port map (q => s);
+  by_visible : component util.pk.thing port map (q => open);
+  by_library : component util.pk.gadget port map (q => open);
+  visible_first : component util.pk.widget port map (q => open);
+  unbound : component util.pk.nothing port map (q => open);
 end architecture;

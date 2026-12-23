@@ -25,7 +25,11 @@
 //! take the locals of the component as actuals (11.7.2): the value of a
 //! local generic, and the subtype of a local port as a signal actual.
 //!
-//! Not elaborated: the values of generic types, subprograms and packages,
+//! A generic type denotes the subtype its actual denotes (6.5.3), from the
+//! generic map or, for a bound component, its local generic type; the header
+//! keeps that subtype and its resolution, for the sources of its signals.
+//!
+//! Not elaborated: generic subprograms and packages,
 //! individual associations of a formal by its parts (5.3.2.2 e 2), and
 //! conversions in a formal part. Whatever depends on them is unknown and is
 //! never diagnosed.
@@ -53,6 +57,8 @@ pub(super) enum Actuals<'x, 'a> {
         arena: Arena,
         exprs: &'x [Expr],
         res: &'x FastMap<ExprId, Res>,
+        /// The resolutions of the generic types in scope where the map is.
+        types: &'x FastMap<DeclKey, super::drivers::Res>,
         generic_map: Option<&'x [Assoc]>,
         port_map: Option<&'x [Assoc]>,
     },
@@ -463,7 +469,19 @@ pub(super) fn elaborate(
             ..
         } = decl.kind
         else {
-            out_generics.push((k.clone(), Generic::Other));
+            // A generic type denotes the subtype of its actual (LRM 6.5.3),
+            // which the generics and ports after it may name.
+            let actual = match decl.kind {
+                DeclKind::InterfaceType => type_actual(db, project, slot, &mut actuals),
+                _ => None,
+            };
+            match actual {
+                Some((sub, res)) => {
+                    ev.bind_instance(k.clone(), DeclVal::Subtype(Ok(sub.clone())));
+                    out_generics.push((k.clone(), Generic::Type { sub, res }));
+                }
+                None => out_generics.push((k.clone(), Generic::Other)),
+            }
             continue;
         };
         let Some(DeclData::Object { subtype, init }) = data.decls.get(d.0 as usize).cloned() else {
@@ -540,6 +558,7 @@ pub(super) fn elaborate(
                                                     i.message, k.name
                                                 ),
                                                 related: None,
+                                                more: Vec::new(),
                                             });
                                         }
                                         Err(e)
@@ -575,6 +594,7 @@ pub(super) fn elaborate(
                                         k.name
                                     ),
                                     related: None,
+                                    more: Vec::new(),
                                 });
                             } else if bound {
                                 issues.push(ElabIssue {
@@ -587,6 +607,7 @@ pub(super) fn elaborate(
                                         k.name
                                     ),
                                     related: None,
+                                    more: Vec::new(),
                                 });
                             }
                             // An instance's missing actual is reported by
@@ -670,6 +691,7 @@ pub(super) fn elaborate(
                                 severity,
                                 message,
                                 related: None,
+                                more: Vec::new(),
                             });
                         };
                         signal_actual(&show, &f, actual, mode, &k.name, &mut report)
@@ -728,6 +750,7 @@ pub(super) fn elaborate(
                         super::block::mode_word(mode)
                     ),
                     related: None,
+                    more: Vec::new(),
                 });
             }
         }
@@ -796,6 +819,7 @@ fn port_actual(
             severity,
             message,
             related: None,
+            more: Vec::new(),
         });
     };
     match pev.actual_sub(x) {
@@ -899,4 +923,38 @@ fn signal_actual(
         }
     }
     Ok(formal.clone())
+}
+
+/// The subtype the actual of a generic type denotes, and how it is
+/// resolved: from an actual subtype indication of the map, evaluated in the
+/// enclosing block, or from the local generic type of a component.
+fn type_actual(
+    db: &dyn Db,
+    project: Project,
+    slot: &Slot,
+    actuals: &mut Actuals<'_, '_>,
+) -> Option<(Sub, super::drivers::Res)> {
+    match (slot, actuals) {
+        (
+            Slot::Whole(x),
+            Actuals::Map {
+                ev,
+                exprs,
+                res,
+                types,
+                ..
+            },
+        ) => {
+            let sub = ev.indication(*x).ok()?;
+            let r = super::drivers::actual_resolution(db, project, types, exprs, res, *x);
+            Some((sub, r))
+        }
+        (Slot::Local(i), Actuals::Bound { locals, .. }) => {
+            match &locals.generics.get(*i)?.generic {
+                Some(Generic::Type { sub, res }) => Some((sub.clone(), res.clone())),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

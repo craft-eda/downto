@@ -18,7 +18,7 @@ Decision:
 Consequences:
 
 - New fixtures in `types/concurrent`, `types` and `types/strict` give each rule a positive and a negative case. Every existing cycle fixture keeps exactly one DT0306.
-- A type actual written as a constrained subtype indication, as `bit_vector(0 to 3)`, is a name to the parser. Its formals stay deferred, in concurrent maps as in package instantiations.
+- A type actual written as a constrained subtype indication, as `bit_vector(0 to 3)`, is a name to the parser. Its formals stayed deferred, in concurrent maps as in package instantiations, until [0039](0039-processes-and-drivers.md) read such a name as the subtype indication it denotes; they are judged now.
 - Names resolved without a place, as in a use clause or the entity name of an attribute specification, and the names of an alias of such a type are not checked for an early use (issue #161).
 - Revert path: the change adds diagnostics and one strict row and alters no stored data, so reverting the commits restores the earlier behaviour.
 - The number of this record is the next free one when it merges.

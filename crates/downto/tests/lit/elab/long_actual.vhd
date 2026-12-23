@@ -12,15 +12,21 @@
 -- CHECK-NEXT:   u: work.leaf(a)
 -- CHECK-NEXT:     port d : in bit_vector(2 downto 0)
 -- CHECK-NEXT:     port q : out bit_vector(2 downto 0)
--- CHECK-NEXT:     processes: 1 pending
+-- CHECK-NEXT:     _p0: assignment
+-- CHECK-NEXT:       sensitivity d
+-- CHECK-NEXT:       drives q
 -- CHECK-NEXT:   v: work.leaf(a)
 -- CHECK-NEXT:     port d : in bit_vector(2 downto 0)
 -- CHECK-NEXT:     port q : out bit_vector(2 downto 0)
--- CHECK-NEXT:     processes: 1 pending
+-- CHECK-NEXT:     _p0: assignment
+-- CHECK-NEXT:       sensitivity d
+-- CHECK-NEXT:       drives q
 -- CHECK-NEXT:   w: work.leaf(a)
 -- CHECK-NEXT:     port d : in bit_vector(2 downto 0)
 -- CHECK-NEXT:     port q : out bit_vector(2 downto 0)
--- CHECK-NEXT:     processes: 1 pending
+-- CHECK-NEXT:     _p0: assignment
+-- CHECK-NEXT:       sensitivity d
+-- CHECK-NEXT:       drives q
 -- CHECK-NEXT: t.vhd:370..372: warning[DT0437]: port d has fewer elements than its actual: 3 elements in the port and 4 in its actual; index 0 of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:u)
 -- CHECK-NEXT: t.vhd:379..381: warning[DT0437]: port q has fewer elements than its actual: 3 elements in the port and 4 in its actual; index 0 of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:u)
 -- CHECK-NEXT: t.vhd:422..424: warning[DT0437]: port d has fewer elements than its actual: 3 elements in the port and 4 in its actual; index 3 of the actual is not connected to the port (LRM 14.3.5, 6.5.7.1) (in instance :top:v)
@@ -44,5 +50,5 @@ architecture rtl of top is
 begin
   u : entity work.leaf port map (d => s4, q => t4);
   v : entity work.leaf port map (d => u4, q => u4);
-  w : entity work.leaf port map (d => s5, q => t4(2 downto 0));
+  w : entity work.leaf port map (d => s5, q => s5(4 downto 2));
 end architecture;

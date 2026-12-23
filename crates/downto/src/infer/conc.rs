@@ -324,10 +324,17 @@ impl Engine<'_> {
                 let Actual::Expr(x) = &map[s.assoc].actual else {
                     continue;
                 };
-                if !matches!(f.kind, DeclKind::InterfaceObject { .. })
-                    || !matches!(s.part, Part::Whole)
-                    || s.conversion
-                {
+                if !matches!(s.part, Part::Whole) || s.conversion {
+                    continue;
+                }
+                // The actual of a generic type is a subtype indication, typed
+                // as in an instance (LRM 6.5.7.2).
+                if f.kind == DeclKind::InterfaceType {
+                    self.conc_type_actual(f, *x, &mut actuals);
+                    typed[s.assoc] = true;
+                    continue;
+                }
+                if !matches!(f.kind, DeclKind::InterfaceObject { .. }) {
                     continue;
                 }
                 if let Some(t) = self.conc_formal_subtype(f, &actuals) {
@@ -340,6 +347,24 @@ impl Engine<'_> {
             if let (Actual::Expr(x) | Actual::Inertial(x), false) = (&a.actual, done) {
                 self.defer_tree(*x, Deferral::Association);
             }
+        }
+    }
+
+    /// Type the actual `x` of the generic type `f` and record the
+    /// subtype it denotes for the formals that follow. An actual that
+    /// denotes no subtype, as one whose constraint does not fit, leaves the
+    /// formals of its type unjudged.
+    fn conc_type_actual(&mut self, f: &Iface, x: ExprId, actuals: &mut Actuals) {
+        let sub = self.type_actual(x);
+        let t = sub.as_ref().and_then(|_| self.mark(self.actual_mark(x)));
+        if let DeclTy::Type(d) = ty::decl_type(self.db, self.project, &f.key)
+            && let Some(slot) = actuals.types.iter_mut().find(|(g, _)| *g == d.ty)
+        {
+            if let (Some(_), Ty::Decl(g), Some(s)) = (&t, &d.ty, sub) {
+                let a = ty::Actual::Type(Box::new(s));
+                Arc::make_mut(&mut actuals.map).actuals.push((g.clone(), a));
+            }
+            slot.1 = t;
         }
     }
 
@@ -872,21 +897,7 @@ impl Engine<'_> {
                 let Actual::Expr(x) = a.actual else { continue };
                 if f.kind == DeclKind::InterfaceType {
                     if matches!(s.part, Part::Whole) {
-                        self.type_actual(x);
-                        let t = self.mark(x);
-                        if let DeclTy::Type(d) = ty::decl_type(self.db, self.project, &f.key)
-                            && let Some(slot) = actuals.types.iter_mut().find(|(g, _)| *g == d.ty)
-                        {
-                            if let (Some(_), Ty::Decl(g), Some(s)) = (
-                                &t,
-                                &d.ty,
-                                ty::type_actual(self.db, self.project, self.arena, x),
-                            ) {
-                                let a = ty::Actual::Type(Box::new(s));
-                                Arc::make_mut(&mut actuals.map).actuals.push((g.clone(), a));
-                            }
-                            slot.1 = t;
-                        }
+                        self.conc_type_actual(f, x, actuals);
                     } else {
                         self.defer_tree(x, Deferral::Context);
                     }

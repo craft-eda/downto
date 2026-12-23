@@ -2954,13 +2954,74 @@ impl<'a> Walker<'a> {
     // Associations.
 
     fn assocs(&mut self, list: &[Assoc], f: Frame, formals: &Formals) {
-        for a in list {
+        for (i, a) in list.iter().enumerate() {
             if let Some(formal) = a.formal {
                 self.formal(formal, f, formals);
             }
             match a.actual {
+                Actual::Expr(x) if self.of_generic_type(formals, i, a) => self.type_actual(x, f),
                 Actual::Expr(x) | Actual::Inertial(x) => self.expr(x, f),
                 _ => {}
+            }
+        }
+    }
+
+    /// Whether association `i` of a map, `a`, associates a generic type.
+    fn of_generic_type(&self, formals: &Formals, i: usize, a: &Assoc) -> bool {
+        let Formals::Known(list, _) = formals else {
+            return false;
+        };
+        let def = match a.formal.map(|x| self.exprs.expr(x)) {
+            None => list.get(i).map(|(_, d)| d),
+            Some(Expr::Name(n)) => list.iter().find(|(x, _)| x == n).map(|(_, d)| d),
+            Some(_) => None,
+        };
+        def.is_some_and(|d| decl_kind(self.db, d) == Some(DeclKind::InterfaceType))
+    }
+
+    /// The actual of a generic type, a subtype indication (LRM 6.5.7.2).
+    /// Written as a name with parenthesised groups, each group is read as
+    /// the declaration grammar reads a constraint: the element names of a
+    /// record constraint are resolved with the record's type, by typing.
+    fn type_actual(&mut self, x: ExprId, f: Frame) {
+        let exprs = self.exprs.clone();
+        let src = |e: ExprId| exprs.expr(e).clone();
+        let Some((mark, groups)) = crate::hir::apply_groups(&src, x) else {
+            return self.expr(x, f);
+        };
+        if groups.is_empty() {
+            return self.expr(x, f);
+        }
+        self.name(mark, f, Want::Value);
+        let mut work: Vec<(Vec<Vec<Assoc>>, u32)> = vec![(groups, 0)];
+        while let Some((groups, depth)) = work.pop() {
+            if depth > 64 {
+                break;
+            }
+            for g in &groups {
+                // Typing reports a record constraint that is not the last group
+                // (DT0309), so its element names are left to it there too.
+                if crate::hir::is_record_group(&src, g) {
+                    for a in g {
+                        let Actual::Expr(e) = a.actual else { continue };
+                        match crate::hir::record_element(&src, e) {
+                            Some((n, inner)) => {
+                                if let Expr::Name(name) = exprs.expr(n) {
+                                    let site = self.expr_site(n);
+                                    self.record(site, name, Res::Deferred(Defer::Field));
+                                }
+                                work.push((inner, depth + 1));
+                            }
+                            None => self.expr(e, f),
+                        }
+                    }
+                } else {
+                    for a in g {
+                        if let Actual::Expr(e) = a.actual {
+                            self.expr(e, f);
+                        }
+                    }
+                }
             }
         }
     }
