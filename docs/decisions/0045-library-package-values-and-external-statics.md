@@ -21,6 +21,7 @@ Consequences:
 
 - The static classes, types, typed expressions and static values that `types`, `exprs`, `static` and `eval` print are unchanged.
 - The work of library packages is linear in their number along a chain of packages, each reading the one before (`library_package_value_work_is_linear`): 50, 100 and 200 packages take 621, 1,221 and 2,421 elaboration steps.
+- Elaborating every corpus top takes 39.94 billion instructions, against 39.73 billion on the revision before (+0.5%, median of three); typing and evaluation change by less than 0.7%. Five corpus tops show values that were unknown before, from deferred constants and package instances in blocks, and their facts agree with NVC and GHDL wherever the tools report them.
 - A package instance that is itself a library unit is not elaborated with the values of external names, and neither is a deferred constant of a package declared in a block.
 - External signal and variable names in static places, and external names where a locally static expression is required, as a case statement choice, stay `unknown` and are not reported in either mode.
 - Supersedes in part the consequence of [0043](0043-external-names.md) that leaves the names of package bodies unbound and the values of package instances and library package constants unknown.

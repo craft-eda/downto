@@ -259,6 +259,7 @@ DT-03	an_edit_of_a_named_object_or_of_the_name_is_seen_through_external_names
 DT-06	alias_work_is_linear_in_the_aliases_of_one_region
 DT-06	external_chain_work_is_linear
 DT-06	mutated_external_names_elaborate_without_panicking
+DT-06	library_package_value_work_is_linear
 DT-05	elab
 DT-03	static_rule_reports_are_not_repeated_by_evaluation
 DT-06	strict_mode_only_adds_diagnostics_on_the_lit_fixtures
