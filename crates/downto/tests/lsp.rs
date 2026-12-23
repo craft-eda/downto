@@ -76,7 +76,12 @@ fn cross_library_edits_refresh_navigation() {
         definition(a, 1, 16),
         json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":b}}}),
     ]);
-    assert_eq!(msgs[0]["result"]["capabilities"]["textDocumentSync"], 1);
+    // Incremental sync is advertised (TextDocumentSyncOptions, change 2);
+    // this client still sends whole documents, which are applied.
+    assert_eq!(
+        msgs[0]["result"]["capabilities"]["textDocumentSync"],
+        json!({"openClose":true,"change":2,"save":{"includeText":false}})
+    );
     assert_eq!(msgs[1]["params"]["diagnostics"][0]["code"], "DT0202");
     assert_eq!(msgs[2]["params"]["uri"], a);
     assert_eq!(msgs[2]["params"]["diagnostics"], json!([]));
@@ -140,25 +145,50 @@ fn invalid_envelopes_leave_server_uninitialized() {
 
 #[test]
 fn related_type_sites_across_buffers() {
+    // A type mismatch in one buffer names the declarations of the required
+    // type, in that buffer, and of the expression's type, in the other, as
+    // `relatedInformation`: only for a client that declares the capability
+    // (LSP 3.17 PublishDiagnosticsClientCapabilities.relatedInformation).
     let a = "file:///a.vhd";
     let b = "file:///b.vhd";
-    let msgs = finish(vec![
-        json!({"id":0,"method":"initialize","params":{"capabilities":{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}}}),
-        open(
-            b,
-            "package p is type Bytes is range 0 to 7; constant n:Bytes:=2; end;",
-        ),
-        open(
-            a,
-            "use work.p.all; entity e is type Bits is range 0 to 7; constant m:Bits:=n; end;",
-        ),
-    ]);
-    let diag = &msgs[2]["params"]["diagnostics"][0];
+    let session = |params: Value| {
+        finish(vec![
+            json!({"id":0,"method":"initialize","params":params}),
+            open(
+                b,
+                "package p is type Bytes is range 0 to 7; constant n:Bytes:=2; end;",
+            ),
+            open(
+                a,
+                "use work.p.all; entity e is type Bits is range 0 to 7; constant m:Bits:=n; end;",
+            ),
+        ])
+    };
+    let published = |msgs: &[Value]| {
+        msgs.iter()
+            .rfind(|m| m["params"]["uri"] == a)
+            .unwrap()["params"]["diagnostics"][0]
+            .clone()
+    };
+    let at = |line: u32, start: u32, end: u32| {
+        json!({"start":{"line":line,"character":start},"end":{"line":line,"character":end}})
+    };
+    let msgs = session(
+        json!({"capabilities":{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}}),
+    );
+    let diag = published(&msgs);
     assert_eq!(diag["code"], "DT0302");
-    let notes = &diag["relatedInformation"];
-    assert_eq!(notes[0]["location"]["uri"], a);
-    assert_eq!(notes[1]["location"]["uri"], b);
-    assert_eq!(notes[1]["location"]["range"]["start"]["character"], 18);
+    assert_eq!(diag["range"], at(0, 72, 73));
+    assert_eq!(
+        diag["relatedInformation"],
+        json!([
+            {"location":{"uri":a,"range":at(0, 33, 37)},"message":"required type declared here"},
+            {"location":{"uri":b,"range":at(0, 18, 23)},"message":"type of the expression declared here"},
+        ])
+    );
+    let diag = published(&session(json!({})));
+    assert_eq!(diag["code"], "DT0302");
+    assert!(diag.get("relatedInformation").is_none());
 }
 
 #[test]
@@ -191,4 +221,26 @@ fn definition_follows_name_resolution() {
     assert_eq!(jumps[1]["result"]["uri"], a);
     assert_eq!(jumps[1]["result"]["range"]["start"]["line"], 2);
     assert_eq!(jumps[2]["result"]["range"]["start"]["line"], 1);
+}
+
+#[test]
+fn full_sync_applies_whole_documents() {
+    // A client that asks for full sync gets change kind 1 and sends whole
+    // documents; each replaces the buffer and is published.
+    let a = "file:///a.vhd";
+    let msgs = finish(vec![
+        json!({"id":0,"method":"initialize","params":{"initializationOptions":{"sync":"full"}}}),
+        open(a, "package p is constant c : natural := -1; end;"),
+        definition(a, 0, 0),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":a,"version":2},"contentChanges":[{"text":"package p is constant c : natural := 1; end;"}]}}),
+    ]);
+    assert_eq!(
+        msgs[0]["result"]["capabilities"]["textDocumentSync"],
+        json!({"openClose":true,"change":1,"save":{"includeText":false}})
+    );
+    assert_eq!(msgs[1]["params"]["version"], 1);
+    assert_eq!(msgs[1]["params"]["diagnostics"][0]["code"], "DT0400");
+    assert_eq!(msgs[2]["id"], "jump");
+    assert_eq!(msgs[3]["params"]["version"], 2);
+    assert_eq!(msgs[3]["params"]["diagnostics"], json!([]));
 }

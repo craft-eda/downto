@@ -273,10 +273,25 @@ fn header_item(item: &str, block: &mut DumpBlock) {
     } else if let Some(rest) = item.strip_prefix("generic ") {
         // Each declaration starts with `constant `, which no default of the
         // declarations before it can end a split at.
+        // A generic type, subprogram or package, and the implicit `"="` and
+        // `"/="` of a generic type that NVC prints as comments, take a
+        // position in the generic map; each is kept as a generic without a
+        // name, which gives no fact.
         if let Some(inner) = clause(rest) {
             let inner = inner.trim();
+            let leading = !inner.starts_with("constant ");
             let inner = inner.strip_prefix("constant ").unwrap_or(inner);
-            for decl in inner.split("; constant ") {
+            for (i, chunk) in inner.split("; constant ").enumerate() {
+                let (decl, others) = split_other_generics(chunk, i == 0 && leading);
+                let unnamed = (0..others).map(|_| Generic {
+                    name: String::new(),
+                    mark: String::new(),
+                    default: None,
+                });
+                let Some(decl) = decl else {
+                    block.generics.extend(unnamed);
+                    continue;
+                };
                 if let Some((names, rest)) = decl.split_once(" : ") {
                     let (subtype, default) = match rest.split_once(" := ") {
                         Some((s, d)) => (s, Some(d.trim().to_string())),
@@ -292,6 +307,7 @@ fn header_item(item: &str, block: &mut DumpBlock) {
                         });
                     }
                 }
+                block.generics.extend(unnamed);
             }
         }
     } else if let Some(rest) = item.strip_prefix("port ") {
@@ -321,6 +337,39 @@ fn header_item(item: &str, block: &mut DumpBlock) {
     }
 }
 
+/// Splits the text between two `; constant ` separators of a printed generic
+/// clause into the constant declaration it starts with, unless `others_only`,
+/// and the number of other generics after it: generic types, subprograms
+/// and packages, and the comments for implicit operators.
+fn split_other_generics(chunk: &str, others_only: bool) -> (Option<&str>, usize) {
+    const STARTS: [&str; 7] = [
+        "type ",
+        "function ",
+        "procedure ",
+        "package ",
+        "pure ",
+        "impure ",
+        "-- ",
+    ];
+    let starts_other = |t: &str| STARTS.iter().any(|s| t.trim_start().starts_with(s));
+    let mut pieces = Vec::new();
+    let mut rest = chunk;
+    while let Some(i) = rest
+        .match_indices("; ")
+        .map(|(i, _)| i)
+        .find(|&i| starts_other(&rest[i + 2..]))
+    {
+        pieces.push(&rest[..i]);
+        rest = &rest[i + 2..];
+    }
+    pieces.push(rest);
+    if others_only {
+        (None, pieces.len())
+    } else {
+        (Some(pieces[0]), pieces.len() - 1)
+    }
+}
+
 /// `(name, value)` per generic of an instance block. NVC prints the actual
 /// expressions of the source, so an actual is a value only when it is a
 /// literal, or when it is the root's actual for a generic in `overridden`,
@@ -347,6 +396,7 @@ fn generics(
     if !map_is_certain(declared, actuals, raw) {
         return declared
             .iter()
+            .filter(|g| !g.name.is_empty())
             .map(|g| (g.name.clone(), UNKNOWN.to_string()))
             .collect();
     }
@@ -360,6 +410,9 @@ fn generics(
         },
     ) in declared.iter().enumerate()
     {
+        if name.is_empty() {
+            continue;
+        }
         let actual = actuals
             .iter()
             .find_map(|a| {
@@ -964,6 +1017,53 @@ mod tests {
         // No map and no actuals.
         assert!(map_is_certain(&two, &[], None));
         assert!(!map_is_certain(&two, &map("1, 2"), None));
+    }
+
+    /// Recorded from corpus design dp_ram: a generic type, its implicit
+    /// operators and a generic function hold positions in the map but give
+    /// no fact.
+    #[test]
+    fn generics_that_are_no_constants_hold_positions() {
+        let mut block = DumpBlock {
+            raw: String::new(),
+            instance: true,
+            generics: Vec::new(),
+            generic_map: Vec::new(),
+            map_raw: None,
+            ports: Vec::new(),
+            signals: Vec::new(),
+        };
+        header_item(
+            "generic ( type WORD_T : in BYTE_T; \
+             -- predefined function \"=\" : in \"=\" [BYTE_T, BYTE_T return BOOLEAN] := <>; \
+             -- predefined function \"/=\" : in \"/=\" [BYTE_T, BYTE_T return BOOLEAN] := <>; \
+             constant DEPTH : in POSITIVE; \
+             function INIT : in INIT [NATURAL return BYTE_T]; \
+             constant READ_FIRST : in BOOLEAN := TRUE );",
+            &mut block,
+        );
+        let names: Vec<&str> = block.generics.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["", "", "", "depth", "", "read_first"]);
+        assert_eq!(block.generics[3].mark, "positive");
+        let actuals = map("64, 64, 64, 64, BYTE_PATTERN, TRUE");
+        let got = generics(
+            &block.generics,
+            &actuals,
+            Some("64, 64, 64, 64, BYTE_PATTERN, TRUE"),
+            &[],
+        );
+        assert_eq!(
+            got,
+            [
+                ("depth".to_string(), "64".to_string()),
+                ("read_first".into(), "true".into())
+            ]
+        );
+        assert_eq!(
+            split_other_generics("A : in T := 1", false),
+            (Some("A : in T := 1"), 0)
+        );
+        assert_eq!(split_other_generics("type T : in X", true), (None, 1));
     }
 
     #[test]

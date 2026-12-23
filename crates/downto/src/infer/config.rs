@@ -30,6 +30,7 @@ impl Engine<'_> {
             };
             if binding.aspect.is_none() {
                 self.out.issues.push(Issue {
+                    related: Vec::new(),
                     code: code::ENTITY_ASPECT,
                     expr: component,
                     message: "a configuration specification needs an entity aspect: `use entity`, \
@@ -43,6 +44,7 @@ impl Engine<'_> {
             let region = self.table.at.get(i).map_or(ItemTree::ROOT, |&(r, _)| r);
             if let Some(word) = last.get(&(region, k.clone())) {
                 self.out.issues.push(Issue {
+                    related: Vec::new(),
                     code: code::SPEC_AFTER_ALL,
                     expr: component,
                     message: format!(

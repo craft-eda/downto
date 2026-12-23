@@ -49,8 +49,9 @@ pub use imports::{
 };
 pub(crate) use imports::{imports_before, uninstantiated_unit};
 pub use report::{
-    BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,
-    report_with, resolved, unit_report, unit_report_query, unit_report_with,
+    BindReport, BindUnit, Category, ResolvedUse, UnitReport, cycle_ids, decl_span, dependencies,
+    describe, is_primary, report, report_with, resolved, shortest_cycles, unit_report,
+    unit_report_query, unit_report_with, used_units,
 };
 #[cfg(test)]
 pub(crate) use scope::in_external_configuration;
