@@ -33,6 +33,7 @@ impl Engine<'_> {
             _ => return,
         };
         self.out.issues.push(Issue {
+            related: Vec::new(),
             code: code::DEFAULT,
             expr: init,
             message: format!("{what} cannot have a default expression (LRM 6.5.2)"),

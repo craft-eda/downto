@@ -618,8 +618,22 @@ impl<'a> Engine<'a> {
         }
     }
 
+    pub(super) fn issue_with(
+        &mut self,
+        code: &'static str,
+        e: ExprId,
+        message: String,
+        related: Vec<(DeclKey, &'static str)>,
+    ) {
+        self.issue(code, e, message);
+        if let Some(last) = self.out.issues.last_mut() {
+            last.related = related;
+        }
+    }
+
     pub(super) fn issue(&mut self, code: &'static str, e: ExprId, message: String) {
         self.out.issues.push(Issue {
+            related: Vec::new(),
             code,
             expr: e,
             message,
@@ -677,12 +691,43 @@ impl<'a> Engine<'a> {
             return;
         }
         let found = self.set_words(s);
+        let related = self.type_sites(Some(t), &s.tys);
         let t = self.ty_name(t);
-        self.issue(
+        self.issue_with(
             code::MISMATCH,
             e,
             format!("expression of type {found} where type {t} is required"),
+            related,
         );
+    }
+
+    /// The declarations a type mismatch names as related sites: that of
+    /// the required type, then those of the types the expression can have,
+    /// each once, where the host's files declare them. The bundled
+    /// libraries have no editable site to show.
+    pub(super) fn type_sites(
+        &self,
+        required: Option<&Ty>,
+        found: &[Ty],
+    ) -> Vec<(DeclKey, &'static str)> {
+        let declared = |ty: &Ty| match ty {
+            Ty::Decl(k) => {
+                let (file, _, _) = super::split(k.arena);
+                let bundled = matches!(file.origin(self.db), crate::db::Origin::Bundled(_));
+                (!bundled).then(|| k.clone())
+            }
+            _ => None,
+        };
+        let mut sites: Vec<(DeclKey, &'static str)> = Vec::new();
+        if let Some(k) = required.and_then(declared) {
+            sites.push((k, "required type declared here"));
+        }
+        for k in found.iter().filter_map(declared) {
+            if !sites.iter().any(|(s, _)| *s == k) {
+                sites.push((k, "type of the expression declared here"));
+            }
+        }
+        sites
     }
 
     // Names.
@@ -3285,12 +3330,14 @@ impl<'a> Engine<'a> {
             }
             [] => {
                 let found = self.set_words(&s);
-                self.issue(
+                let related = self.type_sites(None, &s.tys);
+                self.issue_with(
                     code::MISMATCH,
                     e,
                     format!(
                         "a condition of type {found} is neither BOOLEAN nor has a condition operator"
                     ),
+                    related,
                 );
             }
             _ => {
