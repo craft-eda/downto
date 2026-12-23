@@ -7,9 +7,10 @@
 //! takes everything that has already arrived, so a request cancelled by a
 //! later message in that queue gets a cancellation error. A run of queued
 //! changes is analysed once, after its last change. Diagnostics are those of
-//! [`api::Session::eval`] for the same files and options, positioned in
-//! UTF-16 code units through a [`lines::LineIndex`] built once per document
-//! version.
+//! [`api::Session::eval`] for the same files and options, taken file by file
+//! from [`api::Session::file_diagnostics`] for the files an edit can affect
+//! ([`api::Session::affected`]), and positioned in UTF-16 code units through
+//! a [`lines::LineIndex`] built once per document version.
 pub mod frame;
 pub mod lines;
 
@@ -17,10 +18,13 @@ use crate::SourceId as FileId;
 use crate::api::{self, Diagnostic, Severity, StdLibraries};
 use lines::LineIndex;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{self, BufReader, Read, Write};
 use std::sync::Arc;
 use std::sync::mpsc;
+
+/// A primary unit and its secondary units: library and primary unit name.
+type Group = (crate::base::Name, crate::base::Name);
 
 /// JSON-RPC and protocol error codes.
 pub mod code {
@@ -151,6 +155,17 @@ pub enum Flow {
     Exit(i32),
 }
 
+/// The work of publishing, counted since the server started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Files whose diagnostics were taken from the session.
+    pub checked: usize,
+    /// Files whose diagnostics were rendered as protocol values.
+    pub rendered: usize,
+    /// Diagnostics rendered.
+    pub diagnostics: usize,
+}
+
 /// The state of one language server session.
 pub struct Server {
     session: api::Session,
@@ -169,6 +184,21 @@ pub struct Server {
     /// The diagnostics last published for each URI.
     published: HashMap<String, Value>,
     analyses: usize,
+    /// Files whose text or URI changed since the last publication.
+    edited: BTreeSet<FileId>,
+    /// Check every file at the next publication: at the first, and after a
+    /// file joined or left the project.
+    full: bool,
+    /// The units and uses of each file at the last publication.
+    links: HashMap<FileId, Arc<api::FileLinks>>,
+    /// The files holding units of each group, and those using units of it.
+    owners: HashMap<Group, BTreeSet<FileId>>,
+    users: HashMap<Group, BTreeSet<FileId>>,
+    /// The diagnostics each file had when last checked, rendered.
+    checked: HashMap<FileId, (Arc<Vec<Diagnostic>>, Value)>,
+    /// The open buffers.
+    open: BTreeSet<FileId>,
+    work: Work,
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -221,6 +251,14 @@ impl Server {
             dirty: false,
             published: HashMap::new(),
             analyses: 0,
+            edited: BTreeSet::new(),
+            full: true,
+            links: HashMap::new(),
+            owners: HashMap::new(),
+            users: HashMap::new(),
+            checked: HashMap::new(),
+            open: BTreeSet::new(),
+            work: Work::default(),
         };
         for f in config.files {
             let Some(id) = server.fresh_id() else {
@@ -230,7 +268,7 @@ impl Server {
             let key = canonical(&f.path);
             server
                 .session
-                .set_file(id, &f.path, &f.library, text.clone());
+                .set_file_stable(id, &f.path, &f.library, text.clone());
             // A file named in two libraries: a buffer overlays the first.
             server.keys.entry(key.clone()).or_insert(id);
             server.files.insert(
@@ -258,6 +296,11 @@ impl Server {
     /// How many times the server has analysed the project to publish.
     pub fn analyses(&self) -> usize {
         self.analyses
+    }
+
+    /// The work of publishing so far.
+    pub fn work(&self) -> Work {
+        self.work
     }
 
     /// Whether an accepted change awaits analysis.
@@ -425,12 +468,15 @@ impl Server {
                         saved: None,
                     },
                 );
+                // A file joins the project.
+                self.full = true;
                 id
             }
         };
         let file = self.files.get_mut(&id)?;
         file.uri = uri.to_owned();
         file.version = Some(version);
+        self.open.insert(id);
         self.published.remove(uri);
         self.set_text(id, text);
         Some(())
@@ -444,6 +490,8 @@ impl Server {
             file.lines = LineIndex::new(&text);
             file.text = text;
         }
+        // Its URI may have changed too, which related information names.
+        self.edited.insert(id);
         self.session
             .set_file(id, &file.path, &file.library, file.text.clone());
         self.dirty = true;
@@ -527,6 +575,7 @@ impl Server {
         };
         let uri = std::mem::take(&mut file.uri);
         file.version = None;
+        self.open.remove(&id);
         match file.saved.clone() {
             Some(saved) => {
                 file.uri = file_uri(&file.path);
@@ -547,6 +596,8 @@ impl Server {
                 self.session.remove_file(id);
                 self.free.push(id);
                 self.dirty = true;
+                self.checked.remove(&id);
+                self.full = true;
                 send(out, &clear(&uri))?;
             }
         }
@@ -584,35 +635,152 @@ impl Server {
         v
     }
 
-    /// Analyse the project if a change awaits it and publish diagnostics:
-    /// for every open buffer, and for every other project file whose
-    /// diagnostics differ from those last published for it.
+    /// Record the units and uses of a file.
+    fn link(&mut self, id: FileId) {
+        let Some(links) = self.session.file_links(id) else {
+            return;
+        };
+        for g in &links.groups {
+            self.owners.entry(g.clone()).or_default().insert(id);
+        }
+        for g in &links.uses {
+            self.users.entry(g.clone()).or_default().insert(id);
+        }
+        self.links.insert(id, links);
+    }
+
+    /// Forget the units and uses of a file, returning its groups.
+    fn unlink(&mut self, id: FileId) -> Vec<Group> {
+        let Some(links) = self.links.remove(&id) else {
+            return Vec::new();
+        };
+        for g in &links.groups {
+            if let Some(set) = self.owners.get_mut(g) {
+                set.remove(&id);
+            }
+        }
+        for g in &links.uses {
+            if let Some(set) = self.users.get_mut(g) {
+                set.remove(&id);
+            }
+        }
+        links.groups.clone()
+    }
+
+    /// The files whose diagnostics an edit of `edited` can change, those
+    /// included, after recording their new units and uses: every file that
+    /// holds a unit of an edited file's groups or uses one, and so on
+    /// through the groups of those files. `None` when an edited file's units
+    /// changed, which can change any file's diagnostics.
+    fn affected(&mut self, edited: &[FileId]) -> Option<BTreeSet<FileId>> {
+        for &id in edited {
+            let new = self.session.file_links(id)?;
+            if self.links.get(&id).is_none_or(|old| old.units != new.units) {
+                return None;
+            }
+        }
+        let mut files: BTreeSet<FileId> = edited.iter().copied().collect();
+        let mut queue: Vec<Group> = Vec::new();
+        for &id in edited {
+            queue.extend(self.unlink(id));
+            self.link(id);
+            queue.extend(self.links[&id].groups.iter().cloned());
+        }
+        let mut seen: std::collections::HashSet<Group> = queue.iter().cloned().collect();
+        while let Some(g) = queue.pop() {
+            let holders = self.owners.get(&g).into_iter().flatten();
+            for &f in holders.chain(self.users.get(&g).into_iter().flatten()) {
+                if files.insert(f) {
+                    for h in self.links.get(&f).into_iter().flat_map(|l| l.groups.iter()) {
+                        if seen.insert(h.clone()) {
+                            queue.push(h.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Some(files)
+    }
+
+    /// Analyse what a change awaiting analysis can affect and publish
+    /// diagnostics: for every open buffer, and for every other project file
+    /// whose diagnostics differ from those last published for it.
+    ///
+    /// The files checked are the open buffers and those [`Server::affected`]
+    /// names for the files edited since the last publication, or every file
+    /// at the first publication, after a file joined or left the project,
+    /// and when the units of an edited file changed. A checked file is
+    /// rendered again when its diagnostics changed or it is affected, since
+    /// related information names positions in the files it depends on.
     pub fn publish(&mut self, out: &mut dyn Write) -> io::Result<()> {
         if !self.dirty {
             return Ok(());
         }
         self.dirty = false;
         self.analyses += 1;
-        let report = self.session.eval(false);
-        let mut by_file: HashMap<FileId, Vec<Value>> = HashMap::new();
-        for (_, d) in &report.exprs.types.diagnostics {
-            if let Some(file) = self.files.get(&d.span.source) {
-                by_file
-                    .entry(d.span.source)
-                    .or_default()
-                    .push(self.diagnostic(file, d));
+        let edited: Vec<FileId> = std::mem::take(&mut self.edited)
+            .into_iter()
+            .filter(|id| self.files.contains_key(id))
+            .collect();
+        let affected = match std::mem::take(&mut self.full) {
+            false => self.affected(&edited),
+            true => None,
+        };
+        let (check, affected): (Vec<FileId>, BTreeSet<FileId>) = match affected {
+            Some(affected) => (
+                affected
+                    .iter()
+                    .chain(&self.open)
+                    .copied()
+                    .filter(|id| self.files.contains_key(id))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+                affected,
+            ),
+            None => {
+                self.links.clear();
+                self.owners.clear();
+                self.users.clear();
+                let all: Vec<FileId> = self.files.keys().copied().collect();
+                for &id in &all {
+                    self.link(id);
+                }
+                // Every file is rendered again: one that left the project or
+                // changed its URI may be named by any.
+                let rendered = all.iter().copied().collect();
+                (all, rendered)
             }
+        };
+        for &id in &check {
+            let diagnostics = self.session.file_diagnostics(id);
+            self.work.checked += 1;
+            let same = self
+                .checked
+                .get(&id)
+                .is_some_and(|(old, _)| Arc::ptr_eq(old, &diagnostics) || **old == *diagnostics);
+            if same && !affected.contains(&id) {
+                continue;
+            }
+            let file = &self.files[&id];
+            let rendered: Vec<Value> = diagnostics
+                .iter()
+                .map(|d| self.diagnostic(file, d))
+                .collect();
+            self.work.rendered += 1;
+            self.work.diagnostics += rendered.len();
+            self.checked
+                .insert(id, (diagnostics, Value::Array(rendered)));
         }
-        let mut order: Vec<(&str, FileId)> = self
-            .files
+        let mut order: Vec<(&str, FileId)> = check
             .iter()
-            .map(|(&id, f)| (f.uri.as_str(), id))
+            .map(|id| (self.files[id].uri.as_str(), *id))
             .collect();
         order.sort();
         let mut sent = Vec::new();
         for (uri, id) in order {
             let file = &self.files[&id];
-            let diagnostics = Value::Array(by_file.remove(&id).unwrap_or_default());
+            let diagnostics = self.checked[&id].1.clone();
             let mut params = json!({"uri":uri,"diagnostics":diagnostics});
             match file.version {
                 Some(version) => params["version"] = json!(version),

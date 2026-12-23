@@ -6,12 +6,12 @@
 //! [`super::report`] walks every unit of the project and formats every
 //! declaration. Here each unit's diagnostics are a query of their own,
 //! [`unit_diagnostics_query`], and each file's a query over its units,
-//! [`file_diagnostics_query`]. What crosses files is kept free of byte
-//! offsets, so an edit inside a body leaves it unchanged: the index's
-//! [`index::structure`], the units each unit's names use
-//! ([`unit_links_query`]) and the dependency graph, cycles and other facts
-//! built from them ([`project_links`]). [`affected`] names the files whose
-//! diagnostics an edit of some files can change.
+//! [`file_diagnostics_query`]. A file's query reads the units of other
+//! files only along the dependencies of its own units, except for a file
+//! with a unit on a circular dependency or concerning STD.STANDARD, which
+//! the index and resolution report once per project. [`file_links_query`]
+//! gives, free of byte offsets, the groups of units a file uses, along
+//! which an edit of one file can change the diagnostics of another.
 use super::{EvalMetrics, arenas, obligations, source_map};
 use crate::base::{Diagnostic, FastMap, Name, Span};
 use crate::db::{Db, Origin, Project, SourceFile, parse};
@@ -48,7 +48,12 @@ pub fn unit_diagnostics_query(
     let unit = UnitSource { file, ast };
     let bind = ty::unit_bind_report(db, project, unit);
     Arc::new(UnitDiagnostics {
-        bind: bind.lowering.iter().chain(&bind.resolution).cloned().collect(),
+        bind: bind
+            .lowering
+            .iter()
+            .chain(&bind.resolution)
+            .cloned()
+            .collect(),
         types: ty::unit_diagnostics(db, project, unit),
         exprs: crate::infer::unit_diagnostics(db, project, unit),
         eval: eval_diagnostics(db, project, unit),
@@ -167,87 +172,47 @@ pub struct Cycle {
     pub ids: Vec<String>,
 }
 
-/// What crosses files, free of byte offsets.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Links {
-    /// The host files holding units of each group.
-    files: FastMap<Group, Vec<SourceFile>>,
-    /// The groups of the units of each host file.
-    groups: FastMap<SourceFile, Vec<Group>>,
-    /// The groups whose units use a unit of each group.
-    dependents: FastMap<Group, Vec<Group>>,
-    /// Cycles whether or not some stage already reports them.
-    cycles: Vec<Cycle>,
-    /// The index's issues by the file of their site.
-    issues: FastMap<SourceFile, Vec<Issue>>,
-    /// Host files sharing a path with another, by path.
-    same_path: FastMap<Arc<str>, Vec<SourceFile>>,
+/// Whether a unit `ast` of `file` lies in the graph of
+/// `resolve::report_with`: a primary unit of a host file with a name.
+fn in_graph(db: &dyn Db, unit: UnitSource) -> bool {
+    !matches!(unit.file.origin(db), Origin::Bundled(_))
+        && file_units(db, unit.file)
+            .get(unit.ast)
+            .is_some_and(|s| resolve::is_primary(s.kind))
+        && resolve::unit_id(db, unit).is_some()
 }
 
-fn push_new<T: PartialEq>(list: &mut Vec<T>, item: T) {
-    if !list.contains(&item) {
-        list.push(item);
-    }
-}
-
-/// The [`Links`] of the host's files.
+/// The circular dependencies that names the index does not see make among
+/// the host's primary units, as `resolve::report_with` finds them, whether
+/// or not some stage already reports them. Walks every unit; only a file
+/// with a unit on such a cycle asks for it.
 #[salsa::tracked(returns(clone))]
-pub fn project_links(db: &dyn Db, project: Project) -> Arc<Links> {
-    db.note_execution("links");
-    let structure = index::structure(db, project);
-    let mut out = Links::default();
-    let group_of: FastMap<UnitSource, Group> = structure
-        .units
-        .iter()
-        .map(|u| (u.source, (u.id.library.clone(), u.id.primary.clone())))
-        .collect();
-    for u in structure.units.iter().filter(|u| !u.bundled) {
-        let g = (u.id.library.clone(), u.id.primary.clone());
-        push_new(out.files.entry(g.clone()).or_default(), u.source.file);
-        push_new(out.groups.entry(u.source.file).or_default(), g.clone());
-        let linked = unit_links_query(db, project, u.source.file, u.source.ast);
-        let used = linked.iter().filter_map(|v| match group_of.get(v) {
-            Some(g) => Some(g.clone()),
-            None => resolve::unit_id(db, *v).map(|id| (id.library, id.primary)),
-        });
-        for d in u.uses.iter().cloned().chain(used) {
-            if d != g {
-                out.dependents.entry(d).or_default().push(g.clone());
-            }
-        }
-    }
-    for list in out.dependents.values_mut() {
-        list.sort();
-        list.dedup();
-    }
-    for issue in &structure.issues {
-        out.issues
-            .entry(issue.site.unit.file)
-            .or_default()
-            .push(issue.clone());
-    }
-    let mut by_path: FastMap<Arc<str>, Vec<SourceFile>> = FastMap::default();
-    // The graph of `resolve::report_with`: the host's primary units, sorted
-    // like its units.
+pub fn project_cycles(db: &dyn Db, project: Project) -> Arc<Vec<Cycle>> {
+    db.note_execution("cycles");
+    // The graph of `resolve::report_with`, sorted like its units.
     let mut graph = Vec::new();
     for &file in project.files(db).iter() {
         if matches!(file.origin(db), Origin::Bundled(_)) {
             continue;
         }
         let path = file.path(db);
-        by_path.entry(path.clone()).or_default().push(file);
         for s in file_units(db, file).units().iter() {
             let unit = UnitSource { file, ast: s.ast };
             let Some(id) = resolve::unit_id(db, unit) else {
                 continue;
             };
             if resolve::is_primary(s.kind) {
-                let key = (id.library, id.primary, id.secondary, path.clone(), s.ordinal);
+                let key = (
+                    id.library,
+                    id.primary,
+                    id.secondary,
+                    path.clone(),
+                    s.ordinal,
+                );
                 graph.push((key, unit));
             }
         }
     }
-    out.same_path = by_path.into_iter().filter(|(_, f)| f.len() > 1).collect();
     graph.sort_by(|a, b| a.0.cmp(&b.0));
     let at: FastMap<UnitSource, usize> = graph.iter().enumerate().map(|(i, n)| (n.1, i)).collect();
     let edges: Vec<Vec<usize>> = graph
@@ -261,10 +226,11 @@ pub fn project_links(db: &dyn Db, project: Project) -> Arc<Links> {
             e
         })
         .collect();
+    let mut out = Vec::new();
     for cycle in resolve::shortest_cycles(&edges) {
         let start = cycle[0];
         let next = cycle.get(1).copied().unwrap_or(start);
-        out.cycles.push(Cycle {
+        out.push(Cycle {
             start: graph[start].1,
             next: graph[next].1,
             ids: resolve::cycle_ids(db, &cycle, |i| graph[i].1),
@@ -291,53 +257,214 @@ pub fn cycle_notes(db: &dyn Db, project: Project) -> Arc<Vec<String>> {
         for s in file_units(db, file).units().iter() {
             let unit = UnitSource { file, ast: s.ast };
             if resolve::unit_id(db, unit).is_some() {
-                out.extend(unit_cycle_notes_query(db, project, file, s.ast).iter().cloned());
+                out.extend(
+                    unit_cycle_notes_query(db, project, file, s.ast)
+                        .iter()
+                        .cloned(),
+                );
             }
         }
     }
     Arc::new(out)
 }
 
-/// The host files whose diagnostics an edit of `edited` can change, those
-/// included: the files of every unit that depends, directly or not, on a
-/// unit of an edited file or on a unit sharing its primary unit, and the
-/// files where cycles are reported. An edit that changes
-/// [`index::structure`] can change any file's diagnostics.
-pub fn affected(db: &dyn Db, project: Project, edited: &[SourceFile]) -> Vec<SourceFile> {
-    let links = project_links(db, project);
-    let mut files: Vec<SourceFile> = Vec::new();
-    let mut listed: std::collections::HashSet<SourceFile> = std::collections::HashSet::new();
-    let mut add = |f: SourceFile, files: &mut Vec<SourceFile>| {
-        if listed.insert(f) {
-            files.push(f);
+/// The host files sharing a path with another, by path. Reads paths alone,
+/// which edits leave unchanged.
+#[salsa::tracked(returns(clone))]
+pub fn shared_paths(db: &dyn Db, project: Project) -> Arc<FastMap<Arc<str>, Vec<SourceFile>>> {
+    db.note_execution("shared paths");
+    let mut by_path: FastMap<Arc<str>, Vec<SourceFile>> = FastMap::default();
+    for &file in project.files(db).iter() {
+        if !matches!(file.origin(db), Origin::Bundled(_)) {
+            by_path.entry(file.path(db)).or_default().push(file);
         }
+    }
+    Arc::new(by_path.into_iter().filter(|(_, f)| f.len() > 1).collect())
+}
+
+/// Whether some unit of `starts` reaches itself again over `next`. Walks
+/// only what the units reach.
+fn on_cycle(starts: &[UnitSource], next: impl Fn(UnitSource) -> Vec<UnitSource>) -> bool {
+    for &start in starts {
+        let mut seen: std::collections::HashSet<UnitSource> = std::collections::HashSet::new();
+        let mut queue = next(start);
+        while let Some(u) = queue.pop() {
+            if u == start {
+                return true;
+            }
+            if seen.insert(u) {
+                queue.extend(next(u));
+            }
+        }
+    }
+    false
+}
+
+/// The units of the index's dependencies of a unit: its context, the
+/// entity of an architecture and the like, and STD.STANDARD.
+fn index_deps(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<UnitSource> {
+    let context = index::context_of(db, project, unit);
+    context
+        .deps
+        .iter()
+        .chain(&context.implicit)
+        .filter_map(|d| match d {
+            index::Dep::Unit(_, source, _) => Some(*source),
+            index::Dep::External(..) => None,
+        })
+        .collect()
+}
+
+/// The issues of the index located in a host file, as [`index::report`]
+/// raises them. Those of the context of each unit and the duplicates of its
+/// library are found from the file alone; when a unit of the file is on a
+/// cycle of the index or concerns STD.STANDARD, which the index reports
+/// once per project, they are taken from [`index::structure`].
+fn index_issues(db: &dyn Db, project: Project, file: SourceFile) -> Vec<Issue> {
+    let library = file.library(db);
+    let stubs = file_units(db, file);
+    let units: Vec<UnitSource> = stubs
+        .units()
+        .iter()
+        .map(|s| UnitSource { file, ast: s.ast })
+        .collect();
+    let mut issues = Vec::new();
+    let mut project_wide =
+        library.as_str() == "std" && stubs.units().iter().any(|s| s.name.as_str() == "standard");
+    for &unit in &units {
+        let context = index::context_of(db, project, unit);
+        issues.extend(context.issues.iter().cloned());
+        project_wide |= context.standard_missing || context.standard_kind.is_some();
+    }
+    project_wide = project_wide
+        || units
+            .iter()
+            .any(|&u| index_deps(db, project, u).contains(&u))
+        || on_cycle(&units, |u| index_deps(db, project, u));
+    if project_wide {
+        return index::structure(db, project)
+            .issues
+            .iter()
+            .filter(|i| i.site.unit.file == file)
+            .cloned()
+            .collect();
+    }
+    issues.extend(
+        index::library_units(db, project, library)
+            .issues
+            .iter()
+            .filter(|i| i.site.unit.file == file)
+            .cloned(),
+    );
+    issues
+}
+
+/// The circular dependencies reported in a host file that names the index
+/// does not see make. Only when a primary unit of the file lies on such a
+/// cycle are the project's cycles found.
+fn cycle_diagnostics(db: &dyn Db, project: Project, file: SourceFile) -> Vec<Diagnostic> {
+    let members: Vec<UnitSource> = file_units(db, file)
+        .units()
+        .iter()
+        .map(|s| UnitSource { file, ast: s.ast })
+        .filter(|&u| in_graph(db, u))
+        .collect();
+    let next = |u: UnitSource| -> Vec<UnitSource> {
+        unit_links_query(db, project, u.file, u.ast)
+            .iter()
+            .copied()
+            .filter(|&v| in_graph(db, v))
+            .collect()
     };
-    for &f in edited {
-        add(f, &mut files);
+    if !on_cycle(&members, next) {
+        return Vec::new();
     }
-    let mut seen: std::collections::HashSet<&Group> = std::collections::HashSet::new();
-    let mut queue: Vec<&Group> = Vec::new();
-    for f in edited {
-        for g in links.groups.get(f).into_iter().flatten() {
-            if seen.insert(g) {
-                queue.push(g);
+    let mut out = Vec::new();
+    let cycles = project_cycles(db, project);
+    for c in cycles.iter().filter(|c| c.start.file == file) {
+        let notes = cycle_notes(db, project);
+        let known = notes
+            .iter()
+            .any(|m| c.ids.iter().all(|id| m.contains(id.as_str())));
+        if known {
+            continue;
+        }
+        let report = ty::unit_bind_report(db, project, c.start);
+        let deps = resolve::dependencies(db, c.start, &report.uses);
+        if let Some((_, span)) = deps.into_iter().find(|(u, _)| *u == c.next) {
+            out.push(Diagnostic::error(
+                index::code::DEPENDENCY_CYCLE,
+                span,
+                format!("circular dependency: {}", c.ids.join(" -> ")),
+            ));
+        }
+    }
+    out
+}
+
+/// The units of one file and the groups they use, free of byte offsets: the
+/// edges along which an edit of one file can change the diagnostics of
+/// another.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileLinks {
+    /// Each unit of the file by kind and name.
+    pub units: Vec<(index::UnitKind, Name, Option<Name>)>,
+    /// The groups of the file's units, as `(library, primary unit name)`; a
+    /// secondary unit belongs to its primary unit's group.
+    pub groups: Vec<Group>,
+    /// The groups whose units the file's units use: through their context,
+    /// as the entity of an architecture and the like, by binding, or by
+    /// name. Sorted, without the file's own groups.
+    pub uses: Vec<Group>,
+}
+
+fn group_of_stub(library: &Name, stub: &index::UnitStub) -> Group {
+    let primary = match stub.kind {
+        index::UnitKind::Architecture => stub
+            .target
+            .as_ref()
+            .map_or(stub.name.clone(), |t| t.name.clone()),
+        _ => stub.name.clone(),
+    };
+    (library.clone(), primary)
+}
+
+/// The [`FileLinks`] of a host file.
+#[salsa::tracked(returns(clone))]
+pub fn file_links_query(db: &dyn Db, project: Project, file: SourceFile) -> Arc<FileLinks> {
+    db.note_execution("file links");
+    let library = file.library(db);
+    let mut out = FileLinks::default();
+    let group = |id: &index::UnitId| (id.library.clone(), id.primary.clone());
+    for s in file_units(db, file).units().iter() {
+        let unit = UnitSource { file, ast: s.ast };
+        out.units.push((
+            s.kind,
+            s.name.clone(),
+            s.target.as_ref().map(|t| t.name.clone()),
+        ));
+        out.groups.push(group_of_stub(&library, s));
+        let context = index::context_of(db, project, unit);
+        for d in context.deps.iter().chain(&context.implicit) {
+            if let index::Dep::Unit(id, _, _) = d {
+                out.uses.push(group(id));
+            }
+        }
+        out.uses.extend(context.target.iter().map(group));
+        out.uses
+            .extend(context.binds.iter().map(|(id, _)| group(id)));
+        for &v in unit_links_query(db, project, file, s.ast).iter() {
+            if let Some(stub) = file_units(db, v.file).get(v.ast) {
+                out.uses.push(group_of_stub(&v.file.library(db), stub));
             }
         }
     }
-    while let Some(g) = queue.pop() {
-        for f in links.files.get(g).into_iter().flatten() {
-            add(*f, &mut files);
-        }
-        for d in links.dependents.get(g).into_iter().flatten() {
-            if seen.insert(d) {
-                queue.push(d);
-            }
-        }
-    }
-    for c in &links.cycles {
-        add(c.start.file, &mut files);
-    }
-    files
+    out.groups.sort();
+    out.groups.dedup();
+    out.uses.sort();
+    out.uses.dedup();
+    out.uses.retain(|g| out.groups.binary_search(g).is_err());
+    Arc::new(out)
 }
 
 fn sort(list: &mut Vec<Diagnostic>) {
@@ -359,14 +486,14 @@ struct Stages {
     units: Vec<Arc<UnitDiagnostics>>,
 }
 
-fn stages(db: &dyn Db, project: Project, links: &Links, file: SourceFile) -> Stages {
+fn stages(db: &dyn Db, project: Project, file: SourceFile) -> Stages {
     let mut index: Vec<Diagnostic> = parse(db, file)
         .diagnostics
         .iter()
         .map(Diagnostic::from)
         .collect();
-    for issue in links.issues.get(&file).into_iter().flatten() {
-        index.push(index::issue_diagnostic(db, issue).1);
+    for issue in index_issues(db, project, file) {
+        index.push(index::issue_diagnostic(db, &issue).1);
     }
     sort(&mut index);
     let mut units = Vec::new();
@@ -383,40 +510,25 @@ fn syntax(d: &Diagnostic) -> bool {
 }
 
 /// The diagnostics of a host file, as [`super::report`] gives them for the
-/// file in the session's mode; none for a bundled file.
+/// file in the session's mode; none for a bundled file. Nothing here walks
+/// the units of other files, but for a file with a unit on a circular
+/// dependency or concerning STD.STANDARD.
 #[salsa::tracked(returns(clone))]
-pub fn file_diagnostics_query(db: &dyn Db, project: Project, file: SourceFile) -> Arc<Vec<Diagnostic>> {
+pub fn file_diagnostics_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+) -> Arc<Vec<Diagnostic>> {
     db.note_execution("file diagnostics");
     if matches!(file.origin(db), Origin::Bundled(_)) {
         return Arc::default();
     }
-    let links = project_links(db, project);
-    let st = stages(db, project, &links, file);
+    let st = stages(db, project, file);
     let mut list = st.index;
     for u in &st.units {
         list.extend(u.bind.iter().cloned());
     }
-    let starts: Vec<&Cycle> = links.cycles.iter().filter(|c| c.start.file == file).collect();
-    if !starts.is_empty() {
-        let notes = cycle_notes(db, project);
-        for c in starts {
-            let known = notes
-                .iter()
-                .any(|m| c.ids.iter().all(|id| m.contains(id.as_str())));
-            if known {
-                continue;
-            }
-            let report = ty::unit_bind_report(db, project, c.start);
-            let deps = resolve::dependencies(db, c.start, &report.uses);
-            if let Some((_, span)) = deps.into_iter().find(|(u, _)| *u == c.next) {
-                list.push(Diagnostic::error(
-                    index::code::DEPENDENCY_CYCLE,
-                    span,
-                    format!("circular dependency: {}", c.ids.join(" -> ")),
-                ));
-            }
-        }
-    }
+    list.extend(cycle_diagnostics(db, project, file));
     sort(&mut list);
     for u in &st.units {
         list.extend(u.types.iter().cloned());
@@ -426,9 +538,9 @@ pub fn file_diagnostics_query(db: &dyn Db, project: Project, file: SourceFile) -
     // diagnostics too, as in the report, which compares paths.
     let path = file.path(db);
     let mut others: Vec<Diagnostic> = Vec::new();
-    for &f in links.same_path.get(&path).into_iter().flatten() {
+    for &f in shared_paths(db, project).get(&path).into_iter().flatten() {
         if f != file {
-            let st = stages(db, project, &links, f);
+            let st = stages(db, project, f);
             others.extend(st.index.into_iter().filter(syntax));
             for u in &st.units {
                 others.extend(u.bind.iter().chain(&u.types).filter(|d| syntax(d)).cloned());

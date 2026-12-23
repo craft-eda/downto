@@ -385,7 +385,11 @@ impl Render<'_> {
 /// and its bodies, in the order [`report`] adds them. Each is paired with
 /// whether [`report`] drops it when a lexical or syntax error of the same
 /// path lies within its range.
-pub fn unit_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<(Diagnostic, bool)> {
+pub fn unit_diagnostics(
+    db: &dyn Db,
+    project: Project,
+    unit: UnitSource,
+) -> Vec<(Diagnostic, bool)> {
     let strict = project.strict(db);
     let file = unit.file.id(db);
     let span = |map: &SourceMap, e: ExprId| Span {

@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 mod files;
 pub use files::{
-    affected, cycle_notes, file_diagnostics_query, project_links, unit_cycle_notes_query,
-    unit_diagnostics_query, unit_links_query,
+    FileLinks, cycle_notes, file_diagnostics_query, file_links_query, project_cycles, shared_paths,
+    unit_cycle_notes_query, unit_diagnostics_query, unit_links_query,
 };
 
 /// Counts of static evaluation.

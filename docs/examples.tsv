@@ -284,3 +284,5 @@ DT-01	file_uris_round_trip
 DT-01	positions_count_utf16_units_per_line
 DT-01	framing_limits_and_errors
 DT-06	an_edit_reanalyses_only_its_own_units
+DT-01	file_diagnostics_equal_batch_eval
+DT-01	queued_changes_to_several_files_are_analysed_once

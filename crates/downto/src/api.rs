@@ -190,7 +190,9 @@ impl Default for Database {
                 .ingredient::<crate::validate::unit_diagnostics_query>()
                 .ingredient::<crate::validate::unit_links_query>()
                 .ingredient::<crate::validate::unit_cycle_notes_query>()
-                .ingredient::<crate::validate::project_links>()
+                .ingredient::<crate::validate::project_cycles>()
+                .ingredient::<crate::validate::shared_paths>()
+                .ingredient::<crate::validate::file_links_query>()
                 .ingredient::<crate::validate::cycle_notes>()
                 .ingredient::<crate::validate::file_diagnostics_query>()
                 .build(),
@@ -233,13 +235,16 @@ impl Default for Session {
                 .new(&db)
             })
             .collect();
-        let project = Project::new(
-            &db,
+        // The project changes rarely: queries that read it and only files
+        // that did not change are verified without walking their inputs.
+        let project = Project::builder(
             bundled.iter().copied().collect(),
             Options::default(),
             VirtualFiles::default(),
             false,
-        );
+        )
+        .durability(Durability::MEDIUM)
+        .new(&db);
         Self {
             db,
             files: BTreeMap::new(),
@@ -267,7 +272,10 @@ impl Session {
         let library = Name::new(library);
         if let Some(&file) = self.files.get(&id) {
             if *file.text(&self.db) != *text {
-                file.set_text(&mut self.db).to(text);
+                // A file edited once is likely to be edited again.
+                file.set_text(&mut self.db)
+                    .with_durability(Durability::LOW)
+                    .to(text);
             }
             if *file.path(&self.db) != *path {
                 file.set_path(&mut self.db).to(path.into());
@@ -278,6 +286,40 @@ impl Session {
             return;
         }
         let file = SourceFile::new(&self.db, id, path.into(), text, library, Origin::User, None);
+        self.files.insert(id, file);
+        self.sync_files();
+    }
+
+    /// [`Session::set_file`] for a file not expected to change soon, such as
+    /// one read from disk. Analysing again after an edit of other files
+    /// then verifies what depends on this file alone without walking its
+    /// queries. Results are the same either way; editing it later with
+    /// [`Session::set_file`] makes it an ordinary file again.
+    pub fn set_file_stable(
+        &mut self,
+        id: FileId,
+        path: &str,
+        library: &str,
+        text: impl Into<Arc<str>>,
+    ) {
+        if self.files.contains_key(&id) {
+            return self.set_file(id, path, library, text);
+        }
+        assert!(
+            id < FIRST_BUNDLED_FILE,
+            "file id {} is reserved for bundled files",
+            id.0
+        );
+        let file = SourceFile::builder(
+            id,
+            path.into(),
+            text.into(),
+            Name::new(library),
+            Origin::User,
+            None,
+        )
+        .durability(Durability::MEDIUM)
+        .new(&self.db);
         self.files.insert(id, file);
         self.sync_files();
     }
@@ -688,7 +730,7 @@ impl Session {
     }
 }
 
-pub use crate::validate::{EvalMetrics, EvalReport, EvalUnit, Lowered};
+pub use crate::validate::{EvalMetrics, EvalReport, EvalUnit, FileLinks, Lowered};
 
 impl Session {
     /// Evaluate the static declarations of the host's design units: the
@@ -712,7 +754,9 @@ impl Session {
     /// span lies in the host file `id`, in the same order and mode; none
     /// for an unknown file. Each unit's diagnostics and each file's are
     /// memoised, so a file whose units an edit left unchanged costs a cache
-    /// hit, and nothing walks the units of other files.
+    /// hit. Other files are read only along the dependencies of the
+    /// file's units, unless a unit of the file lies on a circular dependency
+    /// or concerns STD.STANDARD, which are found over the whole project.
     pub fn file_diagnostics(&self, id: FileId) -> Arc<Vec<crate::base::Diagnostic>> {
         match self.files.get(&id) {
             Some(&file) => crate::validate::file_diagnostics_query(&self.db, self.project, file),
@@ -720,28 +764,18 @@ impl Session {
         }
     }
 
-    /// The design units of the project and the issues of the index, free of
-    /// byte offsets. While it stays equal, [`Session::affected`] names
-    /// every file whose diagnostics an edit can change.
-    pub fn structure(&self) -> Arc<index::Structure> {
-        index::structure(&self.db, self.project)
-    }
-
-    /// The host files whose [`Session::file_diagnostics`] an edit of the
-    /// files `edited` can change while [`Session::structure`] stays equal,
-    /// those included: the files of the units that depend, directly or
-    /// not, on a unit of an edited file or of its primary unit, and those
-    /// where circular dependencies are reported. Unknown files are left
-    /// out.
-    pub fn affected(&self, edited: &[FileId]) -> Vec<FileId> {
-        let files: Vec<SourceFile> = edited
-            .iter()
-            .filter_map(|id| self.files.get(id).copied())
-            .collect();
-        crate::validate::affected(&self.db, self.project, &files)
-            .into_iter()
-            .map(|f| f.id(&self.db))
-            .collect()
+    /// The units of the host file `id` and the groups of units they use,
+    /// free of byte offsets; `None` for an unknown file. An edit of one
+    /// file can change the [`Session::file_diagnostics`] of another only
+    /// along these uses, read backwards and followed through, or by
+    /// changing the units of a file.
+    pub fn file_links(&self, id: FileId) -> Option<Arc<FileLinks>> {
+        let file = *self.files.get(&id)?;
+        Some(crate::validate::file_links_query(
+            &self.db,
+            self.project,
+            file,
+        ))
     }
 }
 

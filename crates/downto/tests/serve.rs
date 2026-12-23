@@ -425,9 +425,10 @@ fn packages(count: usize) -> Vec<ProjectFile> {
     files
 }
 
-/// The query executions of one edit of the last package's body, with
-/// `count` packages in the project, after the server published once.
-fn executions_of_one_edit(count: usize) -> (BTreeMap<&'static str, usize>, usize) {
+/// The query executions and the publishing work of one edit of the last
+/// package's body, with `count` packages in the project, after the server
+/// published once.
+fn work_of_one_edit(count: usize) -> (BTreeMap<&'static str, usize>, serve::Work) {
     let mut server = Server::new(Config {
         files: packages(count),
         ..Config::default()
@@ -442,26 +443,82 @@ fn executions_of_one_edit(count: usize) -> (BTreeMap<&'static str, usize>, usize
     }
     server.publish(&mut out).unwrap();
     let analyses = server.analyses();
+    let before = server.work();
+    // Every project file was checked once, and the entity's call reported.
+    assert_eq!(before.checked, count + 1, "{before:?}");
     server.session().take_executions();
     // An edit inside the body of the last package: `x + k` becomes `x - k`.
     let edit = json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":last,"version":2},"contentChanges":[{"range":{"start":{"line":7,"character":13},"end":{"line":7,"character":14}},"text":"-"}]}});
+    out.clear();
     server.handle(Ok(edit), &mut out).unwrap();
     server.publish(&mut out).unwrap();
     assert_eq!(server.analyses(), analyses + 1);
-    (server.session().take_executions(), out.len())
+    let after = server.work();
+    let work = serve::Work {
+        checked: after.checked - before.checked,
+        rendered: after.rendered - before.rendered,
+        diagnostics: after.diagnostics - before.diagnostics,
+    };
+    // Only the edited buffer is published again.
+    assert_eq!(lsp::frames(&out).len(), 1);
+    (server.session().take_executions(), work)
 }
 
-/// An edit in one file re-executes only the queries of that file's units:
-/// the executions of an edit are the same with 4 and with 32 unrelated
-/// packages in the project, counted rather than timed.
+/// An edit costs the same work however large the project: with 32, 256
+/// and 1024 unrelated packages, one edit inside a package body executes
+/// the same queries, checks the same files and renders the same
+/// diagnostics, counted rather than timed. Only the edited file is checked
+/// and rendered, and its units analysed again.
 #[test]
 fn an_edit_reanalyses_only_its_own_units() {
-    let (small, _) = executions_of_one_edit(4);
-    let (large, _) = executions_of_one_edit(32);
-    assert_eq!(small, large, "with 4 packages {small:?}, with 32 {large:?}");
-    // One file parsed again, and its two units lowered again.
+    let (small, small_work) = work_of_one_edit(32);
+    for count in [256, 1024] {
+        let (large, large_work) = work_of_one_edit(count);
+        assert_eq!(small, large, "with 32 packages {small:?}, with {count} {large:?}");
+        assert_eq!(small_work, large_work, "with 32 packages and with {count}");
+    }
+    // One file parsed again, its two units lowered again, its diagnostics
+    // assembled again from those of its units.
     assert_eq!(small.get("parse"), Some(&1), "{small:?}");
     assert!(small.get("lower_unit").copied().unwrap_or(0) <= 2, "{small:?}");
+    assert_eq!(small.get("file diagnostics"), Some(&1), "{small:?}");
+    assert!(small.get("unit diagnostics").copied().unwrap_or(0) <= 2, "{small:?}");
+    // Nothing walks every unit: neither the index report, nor the graph.
+    for walk in ["report", "structure", "cycles", "cycle notes", "shared paths"] {
+        assert_eq!(small.get(walk), None, "{walk}: {small:?}");
+    }
+    assert_eq!(small_work.checked, 1, "{small_work:?}");
+    assert_eq!(small_work.rendered, 1, "{small_work:?}");
+}
+
+/// A burst of queued changes to several files is analysed once, after the
+/// last of them.
+#[test]
+fn queued_changes_to_several_files_are_analysed_once() {
+    let mut client = Client::default();
+    client.initialize(json!({}));
+    let parts = ["a.vhd", "b.vhd", "c.vhd"];
+    for (i, part) in parts.iter().enumerate() {
+        client.open(part, &format!("package p{i} is end;\n"));
+    }
+    let mut server = Server::new(Config::default());
+    let mut out = Vec::new();
+    serve::run_queued(&mut server, &std::mem::take(&mut client.input), &mut out).unwrap();
+    let analyses = server.analyses();
+    for round in 0..10 {
+        for part in parts {
+            client.edits(part, &[((0, 0), (0, 0), format!("-- {round}\n"))]);
+        }
+    }
+    let mut out = Vec::new();
+    serve::run_queued(&mut server, &client.input, &mut out).unwrap();
+    assert_eq!(server.analyses(), analyses + 1);
+    // One publication per buffer, with the last version.
+    let published: Vec<Value> = lsp::frames(&out);
+    assert_eq!(published.len(), 3, "{published:?}");
+    for msg in &published {
+        assert_eq!(msg["params"]["version"], 11, "{msg}");
+    }
 }
 
 /// Queued changes are analysed once, after the last of them, however many
@@ -634,7 +691,7 @@ fn file_diagnostics_equal_batch_eval() {
         |(_, input)| input.0.clone(),
         || (),
         |_, (i, (name, files))| {
-            let mut rng = Rng(0xf11e_0000 + *i as u64 | 1);
+            let mut rng = Rng((0xf11e_0000 + *i as u64) | 1);
             for strict in [false, true] {
                 let mut session = downto::api::Session::default();
                 session.set_strict(strict);
