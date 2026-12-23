@@ -186,4 +186,9 @@ pub trait Db: salsa::Database {
     /// Count one result for a bundled file that this database computed
     /// itself rather than took from another database of the process.
     fn note_bundled(&self, what: &'static str);
+    /// A number that tells this database, and its clones, from every other
+    /// database of the process, for memos kept outside the database.
+    fn identity(&self) -> u64 {
+        0
+    }
 }

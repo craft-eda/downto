@@ -838,3 +838,156 @@ fn the_expressions_of_a_generic_type_actual_are_visited_once() {
     assert!(large >= small * 3, "{small} steps for 2000, {large} for 8000");
     assert!(large <= small * 5, "{small} steps for 2000, {large} for 8000");
 }
+
+/// A package with left-deep chains of `n` operands: a sum of literals and
+/// constants, a conjunction, a disjunction, a conjunction that a FALSE
+/// operand cuts short before operands that would divide by zero, a
+/// concatenation of strings and characters, and a function whose return
+/// value is the sum; and an architecture with the sum.
+fn operator_chains(n: usize) -> String {
+    let join = |op: &str, f: &dyn Fn(usize) -> String| {
+        (0..n).map(f).collect::<Vec<_>>().join(op)
+    };
+    let sum = join(" + ", &|i| if i % 2 == 0 { "1".into() } else { "one".into() });
+    let all = join(" and ", &|_| "true".into());
+    let any = join(" or ", &|i| if i + 1 == n { "true".into() } else { "false".into() });
+    let cut = join(" and ", &|i| {
+        if i == 0 { "false".into() } else { "(one / zero = 1)".into() }
+    });
+    let text = join(" & ", &|i| if i % 2 == 0 { "\"ab\"".into() } else { "'c'".into() });
+    format!(
+        "package p is\n  constant one : integer := 1;\n  constant zero : integer := 0;\n  \
+         constant r : integer := {sum};\n  constant t : boolean := {all};\n  \
+         constant o : boolean := {any};\n  constant f : boolean := {cut};\n  \
+         constant s : string := {text};\n  constant sl : integer := s'length;\n  \
+         function g return integer;\nend package;\n\
+         package body p is\n  function g return integer is\n  begin\n    return {sum};\n  \
+         end function;\n  constant gr : integer := g;\nend package body;\n\
+         use work.p.all;\nentity top is end entity;\narchitecture a of top is\n  \
+         constant r : integer := {sum};\nbegin\nend architecture;\n"
+    )
+}
+
+/// Evaluate and elaborate [`operator_chains`] of `n` operands on a stack
+/// of 2 MiB: every chain has its value and nothing is reported. Returns
+/// the steps counted for the work that could grow faster than the chains.
+fn chain_steps(n: usize) -> usize {
+    let src = operator_chains(n);
+    let s = session(&[("p.vhd", "work", &src)]);
+    let report = s.eval(false);
+    let diagnostics: Vec<String> = report
+        .exprs
+        .types
+        .diagnostics
+        .iter()
+        .map(|(p, d)| format!("{p}:{:?}: {}: {}", d.span.range, d.code, d.message))
+        .collect();
+    assert!(diagnostics.is_empty(), "{n}: {diagnostics:?}");
+    let text = downto::dump::eval(&report, Some(("work", "p")));
+    let half = n / 2;
+    let length = 2 * n.div_ceil(2) + half;
+    for line in [
+        format!("  constant work.p.r = {n}\n"),
+        "  constant work.p.t = true\n".to_owned(),
+        "  constant work.p.o = true\n".to_owned(),
+        "  constant work.p.f = false\n".to_owned(),
+        format!("  constant work.p.sl = {length}\n"),
+        format!("  constant work.p(body).gr = {n}\n"),
+    ] {
+        assert!(text.contains(&line), "{n}: no {line:?} in\n{}", &text[..text.len().min(2000)]);
+    }
+    let elab = s
+        .elab(&downto::api::ElabRequest::new("work", "top"))
+        .expect("root");
+    let text = downto::dump::elab(&elab);
+    assert!(
+        text.contains(&format!("\n  constant r : integer = {n}\n")),
+        "{n}:\n{text}"
+    );
+    let steps = s.take_steps();
+    ["typing conversion set", "eval concatenation element"]
+        .iter()
+        .map(|k| steps.get(*k).copied().unwrap_or(0))
+        .sum()
+}
+
+/// Left-deep chains of binary operators of any length are typed and
+/// evaluated with their values, on a small stack and in work linear in
+/// their operands (issue 205). The full sizes run in the release scaling
+/// run; smaller ones keep the check under debug assertions.
+#[test]
+fn long_operator_chains_have_their_values() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let (small, large) = if cfg!(debug_assertions) {
+                (250, 1_000)
+            } else {
+                (25_000, 100_000)
+            };
+            let (a, b) = (chain_steps(small), chain_steps(large));
+            assert!(a > 0, "no steps counted");
+            assert!(b <= a * 5, "{a} steps for {small} operands, {b} for {large}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Expressions nested in as many parentheses as the parser accepts have
+/// their values on a stack of 2 MiB: right-deep sums and conjunctions,
+/// operators of every precedence inside each level, a chain of operators
+/// of rising precedence around each level, and nested calls
+/// (issue 205).
+#[test]
+fn expressions_nested_to_the_limit_have_their_values() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let k = 63;
+            let nest = |open: &str, leaf: &str| {
+                format!("{}{leaf}{}", open.repeat(k), ")".repeat(k))
+            };
+            let src = format!(
+                "package p is\n  function f (x : integer) return integer;\n  \
+                 constant r : integer := {};\n  constant t : boolean := {};\n  \
+                 constant l : integer := {};\n  constant b : boolean := {};\n  \
+                 constant w : boolean := {};\nend package;\npackage body p is\n  \
+                 function f (x : integer) return integer is\n  \
+                 begin\n    return x + 1;\n  end function;\n  \
+                 constant c : integer := {};\nend package body;\n",
+                nest("1 + (", "1"),
+                nest("true and (", "true"),
+                nest("1 - 1 * abs (", "1"),
+                nest(
+                    "true and 1 < - 1 * 2 ** 1 rem 3 + 4 and abs (- 1) = 1 and (",
+                    "true"
+                ),
+                nest("true and 1 = 1 + 2 * 2 ** boolean'pos (", "true"),
+                nest("f(", "0"),
+            );
+            let s = session(&[("p.vhd", "work", &src)]);
+            let report = s.eval(false);
+            assert!(
+                report.exprs.types.diagnostics.is_empty(),
+                "{:?}",
+                report.exprs.types.diagnostics
+            );
+            let text = downto::dump::eval(&report, Some(("work", "p")));
+            // 1 - |x| for each of the levels around 1.
+            let ladder = (0..k).fold(1i64, |x, _| 1 - x.abs());
+            for line in [
+                format!("  constant work.p.r = {}\n", k + 1),
+                "  constant work.p.t = true\n".to_owned(),
+                format!("  constant work.p.l = {ladder}\n"),
+                format!("  constant work.p(body).c = {k}\n"),
+                "  constant work.p.b = true\n".to_owned(),
+                "  constant work.p.w = false\n".to_owned(),
+            ] {
+                assert!(text.contains(&line), "no {line:?} in\n{text}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

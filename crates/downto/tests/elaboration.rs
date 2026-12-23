@@ -2234,6 +2234,13 @@ fn library_nesting(n: usize) -> String {
 /// needs the next ones elaborated first, so the parts are elaborated on
 /// demand through a dense graph of calls.
 fn library_dense(n: usize) -> String {
+    library_dense_reading(n, "1")
+}
+
+/// [`library_dense`] with `leaf` as the value each function returns and
+/// adds: `base`, a constant of the package body, makes every call read
+/// an object of the body of its package.
+fn library_dense_reading(n: usize, leaf: &str) -> String {
     let mut src = String::from(
         "entity leaf is\n  generic (g : integer);\nend entity;\n\
          architecture a of leaf is\n  constant c : integer := g;\nbegin\nend architecture;\n",
@@ -2260,7 +2267,7 @@ fn library_dense(n: usize) -> String {
                 calls.join(" + ")
             };
             src.push_str(&format!(
-                "  function f{j} (x : integer) return integer is\n  begin\n    if x <= 0 then\n      return 1;\n    end if;\n    return 1 + {rest};\n  end function;\n"
+                "  function f{j} (x : integer) return integer is\n  begin\n    if x <= 0 then\n      return {leaf};\n    end if;\n    return {leaf} + {rest};\n  end function;\n"
             ));
         }
         src.push_str("  constant d : integer := f0(1) + base;\nend package body;\n");
@@ -2361,4 +2368,47 @@ fn library_body_cycle_work_is_linear() {
     };
     let (a, b, c) = (run(50), run(100), run(200));
     assert!(c - b <= 2 * (b - a) + 200, "{a} {b} {c}");
+}
+
+/// Static evaluation of [`library_dense_reading`], whose functions read an
+/// object of their own package body, needs the bodies of the next
+/// packages evaluated before each body: whatever the number of packages,
+/// they are evaluated on an explicit stack, not one nested in another on
+/// the stack of the thread, and the work is linear in the packages (issue
+/// 202). The full sizes run in the release scaling run; smaller ones keep
+/// the check under debug assertions.
+#[test]
+fn package_bodies_read_through_calls_evaluate_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let run = |n: usize| {
+                let s = counting(&[("t.vhd", "work", &library_dense_reading(n, "base"))]);
+                let eval = s.eval(false);
+                assert!(
+                    eval.exprs.types.diagnostics.is_empty(),
+                    "{n}: {:?}",
+                    eval.exprs.types.diagnostics
+                );
+                let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+                assert!(
+                    diagnostics(&report).is_empty(),
+                    "{n}: {:?}",
+                    diagnostics(&report)
+                );
+                let text = downto::dump::elab(&report);
+                assert!(text.contains("    constant r : integer = 5\n"), "{n}:\n{text}");
+                s.take_executions().values().sum::<usize>()
+            };
+            let sizes = if cfg!(debug_assertions) {
+                [100, 200, 400]
+            } else {
+                [1500, 3000, 6000]
+            };
+            let [a, b, c] = sizes.map(run);
+            assert!(c - b <= 2 * (b - a) + 400, "{a} {b} {c}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

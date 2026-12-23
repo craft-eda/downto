@@ -164,7 +164,7 @@ fn obligations(
 /// the bundled units too.
 pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
     let mut out = EvalReport {
-        exprs: crate::infer::report(db, project, bundled, &[]),
+        exprs: crate::infer::report_with(db, project, bundled, &[], false),
         ..EvalReport::default()
     };
     let mut keyed = Vec::new();

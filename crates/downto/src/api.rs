@@ -13,7 +13,7 @@ use crate::resolve;
 use crate::ty;
 use salsa::{Durability, Setter};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use crate::base::{Diagnostic, Severity};
@@ -88,6 +88,9 @@ struct Database {
     /// Whether steps are counted: off unless a test asks, so that counting
     /// costs one relaxed load otherwise.
     counting: Arc<AtomicBool>,
+    /// Distinguishes this database, and its clones, from every other of
+    /// the process.
+    identity: u64,
 }
 
 #[salsa::db]
@@ -112,6 +115,9 @@ impl Db for Database {
         if let Ok(mut counts) = self.steps.lock() {
             *counts.entry(what).or_default() += steps;
         }
+    }
+    fn identity(&self) -> u64 {
+        self.identity
     }
 }
 
@@ -219,6 +225,10 @@ impl Default for Database {
             steps: Arc::default(),
             bundled: Arc::default(),
             counting: Arc::default(),
+            identity: {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
         }
     }
 }
@@ -736,7 +746,10 @@ impl Session {
     /// of `probe`, each host unit lists the overload set of that name at the
     /// end of its declarative region after hiding by profile.
     pub fn types(&self, bundled: bool, probe: &[&str]) -> TypesReport {
-        self.exprs(bundled, probe).types
+        let probe: Vec<Name> = probe.iter().map(|n| Name::new(n)).collect();
+        let mut r = crate::infer::report_with(&self.db, self.project, bundled, &probe, false).types;
+        self.mode_types(&mut r);
+        r
     }
 
     /// [`Session::types`] with every typed expression, the overload chosen

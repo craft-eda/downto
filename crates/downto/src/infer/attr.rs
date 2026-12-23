@@ -282,14 +282,14 @@ impl Engine<'_> {
         if !matches!(self.res.get(&a), Some(Res::PredefinedAttribute)) {
             return Prefix::Unknown;
         }
-        // Each attribute of a chain is one level of nesting: beyond the
-        // nesting limit of expressions the chain is deferred.
-        if self.depth > super::engine::MAX_DEPTH {
+        // Each attribute of a chain is one level: beyond a limit of its own,
+        // apart from the nesting of the expression, the chain is deferred.
+        if self.prefix_depth > super::engine::MAX_PREFIX_DEPTH {
             return Prefix::Deep;
         }
-        self.depth += 1;
+        self.prefix_depth += 1;
         let inner = self.prefix_of(prefix);
-        self.depth -= 1;
+        self.prefix_depth -= 1;
         match (d.as_str(), inner) {
             (_, Prefix::Unknown) => Prefix::Unknown,
             (_, Prefix::Deep) => Prefix::Deep,

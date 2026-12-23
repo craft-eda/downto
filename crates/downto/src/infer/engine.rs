@@ -44,11 +44,19 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod chain;
 #[cfg(test)]
 pub(crate) mod contagion;
+use chain::{ConvSet, Convs, conv_len};
 
 /// How deeply nested an expression the engine follows before deferring.
-pub(super) const MAX_DEPTH: u32 = 120;
+/// An expression within the nesting limit of the parser (DT0104) nests
+/// less deeply, with a level for each operator of a precedence between
+/// two parentheses; a left-deep chain of operators is one level.
+pub(crate) const MAX_DEPTH: u32 = 512;
+/// How long a chain of attributes of prefixes typing follows before
+/// deferring.
+pub(crate) const MAX_PREFIX_DEPTH: u32 = 120;
 /// How many candidate checks one arena may spend before deferring the
 /// rest: a guard against pathological overload sets.
 const BUDGET: u64 = 20_000_000;
@@ -251,7 +259,7 @@ type Conv = (ExprId, Ty);
 #[derive(Debug, Clone)]
 pub(super) struct Sum {
     /// The implicit conversions that every interpretation applies.
-    conv: Rc<[Conv]>,
+    conv: ConvSet,
     /// How many interpretations apply no other conversion, up to 2.
     count: u8,
 }
@@ -261,7 +269,7 @@ pub(super) struct Sum {
 /// those apply no other, up to 2.
 struct Ranked {
     index: usize,
-    conv: Vec<Conv>,
+    conv: ConvSet,
     count: u8,
 }
 
@@ -301,12 +309,16 @@ pub(super) struct Engine<'a> {
     pub place: (ScopeId, Pos),
     work: u64,
     pub(super) depth: u32,
+    /// How many attributes of a chain of prefixes deep typing is.
+    pub(super) prefix_depth: u32,
     /// Types of parameters of this arena that typing found.
     pub local: HashMap<DeclKey, Ty>,
     /// How deeply complete contexts nest: 0 outside any.
     ctx: u32,
     opaques: HashMap<ExprId, Option<Deferral>>,
     sums: HashMap<(ExprId, Ty), Option<Sum>>,
+    /// The conversions two sets of one expression have in common.
+    met: chain::Met,
     /// Each selected name of a protected method with the object it is
     /// selected from and the protected type of that object.
     pub prot_prefixes: HashMap<ExprId, (ExprId, Ty)>,
@@ -371,10 +383,12 @@ impl<'a> Engine<'a> {
             ),
             work: 0,
             depth: 0,
+            prefix_depth: 0,
             local: HashMap::new(),
             ctx: 0,
             opaques: HashMap::new(),
             sums: HashMap::new(),
+            met: HashMap::new(),
             prot_prefixes: HashMap::new(),
             idx_local: HashMap::new(),
             universal_bounds: HashSet::new(),
@@ -1092,6 +1106,9 @@ impl<'a> Engine<'a> {
         if let Some(Some(s)) = self.sets.get(e.0 as usize) {
             return s.clone();
         }
+        if matches!(self.src.expr(e), Expr::Binary { .. }) {
+            self.chain_cands(e);
+        }
         let s = if self.depth > MAX_DEPTH || self.work > BUDGET {
             // Too deep or too costly: unknown, and deferred if committed.
             let why = if self.depth > MAX_DEPTH {
@@ -1735,6 +1752,9 @@ impl<'a> Engine<'a> {
         if let Some(d) = self.opaques.get(&e) {
             return *d;
         }
+        if matches!(self.src.expr(e), Expr::Binary { .. }) {
+            self.chain_opaque(e);
+        }
         let d = if self.depth > MAX_DEPTH {
             Some(Deferral::Depth)
         } else {
@@ -1930,12 +1950,15 @@ impl<'a> Engine<'a> {
         if let Some(s) = self.sums.get(&key) {
             return s.clone();
         }
+        if matches!(self.src.expr(e), Expr::Binary { .. }) {
+            self.chain_sums(e, t);
+        }
         self.work += 1;
         let s = if self.depth > MAX_DEPTH || self.work > BUDGET {
             // Not reached for a context that was not deferred: its depth
             // is bounded, and the budget defers the rest of the arena.
             Some(Sum {
-                conv: Rc::from([]),
+                conv: None,
                 count: 1,
             })
         } else {
@@ -1989,7 +2012,7 @@ impl<'a> Engine<'a> {
         if let Some(i) = self.interps.get(&e).cloned() {
             let args = self.node_args(e);
             let ranked = self.rank(e, &i.list, &args, &Want::Ty(t.clone()));
-            return total(&ranked);
+            return self.total(&ranked);
         }
         // A value with no interpretation to choose.
         let s = self.cands(e);
@@ -2003,12 +2026,12 @@ impl<'a> Engine<'a> {
             if let Some(s) = self.sum(x, t) {
                 ranked.push(Ranked {
                     index,
-                    conv: s.conv.to_vec(),
+                    conv: s.conv,
                     count: s.count,
                 });
             }
         }
-        total(&ranked)
+        self.total(&ranked)
     }
 
     /// A value of the set as a value of type `t`: a convertible universal
@@ -2016,7 +2039,7 @@ impl<'a> Engine<'a> {
     fn leaf_sum(&mut self, e: ExprId, s: &Set, t: &Ty) -> Option<Sum> {
         let one = |conv: Vec<Conv>| {
             Some(Sum {
-                conv: conv.into(),
+                conv: Convs::node(conv.into_iter().next(), Vec::new()),
                 count: 1,
             })
         };
@@ -2120,15 +2143,15 @@ impl<'a> Engine<'a> {
     fn rank(&mut self, e: ExprId, list: &[Interp], args: &[Assoc], want: &Want) -> Vec<Ranked> {
         let mut out = Vec::new();
         'next: for (index, i) in list.iter().enumerate() {
-            let mut conv: Vec<Conv> = Vec::new();
+            let mut at: Option<Conv> = None;
+            // A universal bound of a range whose bounds are both universal:
+            // the range converts as a whole, and the bound keeps its type
+            // (LRM 5.3.2.2).
+            let (fits, bound) = self.ranks(e, i, want);
+            if !fits {
+                continue;
+            }
             if let Some(r) = i.result() {
-                // A universal bound of a range whose bounds are both
-                // universal: the range converts as a whole, and the bound
-                // keeps its type (LRM 5.3.2.2).
-                let bound = r == Ty::UniversalInteger && self.universal_bounds.contains(&e);
-                if !bound && !self.result_fits(i, &r, want) {
-                    continue;
-                }
                 // A convertible universal result converts to the type the
                 // context requires.
                 if !bound
@@ -2137,19 +2160,22 @@ impl<'a> Engine<'a> {
                     && universal_ty(&r)
                     && !self.unknown(t)
                 {
-                    conv.push((e, t.clone()));
+                    at = Some((e, t.clone()));
                 }
             }
             let mut count: u8 = 1;
+            let mut parts = Vec::new();
             for (x, t) in self.parts(e, i, args) {
                 match self.sum(x, &t) {
                     Some(s) => {
-                        conv.extend(s.conv.iter().cloned());
+                        parts.push((x, s.conv));
                         count = count.saturating_mul(s.count).min(2);
                     }
                     None => continue 'next,
                 }
             }
+            self.db.note_steps("typing conversion set", 1);
+            let conv = Convs::node(at, parts);
             out.push(Ranked { index, conv, count });
         }
         out
@@ -2185,8 +2211,11 @@ impl<'a> Engine<'a> {
                 _ => Err(Fail::None),
             };
         }
-        let least = total(&ranked).map_or(0, |s| s.conv.len());
-        let legal: Vec<&Ranked> = ranked.iter().filter(|r| r.conv.len() == least).collect();
+        let least = self.total(&ranked).map_or(0, |s| conv_len(&s.conv));
+        let legal: Vec<&Ranked> = ranked
+            .iter()
+            .filter(|r| conv_len(&r.conv) == least)
+            .collect();
         let counted: Vec<usize> = legal
             .iter()
             .filter(|r| r.count > 0)
@@ -2423,6 +2452,9 @@ impl<'a> Engine<'a> {
                 return None;
             }
             return self.complete(&[e], |s| s.check(e, want)).flatten();
+        }
+        if self.chained(e) {
+            return self.chain_check(e, want);
         }
         if self.depth > MAX_DEPTH {
             self.defer_tree(e, Deferral::Depth);
@@ -3700,26 +3732,6 @@ fn explicit_over_implicit(list: Vec<Rc<Callee>>) -> Vec<Rc<Callee>> {
             Overload::Implicit(..) => !explicit.contains(&sig(c)),
         })
         .collect()
-}
-
-/// The interpretations of a node: the conversions all of `ranked` apply,
-/// and how many apply no other.
-fn total(ranked: &[Ranked]) -> Option<Sum> {
-    let first = ranked.first()?;
-    let conv: Vec<Conv> = first
-        .conv
-        .iter()
-        .filter(|c| ranked.iter().all(|r| r.conv.contains(c)))
-        .cloned()
-        .collect();
-    let count = ranked
-        .iter()
-        .filter(|r| r.conv.len() == conv.len())
-        .fold(0u8, |a, r| a.saturating_add(r.count).min(2));
-    Some(Sum {
-        conv: conv.into(),
-        count,
-    })
 }
 
 fn universal_ty(t: &Ty) -> bool {
