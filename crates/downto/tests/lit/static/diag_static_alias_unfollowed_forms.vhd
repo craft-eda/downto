@@ -1,11 +1,12 @@
--- An alias whose subtype classification does not follow is globally
--- static as an attribute prefix where its subtype can never be locally
--- static, so its attributes as case choices are reported (LRM 9.4.3,
--- 10.9): a record element of a port or generic of an unconstrained record
--- type, whose index ranges come from the actual (af, ab, agr; LRM 5.3.2.2,
--- 9.4.3 c); the only open element of a constant whose initial value
--- depends on a generic (acr); a dereference whose designated subtype is
--- not fully constrained, constrained by its allocator (ad; LRM 9.3.7); an
+-- An alias whose subtype classification does not follow stays globally
+-- static as an attribute prefix, so its attributes as case choices are
+-- reported, as they must be where its subtype can never be locally
+-- static (LRM 9.4.3, 10.9): a record element of a port or generic of
+-- an unconstrained record type, whose index ranges come from the actual
+-- (af, ab, agr; LRM 5.3.2.2, 9.4.3 c); the only open element of a
+-- constant whose initial value depends on a generic (acr); a dereference
+-- whose designated subtype is not fully constrained, constrained by its
+-- allocator (ad; LRM 9.3.7); an
 -- external name with an unconstrained subtype indication, constrained by
 -- the object at elaboration (az; LRM 8.7), or with an indication that
 -- depends on a generic (a1). The aliases whose subtype is followed and
@@ -35,7 +36,7 @@
 -- CHECK-NEXT:   alias ab : none subtype unknown
 -- CHECK-NEXT:   420..424 pb.b : none
 -- CHECK-NEXT:   420..422 pb : none
--- CHECK-NEXT:   alias acr : global subtype global
+-- CHECK-NEXT:   alias acr : global subtype unknown
 -- CHECK-NEXT:   454..458 cr.b : global
 -- CHECK-NEXT:   454..456 cr : global
 -- CHECK-NEXT:   alias agr : unknown subtype unknown

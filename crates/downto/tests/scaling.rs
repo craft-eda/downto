@@ -579,15 +579,21 @@ fn objects_share_the_element_subtypes_of_their_type() {
 }
 
 /// A package of `n` aliases, each of the one before, each read through
-/// `'ELEMENT` by a constant.
-fn alias_chain(n: usize) -> String {
+/// `'ELEMENT` by a constant; with `alternate`, every other alias is seen
+/// with the subtype `uu(open)(open)` instead of `uu`.
+fn alias_chain(n: usize, alternate: bool) -> String {
     let mut src = String::from(
         "package p is\n  type uu is array (natural range <>) of bit_vector;\n  \
          constant c : uu(0 to 1)(3 downto 0) := (others => x\"0\");\n  alias a0 : uu is c;\n",
     );
     for i in 1..n {
         src.push_str(&format!(
-            "  alias a{i} : uu is a{};\n  constant k{i} : integer := a{i}'element'length;\n",
+            "  alias a{i} : {} is a{};\n  constant k{i} : integer := a{i}'element'length;\n",
+            if alternate && i % 2 == 1 {
+                "uu(open)(open)"
+            } else {
+                "uu"
+            },
             i - 1
         ));
     }
@@ -600,8 +606,8 @@ fn alias_chain(n: usize) -> String {
 /// chain (LRM 6.6.2).
 #[test]
 fn an_alias_of_an_alias_reads_its_element_subtypes_directly() {
-    let steps = |n: usize| {
-        let src = alias_chain(n);
+    let steps = |n: usize, alternate: bool| {
+        let src = alias_chain(n, alternate);
         let s = session(&[("p.vhd", "work", &src)]);
         let report = s.statics();
         assert!(
@@ -612,10 +618,12 @@ fn an_alias_of_an_alias_reads_its_element_subtypes_directly() {
         let runs = s.take_steps();
         runs.get("static element level").copied().unwrap_or(0)
     };
-    let (small, large) = (steps(20), steps(320));
-    assert!(small > 0, "no element level read");
-    assert!(
-        large * 20 <= small * 320 * 2,
-        "{small} element levels built or read for 20 aliases, {large} for 320"
-    );
+    for alternate in [false, true] {
+        let (small, large) = (steps(20, alternate), steps(320, alternate));
+        assert!(small > 0, "no element level read");
+        assert!(
+            large * 20 <= small * 320 * 2,
+            "{small} element levels built or read for 20 aliases, {large} for 320, alternating: {alternate}"
+        );
+    }
 }

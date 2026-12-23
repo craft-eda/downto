@@ -46,6 +46,7 @@ modules!(
     scaling = "scaling.rs",
     session = "session.rs",
     spec = "spec.rs",
+    static_superset = "static_superset.rs",
     stdlib = "stdlib.rs",
     strict = "strict.rs",
     syntax = "syntax.rs",
