@@ -35,6 +35,7 @@ pub use data::instantiated_query;
 mod bound;
 mod cycles;
 mod data;
+mod deferred;
 mod imports;
 mod report;
 mod scope;
@@ -115,6 +116,9 @@ pub mod code {
     pub const MISSING_COMPLETION: &str = "DT0220";
     /// A completion does not conform to its declaration.
     pub const NONCONFORMING: &str = "DT0221";
+    /// A deferred constant named before the end of its full declaration
+    /// outside an interface default that LRM 4.8 admits.
+    pub const DEFERRED_EARLY: &str = "DT0222";
 }
 
 /// The holder of declarations: the item tree of a design unit, or the local

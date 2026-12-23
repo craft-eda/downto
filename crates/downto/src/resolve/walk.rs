@@ -208,7 +208,17 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn finish(self) -> Resolved {
+    fn finish(mut self) -> Resolved {
+        let issues = super::deferred::deferred_issues(
+            self.db,
+            self.project,
+            self.arena,
+            &self.items,
+            &self.exprs,
+            &self.out.uses,
+            |d| self.kind_of(d),
+        );
+        self.out.issues.extend(issues);
         self.out
     }
 
@@ -1290,7 +1300,11 @@ impl<'a> Walker<'a> {
                     {
                         continue;
                     }
-                    out.push(def);
+                    // An incomplete type and its full declaration are one
+                    // named entity (LRM 5.4.2).
+                    if !out.contains(&def) {
+                        out.push(def);
+                    }
                 }
             }
         }
