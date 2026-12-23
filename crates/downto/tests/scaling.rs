@@ -577,3 +577,45 @@ fn objects_share_the_element_subtypes_of_their_type() {
         "{small} element levels built for 20 types and objects, {large} for 160"
     );
 }
+
+/// A package of `n` aliases, each of the one before, each read through
+/// `'ELEMENT` by a constant.
+fn alias_chain(n: usize) -> String {
+    let mut src = String::from(
+        "package p is\n  type uu is array (natural range <>) of bit_vector;\n  \
+         constant c : uu(0 to 1)(3 downto 0) := (others => x\"0\");\n  alias a0 : uu is c;\n",
+    );
+    for i in 1..n {
+        src.push_str(&format!(
+            "  alias a{i} : uu is a{};\n  constant k{i} : integer := a{i}'element'length;\n",
+            i - 1
+        ));
+    }
+    src.push_str("end package;\n");
+    src
+}
+
+/// An alias of an alias reads the element subtypes of the object at the
+/// end of the chain in a fixed number of steps, whatever the length of the
+/// chain (LRM 6.6.2).
+#[test]
+fn an_alias_of_an_alias_reads_its_element_subtypes_directly() {
+    let steps = |n: usize| {
+        let src = alias_chain(n);
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.statics();
+        assert!(
+            report.types.diagnostics.is_empty(),
+            "{:?}",
+            report.types.diagnostics
+        );
+        let runs = s.take_steps();
+        runs.get("static element level").copied().unwrap_or(0)
+    };
+    let (small, large) = (steps(20), steps(320));
+    assert!(small > 0, "no element level read");
+    assert!(
+        large * 20 <= small * 320 * 2,
+        "{small} element levels built or read for 20 aliases, {large} for 320"
+    );
+}

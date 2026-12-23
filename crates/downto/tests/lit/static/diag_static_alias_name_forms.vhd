@@ -1,7 +1,8 @@
 -- Each form of name an alias can denote has its subtype by its own rule,
--- per level of element subtypes, and a form that is not followed is
--- unknown and reports nothing (LRM 5.3.3, 6.6.2, 8.3 to 8.5, 9.4.2,
--- 8.7, 9.4.3, 10.9, 16.2.3):
+-- per level of element subtypes; a form that is not followed is globally
+-- static where it can never be locally static, and unknown otherwise
+-- (LRM 5.3.2.2, 5.3.3, 6.6.2, 8.3 to 8.5, 8.7, 9.4.2, 9.4.3, 10.9,
+-- 16.2.3):
 -- a slice has the range of its discrete range and the element subtypes of
 -- its prefix, so a2, a slice of a constant whose index range depends on a
 -- generic, is locally static, and as1, whose range does, is not; an
@@ -12,10 +13,13 @@
 -- of a locally static record object (ar); an alias of an alias has its
 -- subtype (aa); an alias of a port whose subtype is not fully constrained
 -- is globally static, as the port is (ap, p); an alias of an attribute
--- name or a dereference is not followed (at, ad); an alias of an
--- external name has the subtype of its subtype indication where that is
--- fully constrained (ax locally static, ay globally static) and is not
--- followed otherwise (az).
+-- name is not followed (at); a dereference of an access type whose
+-- designated subtype is not fully constrained takes its index ranges from
+-- the allocator and is globally static (ad); an alias of an external name
+-- has the subtype of its subtype indication where that is fully
+-- constrained (ax locally static, ay globally static), and one that is
+-- not takes its index ranges from the object at elaboration and is
+-- globally static (az).
 -- A slice, indexed name or record element as an attribute prefix is not
 -- followed either.
 -- RUN: not downto static t.vhd 2>&1 | FileCheck %s
@@ -179,8 +183,8 @@
 -- CHECK-NEXT:   1746..1755 at'length : unknown
 -- CHECK-NEXT:   1746..1748 at : none
 -- CHECK-NEXT:   1758..1761 100 : local
--- CHECK-NEXT:   1782..1797 ad'length + 110 : unknown
--- CHECK-NEXT:   1782..1791 ad'length : unknown
+-- CHECK-NEXT:   1782..1797 ad'length + 110 : global
+-- CHECK-NEXT:   1782..1791 ad'length : global
 -- CHECK-NEXT:   1782..1784 ad : none
 -- CHECK-NEXT:   1794..1797 110 : local
 -- CHECK-NEXT:   1818..1833 ax'length + 111 : local
@@ -191,8 +195,8 @@
 -- CHECK-NEXT:   1854..1863 ay'length : global
 -- CHECK-NEXT:   1854..1856 ay : unknown
 -- CHECK-NEXT:   1866..1869 112 : local
--- CHECK-NEXT:   1890..1905 az'length + 113 : unknown
--- CHECK-NEXT:   1890..1899 az'length : unknown
+-- CHECK-NEXT:   1890..1905 az'length + 113 : global
+-- CHECK-NEXT:   1890..1899 az'length : global
 -- CHECK-NEXT:   1890..1892 az : unknown
 -- CHECK-NEXT:   1902..1905 113 : local
 -- CHECK-NEXT:   1926..1949 cg(0 to 1)'length + 120 : unknown
@@ -218,7 +222,9 @@
 -- CHECK-NEXT: t.vhd:1412..1427: error[DT0386]: this choice is only globally static, as the subtype of as1 is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:1642..1656: error[DT0386]: this choice is only globally static, as the subtype of ap is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:1677..1690: error[DT0386]: this choice is only globally static, as the subtype of p is not locally static: it must be locally static (LRM 9.4.2, 10.9)
+-- CHECK-NEXT: t.vhd:1782..1797: error[DT0386]: this choice is only globally static, as the subtype of ad is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:1854..1869: error[DT0386]: this choice is only globally static, as the subtype of ay is not locally static: it must be locally static (LRM 9.4.2, 10.9)
+-- CHECK-NEXT: t.vhd:1890..1905: error[DT0386]: this choice is only globally static, as the subtype of az is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity fm is
