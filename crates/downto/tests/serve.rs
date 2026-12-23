@@ -626,18 +626,34 @@ fn file_uris_round_trip() {
     assert_eq!(serve::uri_path("file:///bad%f"), None);
 }
 
+/// Windows paths: with a drive letter, plain or verbatim, and UNC.
+#[test]
+fn windows_paths_have_file_uris() {
+    for (path, uri, back) in [
+        (r"C:\w\a b.vhd", "file:///C:/w/a%20b.vhd", "C:/w/a b.vhd"),
+        (r"\\?\C:\w\x.vhd", "file:///C:/w/x.vhd", "C:/w/x.vhd"),
+        (r"\\?\UNC\srv\share\x.vhd", "file://srv/share/x.vhd", "//srv/share/x.vhd"),
+        (r"\\srv\share\x.vhd", "file://srv/share/x.vhd", "//srv/share/x.vhd"),
+    ] {
+        assert_eq!(serve::file_uri(path), uri, "{path}");
+        assert_eq!(serve::uri_path(uri).as_deref(), Some(back), "{uri}");
+    }
+    assert_eq!(serve::uri_path("file://srv"), None);
+}
+
 /// Each host file's diagnostics from the memoised per-file path equal, in
-/// order, those batch eval gives with their span in the file.
-fn file_diagnostics_match(session: &downto::api::Session, count: usize, what: &str) {
-    let per_file: Vec<_> = (0..count)
+/// order, those batch eval lists with the file's path, the paths of the
+/// input being distinct; the ranges of some lie in other files.
+fn file_diagnostics_match(session: &downto::api::Session, paths: &[&str], what: &str) {
+    let per_file: Vec<_> = (0..paths.len())
         .map(|i| session.file_diagnostics(downto::SourceId(i as u32)))
         .collect();
-    let mut batch: BTreeMap<u32, Vec<downto::api::Diagnostic>> = BTreeMap::new();
-    for (_, d) in session.eval(false).exprs.types.diagnostics {
-        batch.entry(d.span.source.0).or_default().push(d);
+    let mut batch: BTreeMap<String, Vec<downto::api::Diagnostic>> = BTreeMap::new();
+    for (path, d) in session.eval(false).exprs.types.diagnostics {
+        batch.entry(path.to_string()).or_default().push(d);
     }
     for (i, got) in per_file.iter().enumerate() {
-        let want = batch.remove(&(i as u32)).unwrap_or_default();
+        let want = batch.remove(paths[i]).unwrap_or_default();
         assert_eq!(**got, want, "{what}: file {i}");
     }
 }
@@ -692,13 +708,14 @@ fn file_diagnostics_equal_batch_eval() {
         || (),
         |_, (i, (name, files))| {
             let mut rng = Rng((0xf11e_0000 + *i as u64) | 1);
+            let paths: Vec<&str> = files.iter().map(|(path, _, _)| path.as_str()).collect();
             for strict in [false, true] {
                 let mut session = downto::api::Session::default();
                 session.set_strict(strict);
                 for (n, (path, library, text)) in files.iter().enumerate() {
                     session.set_file(downto::SourceId(n as u32), path, library, text.as_str());
                 }
-                file_diagnostics_match(&session, files.len(), &format!("{name} strict {strict}"));
+                file_diagnostics_match(&session, &paths, &format!("{name} strict {strict}"));
                 let n = rng.below(files.len());
                 let (path, library, text) = &files[n];
                 let edited = if rng.below(2) == 0 {
@@ -709,7 +726,109 @@ fn file_diagnostics_equal_batch_eval() {
                         .unwrap_or_else(|| format!("{text}\n-- edited\n"))
                 };
                 session.set_file(downto::SourceId(n as u32), path, library, edited);
-                file_diagnostics_match(&session, files.len(), &format!("{name} strict {strict} after editing {path}"));
+                file_diagnostics_match(&session, &paths, &format!("{name} strict {strict} after editing {path}"));
+            }
+        },
+    );
+}
+
+/// Files whose names denote other units as other files change: each `@`
+/// is a one-letter name the test renames, with the letters it may take.
+/// Renaming the constant of p.vhd, which a.vhd and b.vhd see through `use
+/// work.p.all`, makes a prefix there denote a package, or no longer; the
+/// packages of g.vhd and h.vhd change their names and those of their
+/// constants. A file analysed again because another changed thus starts or
+/// stops using units it did not use or used before.
+const SHIFTS: &[(&str, &str, &[&str])] = &[
+    (
+        "a.vhd",
+        "use work.all; use work.p.all; entity a is end; architecture rtl of a is constant k1 : integer := @.@; constant k2 : integer := @.@; begin end;",
+        &["ghq", "cd", "ghq", "cd"],
+    ),
+    (
+        "p.vhd",
+        "package p is type r is record c : integer; d : integer; end record; constant @ : r := (c => 1, d => 2); end;",
+        &["gh"],
+    ),
+    ("g.vhd", "package @ is constant @ : integer := 2; end;", &["ghq", "cd"]),
+    ("h.vhd", "package @ is constant @ : integer := -3; end;", &["ghq", "cd"]),
+    (
+        "b.vhd",
+        "use work.all; use work.p.all; package b is constant e : natural := @.@; end;",
+        &["ghq", "cd"],
+    ),
+];
+
+/// Random renames of the names in [`SHIFTS`], each published and compared
+/// with batch eval: the diagnostics of a file whose names come to denote
+/// other units follow the edits of those units.
+#[test]
+fn published_diagnostics_follow_name_resolution_shifts() {
+    let seeds: Vec<u64> = (0..128).collect();
+    pool::map(
+        &seeds,
+        |seed| format!("seed {seed}"),
+        || (),
+        |_, seed| {
+            let mut rng = Rng((0x5_41f7_0000 + seed).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            // The text of each file and the offsets of its names.
+            let mut texts = BTreeMap::new();
+            let mut slots: Vec<(&str, usize, &str)> = Vec::new();
+            for (part, template, pools) in SHIFTS {
+                let mut text = String::new();
+                let mut pools = pools.iter();
+                for (i, piece) in template.split('@').enumerate() {
+                    if i > 0 {
+                        let pool = pools.next().unwrap();
+                        slots.push((part, text.len(), pool));
+                        text.push(pool.as_bytes()[0] as char);
+                    }
+                    text.push_str(piece);
+                }
+                texts.insert(part.to_string(), text);
+            }
+            let args: Vec<String> = SHIFTS.iter().map(|(p, _, _)| p.to_string()).collect();
+            let opts = lsp::options(&args, &texts).unwrap();
+            let mut client = Client::default();
+            for (part, text) in &texts {
+                client.texts.insert(part.clone(), text.clone());
+                client.saved.insert(part.clone(), text.clone());
+            }
+            client.initialize(json!({}));
+            let mut live = Live::new(opts, client);
+            live.step();
+            live.check(&format!("seed {seed}: initial"));
+            let mut log = Vec::new();
+            for step in 0..24 {
+                // Mostly the constants of p.vhd, g.vhd and h.vhd: renaming a
+                // package changes the units of its file, after which every file
+                // is checked anew.
+                let (part, at, pool) = match rng.below(10) {
+                    0..4 => slots[4],
+                    4..6 => slots[6],
+                    6..8 => slots[8],
+                    8 => slots[5 + 2 * rng.below(2)],
+                    _ => slots[rng.below(slots.len())],
+                };
+                let letter = pool.as_bytes()[rng.below(pool.len())] as char;
+                if !live.client.open.contains(part) {
+                    live.client.open(part, &live.client.texts[part].clone());
+                }
+                live.client.edits(part, &[((0, at), (0, at + 1), letter.to_string())]);
+                log.push(format!("{part} {at} {letter}"));
+                // Mostly saved and closed at once, as an editor saves a
+                // change to disk: an open buffer is checked at every
+                // publication, which would hide what the edits of other
+                // files do to it.
+                if rng.below(4) != 0 {
+                    let text = live.client.texts[part].clone();
+                    live.client.saved.insert(part.to_owned(), text);
+                    live.client.send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":lsp::uri(part)}}}));
+                    live.client.close(part);
+                    log.push(format!("save and close {part}"));
+                }
+                live.step();
+                live.check(&format!("seed {seed}: step {step} after {log:?}"));
             }
         },
     );

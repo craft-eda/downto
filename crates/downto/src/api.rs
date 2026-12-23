@@ -750,9 +750,11 @@ impl Session {
         crate::validate::lowered(&self.db, self.project, bundled)
     }
 
-    /// The diagnostics of [`Session::eval`] without the bundled units whose
-    /// span lies in the host file `id`, in the same order and mode; none
-    /// for an unknown file. Each unit's diagnostics and each file's are
+    /// The diagnostics that the units of the host file `id` raise: those
+    /// [`Session::eval`] without the bundled units lists with the file's
+    /// path, in the same order and mode; none for an unknown file. A range
+    /// can lie in another file, as for a subprogram declaration of a
+    /// package whose body, in this file, lacks its body; the span names it. Each unit's diagnostics and each file's are
     /// memoised, so a file whose units an edit left unchanged costs a cache
     /// hit. Other files are read only along the dependencies of the
     /// file's units, unless a unit of the file lies on a circular dependency

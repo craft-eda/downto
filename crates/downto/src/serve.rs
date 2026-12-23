@@ -70,12 +70,45 @@ impl Default for Config {
 }
 
 /// The `file` URI of an absolute path. Bytes other than ASCII letters,
-/// digits, `-`, `.`, `_`, `~` and `/` are percent-encoded.
+/// digits, `-`, `.`, `_`, `~` and `/` are percent-encoded. A Windows path
+/// with a drive letter, `C:\x` or its verbatim form `\\?\C:\x`, becomes
+/// `file:///C:/x`, its separators slashes; a UNC path, `\\server\share\x`
+/// or `\\?\UNC\server\share\x`, becomes `file://server/share/x`.
 pub fn file_uri(path: &str) -> String {
     let mut uri = String::from("file://");
+    let windows = if let Some(rest) = path
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| path.strip_prefix(r"\\?\"))
+        .or_else(|| path.strip_prefix(r"\\"))
+    {
+        Some(rest)
+    } else {
+        let b = path.as_bytes();
+        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\')
+            .then_some(path)
+    };
+    let path = match windows {
+        Some(rest) => {
+            let rest = rest.replace('\\', "/");
+            let b = rest.as_bytes();
+            if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+                // The drive letter and its colon, as clients write them.
+                uri.push('/');
+                uri.push_str(&rest[..2]);
+                return encode(uri, &rest[2..]);
+            }
+            // A UNC path: its server is the authority.
+            return encode(uri, &rest);
+        }
+        None => path,
+    };
     if !path.starts_with('/') {
         uri.push('/');
     }
+    encode(uri, path)
+}
+
+fn encode(mut uri: String, path: &str) -> String {
     for &b in path.as_bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
             uri.push(b as char);
@@ -86,15 +119,19 @@ pub fn file_uri(path: &str) -> String {
     uri
 }
 
-/// The path of a `file` URI without an authority, percent-decoded, or
-/// `None` for any other URI or an encoding that is not UTF-8.
+/// The path of a `file` URI, percent-decoded: `//server/share/x` for one
+/// with the authority `server` other than `localhost`, the UNC path in
+/// slashes. `None` for any other URI or an encoding that is not UTF-8.
 pub fn uri_path(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let mut bytes = Vec::with_capacity(rest.len() + 2);
     if !rest.starts_with('/') {
-        return None;
+        if !rest.contains('/') {
+            return None;
+        }
+        bytes.extend(b"//");
     }
-    let mut bytes = Vec::with_capacity(rest.len());
     let mut it = rest.bytes();
     while let Some(b) = it.next() {
         if b == b'%' {
@@ -160,7 +197,7 @@ pub enum Flow {
 pub struct Work {
     /// Files whose diagnostics were taken from the session.
     pub checked: usize,
-    /// Files whose diagnostics were rendered as protocol values.
+    /// Documents whose diagnostics were rendered as protocol values.
     pub rendered: usize,
     /// Diagnostics rendered.
     pub diagnostics: usize,
@@ -169,9 +206,11 @@ pub struct Work {
 /// The state of one language server session.
 pub struct Server {
     session: api::Session,
+    /// The files of the session by id, in the order they joined it.
     files: BTreeMap<FileId, File>,
-    keys: HashMap<String, FileId>,
-    free: Vec<FileId>,
+    /// The files of each path: more than one when the command line names a
+    /// file in several libraries.
+    keys: HashMap<String, Vec<FileId>>,
     next: u32,
     /// `initializationOptions.libraries`: libraries of buffers outside the
     /// project by exact URI.
@@ -189,13 +228,18 @@ pub struct Server {
     /// Check every file at the next publication: at the first, and after a
     /// file joined or left the project.
     full: bool,
-    /// The units and uses of each file at the last publication.
+    /// The units and uses of each file as its last analysis found them.
     links: HashMap<FileId, Arc<api::FileLinks>>,
     /// The files holding units of each group, and those using units of it.
     owners: HashMap<Group, BTreeSet<FileId>>,
     users: HashMap<Group, BTreeSet<FileId>>,
-    /// The diagnostics each file had when last checked, rendered.
-    checked: HashMap<FileId, (Arc<Vec<Diagnostic>>, Value)>,
+    /// The diagnostics the units of each file raised when last checked, and
+    /// the files their ranges lie in.
+    origins: HashMap<FileId, (Arc<Vec<Diagnostic>>, BTreeSet<FileId>)>,
+    /// The files whose units raised diagnostics in each file.
+    sources: HashMap<FileId, BTreeSet<FileId>>,
+    /// The diagnostics of each URI, rendered.
+    rendered: HashMap<String, Value>,
     /// The open buffers.
     open: BTreeSet<FileId>,
     work: Work,
@@ -241,7 +285,6 @@ impl Server {
             session,
             files: BTreeMap::new(),
             keys: HashMap::new(),
-            free: Vec::new(),
             next: 0,
             libraries: Value::Null,
             related: false,
@@ -256,7 +299,9 @@ impl Server {
             links: HashMap::new(),
             owners: HashMap::new(),
             users: HashMap::new(),
-            checked: HashMap::new(),
+            origins: HashMap::new(),
+            sources: HashMap::new(),
+            rendered: HashMap::new(),
             open: BTreeSet::new(),
             work: Work::default(),
         };
@@ -269,8 +314,9 @@ impl Server {
             server
                 .session
                 .set_file_stable(id, &f.path, &f.library, text.clone());
-            // A file named in two libraries: a buffer overlays the first.
-            server.keys.entry(key.clone()).or_insert(id);
+            // A file named in several libraries is one document: a buffer
+            // overlays every copy, and its diagnostics go to one URI.
+            server.keys.entry(key.clone()).or_default().push(id);
             server.files.insert(
                 id,
                 File {
@@ -308,12 +354,11 @@ impl Server {
         self.dirty
     }
 
-    /// An id for a new file, below the ids of the bundled files, or `None`
-    /// when every such id is taken.
+    /// An id for a new file, after those of the files that joined before
+    /// it and below the ids of the bundled files, or `None` when every such
+    /// id is taken. Ids are not reused, so they order the files by when
+    /// they joined.
     fn fresh_id(&mut self) -> Option<FileId> {
-        if let Some(id) = self.free.pop() {
-            return Some(id);
-        }
         let id = FileId(self.next);
         if id >= api::FIRST_BUNDLED_FILE {
             return None;
@@ -404,7 +449,15 @@ impl Server {
             self.session.set_strict(strict);
         }
         self.incremental = options["sync"] == "incremental";
-        let sync = if self.incremental { 2 } else { 1 };
+        // Full sync keeps the plain kind of 0003, which an existing test
+        // asserts; incremental sync is advertised with its options, which
+        // ask for the `didSave` that returning a closed project file to its
+        // text on disk relies on.
+        let sync = if self.incremental {
+            json!({"openClose":true,"change":2,"save":{"includeText":false}})
+        } else {
+            json!(1)
+        };
         json!({"capabilities":{
             "textDocumentSync":sync,
             "positionEncoding":"utf-16",
@@ -449,12 +502,12 @@ impl Server {
         let version = i32::try_from(doc["version"].as_i64()?).ok()?;
         let text: Arc<str> = doc["text"].as_str()?.into();
         let key = key_of_uri(uri);
-        let id = match self.keys.get(&key) {
-            Some(&id) if self.files[&id].version.is_some() => return None,
-            Some(&id) => id,
+        let ids = match self.keys.get(&key) {
+            Some(ids) if self.files[&ids[0]].version.is_some() => return None,
+            Some(ids) => ids.clone(),
             None => {
                 let id = self.fresh_id()?;
-                self.keys.insert(key.clone(), id);
+                self.keys.insert(key.clone(), vec![id]);
                 self.files.insert(
                     id,
                     File {
@@ -470,15 +523,17 @@ impl Server {
                 );
                 // A file joins the project.
                 self.full = true;
-                id
+                vec![id]
             }
         };
-        let file = self.files.get_mut(&id)?;
-        file.uri = uri.to_owned();
-        file.version = Some(version);
-        self.open.insert(id);
         self.published.remove(uri);
-        self.set_text(id, text);
+        for id in ids {
+            let file = self.files.get_mut(&id)?;
+            file.uri = uri.to_owned();
+            file.version = Some(version);
+            self.open.insert(id);
+            self.set_text(id, text.clone());
+        }
         Some(())
     }
 
@@ -497,19 +552,20 @@ impl Server {
         self.dirty = true;
     }
 
-    fn open_file(&self, p: &Value) -> Option<FileId> {
+    /// The files of the open buffer a notification names.
+    fn open_files(&self, p: &Value) -> Option<Vec<FileId>> {
         let uri = p["textDocument"]["uri"].as_str()?;
-        let &id = self.keys.get(&key_of_uri(uri))?;
-        self.files[&id].version.is_some().then_some(id)
+        let ids = self.keys.get(&key_of_uri(uri))?;
+        self.files[&ids[0]].version.is_some().then(|| ids.clone())
     }
 
     /// Apply the changes of one notification in order, each to the text the
     /// previous one left. A notification with an older or equal version, or
     /// with any malformed change, changes nothing.
     fn change(&mut self, p: &Value) -> Option<()> {
-        let id = self.open_file(p)?;
+        let ids = self.open_files(p)?;
         let version = i32::try_from(p["textDocument"]["version"].as_i64()?).ok()?;
-        let file = &self.files[&id];
+        let file = &self.files[&ids[0]];
         if version <= file.version? {
             return None;
         }
@@ -543,21 +599,25 @@ impl Server {
             text = Some(edited);
             lines = None;
         }
-        self.files.get_mut(&id)?.version = Some(version);
-        if let Some(text) = text {
-            self.set_text(id, text.into());
+        let text: Option<Arc<str>> = text.map(Into::into);
+        for id in ids {
+            self.files.get_mut(&id)?.version = Some(version);
+            if let Some(text) = &text {
+                self.set_text(id, text.clone());
+            }
         }
         Some(())
     }
 
     fn save(&mut self, p: &Value) -> Option<()> {
-        let id = self.open_file(p)?;
-        let file = self.files.get_mut(&id)?;
-        if file.saved.is_some() {
-            file.saved = Some(match p["text"].as_str() {
-                Some(text) => text.into(),
-                None => file.text.clone(),
-            });
+        for id in self.open_files(p)? {
+            let file = self.files.get_mut(&id)?;
+            if file.saved.is_some() {
+                file.saved = Some(match p["text"].as_str() {
+                    Some(text) => text.into(),
+                    None => file.text.clone(),
+                });
+            }
         }
         Some(())
     }
@@ -566,40 +626,46 @@ impl Server {
     /// its diagnostics; any other file leaves the project and its
     /// diagnostics are cleared.
     fn close(&mut self, p: &Value, out: &mut dyn Write) -> io::Result<()> {
-        let Some(id) = self.open_file(p) else {
+        let Some(ids) = self.open_files(p) else {
             return Ok(());
         };
         let clear = |uri: &str| json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":uri,"diagnostics":[]}});
-        let Some(file) = self.files.get_mut(&id) else {
-            return Ok(());
-        };
-        let uri = std::mem::take(&mut file.uri);
-        file.version = None;
-        self.open.remove(&id);
-        match file.saved.clone() {
-            Some(saved) => {
-                file.uri = file_uri(&file.path);
-                let disk_uri = file.uri.clone();
-                self.published.remove(&uri);
-                if disk_uri != uri {
-                    send(out, &clear(&uri))?;
+        let mut cleared = Vec::new();
+        for id in ids {
+            let Some(file) = self.files.get_mut(&id) else {
+                continue;
+            };
+            let uri = std::mem::take(&mut file.uri);
+            file.version = None;
+            self.open.remove(&id);
+            self.published.remove(&uri);
+            self.rendered.remove(&uri);
+            match file.saved.clone() {
+                Some(saved) => {
+                    file.uri = file_uri(&file.path);
+                    let disk_uri = file.uri.clone();
+                    if disk_uri != uri {
+                        cleared.push(uri);
+                    }
+                    // Published again, whatever was published before.
+                    self.published.insert(disk_uri, Value::Null);
+                    self.set_text(id, saved);
                 }
-                // Published again, whatever was published before.
-                self.published.insert(disk_uri, Value::Null);
-                self.set_text(id, saved);
+                None => {
+                    let key = std::mem::take(&mut file.key);
+                    self.files.remove(&id);
+                    self.keys.remove(&key);
+                    self.session.remove_file(id);
+                    self.dirty = true;
+                    self.full = true;
+                    cleared.push(uri);
+                }
             }
-            None => {
-                let key = std::mem::take(&mut file.key);
-                self.files.remove(&id);
-                self.keys.remove(&key);
-                self.published.remove(&uri);
-                self.session.remove_file(id);
-                self.free.push(id);
-                self.dirty = true;
-                self.checked.remove(&id);
-                self.full = true;
-                send(out, &clear(&uri))?;
-            }
+        }
+        cleared.sort();
+        cleared.dedup();
+        for uri in cleared {
+            send(out, &clear(&uri))?;
         }
         Ok(())
     }
@@ -610,9 +676,15 @@ impl Server {
         json!({"start":{"line":sl,"character":sc},"end":{"line":el,"character":ec}})
     }
 
-    fn diagnostic(&self, file: &File, d: &Diagnostic) -> Value {
+    /// A diagnostic as the protocol has it, positioned in the file its
+    /// range lies in, as are its related sites.
+    fn diagnostic(&self, d: &Diagnostic) -> Value {
+        let range = match self.files.get(&d.span.source) {
+            Some(file) => self.range(file, &d.span.range),
+            None => Value::Null,
+        };
         let mut v = json!({
-            "range": self.range(file, &d.span.range),
+            "range": range,
             "severity": severity(d.severity),
             "source": "downto",
             "code": d.code,
@@ -635,8 +707,9 @@ impl Server {
         v
     }
 
-    /// Record the units and uses of a file.
+    /// Record the units and uses of a file as its analysis finds them now.
     fn link(&mut self, id: FileId) {
+        self.unlink(id);
         let Some(links) = self.session.file_links(id) else {
             return;
         };
@@ -668,10 +741,15 @@ impl Server {
     }
 
     /// The files whose diagnostics an edit of `edited` can change, those
-    /// included, after recording their new units and uses: every file that
-    /// holds a unit of an edited file's groups or uses one, and so on
-    /// through the groups of those files. `None` when an edited file's units
-    /// changed, which can change any file's diagnostics.
+    /// included: every file that holds a unit of an edited file's groups,
+    /// before or after the edit, or uses one, and so on through the groups
+    /// of those files, by the uses their last analysis found. `None` when an
+    /// edited file's units changed, which can change any file's diagnostics.
+    ///
+    /// Each file found is analysed again, so its links are recorded anew
+    /// afterwards: an edit elsewhere can change what its names denote, and
+    /// so which units it uses. A file not found was not analysed again and
+    /// keeps its links.
     fn affected(&mut self, edited: &[FileId]) -> Option<BTreeSet<FileId>> {
         for &id in edited {
             let new = self.session.file_links(id)?;
@@ -682,9 +760,12 @@ impl Server {
         let mut files: BTreeSet<FileId> = edited.iter().copied().collect();
         let mut queue: Vec<Group> = Vec::new();
         for &id in edited {
-            queue.extend(self.unlink(id));
-            self.link(id);
-            queue.extend(self.links[&id].groups.iter().cloned());
+            queue.extend(
+                self.links
+                    .get(&id)
+                    .into_iter()
+                    .flat_map(|l| l.groups.iter().cloned()),
+            );
         }
         let mut seen: std::collections::HashSet<Group> = queue.iter().cloned().collect();
         while let Some(g) = queue.pop() {
@@ -699,19 +780,25 @@ impl Server {
                 }
             }
         }
+        for &f in &files {
+            self.link(f);
+        }
         Some(files)
     }
 
     /// Analyse what a change awaiting analysis can affect and publish
-    /// diagnostics: for every open buffer, and for every other project file
-    /// whose diagnostics differ from those last published for it.
+    /// diagnostics: for the URI of every open buffer, and for every other
+    /// URI whose diagnostics differ from those last published for it.
     ///
-    /// The files checked are the open buffers and those [`Server::affected`]
+    /// A URI gets the diagnostics whose range lies in a file it names,
+    /// whichever file's unit raised them, in the order of `downto eval`. The
+    /// files checked are the open buffers and those [`Server::affected`]
     /// names for the files edited since the last publication, or every file
     /// at the first publication, after a file joined or left the project,
-    /// and when the units of an edited file changed. A checked file is
-    /// rendered again when its diagnostics changed or it is affected, since
-    /// related information names positions in the files it depends on.
+    /// and when the units of an edited file changed. A URI is rendered again
+    /// when a file it names is affected or a checked file's diagnostics in
+    /// it changed, since related information names positions in the files
+    /// a file depends on.
     pub fn publish(&mut self, out: &mut dyn Write) -> io::Result<()> {
         if !self.dirty {
             return Ok(());
@@ -726,7 +813,7 @@ impl Server {
             false => self.affected(&edited),
             true => None,
         };
-        let (check, affected): (Vec<FileId>, BTreeSet<FileId>) = match affected {
+        let (check, mut render): (Vec<FileId>, BTreeSet<FileId>) = match affected {
             Some(affected) => (
                 affected
                     .iter()
@@ -742,51 +829,71 @@ impl Server {
                 self.links.clear();
                 self.owners.clear();
                 self.users.clear();
+                self.rendered.clear();
                 let all: Vec<FileId> = self.files.keys().copied().collect();
                 for &id in &all {
                     self.link(id);
                 }
+                // Forget what files that left the project raised.
+                let gone: Vec<FileId> = self
+                    .origins
+                    .keys()
+                    .filter(|id| !self.files.contains_key(id))
+                    .copied()
+                    .collect();
+                for id in gone {
+                    self.forget(id);
+                }
                 // Every file is rendered again: one that left the project or
                 // changed its URI may be named by any.
-                let rendered = all.iter().copied().collect();
-                (all, rendered)
+                let render = all.iter().copied().collect();
+                (all, render)
             }
         };
         for &id in &check {
             let diagnostics = self.session.file_diagnostics(id);
             self.work.checked += 1;
-            let same = self
-                .checked
+            if self
+                .origins
                 .get(&id)
-                .is_some_and(|(old, _)| Arc::ptr_eq(old, &diagnostics) || **old == *diagnostics);
-            if same && !affected.contains(&id) {
+                .is_some_and(|(old, _)| Arc::ptr_eq(old, &diagnostics) || **old == *diagnostics)
+            {
                 continue;
             }
-            let file = &self.files[&id];
-            let rendered: Vec<Value> = diagnostics
+            let targets: BTreeSet<FileId> = diagnostics
                 .iter()
-                .map(|d| self.diagnostic(file, d))
+                .map(|d| d.span.source)
+                .filter(|t| self.files.contains_key(t))
                 .collect();
-            self.work.rendered += 1;
-            self.work.diagnostics += rendered.len();
-            self.checked
-                .insert(id, (diagnostics, Value::Array(rendered)));
+            render.extend(self.forget(id));
+            render.extend(targets.iter().copied());
+            for &t in &targets {
+                self.sources.entry(t).or_default().insert(id);
+            }
+            self.origins.insert(id, (diagnostics, targets));
         }
-        let mut order: Vec<(&str, FileId)> = check
-            .iter()
-            .map(|id| (self.files[id].uri.as_str(), *id))
-            .collect();
-        order.sort();
+        // The URIs to publish, each with the files it names.
+        let mut uris: BTreeMap<String, Vec<FileId>> = BTreeMap::new();
+        for &id in render.iter().chain(&self.open) {
+            if let Some(file) = self.files.get(&id) {
+                uris.entry(file.uri.clone()).or_default().push(id);
+            }
+        }
         let mut sent = Vec::new();
-        for (uri, id) in order {
-            let file = &self.files[&id];
-            let diagnostics = self.checked[&id].1.clone();
+        for (uri, mut ids) in uris {
+            ids.sort();
+            ids.dedup();
+            if ids.iter().any(|id| render.contains(id)) || !self.rendered.contains_key(&uri) {
+                let value = self.render_uri(&ids);
+                self.rendered.insert(uri.clone(), value);
+            }
+            let diagnostics = self.rendered[&uri].clone();
             let mut params = json!({"uri":uri,"diagnostics":diagnostics});
-            match file.version {
+            match ids.iter().find_map(|id| self.files[id].version) {
                 Some(version) => params["version"] = json!(version),
                 None => {
                     let empty = Value::Array(Vec::new());
-                    if *self.published.get(uri).unwrap_or(&empty) == params["diagnostics"] {
+                    if *self.published.get(&uri).unwrap_or(&empty) == params["diagnostics"] {
                         continue;
                     }
                 }
@@ -795,24 +902,71 @@ impl Server {
                 out,
                 &json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":params}),
             )?;
-            sent.push((uri.to_owned(), params["diagnostics"].take()));
+            sent.push((uri, params["diagnostics"].take()));
         }
         self.published.extend(sent);
         Ok(())
     }
 
+    /// Drop what a file's units raised, returning the files it lay in.
+    fn forget(&mut self, id: FileId) -> BTreeSet<FileId> {
+        let Some((_, targets)) = self.origins.remove(&id) else {
+            return BTreeSet::new();
+        };
+        for t in &targets {
+            if let Some(set) = self.sources.get_mut(t) {
+                set.remove(&id);
+            }
+        }
+        targets
+    }
+
+    /// The diagnostics whose range lies in one of `ids`, the files of one
+    /// URI, rendered in the order `downto eval` prints them: by position,
+    /// code and message, then by the path of the file whose unit raised
+    /// them, without duplicates of one file.
+    fn render_uri(&mut self, ids: &[FileId]) -> Value {
+        let mut list: Vec<(&str, &Diagnostic)> = Vec::new();
+        for id in ids {
+            for origin in self.sources.get(id).into_iter().flatten() {
+                let (Some((diagnostics, _)), Some(file)) =
+                    (self.origins.get(origin), self.files.get(origin))
+                else {
+                    continue;
+                };
+                for d in diagnostics.iter().filter(|d| d.span.source == *id) {
+                    list.push((file.path.as_str(), d));
+                }
+            }
+        }
+        list.sort_by(|(pa, a), (pb, b)| {
+            (a.span.range.start, a.span.range.end, a.code, &a.message, pa).cmp(&(
+                b.span.range.start,
+                b.span.range.end,
+                b.code,
+                &b.message,
+                pb,
+            ))
+        });
+        list.dedup();
+        let rendered: Vec<Value> = list.iter().map(|(_, d)| self.diagnostic(d)).collect();
+        self.work.rendered += 1;
+        self.work.diagnostics += rendered.len();
+        Value::Array(rendered)
+    }
+
     fn definition(&self, p: &Value) -> Option<Value> {
         let uri = p["textDocument"]["uri"].as_str()?;
         let (line, character) = position(&p["position"])?;
-        let Some(file) = self
+        let Some(&id) = self
             .keys
             .get(&key_of_uri(uri))
-            .and_then(|id| self.files.get(id))
-            .filter(|f| f.version.is_some())
+            .and_then(|ids| ids.first())
+            .filter(|id| self.files[id].version.is_some())
         else {
             return Some(Value::Null);
         };
-        let id = self.keys[&file.key];
+        let file = &self.files[&id];
         let target = file
             .lines
             .exact_offset(&file.text, line, character)

@@ -413,8 +413,10 @@ pub struct FileLinks {
     /// secondary unit belongs to its primary unit's group.
     pub groups: Vec<Group>,
     /// The groups whose units the file's units use: through their context,
-    /// as the entity of an architecture and the like, by binding, or by
-    /// name. Sorted, without the file's own groups.
+    /// as the entity of an architecture and the like, or by name. Sorted,
+    /// without the file's own groups. The target of a configuration or an
+    /// instantiation and the entity of a bound architecture are among the
+    /// index's dependencies, so they need no entry of their own.
     pub uses: Vec<Group>,
 }
 
@@ -450,9 +452,6 @@ pub fn file_links_query(db: &dyn Db, project: Project, file: SourceFile) -> Arc<
                 out.uses.push(group(id));
             }
         }
-        out.uses.extend(context.target.iter().map(group));
-        out.uses
-            .extend(context.binds.iter().map(|(id, _)| group(id)));
         for &v in unit_links_query(db, project, file, s.ast).iter() {
             if let Some(stub) = file_units(db, v.file).get(v.ast) {
                 out.uses.push(group_of_stub(&v.file.library(db), stub));

@@ -286,3 +286,5 @@ DT-01	framing_limits_and_errors
 DT-06	an_edit_reanalyses_only_its_own_units
 DT-01	file_diagnostics_equal_batch_eval
 DT-01	queued_changes_to_several_files_are_analysed_once
+DT-01	published_diagnostics_follow_name_resolution_shifts
+DT-01	windows_paths_have_file_uris

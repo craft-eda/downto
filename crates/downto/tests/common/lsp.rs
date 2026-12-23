@@ -156,6 +156,9 @@ pub struct Client {
     pub open: BTreeSet<String>,
     pub versions: BTreeMap<String, i32>,
     pub init: Value,
+    /// The parts opened and not closed since, in the order they were
+    /// first opened; those outside the project joined it in this order.
+    pub joined: Vec<String>,
 }
 
 impl Client {
@@ -177,6 +180,9 @@ impl Client {
     pub fn open(&mut self, part: &str, text: &str) {
         self.versions.insert(part.to_owned(), 1);
         self.open.insert(part.to_owned());
+        if !self.joined.iter().any(|p| p == part) {
+            self.joined.push(part.to_owned());
+        }
         self.texts.insert(part.to_owned(), text.to_owned());
         self.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri(part),"languageId":"vhdl","version":1,"text":text}}}));
     }
@@ -214,6 +220,7 @@ impl Client {
             self.texts.insert(part.to_owned(), saved.clone());
         } else {
             self.texts.remove(part);
+            self.joined.retain(|p| p != part);
         }
         self.send(
             json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri(part)}}}),
@@ -403,15 +410,17 @@ pub fn render(msg: &Value, out: &mut String, published: &mut BTreeMap<String, Ve
         for d in &list {
             let line = diagnostic_line(d);
             out.push_str(&format!("  {line}\n"));
+            lines.push(line);
             for note in d["relatedInformation"].as_array().into_iter().flatten() {
-                out.push_str(&format!(
-                    "    note {} {} {}\n",
+                let note = format!(
+                    "note {} {} {}",
                     part_of(note["location"]["uri"].as_str().unwrap_or("?")),
                     range(&note["location"]["range"]),
                     note["message"].as_str().unwrap_or("?")
-                ));
+                );
+                out.push_str(&format!("    {note}\n"));
+                lines.push(note);
             }
-            lines.push(line);
         }
         published.insert(part, lines);
     } else if msg.get("method").is_none() && msg.get("id").is_some() {
@@ -447,41 +456,78 @@ pub fn batch(opts: &Options, client: &Client) -> BTreeMap<String, Vec<String>> {
         .collect();
     session.set_external_libraries(&external);
     let libraries = &client.init["initializationOptions"]["libraries"];
-    let mut parts = Vec::new();
-    let project: BTreeMap<&str, &str> = opts
+    let related = client.init["capabilities"]["textDocument"]["publishDiagnostics"]["relatedInformation"]
+        == true;
+    // The files in the order the server holds them: the project's as the
+    // command line names them, a file named twice once in each library, then
+    // the other open buffers as they joined, named by their URIs.
+    let mut files: Vec<(String, String, String)> = opts
         .project
         .iter()
-        .map(|(p, l)| (p.as_str(), l.as_str()))
+        .map(|(part, lib)| (part.clone(), format!("{ROOT}{part}"), lib.clone()))
         .collect();
-    for (part, text) in &client.texts {
-        let library = match project.get(part.as_str()) {
-            Some(lib) => lib.to_string(),
-            None => libraries[uri(part)]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("work")
-                .to_owned(),
-        };
+    let project: BTreeSet<&str> = opts.project.iter().map(|(p, _)| p.as_str()).collect();
+    for part in client
+        .joined
+        .iter()
+        .filter(|p| !project.contains(p.as_str()))
+    {
+        let library = libraries[uri(part)]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("work")
+            .to_owned();
+        files.push((part.clone(), uri(part), library));
+    }
+    for (i, (part, path, library)) in files.iter().enumerate() {
         session.set_file(
-            downto::SourceId(parts.len() as u32),
-            part,
-            &library,
-            text.as_str(),
+            downto::SourceId(i as u32),
+            path,
+            library,
+            client.texts[part].as_str(),
         );
-        parts.push(part.clone());
     }
     let report = session.eval(false);
-    let mut out: BTreeMap<String, Vec<String>> =
-        parts.iter().map(|p| (p.clone(), vec![])).collect();
-    for (_, d) in &report.exprs.types.diagnostics {
-        let part = &parts[d.span.source.0 as usize];
+    let at = |span: &downto::Span| {
+        let part = &files.get(span.source.0 as usize)?.0;
         let text = &client.texts[part];
-        let (sl, sc) = position(text, d.span.range.start);
-        let (el, ec) = position(text, d.span.range.end);
-        out.get_mut(part).unwrap().push(format!(
-            "{sl}:{sc}-{el}:{ec} {} {} {}",
-            d.severity, d.code, d.message
-        ));
+        let (sl, sc) = position(text, span.range.start);
+        let (el, ec) = position(text, span.range.end);
+        Some((part.clone(), format!("{sl}:{sc}-{el}:{ec}")))
+    };
+    // Each part gets the diagnostics whose range lies in it, those of every
+    // library it is named in, in the order `downto eval` prints them: that
+    // of the report, sorted by range, code and message.
+    let mut diagnostics: Vec<&api::Diagnostic> = report
+        .exprs
+        .types
+        .diagnostics
+        .iter()
+        .map(|(_, d)| d)
+        .collect();
+    diagnostics.sort_by(|a, b| {
+        (a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
+            b.span.range.start,
+            b.span.range.end,
+            b.code,
+            &b.message,
+        ))
+    });
+    let mut out: BTreeMap<String, Vec<String>> =
+        files.iter().map(|f| (f.0.clone(), vec![])).collect();
+    for d in diagnostics {
+        let Some((part, range)) = at(&d.span) else {
+            continue;
+        };
+        let lines = out.get_mut(&part).unwrap();
+        lines.push(format!("{range} {} {} {}", d.severity, d.code, d.message));
+        if related {
+            for (span, note) in &d.related {
+                if let Some((site, range)) = at(span) {
+                    lines.push(format!("note {site} {range} {note}"));
+                }
+            }
+        }
     }
     out
 }
