@@ -441,6 +441,7 @@ pub(crate) fn instance_values_query(
             let d = DeclId(i as u32);
             match &ev.own {
                 Own::Lazy(slots) => match slots.get(i) {
+                    // The evaluator of an instance shares no value.
                     Some(Slot::Done(v)) => v.clone(),
                     _ if todo.contains(&d) => DeclVal::Deferred(Why::Cycle),
                     _ => DeclVal::None,

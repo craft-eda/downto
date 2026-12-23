@@ -277,6 +277,7 @@ impl<'a> Render<'a> {
                     .collect();
                 format!("({})", parts.join(", "))
             }
+            ResolutionInd::Unknown => "?".to_owned(),
         }
     }
 
@@ -284,7 +285,9 @@ impl<'a> Render<'a> {
     /// the base type when the mark is not the base type itself.
     fn subtype(&mut self, s: &Subtype, constraint: &str) -> String {
         let mut out = String::new();
-        if let Some(r) = &s.resolution {
+        if let Some(r) = &s.resolution
+            && *r != ResolutionInd::Unknown
+        {
             out.push_str(&self.resolution(r));
             out.push(' ');
         }

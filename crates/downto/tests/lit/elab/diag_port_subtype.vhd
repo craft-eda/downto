@@ -5,6 +5,8 @@
 -- direction does not matter. DT0436 marks each failing association. GHDL
 -- 6.1.0 rejects each bad_ instance kept alone and accepts the file without
 -- them; NVC 1.23.1 accepts every instance, which the text does not allow.
+-- Instances that share an unresolved actual through ports of mode out,
+-- inout, buffer or linkage are its sources, which DT0458 reports (6.4.2.3).
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   signal s07 : integer range 0 to 7
@@ -52,6 +54,12 @@
 -- CHECK-NEXT:     port i : in integer range 0 to 7
 -- CHECK-NEXT:     port o : out integer range 0 to 3
 -- CHECK-NEXT:     port b : inout integer range 0 to 7
+-- CHECK-NEXT: t.vhd:372..393: error[DT0458]: signal o5 is not resolved and has 2 sources: port o of instance bad_inout_wide and port o of instance bad_inout_narrow (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:956..958: note: a source
+-- CHECK-NEXT: t.vhd:1033..1035: note: a source
+-- CHECK-NEXT: t.vhd:413..433: error[DT0458]: signal b6 is not resolved and has 2 sources: port b of instance bad_in and port b of instance bad_out (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:821..823: note: a source
+-- CHECK-NEXT: t.vhd:890..892: note: a source
 -- CHECK-NEXT: t.vhd:801..805: error[DT0436]: the actual's subtype integer is incompatible with the subtype integer range 0 to 7 of in port i (LRM 14.3.5, 5.2.1) (in instance :top:bad_in)
 -- CHECK-NEXT: t.vhd:880..883: error[DT0436]: the subtype integer range 0 to 3 of out port o is incompatible with the actual's subtype integer range 1 to 2 (LRM 14.3.5, 5.2.1) (in instance :top:bad_out)
 -- CHECK-NEXT: t.vhd:965..967: error[DT0436]: the actual's subtype integer range 0 to 15 is incompatible with the subtype integer range 0 to 7 of inout port b (LRM 14.3.5, 5.2.1) (in instance :top:bad_inout_wide)

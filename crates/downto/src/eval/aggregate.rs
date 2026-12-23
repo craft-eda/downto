@@ -99,8 +99,8 @@ impl Ev<'_> {
     ) -> R<Value> {
         // Typing already reported this aggregate, one of its choices or an
         // association that names no element: it has no value.
-        if !self.cx.bad_aggregates.is_empty() {
-            let bad = |x: &ExprId| self.cx.bad_aggregates.contains(x);
+        if !self.cx.bad_aggregates().is_empty() {
+            let bad = |x: &ExprId| self.cx.bad_aggregates().contains(x);
             let choice_bad = list.iter().any(|a| {
                 a.choices.iter().flatten().any(|c| match c {
                     Choice::Expr(x) => bad(x),

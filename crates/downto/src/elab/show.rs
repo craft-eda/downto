@@ -105,7 +105,7 @@ impl<'a> Show<'a> {
 
     /// The index ranges of one array level: `(0 to 3, 7 downto 0)`, or
     /// `(<>)` per index left open.
-    fn group(&self, a: &crate::eval::subtype::ArraySub) -> String {
+    pub(super) fn group(&self, a: &crate::eval::subtype::ArraySub) -> String {
         let dims: Vec<String> = match &a.bounds {
             Some(b) => b
                 .iter()

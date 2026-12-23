@@ -196,7 +196,9 @@ impl Engine<'_> {
         for &(f, x) in &work {
             let formal = &formals[f];
             match &formal.kind {
-                DeclKind::InterfaceType => self.type_actual(x),
+                DeclKind::InterfaceType => {
+                    self.type_actual(x);
+                }
                 DeclKind::InterfacePackage { .. } => {
                     self.package_actual(Some(&container), formal, x)
                 }
@@ -266,15 +268,45 @@ impl Engine<'_> {
         }
     }
 
-    /// The actual of a generic type: a subtype indication (LRM 6.5.7.2).
-    pub(super) fn type_actual(&mut self, x: ExprId) {
-        let mark = match self.expr(x) {
+    /// The type mark of the actual `x` of a generic type: that of its
+    /// subtype indication, written with constraints as indexing or not.
+    pub(super) fn actual_mark(&self, x: ExprId) -> ExprId {
+        let mut mark = match self.expr(x) {
             Expr::Subtype(si) => si.mark,
             _ => x,
         };
+        let mut depth = 0;
+        while let Expr::Apply { prefix, .. } = self.expr(mark)
+            && depth < 64
+        {
+            mark = prefix;
+            depth += 1;
+        }
+        mark
+    }
+
+    /// Type the actual `x` of a generic type, a subtype indication (LRM
+    /// 6.5.7.2), and give the subtype it denotes.
+    pub(super) fn type_actual(&mut self, x: ExprId) -> Option<ty::Subtype> {
+        let top = match self.expr(x) {
+            Expr::Subtype(si) => si.mark,
+            _ => x,
+        };
+        // A type mark with constraints written as indexing:
+        // `bit_vector(1 downto 0)`, `t(open)(3 downto 0)`, `r(f(0 to 1))`.
+        let mut mark = top;
+        let mut applied = false;
+        let mut depth = 0;
+        while let Expr::Apply { prefix, .. } = self.expr(mark)
+            && depth < 64
+        {
+            applied = true;
+            mark = prefix;
+            depth += 1;
+        }
         let def = match self.res.get(&mark) {
             Some(Res::Def(d)) => d.clone(),
-            _ => return,
+            _ => return None,
         };
         let is_type = match &def {
             Def::Decl(k) => {
@@ -292,16 +324,33 @@ impl Engine<'_> {
             }
             _ => false,
         };
-        if is_type {
-            self.subtype(x);
-        } else {
+        if !is_type {
             let n = self.name_words(mark);
             self.issue(
                 code::GENERIC_ACTUAL,
                 mark,
                 format!("the actual of a generic type must denote a type or subtype, and {n} does not (LRM 6.5.7.2)"),
             );
+            return None;
         }
+        // The expressions of its constraint, typed here.
+        if applied {
+            let t = self.mark(mark);
+            if let Some(Ok((_, c))) = crate::hir::applied_constraint(&|e| self.expr(e), top) {
+                self.constraint(&c, t);
+            }
+        } else {
+            self.subtype(x);
+        }
+        // The subtype, checked by the rules of every subtype indication
+        // (LRM 6.3, DT0309).
+        let (sub, issues) = ty::type_actual(self.db, self.project, self.arena, x);
+        for i in issues {
+            if let ty::At::Expr(e) = i.at {
+                self.issue(i.code, e, i.message);
+            }
+        }
+        sub
     }
 
     /// The actual of a generic package: an instance of the formal's

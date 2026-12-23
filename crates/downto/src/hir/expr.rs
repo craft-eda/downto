@@ -493,3 +493,196 @@ impl SourceMap {
         self.stmt_of.get(&(start, end, kind)).copied()
     }
 }
+
+/// Why the groups after a type mark, in a subtype indication written as a
+/// name, form no constraint (LRM 5.3.2.1, 5.3.3): the expression at fault
+/// and the rule it breaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Malformed {
+    pub at: ExprId,
+    pub why: &'static str,
+}
+
+/// The type mark and the constraint of a subtype indication written as a
+/// name with parenthesised groups, as an actual of a generic type is
+/// parsed: `bit_vector(1 downto 0)`, `t(open)(3 downto 0)`, `r(f(0 to 1))`.
+/// Each group is read as the declaration grammar reads it (LRM 5.3.2.1,
+/// 5.3.3): a record constraint when its first element is a simple name
+/// followed by parenthesised groups, `(open)` for an open index, an index
+/// constraint otherwise, each later group the element constraint of the
+/// one before. None when `e` has no group; the first group that cannot be
+/// a constraint otherwise.
+pub fn applied_constraint(
+    expr: &dyn Fn(ExprId) -> Expr,
+    e: ExprId,
+) -> Option<Result<(ExprId, Constraint), Malformed>> {
+    let (mark, groups) = match apply_chain(expr, e) {
+        Ok(c) => c,
+        Err(m) => return Some(Err(m)),
+    };
+    if groups.is_empty() {
+        return None;
+    }
+    Some(groups_constraint(expr, &groups, 0).map(|c| (mark, c)))
+}
+
+/// The prefix of a chain of applications and its argument lists, innermost
+/// first.
+pub fn apply_groups(expr: &dyn Fn(ExprId) -> Expr, e: ExprId) -> Option<(ExprId, Vec<Vec<Assoc>>)> {
+    let (at, groups) = apply_chain(expr, e).ok()?;
+    Some((at, groups.into_iter().map(|(_, g)| g).collect()))
+}
+
+/// The prefix of a chain of applications and its applications with their
+/// argument lists, innermost first.
+#[allow(clippy::type_complexity)]
+fn apply_chain(
+    expr: &dyn Fn(ExprId) -> Expr,
+    e: ExprId,
+) -> Result<(ExprId, Vec<(ExprId, Vec<Assoc>)>), Malformed> {
+    let mut groups = Vec::new();
+    let mut at = e;
+    while let Expr::Apply { prefix, args } = expr(at) {
+        if groups.len() >= 64 {
+            return Err(Malformed {
+                at: e,
+                why: "it nests more than 64 constraints",
+            });
+        }
+        groups.push((at, args));
+        at = prefix;
+    }
+    groups.reverse();
+    Ok((at, groups))
+}
+
+/// The simple name and the groups of `e` when it has the form of a record
+/// element constraint, `f(0 to 1)` or `f(open)(3 downto 0)`: an argument
+/// list of such elements, first, is read as a record constraint, as the
+/// declaration grammar reads one (LRM 5.3.3).
+pub fn record_element(
+    expr: &dyn Fn(ExprId) -> Expr,
+    e: ExprId,
+) -> Option<(ExprId, Vec<Vec<Assoc>>)> {
+    match apply_groups(expr, e) {
+        Some((p, g)) if !g.is_empty() && matches!(expr(p), Expr::Name(_)) => Some((p, g)),
+        _ => None,
+    }
+}
+
+/// Whether the argument list `group` of a subtype indication written as a
+/// name is a record constraint: its first element is a record element
+/// constraint.
+pub fn is_record_group(expr: &dyn Fn(ExprId) -> Expr, group: &[Assoc]) -> bool {
+    matches!(
+        group.first(),
+        Some(Assoc { formal: None, actual: Actual::Expr(x) }) if record_element(expr, *x).is_some()
+    )
+}
+
+fn groups_constraint(
+    expr: &dyn Fn(ExprId) -> Expr,
+    groups: &[(ExprId, Vec<Assoc>)],
+    depth: u32,
+) -> Result<Constraint, Malformed> {
+    let Some(((app, first), rest)) = groups.split_first() else {
+        unreachable!("a constraint is read from at least one group");
+    };
+    let app = *app;
+    if depth > 64 {
+        return Err(Malformed {
+            at: app,
+            why: "it nests more than 64 constraints",
+        });
+    }
+    // The expression an association is reported at: its formal, its
+    // actual, or the application for `open`.
+    let at = |a: &Assoc| match (a.formal, &a.actual) {
+        (Some(f), _) => f,
+        (None, Actual::Expr(x) | Actual::Inertial(x)) => *x,
+        _ => app,
+    };
+    if is_record_group(expr, first) {
+        // A record constraint takes no element constraint after it.
+        if let Some((next, _)) = rest.first() {
+            return Err(Malformed {
+                at: *next,
+                why: "a record constraint takes no constraint after it",
+            });
+        }
+        let mut list = Vec::new();
+        for a in first {
+            let not_element = Malformed {
+                at: at(a),
+                why: "each element of a record constraint is a record element name with its constraint",
+            };
+            let Assoc {
+                formal: None,
+                actual: Actual::Expr(x),
+            } = a
+            else {
+                return Err(not_element);
+            };
+            let Ok((p, g)) = apply_chain(expr, *x) else {
+                return Err(not_element);
+            };
+            let Expr::Name(n) = expr(p) else {
+                return Err(not_element);
+            };
+            if g.is_empty() {
+                return Err(not_element);
+            }
+            list.push((Some(n), Some(groups_constraint(expr, &g, depth + 1)?)));
+        }
+        return Ok(Constraint::Record(list));
+    }
+    let index = match first.as_slice() {
+        [
+            Assoc {
+                formal: None,
+                actual: Actual::Open,
+            },
+        ] => None,
+        _ => {
+            let mut list = Vec::new();
+            for a in first {
+                match a {
+                    Assoc {
+                        formal: None,
+                        actual: Actual::Expr(x),
+                    } => list.push(*x),
+                    Assoc {
+                        formal: Some(f), ..
+                    } => {
+                        return Err(Malformed {
+                            at: *f,
+                            why: "an index constraint names no formal",
+                        });
+                    }
+                    Assoc {
+                        actual: Actual::Open,
+                        ..
+                    } => {
+                        return Err(Malformed {
+                            at: app,
+                            why: "open stands alone in its index constraint",
+                        });
+                    }
+                    a => {
+                        return Err(Malformed {
+                            at: at(a),
+                            why: "each element of an index constraint is a discrete range",
+                        });
+                    }
+                }
+            }
+            Some(list)
+        }
+    };
+    let element = if rest.is_empty() {
+        None
+    } else {
+        Some(Box::new(groups_constraint(expr, rest, depth + 1)?))
+    };
+    Ok(Constraint::Array { index, element })
+}
