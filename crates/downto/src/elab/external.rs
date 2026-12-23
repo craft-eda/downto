@@ -2521,10 +2521,13 @@ struct LibraryState {
 /// is elaborated, on an explicit stack of the parts waiting, and it is
 /// evaluated again (LRM 14.2 lets a body wait for what it depends on;
 /// 14.4.2.1 requires a body before a call). A read or call that elaboration
-/// does not make needs nothing. A part that needs a part still waiting for
-/// it closes a cycle: that read or call has no value, and the first read of
-/// a deferred constant or call on the cycle, from the part waiting, is
-/// reported when that part resumes.
+/// does not make needs nothing. A part that needs a part still in progress
+/// closes a cycle. A read of a deferred constant or a call of a body in
+/// progress is reported and has no value. A read of a declaration in
+/// progress sets aside the parts above the first part on the cycle that
+/// waits for a body; that part goes on with the read or call it waits for
+/// reported, and the parts set aside go on when they are needed again or
+/// once it is elaborated.
 pub(super) fn library_blocks(
     db: &dyn Db,
     project: Project,

@@ -267,6 +267,7 @@ DT-05	a_cycle_of_library_bodies_is_reported_once
 DT-05	a_declaration_read_on_a_cycle_waits_for_the_declaration
 DT-05	a_cycle_through_declarations_is_reported_once
 DT-06	library_on_demand_work_is_linear
+DT-03	library_parts_after_edits_match_a_fresh_elaboration
 DT-05	elab
 DT-03	static_rule_reports_are_not_repeated_by_evaluation
 DT-06	strict_mode_only_adds_diagnostics_on_the_lit_fixtures

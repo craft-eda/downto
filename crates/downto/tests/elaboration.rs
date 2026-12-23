@@ -1970,6 +1970,39 @@ fn a_cycle_through_declarations_is_reported_once() {
     }
 }
 
+/// Library packages elaborated on demand give, after each edit in one
+/// session, what a fresh session gives for the same text: cycles,
+/// untaken calls, guarded calls and orders of the source, one after the
+/// other.
+#[test]
+fn library_parts_after_edits_match_a_fresh_elaboration() {
+    let texts = [
+        library_three_cycle(["pa", "pb", "pc"], [0, 1, 2]),
+        library_guarded(0, "pa", "pb", true),
+        library_declaration_cycle("pa", "pb", false),
+        library_three_cycle(["pc", "pa", "pb"], [2, 0, 1]),
+        library_deferred_cycle("pa", "pb", "pc", true),
+        library_roles("pa", "pb", "pc", false),
+        library_guarded(3, "pb", "pa", false),
+        library_three_cycle(["pa", "pb", "pc"], [0, 1, 2]),
+    ];
+    let req = ElabRequest::new("work", "top");
+    let mut s = session(&[("t.vhd", "work", &texts[0])]);
+    for (i, text) in texts.iter().enumerate() {
+        s.set_file(SourceId(0), "t.vhd", "work", text.as_str());
+        let edited = s.elab(&req).expect("root");
+        let fresh = session(&[("t.vhd", "work", text)])
+            .elab(&req)
+            .expect("root");
+        assert_eq!(
+            downto::dump::elab(&edited),
+            downto::dump::elab(&fresh),
+            "{i}"
+        );
+        assert_eq!(diagnostics(&edited), diagnostics(&fresh), "{i}");
+    }
+}
+
 /// `n` library packages whose declarations form a chain through constants
 /// that read an external name, each reading the one before, and whose
 /// bodies form a chain the other way through deferred constants, each
