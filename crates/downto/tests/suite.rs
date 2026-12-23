@@ -39,6 +39,7 @@ modules!(
     lexer = "lexer.rs",
     lit = "lit.rs",
     lsp = "lsp.rs",
+    navigation = "navigation.rs",
     overload_guard = "overload_guard.rs",
     overloads = "overloads.rs",
     parser = "parser.rs",

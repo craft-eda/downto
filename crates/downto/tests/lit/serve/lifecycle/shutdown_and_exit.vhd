@@ -3,7 +3,7 @@
 -- After shutdown, requests are invalid and notifications are ignored.
 -- exit then ends the session with status 0.
 -- RUN: downto serve session | FileCheck %s
--- CHECK: reply "init" {"capabilities":{"definitionProvider":true,"positionEncoding":"utf-16","textDocumentSync":{"change":2,"openClose":true,"save":{"includeText":false}}}}
+-- CHECK: reply "init" {"capabilities":{"declarationProvider":true,"definitionProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"positionEncoding":"utf-16","referencesProvider":true,"textDocumentSync":{"change":2,"openClose":true,"save":{"includeText":false}},"workspaceSymbolProvider":true}}
 -- CHECK-NEXT: reply 1 null
 -- CHECK-NEXT: error 2 -32600 Invalid request
 -- CHECK-NEXT: status 0

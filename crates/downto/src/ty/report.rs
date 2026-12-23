@@ -725,6 +725,52 @@ fn shape(c: &ConstraintShape) -> String {
     }
 }
 
+/// The line [`report`] prints for the declaration `key`, as
+/// `kind lib.unit.name : type`, when it prints one: a declaration outside
+/// an instance that typing gives a type, a profile or another fact. For the
+/// language server's hover.
+pub fn decl_line(db: &dyn Db, project: Project, key: &DeclKey) -> Option<String> {
+    let arena = key.arena;
+    let table = super::arena::table(db, arena);
+    let d = table.find(key)?;
+    if table.key(d) != Some(key) {
+        return None;
+    }
+    let types: Arc<ArenaTypes> = arena_types(db, project, arena);
+    let t = types.decls.get(d.0 as usize)?;
+    if matches!(t, DeclTy::None) {
+        return None;
+    }
+    let mut r = Render::new(db, project, arena.unit());
+    let parts = r.parts(arena);
+    let (path, kind) = r.named(key);
+    let data = parts.data.get(d.0 as usize).cloned().unwrap_or_default();
+    let text = r.decl(&parts, &data, t, key);
+    Some(format!("{kind} {path} : {text}"))
+}
+
+/// The line [`report`] prints under a type for its `n`th predefined
+/// operation, as `implicit name [profile]`. For the language server's
+/// hover.
+pub fn implicit_line(db: &dyn Db, project: Project, ty: &Ty, n: u32) -> Option<String> {
+    // The operations of a universal type are named from STD.STANDARD,
+    // where its operands' and results' types are declared.
+    let unit = match ty {
+        Ty::Decl(k) => k.arena.unit(),
+        _ => super::lang_items_query(db, project)
+            .items
+            .values()
+            .next()?
+            .arena
+            .unit(),
+    };
+    let ops = implicit_ops(db, project, ty);
+    let op = ops.get(n as usize)?;
+    let mut r = Render::new(db, project, unit);
+    let sig = r.signature(&op.signature());
+    Some(format!("implicit {} {sig}", op.name))
+}
+
 /// The diagnostics of typing the declarations of one unit and its bodies,
 /// as [`report`] gives them, without the lines.
 pub fn unit_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<Diagnostic> {
