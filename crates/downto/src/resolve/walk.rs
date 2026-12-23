@@ -296,7 +296,19 @@ impl<'a> Walker<'a> {
             if rt.transparent && !self.is_record(RegionId(r as u32)) {
                 continue;
             }
-            for (name, list) in rt.sorted_names() {
+            // Only a name declared more than once can have a duplicate.
+            let mut several: Vec<_> = rt
+                .names
+                .iter()
+                .filter(|(_, list)| {
+                    list.iter()
+                        .filter(|i| matches!(i.def, ItemDef::Decl(_)))
+                        .nth(1)
+                        .is_some()
+                })
+                .collect();
+            several.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (name, list) in several {
                 let decls: Vec<DeclId> = list
                     .iter()
                     .filter_map(|i| match i.def {

@@ -178,9 +178,14 @@ impl SyntaxNode {
         })
     }
     pub fn descendants(&self) -> impl Iterator<Item = SyntaxNode> {
-        self.preorder().filter_map(|e| match e {
-            WalkEvent::Enter(SyntaxElement::Node(n)) => Some(n),
-            _ => None,
+        // Nodes alone in preorder, without views of the tokens between them.
+        let mut stack = vec![self.clone()];
+        std::iter::from_fn(move || {
+            let node = stack.pop()?;
+            let first = stack.len();
+            stack.extend(node.children());
+            stack[first..].reverse();
+            Some(node)
         })
     }
     /// All tokens in source order, including trivia and missing markers.
