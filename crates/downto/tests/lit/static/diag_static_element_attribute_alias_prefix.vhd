@@ -48,7 +48,7 @@
 -- CHECK-NEXT:   419..421 cg : global
 -- CHECK-NEXT:   alias a2 : global subtype global
 -- CHECK-NEXT:   437..439 cg : global
--- CHECK-NEXT:   alias a3 : global subtype global
+-- CHECK-NEXT:   alias a3 : global subtype local
 -- CHECK-NEXT:   460..470 cg(0 to 1) : global
 -- CHECK-NEXT:   460..462 cg : global
 -- CHECK-NEXT:   463..469 0 to 1 : local

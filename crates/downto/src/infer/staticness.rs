@@ -117,41 +117,92 @@ pub struct DeclStatic {
 /// its class and how far it is from fully constrained, as many levels deep
 /// as the array types nest. A level past the last, or of a subtype that is
 /// no array, is unknown. The levels are shared: an array type's levels are
-/// those of its element subtype behind one more, without a copy.
+/// those of its element subtype behind one more, and the levels an object
+/// or alias closes are those of its declared subtype with a [`Fill`] that
+/// closes the open ones as they are read, so neither copies the list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct Elements(Option<Arc<Level>>);
+pub struct Elements {
+    list: Option<Arc<Level>>,
+    fill: Fill,
+}
+
+/// How the open levels of [`Elements`] are closed: not at all, for a
+/// subtype; to at most a class, for an object whose initial value or actual
+/// constrains them; or by the levels of the object an alias denotes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+enum Fill {
+    #[default]
+    Open,
+    Floor(Static),
+    Object(Arc<Elements>),
+}
+
+thread_local! {
+    /// How many levels of [`Elements`] were built since the last
+    /// declaration was classified, noted as work for the scaling tests.
+    static LEVELS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// One level of [`Elements`].
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Level {
     first: (Static, Open),
     rest: Elements,
+    /// Whether this level or a deeper one is open.
+    open: bool,
 }
 
 impl Elements {
     /// The element subtype, outermost.
     fn first(&self) -> (Static, Open) {
-        match &self.0 {
+        let (class, open) = match &self.list {
             Some(l) => l.first,
-            None => (Static::Unknown, Open::Closed),
+            None => return (Static::Unknown, Open::Closed),
+        };
+        if open == Open::Closed {
+            return (class, open);
+        }
+        match &self.fill {
+            Fill::Open => (class, open),
+            Fill::Floor(s) => (class.min(*s), Open::Closed),
+            Fill::Object(o) => (class.min(o.first().0), Open::Closed),
         }
     }
 
     /// The element subtypes of the element subtype.
     fn inner(&self) -> Elements {
-        match &self.0 {
-            Some(l) => l.rest.clone(),
-            None => Elements::default(),
+        let Some(l) = &self.list else {
+            return Elements::default();
+        };
+        let rest = l.rest.clone();
+        if !rest.open() {
+            return rest;
         }
+        let fill = match &self.fill {
+            Fill::Open => Fill::Open,
+            Fill::Floor(s) => Fill::Floor(*s),
+            Fill::Object(o) => Fill::Object(Arc::new(o.inner())),
+        };
+        Elements { fill, ..rest }
+    }
+
+    /// Whether a level is open.
+    fn open(&self) -> bool {
+        self.fill == Fill::Open && self.list.as_ref().is_some_and(|l| l.open)
     }
 
     /// The element subtypes of an array whose element subtype is `first`,
     /// with the element subtypes `rest`.
     fn of(first: (Static, Open), rest: Elements) -> Elements {
-        if first == (Static::Unknown, Open::Closed) && rest.0.is_none() {
+        if first == (Static::Unknown, Open::Closed) && rest.list.is_none() {
             return Elements::default();
         }
-        Elements(Some(Arc::new(Level { first, rest })))
+        LEVELS_BUILT.with(|n| n.set(n.get() + 1));
+        let open = first.1 != Open::Closed || rest.open();
+        Elements {
+            list: Some(Arc::new(Level { first, rest, open })),
+            fill: Fill::Open,
+        }
     }
 
     /// The element subtypes of an object whose declared subtype has these:
@@ -159,16 +210,7 @@ impl Elements {
     /// its declaration leaves open taking its constraints from `other`, as
     /// the initial value or actual gives them (LRM 5.3.2.2, 16.2.3).
     fn of_object(&self, other: Static) -> Elements {
-        let Some(l) = &self.0 else {
-            return Elements::default();
-        };
-        let (class, open) = l.first;
-        let first = if open == Open::Closed {
-            (class, open)
-        } else {
-            (class.min(other), Open::Closed)
-        };
-        Elements::of(first, l.rest.of_object(other))
+        self.closed_by(Fill::Floor(other))
     }
 
     /// The element subtypes of an alias whose subtype indication gives
@@ -176,16 +218,18 @@ impl Elements {
     /// the indication leaves open takes its index ranges from the object
     /// (LRM 6.6.2), and is as static as both.
     fn of_alias(&self, object: &Elements) -> Elements {
-        let Some(l) = &self.0 else {
-            return Elements::default();
-        };
-        let (class, open) = l.first;
-        let first = if open == Open::Closed {
-            (class, open)
-        } else {
-            (class.min(object.first().0), Open::Closed)
-        };
-        Elements::of(first, l.rest.of_alias(&object.inner()))
+        self.closed_by(Fill::Object(Arc::new(object.clone())))
+    }
+
+    /// These levels with the open ones closed by `fill`, sharing the list.
+    fn closed_by(&self, fill: Fill) -> Elements {
+        if !self.open() {
+            return self.clone();
+        }
+        Elements {
+            list: self.list.clone(),
+            fill,
+        }
     }
 }
 
@@ -1072,15 +1116,33 @@ impl<'a> Stat<'a> {
         Some(k)
     }
 
-    /// The class of the subtype of the object a name denotes, fully
-    /// constrained, with its element subtypes: of an object declaration or
-    /// alias as classified; of a slice, the element subtypes of its prefix
-    /// with the index range of its discrete range; of an indexed name, the
-    /// element subtype of its prefix; of a record element, the subtype its
-    /// element declaration gives where that is fully constrained, otherwise
-    /// constrained as the record object is (LRM 5.3.2.2, 8.4, 8.5, 6.6.2).
-    fn object_shape(&mut self, e: ExprId) -> (Static, Elements) {
-        let unknown = (Static::Unknown, Elements::default());
+    /// The subtype of the object a name denotes, fully constrained, as far
+    /// as it can be followed: its class, its element subtypes and its class
+    /// as an attribute prefix. Each form of name has its own rule, and a
+    /// form or level that cannot be followed is `unknown`, never a lower
+    /// class (decision 0041):
+    /// - an object, alias, generic, port or parameter: as its declaration
+    ///   is classified;
+    /// - a slice: the index range of its discrete range and the element
+    ///   subtypes of its prefix (LRM 8.5);
+    /// - an indexed name: the element subtype of its prefix (LRM 8.4);
+    /// - a record element: the subtype its element declaration gives where
+    ///   that is fully constrained, otherwise that subtype with the element
+    ///   constraint the record constraint of the declaration of the record
+    ///   object gives it, or locally static in a locally static record
+    ///   object (LRM 5.3.3, 8.3);
+    /// - a dereference, an external name, an attribute name or another
+    ///   name: `unknown`.
+    fn object_shape(&mut self, e: ExprId) -> (Static, Elements, Static) {
+        let unknown = (Static::Unknown, Elements::default(), Static::Unknown);
+        let known = |c: Static, els: Elements| {
+            let p = match c {
+                Static::Unknown => Static::Unknown,
+                Static::Local => Static::Local,
+                _ => Static::Global,
+            };
+            (c, els, p)
+        };
         if self.record_element(e) {
             let Expr::Selected { prefix, .. } = self.src.expr(e).clone() else {
                 return unknown;
@@ -1090,10 +1152,26 @@ impl<'a> Stat<'a> {
             };
             let field = self.decl(&k);
             if field.open == Open::Closed {
-                return (field.subtype, field.elements);
+                return known(field.subtype, field.elements);
             }
-            let (record, _) = self.object_shape(prefix);
-            return (field.subtype.min(record), field.elements.of_object(record));
+            let c = match self.record_constraint(prefix, &k.name) {
+                Some(c) if closes(&c, field.open) == Open::Closed => c,
+                // Without a record constraint to follow, a locally static
+                // record object, as a constant constrained by a locally
+                // static initial value, has locally static element
+                // subtypes; another is not followed.
+                _ => {
+                    return match self.object_shape(prefix).0 {
+                        Static::Local => {
+                            known(field.subtype, field.elements.of_object(Static::Local))
+                        }
+                        _ => unknown,
+                    };
+                }
+            };
+            let class = self.constraint(&c, field.subtype);
+            let elements = self.constrain_elements(&c, field.elements);
+            return known(class, elements);
         }
         match self.src.expr(e).clone() {
             Expr::Apply { prefix, args } => {
@@ -1101,31 +1179,58 @@ impl<'a> Stat<'a> {
                     Fact::Typed(t) => Some(t.via.clone()),
                     _ => None,
                 };
-                let (class, elements) = self.object_shape(prefix);
+                let (_, elements, _) = self.object_shape(prefix);
                 match via {
                     Some(Via::Slice) => {
-                        let mut c = class;
+                        let mut c = elements.first().0;
                         for r in args.iter().filter_map(|a| actual(&a.actual)) {
                             c = c.min(self.range(r));
                         }
-                        (c, elements)
+                        known(c, elements)
                     }
-                    Some(Via::Index) => (elements.first().0, elements.inner()),
+                    Some(Via::Index) => known(elements.first().0, elements.inner()),
                     _ => unknown,
                 }
             }
-            Expr::Name(_) | Expr::Selected { .. } => match self.res_decl(e) {
+            Expr::Name(_) | Expr::Selected { all: false, .. } => match self.res_decl(e) {
                 Some(k) => {
                     let d = self.decl(&k);
                     if d.cyclic {
                         return unknown;
                     }
-                    (d.subtype, d.elements)
+                    (d.subtype, d.elements, d.prefix)
                 }
                 None => unknown,
             },
             _ => unknown,
         }
+    }
+
+    /// The element constraint that the record constraint in the subtype
+    /// indication of the declaration of record object `p`, of this arena,
+    /// gives its element `name`; None where there is none or it cannot be
+    /// read.
+    fn record_constraint(&mut self, p: ExprId, name: &crate::base::Name) -> Option<Constraint> {
+        if self.inst.is_some() || !matches!(self.src.expr(p), Expr::Name(_)) {
+            return None;
+        }
+        let k = self.res_decl(p)?;
+        if k.arena != self.arena || k.instance.is_some() {
+            return None;
+        }
+        let d = self.table.find(&k)?;
+        let DeclData::Object { subtype, .. } = self.src.decl(d).clone() else {
+            return None;
+        };
+        let Expr::Subtype(si) = self.src.expr(subtype).clone() else {
+            return None;
+        };
+        let Some(Constraint::Record(list)) = &si.constraint else {
+            return None;
+        };
+        list.iter()
+            .find(|(n, _)| n.as_ref() == Some(name))
+            .and_then(|(_, c)| c.clone())
     }
 
     /// The base type `base` as a subtype (LRM 5.1): a scalar, access or
@@ -1591,6 +1696,8 @@ impl<'a> Stat<'a> {
         }
         self.db.note_steps("static declaration", 1);
         let mut s = self.compute_decl(d);
+        let built = LEVELS_BUILT.with(|n| n.replace(0));
+        self.db.note_steps("static element level", built);
         // Only a declaration of unknown class can be defined through a
         // cycle, as every declaration on one is of unknown class.
         if s.subtype == Static::Unknown && self.cyclic(d) {
@@ -1884,7 +1991,7 @@ impl<'a> Stat<'a> {
                     // The subtype of the aliased object, which also gives
                     // the index ranges a subtype indication leaves open,
                     // at each level of element subtypes (LRM 6.6.2).
-                    let (own, own_elements) = self.object_shape(*target);
+                    let (own, own_elements, own_prefix) = self.object_shape(*target);
                     let (seen, elements) = match subtype {
                         Some(s) => {
                             let s = self.subtype_shape(*s);
@@ -1895,6 +2002,15 @@ impl<'a> Stat<'a> {
                             (c, s.elements.of_alias(&own_elements))
                         }
                         None => (own, own_elements),
+                    };
+                    // A subtype that cannot be followed leaves the class as a
+                    // prefix to the object: unknown unless the object is known
+                    // not to be locally static, as a port of a subtype that
+                    // is not fully constrained is (LRM 9.4.3).
+                    let prefix = match (seen, own_prefix) {
+                        (Static::Unknown, Static::Local) => unknown,
+                        (Static::Unknown, p) => p,
+                        (s, _) => object(s),
                     };
                     let target = self.expr(*target);
                     let value = if target < Static::Global || seen == Static::Local {
@@ -1909,7 +2025,7 @@ impl<'a> Stat<'a> {
                         value,
                         subtype: seen,
                         open: Open::Closed,
-                        prefix: object(seen),
+                        prefix,
                         elements,
                     }
                 }
