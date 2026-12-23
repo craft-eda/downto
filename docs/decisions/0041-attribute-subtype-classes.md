@@ -18,7 +18,8 @@ Decision:
   - an indexed name, and an element of an element: the element subtype of its prefix (LRM 8.4);
   - a slice of a slice: the same rule applied twice;
   - a record element: the subtype of its element declaration where that is fully constrained; otherwise that subtype with the element constraint the record constraint of the record object's declaration gives it, or locally static in a locally static record object (LRM 5.3.3, 8.3); otherwise `unknown`;
-  - a dereference, an external name, an attribute name, and a function call (not an object name): `unknown`;
+  - an external name: the subtype its subtype indication gives where that is fully constrained (LRM 8.7), `unknown` otherwise;
+  - a dereference, an attribute name, and a function call (not an object name): `unknown`;
   - when the subtype cannot be followed, the alias's class as an attribute prefix is that of the object where it is known not to be locally static, as for a port of a subtype that is not fully constrained (LRM 9.4.3), and `unknown` otherwise.
 - As an attribute prefix, only a declared object or alias name and an attribute name are followed; a slice, indexed name, record element or other name is `unknown`, as before.
 - The subtype each attribute of a chain denotes is classified once, so a chain of `n` attributes costs work linear in `n`.
@@ -27,7 +28,7 @@ Consequences:
 
 - Five existing fixtures of `static` list the subtype column of a declaration made by `'ELEMENT` or `'SUBTYPE` as `unknown`; it is now `global`, the class the attributes of these declarations already had. Their diagnostics do not change.
 - New fixtures give each attribute a locally static and a globally static case.
-- Main reports DT0386 for an attribute of an alias whose subtype it does not follow, as `a2'length` with `alias a2 : uu is cg(0 to 1)`, or an alias of a dereference, an external name or an attribute name, because such an alias was a globally static prefix. These reports go: the slice is now followed, and the others are `unknown`. No existing fixture expects them.
+- Main reports DT0386 for an attribute of an alias whose subtype it does not follow, as `a2'length` with `alias a2 : uu is cg(0 to 1)`, or an alias of a dereference, of an attribute name or of an external name with a locally static or unconstrained subtype indication, because such an alias was a globally static prefix. These reports go: slices and external names are now followed, and the others are `unknown`. No existing fixture expects them.
 - A first version followed four levels of element subtypes and made the element of an unbounded array definition's base type the declared element subtype; the levels are now unbounded and the base type follows LRM 5.3.2.1 for both kinds of definition.
 - Revert path: the change alters no stored data, so reverting the commit restores the earlier classes.
 - The number of this record is provisional and is the next free one when it merges.

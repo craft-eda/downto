@@ -1152,8 +1152,9 @@ impl<'a> Stat<'a> {
     ///   constraint the record constraint of the declaration of the record
     ///   object gives it, or locally static in a locally static record
     ///   object (LRM 5.3.3, 8.3);
-    /// - a dereference, an external name, an attribute name or another
-    ///   name: `unknown`.
+    /// - an external name: the subtype its subtype indication gives where
+    ///   that is fully constrained (LRM 8.7);
+    /// - a dereference, an attribute name or another name: `unknown`.
     fn object_shape(&mut self, e: ExprId) -> (Static, Elements, Static) {
         let unknown = (Static::Unknown, Elements::default(), Static::Unknown);
         let known = |c: Static, els: Elements| {
@@ -1210,6 +1211,15 @@ impl<'a> Stat<'a> {
                         known(c, elements)
                     }
                     Some(Via::Index) => known(elements.first().0, elements.inner()),
+                    _ => unknown,
+                }
+            }
+            // An external name has the subtype its subtype indication
+            // gives where that is fully constrained (LRM 8.7).
+            Expr::External { subtype, .. } => {
+                let s = self.subtype_shape(subtype);
+                match s.open {
+                    Open::Closed => known(s.class, s.elements),
                     _ => unknown,
                 }
             }
