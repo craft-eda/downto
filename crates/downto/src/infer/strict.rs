@@ -15,7 +15,7 @@
 //! pays nothing for it.
 use super::engine::Engine;
 use super::model::Issue;
-use super::staticness::{Stat, Static};
+use super::staticness::{Reading, Stat, Static};
 use crate::base::strict;
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{BodyKey, ExprId};
@@ -62,31 +62,58 @@ pub fn strict_static_query(
     db.note_execution("strict_static");
     let arena = super::join(file, unit_ast, key);
     let inferred = super::infer_arena(db, project, arena);
-    if inferred.static_needs.is_empty() {
-        return Arc::default();
-    }
-    let mut s = Stat::lazy(db, project, arena);
-    s.literal = true;
     let mut out = Vec::new();
-    for n in &inferred.static_needs {
-        let got = if n.range { s.range(n.e) } else { s.expr(n.e) };
-        if got == Static::Unknown || got >= n.want {
-            continue;
+    if !inferred.static_needs.is_empty() {
+        let mut s = Stat::lazy(db, project, arena);
+        s.literal = Reading::Marks;
+        for n in &inferred.static_needs {
+            let got = if n.range { s.range(n.e) } else { s.expr(n.e) };
+            if got == Static::Unknown || got >= n.want {
+                continue;
+            }
+            let why = s
+                .why(n.e, n.want)
+                .map_or_else(String::new, |w| format!(", as {w}"));
+            out.push(Issue {
+                related: Vec::new(),
+                code: strict::OPEN_MARK_STATIC,
+                expr: n.e,
+                message: format!(
+                    "{} is {} only because a qualified expression or a conversion with a type mark that is not fully constrained counts as static by its operand{why}; read literally, LRM 9.4.2 i, j and 9.4.3 n, o make it not static (LRM {})",
+                    n.what,
+                    n.want.required(),
+                    n.clause
+                ),
+            });
         }
-        let why = s
-            .why(n.e, n.want)
-            .map_or_else(String::new, |w| format!(", as {w}"));
-        out.push(Issue {
-            related: Vec::new(),
-            code: strict::OPEN_MARK_STATIC,
-            expr: n.e,
-            message: format!(
-                "{} is {} only because a qualified expression or a conversion with a type mark that is not fully constrained counts as static by its operand{why}; read literally, LRM 9.4.2 i, j and 9.4.3 n, o make it not static (LRM {})",
-                n.what,
-                n.want.required(),
-                n.clause
-            ),
-        });
+    }
+    // A place whose class downto leaves undecided, classified again with
+    // external constant names not static: LRM 9.4.3 lists no external name
+    // among the globally static primaries, and item f admits an alias only
+    // of a name that is one (DT0912).
+    if !inferred.static_unknown.is_empty() {
+        let mut s = Stat::lazy(db, project, arena);
+        s.literal = Reading::External;
+        for n in &inferred.static_unknown {
+            let got = if n.range { s.range(n.e) } else { s.expr(n.e) };
+            if got != Static::None {
+                continue;
+            }
+            let why = s
+                .why(n.e, n.want)
+                .map_or_else(String::new, |w| format!(", as {w}"));
+            out.push(Issue {
+                related: Vec::new(),
+                code: strict::EXTERNAL_STATIC,
+                expr: n.e,
+                message: format!(
+                    "{} depends on an external constant name, which downto accepts where a {} expression is required{why}; read literally, LRM 9.4.3 makes it not static (LRM {})",
+                    n.what,
+                    n.want.required(),
+                    n.clause
+                ),
+            });
+        }
     }
     out.into()
 }

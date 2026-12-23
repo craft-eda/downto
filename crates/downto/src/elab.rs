@@ -346,19 +346,25 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     // The library packages with external names that the hierarchy of the
     // last walk uses, each elaborated with the first block that uses it.
     let mut libs: Vec<crate::index::UnitSource> = Vec::new();
+    // The values of the last walk, kept while they do not change, so that
+    // the headers of this walk share them with those of the last.
+    let mut last_lib = crate::eval::LibValues::default();
     let mut out = loop {
         round += 1;
         let mut walk = walk::Walk::new(db, project, req);
         walk.inputs = std::mem::take(&mut inputs);
-        let mut lib_blocks = Vec::new();
-        let mut aliases = Vec::new();
-        for &p in &libs {
-            let path = external::library_path(db, p);
-            let (b, a) = external::library_block(db, project, p, walk.inputs.get(&path).cloned());
-            aliases.extend(a);
-            lib_blocks.push((path, p, b));
+        // The library packages are elaborated, each part after those it
+        // depends on, and read the values they were elaborated with (LRM
+        // 14.2).
+        let lib = external::library_blocks(db, project, &libs, &walk.inputs);
+        walk.lib_aliases = Arc::from(lib.aliases);
+        let lib_issues = lib.issues;
+        let lib_blocks = lib.blocks;
+        let lib_values = crate::eval::LibValues::new(lib.values);
+        if lib_values != last_lib {
+            last_lib = lib_values;
         }
-        walk.lib_aliases = Arc::from(aliases);
+        walk.lib_values = last_lib.clone();
         match &root {
             Root::Entity(entity) => walk.root(*entity)?,
             Root::Configuration(unit) => walk.configuration_root(*unit)?,
@@ -368,6 +374,7 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
         }
         let next = external::library_packages(db, project, &walk.index);
         if !walk.index.any() && next == libs {
+            walk.external_issues(lib_issues);
             break walk.finish();
         }
         let bound = walk.index.bind(db, project);
@@ -388,6 +395,7 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
         );
         if stable || round > names + 2 || !states.insert(state) {
             walk.external_issues(bound.issues);
+            walk.external_issues(lib_issues);
             break walk.finish();
         }
         inputs = bound.inputs;
