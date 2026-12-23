@@ -18,7 +18,7 @@
 use super::engine::Src;
 use super::model::{Fact, Inferred, Via};
 use super::stmt::{Tree, arena_tree, kind_of};
-use crate::base::{FastMap, FastSet};
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
     self, BodyId, BodyKey, Constraint, DeclData, DeclId, DeclKind, Expr, ExprId, Index, ListKind,
@@ -83,6 +83,9 @@ pub enum Open {
     Index,
     /// A composite type with an element that is not fully constrained.
     Deep,
+    /// An array type whose index ranges are not given and whose element
+    /// is not fully constrained.
+    Both,
 }
 
 /// The static class of a declaration.
@@ -1209,10 +1212,15 @@ impl<'a> Stat<'a> {
         let Ty::Decl(record) = p.ty.clone() else {
             return None;
         };
+        self.field_decl(&record, &name)
+    }
+
+    /// The element declaration `name` of the record type `record`.
+    fn field_decl(&self, record: &DeclKey, name: &Name) -> Option<DeclKey> {
         let (file, ast, key) = super::split(record.arena);
         let table = crate::resolve::table_query(self.db, file, ast, key);
         let tree = arena_tree(self.db, record.arena);
-        let r = tree.decl(table.find(&record)?).region?;
+        let r = tree.decl(table.find(record)?).region?;
         let f = tree.region(r).entries.iter().find_map(|x| match x.kind {
             hir::EntryKind::Decl(f)
                 if tree.decl(f).kind == DeclKind::Field
@@ -1312,7 +1320,18 @@ impl<'a> Stat<'a> {
             return None;
         };
         if k.instance.is_some() {
-            return None;
+            // An access type of an instance of a generic package: its
+            // definition classified in the uninstantiated package under
+            // the classes of the instance's generics (LRM 4.9, 9.4.2 c).
+            let (base, inst) = instance::scope(self.db, self.project, &k).ok()?;
+            let mut s = Stat::lazy(self.db, self.project, base.arena);
+            s.literal = self.literal;
+            s.inst = Some(inst);
+            let d = s.table.find(&base)?;
+            return match s.src.decl(d).clone() {
+                DeclData::Type(HirTypeDef::Access(e)) => Some(s.subtype_shape(e)),
+                _ => None,
+            };
         }
         if k.arena == self.arena && self.inst.is_none() {
             let d = self.table.find(&k)?;
@@ -1370,7 +1389,7 @@ impl<'a> Stat<'a> {
             && closes(&c, field.open) == Open::Closed
         {
             let class = self.constraint(&c, field.subtype);
-            let elements = self.constrain_elements(&c, field.elements);
+            let elements = self.constrain_elements(&c, field.elements, None);
             return (class, elements);
         }
         if self.object_shape(prefix).0 == Static::Local {
@@ -1569,11 +1588,12 @@ impl<'a> Stat<'a> {
             Expr::Name(_) | Expr::Selected { .. } => self.mark_shape(e),
             Expr::Subtype(si) => {
                 let m = self.mark_shape(si.mark);
+                let prior = self.mark_subtype(si.mark);
                 match &si.constraint {
                     Some(c) => Shape {
                         class: self.constraint(c, m.class),
-                        open: closes(c, m.open),
-                        elements: self.constrain_elements(c, m.elements),
+                        open: self.close(c, m.open, &m.elements, prior.clone()),
+                        elements: self.constrain_elements(c, m.elements, prior),
                         base: m.base,
                     },
                     None => m,
@@ -1588,18 +1608,134 @@ impl<'a> Stat<'a> {
         }
     }
 
-    /// The element subtypes `elements` with the element constraints of
-    /// array constraint `c` imposed on them (LRM 5.3.2.2).
-    fn constrain_elements(&mut self, c: &Constraint, elements: Elements) -> Elements {
+    /// How far from fully constrained a subtype of shape `open`, with the
+    /// element subtypes `elements`, is under constraint `c`; `mark` is the
+    /// subtype the constraint applies to, as the type stage gives it,
+    /// where known. An index constraint `(open)` keeps the index ranges of
+    /// its mark (LRM 5.3.2.2): over a mark whose index ranges are given,
+    /// the subtype is fully constrained where its element constraint
+    /// closes the element subtype. A record constraint closes a record
+    /// subtype only where every element is fully constrained, by its
+    /// declaration, by the constraint or by one the mark imposes (LRM 5.1,
+    /// 5.3.3).
+    fn close(
+        &mut self,
+        c: &Constraint,
+        open: Open,
+        elements: &Elements,
+        mark: Option<ty::Subtype>,
+    ) -> Open {
+        let (mut c, mut open, mut elements, mut mark) = (c, open, elements.clone(), mark);
+        let mut nested = false;
+        for _ in 0..64 {
+            match c {
+                Constraint::Array {
+                    index,
+                    element: Some(ec),
+                } if open == Open::Deep || (open == Open::Both && index.is_some()) => {
+                    open = elements.first().1;
+                    elements = elements.inner();
+                    mark = mark.and_then(|m| self.element_of(&m));
+                    c = ec;
+                    nested = true;
+                }
+                Constraint::Record(list) if open != Open::Closed && mark.is_some() => {
+                    let closed = mark.as_ref().is_some_and(|m| self.record_closed(list, m));
+                    return if closed { Open::Closed } else { Open::Deep };
+                }
+                _ => {
+                    return match closes(c, open) {
+                        Open::Closed => Open::Closed,
+                        _ if nested => Open::Deep,
+                        o => o,
+                    };
+                }
+            }
+        }
+        Open::Deep
+    }
+
+    /// The element subtype of the array subtype `s`, with the element
+    /// constraints `s` imposes (LRM 5.3.2.2).
+    fn element_of(&self, s: &ty::Subtype) -> Option<ty::Subtype> {
+        let (db, project) = (self.db, self.project);
+        ty::element_subtype(s, &mut |k| ty::decl_type(db, project, k))
+    }
+
+    /// The subtype the type mark `e` denotes, as the type stage gives it.
+    fn mark_subtype(&self, e: ExprId) -> Option<ty::Subtype> {
+        let k = self.res_decl(e)?;
+        match ty::decl_type(self.db, self.project, &k) {
+            DeclTy::Type(d) => Some(ty::Subtype {
+                mark: Some(k),
+                ..ty::Subtype::of(d.ty)
+            }),
+            t => t.subtype().cloned(),
+        }
+    }
+
+    /// Whether the record constraint `list` makes the record subtype
+    /// `mark` fully constrained: every element is fully constrained by its
+    /// declaration, by its element constraint or by a record constraint
+    /// `mark` already imposes (LRM 5.1, 5.3.3).
+    fn record_closed(
+        &mut self,
+        list: &[(Option<Name>, Option<Constraint>)],
+        mark: &ty::Subtype,
+    ) -> bool {
+        let Ty::Decl(record) = &mark.base else {
+            return false;
+        };
+        let Some(def) = ty::type_def(self.db, self.project, &mark.base) else {
+            return false;
+        };
+        let ty::TypeKind::Record { fields } = def.kind else {
+            return false;
+        };
+        let (db, project) = (self.db, self.project);
+        fields.iter().all(|(name, sub)| {
+            let Some(k) = self.field_decl(record, name) else {
+                return false;
+            };
+            let field = self.decl(&k);
+            if field.open == Open::Closed {
+                return true;
+            }
+            let given = list
+                .iter()
+                .find(|(n, _)| n.as_ref() == Some(name))
+                .and_then(|(_, c)| c.as_ref());
+            match given {
+                Some(fc) => {
+                    self.close(fc, field.open, &field.elements, Some(sub.clone())) == Open::Closed
+                }
+                None => ty::constrains_field(mark, name, &mut |k| ty::decl_type(db, project, k)),
+            }
+        })
+    }
+
+    /// The element subtypes `elements` of the array subtype `mark`, where
+    /// known, with the element constraints of array constraint `c` imposed
+    /// on them (LRM 5.3.2.2).
+    fn constrain_elements(
+        &mut self,
+        c: &Constraint,
+        elements: Elements,
+        mark: Option<ty::Subtype>,
+    ) -> Elements {
         let Constraint::Array {
             element: Some(ec), ..
         } = c
         else {
             return elements;
         };
+        let element = mark.and_then(|m| self.element_of(&m));
         let (class, open) = elements.first();
-        let first = (self.constraint(ec, class), closes(ec, open));
-        let rest = self.constrain_elements(ec, elements.inner());
+        let first = (
+            self.constraint(ec, class),
+            self.close(ec, open, &elements.inner(), element.clone()),
+        );
+        let rest = self.constrain_elements(ec, elements.inner(), element);
         Elements::of(first, rest)
     }
 
@@ -1699,7 +1835,28 @@ impl<'a> Stat<'a> {
         if let Some(s) = self.attribute_shape(p) {
             return s.prefix();
         }
-        match (self.src.expr(p), self.res_decl(p)) {
+        match (self.src.expr(p).clone(), self.res_decl(p)) {
+            // The object an access value designates is a variable (LRM
+            // 5.4.1): of a locally static designated subtype it is a
+            // locally static prefix (LRM 9.4.2 f, g); not of an access
+            // type, it is appropriate for a globally static attribute
+            // (LRM 9.4.3).
+            (
+                Expr::Selected {
+                    prefix, all: true, ..
+                },
+                _,
+            ) => match self.designated(prefix) {
+                Some(s)
+                    if s.base.as_ref().is_some_and(|b| {
+                        ty::type_def(self.db, self.project, b)
+                            .is_some_and(|t| t.class() != Class::Access)
+                    }) =>
+                {
+                    s.prefix()
+                }
+                _ => Static::Unknown,
+            },
             (Expr::Name(_) | Expr::Selected { .. }, Some(k)) => self.decl(&k).prefix,
             _ => Static::Unknown,
         }
@@ -2329,9 +2486,11 @@ impl<'a> Stat<'a> {
                 for i in indices {
                     let r = match i {
                         Index::Unbounded(m) => {
-                            if open == Open::Closed {
-                                open = Open::Index;
-                            }
+                            open = match open {
+                                Open::Closed => Open::Index,
+                                Open::Deep => Open::Both,
+                                o => o,
+                            };
                             self.mark_full(*m).0
                         }
                         Index::Constrained(r) => self.range(*r),
@@ -2483,6 +2642,17 @@ impl<'a> Stat<'a> {
                         "{n} is not an object of a locally static subtype, so {n}'{d} is not locally static"
                     )),
                     (Expr::Name(n), _) => Some(format!("the subtype of {n} is not locally static")),
+                    (
+                        Expr::Selected {
+                            prefix, all: true, ..
+                        },
+                        _,
+                    ) => match self.src.expr(*prefix) {
+                        Expr::Name(n) => Some(format!(
+                            "the designated subtype of the type of {n} is not locally static"
+                        )),
+                        _ => None,
+                    },
                     (Expr::Attribute { .. }, _) => {
                         let text = self.attribute_text(*prefix)?;
                         Some(format!("the subtype {text} denotes is not locally static"))
@@ -2529,7 +2699,7 @@ fn closes(c: &Constraint, open: Open) -> Open {
     match (c, open) {
         (_, Open::Closed) => Open::Closed,
         (Constraint::Array { index: None, .. }, _) => open,
-        (Constraint::Array { element: None, .. }, Open::Deep) => Open::Deep,
+        (Constraint::Array { element: None, .. }, Open::Deep | Open::Both) => Open::Deep,
         _ => Open::Closed,
     }
 }

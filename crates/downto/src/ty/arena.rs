@@ -1276,9 +1276,57 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// `x'subtype`, `x'element` and `t'base` as type marks.
+    /// `x'subtype`, `x'element` and `t'base` as type marks, and chains of
+    /// them, as `u'element'element`: each attribute of the chain denotes a
+    /// subtype that is the prefix of the next. The chain is read from its
+    /// innermost prefix outwards, without recursion.
     fn attribute_mark(&mut self, prefix: ExprId, n: &Name) -> Result<Subtype, Untyped> {
-        let s = self.prefix_subtype(prefix).ok_or(Untyped::Expression)?;
+        let mut words = vec![n.clone()];
+        let mut head = prefix;
+        while let Expr::Attribute {
+            prefix: p,
+            designator: Some(d),
+            ..
+        } = self.expr(head)
+            && matches!(d.as_str(), "subtype" | "base" | "element")
+        {
+            // Only `'ELEMENT` is read of a prefix that is itself such an
+            // attribute; the type stage leaves other chains to typing.
+            if words.last().is_some_and(|w| w.as_str() != "element") {
+                return Err(Untyped::Expression);
+            }
+            words.push(d);
+            head = p;
+        }
+        let mut s = self.prefix_subtype(head).ok_or(Untyped::Expression)?;
+        let mut is_type = self.prefix_is_type(head);
+        // Whether `s` is a base type: the element subtype of the base type
+        // of an array type is the base type of a composite element subtype,
+        // and so again at every depth (LRM 5.3.2.1).
+        let mut base = false;
+        for w in words.iter().rev() {
+            s = self.attribute_of(s, is_type, w)?;
+            base = match w.as_str() {
+                "base" => true,
+                "element" if base => {
+                    let composite = self.def_of(&s.base).is_some_and(|d| {
+                        matches!(d.kind, TypeKind::Array { .. } | TypeKind::Record { .. })
+                    });
+                    if composite {
+                        s = Subtype::of(s.base);
+                    }
+                    composite
+                }
+                _ => false,
+            };
+            is_type = true;
+        }
+        Ok(s)
+    }
+
+    /// The subtype attribute `n` denotes of a prefix of subtype `s`, which
+    /// names a type or subtype where `is_type`, and an object otherwise.
+    fn attribute_of(&mut self, s: Subtype, is_type: bool, n: &Name) -> Result<Subtype, Untyped> {
         let attribute = |mut s: Subtype| {
             s.constraint.get_or_insert(ConstraintShape::Attribute);
             s
@@ -1286,6 +1334,11 @@ impl<'a> Typer<'a> {
         match n.as_str() {
             "subtype" => Ok(attribute(s)),
             "base" => Ok(Subtype::of(s.base)),
+            // Of an object, the fully constrained element subtype; of an
+            // array subtype, its element subtype with the element
+            // constraints the subtype gives (LRM 16.2.3).
+            "element" if is_type => super::element::element_subtype(&s, &mut |k| self.of_key(k))
+                .ok_or(Untyped::Expression),
             "element" => match self.def_of(&s.base) {
                 Some(TypeDef {
                     kind: TypeKind::Array { element, .. },
@@ -1295,6 +1348,11 @@ impl<'a> Typer<'a> {
             },
             _ => Err(Untyped::Expression),
         }
+    }
+
+    /// Whether the prefix of an attribute names a type or subtype.
+    fn prefix_is_type(&mut self, prefix: ExprId) -> bool {
+        matches!(self.index.res.get(&prefix).cloned(), Some(Res::Def(Def::Decl(k))) if self.denotes_type(&k))
     }
 
     /// The subtype a named type, subtype or alias of either denotes.
