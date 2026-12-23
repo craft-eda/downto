@@ -88,8 +88,9 @@ pub struct EvalUnit {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EvalReport {
-    /// The expressions of the type stage; its diagnostics include those
-    /// of evaluation.
+    /// The expressions of the type stage, with their metrics but without
+    /// the per-expression lines, which [`crate::api::Session::exprs`]
+    /// gives; its diagnostics include those of evaluation.
     pub exprs: ExprsReport,
     /// Sorted like the units of the type stage.
     pub units: Vec<EvalUnit>,
