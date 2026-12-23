@@ -337,7 +337,7 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     let mut round = 0usize;
     let mut states: crate::base::FastSet<u64> = crate::base::FastSet::default();
     // The library packages with external names that the hierarchy of the
-    // last walk uses, elaborated before its root.
+    // last walk uses, each elaborated with the first block that uses it.
     let mut libs: Vec<crate::index::UnitSource> = Vec::new();
     let mut out = loop {
         round += 1;

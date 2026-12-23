@@ -876,7 +876,8 @@ pub(super) struct Inst {
     pub(super) block: Arc<Block>,
     /// Its entity and architecture.
     pub(super) units: Vec<UnitSource>,
-    /// Whether it is a library package, elaborated before the root.
+    /// Whether it is a library package, elaborated with the first block that
+    /// uses it.
     pub(super) lib: bool,
 }
 
@@ -989,6 +990,56 @@ impl Index {
         });
     }
 
+    /// Where each library package of the index is elaborated: at the start
+    /// of the first instance in the order of elaboration whose units use
+    /// it, directly or through other packages, before its header (LRM
+    /// 14.2); its place, and the path of that instance.
+    fn library_points(
+        &self,
+        db: &dyn Db,
+        project: Project,
+    ) -> FastMap<UnitSource, (Vec<u32>, Arc<str>)> {
+        let mut out: FastMap<UnitSource, (Vec<u32>, Arc<str>)> = FastMap::default();
+        let libs: crate::base::FastSet<UnitSource> = self
+            .insts
+            .iter()
+            .filter(|i| i.lib)
+            .filter_map(|i| i.units.first().copied())
+            .collect();
+        if libs.is_empty() {
+            return out;
+        }
+        // The library packages each set of units reaches, computed once per
+        // design entity however many instances it has.
+        let mut memo: FastMap<&[UnitSource], Vec<UnitSource>> = FastMap::default();
+        for inst in self.insts.iter().filter(|i| !i.lib) {
+            let reached = memo.entry(&inst.units).or_insert_with(|| {
+                let mut seen = crate::base::FastSet::default();
+                let mut todo = inst.units.clone();
+                let mut found = Vec::new();
+                while let Some(u) = todo.pop() {
+                    if !seen.insert(u) {
+                        continue;
+                    }
+                    if libs.contains(&u) {
+                        found.push(u);
+                    }
+                    todo.extend(unit_packages_query(db, project, u).iter().copied());
+                }
+                found
+            });
+            for &p in reached.iter() {
+                match out.get(&p) {
+                    Some((k, _)) if *k <= inst.key => {}
+                    _ => {
+                        out.insert(p, (inst.key.clone(), inst.path.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Index the external names of library package `unit`, at `path`.
     pub(super) fn library(&mut self, path: Arc<str>, unit: UnitSource, block: Block) {
         self.insts.push(Inst {
@@ -1030,6 +1081,7 @@ impl Index {
     /// Bind every external name of the hierarchy and check it.
     pub(super) fn bind(&self, db: &dyn Db, project: Project) -> Bound {
         let mut out = Bound::default();
+        let points = self.library_points(db, project);
         let mut ins: FastMap<Arc<str>, ExtIn> = FastMap::default();
         for (ii, inst) in self.insts.iter().enumerate() {
             let mut binds: Vec<(ExtBind, Option<(usize, usize)>)> =
@@ -1098,10 +1150,20 @@ impl Index {
                 };
                 let (ti, oi) = (*ti, *oi);
                 let obj = &self.insts[ti].block.objs[oi];
-                // A library package is elaborated before the root, so before
-                // every object of the hierarchy.
-                let lib = inst.lib && !self.insts[ti].lib;
-                let own = if lib {
+                // A library package is elaborated at the start of the first
+                // block that uses it, before its header (LRM 14.2).
+                let lib = if inst.lib && !self.insts[ti].lib {
+                    match inst.units.first().and_then(|u| points.get(u)) {
+                        Some(p) => Some(p),
+                        None => continue,
+                    }
+                } else {
+                    None
+                };
+                let own = if let Some((at, _)) = lib {
+                    if late(at, 0, 0, &self.insts[ti].key, obj).is_none() {
+                        continue;
+                    }
                     false
                 } else if let Some(own) = late(&inst.key, r.tick, r.place, &self.insts[ti].key, obj)
                 {
@@ -1117,12 +1179,12 @@ impl Index {
                     None => "the external name is read".to_owned(),
                 };
                 let path = b.target.clone().unwrap_or_else(|| Arc::from("?"));
-                let why = if lib {
-                    "the package is elaborated before the root design entity"
+                let why = if let Some((_, user)) = lib {
+                    format!("the package is elaborated at the start of {user}, which uses it")
                 } else if own {
-                    "the name is in its own declaration"
+                    "the name is in its own declaration".to_owned()
                 } else {
-                    "it is elaborated after this place"
+                    "it is elaborated after this place".to_owned()
                 };
                 let (code, message) = match r.kind {
                     ReadKind::Elab => {
@@ -1769,7 +1831,8 @@ fn view_mismatch(db: &dyn Db, project: Project, view: &Sub, object: &Sub) -> Opt
 }
 
 // ---------------------------------------------------------------------
-// Library packages, elaborated before the root (LRM 14.2).
+// Library packages, each elaborated at the start of the first block that
+// uses it (LRM 14.2).
 
 /// The packages of the project, outside the bundled libraries, whose
 /// declarations hold an external name.
@@ -1831,8 +1894,8 @@ pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> A
 }
 
 /// The packages with external names that the units of the hierarchy use,
-/// directly or through other packages: they are elaborated before the
-/// root (LRM 14.2).
+/// directly or through other packages: each is elaborated at the start of
+/// the first block that uses it (LRM 14.2).
 pub(super) fn library_packages(db: &dyn Db, project: Project, index: &Index) -> Vec<UnitSource> {
     let candidates = external_packages_query(db, project);
     if candidates.is_empty() {
@@ -1876,9 +1939,9 @@ pub(super) fn library_path(db: &dyn Db, unit: UnitSource) -> Arc<str> {
 /// subtype the alias views it with.
 pub type LibraryAlias = (DeclKey, Arc<str>, Sub);
 
-/// The external names of library package `unit`, elaborated before the
-/// root with what the walk bound them to: every name in a declaration is
-/// read then (LRM 14.2), except the name of an object alias, which is
+/// The external names of library package `unit`, with what the walk bound
+/// them to: every name in a declaration is read when the package is
+/// elaborated (LRM 14.2), except the name of an object alias, which is
 /// bound for later reads. Also the aliases of signals it declares.
 pub(super) fn library_block(
     db: &dyn Db,
