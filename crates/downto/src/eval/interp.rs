@@ -346,6 +346,7 @@ impl Ev<'_> {
     }
 
     /// A read of what a statement that lacked a value left unknown.
+    #[cold]
     fn lacked(&self) -> DeclVal {
         if let Some(l) = &self.library {
             l.lack();
@@ -1057,6 +1058,7 @@ impl Ev<'_> {
     /// lacks or ends the call, so the evaluation goes on past no further
     /// statement: the evaluation done again once the parts are elaborated
     /// takes that decision.
+    #[cold]
     fn go_on(&mut self, base: usize, fi: usize, op: &Op, stop: Stop) -> R<()> {
         let Some(library) = self.library.clone() else {
             return Err(stop);
@@ -1110,6 +1112,7 @@ impl Ev<'_> {
     /// The variable a target that lacked its value names, as a whole, is
     /// unknown; false for a target that names no variable of a frame, as
     /// the object an access value designates.
+    #[cold]
     fn lack_target(&mut self, mut e: ExprId) -> bool {
         loop {
             match self.expr(e) {
@@ -1420,6 +1423,7 @@ impl Ev<'_> {
     /// The object at `p` is unknown after a statement that lacked a value:
     /// the whole variable, or, for an object an allocator created, the
     /// evaluation goes on past no further statement.
+    #[cold]
     fn lack_place(&mut self, p: &Place) -> R<()> {
         match self.run.frames.get_mut(p.frame) {
             Some(f) if p.frame != HEAP_FRAME => {
