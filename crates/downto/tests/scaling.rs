@@ -628,6 +628,131 @@ fn an_alias_of_an_alias_reads_its_element_subtypes_directly() {
     }
 }
 
+/// The query executions of binding a design, in total over every query.
+fn bind_work(files: &[(&str, &str, &str)]) -> usize {
+    let s = session(files);
+    let report = s.resolve(false);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    s.take_executions().values().sum()
+}
+
+/// Binding work at sizes `n`, `2n` and `4n` grows linearly: the work the
+/// last doubling adds is at most twice what the first added, with a little
+/// slack for work that does not depend on the size.
+fn assert_linear(what: &str, n: usize, work: impl Fn(usize) -> usize) {
+    let (a, b, c) = (work(n), work(2 * n), work(4 * n));
+    assert!(b > a && c > b, "{what}: no growth {a} {b} {c}");
+    assert!(
+        (c - b) * 20 <= (b - a) * 2 * 21,
+        "{what}: {a}, {b}, {c} executions for {n}, {}, {} items",
+        2 * n,
+        4 * n
+    );
+}
+
+/// A package of `n` constants, each read by name in an architecture.
+fn many_declarations(n: usize) -> String {
+    let mut src = String::from("package p is\n");
+    for i in 0..n {
+        src.push_str(&format!("  constant k{i} : integer := {i};\n"));
+    }
+    src.push_str(
+        "end package;\nuse work.p.all;\nentity e is end entity;\n\
+         architecture a of e is\n  signal x : integer;\nbegin\n",
+    );
+    for i in 0..n {
+        src.push_str(&format!("  x <= k{i};\n"));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+#[test]
+fn binding_is_linear_in_the_number_of_declarations() {
+    assert_linear("declarations", 100, |n| {
+        bind_work(&[("p.vhd", "work", &many_declarations(n))])
+    });
+}
+
+/// `n` nested blocks, each declaring a signal and reading the one of the
+/// block around it and one of the architecture.
+fn nested_blocks(n: usize) -> String {
+    let mut src = String::from(
+        "entity e is end entity;\narchitecture a of e is\n  signal s : integer;\nbegin\n",
+    );
+    for i in 0..n {
+        let outer = if i == 0 { "s".to_owned() } else { format!("s{}", i - 1) };
+        src.push_str(&format!(
+            "b{i} : block\n  signal s{i} : integer;\nbegin\n  s{i} <= {outer} + s;\n"
+        ));
+    }
+    for i in (0..n).rev() {
+        src.push_str(&format!("end block b{i};\n"));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+#[test]
+fn binding_is_linear_in_the_depth_of_scopes() {
+    assert_linear("depth", 10, |n| {
+        bind_work(&[("e.vhd", "work", &nested_blocks(n))])
+    });
+}
+
+/// `n` packages of one constant each, all used by one architecture that
+/// reads every constant.
+fn many_uses(n: usize) -> String {
+    let mut src = String::new();
+    for i in 0..n {
+        src.push_str(&format!(
+            "package p{i} is\n  constant k{i} : integer := {i};\nend package;\n"
+        ));
+    }
+    for i in 0..n {
+        src.push_str(&format!("use work.p{i}.all;\n"));
+    }
+    src.push_str("entity e is end entity;\narchitecture a of e is\n  signal x : integer;\nbegin\n");
+    for i in 0..n {
+        src.push_str(&format!("  x <= k{i};\n"));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+#[test]
+fn binding_is_linear_in_the_number_of_use_clauses() {
+    assert_linear("uses", 20, |n| bind_work(&[("p.vhd", "work", &many_uses(n))]));
+}
+
+/// A package of `n` overloaded functions of one name, one per type, and
+/// an architecture that calls each.
+fn overloads(n: usize) -> String {
+    let mut src = String::from("package p is\n");
+    for i in 0..n {
+        src.push_str(&format!(
+            "  type t{i} is range 0 to {i};\n  function f(x : t{i}) return t{i};\n"
+        ));
+    }
+    src.push_str("end package;\nuse work.p.all;\nentity e is end entity;\narchitecture a of e is\nbegin\n");
+    for i in 0..n {
+        src.push_str(&format!(
+            "  process\n    variable v : t{i};\n  begin\n    v := f(v);\n    wait;\n  end process;\n"
+        ));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// Counts query executions only: every call of `f` sees all `n`
+/// overloads, so the instructions of binding grow faster than this.
+#[test]
+fn binding_query_executions_are_linear_in_the_size_of_an_overload_set() {
+    assert_linear("overloads", 20, |n| {
+        bind_work(&[("p.vhd", "work", &overloads(n))])
+    });
+}
+
 /// An architecture whose case choice and constant are each `head`
 /// followed by `k` attributes `word` and then `'HIGH` or `'LENGTH`.
 fn attribute_chain(head: &str, word: &str, k: usize) -> String {

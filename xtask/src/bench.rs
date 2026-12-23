@@ -202,10 +202,12 @@ fn session(input: &Input, design: &[InputFile]) -> Session {
     session
 }
 
-/// Run `stage` over `input`: seconds and diagnostics.
-fn run_stage(stage: &Stage, input: &Input) -> (f64, usize) {
+/// Run `stage` over `input`: seconds, diagnostics and the query bodies it
+/// executed, by query name.
+fn run_stage(stage: &Stage, input: &Input) -> (f64, usize, downto::api::Executions) {
     let start = Instant::now();
     let mut diagnostics = 0;
+    let mut executions = downto::api::Executions::new();
     match stage.work {
         Work::Text(f) => {
             for (id, file) in input.files().enumerate() {
@@ -217,11 +219,15 @@ fn run_stage(stage: &Stage, input: &Input) -> (f64, usize) {
         }
         Work::Project(f) => {
             for (design, tops) in input.designs.iter().zip(&input.tops) {
-                diagnostics += f(&session(input, design), tops);
+                let session = session(input, design);
+                diagnostics += f(&session, tops);
+                for (query, count) in session.take_executions() {
+                    *executions.entry(query).or_default() += count;
+                }
             }
         }
     }
-    (start.elapsed().as_secs_f64(), diagnostics)
+    (start.elapsed().as_secs_f64(), diagnostics, executions)
 }
 
 /// This process's peak resident set in bytes, where the system reports it
@@ -272,11 +278,15 @@ pub fn child(args: &[String]) -> i32 {
         eprintln!("unknown stage {what}");
         return 2;
     };
-    let (seconds, diagnostics) = run_stage(&stage, &input);
+    let (seconds, diagnostics, executions) = run_stage(&stage, &input);
     println!("files={}", input.files().count());
     println!("lines={}", input.lines());
     println!("seconds={seconds}");
     println!("diagnostics={diagnostics}");
+    println!("executions={}", executions.values().sum::<usize>());
+    let queries: Vec<String> = executions.iter().map(|(q, n)| format!("{q}:{n}")).collect();
+    // On a line of its own: query names may contain spaces.
+    println!("queries={}", queries.join(","));
     if let Some(bytes) = own_peak_rss() {
         println!("peak_rss={bytes}");
     }
