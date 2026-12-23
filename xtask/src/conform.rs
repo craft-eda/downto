@@ -15,7 +15,10 @@
 //!    dump is listed as a mismatch and the reported one is kept, as it is
 //!    the value the design itself reads. The wrapper names a generic by the
 //!    tool's own path; a probe the tool rejects, in analysis or elaboration,
-//!    is found by bisection and dropped, and its generics stay unknown.
+//!    is found by bisection and dropped, and its generics stay unknown. A
+//!    probe reads the generic constants of an instance whose subtype names
+//!    no generic type, subprogram or package, which it cannot declare; a
+//!    constant whose subtype names one is listed as skipped.
 //! 4. downto's facts are compared with each tool's per fact kind
 //!    ([`summary`]).
 //!
@@ -25,7 +28,9 @@
 //! `target/conform/disagreements.txt`. When every top runs, the summary is
 //! compared with the checked-in `xtask/conform-expected.txt`, and the
 //! command exits 1 when they differ, printing the lines that differ;
-//! `--write` writes the expected summary instead. It needs both tools on
+//! `--write` writes the expected summary instead. A run of selected tops
+//! compares the rows of those tops only, with the same exit status; it
+//! cannot be written. It needs both tools on
 //! `PATH` at the pinned versions, so it is run by hand and not in CI.
 //! `--jobs` sets the number of tops run at once (default: the available
 //! parallelism); `TIMEOUT` the wall-clock limit of each tool command in
@@ -63,8 +68,8 @@ pub struct WrapperOutcome {
     pub read: usize,
     /// Of those, values that replaced a `?`.
     pub filled: usize,
-    /// Probes the tool rejected, by path.
-    pub dropped: Vec<String>,
+    /// Probes the tool rejected, by path, with the error each gave alone.
+    pub dropped: Vec<(String, String)>,
     /// Instances without a probe, with the reason.
     pub skipped: Vec<(String, String)>,
     /// Why no wrapper ran, if none did.
@@ -104,7 +109,8 @@ pub fn tool_facts(
     limit: Duration,
     ours: Option<&Ours>,
 ) -> Result<(Facts, WrapperOutcome), String> {
-    let x = extract(tool, design, top, corpus, out, limit)?;
+    let units = ours.map_or(&[][..], |o| o.units.as_slice());
+    let x = extract(tool, design, top, corpus, out, limit, units)?;
     let mut facts = x.facts.clone();
     let mut outcome = WrapperOutcome::default();
     let Some(ours) = ours else {
@@ -127,8 +133,10 @@ pub fn tool_facts(
     };
     let dir = out.join(format!("{tool}-wrapper"));
     let _ = std::fs::create_dir_all(&dir);
+    // Why each probe failed when it ran alone.
+    let mut alone: BTreeMap<usize, String> = BTreeMap::new();
     let mut runner = |subset: &[usize]| {
-        run_wrapper(
+        let got = run_wrapper(
             tool,
             &x.libraries,
             x.work.path(),
@@ -137,7 +145,12 @@ pub fn tool_facts(
             subset,
             &dir,
             limit,
-        )
+        );
+        if let (Err(e), [i]) = (&got, subset) {
+            let cause = e.split_once("): ").map_or(e.as_str(), |(_, c)| c);
+            alone.insert(*i, cause.to_string());
+        }
+        got
     };
     let all: Vec<usize> = (0..plan.probes.len()).collect();
     let mut values = Vec::new();
@@ -157,7 +170,13 @@ pub fn tool_facts(
     outcome.runs = runs;
     outcome.dropped = failed_probes
         .iter()
-        .map(|&i| plan.probes[i].path.clone())
+        .map(|&i| {
+            let cause = alone
+                .get(&i)
+                .cloned()
+                .unwrap_or_else(|| format!("not run alone within {RUNS} elaborations"));
+            (plan.probes[i].path.clone(), cause)
+        })
         .collect();
     outcome.dropped.sort();
     outcome.read = values.len();
@@ -341,13 +360,21 @@ fn plan(units: &[Unit], top: &Top, ours: &Facts, theirs: &Facts) -> Plan {
             ));
             continue;
         };
-        if !header.objects_only() {
-            plan.skipped
-                .push((path.to_string(), "a generic that is no constant".into()));
-            continue;
+        // Constants whose subtype names a generic type, subprogram or
+        // package cannot be declared in the probe; the others are read.
+        let (generics, excluded) = header.declarable();
+        for n in &excluded {
+            if theirs.get(Kind::Generic, path, n).is_some()
+                && Show::of(known(ours, theirs, path, n)).is_some()
+            {
+                plan.skipped.push((
+                    format!("{path} {n}"),
+                    "its subtype names a generic that is no constant".into(),
+                ));
+            }
         }
         let mut show = BTreeMap::new();
-        for g in &header.generics {
+        for g in &generics {
             for n in &g.names {
                 if theirs.get(Kind::Generic, path, n).is_none() {
                     continue;
@@ -364,7 +391,7 @@ fn plan(units: &[Unit], top: &Top, ours: &Facts, theirs: &Facts) -> Plan {
             path: path.to_string(),
             library: e.library.clone(),
             context: e.context.clone(),
-            generics: header.generics,
+            generics,
             show,
         });
     }
@@ -490,9 +517,41 @@ fn run_wrapper(
         .open(&log)
         .map(|mut f| std::io::Write::write_all(&mut f, &text));
     if status != Status::Exited(0) {
-        return Err(format!("wrapper elaboration or run failed ({status:?})"));
+        let cause = failure_cause(&String::from_utf8_lossy(&text));
+        return Err(format!(
+            "wrapper elaboration or run failed ({status:?}): {cause}"
+        ));
     }
     Ok(wrapper::reports(&String::from_utf8_lossy(&text)))
+}
+
+/// The first error a tool printed when it failed on a wrapper, without the
+/// names of one design: GHDL's `cannot handle` message without its source
+/// location, or else the `raised` line of its crash, or NVC's first
+/// `** Error:` or `** Fatal:` line.
+fn failure_cause(output: &str) -> String {
+    if let Some(line) = output.lines().find(|l| l.contains(": cannot handle ")) {
+        return line.split(" (").next().unwrap_or(line).trim().to_string();
+    }
+    for line in output.lines() {
+        if let Some(rest) = line.strip_prefix("raised ") {
+            return rest.trim().to_string();
+        }
+        let message = line
+            .split_once("** Error: ")
+            .or_else(|| line.split_once("** Fatal: "))
+            .map(|(_, m)| m.trim());
+        if let Some(m) = message {
+            return match m.split_once("external name ") {
+                Some((head, tail)) => {
+                    let tail = tail.split_once(' ').map_or("", |(_, t)| t);
+                    format!("{head}external name {tail}")
+                }
+                None => m.to_string(),
+            };
+        }
+    }
+    "no error printed".into()
 }
 
 /// The result of one top.
@@ -602,6 +661,30 @@ fn run_top(
     }
 }
 
+/// The wrapper outcomes of one tool over all its tops.
+#[derive(Debug, Default)]
+struct WrapperTotals {
+    probes: usize,
+    read: usize,
+    filled: usize,
+    dropped: usize,
+    skipped: usize,
+    mismatches: usize,
+    /// Tops with no wrapper run.
+    failed: usize,
+}
+
+/// The cause of a wrapper failure without the names of one design.
+fn cause_of(reason: &str) -> String {
+    match reason.strip_prefix("the design names its root ") {
+        Some(rest) => match rest.split_once(' ') {
+            Some((_, tail)) => format!("the design names its root {tail}"),
+            None => reason.to_string(),
+        },
+        None => reason.to_string(),
+    }
+}
+
 /// The summary file: deterministic, so that it can be compared with the
 /// expected one.
 fn summary(results: &[TopResult]) -> Summary {
@@ -618,6 +701,8 @@ fn summary(results: &[TopResult]) -> Summary {
     let mut failed: BTreeMap<String, usize> = BTreeMap::new();
     let mut exempt: BTreeMap<String, usize> = BTreeMap::new();
     let mut tops: BTreeMap<String, usize> = BTreeMap::new();
+    let mut wrappers: BTreeMap<String, WrapperTotals> = BTreeMap::new();
+    let mut causes: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut details = String::new();
     let mut facts = String::new();
     for r in results {
@@ -662,12 +747,35 @@ fn summary(results: &[TopResult]) -> Summary {
                         t.tool,
                         w.describe()
                     );
+                    let sum = wrappers.entry(t.tool.clone()).or_default();
+                    sum.probes += w.probes;
+                    sum.read += w.read;
+                    sum.filled += w.filled;
+                    sum.dropped += w.dropped.len();
+                    sum.skipped += w.skipped.len();
+                    sum.mismatches += w.mismatches.len();
+                    let mut cause = |why: String| {
+                        *causes.entry((t.tool.clone(), why)).or_default() += 1;
+                    };
+                    if let Some(f) = &w.failed {
+                        sum.failed += 1;
+                        cause(format!("wrapper failed, {}", cause_of(f)));
+                    }
+                    for (_, why) in &w.skipped {
+                        cause(format!("probe skipped, {why}"));
+                    }
+                    for (_, why) in &w.dropped {
+                        cause(format!("probe dropped, {why}"));
+                    }
                     for line in lines {
                         let _ = writeln!(facts, "{} {} {} {line}", r.design, r.n, t.tool);
                     }
-                    for p in &w.dropped {
-                        let _ =
-                            writeln!(details, "{} {} {} dropped probe {p}", r.design, r.n, t.tool);
+                    for (p, why) in &w.dropped {
+                        let _ = writeln!(
+                            details,
+                            "{} {} {} dropped probe {p}: {why}",
+                            r.design, r.n, t.tool
+                        );
                     }
                     for (p, why) in &w.skipped {
                         let _ = writeln!(
@@ -706,6 +814,22 @@ fn summary(results: &[TopResult]) -> Summary {
             exempt.get(tool).copied().unwrap_or(0)
         );
     }
+    if !wrappers.is_empty() {
+        let _ = writeln!(
+            total,
+            "# wrapper totals, `failed` counting tops without a wrapper run, and the tops or probes per cause"
+        );
+    }
+    for (tool, w) in &wrappers {
+        let _ = writeln!(
+            total,
+            "total {tool} wrapper probes {} read {} filled {} dropped {} skipped {} mismatches {} failed {}",
+            w.probes, w.read, w.filled, w.dropped, w.skipped, w.mismatches, w.failed
+        );
+    }
+    for ((tool, why), n) in &causes {
+        let _ = writeln!(total, "total {tool} {why}: {n}");
+    }
     s.push_str(&total);
     s.push_str("# dropped and skipped probes, wrapper mismatches\n");
     s.push_str(&details);
@@ -714,6 +838,40 @@ fn summary(results: &[TopResult]) -> Summary {
         totals: total,
         disagreements: facts,
     }
+}
+
+/// The lines of a summary `text` that belong to the tops `keys` (each
+/// `DESIGN N `), in order: their counts, wrapper outcomes, failures and
+/// probe details.
+fn rows<'a>(text: &'a str, keys: &[String]) -> Vec<&'a str> {
+    text.lines()
+        .filter(|l| keys.iter().any(|k| l.starts_with(k.as_str())))
+        .collect()
+}
+
+/// The rows of the tops `keys` that differ between the `expected` summary
+/// and the summary `text`: `- ROW` for one only expected, `+ ROW` for one
+/// only given, and `~ ROW` for a row both hold in another order. Empty
+/// when they are equal.
+fn row_diff(expected: &str, text: &str, keys: &[String]) -> Vec<String> {
+    let (old, new) = (rows(expected, keys), rows(text, keys));
+    if old == new {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = old
+        .iter()
+        .filter(|l| !new.contains(l))
+        .map(|l| format!("- {l}"))
+        .chain(
+            new.iter()
+                .filter(|l| !old.contains(l))
+                .map(|l| format!("+ {l}")),
+        )
+        .collect();
+    if out.is_empty() {
+        out.push("~ the rows are the same in another order".into());
+    }
+    out
 }
 
 /// The texts of one run: the summary compared with the expected one, its
@@ -742,6 +900,10 @@ pub fn main(args: &[String]) -> i32 {
             },
             _ => selected.push(a.clone()),
         }
+    }
+    if write && !selected.is_empty() {
+        eprintln!("conform: --write records a full run only");
+        return 2;
     }
     let limit = match env("TIMEOUT").map(|t| t.parse::<u64>()) {
         None => Duration::from_secs(120),
@@ -849,7 +1011,27 @@ pub fn main(args: &[String]) -> i32 {
     ));
     let expected_path = root().join("xtask/conform-expected.txt");
     if !selected.is_empty() {
-        return 0;
+        let expected = std::fs::read_to_string(&expected_path).unwrap_or_default();
+        let keys: Vec<String> = work
+            .iter()
+            .map(|(d, n)| format!("{} {n} ", d.name))
+            .collect();
+        let diff = row_diff(&expected, &text, &keys);
+        if diff.is_empty() {
+            sink.outln(format!(
+                "# the {} rows of the selected tops equal the expected summary",
+                rows(&text, &keys).len()
+            ));
+            return 0;
+        }
+        for l in diff {
+            sink.outln(l);
+        }
+        sink.outln(format!(
+            "# the rows of the selected tops differ from {}",
+            expected_path.display()
+        ));
+        return 1;
     }
     if write {
         if std::fs::write(&expected_path, &text).is_err() {
@@ -935,6 +1117,77 @@ mod tests {
         );
         assert_eq!(runs, RUNS);
         assert_eq!(failed.len(), 1000);
+    }
+
+    /// A run of selected tops compares their rows only, and fails when one
+    /// of them changes.
+    #[test]
+    fn selected_rows_are_compared_with_the_expected_summary() {
+        let expected = "# header\n\
+            fifo_sync 1 ghdl scope 9 0 0 0 0 0 0\n\
+            fifo_sync 10 ghdl scope 4 0 0 0 0 0 0\n\
+            fifo_sync 2 ghdl scope 7 0 0 0 0 0 0\n\
+            total ghdl scope 20 0 0 0 0 0 0 (disagree 0)\n\
+            # dropped and skipped probes, wrapper mismatches\n\
+            fifo_sync 1 ghdl dropped probe :t:u\n";
+        let keys = ["fifo_sync 1 ".to_string()];
+        assert_eq!(
+            rows(expected, &keys),
+            [
+                "fifo_sync 1 ghdl scope 9 0 0 0 0 0 0",
+                "fifo_sync 1 ghdl dropped probe :t:u"
+            ]
+        );
+        // Other tops and the totals of a selected run do not count.
+        let run = "fifo_sync 1 ghdl scope 9 0 0 0 0 0 0\n\
+            total ghdl scope 9 0 0 0 0 0 0 (disagree 0)\n\
+            fifo_sync 1 ghdl dropped probe :t:u\n";
+        assert!(row_diff(expected, run, &keys).is_empty());
+        let changed = run.replace("scope 9", "scope 8");
+        assert_eq!(
+            row_diff(expected, &changed, &keys),
+            [
+                "- fifo_sync 1 ghdl scope 9 0 0 0 0 0 0",
+                "+ fifo_sync 1 ghdl scope 8 0 0 0 0 0 0"
+            ]
+        );
+        let lost = "fifo_sync 1 ghdl scope 9 0 0 0 0 0 0\n";
+        assert_eq!(
+            row_diff(expected, lost, &keys),
+            ["- fifo_sync 1 ghdl dropped probe :t:u"]
+        );
+        let swapped = "fifo_sync 1 ghdl dropped probe :t:u\nfifo_sync 1 ghdl scope 9 0 0 0 0 0 0\n";
+        assert_eq!(row_diff(expected, swapped, &keys).len(), 1);
+    }
+
+    /// Recorded wrapper failures: GHDL 6.1.0 through a case generate
+    /// (line_coder) and into an architecture with a use clause
+    /// (context_lib), NVC 1.23.1 through an if generate by its statement
+    /// label (soc_config).
+    #[test]
+    fn wrapper_failures_name_their_cause() {
+        assert_eq!(
+            failure_cause(include_str!("conform/testdata/fail_case_generate.ghdl.txt")),
+            "synth_pathname(2a): cannot handle IIR_KIND_CASE_GENERATE_STATEMENT"
+        );
+        assert_eq!(
+            failure_cause(include_str!("conform/testdata/fail_use_clause.ghdl.txt")),
+            "ADA.ASSERTIONS.ASSERTION_ERROR : no field Identifier"
+        );
+        assert_eq!(
+            failure_cause(include_str!("conform/testdata/fail_generate_label.nvc.txt")),
+            "(init): external name not found"
+        );
+        assert_eq!(failure_cause(""), "no error printed");
+    }
+
+    #[test]
+    fn wrapper_failures_are_counted_by_cause() {
+        assert_eq!(
+            cause_of("the design names its root probe_tb in an absolute pathname"),
+            "the design names its root in an absolute pathname"
+        );
+        assert_eq!(cause_of("downto gave no units"), "downto gave no units");
     }
 
     #[test]

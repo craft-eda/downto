@@ -1,0 +1,25 @@
+** Warning: (init): cannot find entity for component TIMER_C without binding indication
+    > /ROOT/crates/downto/tests/corpus/soc_config/periph_bus.vhd:81
+    |
+ 81 |       u_timer : component timer_c
+    |       ^
+** Error: (init): external name N_PINS not found
+    > /ROOT/target/conform/soc_config-4/nvc-wrapper/conform_probes_soc_lib.vhd:24
+    |
+ 24 |     constant n_pins : conform_s1 := << constant .conform_wrap.conform_dut.slot(0).kind.u_gpio.n_pins : conform_s1 >>;
+    |                                                                                   ^^^^
+    |                                                                                   name KIND not found inside SLOT(0)
+    |
+    = Note: while elaborating instance CONFORM_P2
+        > /ROOT/target/conform/soc_config-4/nvc-wrapper/conform_wrap.vhd:27
+    = Note: an object cannot be referenced by an external name until it has been elaborated
+** Error: (init): external name N_PINS not found
+    > /ROOT/target/conform/soc_config-4/nvc-wrapper/conform_probes_soc_lib.vhd:53
+    |
+ 53 |     constant n_pins : conform_s1 := << constant .conform_wrap.conform_dut.slot(3).kind.u_gpio.n_pins : conform_s1 >>;
+    |                                                                                   ^^^^
+    |                                                                                   name KIND not found inside SLOT(3)
+    |
+    = Note: while elaborating instance CONFORM_P3
+        > /ROOT/target/conform/soc_config-4/nvc-wrapper/conform_wrap.vhd:28
+    = Note: an object cannot be referenced by an external name until it has been elaborated
