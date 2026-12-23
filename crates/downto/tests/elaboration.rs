@@ -1566,3 +1566,60 @@ fn library_package_value_work_is_linear() {
     assert!(c.0 - b.0 <= 2 * (b.0 - a.0) + 200, "{a:?} {b:?} {c:?}");
     assert!(c.1 - b.1 <= 2 * (b.1 - a.1) + 20, "{a:?} {b:?} {c:?}");
 }
+
+/// `n` library packages whose bodies form one cycle through the calls of
+/// their functions, each calling the function of the next, and whose
+/// deferred constants form a chain, each read from the body before: the
+/// constants of each body are elaborated after the body they read.
+fn library_body_cycle(n: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is\n  generic (g : integer);\nend entity;\n\
+         architecture a of leaf is\n  constant c : integer := g;\nbegin\nend architecture;\n",
+    );
+    for i in 0..=n {
+        let next = (i + 1) % (n + 1);
+        let value = if i == 0 {
+            "<< constant .top.u.c : integer >>".to_string()
+        } else {
+            format!("work.p{}.d + 1", i - 1)
+        };
+        src.push_str(&format!(
+            "package p{i} is\n  constant d : integer;\n  function f (x : integer) return integer;\nend package;\n\
+             package body p{i} is\n  constant d : integer := {value};\n\
+             \x20 function f (x : integer) return integer is\n  begin\n    if x <= 0 then\n      return d;\n    end if;\n    return work.p{next}.f(x - 1);\n  end function;\nend package body;\n"
+        ));
+    }
+    src.push_str(&format!(
+        "entity reader is\nend entity;\n\
+         architecture a of reader is\n  constant r : integer := work.p{n}.d;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture a of top is\nbegin\n\
+         \x20 u : entity work.leaf generic map (g => 1);\n  v : entity work.reader;\nend architecture;\n"
+    ));
+    src
+}
+
+/// Library package bodies that depend on each other are ordered in one
+/// linear pass: work linear in the packages, and each deferred constant
+/// has its value.
+#[test]
+fn library_body_cycle_work_is_linear() {
+    let run = |n: usize| {
+        let s = counting(&[("t.vhd", "work", &library_body_cycle(n))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let text = downto::dump::elab(&report);
+        let line = format!("    constant r : integer = {}\n", n + 1);
+        assert!(text.contains(&line), "{n}:\n{text}");
+        s.take_steps()
+            .iter()
+            .filter(|(k, _)| k.starts_with("elab"))
+            .map(|(_, v)| v)
+            .sum::<usize>()
+    };
+    let (a, b, c) = (run(50), run(100), run(200));
+    assert!(c - b <= 2 * (b - a) + 200, "{a} {b} {c}");
+}

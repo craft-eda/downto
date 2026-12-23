@@ -2673,6 +2673,11 @@ impl<'a> Stat<'a> {
         let k = self.res_decl(e)?;
         let what = match kind_of(self.db, &k)? {
             DeclKind::Constant { deferred: true } => "a deferred constant",
+            // Read with external names as not static, a constant explicitly
+            // declared is globally static by its subtype alone (LRM 9.4.3 e).
+            DeclKind::Constant { .. } if self.literal == Reading::External => {
+                "a constant whose subtype is not globally static"
+            }
             DeclKind::Constant { .. } => "a constant that is not locally static",
             DeclKind::Signal(_) => "a signal",
             DeclKind::Variable { .. } => "a variable",

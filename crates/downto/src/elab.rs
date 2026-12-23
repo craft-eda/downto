@@ -57,7 +57,8 @@ mod show;
 pub use block::elab_block_query;
 pub use config::configuration_rejected_query;
 pub use external::{
-    external_packages_query, external_sites_query, package_bodies_query, unit_packages_query,
+    external_packages_query, external_sites_query, package_bodies_query, unit_package_needs_query,
+    unit_packages_query,
 };
 pub use process::{process_shape_query, shapes_query};
 
@@ -353,23 +354,14 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
         round += 1;
         let mut walk = walk::Walk::new(db, project, req);
         walk.inputs = std::mem::take(&mut inputs);
-        let mut lib_blocks = Vec::new();
-        let mut aliases = Vec::new();
-        // Each library package is elaborated after those it depends on, and
-        // reads the values they were elaborated with (LRM 14.2).
-        let mut lib_map: crate::eval::LibMap = Default::default();
-        let mut lib_values = Vec::new();
-        for &p in &libs {
-            let path = external::library_path(db, p);
-            let l =
-                external::library_block(db, project, p, walk.inputs.get(&path).cloned(), &lib_map);
-            aliases.extend(l.aliases);
-            Arc::make_mut(&mut lib_map).extend(l.values.iter().cloned());
-            lib_values.extend(l.values);
-            lib_blocks.push((path, p, l.block));
-        }
-        walk.lib_aliases = Arc::from(aliases);
-        let lib_values = crate::eval::LibValues::new(lib_values);
+        // The library packages are elaborated, each part after those it
+        // depends on, and read the values they were elaborated with (LRM
+        // 14.2).
+        let lib = external::library_blocks(db, project, &libs, &walk.inputs);
+        walk.lib_aliases = Arc::from(lib.aliases);
+        let lib_issues = lib.issues;
+        let lib_blocks = lib.blocks;
+        let lib_values = crate::eval::LibValues::new(lib.values);
         if lib_values != last_lib {
             last_lib = lib_values;
         }
@@ -383,6 +375,7 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
         }
         let next = external::library_packages(db, project, &walk.index);
         if !walk.index.any() && next == libs {
+            walk.external_issues(lib_issues);
             break walk.finish();
         }
         let bound = walk.index.bind(db, project);
@@ -403,6 +396,7 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
         );
         if stable || round > names + 2 || !states.insert(state) {
             walk.external_issues(bound.issues);
+            walk.external_issues(lib_issues);
             break walk.finish();
         }
         inputs = bound.inputs;

@@ -363,6 +363,27 @@ impl Ev<'_> {
             (self.run.decls.last(), decl),
             (Some(&cur), Some(s)) if s > cur
         );
+        // While library packages are elaborated, a body in a package body
+        // that is elaborated after this one, as on a cycle of package bodies
+        // that call each other's subprograms (LRM 14.2, 14.4.2.1).
+        if let Some(p) = &self.pending
+            && p.borrow().contains(&b.unit())
+        {
+            let package = crate::resolve::unit_id(self.db, b.unit())
+                .map_or_else(|| "?".to_string(), |id| id.primary.to_string());
+            return self.fail(
+                at,
+                Fault::new(
+                    code::EARLY,
+                    format!(
+                        "{} is called before its body is elaborated: the body is in the body of \
+                         package {package}, which is elaborated after this one, as the packages \
+                         depend on each other through their bodies (LRM 14.2, 14.4.2.1)",
+                        key.name
+                    ),
+                ),
+            );
+        }
         if in_own_body || later {
             let what = if in_own_body {
                 "in the body of the package being elaborated"

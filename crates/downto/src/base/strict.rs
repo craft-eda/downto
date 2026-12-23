@@ -146,7 +146,7 @@ pub const TABLE: &[Deviation] = &[
     Deviation {
         code: EXTERNAL_STATIC,
         name: "external-name-as-static",
-        clause: "9.4.3, 11.8",
+        clause: "9.4.3; 6.5.2, 7.4, 8.7, 11.8, 16.2.4",
         default: None,
     },
 ];

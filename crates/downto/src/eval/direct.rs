@@ -328,6 +328,9 @@ pub(crate) struct Ev<'a> {
     /// the name that reads it, and the place.
     pub(super) watch: Option<Rc<std::cell::RefCell<crate::base::FastSet<DeclKey>>>>,
     pub(super) alias_reads: Vec<(DeclKey, Arena, ExprId, u32)>,
+    /// While library packages are elaborated, the package bodies among
+    /// them not elaborated yet (LRM 14.2).
+    pub(super) pending: Option<super::env::PendingBodies>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -374,6 +377,7 @@ impl<'a> Ev<'a> {
             place: 0,
             watch: None,
             alias_reads: Vec::new(),
+            pending: None,
         }
     }
 
@@ -384,6 +388,7 @@ impl<'a> Ev<'a> {
     /// Replace the environment of an instance being elaborated. What was
     /// learnt of types under the previous one is forgotten.
     pub(super) fn replace_env(&mut self, env: Option<Rc<super::env::Env>>) {
+        self.pending = env.as_ref().and_then(|e| e.pending_bodies());
         self.env = env;
         self.types.clear();
         self.recent.clear();
@@ -1608,6 +1613,39 @@ impl<'a> Ev<'a> {
         }
     }
 
+    /// While library packages are elaborated, a read of deferred constant
+    /// `key` whose full declaration is in a package body not elaborated
+    /// yet, as on a cycle of package bodies that read each other's
+    /// deferred constants, and whose value only that elaboration gives:
+    /// the result is not defined (LRM 4.8, 14.2).
+    fn early_deferred(&self, key: &DeclKey) -> Option<Fault> {
+        let pending = self.pending.as_ref()?;
+        if key.instance.is_some() {
+            return None;
+        }
+        let (body, full) = super::deferred_full_query(self.db, self.project, key.clone())?;
+        if !pending.borrow().contains(&body.unit()) {
+            return None;
+        }
+        let values = super::arena_values(self.db, self.project, body);
+        let v = values.decls.get(full.0 as usize)?;
+        if !(super::waits_for_object(v) || super::needs_elaboration(v)) {
+            return None;
+        }
+        let package = crate::resolve::unit_id(self.db, key.arena.unit())
+            .map_or_else(|| "?".to_string(), |id| id.primary.to_string());
+        Some(Fault::new(
+            code::DEFERRED_EARLY,
+            format!(
+                "the deferred constant {} is read before the body of package {package}, which \
+                 holds its full declaration, is elaborated: the package bodies read each \
+                 other's deferred constants, so the result is not defined and the read has \
+                 no value (LRM 4.8, 14.2)",
+                key.name
+            ),
+        ))
+    }
+
     fn name(&mut self, e: ExprId, t: &Typed) -> R<Value> {
         if let Via::Overload(o) = &t.via {
             return match o {
@@ -1662,6 +1700,13 @@ impl<'a> Ev<'a> {
             return Err(Stop::NotStatic(Why::Typing));
         };
         self.note_alias(&k, e);
+        if self.pending.is_some()
+            && let Some(f) = self.early_deferred(&k)
+        {
+            // The result is not defined (LRM 4.8): the read has no value.
+            self.report(Some(super::Loc::Expr(e)), f, super::Severity::Warning);
+            return Err(Stop::NotStatic(Why::Order));
+        }
         match self.decl_val(&k) {
             DeclVal::Unit(u) => {
                 if let DeclTy::Unit(ut) = ty::decl_type(self.db, self.project, &k) {

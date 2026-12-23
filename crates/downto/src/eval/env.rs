@@ -15,6 +15,7 @@ use super::value::Value;
 use super::{DeclVal, Issue, Stop, Why, arena_values};
 use crate::db::{Db, Project};
 use crate::hir::{DeclId, Expr, ExprId};
+use crate::index::UnitSource;
 use crate::infer::Via;
 use crate::ir::FastMap;
 use crate::resolve::{Arena, DeclKey};
@@ -46,7 +47,16 @@ pub(crate) struct Env {
     /// name, directly or through another declaration (LRM 8.7, 14.2).
     /// Consulted after the declarations of every enclosing block.
     pub(crate) lib: Option<LibMap>,
+    /// While library packages are elaborated, the package bodies among
+    /// them not elaborated yet: a read of a deferred constant whose full
+    /// declaration is in one, or a call of a subprogram whose body is, comes
+    /// before that body (LRM 4.8, 14.2, 14.4.2.1).
+    pub(crate) pending: Option<PendingBodies>,
 }
+
+/// The package bodies of the library packages not elaborated yet, shared
+/// by the environments of the packages elaborated before them.
+pub(crate) type PendingBodies = Rc<std::cell::RefCell<crate::base::FastSet<UnitSource>>>;
 
 /// The objects of an instance and of those below it, as elaboration
 /// reaches them.
@@ -143,6 +153,18 @@ impl Env {
             }
             if let Some(v) = env.lib.as_ref().and_then(|l| l.get(key)) {
                 return Some(v);
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
+
+    /// The library package bodies not elaborated yet, here or in an
+    /// enclosing environment, while library packages are elaborated.
+    pub(crate) fn pending_bodies(&self) -> Option<PendingBodies> {
+        let mut env = self;
+        loop {
+            if let Some(p) = &env.pending {
+                return Some(p.clone());
             }
             env = env.parent.as_deref()?;
         }
