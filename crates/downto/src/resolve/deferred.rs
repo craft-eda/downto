@@ -4,10 +4,10 @@
 //! inside its package body up to the end of the constant's full
 //! declaration, a name of the constant may stand only in a default of a
 //! component generic or port or of a subprogram parameter.
-//! Elsewhere there it is an error (DT0222). Two forms that the text
-//! excludes but common practice accepts are deviations of the strict mode
-//! table: such a name in the default of a formal generic (DT0915) and as
-//! the prefix of an attribute name (DT0916).
+//! Elsewhere there it is an error (DT0222). The forms that the text
+//! excludes but common practice accepts are the deviation DT0915 of the
+//! strict mode table: such a name in the default of a formal generic, as
+//! the prefix of an attribute name or in an attribute specification.
 //!
 //! The check runs once per arena over the name uses resolution recorded,
 //! and only does work for a name that denotes a deferred constant.
@@ -27,7 +27,7 @@ use crate::index::UnitKind;
 enum Default {
     /// Of a local generic, a local port or a formal parameter: allowed.
     Allowed,
-    /// Of a formal generic: the deviation DT0915.
+    /// Of a formal generic: the deviation DT0915 too.
     FormalGeneric,
 }
 
@@ -113,7 +113,7 @@ pub(super) fn deferred_issues(
         }
         let (code, message) = if default == Some(Default::FormalGeneric) {
             (
-                crate::base::strict::DEFERRED_GENERIC_DEFAULT,
+                crate::base::strict::DEFERRED_EARLY_ACCEPTED,
                 format!(
                     "deferred constant {name} is named in the default of a formal generic \
                      before its full declaration; LRM 4.8 admits there only the defaults of \
@@ -122,7 +122,7 @@ pub(super) fn deferred_issues(
             )
         } else if e.is_none() {
             (
-                crate::base::strict::DEFERRED_ATTRIBUTE_PREFIX,
+                crate::base::strict::DEFERRED_EARLY_ACCEPTED,
                 format!(
                     "deferred constant {name} is named by an attribute specification before \
                      its full declaration, which LRM 4.8 does not admit"
@@ -130,7 +130,7 @@ pub(super) fn deferred_issues(
             )
         } else if e.is_some_and(|e| prefixes.contains(&e)) {
             (
-                crate::base::strict::DEFERRED_ATTRIBUTE_PREFIX,
+                crate::base::strict::DEFERRED_EARLY_ACCEPTED,
                 format!(
                     "deferred constant {name} is the prefix of an attribute name before its \
                      full declaration, which LRM 4.8 does not admit"

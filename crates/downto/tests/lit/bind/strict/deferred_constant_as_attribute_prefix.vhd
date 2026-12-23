@@ -1,6 +1,6 @@
 -- By default a deferred constant may prefix an attribute name or be
 -- decorated by an attribute specification before its full declaration, as
--- NVC 1.23.1 and GHDL 6.1.0 accept; under --strict it is DT0916 (LRM 4.8).
+-- NVC 1.23.1 and GHDL 6.1.0 accept; under --strict it is DT0915 (LRM 4.8).
 -- RUN: downto bind t.vhd 2>&1 | FileCheck %s
 -- CHECK-NOT: error
 -- FILE: t.vhd

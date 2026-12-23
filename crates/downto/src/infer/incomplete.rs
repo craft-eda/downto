@@ -66,7 +66,7 @@ impl Engine<'_> {
                 // Read literally the designator is such a use, but common
                 // practice decorates the type as declared (decision 0054).
                 self.out.decl_issues.push(super::model::DeclIssue {
-                    code: strict::INCOMPLETE_ATTRIBUTE_SPEC,
+                    code: strict::INCOMPLETE_ALIAS,
                     decl: *d,
                     message: format!(
                         "type {} is incomplete here: before its full declaration it may only be the designated type of an access type, not an entity designator of an attribute specification (LRM 5.4.2)",
