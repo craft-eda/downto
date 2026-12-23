@@ -36,6 +36,7 @@ modules!(
     intrinsics = "intrinsics.rs",
     layering = "layering.rs",
     lexer = "lexer.rs",
+    incremental = "incremental.rs",
     lit = "lit.rs",
     lsp = "lsp.rs",
     overload_guard = "overload_guard.rs",

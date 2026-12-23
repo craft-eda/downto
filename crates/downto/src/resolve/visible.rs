@@ -1007,9 +1007,15 @@ pub(crate) fn lookup(
         // Only explicit declarations hide imports: implicit operations are
         // a superset that never hides (see above).
         let have_direct = !v.direct.is_empty();
+        // Declarations the use clauses make potentially visible that are
+        // not all overloadable are none of them made directly visible (LRM
+        // 12.4 c), even where a direct homograph keeps the non-overloadable
+        // ones from being so (LRM 12.4 a).
+        let mixed = have_direct && !plain.is_empty();
         for d in over {
             match d {
                 Def::Implicit(_) => v.implicit_from.push(d),
+                _ if mixed => {}
                 _ => v.via_use.push(d),
             }
         }
@@ -1449,6 +1455,39 @@ fn within(db: &dyn Db, regions: &[Frame], suffix: &Name) -> Vec<Def> {
     defs
 }
 
+/// An expanded name whose prefix denotes a package that encloses the place:
+/// the declarations of `suffix` immediately within the package and visible
+/// there (LRM 12.3), with what its type aliases before the place implicitly
+/// alias. None when the package does not enclose the place.
+///
+/// Inside a package its own declarations are selected by place, never
+/// through what the package exports: those exports depend on resolving the
+/// package's own aliases, and reading them while resolving the package
+/// would make its resolution depend on itself.
+fn own_package(
+    db: &dyn Db,
+    project: Project,
+    frames: &[Frame],
+    def: &Def,
+    suffix: &Name,
+) -> Option<Vec<Def>> {
+    let regions = enclosed_frames(db, frames, def);
+    if regions.is_empty() {
+        return None;
+    }
+    let mut defs = within(db, &regions, suffix);
+    let mut slot: Option<Held> = None;
+    for f in &regions {
+        let held = Held::of(db, &mut slot, f.scope.arena);
+        for (_, d) in frame_alias_members(db, project, held, f, suffix) {
+            if !defs.contains(&d) {
+                defs.push(d);
+            }
+        }
+    }
+    Some(defs)
+}
+
 /// Select `suffix` from a prefix denoting `prefix` at a place inside
 /// `frames`.
 pub(crate) fn select(
@@ -1504,6 +1543,18 @@ fn select_depth(
             },
             Def::Unit(u) => match unit_kind(db, *u) {
                 Some(UnitKind::Package | UnitKind::PackageInstance) => {
+                    if unit_kind(db, *u) == Some(UnitKind::Package)
+                        && let Some(own) = own_package(db, project, frames, def, suffix)
+                    {
+                        return found(own, what(db, def));
+                    }
+                    // A package on a naming cycle with this unit: the cycle
+                    // is reported once (DT0211) and nothing is selected.
+                    if let Some(f) = frames.first()
+                        && super::cycles::mutual(db, project, f.scope.arena.unit(), *u)
+                    {
+                        return Selected::Silent;
+                    }
                     let c = Container::Unit(*u);
                     let e = exported(db, project, &c, suffix);
                     if e.is_empty() && exports(db, project, c).broken {
@@ -1536,6 +1587,11 @@ fn select_depth(
                     DeclKind::Package { .. }
                     | DeclKind::PackageInstance
                     | DeclKind::InterfacePackage { .. } => {
+                        if matches!(kind, DeclKind::Package { .. })
+                            && let Some(own) = own_package(db, project, frames, def, suffix)
+                        {
+                            return found(own, what(db, def));
+                        }
                         let c = Container::Decl(k.clone());
                         let e = exported(db, project, &c, suffix);
                         if e.is_empty() && exports(db, project, c).broken {

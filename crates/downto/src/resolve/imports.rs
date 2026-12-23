@@ -173,6 +173,9 @@ fn compute_source(db: &dyn Db, project: Project, c: &Container) -> Option<Export
                     return Some(ExportSource::Broken);
                 };
                 let inner = container_of(db, project, &target)?;
+                if on_cycle(db, project, *u, &inner) {
+                    return Some(ExportSource::Broken);
+                }
                 (inner != *c).then(|| instantiate(db, c, inner))
             }
             _ => None,
@@ -202,6 +205,9 @@ fn compute_source(db: &dyn Db, project: Project, c: &Container) -> Option<Export
                     if inner == *c {
                         return None;
                     }
+                    if on_cycle(db, project, k.arena.unit(), &inner) {
+                        return Some(ExportSource::Broken);
+                    }
                     Some(if matches!(decl.kind, DeclKind::Alias { .. }) {
                         ExportSource::Alias(inner)
                     } else {
@@ -212,6 +218,12 @@ fn compute_source(db: &dyn Db, project: Project, c: &Container) -> Option<Export
             }
         }
     }
+}
+
+/// Whether `inner` is a package unit on a naming cycle with `unit`, which
+/// names it: it exports nothing there (see [`super::cycles`]).
+fn on_cycle(db: &dyn Db, project: Project, unit: UnitSource, inner: &Container) -> bool {
+    matches!(inner, Container::Unit(v) if super::cycles::mutual(db, project, unit, *v))
 }
 
 /// The exports of the uninstantiated package `inner` as seen through the
@@ -583,6 +595,7 @@ pub fn region_imports_query(
                 context,
                 checked,
                 first_library: false,
+                own: false,
                 out: &mut out,
                 seen: &mut seen,
             };
@@ -596,7 +609,7 @@ pub fn region_imports_query(
                 }
                 // A use clause that failed, already diagnosed: the names it
                 // might make visible are not reported again.
-                if use_clause.out.imports.len() == before {
+                if use_clause.out.imports.len() == before && !use_clause.own {
                     let item = match segs.last() {
                         Some(Seg::Name(n)) => Some(n.clone()),
                         _ => None,
@@ -635,6 +648,9 @@ struct UseClause<'a> {
     checked: bool,
     /// The first segment denotes a library.
     first_library: bool,
+    /// The clause names the package it is declared in, whose declarations
+    /// are directly visible there already: it imports nothing.
+    own: bool,
     out: &'a mut RegionImports,
     seen: &'a mut OwnIndex,
 }
@@ -784,6 +800,9 @@ impl UseClause<'_> {
                         Some(Def::Library(lib)) => self.push(ImportKind::LibraryAll(lib.clone())),
                         Some(def) => match container_of(self.db, self.project, def) {
                             Some(c) => {
+                                if self.names_own_package(&c, site(0)) || self.on_cycle(&c) {
+                                    return;
+                                }
                                 if !self.self_import(&c, site(0)) {
                                     self.uninstantiated(&c, site(k as u32 - 1));
                                 }
@@ -822,6 +841,33 @@ impl UseClause<'_> {
                                 format!("{} is not a package or library", what(self.db, def));
                             self.issue(code::NOT_SELECTABLE, site(k as u32 - 1), message);
                         }
+                        return;
+                    }
+                    // Nothing of a unit is selected from its own context
+                    // clause: see [`Self::names_own_package`].
+                    if self.context
+                        && let Some(c) = &container
+                        && self.own_unit(c)
+                    {
+                        self.record(s, suffix, Res::Unresolved);
+                        return;
+                    }
+                    // The package's own declaration of the suffix, if
+                    // visible here; the clause itself is the error.
+                    if !self.context
+                        && k == last
+                        && let Some(c) = &container
+                        && self.own_container(c)
+                    {
+                        let res = match select(self.db, self.project, self.frames, &defs, suffix) {
+                            Selected::Defs(found) => match found.as_slice() {
+                                [one] => Res::Def(one.clone()),
+                                _ => Res::Overloaded(found.clone().into()),
+                            },
+                            _ => Res::Unresolved,
+                        };
+                        self.record(s, suffix, res);
+                        self.names_own_package(c, site(0));
                         return;
                     }
                     let selected = select(self.db, self.project, self.frames, &defs, suffix);
@@ -949,19 +995,7 @@ impl UseClause<'_> {
         if self.context {
             return false;
         }
-        let own = match c {
-            Container::Unit(p) => *p == u,
-            Container::Decl(k) => {
-                // A nested package naming itself from inside.
-                let t = table(self.db, k.arena);
-                let it = items(self.db, k.arena);
-                t.find(k)
-                    .and_then(|d| it.tree().decl(d).region)
-                    .is_some_and(|r| {
-                        k.arena == self.scope.arena && encloses(it.tree(), r, self.scope.region)
-                    })
-            }
-        };
+        let own = self.own_container(c);
         if own && unit_kind(self.db, u) != Some(UnitKind::PackageBody) {
             self.issue(
                 code::SELF_IMPORT,
@@ -971,6 +1005,81 @@ impl UseClause<'_> {
         }
         // Inside the package or its body, its own items are visible anyway.
         own || self.within(c)
+    }
+
+    /// Whether `c` is the package the use clause is declared in, or a
+    /// nested package naming itself from inside.
+    fn own_container(&self, c: &Container) -> bool {
+        let Arena::Unit(u) = self.scope.arena else {
+            return false;
+        };
+        // An alias of a package is the package it denotes.
+        let mut c = c.clone();
+        for _ in 0..16 {
+            match &c {
+                Container::Decl(k)
+                    if matches!(
+                        table(self.db, k.arena)
+                            .find(k)
+                            .map(|d| items(self.db, k.arena).tree().decl(d).kind.clone()),
+                        Some(DeclKind::Alias { .. })
+                    ) =>
+                {
+                    match export_source_query(self.db, self.project, c.clone()) {
+                        ExportSource::Alias(inner) => c = inner,
+                        _ => break,
+                    }
+                }
+                _ => break,
+            }
+        }
+        match &c {
+            Container::Unit(p) => *p == u,
+            Container::Decl(k) => {
+                let t = table(self.db, k.arena);
+                let it = items(self.db, k.arena);
+                t.find(k)
+                    .and_then(|d| it.tree().decl(d).region)
+                    .is_some_and(|r| {
+                        k.arena == self.scope.arena && encloses(it.tree(), r, self.scope.region)
+                    })
+            }
+        }
+    }
+
+    /// Whether `c` is the unit whose context clause or root region holds
+    /// the use clause.
+    fn own_unit(&self, c: &Container) -> bool {
+        matches!((c, self.scope.arena), (Container::Unit(p), Arena::Unit(u)) if *p == u)
+    }
+
+    /// Whether `c` is a package unit on a naming cycle with the unit of the
+    /// use clause: it makes nothing visible there (see [`super::cycles`]).
+    fn on_cycle(&self, c: &Container) -> bool {
+        matches!(c, Container::Unit(v)
+            if super::cycles::mutual(self.db, self.project, self.scope.arena.unit(), *v))
+    }
+
+    /// A use clause naming the package it belongs to. Whether it does.
+    ///
+    /// In the unit's own context clause the unit is not yet in its library:
+    /// it would have to be analysed before itself (LRM 13.5), which the
+    /// index reports, and the clause selects nothing from it (LRM 12.3).
+    /// In the package's declarative part (DT0209, reported here) its
+    /// declarations are directly visible already, each from its end on
+    /// (LRM 12.3), and the clause adds none. Either way nothing the package
+    /// exports is read while resolving the package itself: those exports
+    /// depend on that resolution, through the aliases it declares.
+    fn names_own_package(&mut self, c: &Container, site: Site) -> bool {
+        if self.context {
+            return self.own_unit(c);
+        }
+        if !self.own_container(c) {
+            return false;
+        }
+        self.self_import(c, site);
+        self.own = true;
+        true
     }
 
     /// Whether the use clause is inside the package `c` or its body.
@@ -1027,6 +1136,13 @@ impl UseClause<'_> {
         if scope == self.scope {
             return;
         }
+        // A reference that would make this context declaration include
+        // itself, which the index reports (DT0210): its expansion has no
+        // end (LRM 13.4), so it makes nothing known visible.
+        if context_reaches(self.db, self.project, source, self.scope.arena.unit()) {
+            self.push(ImportKind::Unknown(None));
+            return;
+        }
         let inner = region_imports(self.db, self.project, scope);
         for import in &inner.imports {
             self.push(import.kind.clone());
@@ -1040,6 +1156,44 @@ impl UseClause<'_> {
             }
         }
     }
+}
+
+/// Whether the context declaration `from` is `to` or references it,
+/// directly or through other context declarations, as the references are
+/// written. Read from item trees and unit lookups alone, so it never
+/// depends on the imports it decides about.
+fn context_reaches(db: &dyn Db, project: Project, from: UnitSource, to: UnitSource) -> bool {
+    let mut stack = vec![from];
+    let mut seen: crate::base::FastSet<UnitSource> = Default::default();
+    while let Some(c) = stack.pop() {
+        if c == to {
+            return true;
+        }
+        if !seen.insert(c) {
+            continue;
+        }
+        let it = items(db, Arena::Unit(c));
+        let Some(root) = it.tree().regions.first() else {
+            continue;
+        };
+        for clause in root.uses.iter().filter(|u| u.context) {
+            for segs in clause.names.iter().flatten() {
+                if let [Seg::Name(lib), Seg::Name(name)] = segs.as_slice()
+                    && let UnitLookup::Found(_, s) = lookup_unit(
+                        db,
+                        project,
+                        lib.clone(),
+                        Expect::Context,
+                        name.clone(),
+                        None,
+                    )
+                {
+                    stack.push(s);
+                }
+            }
+        }
+    }
+    false
 }
 
 /// The frames of an item of a unit's context clause: the unit's own
