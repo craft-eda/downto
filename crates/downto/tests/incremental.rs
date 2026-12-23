@@ -147,13 +147,15 @@ fn rand_decl(r: &mut Rng) -> Decl {
 /// A name of the second generator denoting a package: through its library,
 /// by its simple name, or as `q0` or `q1`, which aliases of packages,
 /// nested packages and instances declare, so that its first segment may
-/// be made visible from another package.
+/// be made visible from another package; or `@`, which renders as the
+/// simple name of the package that writes it, naming itself.
 fn naming_prefix(r: &mut Rng) -> String {
     let package = format!("p{}", r.below(5));
-    match r.below(5) {
+    match r.below(6) {
         0 => format!("work.{package}"),
         1 => format!("lib2.{package}"),
         2 => format!("q{}", r.below(2)),
+        3 => "@".into(),
         _ => package,
     }
 }
@@ -284,9 +286,11 @@ fn render(m: &Model) -> Texts {
             if p.generic {
                 s.push_str("  generic (k : integer := 0);\n");
             }
+            let mut decls = String::new();
             for d in &p.decls {
-                render_decl(d, false, &mut s);
+                render_decl(d, false, &mut decls);
             }
+            s.push_str(&decls.replace('@', &p.name));
             s.push_str("end package;\n");
             if p.decls.iter().any(|d| matches!(d, Decl::Func(..))) {
                 s.push_str(&format!("package body {} is\n", p.name));
@@ -304,15 +308,19 @@ fn render(m: &Model) -> Texts {
                 s.push_str(&clause(u));
             }
             s.push_str("entity e is end entity;\narchitecture a of e is\n");
+            let mut decls = String::new();
             for d in &m.ent_decls {
-                render_decl(d, true, &mut s);
+                render_decl(d, true, &mut decls);
             }
+            s.push_str(&decls.replace('@', "e"));
             s.push_str("  signal sig : integer;\nbegin\n");
             for k in 0..m.nested {
                 s.push_str(&format!("b{k} : block\n"));
+                let mut decls = String::new();
                 for d in m.ent_decls.iter().take(k + 1) {
-                    render_decl(d, true, &mut s);
+                    render_decl(d, true, &mut decls);
                 }
+                s.push_str(&decls.replace('@', "e"));
                 s.push_str("begin\n");
             }
             for (j, r) in m.refs.iter().enumerate() {
@@ -593,8 +601,14 @@ fn edit(r: &mut Rng, m: &mut Model) -> String {
 }
 
 /// The recoveries from query cycles that the cuts of name resolution and of
-/// instances in units that depend on themselves leave unreachable.
-const RECOVERIES: &[&str] = &["binding cycle", "instance info cycle", "instance static cycle"];
+/// instances in units that depend on themselves leave unreachable: those of
+/// binding, of instance values and static classes, and of declaration types.
+const RECOVERIES: &[&str] = &[
+    "binding cycle",
+    "instance info cycle",
+    "instance static cycle",
+    "type cycle",
+];
 
 /// Everything compared: the dumps and diagnostics of every stage, static
 /// classes included, and the number of [`RECOVERIES`] since the previous
