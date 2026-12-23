@@ -720,7 +720,7 @@ impl Ev<'_> {
         if s == self.inst.root && k.arena == self.root_arena() {
             return self.own_decl(d);
         }
-        if let Some(v) = self.nested_decl(s, &sc, d) {
+        if let Some(v) = self.nested_decl(&sc, d) {
             return v;
         }
         let values = instance_values(self.db, self.project, sc.site.clone(), k.arena);
@@ -734,15 +734,16 @@ impl Ev<'_> {
             .unwrap_or(DeclVal::Deferred(Why::Generic))
     }
 
-    /// The declaration `d` of the specification of instance `s`, a package
-    /// instance declared in the specification of the root instance, when
+    /// The declaration `d` of the specification of the instance of scope
+    /// `sc`, a package instance declared in the specification of the root
+    /// instance, when
     /// the root is elaborated with the values of its actuals: the nested
     /// instance is elaborated with them too (LRM 14.4.2.9), once.
-    fn nested_decl(&mut self, s: u32, sc: &Scope, d: DeclId) -> Option<DeclVal> {
+    fn nested_decl(&mut self, sc: &Scope, d: DeclId) -> Option<DeclVal> {
         if !self.inst.elaborated || sc.parent != self.inst.root {
             return None;
         }
-        let _ = s;
+
         let (_, values) = self.nested_values(&sc.site)?;
         values.decls.get(d.0 as usize).cloned()
     }
