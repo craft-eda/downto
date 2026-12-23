@@ -59,7 +59,7 @@ pub const OUTER_BLOCK_NAME: &str = "DT0908";
 /// A subaggregate of a multidimensional aggregate, or a string or bit string
 /// literal in its place, enclosed in parentheses.
 pub const PAREN_SUBAGGREGATE: &str = "DT0909";
-/// An alias of a type declared by an incomplete type declaration, before
+/// An alias of an incomplete type, before
 /// the end of its full declaration.
 pub const INCOMPLETE_ALIAS: &str = "DT0910";
 /// An external name, or an alias of one, read in the declarative part of

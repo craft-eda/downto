@@ -1453,9 +1453,8 @@ impl<'a> Walker<'a> {
                     // part (LRM 4.7), so neither the declarations nor the use
                     // clauses of that part are in scope there (LRM 12.2,
                     // 12.4): the map is resolved just after the generic list.
-                    let at = generic_list_ordinal(tree, r).map_or(f, |o| {
-                        Frame::new(self.arena, r, Pos::through(o))
-                    });
+                    let at = generic_list_ordinal(tree, r)
+                        .map_or(f, |o| Frame::new(self.arena, r, Pos::through(o)));
                     self.assocs(&map, at, &formals);
                 }
                 (

@@ -1,9 +1,9 @@
 //! Names of a deferred constant before its full declaration (LRM 4.8).
 //!
 //! Inside the package declaration that declares a deferred constant, and
-//! inside the body of that package up to the end of the constant's full
-//! declaration, a name of the constant may only appear in the default
-//! expression of a local generic, a local port or a formal parameter.
+//! inside its package body up to the end of the constant's full
+//! declaration, a name of the constant may stand only in a default of a
+//! component generic or port or of a subprogram parameter.
 //! Elsewhere there it is an error (DT0222). Two forms that the text
 //! excludes but common practice accepts are deviations of the strict mode
 //! table: such a name in the default of a formal generic (DT0915) and as
@@ -14,12 +14,11 @@
 use super::data::{Exprs, Items, items};
 use super::scope::{Frame, chain};
 use super::table::{ItemDef, table};
-use super::{Arena, Def, DeclKey, Issue, NameUse, Res, Site};
+use super::{Arena, DeclKey, Def, Issue, NameUse, Res, Site};
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
 use crate::hir::{
-    Choice, Constraint, DeclData, DeclKind, EntryKind, Expr, ExprId, ListKind, Owner,
-    Resolution,
+    Choice, Constraint, DeclData, DeclKind, EntryKind, Expr, ExprId, ListKind, Owner, Resolution,
 };
 use crate::index::UnitKind;
 
@@ -56,8 +55,7 @@ pub(super) fn deferred_issues(
         let (e, at) = match (&u.site, u.at) {
             (Site::Expr(a, e), Some(at)) if *a == arena => (Some(*e), at),
             (Site::Item(a, d, _), _)
-                if *a == arena
-                    && matches!(tree.decl(*d).kind, DeclKind::AttributeSpec { .. }) =>
+                if *a == arena && matches!(tree.decl(*d).kind, DeclKind::AttributeSpec { .. }) =>
             {
                 match t.at.get(d.0 as usize) {
                     Some(&(r, p)) => (None, Frame::new(arena, r, p)),
@@ -66,8 +64,7 @@ pub(super) fn deferred_issues(
             }
             _ => continue,
         };
-        if k.instance.is_none()
-            && matches!(kind(def), Some(DeclKind::Constant { deferred: true }))
+        if k.instance.is_none() && matches!(kind(def), Some(DeclKind::Constant { deferred: true }))
         {
             found.push((&u.site, e, k, at, &u.name));
         }
@@ -160,7 +157,7 @@ pub(super) fn deferred_issues(
 }
 
 /// Whether a place lies in the package declaration that declares the
-/// deferred constant `k`, or in the body of that package before the end of
+/// deferred constant `k`, or in its package body before the end of
 /// the constant's full declaration. A place in a package body without a
 /// full declaration of the constant is not: the missing completion is
 /// reported already (DT0220), and its uses would repeat that.

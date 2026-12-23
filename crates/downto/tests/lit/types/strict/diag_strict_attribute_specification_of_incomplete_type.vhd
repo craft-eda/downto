@@ -1,5 +1,5 @@
 -- Under --strict, an attribute specification whose entity designator names
--- a type declared by an incomplete type declaration, before the end of its
+-- an incomplete type, before the end of its
 -- full declaration, is the deviation DT0917: the only use of such a name
 -- the text allows there is as the type mark of the designated subtype of
 -- an access type (LRM 5.4.2, 7.2).

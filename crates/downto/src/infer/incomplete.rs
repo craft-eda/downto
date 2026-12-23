@@ -75,8 +75,7 @@ impl Engine<'_> {
                 });
                 continue;
             }
-            let (Site::Expr(a, e), Res::Def(Def::Decl(named)), Some(at)) =
-                (&u.site, &u.res, &u.at)
+            let (Site::Expr(a, e), Res::Def(Def::Decl(named)), Some(at)) = (&u.site, &u.res, &u.at)
             else {
                 continue;
             };
@@ -228,10 +227,12 @@ impl Engine<'_> {
             return None;
         }
         match crate::ty::decl_type(self.db, self.project, named) {
-            crate::ty::DeclTy::Alias(crate::ty::AliasTy::Type { subtype, .. }) => match subtype.base {
-                crate::ty::Ty::Decl(b) => fulls.get_key_value(&b).map(|(k, _)| k),
-                _ => None,
-            },
+            crate::ty::DeclTy::Alias(crate::ty::AliasTy::Type { subtype, .. }) => {
+                match subtype.base {
+                    crate::ty::Ty::Decl(b) => fulls.get_key_value(&b).map(|(k, _)| k),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
