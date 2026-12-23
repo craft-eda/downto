@@ -2193,6 +2193,49 @@ fn library_wide(n: usize) -> String {
     src
 }
 
+/// As [`library_wide`], but the constant of `p` calls a function of its
+/// body that reads the deferred constant of each of the `n` packages in a
+/// sequential statement of its own, or, with `locals`, in the initial
+/// value of a constant of its own: one call needs `n` parts, each behind
+/// a statement before it.
+fn library_statements(n: usize, locals: bool) -> String {
+    let mut src = String::from(
+        "entity cell is\n  generic (g : integer := 1);\nend entity;\n\
+         architecture a of cell is\n  constant c : integer := g;\nbegin\nend architecture;\n\
+         package p is\n  constant pa : integer := << constant .top.u.c : integer >>;\n\
+         \x20 constant s : integer;\nend package;\n",
+    );
+    for i in 1..=n {
+        src.push_str(&format!(
+            "package q{i} is\n  constant b : integer;\nend package;\n\
+             package body q{i} is\n  constant b : integer := work.p.pa + {i};\nend package body;\n"
+        ));
+    }
+    src.push_str("package body p is\n  function g return integer is\n    variable s : integer := 0;\n");
+    if locals {
+        for i in 1..=n {
+            src.push_str(&format!("    constant c{i} : integer := work.q{i}.b;\n"));
+        }
+        src.push_str("  begin\n");
+        for i in 1..=n {
+            src.push_str(&format!("    s := s + c{i};\n"));
+        }
+    } else {
+        src.push_str("  begin\n");
+        for i in 1..=n {
+            src.push_str(&format!("    s := s + work.q{i}.b;\n"));
+        }
+    }
+    src.push_str(
+        "    return s;\n  end function;\n  constant s : integer := g;\nend package body;\n\
+         entity reader is\nend entity;\narchitecture a of reader is\n\
+         \x20 constant r : integer := work.p.s;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture rtl of top is\nbegin\n\
+         \x20 u : entity work.cell generic map (g => 4);\n  v : entity work.reader;\nend architecture;\n",
+    );
+    src
+}
+
 /// `n` library packages whose declarations form a chain through constants
 /// that read an external name, each reading the one before, and whose
 /// bodies form a chain the other way through deferred constants, each
@@ -2274,6 +2317,108 @@ fn library_dense(n: usize) -> String {
     src
 }
 
+/// A library package `p` whose body has a constant that calls a function
+/// with `body` for its declarations and statements, where `work.q.b` is 5
+/// once the body of `q` is elaborated, and `work.t.e` reads a constant of
+/// the body of `p` declared after that call.
+fn library_probe(body: &str) -> String {
+    format!(
+        "entity cell is\n  generic (g : integer := 1);\nend entity;\n\
+         architecture a of cell is\n  constant c : integer := g;\nbegin\nend architecture;\n\
+         package p is\n  constant pa : integer := << constant .top.u.c : integer >>;\n\
+         \x20 constant s : integer;\n  constant late : integer;\nend package;\n\
+         package q is\n  constant b : integer;\nend package;\n\
+         package body q is\n  constant b : integer := work.p.pa + 1;\nend package body;\n\
+         package t is\n  constant e : integer := work.p.late + 1;\nend package;\n\
+         package body p is\n\
+         \x20 function id (x : integer) return integer is\n  begin\n    return x;\n  end function;\n\
+         \x20 function g return integer is\n{body}  end function;\n\
+         \x20 constant s : integer := g;\n  constant late : integer := pa * 2;\nend package body;\n\
+         entity reader is\nend entity;\narchitecture a of reader is\n\
+         \x20 constant r1 : integer := work.p.s;\n  constant r2 : integer := work.t.e;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture rtl of top is\nbegin\n\
+         \x20 u : entity work.cell generic map (g => 4);\n  v : entity work.reader;\nend architecture;\n"
+    )
+}
+
+/// Where a statement lacks a value because of a need, the call goes on
+/// with the statements after it only while nothing decides on that value:
+/// a read under a condition, a loop range, a case selector, a
+/// short-circuit operand or a return value that lacks one, or after an
+/// assertion that checks one, or after an operand that fails, is not
+/// reached ahead. Such a read of `t`,
+/// which waits for the body of `p`, would start `t` while `p` waits, and
+/// set it aside; the parts elaborate as often as with the read left out.
+#[test]
+fn library_needs_ahead_stop_where_a_lacking_value_decides() {
+    let cases: [(&str, &str); 8] = [
+        (
+            "    variable v : integer := 0;\n  begin\n    v := work.q.b;\n    if v > 100 then\n      TRAP\n    end if;\n    return v;\n",
+            "constant r1 : integer = 5",
+        ),
+        (
+            "    variable v : integer := 0;\n  begin\n    for i in 1 to work.q.b - 5 loop\n      TRAP\n    end loop;\n    return v + work.q.b;\n",
+            "constant r1 : integer = 5",
+        ),
+        (
+            "    variable v : integer := 0;\n  begin\n    while v < work.q.b - 5 loop\n      TRAP\n    end loop;\n    return work.q.b;\n",
+            "constant r1 : integer = 5",
+        ),
+        (
+            "    variable v : integer := 0;\n  begin\n    case work.q.b is\n      when 5 => v := 1;\n      when others => TRAP\n    end case;\n    return v;\n",
+            "constant r1 : integer = 1",
+        ),
+        (
+            "    variable v : integer := 0;\n  begin\n    return work.q.b;\n    TRAP\n    return v;\n",
+            "constant r1 : integer = 5",
+        ),
+        (
+            "    variable v : integer := 0;\n  begin\n    v := work.q.b;\n    assert v < 3 severity failure;\n    TRAP\n    return v;\n",
+            "constant r1 : ?",
+        ),
+        (
+            "    variable v : integer := 0;\n    variable b : boolean;\n  begin\n    b := work.q.b > 100 and id(TRAPV) > 0;\n    return work.q.b;\n",
+            "constant r1 : integer = 5",
+        ),
+        (
+            "    variable v : integer := 0;\n  begin\n    v := work.q.b + 100 / v;\n    TRAP\n    return v;\n",
+            "constant r1 : ?",
+        ),
+    ];
+    let run = |src: &str| {
+        let s = counting(&[("t.vhd", "work", src)]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        let text = downto::dump::elab(&report);
+        let steps = s
+            .take_steps()
+            .iter()
+            .filter(|(k, _)| **k == "elab library parts")
+            .map(|(_, v)| *v)
+            .sum::<usize>();
+        // The places shift with the text left out.
+        let found: Vec<String> = report
+            .diagnostics
+            .iter()
+            .map(|(_, d)| format!("{}: {}", d.code, d.message))
+            .collect();
+        (text, found, steps)
+    };
+    for (body, r1) in cases {
+        let with = run(&library_probe(
+            &body
+                .replace("TRAP\n", "v := work.t.e;\n")
+                .replace("TRAPV", "work.t.e"),
+        ));
+        let without = run(&library_probe(
+            &body.replace("TRAP\n", "null;\n").replace("TRAPV", "0"),
+        ));
+        assert!(with.0.contains(r1), "{body}\n{}", with.0);
+        assert!(with.0.contains("constant r2 : integer = 9"), "{body}\n{}", with.0);
+        assert_eq!(with.1, without.1, "{body}");
+        assert_eq!(with.2, without.2, "{body}");
+    }
+}
+
 /// The elaboration of library packages on demand is linear in the
 /// packages, up to 3,200 of them: for one declaration that needs `n`
 /// parts, along a chain of deferred constants, on parts needed `n` deep,
@@ -2332,7 +2477,18 @@ fn library_on_demand_work_is_linear() {
         .iter()
         .map(|&n| run(&library_dense, n, "    constant r : integer = 5\n"))
         .collect();
-    for w in [&wide, &nesting, &dense] {
+    // The value of `p.s`: 4 from the external name in each of the `n`
+    // packages, plus `1 + ... + n`.
+    let sum = |n: usize| format!("    constant r : integer = {}\n", 4 * n + n * (n + 1) / 2);
+    let statements: Vec<usize> = sizes
+        .iter()
+        .map(|&n| run(&|n| library_statements(n, false), n, &sum(n)))
+        .collect();
+    let locals: Vec<usize> = sizes
+        .iter()
+        .map(|&n| run(&|n| library_statements(n, true), n, &sum(n)))
+        .collect();
+    for w in [&wide, &nesting, &dense, &statements, &locals] {
         assert!(w[2] - w[1] <= 2 * (w[1] - w[0]) + 400, "{w:?}");
     }
 }

@@ -43,6 +43,8 @@ pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
 pub(crate) use direct::{Ev, arena_names_query, generated_processes_query};
+#[cfg(test)]
+pub(crate) use env::NEVER_GIVE_UP;
 pub(crate) use env::{
     Contexts, Env, ExtBind, ExtMap, ExtWhat, GenChoice, LibValues, Library, Local, LocalObjects,
     Need, NeedKind, Part, Target, fill, left_to_elaboration, needs_elaboration, needs_instance,
@@ -118,6 +120,11 @@ pub enum Why {
     /// An external name, whose object elaboration binds in the design
     /// hierarchy (LRM 8.7).
     External,
+    /// While library packages are elaborated, a read or call that needs a
+    /// part not elaborated yet, or a value an earlier statement left
+    /// unknown for that reason: the declaration being elaborated is
+    /// evaluated again once the part is (LRM 14.2).
+    Need,
 }
 
 impl Why {
@@ -143,6 +150,7 @@ impl Why {
             Why::File => "file",
             Why::Dangling => "dangling",
             Why::External => "external",
+            Why::Need => "need",
         }
     }
 }
@@ -186,14 +194,16 @@ pub enum DeclVal {
     Deferred(Why),
 }
 
-/// A place in an arena: an expression, a statement of a body, or a
+/// A place in an arena: an expression, a statement of a body, a
 /// configuration item of a configuration declaration, at its block or
-/// component specification, where elaboration reports a fault of the item.
+/// component specification, where elaboration reports a fault of the item,
+/// or a declaration of a design unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Loc {
     Expr(ExprId),
     Stmt(StmtId),
     Region(crate::hir::RegionId),
+    Decl(crate::hir::DeclId),
 }
 
 /// An offset-free diagnostic of static evaluation, at an expression of the

@@ -221,7 +221,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                         let node = match loc {
                             eval::Loc::Expr(x) => m.expr_node(x),
                             eval::Loc::Stmt(s) => m.stmt_node(s),
-                            eval::Loc::Region(_) => None,
+                            eval::Loc::Region(_) | eval::Loc::Decl(_) => None,
                         };
                         if let Some((s, e, _)) = node {
                             let source = match at {

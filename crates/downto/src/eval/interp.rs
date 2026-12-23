@@ -113,6 +113,48 @@ pub(super) struct Frame {
     held: u64,
     /// The instance the body belongs to, or 0.
     scope: u32,
+    /// What statements that lacked a value left unknown in this frame.
+    lacks: Option<Box<Lacks>>,
+}
+
+/// While library packages are elaborated, what an interpreted call that
+/// went on past a statement lacking a value because of a need does not
+/// know: the slots that statement would have written, and the results of
+/// the calls and operands it would have left in holes.
+#[derive(Default)]
+struct Lacks {
+    slots: Vec<bool>,
+    exprs: crate::base::FastSet<ExprId>,
+}
+
+impl Frame {
+    fn unknown(&self, slot: u32) -> bool {
+        self.lacks
+            .as_ref()
+            .is_some_and(|l| l.slots.get(slot as usize).copied().unwrap_or(false))
+    }
+
+    fn set_unknown(&mut self, slot: u32, unknown: bool) {
+        if !unknown && self.lacks.is_none() {
+            return;
+        }
+        let n = self.slots.len();
+        let l = self.lacks.get_or_insert_with(Box::default);
+        if l.slots.len() < n {
+            l.slots.resize(n, false);
+        }
+        if let Some(s) = l.slots.get_mut(slot as usize) {
+            *s = unknown;
+        }
+    }
+
+    /// The hole of `e` lacks its value; a value left in it later, as in
+    /// the next iteration of a loop, is read first.
+    fn lack_expr(&mut self, e: ExprId) {
+        self.holes.remove(&e);
+        self.conds.remove(&e);
+        self.lacks.get_or_insert_with(Box::default).exprs.insert(e);
+    }
 }
 
 /// The frame of a [`Place`] in an object an allocator created, whose slot
@@ -274,7 +316,7 @@ impl Ev<'_> {
         }
         let s = *f.names.get(e.0 as usize)?;
         match f.slots.get(s as usize)? {
-            Slot::Object { value, .. } => Some(value.clone()),
+            Slot::Object { value, .. } if !f.unknown(s) => Some(value.clone()),
             _ => None,
         }
     }
@@ -286,6 +328,9 @@ impl Ev<'_> {
         loop {
             let f = &self.run.frames[i];
             if let Some(&s) = f.ir.slot_of.get(key) {
+                if f.unknown(s) {
+                    return Some(self.lacked());
+                }
                 return Some(match &f.slots[s as usize] {
                     Slot::Object { value, sub, .. } => DeclVal::Constant(Ok(Const {
                         value: value.clone(),
@@ -300,6 +345,47 @@ impl Ev<'_> {
         }
     }
 
+    /// A read of what a statement that lacked a value left unknown.
+    fn lacked(&self) -> DeclVal {
+        if let Some(l) = &self.library {
+            l.lack();
+        }
+        DeclVal::Deferred(Why::Need)
+    }
+
+    /// Whether the hole of `e` in the innermost frame lacks its value
+    /// because of a need; such a read is counted.
+    #[inline]
+    pub(super) fn lacking(&self, e: ExprId) -> bool {
+        let Some(f) = self.run.frames.last() else {
+            return false;
+        };
+        let Some(l) = &f.lacks else {
+            return false;
+        };
+        let lacks = l.exprs.contains(&e) && f.ir.arena == self.cx.arena;
+        if lacks {
+            self.lacked();
+        }
+        lacks
+    }
+
+    /// The value at `p`, unless a statement that lacked a value left the
+    /// object unknown.
+    pub(super) fn read_known(&self, p: &Place) -> R<Value> {
+        if p.frame != HEAP_FRAME
+            && self
+                .run
+                .frames
+                .get(p.frame)
+                .is_some_and(|f| f.unknown(p.slot))
+        {
+            self.lacked();
+            return Err(Stop::NotStatic(Why::Need));
+        }
+        Ok(self.read(p))
+    }
+
     /// The value a hoisted call left for `e`, or of the object of the
     /// innermost frame that `e` names: what needs no evaluation.
     pub(super) fn ready(&self, e: ExprId) -> Option<Value> {
@@ -312,7 +398,7 @@ impl Ev<'_> {
         }
         let s = *f.names.get(e.0 as usize)?;
         match f.slots.get(s as usize)? {
-            Slot::Object { value, .. } => Some(value.clone()),
+            Slot::Object { value, .. } if !f.unknown(s) => Some(value.clone()),
             _ => None,
         }
     }
@@ -381,9 +467,8 @@ impl Ev<'_> {
                 super::env::Target::Body(b),
             ) {
                 super::env::Access::Free => {}
-                super::env::Access::Need | super::env::Access::Silent => {
-                    return Err(Stop::NotStatic(Why::Order));
-                }
+                super::env::Access::Need => return Err(Stop::NotStatic(Why::Need)),
+                super::env::Access::Silent => return Err(Stop::NotStatic(Why::Order)),
                 super::env::Access::Report => {
                     let package = crate::resolve::unit_id(self.db, b.unit())
                         .map_or_else(|| "?".to_string(), |id| id.primary.to_string());
@@ -685,6 +770,7 @@ impl Ev<'_> {
             owns: Vec::new(),
             held: 0,
             scope: self.inst.cur,
+            lacks: None,
         });
         let saved_scope = self.inst.cur;
         let r = self.exec(base);
@@ -760,7 +846,12 @@ impl Ev<'_> {
                 }
                 Actual::Place(x) => {
                     let place = self.within(caller, |ev| ev.place(x))?;
-                    let v = self.read(&place);
+                    // A formal of mode out does not read its actual.
+                    let v = if p.mode == hir::Mode::Out {
+                        self.read(&place)
+                    } else {
+                        self.read_known(&place)?
+                    };
                     outs.push((i as u32, place, x));
                     (v, x)
                 }
@@ -838,6 +929,7 @@ impl Ev<'_> {
             owns: Vec::new(),
             held: 0,
             scope: via.bscope,
+            lacks: None,
         })
     }
 
@@ -930,229 +1022,428 @@ impl Ev<'_> {
                 return Err(Stop::NotStatic(Why::Unsupported));
             };
             self.run.frames[fi].pc = pc + 1;
-            match op {
-                Op::Hole(e) => {
-                    let v = self.expr_in(*e, None)?;
-                    self.run.frames[fi].holes.insert(*e, v);
-                }
-                Op::Short { lhs, on, to } => {
-                    let stop = self.run.frames[fi]
-                        .holes
-                        .get(lhs)
-                        .is_some_and(|v| v.int() == Some(*on));
-                    if stop {
-                        self.run.frames[fi].pc = *to as usize;
-                    }
-                }
-                Op::Call(c) => {
-                    let actuals = c.actuals.as_ref().map_err(|g| Stop::NotStatic(why(*g)))?;
-                    if let Some(v) = self.intrinsic_site(c.e, &c.callee, actuals)? {
-                        let f = &mut self.run.frames[fi];
-                        match c.dest {
-                            Dest::Hole => f.holes.insert(c.e, v),
-                            Dest::Cond => f.conds.insert(c.e, v),
-                            Dest::Discard => {}
-                        }
-                        continue;
-                    }
-                    if self.inst.cur != 0
-                        && let Some(v) = self.implicit_generic(c.e, &c.callee, actuals)?
+            let lacks = self.library.as_ref().map(|l| l.lacks.get());
+            match self.op(base, fi, &ir, op) {
+                Ok(done) => {
+                    // An operation that read a value lacking because of a
+                    // need and still completed, as one that fell back on
+                    // another reading, may have decided on that value.
+                    if let Some(l) = &self.library
+                        && lacks != Some(l.lacks.get())
                     {
-                        let f = &mut self.run.frames[fi];
-                        match c.dest {
-                            Dest::Hole => f.holes.insert(c.e, v),
-                            Dest::Cond => f.conds.insert(c.e, v),
-                            Dest::Discard => {}
-                        }
-                        continue;
+                        l.halted.set(true);
+                        return Err(Stop::NotStatic(Why::Need));
                     }
-                    let (body, link) = match self.site_body(ir.arena, c.e, &c.callee) {
-                        Ok(b) => b,
-                        // A subprogram of STD may have a native body.
-                        Err(Stop::NotStatic(Why::Call)) => {
-                            match self.native_site(c.e, &c.callee, actuals)? {
-                                Some(v) => {
-                                    if let Some(v) = v {
-                                        let f = &mut self.run.frames[fi];
-                                        match c.dest {
-                                            Dest::Hole => f.holes.insert(c.e, v),
-                                            Dest::Cond => f.conds.insert(c.e, v),
-                                            Dest::Discard => {}
-                                        }
-                                    }
-                                    continue;
-                                }
-                                None => return Err(Stop::NotStatic(Why::Call)),
-                            }
-                        }
-                        Err(Stop::NotStatic(Why::Protected)) => {
-                            self.method_call(fi, c, actuals)?;
-                            continue;
-                        }
-                        Err(s) => return Err(s),
-                    };
-                    let frame = self.enter(c.e, &c.callee, body, actuals, c.dest, &link)?;
-                    self.run.frames.push(frame);
-                }
-                Op::Implicit(c) => self.implicit_call(c)?,
-                Op::Store { target, value } => self.store(*target, *value)?,
-                Op::Branch { cond, when, to } => {
-                    let v = match self.run.frames[fi].conds.remove(cond) {
-                        Some(v) => v,
-                        None => self.expr_in(*cond, None)?,
-                    };
-                    if (v.int() == Some(1)) == *when {
-                        self.run.frames[fi].pc = *to as usize;
-                    }
-                }
-                Op::Jump(to) => self.run.frames[fi].pc = *to as usize,
-                Op::Case {
-                    selector,
-                    matching,
-                    alternatives,
-                    ..
-                } => {
-                    let v = self.expr_in(*selector, None)?;
-                    let to = self.select(*selector, &v, *matching, alternatives)?;
-                    self.run.frames[fi].pc = to as usize;
-                }
-                Op::ForStart { slot, range, exit } => {
-                    let (r, ty) = self.range(*range)?;
-                    let kind = self.info(&ty)?.kind.ok_or(Stop::NotStatic(Why::Typing))?;
-                    if r.is_null() {
-                        self.run.frames[fi].pc = *exit as usize;
-                    } else {
-                        self.run.frames[fi].slots[*slot as usize] = Slot::Object {
-                            value: r.left.value(),
-                            sub: Sub::of_scalar(Scalar {
-                                name: None,
-                                ty,
-                                kind,
-                                range: r,
-                            }),
-                            writable: false,
-                        };
-                    }
-                }
-                Op::ForNext { slot, body } => {
-                    let next = match &self.run.frames[fi].slots[*slot as usize] {
-                        Slot::Object {
-                            value: Value::Int(i),
-                            sub: Sub::Scalar(s),
-                            ..
-                        } => match s.range.bounds() {
-                            Some(b) if *i != b.right => Some(match b.dir {
-                                Dir::To => i + 1,
-                                Dir::Downto => i - 1,
-                            }),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    if let Some(n) = next {
-                        if let Slot::Object { value, .. } =
-                            &mut self.run.frames[fi].slots[*slot as usize]
-                        {
-                            *value = Value::Int(n);
-                        }
-                        self.run.frames[fi].pc = *body as usize;
-                    }
-                }
-                Op::Return { value, .. } => {
-                    let v = match value {
-                        Some(x) => {
-                            let result = self.run.frames[fi].result.take();
-                            let v = self.expr_in(*x, result.as_ref())?;
-                            // The value is converted to the result subtype
-                            // (LRM 10.13).
-                            Some(match result {
-                                Some(s) => self.conform(*x, v, &s)?,
-                                None => v,
-                            })
-                        }
-                        None => None,
-                    };
-                    let Some(frame) = self.run.frames.pop() else {
-                        return Err(Stop::NotStatic(Why::Unsupported));
-                    };
-                    // A method called through the name of its object hands
-                    // the state of the object back.
-                    if frame.release
-                        && let Some(state) = self.run.frames.pop()
-                    {
-                        self.park(state);
-                    }
-                    if let Some(caller) = self.run.frames.last() {
-                        self.cx = caller.cx.clone();
-                        self.inst.cur = caller.scope;
-                    }
-                    self.copy_back(&frame)?;
-                    let (call, dest) = (frame.call, frame.dest);
-                    if frame.object.is_some() {
-                        self.park(frame);
-                    } else {
-                        self.release_owned(frame.owns);
-                    }
-                    if self.run.frames.len() == base {
+                    if let Some(v) = done {
                         return Ok(v);
                     }
-                    let caller = self.run.frames.len() - 1;
-                    if let Some(v) = v {
-                        match dest {
-                            Dest::Hole => {
-                                self.run.frames[caller].holes.insert(call, v);
-                            }
-                            Dest::Cond => {
-                                self.run.frames[caller].conds.insert(call, v);
-                            }
-                            Dest::Discard => {}
-                        }
-                    }
                 }
-                Op::Report {
-                    message,
-                    severity,
-                    assertion,
-                    at,
-                } => self.report_stmt(*message, *severity, *assertion, *at)?,
-                Op::Decl { slot, decl } => {
-                    let s = self.elaborate(*decl)?;
-                    if let Slot::Object {
-                        value: v @ (Value::Protected(_) | Value::File(_)),
-                        ..
-                    } = &s
-                    {
-                        self.run.frames[fi].owns.push(v.clone());
-                    }
-                    self.run.frames[fi].slots[*slot as usize] = s;
-                }
-                Op::Gap { why: g, .. } => return Err(Stop::NotStatic(why(*g))),
-                Op::NoReturn => {
-                    let name = ir.name.clone();
-                    self.report(
-                        None,
-                        Fault::new(
-                            code::NO_RETURN,
-                            format!("function {name} completed without a return statement"),
-                        ),
-                        Severity::Error,
-                    );
-                    return Err(Stop::Failed);
-                }
+                Err(s) => self.go_on(base, fi, op, s)?,
             }
         }
+    }
+
+    /// While library packages are elaborated, after operation `op` of
+    /// frame `fi` stopped with `stop`: go on with the next operation when
+    /// `op` lacked a value because of a need and leaves nothing unknown
+    /// but what it would have written, so that the needs of the statements
+    /// after it are found in the same evaluation. The objects and holes it
+    /// would have written are unknown, a function whose returned value
+    /// lacks one returns to its caller without it, and a call of a pure
+    /// function that lacks an actual or its body has no result: such a
+    /// function has no other effect (LRM 4.3). Any other operation, as a
+    /// branch, case, loop or short-circuit operator on a value lacking,
+    /// a procedure call, or a stop for another reason, decides on what it
+    /// lacks or ends the call, so the evaluation goes on past no further
+    /// statement: the evaluation done again once the parts are elaborated
+    /// takes that decision.
+    fn go_on(&mut self, base: usize, fi: usize, op: &Op, stop: Stop) -> R<()> {
+        let Some(library) = self.library.clone() else {
+            return Err(stop);
+        };
+        if !library.may_go_on(&stop) || self.run.frames.len() != fi + 1 {
+            library.halted.set(true);
+            return Err(stop);
+        }
+        let known = match op {
+            Op::Hole(e) => {
+                self.run.frames[fi].lack_expr(*e);
+                true
+            }
+            Op::Decl { slot, .. } => {
+                self.run.frames[fi].set_unknown(*slot, true);
+                true
+            }
+            Op::Store { target, .. } => self.lack_target(*target),
+            Op::Call(c) if c.dest != Dest::Discard && self.pure_function(&c.callee) => {
+                self.run.frames[fi].lack_expr(c.e);
+                true
+            }
+            // The function returns without its value: its caller lacks it.
+            Op::Return { value: Some(_), .. } if fi == base => return Err(stop),
+            Op::Return { value: Some(_), .. }
+                if !self.run.frames[fi].release && self.run.frames[fi].object.is_none() =>
+            {
+                let Some(frame) = self.run.frames.pop() else {
+                    return Err(stop);
+                };
+                let (call, dest) = (frame.call, frame.dest);
+                self.release_owned(frame.owns);
+                let caller = self.run.frames.len() - 1;
+                self.cx = self.run.frames[caller].cx.clone();
+                self.inst.cur = self.run.frames[caller].scope;
+                dest != Dest::Discard && {
+                    self.run.frames[caller].lack_expr(call);
+                    true
+                }
+            }
+            _ => false,
+        };
+        if !known {
+            library.halted.set(true);
+            return Err(stop);
+        }
+        library.ahead.set(true);
+        Ok(())
+    }
+
+    /// The variable a target that lacked its value names, as a whole, is
+    /// unknown; false for a target that names no variable of a frame, as
+    /// the object an access value designates.
+    fn lack_target(&mut self, mut e: ExprId) -> bool {
+        loop {
+            match self.expr(e) {
+                Expr::Paren(x) => e = x,
+                Expr::Apply { prefix, .. }
+                    if matches!(self.fact(e).map(|t| &t.via), Some(Via::Index | Via::Slice)) =>
+                {
+                    e = prefix
+                }
+                Expr::Selected { prefix, .. }
+                    if matches!(self.fact(e).map(|t| &t.via), Some(Via::Element(_))) =>
+                {
+                    e = prefix
+                }
+                Expr::Selected { .. }
+                    if matches!(self.fact(e).map(|t| &t.via), Some(Via::Dereference)) =>
+                {
+                    return false;
+                }
+                Expr::Name(_) | Expr::Selected { .. } => {
+                    let own = self.run.frames.last().and_then(|f| {
+                        let s = *f.names.get(e.0 as usize)?;
+                        (f.ir.arena == self.cx.arena && s != u32::MAX).then_some(s)
+                    });
+                    let found = match own {
+                        Some(s) => Some((self.run.frames.len() - 1, s)),
+                        None => self.decl_of(e).and_then(|k| self.find_slot(&k)),
+                    };
+                    let Some((f, s)) = found else {
+                        return false;
+                    };
+                    let frame = &mut self.run.frames[f];
+                    if !matches!(
+                        frame.slots.get(s as usize),
+                        Some(Slot::Object { writable: true, .. }) | Some(Slot::Empty)
+                    ) {
+                        return false;
+                    }
+                    frame.set_unknown(s, true);
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether `key` declares a function that is not impure (LRM 4.2.1).
+    fn pure_function(&self, key: &DeclKey) -> bool {
+        matches!(
+            crate::resolve::decl_kind_query(self.db, key.arena.unit().file, key.clone()),
+            Some(DeclKind::Subprogram {
+                function: true,
+                purity,
+                ..
+            }) if purity != Some(hir::Purity::Impure)
+        )
+    }
+
+    /// Execute operation `op` of frame `fi`: Some with the value the frame
+    /// at `base` returns once it returns.
+    fn op(
+        &mut self,
+        base: usize,
+        fi: usize,
+        ir: &Arc<IrBody>,
+        op: &Op,
+    ) -> R<Option<Option<Value>>> {
+        match op {
+            Op::Hole(e) => {
+                let v = self.expr_in(*e, None)?;
+                self.run.frames[fi].holes.insert(*e, v);
+            }
+            Op::Short { lhs, on, to } => {
+                let f = &self.run.frames[fi];
+                if f.holes.get(lhs).is_none()
+                    && f.lacks.as_ref().is_some_and(|l| l.exprs.contains(lhs))
+                {
+                    // Whether the right operand is evaluated depends on
+                    // the value the left one lacks.
+                    self.lacked();
+                    return Err(Stop::NotStatic(Why::Need));
+                }
+                let stop = self.run.frames[fi]
+                    .holes
+                    .get(lhs)
+                    .is_some_and(|v| v.int() == Some(*on));
+                if stop {
+                    self.run.frames[fi].pc = *to as usize;
+                }
+            }
+            Op::Call(c) => {
+                let actuals = c.actuals.as_ref().map_err(|g| Stop::NotStatic(why(*g)))?;
+                if let Some(v) = self.intrinsic_site(c.e, &c.callee, actuals)? {
+                    let f = &mut self.run.frames[fi];
+                    match c.dest {
+                        Dest::Hole => f.holes.insert(c.e, v),
+                        Dest::Cond => f.conds.insert(c.e, v),
+                        Dest::Discard => {}
+                    }
+                    return Ok(None);
+                }
+                if self.inst.cur != 0
+                    && let Some(v) = self.implicit_generic(c.e, &c.callee, actuals)?
+                {
+                    let f = &mut self.run.frames[fi];
+                    match c.dest {
+                        Dest::Hole => f.holes.insert(c.e, v),
+                        Dest::Cond => f.conds.insert(c.e, v),
+                        Dest::Discard => {}
+                    }
+                    return Ok(None);
+                }
+                let (body, link) = match self.site_body(ir.arena, c.e, &c.callee) {
+                    Ok(b) => b,
+                    // A subprogram of STD may have a native body.
+                    Err(Stop::NotStatic(Why::Call)) => {
+                        match self.native_site(c.e, &c.callee, actuals)? {
+                            Some(v) => {
+                                if let Some(v) = v {
+                                    let f = &mut self.run.frames[fi];
+                                    match c.dest {
+                                        Dest::Hole => f.holes.insert(c.e, v),
+                                        Dest::Cond => f.conds.insert(c.e, v),
+                                        Dest::Discard => {}
+                                    }
+                                }
+                                return Ok(None);
+                            }
+                            None => return Err(Stop::NotStatic(Why::Call)),
+                        }
+                    }
+                    Err(Stop::NotStatic(Why::Protected)) => {
+                        self.method_call(fi, c, actuals)?;
+                        return Ok(None);
+                    }
+                    Err(s) => return Err(s),
+                };
+                let frame = self.enter(c.e, &c.callee, body, actuals, c.dest, &link)?;
+                self.run.frames.push(frame);
+            }
+            Op::Implicit(c) => self.implicit_call(c)?,
+            Op::Store { target, value } => self.store(*target, *value)?,
+            Op::Branch { cond, when, to } => {
+                let v = match self.run.frames[fi].conds.remove(cond) {
+                    Some(v) => v,
+                    None => self.expr_in(*cond, None)?,
+                };
+                if (v.int() == Some(1)) == *when {
+                    self.run.frames[fi].pc = *to as usize;
+                }
+            }
+            Op::Jump(to) => self.run.frames[fi].pc = *to as usize,
+            Op::Case {
+                selector,
+                matching,
+                alternatives,
+                ..
+            } => {
+                let v = self.expr_in(*selector, None)?;
+                let to = self.select(*selector, &v, *matching, alternatives)?;
+                self.run.frames[fi].pc = to as usize;
+            }
+            Op::ForStart { slot, range, exit } => {
+                let (r, ty) = self.range(*range)?;
+                let kind = self.info(&ty)?.kind.ok_or(Stop::NotStatic(Why::Typing))?;
+                if r.is_null() {
+                    self.run.frames[fi].pc = *exit as usize;
+                } else {
+                    self.run.frames[fi].slots[*slot as usize] = Slot::Object {
+                        value: r.left.value(),
+                        sub: Sub::of_scalar(Scalar {
+                            name: None,
+                            ty,
+                            kind,
+                            range: r,
+                        }),
+                        writable: false,
+                    };
+                }
+            }
+            Op::ForNext { slot, body } => {
+                let next = match &self.run.frames[fi].slots[*slot as usize] {
+                    Slot::Object {
+                        value: Value::Int(i),
+                        sub: Sub::Scalar(s),
+                        ..
+                    } => match s.range.bounds() {
+                        Some(b) if *i != b.right => Some(match b.dir {
+                            Dir::To => i + 1,
+                            Dir::Downto => i - 1,
+                        }),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(n) = next {
+                    if let Slot::Object { value, .. } =
+                        &mut self.run.frames[fi].slots[*slot as usize]
+                    {
+                        *value = Value::Int(n);
+                    }
+                    self.run.frames[fi].pc = *body as usize;
+                }
+            }
+            Op::Return { value, .. } => {
+                let v = match value {
+                    Some(x) => {
+                        let result = self.run.frames[fi].result.take();
+                        let v = self.expr_in(*x, result.as_ref())?;
+                        // The value is converted to the result subtype
+                        // (LRM 10.13).
+                        Some(match result {
+                            Some(s) => self.conform(*x, v, &s)?,
+                            None => v,
+                        })
+                    }
+                    None => None,
+                };
+                let Some(frame) = self.run.frames.pop() else {
+                    return Err(Stop::NotStatic(Why::Unsupported));
+                };
+                // A method called through the name of its object hands
+                // the state of the object back.
+                if frame.release
+                    && let Some(state) = self.run.frames.pop()
+                {
+                    self.park(state);
+                }
+                if let Some(caller) = self.run.frames.last() {
+                    self.cx = caller.cx.clone();
+                    self.inst.cur = caller.scope;
+                }
+                self.copy_back(&frame)?;
+                let (call, dest) = (frame.call, frame.dest);
+                if frame.object.is_some() {
+                    self.park(frame);
+                } else {
+                    self.release_owned(frame.owns);
+                }
+                if self.run.frames.len() == base {
+                    return Ok(Some(v));
+                }
+                let caller = self.run.frames.len() - 1;
+                if let Some(v) = v {
+                    match dest {
+                        Dest::Hole => {
+                            self.run.frames[caller].holes.insert(call, v);
+                        }
+                        Dest::Cond => {
+                            self.run.frames[caller].conds.insert(call, v);
+                        }
+                        Dest::Discard => {}
+                    }
+                }
+            }
+            Op::Report {
+                message,
+                severity,
+                assertion,
+                at,
+            } => self.report_stmt(*message, *severity, *assertion, *at)?,
+            Op::Decl { slot, decl } => {
+                let s = self.elaborate(*decl)?;
+                if let Slot::Object {
+                    value: v @ (Value::Protected(_) | Value::File(_)),
+                    ..
+                } = &s
+                {
+                    self.run.frames[fi].owns.push(v.clone());
+                }
+                self.run.frames[fi].slots[*slot as usize] = s;
+                self.run.frames[fi].set_unknown(*slot, false);
+            }
+            Op::Gap { why: g, .. } => return Err(Stop::NotStatic(why(*g))),
+            Op::NoReturn => {
+                let name = ir.name.clone();
+                self.report(
+                    None,
+                    Fault::new(
+                        code::NO_RETURN,
+                        format!("function {name} completed without a return statement"),
+                    ),
+                    Severity::Error,
+                );
+                return Err(Stop::Failed);
+            }
+        }
+        Ok(None)
     }
 
     /// Write the parameters of mode out and inout back to their actuals.
     fn copy_back(&mut self, frame: &Frame) -> R<()> {
         for (slot, place, at) in &frame.outs {
+            if frame.unknown(*slot) {
+                // The actual is unknown as well.
+                self.lack_place(place)?;
+                continue;
+            }
             let Some(Slot::Object { value, .. }) = frame.slots.get(*slot as usize) else {
                 continue;
             };
             let v = self.conform(*at, value.clone(), &place.sub)?;
-            self.write(place, v);
+            self.write_known(place, v);
         }
         Ok(())
+    }
+
+    /// The object at `p` is unknown after a statement that lacked a value:
+    /// the whole variable, or, for an object an allocator created, the
+    /// evaluation goes on past no further statement.
+    fn lack_place(&mut self, p: &Place) -> R<()> {
+        match self.run.frames.get_mut(p.frame) {
+            Some(f) if p.frame != HEAP_FRAME => {
+                f.set_unknown(p.slot, true);
+                Ok(())
+            }
+            _ => {
+                if let Some(l) = &self.library {
+                    l.halted.set(true);
+                }
+                Err(Stop::NotStatic(Why::Need))
+            }
+        }
+    }
+
+    /// Write `v` at `p`; a whole variable is known again.
+    fn write_known(&mut self, p: &Place, v: Value) {
+        self.write(p, v);
+        if p.path.is_empty()
+            && p.frame != HEAP_FRAME
+            && let Some(f) = self.run.frames.get_mut(p.frame)
+        {
+            f.set_unknown(p.slot, false);
+        }
     }
 
     /// The alternative of a case statement whose choices cover `v` (LRM
@@ -1464,11 +1755,12 @@ impl Ev<'_> {
                 && sc.range.contains(&v)
             {
                 *cur = v;
+                self.run.frames[fi].set_unknown(s, false);
                 return Ok(());
             }
             let place = self.place(target)?;
             let v = self.conform(value, v, &place.sub)?;
-            self.write(&place, v);
+            self.write_known(&place, v);
             return Ok(());
         }
         let place = self.place(target)?;
@@ -1479,7 +1771,7 @@ impl Ev<'_> {
             self.charge(value, n)?;
         }
         let v = self.conform(value, v, &place.sub)?;
-        self.write(&place, v);
+        self.write_known(&place, v);
         Ok(())
     }
 
@@ -1495,7 +1787,7 @@ impl Ev<'_> {
                     _ => None,
                 };
                 let p = self.prefix_place(*prefix)?;
-                let cur = self.read(&p);
+                let cur = self.read_known(&p)?;
                 let Value::Array(a) = cur else {
                     return Err(Stop::NotStatic(Why::Typing));
                 };
@@ -1590,7 +1882,7 @@ impl Ev<'_> {
                     path,
                     sub: fsub.clone(),
                 };
-                let cur = self.read(&place);
+                let cur = self.read_known(&place)?;
                 place.sub = self.part_sub(&fsub, &cur);
                 Ok(place)
             }
@@ -1622,6 +1914,11 @@ impl Ev<'_> {
                         path: Vec::new(),
                         sub: sub.clone(),
                     }),
+                    // A variable whose declaration lacked a value.
+                    Slot::Empty if self.run.frames[frame].unknown(slot) => {
+                        self.lacked();
+                        Err(Stop::NotStatic(Why::Need))
+                    }
                     _ => Err(Stop::NotStatic(Why::Alias)),
                 }
             }
@@ -1637,7 +1934,7 @@ impl Ev<'_> {
     fn prefix_place(&mut self, prefix: ExprId) -> R<Place> {
         match self.place(prefix) {
             Ok(p) if matches!(p.sub, Sub::Other(_)) => {
-                let v = self.read(&p);
+                let v = self.read_known(&p)?;
                 self.heap_place(prefix, &v)
             }
             Ok(p) => Ok(p),
@@ -1866,6 +2163,7 @@ impl Ev<'_> {
             owns: Vec::new(),
             held: 0,
             scope: self.inst.cur,
+            lacks: None,
         });
         let saved_scope = self.inst.cur;
         self.run.host += 1;
