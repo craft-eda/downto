@@ -750,3 +750,89 @@ fn binding_is_linear_in_the_size_of_an_overload_set() {
         bind_work(&[("p.vhd", "work", &overloads(n))])
     });
 }
+
+/// An architecture whose case choice and constant are each `head`
+/// followed by `k` attributes `word` and then `'HIGH` or `'LENGTH`.
+fn attribute_chain(head: &str, word: &str, k: usize) -> String {
+    let chain = format!("'{word}").repeat(k);
+    format!(
+        "entity e is end entity;\narchitecture a of e is\n  \
+         type u is array (natural range <>) of bit_vector;\n  \
+         signal s : integer;\n  signal w : u(0 to 1)(0 to 3);\n  \
+         subtype t is {head}{chain};\n  \
+         constant c : integer := {head}{chain}'high;\nbegin\n  process\n    \
+         variable v : integer := 0;\n  begin\n    case v is\n      \
+         when {head}{chain}'high => null;\n      when others => null;\n    \
+         end case;\n    wait;\n  end process;\nend architecture;\n"
+    )
+}
+
+/// A chain of `'BASE`, `'SUBTYPE` or `'ELEMENT` attributes of any length,
+/// legal or not, is typed, classified and evaluated on a small stack:
+/// beyond the nesting limit of expressions typing defers it as `depth`
+/// and reports nothing for it.
+#[test]
+fn long_attribute_chains_analyse_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let deep = 20_000;
+            for (head, word) in [
+                ("s'subtype", "base"),
+                ("s", "subtype"),
+                ("w", "element"),
+                ("integer", "base"),
+            ] {
+                let src = attribute_chain(head, word, deep);
+                let s = session(&[("e.vhd", "work", &src)]);
+                let exprs = downto::dump::exprs(&s.exprs(false, &[]), None);
+                assert!(exprs.contains("deferred (depth)"), "{head} {word}");
+                let statics = s.statics();
+                assert!(
+                    statics.types.diagnostics.is_empty(),
+                    "{head} {word}: {:?}",
+                    statics.types.diagnostics
+                );
+                let _ = s.eval(false);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// An entity instance whose generic type actual is an index constraint of
+/// `n` ranges on a scalar type, which the type stage reports.
+fn wide_type_actual(n: usize) -> String {
+    let ranges = vec!["0 to 1"; n].join(", ");
+    format!(
+        "entity leaf is generic (type t); end;\narchitecture a of leaf is begin end;\n\
+         entity top is end;\narchitecture a of top is begin\n  \
+         u : entity work.leaf generic map (t => integer({ranges}));\nend;\n"
+    )
+}
+
+/// The issues of a generic type actual are kept to those within it by one
+/// pass over its expressions, linear in their number and without a cap.
+#[test]
+fn the_expressions_of_a_generic_type_actual_are_visited_once() {
+    let steps = |n: usize| {
+        let src = wide_type_actual(n);
+        let s = session(&[("t.vhd", "work", &src)]);
+        let report = s.exprs(false, &[]);
+        let codes: Vec<_> = report
+            .types
+            .diagnostics
+            .iter()
+            .map(|(_, d)| d.code)
+            .collect();
+        assert_eq!(codes, ["DT0309"], "{:?}", report.types.diagnostics);
+        let runs = s.take_steps();
+        runs.get("generic type actual tree").copied().unwrap_or(0)
+    };
+    let (small, large) = (steps(2000), steps(8000));
+    // Every expression is visited: four times the ranges are at least
+    // about four times the work, and at most about four times.
+    assert!(large >= small * 3, "{small} steps for 2000, {large} for 8000");
+    assert!(large <= small * 5, "{small} steps for 2000, {large} for 8000");
+}

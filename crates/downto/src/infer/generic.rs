@@ -24,7 +24,7 @@
 use super::code;
 use super::engine::{Engine, Want};
 use super::model::Deferral;
-use crate::base::Name;
+use crate::base::{FastSet, Name};
 use crate::hir::{
     Actual, Assoc, DeclId, DeclKind, Expr, ExprId, ItemTree, Literal, RegionData, SubprogramDefault,
 };
@@ -344,13 +344,65 @@ impl Engine<'_> {
         }
         // The subtype, checked by the rules of every subtype indication
         // (LRM 6.3, DT0309).
+        // Only the issues within the actual: those of the declarations it
+        // denotes are reported where they are typed, once.
         let (sub, issues) = ty::type_actual(self.db, self.project, self.arena, x);
-        for i in issues {
-            if let ty::At::Expr(e) = i.at {
-                self.issue(i.code, e, i.message);
+        if !issues.is_empty() {
+            let within = self.tree_of(x);
+            for i in issues {
+                if let ty::At::Expr(e) = i.at
+                    && within.contains(&e)
+                {
+                    self.issue(i.code, e, i.message);
+                }
             }
         }
         sub
+    }
+
+    /// The expressions of the tree rooted at `x`, subtype indications and
+    /// their constraints included. Each expression is visited once, so the
+    /// work is linear in the size of the tree.
+    fn tree_of(&self, x: ExprId) -> FastSet<ExprId> {
+        use crate::hir::Constraint;
+        let mut seen = FastSet::default();
+        let mut stack = vec![x];
+        let mut constraints: Vec<Constraint> = Vec::new();
+        while let Some(e) = stack.pop() {
+            if !seen.insert(e) {
+                continue;
+            }
+            match self.expr(e) {
+                Expr::Subtype(si) => {
+                    stack.push(si.mark);
+                    constraints.extend(si.constraint);
+                }
+                Expr::Apply { prefix, args } => {
+                    stack.push(prefix);
+                    for a in args.iter() {
+                        stack.extend(a.formal);
+                        if let Actual::Expr(v) | Actual::Inertial(v) = a.actual {
+                            stack.push(v);
+                        }
+                    }
+                }
+                ref other => super::engine::children(other, &mut stack),
+            }
+            while let Some(c) = constraints.pop() {
+                match c {
+                    Constraint::Range(r) => stack.push(r),
+                    Constraint::Array { index, element } => {
+                        stack.extend(index.into_iter().flatten());
+                        constraints.extend(element.map(|b| *b));
+                    }
+                    Constraint::Record(list) => {
+                        constraints.extend(list.into_iter().filter_map(|(_, c)| c));
+                    }
+                }
+            }
+        }
+        self.db.note_steps("generic type actual tree", seen.len());
+        seen
     }
 
     /// The actual of a generic package: an instance of the formal's
