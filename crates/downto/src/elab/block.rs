@@ -56,6 +56,9 @@ pub struct Header {
     /// Whether the instance above elaborated the header, with the external
     /// names in it; at the root they are evaluated with its block.
     pub nested: bool,
+    /// At the root, the external names the walk met while it elaborated
+    /// the header, each with the generic or port it was met at.
+    pub met: Arc<[(Arena, hir::ExprId, u32)]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -358,6 +361,21 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     let mut env = Env::default();
     let mut rec = super::external::Rec::new(db, project, h);
     env.ext = rec.map("");
+    // The names of the root's header, read where its generics and ports
+    // are elaborated, each at its own place (LRM 14.2, 14.3).
+    if !h.met.is_empty() {
+        let mut ev = Ev::elaborating(
+            db,
+            project,
+            Arena::Unit(h.entity),
+            Rc::new(env.clone()),
+            &mut cxs,
+        );
+        for &(a, e, place) in h.met.iter() {
+            rec.tick = place;
+            rec.note(&mut ev, "", a, e, super::external::Role::Read, 0);
+        }
+    }
     let mut items = Vec::new();
     let mut issues: Vec<ElabIssue> = Vec::new();
     let mut unknown_generics = 0;
@@ -1079,7 +1097,21 @@ impl Declared {
                 continue;
             }
             if let Some((root, base)) = sigs.find(&p.key) {
-                sigs.alias(k, root, base.saturating_add(p.lo));
+                let lo = base.saturating_add(p.lo);
+                // A driver through an external name that denotes the alias
+                // drives the part of the signal it denotes (LRM 6.6.2,
+                // 14.7.2).
+                let from = rec.incoming(rel, &k.name);
+                sigs.alias(k, root, lo);
+                let shifted = from
+                    .into_iter()
+                    .map(|mut i| {
+                        i.lo = i.lo.saturating_add(lo);
+                        i.hi = i.hi.saturating_add(lo);
+                        i
+                    })
+                    .collect();
+                sigs.incoming(root, shifted);
             }
         }
     }
@@ -1975,6 +2007,7 @@ impl<'a> Elab<'a> {
                     place: through.conf.map_or(through.place, |_| None),
                     ext: None,
                     nested: true,
+                    met: Arc::from(Vec::new()),
                 }),
                 library: id.library.clone(),
                 entity: id.primary.clone(),

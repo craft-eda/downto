@@ -256,11 +256,24 @@ impl<'a> Walk<'a> {
             .map_or_else(|| "?".to_owned(), |n| segment(&n));
         let mut cxs = Contexts::default();
         let mut issues = Vec::new();
+        // The external names of the root's generic and port clauses, bound
+        // as the walk bound them (LRM 8.7).
+        let path = format!(":{}", segment(&id.primary));
+        let mut env = Env::default();
+        if let Some(i) = self.inputs.get(path.as_str()) {
+            let map: crate::eval::ExtMap = i
+                .binds
+                .iter()
+                .filter(|(r, ..)| r.is_empty())
+                .map(|(_, a, e, b)| ((*a, *e), b.clone()))
+                .collect();
+            env.ext = Some(Rc::new(map));
+        }
         let mut ev = Ev::elaborating(
             self.db,
             self.project,
             Arena::Unit(entity),
-            Rc::new(Env::default()),
+            Rc::new(env),
             &mut cxs,
         );
         let h = header::elaborate(
@@ -281,9 +294,9 @@ impl<'a> Walk<'a> {
             place: None,
             ext: None,
             nested: false,
+            met: Arc::from(ev.take_externals()),
         };
         self.root_name = Some(id.primary.clone());
-        let path = format!(":{}", segment(&id.primary));
         self.issues(&path, &issues);
         self.visit(Visit {
             header,

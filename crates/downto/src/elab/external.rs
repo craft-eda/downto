@@ -640,9 +640,6 @@ impl Rec {
         place: u32,
         alias: Option<Name>,
     ) {
-        if self.uses[i].role < Role::Read {
-            self.uses[i].role = Role::Read;
-        }
         if !self.read_seen.insert((i, arena, at)) {
             return;
         }
@@ -682,12 +679,7 @@ impl Rec {
         let rel = Arc::<str>::from(rel);
         let key = (rel.clone(), arena, e);
         let i = match self.seen.get(&key) {
-            Some(&i) => {
-                if role > self.uses[i].role {
-                    self.uses[i].role = role;
-                }
-                i
-            }
+            Some(&i) => i,
             None => {
                 let Some((_, path, subtype)) = external_of(ev.db(), arena, e) else {
                     return;
@@ -1158,7 +1150,7 @@ impl Index {
                         name: o.name.clone(),
                         lo: r.lo,
                         hi: r.hi,
-                        who: format!("{} {}:{}", r.who.0, inst.path, r.who.1),
+                        who: format!("{} {} of instance {}", r.who.0, r.who.1, inst.path),
                         at: r.at,
                     });
             }
