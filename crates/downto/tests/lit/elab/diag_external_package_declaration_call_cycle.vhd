@@ -1,8 +1,9 @@
 -- A library package declaration calls a function of another package whose
--- body reads a constant of that declaration: the declarations are
--- elaborated before the bodies (LRM 14.2), so the body reads the constant
--- and the call comes before the body of the function, an error (LRM
--- 14.4.2.1). One DT0413 at the call.
+-- body reads a constant of that declaration: the body waits for the
+-- declaration (LRM 14.2), whose elaboration waits for the body to call
+-- the function (LRM 14.4.2.1), so the parts wait for each other. One
+-- DT0413 at the call; the body reads the constant elaborated before the
+-- call and has its value.
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   u: work.cell(a)
@@ -11,7 +12,7 @@
 -- CHECK-NEXT:   v: work.reader(a)
 -- CHECK-NEXT:     constant r1 : ?
 -- CHECK-NEXT:     constant r2 : integer = 5
--- CHECK-NEXT: t.vhd:317..326: error[DT0413]: f is called before its body is elaborated: the body is in the body of package p2, which is elaborated after this one, as the packages depend on each other through their bodies (LRM 14.2, 14.4.2.1) (in package @work.p1)
+-- CHECK-NEXT: t.vhd:317..326: error[DT0413]: f is called before its body is elaborated: the body is in the body of package p2, whose elaboration waits for the part that calls it, so the parts wait for each other (LRM 14.2, 14.4.2.1) (in package @work.p1)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity cell is

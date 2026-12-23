@@ -195,6 +195,13 @@ pub(super) struct Saved {
 }
 
 impl Run {
+    /// Forget the parameter and designated subtypes computed so far,
+    /// which may have read values that elaboration gives later.
+    pub(super) fn forget(&mut self) {
+        self.formals.clear();
+        self.designated.clear();
+    }
+
     /// Start evaluating root declaration `d`, apart from any call that
     /// asked for its value.
     pub(super) fn enter_decl(&mut self, d: DeclId) -> Saved {
@@ -364,25 +371,33 @@ impl Ev<'_> {
             (Some(&cur), Some(s)) if s > cur
         );
         // While library packages are elaborated, a body in a package body
-        // that is elaborated after this one, as on a cycle of package bodies
-        // that call each other's subprograms (LRM 14.2, 14.4.2.1).
-        if let Some(p) = &self.pending
-            && p.borrow().contains(&b.unit())
-        {
-            let package = crate::resolve::unit_id(self.db, b.unit())
-                .map_or_else(|| "?".to_string(), |id| id.primary.to_string());
-            return self.fail(
-                at,
-                Fault::new(
-                    code::EARLY,
-                    format!(
-                        "{} is called before its body is elaborated: the body is in the body of \
-                         package {package}, which is elaborated after this one, as the packages \
-                         depend on each other through their bodies (LRM 14.2, 14.4.2.1)",
-                        key.name
-                    ),
-                ),
-            );
+        // not elaborated yet: that body is elaborated first (LRM 14.2,
+        // 14.4.2.1), unless its elaboration waits for this part, on a
+        // cycle of parts that wait for each other.
+        if let Some(library) = &self.library {
+            match library.access(b.unit(), super::env::NeedKind::Call) {
+                super::env::Access::Free => {}
+                super::env::Access::Need | super::env::Access::Silent => {
+                    return Err(Stop::NotStatic(Why::Order));
+                }
+                super::env::Access::Report => {
+                    let package = crate::resolve::unit_id(self.db, b.unit())
+                        .map_or_else(|| "?".to_string(), |id| id.primary.to_string());
+                    return self.fail(
+                        at,
+                        Fault::new(
+                            code::EARLY,
+                            format!(
+                                "{} is called before its body is elaborated: the body is in the \
+                                 body of package {package}, whose elaboration waits for the part \
+                                 that calls it, so the parts wait for each other (LRM 14.2, \
+                                 14.4.2.1)",
+                                key.name
+                            ),
+                        ),
+                    );
+                }
+            }
         }
         if in_own_body || later {
             let what = if in_own_body {

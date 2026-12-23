@@ -364,7 +364,7 @@ pub(crate) fn instance_values_query(
 ) -> Arc<ArenaValues> {
     db.note_execution("instance_values");
     let info = instance_info(db, project, site.clone());
-    Arc::new(values_with(db, project, site, arena, info))
+    Arc::new(values_with(db, project, site, arena, info, false).0)
 }
 
 /// The evaluated declarations of `arena` in the instance `site` whose
@@ -375,12 +375,13 @@ fn values_with(
     site: Container,
     arena: Arena,
     info: Arc<InstanceInfo>,
-) -> ArenaValues {
+    elaborated: bool,
+) -> (ArenaValues, Nested) {
     let Some(shape) = &info.shape else {
-        return ArenaValues::default();
+        return Default::default();
     };
     if arena != shape.spec && Some(arena) != shape.body {
-        return ArenaValues::default();
+        return Default::default();
     }
     // A library package and its body are arenas of their own, evaluated
     // apart from any instance: a declaration whose value there does not
@@ -433,11 +434,26 @@ fn values_with(
         .unwrap_or_default();
     ev.global_subtypes.resize(n, false);
     let parent = ev.parent_scope(&info);
+    ev.inst.elaborated = elaborated;
     let root = ev.inst.register(site, info.clone(), parent);
     ev.inst.root = root;
     ev.inst.cur = root;
     for &d in &todo {
         let _ = ev.own_decl(d);
+    }
+    // The package instances declared in an instance elaborated with the
+    // values of its actuals are elaborated with it (LRM 14.4.2.9).
+    if elaborated && arena == shape.spec {
+        for i in 0..n {
+            let d = DeclId(i as u32);
+            if ev.root_cx.tree().decl(d).kind != crate::hir::DeclKind::PackageInstance {
+                continue;
+            }
+            if let Some(k) = ev.root_cx.table_key(d) {
+                let site = ev.map_container(&Container::Decl(k.clone()));
+                let _ = ev.nested_values(&site);
+            }
+        }
     }
     // Declarations outside the unit, evaluated because it read them, are
     // reported where they are, by the evaluation of their arena; so are
@@ -462,14 +478,24 @@ fn values_with(
             }
         })
         .collect();
-    ArenaValues {
+    let nested = std::mem::take(&mut ev.inst.nested)
+        .into_iter()
+        .filter_map(|(c, v)| v.map(|(a, v)| (c, a, v)))
+        .collect();
+    let values = ArenaValues {
         decls,
         global_subtypes: std::mem::take(&mut ev.global_subtypes),
         issues,
         shapes: Vec::new(),
         effects: std::mem::take(&mut ev.effects),
-    }
+    };
+    (values, nested)
 }
+
+/// The package instances declared in an instance elaborated with the
+/// values of its actuals, each as that instance sees it, with the values
+/// of its specification, elaborated with those of the instance.
+pub(crate) type Nested = Vec<(Container, Arena, Arc<ArenaValues>)>;
 
 fn values_cycle(
     _db: &dyn Db,
@@ -524,6 +550,11 @@ pub(crate) struct Scopes {
     pub root: u32,
     /// What is known of types under each instance.
     pub(super) types: FastMap<(u32, Ty), R<Arc<super::direct::TypeInfo>>>,
+    /// Whether the root instance is elaborated with the values of its
+    /// actuals where it is declared (LRM 14.4.2.9), and the values of
+    /// the package instances declared in it, elaborated with its own.
+    pub(super) elaborated: bool,
+    pub(super) nested: FastMap<Container, Option<(Arena, Arc<ArenaValues>)>>,
 }
 
 impl Scopes {
@@ -689,6 +720,9 @@ impl Ev<'_> {
         if s == self.inst.root && k.arena == self.root_arena() {
             return self.own_decl(d);
         }
+        if let Some(v) = self.nested_decl(s, &sc, d) {
+            return v;
+        }
         let values = instance_values(self.db, self.project, sc.site.clone(), k.arena);
         if values.global_subtypes.get(d.0 as usize) == Some(&true) {
             self.global = true;
@@ -698,6 +732,51 @@ impl Ev<'_> {
             .get(d.0 as usize)
             .cloned()
             .unwrap_or(DeclVal::Deferred(Why::Generic))
+    }
+
+    /// The declaration `d` of the specification of instance `s`, a package
+    /// instance declared in the specification of the root instance, when
+    /// the root is elaborated with the values of its actuals: the nested
+    /// instance is elaborated with them too (LRM 14.4.2.9), once.
+    fn nested_decl(&mut self, s: u32, sc: &Scope, d: DeclId) -> Option<DeclVal> {
+        if !self.inst.elaborated || sc.parent != self.inst.root {
+            return None;
+        }
+        let _ = s;
+        let (_, values) = self.nested_values(&sc.site)?;
+        values.decls.get(d.0 as usize).cloned()
+    }
+
+    /// The values of the specification of the package instance `site`,
+    /// declared in the specification of the root instance as the root
+    /// sees it, elaborated with the values the root has, once; None when
+    /// no actual of it was left to elaboration.
+    fn nested_values(&mut self, site: &Container) -> Option<(Arena, Arc<ArenaValues>)> {
+        if let Some(v) = self.inst.nested.get(site) {
+            return v.clone();
+        }
+        let Container::Decl(nk) = site else {
+            return None;
+        };
+        if nk.arena != self.root_arena() {
+            return None;
+        }
+        let raw = Container::Decl(nk.uninstantiated());
+        // The actuals are read in the root instance.
+        let cur = std::mem::replace(&mut self.inst.cur, self.inst.root);
+        self.inst.nested.insert(site.clone(), None);
+        let found = elaborated_instance(self, &raw);
+        self.inst.cur = cur;
+        let (values, nested) = match found {
+            Some((a, v, n)) => (Some((a, Arc::new(v))), n),
+            None => (None, Vec::new()),
+        };
+        // Those declared in it in turn, as the root sees them.
+        self.inst
+            .nested
+            .extend(nested.into_iter().map(|(c, a, v)| (c, Some((a, v)))));
+        self.inst.nested.insert(site.clone(), values.clone());
+        values
     }
 
     /// Give the declaration `d` of the evaluator's own arena its value.
@@ -1153,7 +1232,7 @@ pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Ve
 pub(crate) fn elaborated_instance(
     at: &mut Ev<'_>,
     site: &Container,
-) -> Option<(Arena, ArenaValues)> {
+) -> Option<(Arena, ArenaValues, Nested)> {
     let (db, project) = (at.db(), at.project);
     let info = instance_info(db, project, site.clone());
     let shape = info.shape.clone()?;
@@ -1220,7 +1299,7 @@ pub(crate) fn elaborated_instance(
         values,
         ..(*info).clone()
     });
-    let mut out = values_with(db, project, site.clone(), shape.spec, info.clone());
+    let (mut out, nested) = values_with(db, project, site.clone(), shape.spec, info.clone(), true);
     // A declaration of the instance that fails is reported at the
     // instantiation, with a note where it is.
     if let Some((_, name)) = info.site {
@@ -1229,7 +1308,7 @@ pub(crate) fn elaborated_instance(
             i.expr = name;
         }
     }
-    Some((shape.spec, out))
+    Some((shape.spec, out, nested))
 }
 
 /// Whether static evaluation left the value of a formal to elaboration: it

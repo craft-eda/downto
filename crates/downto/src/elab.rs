@@ -57,8 +57,7 @@ mod show;
 pub use block::elab_block_query;
 pub use config::configuration_rejected_query;
 pub use external::{
-    arena_needs_query, external_packages_query, external_sites_query, package_bodies_query,
-    unit_packages_query,
+    external_packages_query, external_sites_query, package_bodies_query, unit_packages_query,
 };
 pub use process::{process_shape_query, shapes_query};
 

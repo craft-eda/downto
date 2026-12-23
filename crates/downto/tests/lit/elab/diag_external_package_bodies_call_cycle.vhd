@@ -1,7 +1,9 @@
 -- Two library package bodies whose constants call a function of the other
--- package: whichever body comes first calls a subprogram whose body is not
--- elaborated yet, an error (LRM 14.2, 14.4.2.1). One DT0413 at that call;
--- the other body is elaborated after it and has its value.
+-- package: the body elaborated first calls into the other, whose body is
+-- then elaborated (LRM 14.4.2.1) and calls back into the first while it
+-- waits, so the parts wait for each other (LRM 14.2). One DT0413 at the
+-- call that closes the cycle; the body that called first then has its
+-- value.
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   u: work.cell(a)
@@ -10,7 +12,7 @@
 -- CHECK-NEXT:   v: work.reader(a)
 -- CHECK-NEXT:     constant r1 : ?
 -- CHECK-NEXT:     constant r2 : integer = 6
--- CHECK-NEXT: t.vhd:477..486: error[DT0413]: h is called before its body is elaborated: the body is in the body of package p2, which is elaborated after this one, as the packages depend on each other through their bodies (LRM 14.2, 14.4.2.1) (in package @work.p1)
+-- CHECK-NEXT: t.vhd:477..486: error[DT0413]: h is called before its body is elaborated: the body is in the body of package p2, whose elaboration waits for the part that calls it, so the parts wait for each other (LRM 14.2, 14.4.2.1) (in package @work.p1)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity cell is

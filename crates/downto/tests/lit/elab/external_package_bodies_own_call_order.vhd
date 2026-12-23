@@ -1,9 +1,9 @@
 -- Two library package bodies that depend on each other, each with a
 -- function of its own that calls into the other package: the body of q
 -- calls its own g while it is elaborated, and g calls p.f, so the body
--- of p is elaborated first (LRM 14.2, 14.4.2.1). The function h of p is
--- never called during elaboration, so p waits only for the declaration
--- of q, and each body has its value.
+-- of p is elaborated then, before the call (LRM 14.2, 14.4.2.1). The
+-- function h of p is never called during elaboration, so p waits only for
+-- the declaration of q, and each body has its value.
 -- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   u: work.cell(a)

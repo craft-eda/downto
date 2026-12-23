@@ -1,10 +1,8 @@
 -- Two library package bodies where the body of pb calls its own g, which
--- calls pa.f only under a condition that elaboration does not take, and
--- the body of pa reads the deferred constant d of pb. The call counts as
--- made, so it closes a cycle; the bodies follow the order of the packages
--- on it, and the read of pb.d by the body of pa comes too early: DT0468
--- (LRM 4.8, 14.2), although elaborating the body of pb first would meet
--- every need elaboration has.
+-- calls pa.f only under a condition elaboration does not take, and the
+-- body of pa reads the deferred constant d of pb. Only the read needs a
+-- body first (LRM 4.8, 14.2): the body of pb is elaborated before the
+-- read, and both constants have their values.
 -- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   u: work.cell(a)
@@ -12,8 +10,7 @@
 -- CHECK-NEXT:     constant c : integer = 4
 -- CHECK-NEXT:   v: work.reader(a)
 -- CHECK-NEXT:     constant r1 : integer = 4
--- CHECK-NEXT:     constant r2 : ?
--- CHECK-NEXT: t.vhd:622..631: warning[DT0468]: the deferred constant d is read before the body of package pb, which holds its full declaration, is elaborated: the package bodies read each other's deferred constants, so the result is not defined and the read has no value (LRM 4.8, 14.2) (in package @work.pa)
+-- CHECK-NEXT:     constant r2 : integer = 5
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity cell is

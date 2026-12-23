@@ -1611,8 +1611,9 @@ fn library_body_cycle(n: usize) -> String {
 /// `y` and `z` in turn, with the bodies in source order when `forward`
 /// holds and in reverse order otherwise. The body of `x` calls its own
 /// `g`, which calls `y.f`, which reads the deferred constant of `z`; the
-/// body of `z` reads the declaration of `x` and has a function calling
-/// into `x` that elaboration never calls.
+/// body of `z` reads the declaration of `x`, calls its own `zg`, which
+/// calls `y.f` only under a condition elaboration does not take, and has
+/// a function calling into `x` that elaboration never calls.
 fn library_roles(x: &str, y: &str, z: &str, forward: bool) -> String {
     let mut src = String::from(
         "entity cell is\n  generic (g : integer := 1);\nend entity;\n\
@@ -1636,7 +1637,9 @@ fn library_roles(x: &str, y: &str, z: &str, forward: bool) -> String {
              \x20 constant qc : integer := work.{x}.c1 + 1;\nend package body;\n"
         ),
         format!(
-            "package body {z} is\n  constant k : integer := work.{x}.c1 * 10;\n\
+            "package body {z} is\n\
+             \x20 function zg return integer is\n  begin\n    if work.{x}.c1 > 100 then\n      return work.{y}.f;\n    end if;\n    return 0;\n  end function;\n\
+             \x20 constant k : integer := work.{x}.c1 * 10 + zg;\n\
              \x20 function h return integer is begin return work.{x}.pc; end function;\nend package body;\n"
         ),
     ];
@@ -1684,6 +1687,280 @@ fn library_body_order_ignores_names_and_source_order() {
                         constant r3 : integer = 40\n";
             assert!(text.contains(want), "{x} {y} {z} {forward}:\n{text}");
         }
+    }
+}
+
+/// Two library packages, named `p` and `q` in turn, with the bodies in
+/// source order when `forward` holds and in reverse order otherwise. The
+/// body of `p` calls its own `pg`, which calls `q.f`; the body of `q` calls
+/// its own `qh`, which may call `p.g2` but never does at elaboration, in
+/// the form `guard` selects: under an if statement, in a for loop of no
+/// iteration, in a case alternative not chosen, as the right operand of a
+/// short-circuit operator, as the default of a parameter the call
+/// associates, or under an if statement of a subprogram `qh` calls.
+fn library_guarded(guard: usize, p: &str, q: &str, forward: bool) -> String {
+    let qh = match guard {
+        0 => format!(
+            "  function qh return integer is\n  begin\n    if work.{p}.c1 > 100 then\n      return work.{p}.g2;\n    end if;\n    return work.{p}.c1 + 1;\n  end function;\n"
+        ),
+        1 => format!(
+            "  function qh return integer is\n  begin\n    for i in 1 to work.{p}.c1 - 10 loop\n      return work.{p}.g2;\n    end loop;\n    return work.{p}.c1 + 1;\n  end function;\n"
+        ),
+        2 => format!(
+            "  function qh return integer is\n  begin\n    case work.{p}.c1 is\n      when 100 => return work.{p}.g2;\n      when others => return work.{p}.c1 + 1;\n    end case;\n  end function;\n"
+        ),
+        3 => format!(
+            "  function qh return integer is\n  begin\n    if work.{p}.c1 < 100 or work.{p}.g2 = 1 then\n      return work.{p}.c1 + 1;\n    end if;\n    return 0;\n  end function;\n"
+        ),
+        4 => format!(
+            "  function qi (x : integer := work.{p}.g2) return integer is\n  begin\n    return work.{p}.c1 + 1 + x;\n  end function;\n\
+             \x20 function qh return integer is\n  begin\n    return qi(0);\n  end function;\n"
+        ),
+        _ => format!(
+            "  function qh return integer is\n    function inner return integer is\n    begin\n      if work.{p}.c1 > 100 then\n        return work.{p}.g2;\n      end if;\n      return work.{p}.c1 + 1;\n    end function;\n  begin\n    return inner;\n  end function;\n"
+        ),
+    };
+    let mut src = String::from(
+        "entity cell is\n  generic (g : integer := 1);\nend entity;\n\
+         architecture a of cell is\n  constant c : integer := g;\nbegin\nend architecture;\n",
+    );
+    src.push_str(&format!(
+        "package {p} is\n  constant c1 : integer := << constant .top.u.c : integer >>;\n\
+         \x20 function g2 return integer;\n  constant pc : integer;\nend package;\n\
+         package {q} is\n  function f return integer;\n  constant qc : integer;\nend package;\n"
+    ));
+    let mut bodies = vec![
+        format!(
+            "package body {p} is\n  function g2 return integer is begin return 1; end function;\n\
+             \x20 function pg return integer is begin return work.{q}.f + c1; end function;\n\
+             \x20 constant pc : integer := pg;\nend package body;\n"
+        ),
+        format!(
+            "package body {q} is\n  function f return integer is begin return 5; end function;\n\
+             {qh}  constant qc : integer := qh;\nend package body;\n"
+        ),
+    ];
+    if !forward {
+        bodies.reverse();
+    }
+    src.extend(bodies);
+    src.push_str(&format!(
+        "entity reader is\nend entity;\narchitecture a of reader is\n\
+         \x20 constant r1 : integer := work.{p}.pc;\n  constant r2 : integer := work.{q}.qc;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture rtl of top is\nbegin\n\
+         \x20 u : entity work.cell generic map (g => 4);\n  v : entity work.reader;\nend architecture;\n"
+    ));
+    src
+}
+
+/// A call elaboration does not make needs nothing: whatever guards it,
+/// under every naming of the packages and both orders of their bodies,
+/// the body of `q` is elaborated when `p.pg` calls `q.f`, and both
+/// constants have their values without a diagnostic (LRM 14.2, 14.4.2.1).
+#[test]
+fn a_call_elaboration_does_not_make_orders_nothing() {
+    for guard in 0..6 {
+        for (p, q) in [("pa", "pb"), ("pb", "pa")] {
+            for forward in [true, false] {
+                let s = session(&[("t.vhd", "work", &library_guarded(guard, p, q, forward))]);
+                let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+                assert!(
+                    diagnostics(&report).is_empty(),
+                    "{guard} {p} {q} {forward}: {:?}",
+                    diagnostics(&report)
+                );
+                let text = downto::dump::elab(&report);
+                let want = "    constant r1 : integer = 9\n    constant r2 : integer = 5\n";
+                assert!(text.contains(want), "{guard} {p} {q} {forward}:\n{text}");
+            }
+        }
+    }
+}
+
+/// Three library packages, named `x`, `y` and `z` in turn, whose bodies
+/// read each other's deferred constants in a cycle, with the bodies in
+/// source order when `forward` holds and in reverse order otherwise.
+fn library_deferred_cycle(x: &str, y: &str, z: &str, forward: bool) -> String {
+    let mut src = String::from(
+        "entity cell is\n  generic (g : integer := 1);\nend entity;\n\
+         architecture a of cell is\n  constant c : integer := g;\nbegin\nend architecture;\n",
+    );
+    for n in [x, y, z] {
+        src.push_str(&format!(
+            "package {n} is\n  constant d : integer;\nend package;\n"
+        ));
+    }
+    let mut bodies = vec![
+        format!("package body {x} is\n  constant d : integer := work.{y}.d + 1;\nend package body;\n"),
+        format!("package body {y} is\n  constant d : integer := work.{z}.d + 1;\nend package body;\n"),
+        format!(
+            "package body {z} is\n  constant d : integer := work.{x}.d + << constant .top.u.c : integer >>;\nend package body;\n"
+        ),
+    ];
+    if !forward {
+        bodies.reverse();
+    }
+    src.extend(bodies);
+    src.push_str(&format!(
+        "entity reader is\nend entity;\narchitecture a of reader is\n\
+         \x20 constant r1 : integer := work.{x}.d;\n  constant r2 : integer := work.{y}.d;\n\
+         \x20 constant r3 : integer := work.{z}.d;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture rtl of top is\nbegin\n\
+         \x20 u : entity work.cell generic map (g => 4);\n  v : entity work.reader;\nend architecture;\n"
+    ));
+    src
+}
+
+/// Bodies that read each other's deferred constants in a cycle have no
+/// order of elaboration: under every naming and both orders of the
+/// bodies, the cycle is reported once (LRM 4.8, 14.2) and no constant on
+/// it has a value.
+#[test]
+fn a_cycle_of_library_bodies_is_reported_once() {
+    let names = ["pa", "pb", "pc"];
+    let perms = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for [i, j, k] in perms {
+        for forward in [true, false] {
+            let (x, y, z) = (names[i], names[j], names[k]);
+            let s = session(&[("t.vhd", "work", &library_deferred_cycle(x, y, z, forward))]);
+            let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+            let found = diagnostics(&report);
+            assert_eq!(found.len(), 1, "{x} {y} {z} {forward}: {found:?}");
+            assert!(found[0].contains("DT0468"), "{x} {y} {z} {forward}: {found:?}");
+            let text = downto::dump::elab(&report);
+            let want = "    constant r1 : ?\n    constant r2 : ?\n    constant r3 : ?\n";
+            assert!(text.contains(want), "{x} {y} {z} {forward}:\n{text}");
+        }
+    }
+}
+
+/// `n` library packages whose declarations form a chain through constants
+/// that read an external name, each reading the one before, and whose
+/// bodies form a chain the other way through deferred constants, each
+/// reading the one after: whichever part is elaborated first, the parts
+/// it needs are elaborated on demand, `n` deep.
+fn library_nesting(n: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is\n  generic (g : integer);\nend entity;\n\
+         architecture a of leaf is\n  constant c : integer := g;\nbegin\nend architecture;\n",
+    );
+    for i in 0..n {
+        let e = if i == 0 {
+            "<< constant .top.u.c : integer >>".to_string()
+        } else {
+            format!("work.p{}.e + 1", i - 1)
+        };
+        let d = if i + 1 == n {
+            "e".to_string()
+        } else {
+            format!("work.p{}.d + 1", i + 1)
+        };
+        src.push_str(&format!(
+            "package p{i} is\n  constant e : integer := {e};\n  constant d : integer;\nend package;\n\
+             package body p{i} is\n  constant d : integer := {d};\nend package body;\n"
+        ));
+    }
+    src.push_str(
+        "entity reader is\nend entity;\n\
+         architecture a of reader is\n  constant r : integer := work.p0.d;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture a of top is\nbegin\n\
+         \x20 u : entity work.leaf generic map (g => 1);\n  v : entity work.reader;\nend architecture;\n",
+    );
+    src
+}
+
+/// `n` library packages, each with four functions whose bodies call the
+/// functions of the next three packages, and a deferred constant whose
+/// full declaration calls them and reads an external name: each body
+/// needs the next ones elaborated first, so the parts are elaborated on
+/// demand through a dense graph of calls.
+fn library_dense(n: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is\n  generic (g : integer);\nend entity;\n\
+         architecture a of leaf is\n  constant c : integer := g;\nbegin\nend architecture;\n",
+    );
+    for i in 0..n {
+        src.push_str(&format!("package p{i} is\n  constant d : integer;\n"));
+        for j in 0..4 {
+            src.push_str(&format!("  function f{j} (x : integer) return integer;\n"));
+        }
+        src.push_str(&format!("end package;\npackage body p{i} is\n"));
+        src.push_str(
+            "  constant base : integer := << constant .top.u.c : integer >>;\n",
+        );
+        for j in 0..4 {
+            let mut calls = Vec::new();
+            for step in 1..=3 {
+                if i + step < n {
+                    calls.push(format!("work.p{}.f{}(x - 1)", i + step, (j + step) % 4));
+                }
+            }
+            let rest = if calls.is_empty() {
+                "0".to_string()
+            } else {
+                calls.join(" + ")
+            };
+            src.push_str(&format!(
+                "  function f{j} (x : integer) return integer is\n  begin\n    if x <= 0 then\n      return 1;\n    end if;\n    return 1 + {rest};\n  end function;\n"
+            ));
+        }
+        src.push_str("  constant d : integer := f0(1) + base;\nend package body;\n");
+    }
+    src.push_str(
+        "entity reader is\nend entity;\n\
+         architecture a of reader is\n  constant r : integer := work.p0.d;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture a of top is\nbegin\n\
+         \x20 u : entity work.leaf generic map (g => 1);\n  v : entity work.reader;\nend architecture;\n",
+    );
+    src
+}
+
+/// The elaboration of library packages on demand is linear in the
+/// packages, up to 3,200 of them: along a chain of deferred constants, on
+/// parts needed `n` deep, and through a dense graph of calls. Each part is
+/// elaborated once, on an explicit stack of the parts waiting.
+#[test]
+fn library_on_demand_work_is_linear() {
+    let run = |shape: &dyn Fn(usize) -> String, n: usize, want: &str| {
+        let s = counting(&[("t.vhd", "work", &shape(n))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{n}: {:?}",
+            diagnostics(&report)
+        );
+        let text = downto::dump::elab(&report);
+        assert!(text.contains(want), "{n}:\n{text}");
+        s.take_steps()
+            .iter()
+            .filter(|(k, _)| k.starts_with("elab"))
+            .map(|(_, v)| v)
+            .sum::<usize>()
+    };
+    let sizes = [800, 1600, 3200];
+    let nesting: Vec<usize> = sizes
+        .iter()
+        .map(|&n| {
+            run(
+                &library_nesting,
+                n,
+                &format!("    constant r : integer = {}\n", 2 * n - 1),
+            )
+        })
+        .collect();
+    let dense: Vec<usize> = sizes
+        .iter()
+        .map(|&n| run(&library_dense, n, "    constant r : integer = 5\n"))
+        .collect();
+    for w in [&nesting, &dense] {
+        assert!(w[2] - w[1] <= 2 * (w[1] - w[0]) + 400, "{w:?}");
     }
 }
 

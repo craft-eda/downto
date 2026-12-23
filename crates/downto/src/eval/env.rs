@@ -47,16 +47,146 @@ pub(crate) struct Env {
     /// name, directly or through another declaration (LRM 8.7, 14.2).
     /// Consulted after the declarations of every enclosing block.
     pub(crate) lib: Option<LibMap>,
-    /// While library packages are elaborated, the package bodies among
-    /// them not elaborated yet: a read of a deferred constant whose full
-    /// declaration is in one, or a call of a subprogram whose body is, comes
-    /// before that body (LRM 4.8, 14.2, 14.4.2.1).
-    pub(crate) pending: Option<PendingBodies>,
+    /// While library packages are elaborated, the progress of their
+    /// elaboration (LRM 14.2).
+    pub(crate) library: Option<Rc<Library>>,
 }
 
-/// The package bodies of the library packages not elaborated yet, shared
-/// by the environments of the packages elaborated before them.
-pub(crate) type PendingBodies = Rc<std::cell::RefCell<crate::base::FastSet<UnitSource>>>;
+/// The progress of the elaboration of the library packages, shared by the
+/// evaluators of their parts: each part, a package declaration or body, is
+/// elaborated when elaboration first needs it (LRM 14.2), and the values
+/// elaborated so far are read here.
+#[derive(Debug, Default)]
+pub(crate) struct Library {
+    /// The state of each part, by its design unit.
+    pub(crate) parts: std::cell::RefCell<crate::base::FastMap<UnitSource, Part>>,
+    /// The declaration of each package body among the parts.
+    pub(crate) decl_of: crate::base::FastMap<UnitSource, UnitSource>,
+    /// The values elaboration gave declarations of the parts so far.
+    pub(crate) live: std::cell::RefCell<crate::base::FastMap<DeclKey, DeclVal>>,
+    /// The parts being elaborated, innermost last, each with what it
+    /// waits for.
+    pub(crate) stack: std::cell::RefCell<Vec<Running>>,
+    /// The first part the part being elaborated needs and that is not
+    /// elaborated yet, met while it evaluates a declaration.
+    pub(crate) need: std::cell::Cell<Option<Need>>,
+    /// How many reads and calls were reported as closing a cycle.
+    pub(crate) reports: std::cell::Cell<u32>,
+}
+
+/// The state of a part of a library package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    Waiting,
+    Running,
+    Done,
+}
+
+/// How a part needs another: it reads a declaration of it, reads a
+/// deferred constant whose full declaration it holds (LRM 4.8), or calls a
+/// subprogram whose body it holds (LRM 14.4.2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NeedKind {
+    Decl,
+    Deferred,
+    Call,
+}
+
+/// A need of one part: the part to elaborate first, and the part the read
+/// or call is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Need {
+    pub(crate) part: UnitSource,
+    pub(crate) of: UnitSource,
+    pub(crate) kind: NeedKind,
+}
+
+/// A part being elaborated: what it waits for, and whether the read or
+/// call it waits for closes a cycle, so that it fails when the part
+/// resumes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Running {
+    pub(crate) unit: UnitSource,
+    pub(crate) wait: Option<Need>,
+    pub(crate) cycle: bool,
+}
+
+/// What a read or call of a part may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// The part is elaborated, or it is the one being elaborated.
+    Free,
+    /// The part is not elaborated yet: the declaration being evaluated
+    /// waits for it and is evaluated again once it is.
+    Need,
+    /// The read or call has no value, silently: it closes a cycle, which
+    /// a read or call of the part that was waiting reports.
+    Silent,
+    /// The read or call that a cycle closed on: it is reported, and has no
+    /// value.
+    Report,
+}
+
+impl Library {
+    pub(crate) fn state(&self, u: UnitSource) -> Option<Part> {
+        self.parts.borrow().get(&u).copied()
+    }
+
+    /// A read or call, of `kind`, of what part `of` holds, by the part
+    /// being elaborated.
+    pub(crate) fn access(&self, of: UnitSource, kind: NeedKind) -> Access {
+        if self.need.get().is_some() {
+            return Access::Silent;
+        }
+        let mut stack = self.stack.borrow_mut();
+        let Some(cur) = stack.last_mut() else {
+            return Access::Free;
+        };
+        if cur.cycle && cur.wait.is_some_and(|w| w.of == of && w.kind == kind) {
+            cur.cycle = false;
+            cur.wait = None;
+            self.reports.set(self.reports.get() + 1);
+            return Access::Report;
+        }
+        // A body is elaborated after its declaration.
+        let part = match self.decl_of.get(&of) {
+            Some(&d) if self.state(d) != Some(Part::Done) => d,
+            _ => of,
+        };
+        if part == cur.unit {
+            return Access::Free;
+        }
+        match self.state(part) {
+            None | Some(Part::Done) => Access::Free,
+            Some(Part::Waiting) => {
+                self.need.set(Some(Need { part, of, kind }));
+                Access::Need
+            }
+            Some(Part::Running) => {
+                // A cycle: the part waits, through the parts above it, for
+                // the one being elaborated. A read of a deferred constant or
+                // a call is reported here. A read of a declaration reads
+                // what is elaborated of it, and the first part on the way
+                // that waits for a body reports the read or call it waits
+                // for when it resumes.
+                if kind != NeedKind::Decl {
+                    self.reports.set(self.reports.get() + 1);
+                    return Access::Report;
+                }
+                let n = stack.len();
+                if let Some(i) = stack.iter().position(|r| r.unit == part)
+                    && let Some(r) = stack[i..n - 1].iter_mut().find(|r| {
+                        r.wait
+                            .is_some_and(|w| matches!(w.kind, NeedKind::Deferred | NeedKind::Call))
+                    })
+                {
+                    r.cycle = true;
+                }
+                Access::Silent
+            }
+        }
+    }
+}
 
 /// The objects of an instance and of those below it, as elaboration
 /// reaches them.
@@ -158,12 +288,12 @@ impl Env {
         }
     }
 
-    /// The library package bodies not elaborated yet, here or in an
-    /// enclosing environment, while library packages are elaborated.
-    pub(crate) fn pending_bodies(&self) -> Option<PendingBodies> {
+    /// The progress of the elaboration of the library packages, here or
+    /// in an enclosing environment, while they are elaborated.
+    pub(crate) fn library(&self) -> Option<Rc<Library>> {
         let mut env = self;
         loop {
-            if let Some(p) = &env.pending {
+            if let Some(p) = &env.library {
                 return Some(p.clone());
             }
             env = env.parent.as_deref()?;

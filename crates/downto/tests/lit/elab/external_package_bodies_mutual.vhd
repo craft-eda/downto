@@ -1,7 +1,8 @@
 -- Two library packages whose bodies read each other's constants, each of
--- which reads an external name: both declarations are elaborated before
--- either body, as LRM 14.2 lets a body wait for the declarations of the
--- packages it depends on, so each body reads the other's value.
+-- which reads an external name: a body that reads the declaration of the
+-- other package waits for it, elaborated then if it is not yet, as LRM
+-- 14.2 lets a body wait for the declarations of the packages it depends
+-- on, so each body reads the other's value.
 -- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   u: work.cell(a)

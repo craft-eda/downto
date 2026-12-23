@@ -1272,29 +1272,12 @@ fn declarations(
         // elaboration (LRM 14.4.2.9).
         if decl.kind == DeclKind::PackageInstance {
             let site = crate::resolve::Container::Decl(key.clone());
-            if let Some((spec, values)) = crate::eval::elaborated_instance(ev, &site) {
-                let (f, a, k) = crate::infer::split(spec);
-                let stable = resolve::table_query(db, f, a, k);
-                let exports = crate::resolve::exports_query(db, project, site);
-                for defs in exports.names.values() {
-                    let [crate::resolve::Def::Decl(k)] = defs.as_slice() else {
-                        continue;
-                    };
-                    let base = k.uninstantiated();
-                    if base.arena != spec {
-                        continue;
-                    }
-                    let Some(v) = stable
-                        .find(&base)
-                        .and_then(|x| values.decls.get(x.0 as usize))
-                    else {
-                        continue;
-                    };
-                    if matches!(v, DeclVal::None) {
-                        continue;
-                    }
+            if let Some((spec, values, nested)) = crate::eval::elaborated_instance(ev, &site) {
+                let exports =
+                    super::external::instance_exports(db, project, &site, spec, &values, &nested);
+                for (k, v) in exports {
                     ev.bind_instance(k.clone(), v.clone());
-                    added.decls.push((k.clone(), v.clone()));
+                    added.decls.push((k, v));
                 }
                 ev.issues.extend(values.issues);
             }
