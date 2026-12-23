@@ -532,3 +532,48 @@ fn the_incomplete_type_check_is_linear_and_free_without_one() {
     // scan of the declarations per name costs sixteen times.
     assert!(large <= small * 5, "{small} steps for 250, {large} for 1000");
 }
+
+/// A package of `n` array types, each of two elements of the one before,
+/// each with a constant, and `n` signals of the deepest type.
+fn nested_objects(n: usize) -> String {
+    let mut src =
+        String::from("package p is\n  subtype t0 is bit_vector(0 to 1);\n  constant c0 : t0 := \"01\";\n");
+    for i in 1..=n {
+        src.push_str(&format!(
+            "  type t{i} is array (0 to 1) of t{};\n  constant c{i} : t{i} := (others => c{});\n",
+            i - 1,
+            i - 1
+        ));
+    }
+    for i in 0..n {
+        src.push_str(&format!("  signal s{i} : t{n};\n"));
+    }
+    src.push_str("end package;\n");
+    src
+}
+
+/// The element subtypes an object has are those of its declared subtype,
+/// shared rather than copied for each object, so the work of classifying
+/// objects of nested array types does not grow with the nesting depth
+/// (LRM 5.3.2.2, 16.2.3).
+#[test]
+fn objects_share_the_element_subtypes_of_their_type() {
+    let steps = |n: usize| {
+        let src = nested_objects(n);
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.statics();
+        assert!(
+            report.types.diagnostics.is_empty(),
+            "{:?}",
+            report.types.diagnostics
+        );
+        let runs = s.take_steps();
+        runs.get("static element level").copied().unwrap_or(0)
+    };
+    let (small, large) = (steps(20), steps(160));
+    assert!(small > 0, "no element level built");
+    assert!(
+        large * 20 <= small * 160 * 2,
+        "{small} element levels built for 20 types and objects, {large} for 160"
+    );
+}
