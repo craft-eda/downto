@@ -3575,7 +3575,7 @@ impl<'a> Engine<'a> {
 }
 
 /// The direct children of an expression, in reverse source order.
-pub(super) fn children(e: &Expr, out: &mut Vec<ExprId>) {
+pub(crate) fn children(e: &Expr, out: &mut Vec<ExprId>) {
     match e {
         Expr::Missing | Expr::Literal(_) | Expr::Name(_) | Expr::Subtype(_) => {}
         Expr::Physical { unit, .. } => out.push(*unit),

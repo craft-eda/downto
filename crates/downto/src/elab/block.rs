@@ -53,6 +53,9 @@ pub struct Header {
     /// drivers processes of other instances have on its signals through
     /// external names (LRM 8.7, 14.7.2).
     pub ext: Option<Arc<super::external::ExtIn>>,
+    /// Whether the instance above elaborated the header, with the external
+    /// names in it; at the root they are evaluated with its block.
+    pub nested: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -149,6 +152,9 @@ pub struct Child {
     pub up: Vec<(Name, Vec<super::drivers::Link>)>,
     /// Its place in the order of elaboration of the instance.
     pub tick: u32,
+    /// The external names of the header of an instance, with their
+    /// objects (LRM 8.7).
+    pub externals: Vec<super::external::ExtLine>,
 }
 
 /// A process statement or a concurrent statement equivalent to one,
@@ -318,6 +324,9 @@ pub(super) struct Elab<'a> {
     pub(super) local_sizes: Option<Vec<(DeclKey, Option<u64>)>>,
     /// The external names met and the objects declared (LRM 8.7).
     pub(super) ext: super::external::Rec,
+    /// The path of the instance being elaborated, relative to this one:
+    /// the region of the external names of its header.
+    pub(super) header_rel: Option<String>,
 }
 
 fn uses(
@@ -590,6 +599,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         next_process,
         shapes: super::process::shapes(db, project, arch),
         bound_ports: None,
+        header_rel: None,
         local_sizes: None,
         ext: rec,
     };
@@ -875,7 +885,7 @@ fn process<'a>(
             target: t.clone(),
             lo: *lo,
             hi: *hi,
-            who: process_path(cx.rel, &label),
+            who: ("process".to_owned(), process_path(cx.rel, &label)),
             at: (carena, crate::eval::Loc::Stmt(s)),
         });
     }
@@ -1109,6 +1119,11 @@ fn declarations(
             if let Some(x) = super::external::external_root(db, arena, *target) {
                 rec.aliases
                     .insert(key.clone(), (std::sync::Arc::from(rel), arena, x));
+                // An alias of an external constant has its value (6.6.2).
+                if let DeclVal::Constant(Ok(c)) = ev.decl(d) {
+                    added.decls.push((key.clone(), DeclVal::Constant(Ok(c))));
+                }
+                rec.drain(ev, rel, super::external::Role::Bind);
             }
             let class = match crate::infer::decl_denotes(db, project, key) {
                 crate::infer::Denotes::Object(o) => match o.class {
@@ -1391,6 +1406,7 @@ impl<'a> Elab<'a> {
                     issues,
                     up: Vec::new(),
                     tick,
+                    externals: Vec::new(),
                 });
                 continue;
             }
@@ -1432,9 +1448,12 @@ impl<'a> Elab<'a> {
                     issues,
                     up: Vec::new(),
                     tick,
+                    externals: Vec::new(),
                 });
                 continue;
             }
+            let child_rel = format!("{}:{}", self.rel, super::walk::segment(&label));
+            self.header_rel = Some(child_rel.clone());
             let (kind, at) = match &st.kind {
                 StmtKind::Instance {
                     unit: InstantiatedUnit::Entity { name, architecture },
@@ -1550,6 +1569,8 @@ impl<'a> Elab<'a> {
                 .drain(&mut self.cev, &rel, super::external::Role::Read);
             self.bound_ports = None;
             self.local_sizes = None;
+            self.header_rel = None;
+            let externals = self.ext.lines(self.db, &self.show, &child_rel);
             out.children.push(Child {
                 label,
                 kind,
@@ -1557,6 +1578,7 @@ impl<'a> Elab<'a> {
                 issues,
                 up,
                 tick,
+                externals,
             });
         }
         self.cc_bound = cc_bound;
@@ -1909,14 +1931,25 @@ impl<'a> Elab<'a> {
             });
             return ChildKind::Failed;
         }
+        // The external names of the header are in the region of the
+        // instance (LRM 8.7).
+        let header_rel = self.header_rel.clone();
+        let mut henv = Env::default();
+        if let Some(r) = &header_rel {
+            henv.ext = self.ext.map(r);
+        }
         let mut ev = Ev::elaborating(
             self.db,
             self.project,
             Arena::Unit(entity),
-            Rc::new(Env::default()),
+            Rc::new(henv),
             &mut self.cxs,
         );
-        match elaborate(self, &mut ev, issues) {
+        let elaborated = elaborate(self, &mut ev, issues);
+        if let Some(r) = &header_rel {
+            self.ext.drain(&mut ev, r, super::external::Role::Read);
+        }
+        match elaborated {
             Ok(h) => ChildKind::Instance {
                 header: self.share(Header {
                     entity,
@@ -1926,6 +1959,7 @@ impl<'a> Elab<'a> {
                     config: through.conf,
                     place: through.conf.map_or(through.place, |_| None),
                     ext: None,
+                    nested: true,
                 }),
                 library: id.library.clone(),
                 entity: id.primary.clone(),
@@ -2149,9 +2183,13 @@ impl<'a> Elab<'a> {
                 bounds: None,
             });
         }
+        self.ext
+            .open
+            .push((self.arch, region, std::sync::Arc::from(self.rel.as_str())));
         self.declarations(region, generated, &mut out);
         self.statements(stmts, region, generated, &mut out);
         self.externals(region, &mut out);
+        self.ext.open.pop();
         self.leave(mark, &mut out.issues);
         self.rel = outer_rel;
         self.next_process = outer_next;
@@ -2243,6 +2281,42 @@ impl<'a> Elab<'a> {
             let Some(p) = self.cev.signal_place(x) else {
                 continue;
             };
+            // A port associated with a signal of another instance through an
+            // external name, or an alias of one, is a source of that signal
+            // (LRM 8.7, 6.4.2.3).
+            let remote = p
+                .ext
+                .clone()
+                .map(|t| (t, 0))
+                .or_else(|| self.sigs.find_remote(&p.key).map(|(t, b, _)| (t, b)));
+            if let Some((t, b)) = remote {
+                let mut hi = p.hi;
+                if formal == FormalPart::Whole
+                    && !converted
+                    && let Some(n) = sizes.get(j).copied().flatten()
+                {
+                    hi = hi.min(p.lo.saturating_add(n));
+                }
+                let element = if formal == FormalPart::Part {
+                    format!(", association {}", i + 1)
+                } else {
+                    String::new()
+                };
+                self.ext.remote.push(super::external::Remote {
+                    target: t,
+                    lo: b.saturating_add(p.lo),
+                    hi: b.saturating_add(hi),
+                    who: (
+                        format!(
+                            "port {} of {what}",
+                            super::walk::segment(&formals[j].0.name)
+                        ),
+                        format!("{}{element}", process_path(&self.rel, label)),
+                    ),
+                    at: (self.carena, crate::eval::Loc::Expr(x)),
+                });
+                continue;
+            }
             let Some((root, base)) = self.sigs.find(&p.key) else {
                 continue;
             };
@@ -2313,9 +2387,13 @@ impl<'a> Elab<'a> {
         self.uev.forget(&decls);
         self.region_decls[region.0 as usize] = decls;
         self.put_env(Rc::new(env));
+        self.ext
+            .open
+            .push((self.arch, region, std::sync::Arc::from(self.rel.as_str())));
         self.declarations(region, true, &mut out);
         self.statements(stmts, region, true, &mut out);
         self.externals(region, &mut out);
+        self.ext.open.pop();
         self.leave(mark, &mut out.issues);
         self.rel = outer_rel;
         self.next_process = outer_next;

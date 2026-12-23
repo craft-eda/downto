@@ -47,6 +47,7 @@ pub use strict::strict_static_query;
 pub use effects::{call_rules_query, effects_query, procedure_bodies_query, procedure_body_query};
 #[cfg(test)]
 pub(crate) use engine::contagion;
+pub(crate) use engine::children as expr_children;
 pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
 pub(crate) use report::arenas;
 pub use report::{ExprsReport, ExprsUnit, report};

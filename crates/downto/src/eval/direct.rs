@@ -399,6 +399,11 @@ impl<'a> Ev<'a> {
         r
     }
 
+    /// Evaluate `f` with the expressions of `arena`.
+    pub(crate) fn in_arena<T>(&mut self, arena: Arena, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.within(arena, f)
+    }
+
     /// An evaluator that computes the arena's declarations on demand.
     pub(super) fn lazy(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
         let n = arena_parts(db, arena).tree().decls.len();
@@ -783,6 +788,9 @@ impl<'a> Ev<'a> {
                 },
                 None => Ok(None),
             },
+            // The view of the object an external constant name denotes
+            // (LRM 8.7).
+            Expr::External { .. } => self.object_sub(e, true),
             _ => Ok(None),
         }
     }

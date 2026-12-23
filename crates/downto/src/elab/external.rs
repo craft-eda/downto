@@ -109,8 +109,9 @@ pub struct Remote {
     pub target: Arc<str>,
     pub lo: u64,
     pub hi: u64,
-    /// The process, by its path relative to its instance.
-    pub who: String,
+    /// The process or port, as a word and its path relative to its
+    /// instance.
+    pub who: (String, String),
     pub at: (Arena, crate::eval::Loc),
 }
 
@@ -152,6 +153,9 @@ pub struct ExtSite {
     pub arena: Arena,
     pub expr: ExprId,
     pub region: RegionId,
+    /// Whether it is in the generic or port clause of an entity, whose
+    /// instance's header is elaborated by the instance above.
+    pub header: bool,
 }
 
 /// The external names of a design unit, each with its innermost
@@ -178,6 +182,10 @@ pub fn external_sites_query(db: &dyn Db, project: Project, unit: UnitSource) -> 
         if n == 0 {
             continue;
         }
+        let header = match arena {
+            Arena::Unit(u) => header_exprs(db, u),
+            Arena::Body(_) => crate::base::FastSet::default(),
+        };
         let resolved = crate::ty::narrowed(db, project, arena);
         let mut seen = crate::base::FastSet::default();
         for u in &resolved.uses {
@@ -195,12 +203,42 @@ pub fn external_sites_query(db: &dyn Db, project: Project, unit: UnitSource) -> 
                     arena,
                     expr: e,
                     region,
+                    header: header.contains(&e),
                 });
             }
         }
     }
     out.sort_by_key(|s| (s.region.0, s.expr.0));
     Arc::from(out)
+}
+
+/// The expressions of the generic and port clauses of the root region of
+/// unit `u`, those of an entity's header: their subtype indications and
+/// default expressions with every expression within them.
+fn header_exprs(db: &dyn Db, u: UnitSource) -> crate::base::FastSet<ExprId> {
+    let tree = hir::item_tree(db, u);
+    let data = hir::decl_exprs(db, u);
+    let mut todo = Vec::new();
+    for (i, d) in data.decls.iter().enumerate() {
+        let r = tree.region_of_decl(hir::DeclId(i as u32));
+        let in_list = tree.regions.get(r.0 as usize).is_some_and(|x| {
+            matches!(x.owner, Owner::Interface(_)) && x.parent == Some(hir::ItemTree::ROOT)
+        });
+        if let (true, hir::DeclData::Object { subtype, init }) = (in_list, d) {
+            todo.push(*subtype);
+            todo.extend(*init);
+        }
+    }
+    let mut out = crate::base::FastSet::default();
+    while let Some(e) = todo.pop() {
+        if !out.insert(e) {
+            continue;
+        }
+        if let Some(x) = data.exprs.get(e.0 as usize) {
+            crate::infer::expr_children(x, &mut todo);
+        }
+    }
+    out
 }
 
 /// The innermost concurrent region around `region` of `arena`, in the
@@ -271,9 +309,16 @@ pub(super) struct Rec {
     project: Option<Project>,
     /// The external names of the architecture and of the entity.
     pub(super) sites: Vec<(UnitSource, Arc<[ExtSite]>)>,
+    /// The concurrent region of each external name of the design entity.
+    site_region: FastMap<(Arena, ExprId), (UnitSource, RegionId)>,
+    /// The concurrent regions being elaborated, innermost last, with their
+    /// paths.
+    pub(super) open: Vec<(UnitSource, RegionId, Arc<str>)>,
     /// The external name each object alias of one denotes, by alias: its
     /// region and the name.
     pub(super) aliases: FastMap<DeclKey, (Arc<str>, Arena, ExprId)>,
+    /// Whether the instance above elaborated the header.
+    nested: bool,
 }
 
 impl Rec {
@@ -285,8 +330,22 @@ impl Rec {
                 sites.push((u, s));
             }
         }
+        let mut site_region = FastMap::default();
+        for (u, s) in &sites {
+            // The names of the header of an instance are in the region of
+            // the instance, which the caller of [`Rec::note`] gives.
+            for x in s.iter().filter(|x| !x.header) {
+                site_region.insert((x.arena, x.expr), (*u, x.region));
+            }
+        }
         Self {
+            site_region,
+            open: vec![
+                (h.entity, hir::ItemTree::ROOT, Arc::from("")),
+                (h.arch, hir::ItemTree::ROOT, Arc::from("")),
+            ],
             input: h.ext.clone(),
+            nested: h.nested,
             sites,
             project: Some(project),
             ..Self::default()
@@ -361,7 +420,19 @@ impl Rec {
         e: ExprId,
         role: Role,
     ) {
-        let key = (Arc::<str>::from(rel), arena, e);
+        // The region of the name is where it is written, which may enclose
+        // the one being elaborated: an alias read in an inner block.
+        let rel: &str = match self.site_region.get(&(arena, e)) {
+            Some(r) => self
+                .open
+                .iter()
+                .rev()
+                .find(|(u, x, _)| (*u, *x) == *r)
+                .map_or(rel, |(_, _, s)| &**s),
+            None => rel,
+        };
+        let rel = Arc::<str>::from(rel);
+        let key = (rel.clone(), arena, e);
         if let Some(&i) = self.seen.get(&key) {
             let u = &mut self.uses[i];
             if role > u.role {
@@ -373,32 +444,23 @@ impl Rec {
         let Some((_, path, subtype)) = external_of(ev.db(), arena, e) else {
             return;
         };
-        let same = ev.arena() == arena;
-        let mut index = Vec::with_capacity(path.segments.len());
-        for s in &path.segments {
-            index.push(s.index.map(|x| {
-                if !same {
-                    return Err(Stop::NotStatic(crate::eval::Why::Unsupported));
-                }
-                ev.global = false;
-                let ty = ev.type_of(x).unwrap_or(crate::ty::Ty::Error);
-                let v = ev.expr_in(x, None)?;
-                let i = v
-                    .int()
-                    .ok_or(Stop::NotStatic(crate::eval::Why::Unsupported))?;
-                let s = ev.base_scalar(&ty).ok();
-                let text = match (self.project, &s) {
-                    (Some(p), Some(s)) => super::show::Show::new(ev.db(), p).bound(i, Some(s)),
-                    _ => i.to_string(),
-                };
-                Ok((i, ty, text))
-            }));
+        // A name of another arena, such as the body of a function called
+        // while a declaration is elaborated, is evaluated with the
+        // expressions of its own arena; a fault doing so is no fault of the
+        // place being elaborated.
+        let issues = ev.issues.len();
+        let project = self.project;
+        let (index, view) = ev.in_arena(arena, |ev| {
+            let index = path
+                .segments
+                .iter()
+                .map(|s| s.index.map(|x| index_value(ev, project, x)))
+                .collect::<Vec<_>>();
+            (index, ev.indication(subtype))
+        });
+        if ev.arena() != arena {
+            ev.issues.truncate(issues);
         }
-        let view = if same {
-            ev.indication(subtype)
-        } else {
-            Err(Stop::NotStatic(crate::eval::Why::Unsupported))
-        };
         let _ = ev.take_externals();
         self.seen.insert(key.clone(), self.uses.len());
         self.uses.push(ExtUse {
@@ -480,8 +542,16 @@ impl Rec {
         let start = sites.partition_point(|s| s.region.0 < region.0);
         let mut evs: FastMap<Arena, crate::eval::Ev<'_>> = FastMap::default();
         for s in sites[start..].iter().take_while(|s| s.region == region) {
-            let key = (Arc::<str>::from(rel), s.arena, s.expr);
-            if self.seen.contains_key(&key) {
+            // The header of an instance is elaborated by the instance above,
+            // which binds its names.
+            if s.header && self.nested {
+                continue;
+            }
+            // Met already, here or in a region around this one: as the range
+            // of a for generate statement, evaluated before its blocks.
+            let met = std::iter::successors(Some(rel), |r| r.rfind(':').map(|i| &r[..i]))
+                .any(|r| self.seen.contains_key(&(Arc::<str>::from(r), s.arena, s.expr)));
+            if met {
                 continue;
             }
             let ev = evs.entry(s.arena).or_insert_with(|| {
@@ -490,6 +560,27 @@ impl Rec {
             self.note(ev, rel, s.arena, s.expr, Role::Runtime);
         }
     }
+}
+
+/// The value of the generate parameter `x` of a pathname element, its
+/// type and its text as the dump shows it.
+fn index_value(
+    ev: &mut crate::eval::Ev<'_>,
+    project: Option<Project>,
+    x: ExprId,
+) -> Result<IndexValue, Stop> {
+    ev.global = false;
+    let ty = ev.type_of(x).unwrap_or(crate::ty::Ty::Error);
+    let v = ev.expr_in(x, None)?;
+    let i = v
+        .int()
+        .ok_or(Stop::NotStatic(crate::eval::Why::Unsupported))?;
+    let s = ev.base_scalar(&ty).ok();
+    let text = match (project, &s) {
+        (Some(p), Some(s)) => super::show::Show::new(ev.db(), p).bound(i, Some(s)),
+        _ => i.to_string(),
+    };
+    Ok((i, ty, text))
 }
 
 /// Whether region `inner` is region `outer` or within it.
@@ -724,7 +815,7 @@ impl Index {
                         name: o.name.clone(),
                         lo: r.lo,
                         hi: r.hi,
-                        who: format!("process {}{}", inst.path, rel_who(&r.who)),
+                        who: format!("{} {}:{}", r.who.0, inst.path, r.who.1),
                         at: r.at,
                     });
             }
@@ -1314,12 +1405,6 @@ fn view_mismatch(db: &dyn Db, project: Project, view: &Sub, object: &Sub) -> Opt
             "{v} elements where it has {o}: some of its elements have no matching element in the view"
         )
     })
-}
-
-/// The process path `who` of a remote driver, relative to its instance.
-fn rel_who(who: &str) -> String {
-    let w = who.trim_start_matches("process ");
-    format!(":{w}")
 }
 
 /// The external name a name of an object, or of a part of one, starts

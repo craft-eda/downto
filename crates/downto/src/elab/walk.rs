@@ -75,6 +75,8 @@ struct Visit {
     up: Rc<Ups>,
     /// Its place in the order of elaboration of the hierarchy.
     key: Vec<u32>,
+    /// The external names of its header, which the instance above bound.
+    externals: Vec<super::external::ExtLine>,
 }
 
 /// The declared signals the ports of an instance are associated with.
@@ -275,6 +277,7 @@ impl<'a> Walk<'a> {
             config,
             place: None,
             ext: None,
+            nested: false,
         };
         self.root_name = Some(id.primary.clone());
         let path = format!(":{}", segment(&id.primary));
@@ -294,6 +297,7 @@ impl<'a> Walk<'a> {
             faulty: false,
             up: Rc::default(),
             key: Vec::new(),
+            externals: Vec::new(),
         });
         Ok(())
     }
@@ -496,7 +500,17 @@ impl<'a> Walk<'a> {
     /// The external names of a block, each with the path of its object
     /// (LRM 8.7).
     fn externals(&mut self, r: &Region, path: &str, depth: usize, out: &mut Vec<Work>) {
-        for x in &r.externals {
+        self.external_lines(&r.externals, path, depth, out);
+    }
+
+    fn external_lines(
+        &mut self,
+        lines: &[super::external::ExtLine],
+        path: &str,
+        depth: usize,
+        out: &mut Vec<Work>,
+    ) {
+        for x in lines {
             self.metrics.externals += 1;
             if x.target.is_some() {
                 self.metrics.bound_externals += 1;
@@ -588,6 +602,7 @@ impl<'a> Walk<'a> {
                         faulty: c.issues.iter().any(|i| i.severity == Severity::Error),
                         up: Rc::new(child_up(inst, header, &c.up)),
                         key,
+                        externals: c.externals.clone(),
                     })));
                 }
                 ChildKind::Unbound { component } => {
@@ -848,6 +863,7 @@ impl<'a> Walk<'a> {
         self.metrics.unknown_generics += b.unknown_generics;
         let mut out = Vec::new();
         self.items(&b.region, path, v.depth + 1, &mut out);
+        self.external_lines(&v.externals, path, v.depth + 1, &mut out);
         self.externals(&b.region, path, v.depth + 1, &mut out);
         for w in out {
             if let Work::Line(depth, text) = w {

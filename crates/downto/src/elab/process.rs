@@ -438,7 +438,7 @@ impl<'a> Analyser<'a> {
             }
             let expr = self.expr(e).clone();
             match &expr {
-                Expr::Name(_) | Expr::Selected { .. } => {
+                Expr::Name(_) | Expr::Selected { .. } | Expr::External { .. } => {
                     if let Some(l) = self.lsp(e) {
                         out.push(self.at(l, None));
                     } else if let Expr::Selected { prefix, .. } = &expr

@@ -417,7 +417,7 @@ impl<'a> Ev<'a> {
     }
 
     /// [`Ev::actual_sub`], or [`Ev::name_sub`] with `constants`.
-    fn object_sub(&mut self, e: ExprId, constants: bool) -> R<Option<Sub>> {
+    pub(super) fn object_sub(&mut self, e: ExprId, constants: bool) -> R<Option<Sub>> {
         let via = match self.fact(e) {
             Some(t) => t.via.clone(),
             None => return Err(self.untyped(e)),
