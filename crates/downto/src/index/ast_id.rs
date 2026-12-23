@@ -7,9 +7,10 @@
 //! Edits elsewhere in the file therefore leave the id unchanged. An
 //! [`AstPtr`] locates the node again in a later tree by kind and range.
 use crate::base::Name;
-use crate::syntax::{SyntaxKind, SyntaxNode};
+use crate::syntax::{GreenElement, GreenNode, SyntaxKind, SyntaxNode};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// File-local id of an item-like node. Its value is a hash: it is never
 /// printed and never used to order output.
@@ -187,17 +188,38 @@ impl AstIdMap {
     pub fn from_tree(root: &SyntaxNode) -> Self {
         let mut map = Self::default();
         let mut ordinals: HashMap<(u64, SyntaxKind, String), u32> = HashMap::new();
-        for node in root.descendants() {
-            if !is_item(node.kind()) {
+        // The nodes in preorder over the green tree, each with its offset
+        // and the pointer of its nearest enclosing item. Preorder assigns
+        // every enclosing item its id first.
+        let mut stack: Vec<(&Arc<GreenNode>, usize, Option<AstPtr>)> =
+            vec![(root.green(), root.text_range().start, None)];
+        while let Some((green, offset, enclosing)) = stack.pop() {
+            let ptr = AstPtr {
+                kind: green.kind(),
+                range: offset..offset + green.text_len(),
+            };
+            let item = is_item(green.kind());
+            let inner = if item {
+                Some(ptr.clone())
+            } else {
+                enclosing.clone()
+            };
+            let first = stack.len();
+            let mut at = offset;
+            for child in green.children() {
+                if let GreenElement::Node(n) = child {
+                    stack.push((n, at, inner.clone()));
+                }
+                at += child.text_len();
+            }
+            stack[first..].reverse();
+            if !item {
                 continue;
             }
-            // Preorder assigns every enclosing item its id first.
-            let parent = node
-                .ancestors()
-                .skip(1)
-                .find(|a| is_item(a.kind()))
-                .and_then(|a| map.id(&a))
+            let parent = enclosing
+                .and_then(|a| map.ids.get(&a).copied())
                 .map_or(0, |FileAstId(id)| id);
+            let node = SyntaxNode::detached(green.clone(), offset);
             let name = key_name(&node);
             let ordinal = ordinals
                 .entry((parent, node.kind(), name.clone()))
@@ -208,7 +230,6 @@ impl AstIdMap {
             while id == 0 || map.ptrs.contains_key(&FileAstId(id)) {
                 id = fnv(&[&id.to_le_bytes()]);
             }
-            let ptr = AstPtr::new(&node);
             map.ptrs.insert(FileAstId(id), ptr.clone());
             map.ids.insert(ptr, FileAstId(id));
         }

@@ -36,6 +36,15 @@ impl SyntaxNode {
             offset: 0,
         }))
     }
+    /// A view of `green` at `offset` without its ancestors, for reading
+    /// its own subtree only.
+    pub(crate) fn detached(green: Arc<GreenNode>, offset: usize) -> Self {
+        Self(Arc::new(NodeData {
+            green,
+            parent: None,
+            offset,
+        }))
+    }
     pub fn kind(&self) -> SyntaxKind {
         self.0.green.kind()
     }
