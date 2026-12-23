@@ -45,7 +45,8 @@ pub use value::Value;
 pub(crate) use direct::{Ev, arena_names_query, generated_processes_query};
 pub(crate) use env::{
     Contexts, Env, ExtBind, ExtMap, ExtWhat, GenChoice, LibValues, Library, Local, LocalObjects,
-    Need, Part, Running, fill, needs_elaboration, needs_instance, waits_for_object,
+    Need, NeedKind, Part, Target, fill, left_to_elaboration, needs_elaboration, needs_instance,
+    waits_for_object,
 };
 pub(crate) use instance::{
     Nested, elaborated_instance, instance_info_query, instance_issues, instance_values_query,

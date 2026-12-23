@@ -1241,7 +1241,10 @@ fn declarations(
         }
         // A declaration static evaluation left to an object may read an
         // external name, which elaboration binds (LRM 8.7).
-        let external = stat.is_some_and(crate::eval::waits_for_object) && rec.on;
+        // So may one static evaluation could not give, as one that reads a
+        // library package on a cycle of the units, whose elaboration gives
+        // it a value (LRM 14.2).
+        let external = stat.is_some_and(crate::eval::left_to_elaboration) && rec.on;
         let again = generated || stat.is_some_and(needs_elaboration) || external;
         let v = if again {
             let v = ev.decl(d);

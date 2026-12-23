@@ -2579,118 +2579,122 @@ pub(super) fn library_blocks(
         .zip(&bodies)
         .flat_map(|(&u, &b)| std::iter::once(u).chain(b))
         .collect();
-    // The parts being elaborated, innermost last, those set aside, and
-    // those done, in the order they were done.
-    let mut running: Vec<LibraryPart> = Vec::new();
-    let mut paused: FastMap<UnitSource, (LibraryPart, crate::eval::Running)> = FastMap::default();
+    // The parts being elaborated, innermost last, each waiting for the one
+    // above it; those set aside; and those done, in the order they were
+    // done.
+    let mut stack: Vec<LibraryFrame> = Vec::new();
+    let mut paused: FastMap<UnitSource, LibraryFrame> = FastMap::default();
     let mut done: Vec<(usize, UnitSource, Rc<crate::eval::Env>)> = Vec::new();
     let mut steps = 0usize;
-    // Each part in turn, then those still set aside, in the same order.
     let mut turn = 0usize;
-    while turn < starts.len() || !paused.is_empty() {
-        let start = if turn < starts.len() {
-            turn += 1;
-            starts[turn - 1]
-        } else {
-            let Some(&u) = starts.iter().find(|u| paused.contains_key(u)) else {
-                break;
+    // The last cycle met without a part going on since, for a check that
+    // elaboration always makes progress.
+    let mut last_cycle: Option<(UnitSource, crate::eval::Need, usize)> = None;
+    let progress = |library: &crate::eval::Library, done: usize| {
+        library.elaborated.borrow().len() + library.given.get() + done
+    };
+    loop {
+        if stack.is_empty() {
+            // Each part in turn, then those still set aside, in the same
+            // order.
+            let next = loop {
+                if let Some(&u) = starts.get(turn) {
+                    turn += 1;
+                    if library.state(u) == Some(crate::eval::Part::Waiting) {
+                        break Some(u);
+                    }
+                } else {
+                    break starts.iter().copied().find(|u| paused.contains_key(u));
+                }
             };
-            u
-        };
-        let mut next = match library.state(start) {
-            Some(crate::eval::Part::Waiting | crate::eval::Part::Paused) => Some(start),
-            _ => continue,
-        };
-        loop {
-            let u = next.take();
-            if let Some(u) = u
-                && let Some((part, frame)) = paused.remove(&u)
-            {
-                // A part set aside goes on.
-                library
-                    .parts
-                    .borrow_mut()
-                    .insert(u, crate::eval::Part::Running);
-                library.stack.borrow_mut().push(frame);
-                running.push(part);
-            } else if let Some(u) = u {
-                let i = package[&u];
-                library
-                    .parts
-                    .borrow_mut()
-                    .insert(u, crate::eval::Part::Running);
-                library.stack.borrow_mut().push(crate::eval::Running {
-                    unit: u,
-                    wait: None,
-                    cycle: false,
-                });
-                running.push(LibraryPart::new(
-                    db,
-                    project,
-                    &mut states[i],
-                    i,
-                    u,
-                    &library,
-                ));
-            }
-            let Some(part) = running.last_mut() else {
-                break;
-            };
-            steps += 1;
-            let i = part.package;
-            let mut issues = Vec::new();
-            match part.step(
+            let Some(u) = next else { break };
+            push_part(
                 db,
                 project,
-                &mut states[i],
                 &library,
-                &mut out.values,
-                &mut issues,
-            ) {
-                Some(need) => {
-                    // The declaration waits for the part it needs.
-                    if let Some(r) = library.stack.borrow_mut().last_mut() {
-                        r.wait = Some(need);
-                        r.cycle = false;
-                    }
-                    if library.state(need.part) == Some(crate::eval::Part::Running) {
-                        // A read of a declaration not elaborated yet closed a
-                        // cycle: the parts above the one that goes on first
-                        // are set aside.
-                        let mut stack = library.stack.borrow_mut();
-                        let keep = stack
-                            .iter()
-                            .rposition(|r| r.cycle)
-                            .map_or(stack.len(), |j| j + 1);
-                        while stack.len() > keep {
-                            let (Some(frame), Some(part)) = (stack.pop(), running.pop()) else {
-                                break;
-                            };
-                            library
-                                .parts
-                                .borrow_mut()
-                                .insert(frame.unit, crate::eval::Part::Paused);
-                            paused.insert(frame.unit, (part, frame));
-                        }
-                    } else {
-                        next = Some(need.part);
-                    }
+                &mut states,
+                &package,
+                &mut stack,
+                &mut paused,
+                u,
+            );
+            continue;
+        }
+        let Some(top) = stack.last_mut() else { break };
+        drop_met(&library, &mut top.pending);
+        if let Some(need) = top.pending.front().cloned() {
+            let part = library.part_for(&need);
+            match library.state(part) {
+                Some(crate::eval::Part::Waiting | crate::eval::Part::Paused) => {
+                    push_part(
+                        db,
+                        project,
+                        &library,
+                        &mut states,
+                        &package,
+                        &mut stack,
+                        &mut paused,
+                        part,
+                    );
                 }
-                None => {
-                    let Some(part) = running.pop() else { break };
+                Some(crate::eval::Part::Running) if part != top.part.unit => {
+                    let now = progress(&library, done.len());
+                    debug_assert!(
+                        last_cycle.as_ref() != Some(&(top.part.unit, need.clone(), now)),
+                        "library parts wait for each other without progress"
+                    );
+                    last_cycle = Some((top.part.unit, need, now));
+                    cycle(&library, &mut stack, &mut paused, part);
+                }
+                _ => {
+                    top.pending.pop_front();
+                }
+            }
+            continue;
+        }
+        steps += 1;
+        last_cycle = None;
+        let i = top.part.package;
+        let mut issues = Vec::new();
+        library.current.set(Some(top.part.unit));
+        *library.give_up.borrow_mut() = std::mem::take(&mut top.give_up);
+        let r = top.part.step(
+            db,
+            project,
+            &mut states[i],
+            &library,
+            &mut out.values,
+            &mut issues,
+        );
+        top.give_up = std::mem::take(&mut *library.give_up.borrow_mut());
+        library.current.set(None);
+        match r {
+            Some(needs) => {
+                // The declaration waits for what it needs; it waits again
+                // only after some part made progress.
+                let now = progress(&library, done.len());
+                debug_assert!(
+                    top.last.as_ref() != Some(&(now, needs.clone())),
+                    "a library part waits again for the same needs without progress"
+                );
+                top.last = Some((now, needs.clone()));
+                top.pending = needs.into();
+            }
+            None => {
+                if let Some(f) = stack.pop() {
                     library
                         .parts
                         .borrow_mut()
-                        .insert(part.unit, crate::eval::Part::Done);
-                    library.stack.borrow_mut().pop();
-                    done.push((i, part.unit, part.env.clone()));
+                        .insert(f.part.unit, crate::eval::Part::Done);
+                    done.push((i, f.part.unit, f.part.env.clone()));
                 }
             }
-            let path = paths[i].to_string();
-            out.issues
-                .extend(issues.into_iter().map(|x| (path.clone(), x)));
         }
+        let path = paths[i].to_string();
+        out.issues
+            .extend(issues.into_iter().map(|x| (path.clone(), x)));
     }
+    db.note_steps("elab library accesses", library.accesses.get());
     db.note_steps("elab library parts", steps);
     // The names in subprograms that elaboration did not call are bound with
     // every value of the library packages (LRM 8.7).
@@ -2725,6 +2729,115 @@ pub(super) fn library_blocks(
 /// A part of a library package being elaborated, the declaration or the
 /// body `unit` of package `package`: its evaluator, and the regions being
 /// walked with the next entry of each.
+/// Drop the needs at the front of `pending` that are met, so that the
+/// first one left is the next to wait for; each need is checked again only
+/// while it is at the front.
+fn drop_met(
+    library: &crate::eval::Library,
+    pending: &mut std::collections::VecDeque<crate::eval::Need>,
+) {
+    while pending.front().is_some_and(|x| library.satisfied(x)) {
+        pending.pop_front();
+    }
+}
+
+/// A part on the stack of the parts being elaborated, or set aside.
+struct LibraryFrame<'a> {
+    part: LibraryPart<'a>,
+    /// What the declaration at its cursor waits for, in the order met.
+    pending: std::collections::VecDeque<crate::eval::Need>,
+    /// The reads and calls of that declaration that close a cycle, each
+    /// with whether it is reported.
+    give_up: Vec<(crate::eval::Target, bool)>,
+    /// The progress of elaboration and the needs when it last waited.
+    last: Option<(usize, Vec<crate::eval::Need>)>,
+}
+
+/// Put part `u` on top of `stack`: one set aside goes on, any other
+/// starts.
+#[allow(clippy::too_many_arguments)]
+fn push_part<'a>(
+    db: &'a dyn Db,
+    project: Project,
+    library: &Rc<crate::eval::Library>,
+    states: &mut [LibraryState],
+    package: &FastMap<UnitSource, usize>,
+    stack: &mut Vec<LibraryFrame<'a>>,
+    paused: &mut FastMap<UnitSource, LibraryFrame<'a>>,
+    u: UnitSource,
+) {
+    library
+        .parts
+        .borrow_mut()
+        .insert(u, crate::eval::Part::Running);
+    if let Some(f) = paused.remove(&u) {
+        stack.push(f);
+        return;
+    }
+    let i = package[&u];
+    stack.push(LibraryFrame {
+        part: LibraryPart::new(db, project, &mut states[i], i, u, library),
+        pending: std::collections::VecDeque::new(),
+        give_up: Vec::new(),
+        last: None,
+    });
+}
+
+/// The top of `stack` needs a declaration of part `target`, which is in
+/// progress below it, so the parts from `target` up wait for each other.
+/// The first of them whose needs are met, or that needs a part not started
+/// yet, goes on, and those above it are set aside. If none can, no order
+/// of elaboration resolves the cycle: the first of them that waits for a
+/// deferred constant or a subprogram body, or else the top, gives up that
+/// need: the read or call has no value when it is evaluated again, and is
+/// reported unless it reads a declaration (LRM 4.8, 14.4.2.1).
+fn cycle<'a>(
+    library: &crate::eval::Library,
+    stack: &mut Vec<LibraryFrame<'a>>,
+    paused: &mut FastMap<UnitSource, LibraryFrame<'a>>,
+    target: UnitSource,
+) {
+    let n = stack.len();
+    let from = stack
+        .iter()
+        .position(|f| f.part.unit == target)
+        .unwrap_or(n - 1);
+    let ready = (from..n - 1).find(|&j| {
+        let f = &mut stack[j];
+        drop_met(library, &mut f.pending);
+        f.pending
+            .front()
+            .is_none_or(|x| library.state(library.part_for(x)) == Some(crate::eval::Part::Waiting))
+    });
+    let keep = match ready {
+        Some(j) => j + 1,
+        None => {
+            let j = (from..n)
+                .find(|&j| {
+                    stack[j]
+                        .pending
+                        .front()
+                        .is_some_and(|x| x.kind != crate::eval::NeedKind::Decl)
+                })
+                .unwrap_or(n - 1);
+            let f = &mut stack[j];
+            if let Some(x) = f.pending.pop_front() {
+                let report = x.kind != crate::eval::NeedKind::Decl;
+                f.give_up.push((x.target, report));
+            }
+            j + 1
+        }
+    };
+    while stack.len() > keep {
+        let Some(f) = stack.pop() else { break };
+        library
+            .parts
+            .borrow_mut()
+            .insert(f.part.unit, crate::eval::Part::Paused);
+        paused.insert(f.part.unit, f);
+    }
+}
+
 struct LibraryPart<'a> {
     package: usize,
     unit: UnitSource,
@@ -2734,6 +2847,9 @@ struct LibraryPart<'a> {
     /// Whether the entry at the cursor was met already, by an evaluation
     /// that waited for another part.
     again: bool,
+    /// The declaration being elaborated, recorded as elaborated once the
+    /// cursor moves on without waiting.
+    current: Option<crate::hir::DeclId>,
 }
 
 impl<'a> LibraryPart<'a> {
@@ -2759,6 +2875,7 @@ impl<'a> LibraryPart<'a> {
             ev,
             regions: vec![(hir::ItemTree::ROOT, 0)],
             again: false,
+            current: None,
         }
     }
 
@@ -2777,7 +2894,7 @@ impl<'a> LibraryPart<'a> {
         library: &crate::eval::Library,
         values: &mut Vec<(DeclKey, crate::eval::DeclVal)>,
         issues: &mut Vec<ElabIssue>,
-    ) -> Option<crate::eval::Need> {
+    ) -> Option<Vec<crate::eval::Need>> {
         let u = self.unit;
         let unit = st.unit;
         let arena = Arena::Unit(u);
@@ -2793,7 +2910,28 @@ impl<'a> LibraryPart<'a> {
             library.live.borrow_mut().insert(k.clone(), v.clone());
             values.push((k, v));
         };
-        while let Some(top) = self.regions.last_mut() {
+        // The declaration the cursor left is elaborated (LRM 14.4.2.1): its
+        // value, if a deferred constant's full declaration, may be read, and
+        // a subprogram body called, whatever the rest of the part.
+        let elaborated = |d: Option<crate::hir::DeclId>| {
+            let Some(d) = d else { return };
+            // What it gave up is given up for it alone.
+            library.give_up.borrow_mut().clear();
+            if let Some(key) = table.key(d) {
+                library.elaborated.borrow_mut().insert(key.clone());
+            }
+            if let hir::Src::Ast(a) = tree.decl(d).src {
+                library
+                    .bodies
+                    .borrow_mut()
+                    .insert(crate::hir::BodyId::Subprogram(u, a));
+            }
+        };
+        loop {
+            elaborated(self.current.take());
+            let Some(top) = self.regions.last_mut() else {
+                break;
+            };
             let (region, at) = *top;
             let Some(e) = tree.region(region).entries.get(at) else {
                 self.regions.pop();
@@ -2803,6 +2941,7 @@ impl<'a> LibraryPart<'a> {
                 top.1 += 1;
                 continue;
             };
+            self.current = Some(d);
             let Some(key) = table.key(d) else {
                 top.1 += 1;
                 continue;
@@ -2823,10 +2962,13 @@ impl<'a> LibraryPart<'a> {
             // elaborated first.
             macro_rules! wait {
                 () => {
-                    if let Some(need) = library.need.take() {
+                    let needs = std::mem::take(&mut *library.needs.borrow_mut());
+                    library.needed.borrow_mut().clear();
+                    if !needs.is_empty() {
                         ev.rollback(mark);
                         self.again = true;
-                        return Some(need);
+                        self.current = None;
+                        return Some(needs);
                     }
                 };
             }
@@ -2837,7 +2979,7 @@ impl<'a> LibraryPart<'a> {
                 // actual to elaboration (LRM 14.4.2.9).
                 let site = crate::resolve::Container::Decl(key.clone());
                 let found = crate::eval::elaborated_instance(ev, &site);
-                if library.need.get().is_some() {
+                if library.probing() {
                     if let Some(top) = self.regions.last_mut() {
                         top.1 -= 1;
                     }
@@ -2861,7 +3003,7 @@ impl<'a> LibraryPart<'a> {
             ) = (kind, data.decls.get(d.0 as usize))
             {
                 let view = ev.alias_view(*subtype, *target);
-                if library.need.get().is_some() {
+                if library.probing() {
                     if let Some(top) = self.regions.last_mut() {
                         top.1 -= 1;
                     }
@@ -2891,7 +3033,7 @@ impl<'a> LibraryPart<'a> {
                 continue;
             }
             let v = ev.decl(d);
-            if library.need.get().is_some() {
+            if library.probing() {
                 if let Some(top) = self.regions.last_mut() {
                     top.1 -= 1;
                 }
@@ -2903,14 +3045,19 @@ impl<'a> LibraryPart<'a> {
             // A declaration static evaluation gave no value, as one on a
             // cycle of parts, is left to elaboration as well.
             let left = library.reports.get() != reports
-                || stat.is_none_or(|s| {
-                    crate::eval::waits_for_object(s) || crate::eval::needs_elaboration(s)
-                });
+                || stat.is_none_or(crate::eval::left_to_elaboration);
             if !left {
                 // Static evaluation reports what it computes alone.
                 continue;
             }
-            issues.extend(found.into_iter().map(|i| ElabIssue::of(arena, i)));
+            // What static evaluation found before it stopped, as an
+            // assertion in a function called first, it reported itself.
+            issues.extend(
+                found
+                    .into_iter()
+                    .filter(|i| !statics.issues.contains(i))
+                    .map(|i| ElabIssue::of(arena, i)),
+            );
             if stat == Some(&v) {
                 continue;
             }

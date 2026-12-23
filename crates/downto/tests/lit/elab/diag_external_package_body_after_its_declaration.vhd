@@ -14,7 +14,7 @@
 -- CHECK-NEXT:     constant r2 : integer = 9
 -- CHECK-NEXT:     constant r3 : integer = 8
 -- CHECK-NEXT:     constant r4 : integer = 5
--- CHECK-NEXT: t.vhd:382..391: warning[DT0468]: the deferred constant d is read before the body of package pq, which holds its full declaration, is elaborated: the elaboration of that body waits for the part that reads it, so the parts wait for each other, the result is not defined and the read has no value (LRM 4.8, 14.2) (in package @work.pp)
+-- CHECK-NEXT: t.vhd:382..391: warning[DT0468]: the deferred constant d is read before its full declaration, in the body of package pq, is elaborated: the elaboration of that body waits, before it reaches the full declaration, for the part that reads it, so the parts wait for each other, the result is not defined and the read has no value (LRM 4.8, 14.2) (in package @work.pp)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity cell is

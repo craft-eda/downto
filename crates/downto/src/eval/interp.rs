@@ -375,7 +375,11 @@ impl Ev<'_> {
         // 14.4.2.1), unless its elaboration waits for this part, on a
         // cycle of parts that wait for each other.
         if let Some(library) = &self.library {
-            match library.access(b.unit(), super::env::NeedKind::Call) {
+            match library.access(
+                b.unit(),
+                super::env::NeedKind::Call,
+                super::env::Target::Body(b),
+            ) {
                 super::env::Access::Free => {}
                 super::env::Access::Need | super::env::Access::Silent => {
                     return Err(Stop::NotStatic(Why::Order));
@@ -389,9 +393,9 @@ impl Ev<'_> {
                             code::EARLY,
                             format!(
                                 "{} is called before its body is elaborated: the body is in the \
-                                 body of package {package}, whose elaboration waits for the part \
-                                 that calls it, so the parts wait for each other (LRM 14.2, \
-                                 14.4.2.1)",
+                                 body of package {package}, whose elaboration waits, before it \
+                                 reaches the body, for the part that calls it, so the parts wait \
+                                 for each other (LRM 14.2, 14.4.2.1)",
                                 key.name
                             ),
                         ),
@@ -737,7 +741,21 @@ impl Ev<'_> {
                     {
                         shared.push(place);
                     }
-                    let v = self.within(caller, |ev| ev.expr_in(x, Some(&fsub)))?;
+                    let v = match self.within(caller, |ev| ev.expr_in(x, Some(&fsub))) {
+                        Ok(v) => v,
+                        Err(s) => {
+                            // The other actuals are evaluated whatever this
+                            // one gives.
+                            let rest: Vec<ExprId> = actuals[i + 1..]
+                                .iter()
+                                .filter_map(|a| match a {
+                                    Actual::Value(x) => Some(*x),
+                                    _ => None,
+                                })
+                                .collect();
+                            return Err(self.within(caller, |ev| ev.probe_rest(s, rest)));
+                        }
+                    };
                     (v, x)
                 }
                 Actual::Place(x) => {

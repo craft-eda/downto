@@ -590,29 +590,23 @@ impl<'a> Ev<'a> {
         let Some(library) = self.library.clone() else {
             return self.decl_val_here(key);
         };
-        let live = library.live.borrow().get(key).cloned();
-        if let Some(v) = live {
-            // A part waits for the whole of a part it reads (LRM 14.2), so
-            // a read of a part still in progress closes a cycle even where
-            // the declaration it reads is elaborated.
-            if let Some(u) = library_unit(key)
-                && library.access(u, super::env::NeedKind::Decl) == super::env::Access::Need
-            {
-                return DeclVal::Deferred(Why::Order);
-            }
-            return v;
+        library.accesses.set(library.accesses.get() + 1);
+        if let Some(v) = library.live.borrow().get(key) {
+            return v.clone();
         }
         let v = self.decl_val_here(key);
         // While library packages are elaborated, a value only the
         // elaboration of another part gives makes that part needed (LRM
         // 14.2), as does one static evaluation could not give, as on a
         // cycle of the units; the access fails when it closes a cycle.
-        if (super::waits_for_object(&v)
-            || super::needs_elaboration(&v)
-            || matches!(v, DeclVal::Deferred(Why::Instance | Why::Typing)))
+        if super::left_to_elaboration(&v)
             && let Some(u) = library_unit(key)
         {
-            library.access(u, super::env::NeedKind::Decl);
+            library.access(
+                u,
+                super::env::NeedKind::Decl,
+                super::env::Target::Decl(key.clone()),
+            );
         }
         v
     }
@@ -687,6 +681,23 @@ impl<'a> Ev<'a> {
             }
             None => DeclVal::Deferred(Why::Typing),
         }
+    }
+
+    /// After `stop` ended the evaluation of an operand, the operands
+    /// `rest` beside it, which would be evaluated whatever its value: while
+    /// the declaration being elaborated waits for library parts, they are
+    /// evaluated too, to find every part it needs in one evaluation.
+    pub(super) fn probe_rest(
+        &mut self,
+        stop: Stop,
+        rest: impl IntoIterator<Item = ExprId>,
+    ) -> Stop {
+        if self.library.as_ref().is_some_and(|l| l.probing()) {
+            for x in rest {
+                let _ = self.expr_in(x, None);
+            }
+        }
+        stop
     }
 
     /// Where the evaluation of the next declaration starts, for
@@ -1708,7 +1719,15 @@ impl<'a> Ev<'a> {
         if !(super::waits_for_object(v) || super::needs_elaboration(v)) {
             return None;
         }
-        match library.access(body.unit(), super::env::NeedKind::Deferred) {
+        let (f, a, k) = crate::infer::split(body);
+        let full = crate::resolve::table_query(self.db, f, a, k)
+            .key(full)?
+            .clone();
+        match library.access(
+            body.unit(),
+            super::env::NeedKind::Deferred,
+            super::env::Target::Decl(full),
+        ) {
             super::env::Access::Free => return None,
             super::env::Access::Need | super::env::Access::Silent => return Some(None),
             super::env::Access::Report => {}
@@ -1718,10 +1737,11 @@ impl<'a> Ev<'a> {
         Some(Some(Fault::new(
             code::DEFERRED_EARLY,
             format!(
-                "the deferred constant {} is read before the body of package {package}, which \
-                 holds its full declaration, is elaborated: the elaboration of that body waits \
-                 for the part that reads it, so the parts wait for each other, the result is \
-                 not defined and the read has no value (LRM 4.8, 14.2)",
+                "the deferred constant {} is read before its full declaration, in the body of \
+                 package {package}, is elaborated: the elaboration of that body waits, before \
+                 it reaches the full declaration, for the part that reads it, so the parts wait \
+                 for each other, the result is not defined and the read has no value (LRM 4.8, \
+                 14.2)",
                 key.name
             ),
         )))
@@ -2007,7 +2027,13 @@ impl<'a> Ev<'a> {
 
     fn apply_binary(&mut self, e: ExprId, sig: &OpSig, lhs: ExprId, rhs: ExprId) -> R<Value> {
         let name = sig.name.as_str();
-        let l = self.expr_in(lhs, None)?;
+        let l = match self.expr_in(lhs, None) {
+            Ok(l) => l,
+            // The right operand of a short-circuit operation may not be
+            // evaluated (LRM 9.2.1); that of any other one is.
+            Err(s) if logic_op(name).is_none() => return Err(self.probe_rest(s, [rhs])),
+            Err(s) => return Err(s),
+        };
         // The short-circuit operations of BIT and BOOLEAN (LRM 9.2.1).
         if let (Some(op), Value::Int(a)) = (logic_op(name), &l)
             && let Some(r) = ops::short_circuit(op, *a == 1)

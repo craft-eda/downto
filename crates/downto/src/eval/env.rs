@@ -64,24 +64,39 @@ pub(crate) struct Library {
     pub(crate) decl_of: crate::base::FastMap<UnitSource, UnitSource>,
     /// The values elaboration gave declarations of the parts so far.
     pub(crate) live: std::cell::RefCell<crate::base::FastMap<DeclKey, DeclVal>>,
-    /// The parts being elaborated, innermost last, each with what it
-    /// waits for.
-    pub(crate) stack: std::cell::RefCell<Vec<Running>>,
-    /// The first part the part being elaborated needs and that is not
-    /// elaborated yet, met while it evaluates a declaration.
-    pub(crate) need: std::cell::Cell<Option<Need>>,
+    /// The declarations of the parts elaborated so far, whatever their
+    /// values, and the subprogram bodies among them.
+    pub(crate) elaborated: std::cell::RefCell<crate::base::FastSet<DeclKey>>,
+    pub(crate) bodies: std::cell::RefCell<crate::base::FastSet<crate::hir::BodyId>>,
+    /// The part being elaborated.
+    pub(crate) current: std::cell::Cell<Option<UnitSource>>,
+    /// The needs met by the evaluation of the declaration being
+    /// elaborated, in the order met: every one the evaluation reaches.
+    pub(crate) needs: std::cell::RefCell<Vec<Need>>,
+    /// What `needs` names, to find each once.
+    pub(crate) needed: std::cell::RefCell<crate::base::FastSet<Target>>,
+    /// The reads and calls of the declaration being elaborated that close
+    /// a cycle no order resolves, each with whether it is reported: they
+    /// have no value when it is evaluated again.
+    pub(crate) give_up: std::cell::RefCell<Vec<(Target, bool)>>,
     /// How many reads and calls were reported as closing a cycle.
     pub(crate) reports: std::cell::Cell<u32>,
+    /// How many reads of declarations, and reads and calls checked
+    /// against the parts, the evaluations of the parts made: a measure of
+    /// their work.
+    pub(crate) accesses: std::cell::Cell<usize>,
+    /// How many reads and calls that closed a cycle were given up.
+    pub(crate) given: std::cell::Cell<usize>,
 }
 
 /// The state of a part of a library package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
     Waiting,
+    /// On the stack of the parts being elaborated.
     Running,
-    /// Set aside while a part below it on the stack, which a read of it
-    /// found on a cycle, goes on; it goes on when it is needed again or
-    /// once the parts below it are elaborated.
+    /// Set aside, with what it waits for, until it is needed again or the
+    /// parts before it are elaborated.
     Paused,
     Done,
 }
@@ -96,39 +111,35 @@ pub(crate) enum NeedKind {
     Call,
 }
 
-/// A need of one part: the part to elaborate first, and the part the read
-/// or call is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Need {
-    pub(crate) part: UnitSource,
-    pub(crate) of: UnitSource,
-    pub(crate) kind: NeedKind,
+/// What a read or call needs elaborated: a declaration, the full
+/// declaration of a deferred constant, or the body of a subprogram.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Target {
+    Decl(DeclKey),
+    Body(crate::hir::BodyId),
 }
 
-/// A part being elaborated: what it waits for, and whether the read or
-/// call it waits for closes a cycle, so that it fails when the part
-/// resumes.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Running {
-    pub(crate) unit: UnitSource,
-    pub(crate) wait: Option<Need>,
-    pub(crate) cycle: bool,
+/// A need of one part: the declaration or body that must be elaborated,
+/// in the part `of`, and how it is needed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Need {
+    pub(crate) of: UnitSource,
+    pub(crate) kind: NeedKind,
+    pub(crate) target: Target,
 }
 
 /// What a read or call of a part may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Access {
-    /// The part is elaborated, or it is the one being elaborated.
+    /// What it needs is elaborated, or it is of the part being elaborated.
     Free,
-    /// The part is not elaborated yet: the declaration being evaluated
-    /// waits for it and is evaluated again once it is.
+    /// It needs a declaration not elaborated yet: the declaration being
+    /// evaluated waits for it and is evaluated again once it is.
     Need,
-    /// The read or call has no value, silently: it closes a cycle on which
-    /// no part waits for a body. A read finds what is elaborated of the
-    /// declaration.
+    /// It closes a cycle on which no part waits for a body, and has no
+    /// value, silently.
     Silent,
-    /// The read or call that a cycle closed on: it is reported, and has no
-    /// value.
+    /// It closes a cycle: it is reported, and has no value.
     Report,
 }
 
@@ -137,62 +148,59 @@ impl Library {
         self.parts.borrow().get(&u).copied()
     }
 
-    /// A read or call, of `kind`, of what part `of` holds, by the part
-    /// being elaborated.
-    pub(crate) fn access(&self, of: UnitSource, kind: NeedKind) -> Access {
-        if self.need.get().is_some() {
-            return Access::Silent;
-        }
-        let mut stack = self.stack.borrow_mut();
-        let Some(cur) = stack.last_mut() else {
-            return Access::Free;
+    /// Whether what `target` names is elaborated: the declaration or body
+    /// itself, or the whole part `of` that holds it (LRM 4.8, 14.2).
+    pub(crate) fn satisfied(&self, need: &Need) -> bool {
+        let here = match &need.target {
+            Target::Decl(k) => self.elaborated.borrow().contains(k),
+            Target::Body(b) => self.bodies.borrow().contains(b),
         };
-        if cur.cycle && cur.wait.is_some_and(|w| w.of == of && w.kind == kind) {
-            cur.cycle = false;
-            cur.wait = None;
-            self.reports.set(self.reports.get() + 1);
-            return Access::Report;
-        }
-        // A body is elaborated after its declaration.
-        let part = match self.decl_of.get(&of) {
+        here || !matches!(
+            self.state(need.of),
+            Some(Part::Waiting | Part::Running | Part::Paused)
+        )
+    }
+
+    /// The part to elaborate next for `need`: a body after its declaration
+    /// (LRM 14.2).
+    pub(crate) fn part_for(&self, need: &Need) -> UnitSource {
+        match self.decl_of.get(&need.of) {
             Some(&d) if self.state(d) != Some(Part::Done) => d,
-            _ => of,
-        };
-        if part == cur.unit {
-            return Access::Free;
+            _ => need.of,
         }
-        match self.state(part) {
-            None | Some(Part::Done) => Access::Free,
-            Some(Part::Waiting | Part::Paused) => {
-                self.need.set(Some(Need { part, of, kind }));
-                Access::Need
-            }
-            Some(Part::Running) => {
-                // A cycle: the part waits, through the parts above it, for
-                // the one being elaborated. A read of a deferred constant or
-                // a call is reported here. A read of a declaration not
-                // elaborated yet waits instead: the first part on the way
-                // that waits for a body goes on first, with the read or call
-                // it waits for reported, and the parts above it are set
-                // aside until it is elaborated.
-                if kind != NeedKind::Decl {
+    }
+
+    /// Whether the evaluation of the declaration being elaborated met a
+    /// need, so that it is undone: what it evaluates after that only finds
+    /// further needs.
+    pub(crate) fn probing(&self) -> bool {
+        !self.needs.borrow().is_empty()
+    }
+
+    /// A read or call, of `kind`, of `target` in part `of`, by the part
+    /// being elaborated.
+    pub(crate) fn access(&self, of: UnitSource, kind: NeedKind, target: Target) -> Access {
+        self.accesses.set(self.accesses.get() + 1);
+        let need = Need { of, kind, target };
+        {
+            let mut give_up = self.give_up.borrow_mut();
+            if let Some(i) = give_up.iter().position(|(t, _)| *t == need.target) {
+                let (_, report) = give_up.remove(i);
+                self.given.set(self.given.get() + 1);
+                if report {
                     self.reports.set(self.reports.get() + 1);
                     return Access::Report;
                 }
-                let n = stack.len();
-                if let Some(i) = stack.iter().position(|r| r.unit == part)
-                    && let Some(r) = stack[i..n - 1].iter_mut().find(|r| {
-                        r.wait
-                            .is_some_and(|w| matches!(w.kind, NeedKind::Deferred | NeedKind::Call))
-                    })
-                {
-                    r.cycle = true;
-                    self.need.set(Some(Need { part, of, kind }));
-                    return Access::Need;
-                }
-                Access::Silent
+                return Access::Silent;
             }
         }
+        if self.satisfied(&need) || Some(self.part_for(&need)) == self.current.get() {
+            return Access::Free;
+        }
+        if self.needed.borrow_mut().insert(need.target.clone()) {
+            self.needs.borrow_mut().push(need);
+        }
+        Access::Need
     }
 }
 
@@ -411,6 +419,22 @@ pub(crate) fn needs_instance(v: &DeclVal) -> bool {
     }
 }
 
+/// Whether the elaboration of library packages computes a static value
+/// again: one that waits for an object or elaboration, or one static
+/// evaluation could not give, as on a cycle of the units (LRM 14.2).
+pub(crate) fn left_to_elaboration(v: &DeclVal) -> bool {
+    let open = |w: &Why| matches!(w, Why::Instance | Why::Typing);
+    waits_for_object(v)
+        || needs_elaboration(v)
+        || match v {
+            DeclVal::Deferred(w) => open(w),
+            DeclVal::Constant(Err(Stop::NotStatic(w)))
+            | DeclVal::Subtype(Err(Stop::NotStatic(w)))
+            | DeclVal::Object(Err(Stop::NotStatic(w))) => open(w),
+            _ => false,
+        }
+}
+
 /// Whether elaboration must compute a static value again: one that waits
 /// for what [`needs_instance`] names, or for a deferred constant, which
 /// has the value of its full declaration once its package body is
@@ -470,7 +494,7 @@ impl<'a> Ev<'a> {
             .get_or_insert_with(|| super::reaches_externals(db, project, arena));
         let slots = (0..n)
             .map(|i| match values.decls.get(i) {
-                Some(v) if external && waits_for_object(v) => Slot::Todo,
+                Some(v) if external && left_to_elaboration(v) => Slot::Todo,
                 Some(v) if !needs_elaboration(v) => Slot::Shared,
                 _ => Slot::Todo,
             })
