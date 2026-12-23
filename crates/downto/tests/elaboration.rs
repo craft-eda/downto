@@ -1142,3 +1142,212 @@ fn an_alias_of_a_process_copies_no_environment() {
     assert_eq!(a, b, "{a} and {b} environment copies");
     assert!(a <= 2, "{a} environment copies");
 }
+
+/// A root with `m` instances of a leaf, each with its own generic and so
+/// its own header, a block whose `n` constants each read a constant of one
+/// of them through an external name, and a for generate statement whose
+/// `n` blocks each alias a signal of the first one through an external
+/// name.
+fn externals(n: usize, m: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is\n  generic (id : natural);\nend entity;\n\
+         architecture a of leaf is\n  constant k : natural := id * 2;\n  signal s : bit;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture a of top is\nbegin\n",
+    );
+    for i in 0..m {
+        src.push_str(&format!(
+            "  u{i} : entity work.leaf generic map (id => {i});\n"
+        ));
+    }
+    src.push_str("  b : block\n");
+    for j in 0..n {
+        src.push_str(&format!(
+            "    constant c{j} : natural := << constant .top.u{}.k : natural >>;\n",
+            j % m
+        ));
+    }
+    src.push_str("  begin\n  end block;\n");
+    src.push_str(&format!(
+        "  g : for i in 0 to {} generate\n    alias x is << signal .top.u0.s : bit >>;\n  begin\n  end generate;\nend architecture;\n",
+        n - 1
+    ));
+    src
+}
+
+/// Binding external names grows linearly in the names and the instances
+/// they name: each name is bound once in each walk of the hierarchy, by
+/// steps along its pathname, the walk is repeated a fixed number of times,
+/// and an instance finds the bindings of each of its regions without
+/// searching those of the others.
+#[test]
+fn external_name_work_is_linear_in_names_and_instances() {
+    let run = |n: usize, m: usize| {
+        let s = counting(&[("t.vhd", "work", &externals(n, m))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        assert_eq!(report.metrics.externals, 2 * n, "{:?}", report.metrics);
+        assert_eq!(report.metrics.bound_externals, 2 * n);
+        let text = downto::dump::elab(&report);
+        assert!(
+            text.contains(&format!("constant c{} : natural = {}", n - 1, 2 * ((n - 1) % m))),
+            "{text}"
+        );
+        let steps = s.take_steps();
+        let runs = s.take_executions();
+        let elab: usize = steps
+            .iter()
+            .filter(|(k, _)| k.starts_with("elab"))
+            .map(|(_, v)| v)
+            .sum();
+        (
+            steps.get("elab external bind").copied().unwrap_or(0),
+            steps.get("elab external step").copied().unwrap_or(0),
+            runs.get("elab_block").copied().unwrap_or(0),
+            elab,
+        )
+    };
+    let (a, b, c) = (run(200, 50), run(400, 100), run(800, 200));
+    // Each name bound in each of the same number of walks, by the three
+    // steps of its pathname.
+    assert_eq!((2 * a.0, 2 * b.0), (b.0, c.0), "{a:?} {b:?} {c:?}");
+    assert_eq!((3 * a.0, 3 * b.0), (a.1, b.1), "{a:?} {b:?} {c:?}");
+    // Each leaf elaborated once, as the binding changes nothing in its
+    // header, and the root once in each of the two walks.
+    assert_eq!((a.2, b.2, c.2), (52, 102, 202), "{a:?} {b:?} {c:?}");
+    // The rest of the work of elaboration, by as much for each doubling.
+    assert_eq!(2 * (b.3 - a.3), c.3 - b.3, "{a:?} {b:?} {c:?}");
+}
+
+/// The value of an external constant follows edits of the unit that
+/// declares its object and of the unit that names it: after each edit the
+/// dump holds the new value, and the instances of a third unit that takes
+/// no part are reused.
+#[test]
+fn an_edit_of_a_named_object_or_of_the_name_is_seen_through_external_names() {
+    let target = "entity target is
+end entity;
+architecture a of target is
+  constant k : natural := 4;
+  signal s : bit;
+begin
+end architecture;
+";
+    let reader = "entity reader is
+end entity;
+architecture a of reader is
+  constant seen : natural := << constant .top.t.k : natural >>;
+begin
+  watch : process (<< signal .top.t.s : bit >>) is
+  begin
+  end process;
+end architecture;
+";
+    let other = "entity other is
+end entity;
+architecture a of other is
+  constant c : natural := 1;
+begin
+end architecture;
+";
+    let top = "entity top is
+end entity;
+architecture a of top is
+begin
+  t : entity work.target;
+  r : entity work.reader;
+  o : entity work.other;
+end architecture;
+";
+    let mut s = session(&[
+        ("target.vhd", "work", target),
+        ("reader.vhd", "work", reader),
+        ("other.vhd", "work", other),
+        ("top.vhd", "work", top),
+    ]);
+    let req = ElabRequest::new("work", "top");
+    let first = s.elab(&req).expect("root");
+    assert!(diagnostics(&first).is_empty(), "{:?}", diagnostics(&first));
+    let text = downto::dump::elab(&first);
+    assert!(text.contains("constant seen : natural = 4"), "{text}");
+    s.take_executions();
+    s.set_file(
+        SourceId(0),
+        "target.vhd",
+        "work",
+        target.replace(":= 4", ":= 6"),
+    );
+    let second = s.elab(&req).expect("root");
+    assert!(diagnostics(&second).is_empty(), "{:?}", diagnostics(&second));
+    let text = downto::dump::elab(&second);
+    assert!(text.contains("constant seen : natural = 6"), "{text}");
+    assert!(text.contains("sensitivity :top:t:s"), "{text}");
+    let runs = s.take_executions();
+    // The target and the reader, whose binding changed; never the other.
+    assert_eq!(runs.get("elab_block").copied(), Some(2), "{runs:?}");
+    s.set_file(
+        SourceId(1),
+        "reader.vhd",
+        "work",
+        reader.replace(
+            "<< constant .top.t.k : natural >>",
+            "<< constant .top.t.k : natural >> * 10",
+        ),
+    );
+    let third = s.elab(&req).expect("root");
+    assert!(diagnostics(&third).is_empty(), "{:?}", diagnostics(&third));
+    let text = downto::dump::elab(&third);
+    assert!(text.contains("constant seen : natural = 60"), "{text}");
+    let runs = s.take_executions();
+    // Only the reader: once in the walk without bindings and once in the
+    // walk with them.
+    assert_eq!(runs.get("elab_block").copied(), Some(2), "{runs:?}");
+    // A name that no longer finds its object is reported where it is.
+    s.set_file(
+        SourceId(0),
+        "target.vhd",
+        "work",
+        target.replace("constant k", "constant j"),
+    );
+    let fourth = s.elab(&req).expect("root");
+    let d = diagnostics(&fourth);
+    assert!(
+        d.iter().any(|x| x.starts_with("reader.vhd:") && x.contains("DT0461")),
+        "{d:?}"
+    );
+}
+
+/// Elaboration and its dump never panic on mutated fixtures with external
+/// names.
+#[test]
+fn mutated_external_names_elaborate_without_panicking() {
+    let mut paths = Vec::new();
+    common::edits::lit_fixtures(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit/elab"),
+        &mut paths,
+    );
+    paths.sort();
+    let inputs: Vec<String> = paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .filter(|t| t.contains("<<"))
+        .collect();
+    assert!(inputs.len() >= 10, "{}", inputs.len());
+    let per_input = 600usize.div_ceil(inputs.len());
+    let (total, _) = common::mutate::each_mutation(
+        &inputs,
+        0x0E87_E2A1_0000_0005,
+        per_input,
+        Session::default,
+        |s, m| {
+            s.set_file(SourceId(0), "m.vhd", "work", m);
+            if let Ok(report) = s.elab(&ElabRequest::new("work", "top")) {
+                let _ = downto::dump::elab(&report);
+            }
+        },
+    );
+    assert!(total >= 600, "{total}");
+}

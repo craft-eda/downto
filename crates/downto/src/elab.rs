@@ -20,8 +20,11 @@
 //! a driver for each scalar of the longest static prefix of each target
 //! it assigns (14.5.5, 14.7.2). A signal that is not resolved has at most
 //! one source, a driver or a port of an instance or block (6.4.2.3).
-//! External names and PSL directives belong to later slices; each is shown
-//! as a pending item, without a diagnostic.
+//! Each external name is bound to the object of the hierarchy its pathname
+//! denotes (8.7): the walk indexes the objects of every instance, binds the
+//! names and gives each instance the bindings of its names with its header,
+//! walking again while a binding changes a header. PSL directives belong to
+//! a later slice; each is shown as a pending item, without a diagnostic.
 //!
 //! Values come from the evaluator in the environment of the instance
 //! ([`crate::eval::Env`]): a declaration whose static value waits for a

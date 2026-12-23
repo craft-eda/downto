@@ -298,8 +298,10 @@ pub(super) fn external_of(
 pub(super) struct Rec {
     /// What the walk bound the names of the instance to.
     pub(super) input: Option<Arc<ExtIn>>,
-    /// The bindings of each region, with those of the regions around it.
-    maps: FastMap<Arc<str>, Option<Rc<ExtMap>>>,
+    /// The bindings of the names of each region.
+    maps: FastMap<Arc<str>, Rc<ExtMap>>,
+    /// The drivers from other instances on each signal, by region and name.
+    by_signal: FastMap<(Arc<str>, Name), Vec<usize>>,
     pub(super) tick: u32,
     pub(super) objs: Vec<Obj>,
     pub(super) uses: Vec<ExtUse>,
@@ -338,7 +340,28 @@ impl Rec {
                 site_region.insert((x.arena, x.expr), (*u, x.region));
             }
         }
+        let mut maps: FastMap<Arc<str>, ExtMap> = FastMap::default();
+        let mut by_signal: FastMap<(Arc<str>, Name), Vec<usize>> = FastMap::default();
+        if let Some(input) = &h.ext {
+            db.note_steps(
+                "elab external input",
+                input.binds.len() + input.incoming.len(),
+            );
+            for (r, a, e, b) in &input.binds {
+                maps.entry(r.clone())
+                    .or_default()
+                    .insert((*a, *e), b.clone());
+            }
+            for (i, x) in input.incoming.iter().enumerate() {
+                by_signal
+                    .entry((x.rel.clone(), x.name.clone()))
+                    .or_default()
+                    .push(i);
+            }
+        }
         Self {
+            maps: maps.into_iter().map(|(k, v)| (k, Rc::new(v))).collect(),
+            by_signal,
             site_region,
             open: vec![
                 (h.entity, hir::ItemTree::ROOT, Arc::from("")),
@@ -357,46 +380,28 @@ impl Rec {
         self.sites.is_empty()
     }
 
-    /// The bindings of the external names of region `rel` and of the
-    /// regions around it.
-    pub(super) fn map(&mut self, rel: &str) -> Option<Rc<ExtMap>> {
-        let input = self.input.clone()?;
-        if let Some(m) = self.maps.get(rel) {
-            return m.clone();
-        }
-        let mut m = ExtMap::default();
-        for (r, a, e, b) in &input.binds {
-            if within(rel, r) {
-                m.insert((*a, *e), b.clone());
-            }
-        }
-        let m = (!m.is_empty()).then(|| Rc::new(m));
-        self.maps.insert(Arc::from(rel), m.clone());
-        m
+    /// The bindings of the external names of region `rel`; the
+    /// environments of the regions around it hold theirs.
+    pub(super) fn map(&self, rel: &str) -> Option<Rc<ExtMap>> {
+        self.maps.get(rel).cloned()
     }
 
     /// The drivers other instances have on signal `name` of region `rel`.
     pub(super) fn incoming(&self, rel: &str, name: &Name) -> Vec<Incoming> {
-        match &self.input {
-            Some(i) => i
-                .incoming
-                .iter()
-                .filter(|x| &*x.rel == rel && &x.name == name)
-                .cloned()
-                .collect(),
-            None => Vec::new(),
+        match (
+            &self.input,
+            self.by_signal.get(&(Arc::from(rel), name.clone())),
+        ) {
+            (Some(i), Some(v)) => v.iter().map(|&j| i.incoming[j].clone()).collect(),
+            _ => Vec::new(),
         }
     }
 
     /// The object of an external name the walk bound, by region.
     pub(super) fn bound(&self, rel: &str, arena: Arena, e: ExprId) -> Option<&ExtBind> {
-        let input = self.input.as_ref()?;
-        input
-            .binds
-            .iter()
-            .filter(|(r, a, x, _)| *a == arena && *x == e && within(rel, r))
-            .max_by_key(|(r, ..)| r.len())
-            .map(|(.., b)| b)
+        // The innermost region around `rel` that binds the name.
+        std::iter::successors(Some(rel), |r| r.rfind(':').map(|i| &r[..i]))
+            .find_map(|r| self.maps.get(r)?.get(&(arena, e)))
     }
 
     /// Note the names `ev` met since the last call, in region `rel`, with
@@ -549,8 +554,11 @@ impl Rec {
             }
             // Met already, here or in a region around this one: as the range
             // of a for generate statement, evaluated before its blocks.
-            let met = std::iter::successors(Some(rel), |r| r.rfind(':').map(|i| &r[..i]))
-                .any(|r| self.seen.contains_key(&(Arc::<str>::from(r), s.arena, s.expr)));
+            let met =
+                std::iter::successors(Some(rel), |r| r.rfind(':').map(|i| &r[..i])).any(|r| {
+                    self.seen
+                        .contains_key(&(Arc::<str>::from(r), s.arena, s.expr))
+                });
             if met {
                 continue;
             }
@@ -581,12 +589,6 @@ fn index_value(
         _ => i.to_string(),
     };
     Ok((i, ty, text))
-}
-
-/// Whether region `inner` is region `outer` or within it.
-fn within(inner: &str, outer: &str) -> bool {
-    inner == outer
-        || (inner.starts_with(outer) && matches!(inner.as_bytes().get(outer.len()), Some(b':')))
 }
 
 /// The class of the declaration `kind` as a region declares it.
@@ -854,13 +856,14 @@ impl Index {
         ii: usize,
         u: &ExtUse,
     ) -> Result<(ExtBind, Option<(&'static str, String)>), Option<(&'static str, String)>> {
+        db.note_steps("elab external bind", 1);
         let (class, path, _) = external_of(db, u.arena, u.expr).ok_or(None)?;
         if path.kind == PathKind::Package {
             return self
                 .bind_package(db, project, u, class, &path)
                 .map(|b| (b, None));
         }
-        let t = self.locate(ii, u, &path)?;
+        let t = self.locate(db, ii, u, &path)?;
         let inst = &self.insts[t.inst];
         let obj = &inst.block.objs[t.obj];
         let name = &obj.name;
@@ -905,9 +908,14 @@ impl Index {
                 late = Some((
                     code::NOT_YET_ELABORATED,
                     format!(
-                        "{} at {} is not yet elaborated where the external name is read during elaboration: it is elaborated after this place (LRM 14.2)",
+                        "{} at {} is not yet elaborated where the external name is read during elaboration: {} (LRM 14.2)",
                         super::walk::segment(name),
-                        t.path
+                        t.path,
+                        if there == here {
+                            "the name is in its own declaration"
+                        } else {
+                            "it is elaborated after this place"
+                        }
                     ),
                 ));
             }
@@ -974,11 +982,13 @@ impl Index {
     /// Follow the pathname of `u`, of instance `ii`, to its object.
     fn locate(
         &self,
+        db: &dyn Db,
         ii: usize,
         u: &ExtUse,
         path: &hir::ExternalPath,
     ) -> Result<Target, Option<(&'static str, String)>> {
         let n = path.segments.len();
+        db.note_steps("elab external step", path.segments.len());
         let names: Vec<&Name> = path
             .segments
             .iter()

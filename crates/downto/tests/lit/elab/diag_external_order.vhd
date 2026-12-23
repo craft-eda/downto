@@ -4,14 +4,17 @@
 -- are elaborated in order, an instance with its whole hierarchy where it
 -- stands (LRM 14.4, 14.5), so such a name may denote objects of instances
 -- and blocks before it but not after it. Of two blocks naming each other's
--- constants, the first is reported. An alias declares a name only, and a
+-- constants, the first is reported, and a constant that names itself is
+-- not elaborated where it is read. An alias declares a name only, and a
 -- process reads its signals during simulation, so both may name objects
 -- elaborated later.
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   constant early : integer = 1
+-- CHECK-NEXT:   constant itself : ?
 -- CHECK-NEXT:   external constant .top.later.g : integer -> :top:later:g
 -- CHECK-NEXT:   external signal .top.later.s : bit -> :top:later:s
+-- CHECK-NEXT:   external constant .top.itself : integer -> :top:itself
 -- CHECK-NEXT:   external constant .top.later.g : integer -> :top:later:g
 -- CHECK-NEXT:   external signal .top.later.s : bit -> :top:later:s
 -- CHECK-NEXT:   external signal .top.later.s : bit -> :top:later:s
@@ -35,9 +38,10 @@
 -- CHECK-NEXT:   watch: process
 -- CHECK-NEXT:     sensitivity ahead, :top:later:s
 -- CHECK-NEXT: t.vhd:236..273: error[DT0465]: g at :top:later:g is not yet elaborated where the external name is read during elaboration: it is elaborated after this place (LRM 14.2) (in instance :top)
--- CHECK-NEXT: t.vhd:414..455: error[DT0465]: mine at :top:second:mine is not yet elaborated where the external name is read during elaboration: it is elaborated after this place (LRM 14.2) (in instance :top)
--- CHECK-NEXT: t.vhd:639..676: error[DT0465]: g at :top:later:g is not yet elaborated where the external name is read during elaboration: it is elaborated after this place (LRM 14.2) (in instance :top)
--- CHECK-NEXT: t.vhd:697..728: error[DT0465]: s at :top:later:s is not yet elaborated where the external name is read during elaboration: it is elaborated after this place (LRM 14.2) (in instance :top)
+-- CHECK-NEXT: t.vhd:356..392: error[DT0465]: itself at :top:itself is not yet elaborated where the external name is read during elaboration: the name is in its own declaration (LRM 14.2) (in instance :top)
+-- CHECK-NEXT: t.vhd:483..524: error[DT0465]: mine at :top:second:mine is not yet elaborated where the external name is read during elaboration: it is elaborated after this place (LRM 14.2) (in instance :top)
+-- CHECK-NEXT: t.vhd:708..745: error[DT0465]: g at :top:later:g is not yet elaborated where the external name is read during elaboration: it is elaborated after this place (LRM 14.2) (in instance :top)
+-- CHECK-NEXT: t.vhd:766..797: error[DT0465]: s at :top:later:s is not yet elaborated where the external name is read during elaboration: it is elaborated after this place (LRM 14.2) (in instance :top)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is
@@ -53,6 +57,7 @@ end entity;
 architecture rtl of top is
   constant early : integer := << constant .top.later.g : integer >>;
   alias ahead is << signal .top.later.s : bit >>;
+  constant itself : integer := << constant .top.itself : integer >>;
 begin
   first : block
     constant mine : integer := 1;
