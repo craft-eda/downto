@@ -677,3 +677,39 @@ fn long_attribute_chains_analyse_on_a_small_stack() {
         .join()
         .unwrap();
 }
+
+/// An entity instance whose generic type actual is an index constraint of
+/// `n` ranges on a scalar type, which the type stage reports.
+fn wide_type_actual(n: usize) -> String {
+    let ranges = vec!["0 to 1"; n].join(", ");
+    format!(
+        "entity leaf is generic (type t); end;\narchitecture a of leaf is begin end;\n\
+         entity top is end;\narchitecture a of top is begin\n  \
+         u : entity work.leaf generic map (t => integer({ranges}));\nend;\n"
+    )
+}
+
+/// The issues of a generic type actual are kept to those within it by one
+/// pass over its expressions, linear in their number and without a cap.
+#[test]
+fn the_expressions_of_a_generic_type_actual_are_visited_once() {
+    let steps = |n: usize| {
+        let src = wide_type_actual(n);
+        let s = session(&[("t.vhd", "work", &src)]);
+        let report = s.exprs(false, &[]);
+        let codes: Vec<_> = report
+            .types
+            .diagnostics
+            .iter()
+            .map(|(_, d)| d.code)
+            .collect();
+        assert_eq!(codes, ["DT0309"], "{:?}", report.types.diagnostics);
+        let runs = s.take_steps();
+        runs.get("generic type actual tree").copied().unwrap_or(0)
+    };
+    let (small, large) = (steps(2000), steps(8000));
+    // Every expression is visited: four times the ranges are at least
+    // about four times the work, and at most about four times.
+    assert!(large >= small * 3, "{small} steps for 2000, {large} for 8000");
+    assert!(large <= small * 5, "{small} steps for 2000, {large} for 8000");
+}

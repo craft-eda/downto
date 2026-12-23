@@ -83,6 +83,9 @@ pub enum Open {
     Index,
     /// A composite type with an element that is not fully constrained.
     Deep,
+    /// An array type whose index ranges are not given and whose element
+    /// is not fully constrained.
+    Both,
 }
 
 /// The static class of a declaration.
@@ -1533,7 +1536,7 @@ impl<'a> Stat<'a> {
                 match &si.constraint {
                     Some(c) => Shape {
                         class: self.constraint(c, m.class),
-                        open: closes(c, m.open),
+                        open: self.close(c, m.open, &m.elements),
                         elements: self.constrain_elements(c, m.elements),
                         base: m.base,
                     },
@@ -1549,6 +1552,37 @@ impl<'a> Stat<'a> {
         }
     }
 
+    /// How far from fully constrained a subtype of shape `open`, with the
+    /// element subtypes `elements`, is under constraint `c`. An index
+    /// constraint `(open)` keeps the index ranges of its mark (LRM
+    /// 5.3.2.2): over a mark whose index ranges are given, the subtype is
+    /// fully constrained where its element constraint closes the element
+    /// subtype, and only its elements are open otherwise.
+    fn close(&mut self, c: &Constraint, open: Open, elements: &Elements) -> Open {
+        let (mut c, mut open, mut elements, mut nested) = (c, open, elements.clone(), false);
+        for _ in 0..64 {
+            match c {
+                Constraint::Array {
+                    index,
+                    element: Some(ec),
+                } if open == Open::Deep || (open == Open::Both && index.is_some()) => {
+                    open = elements.first().1;
+                    elements = elements.inner();
+                    c = ec;
+                    nested = true;
+                }
+                _ => {
+                    return match closes(c, open) {
+                        Open::Closed => Open::Closed,
+                        _ if nested => Open::Deep,
+                        o => o,
+                    };
+                }
+            }
+        }
+        Open::Deep
+    }
+
     /// The element subtypes `elements` with the element constraints of
     /// array constraint `c` imposed on them (LRM 5.3.2.2).
     fn constrain_elements(&mut self, c: &Constraint, elements: Elements) -> Elements {
@@ -1559,7 +1593,10 @@ impl<'a> Stat<'a> {
             return elements;
         };
         let (class, open) = elements.first();
-        let first = (self.constraint(ec, class), closes(ec, open));
+        let first = (
+            self.constraint(ec, class),
+            self.close(ec, open, &elements.inner()),
+        );
         let rest = self.constrain_elements(ec, elements.inner());
         Elements::of(first, rest)
     }
@@ -2315,9 +2352,11 @@ impl<'a> Stat<'a> {
                 for i in indices {
                     let r = match i {
                         Index::Unbounded(m) => {
-                            if open == Open::Closed {
-                                open = Open::Index;
-                            }
+                            open = match open {
+                                Open::Closed => Open::Index,
+                                Open::Deep => Open::Both,
+                                o => o,
+                            };
                             self.mark_full(*m).0
                         }
                         Index::Constrained(r) => self.range(*r),
@@ -2523,7 +2562,7 @@ fn closes(c: &Constraint, open: Open) -> Open {
     match (c, open) {
         (_, Open::Closed) => Open::Closed,
         (Constraint::Array { index: None, .. }, _) => open,
-        (Constraint::Array { element: None, .. }, Open::Deep) => Open::Deep,
+        (Constraint::Array { element: None, .. }, Open::Deep | Open::Both) => Open::Deep,
         _ => Open::Closed,
     }
 }

@@ -38,7 +38,7 @@ pub use arena::{
     ArenaIndex, ArenaTypes, At, Issue, arena_index_query, arena_types, arena_types_query,
     decl_type, decl_type_query, type_def,
 };
-pub use element::element_subtype;
+pub use element::{constrains_something, element_subtype};
 pub use generic::{
     Actual, Formal, InstanceTypes, Uninstantiated, classless_generic, formal_type, generics,
     instance_types, instance_types_query, instantiated_subprogram, interface_map_mismatch,

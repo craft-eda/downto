@@ -37,6 +37,34 @@ pub fn element_subtype(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) 
     Some(impose(element, imposed, full))
 }
 
+/// Whether `s` or a subtype it names writes a constraint that constrains
+/// something: an index range or a record element, at any level of its
+/// element constraints. Such a subtype whose index ranges are left open is
+/// partially constrained rather than unconstrained (LRM 5.1).
+pub fn constrains_something(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) -> bool {
+    fn any(c: &ConstraintShape) -> bool {
+        let mut c = c;
+        for _ in 0..MARKS {
+            match c {
+                ConstraintShape::Array {
+                    indices: None,
+                    element: Some(e),
+                } => c = e,
+                ConstraintShape::Array { indices: None, .. } => return false,
+                _ => return true,
+            }
+        }
+        true
+    }
+    let mut found = false;
+    walk(s, of_key, |c| {
+        if c.as_ref().is_some_and(any) {
+            found = true;
+        }
+    });
+    found
+}
+
 /// Walk `s` and the marks it names to the type definition, noting each
 /// constraint on the way, outermost first.
 fn walk(

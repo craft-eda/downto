@@ -1276,9 +1276,40 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// `x'subtype`, `x'element` and `t'base` as type marks.
+    /// `x'subtype`, `x'element` and `t'base` as type marks, and chains of
+    /// them, as `u'element'element`: each attribute of the chain denotes a
+    /// subtype that is the prefix of the next. The chain is read from its
+    /// innermost prefix outwards, without recursion.
     fn attribute_mark(&mut self, prefix: ExprId, n: &Name) -> Result<Subtype, Untyped> {
-        let s = self.prefix_subtype(prefix).ok_or(Untyped::Expression)?;
+        let mut words = vec![n.clone()];
+        let mut head = prefix;
+        while let Expr::Attribute {
+            prefix: p,
+            designator: Some(d),
+            ..
+        } = self.expr(head)
+            && matches!(d.as_str(), "subtype" | "base" | "element")
+        {
+            // Only `'ELEMENT` is read of a prefix that is itself such an
+            // attribute; the type stage leaves other chains to typing.
+            if words.last().is_some_and(|w| w.as_str() != "element") {
+                return Err(Untyped::Expression);
+            }
+            words.push(d);
+            head = p;
+        }
+        let mut s = self.prefix_subtype(head).ok_or(Untyped::Expression)?;
+        let mut is_type = self.prefix_is_type(head);
+        for w in words.iter().rev() {
+            s = self.attribute_of(s, is_type, w)?;
+            is_type = true;
+        }
+        Ok(s)
+    }
+
+    /// The subtype attribute `n` denotes of a prefix of subtype `s`, which
+    /// names a type or subtype where `is_type`, and an object otherwise.
+    fn attribute_of(&mut self, s: Subtype, is_type: bool, n: &Name) -> Result<Subtype, Untyped> {
         let attribute = |mut s: Subtype| {
             s.constraint.get_or_insert(ConstraintShape::Attribute);
             s
@@ -1289,10 +1320,8 @@ impl<'a> Typer<'a> {
             // Of an object, the fully constrained element subtype; of an
             // array subtype, its element subtype with the element
             // constraints the subtype gives (LRM 16.2.3).
-            "element" if self.prefix_is_type(prefix) => {
-                super::element::element_subtype(&s, &mut |k| self.of_key(k))
-                    .ok_or(Untyped::Expression)
-            }
+            "element" if is_type => super::element::element_subtype(&s, &mut |k| self.of_key(k))
+                .ok_or(Untyped::Expression),
             "element" => match self.def_of(&s.base) {
                 Some(TypeDef {
                     kind: TypeKind::Array { element, .. },

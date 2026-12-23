@@ -168,19 +168,20 @@ fn is_type_function(word: &str) -> bool {
 impl Engine<'_> {
     /// Whether a type mark's subtype has its index ranges defined by a
     /// constraint, following subtype marks: a constrained array type, a
-    /// subtype with an index constraint or one an attribute denotes.
+    /// subtype with an index constraint or one an attribute denotes. An
+    /// index constraint `(open)` keeps the index ranges of the subtype its
+    /// mark denotes (LRM 5.3.2.2), so the walk goes on below it.
     fn constrained(&mut self, s: &Subtype) -> Option<bool> {
         let mut s = s.clone();
         for _ in 0..32 {
-            match &s.constraint {
-                Some(
-                    ConstraintShape::Array {
-                        indices: Some(_), ..
-                    }
-                    | ConstraintShape::Attribute,
-                ) => return Some(true),
-                Some(ConstraintShape::Array { indices: None, .. }) => return Some(false),
-                _ => {}
+            if let Some(
+                ConstraintShape::Array {
+                    indices: Some(_), ..
+                }
+                | ConstraintShape::Attribute,
+            ) = &s.constraint
+            {
+                return Some(true);
             }
             let Some(k) = s.mark.clone() else {
                 return match self.def(&s.base)?.kind {
@@ -774,8 +775,18 @@ impl Engine<'_> {
                     });
                 }
                 if constrained == Some(false) {
+                    // A subtype that constrains something but leaves its
+                    // index ranges open is partially constrained (LRM 5.1).
+                    let (db, project) = (self.db, self.project);
+                    let partly = matches!(&p, Prefix::Type { of: Of::Sub(s), .. }
+                        if ty::constrains_something(s, &mut |k| ty::decl_type(db, project, k)));
+                    let how = if partly {
+                        "a partially constrained subtype of"
+                    } else {
+                        "unconstrained"
+                    };
                     return Info::error(format!(
-                        "the prefix of '{word} must be a constrained array subtype or an array object, not unconstrained {what}"
+                        "the prefix of '{word} must be a constrained array subtype or an array object, not {how} {what}"
                     ));
                 }
                 let index = match self.dimension_index(&t, args) {

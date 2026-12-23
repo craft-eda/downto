@@ -24,7 +24,7 @@
 use super::code;
 use super::engine::{Engine, Want};
 use super::model::Deferral;
-use crate::base::Name;
+use crate::base::{FastSet, Name};
 use crate::hir::{
     Actual, Assoc, DeclId, DeclKind, Expr, ExprId, ItemTree, Literal, RegionData, SubprogramDefault,
 };
@@ -361,37 +361,21 @@ impl Engine<'_> {
     }
 
     /// The expressions of the tree rooted at `x`, subtype indications and
-    /// their constraints included.
-    fn tree_of(&self, x: ExprId) -> Vec<ExprId> {
-        fn constraint(c: &crate::hir::Constraint, out: &mut Vec<ExprId>) {
-            match c {
-                crate::hir::Constraint::Range(r) => out.push(*r),
-                crate::hir::Constraint::Array { index, element } => {
-                    out.extend(index.iter().flatten().copied());
-                    if let Some(el) = element {
-                        constraint(el, out);
-                    }
-                }
-                crate::hir::Constraint::Record(list) => {
-                    for c in list.iter().filter_map(|(_, c)| c.as_ref()) {
-                        constraint(c, out);
-                    }
-                }
-            }
-        }
-        let mut seen = Vec::new();
+    /// their constraints included. Each expression is visited once, so the
+    /// work is linear in the size of the tree.
+    fn tree_of(&self, x: ExprId) -> FastSet<ExprId> {
+        use crate::hir::Constraint;
+        let mut seen = FastSet::default();
         let mut stack = vec![x];
+        let mut constraints: Vec<Constraint> = Vec::new();
         while let Some(e) = stack.pop() {
-            if seen.contains(&e) || seen.len() > 4096 {
+            if !seen.insert(e) {
                 continue;
             }
-            seen.push(e);
             match self.expr(e) {
                 Expr::Subtype(si) => {
                     stack.push(si.mark);
-                    if let Some(c) = &si.constraint {
-                        constraint(c, &mut stack);
-                    }
+                    constraints.extend(si.constraint);
                 }
                 Expr::Apply { prefix, args } => {
                     stack.push(prefix);
@@ -404,7 +388,20 @@ impl Engine<'_> {
                 }
                 ref other => super::engine::children(other, &mut stack),
             }
+            while let Some(c) = constraints.pop() {
+                match c {
+                    Constraint::Range(r) => stack.push(r),
+                    Constraint::Array { index, element } => {
+                        stack.extend(index.into_iter().flatten());
+                        constraints.extend(element.map(|b| *b));
+                    }
+                    Constraint::Record(list) => {
+                        constraints.extend(list.into_iter().filter_map(|(_, c)| c));
+                    }
+                }
+            }
         }
+        self.db.note_steps("generic type actual tree", seen.len());
         seen
     }
 
