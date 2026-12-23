@@ -1,5 +1,5 @@
 //! Resolution of every name use of a unit's declarations and of each body.
-use super::data::{Exprs, Items, exprs, items, name_path, stub, unit_kind};
+use super::data::{Exprs, Held, Items, exprs, items, name_path, stub, unit_kind};
 use super::imports::{conflict_message, region_imports, uninstantiated_decl, uninstantiated_unit};
 use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
@@ -167,6 +167,8 @@ struct Walker<'a> {
     exprs: Exprs,
     items: Items,
     table: Arc<Table>,
+    /// The same item tree and table, for lookups from places of this arena.
+    own: Held<'a>,
     body: Option<Arc<Body>>,
     /// The local ports and generics of a component, searched first for the
     /// actuals of a binding indication.
@@ -185,13 +187,17 @@ struct Walker<'a> {
 
 impl<'a> Walker<'a> {
     fn new(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
+        let exprs = exprs(db, arena);
+        let items = items(db, arena);
+        let table = table(db, arena);
         Self {
             db,
             project,
             arena,
-            exprs: exprs(db, arena),
-            items: items(db, arena),
-            table: table(db, arena),
+            exprs,
+            own: Held::filled(db, arena, items.clone(), table.clone()),
+            items,
+            table,
             body: None,
             overlay: None,
             loops: Vec::new(),
@@ -204,6 +210,11 @@ impl<'a> Walker<'a> {
 
     fn finish(self) -> Resolved {
         self.out
+    }
+
+    /// What a simple name denotes at a place.
+    fn resolve_name(&self, f: Frame, n: &Name) -> Arc<Visible> {
+        super::visible::resolve_name_in(self.db, self.project, f, n, &self.own)
     }
 
     fn record(&mut self, site: Site, name: &Name, res: Res) {
@@ -285,6 +296,13 @@ impl<'a> Walker<'a> {
                 let mut profiles: FastMap<Profile, DeclId> = FastMap::default();
                 let mut plains: Vec<DeclId> = Vec::new();
                 let mut first_overloadable: Option<DeclId> = None;
+                // A sole overloadable declaration of the name has no
+                // homograph to compare profiles with.
+                let homographs = decls
+                    .iter()
+                    .filter(|&&d| overloadable(&tree.decl(d).kind))
+                    .count()
+                    > 1;
                 for &later in &decls {
                     let kind = &tree.decl(later).kind;
                     let by_kind = plains
@@ -292,8 +310,9 @@ impl<'a> Walker<'a> {
                         .copied()
                         .find(|&e| clashes(&tree.decl(e).kind, kind));
                     let earlier = if overloadable(kind) {
-                        let by_profile =
-                            self.profile(later).and_then(|p| match profiles.entry(p) {
+                        let by_profile = homographs
+                            .then(|| self.profile(later))
+                            .flatten().and_then(|p| match profiles.entry(p) {
                                 std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
                                 std::collections::hash_map::Entry::Vacant(v) => {
                                     v.insert(later);
@@ -1133,7 +1152,7 @@ impl<'a> Walker<'a> {
         let tree = held.tree();
         let decl = tree.decl(d);
         if let Some(name) = &decl.name {
-            let v = resolve_name(self.db, self.project, f, name);
+            let v = self.resolve_name(f, name);
             let site = Site::Decl(self.key(d));
             let attrs: Vec<Def> = v
                 .candidates()
@@ -1911,7 +1930,7 @@ impl<'a> Walker<'a> {
                     );
                 }
                 if let Some(label) = label {
-                    let v = resolve_name(self.db, self.project, f, label);
+                    let v = self.resolve_name(f, label);
                     let site = Site::Label(body_id, id);
                     self.simple(site.clone(), label, &v, Want::Label);
                     // The label must denote an enclosing loop (LRM 10.11).
@@ -2286,7 +2305,9 @@ impl<'a> Walker<'a> {
         if defs.is_empty() || f.scope.arena != self.arena {
             return;
         }
-        if !super::scope::in_external_configuration(self.db, f.scope) {
+        if !matches!(self.arena, Arena::Unit(_))
+            || !super::scope::external_region(self.items.tree(), f.scope.region)
+        {
             return;
         }
         // Name resolution took the candidates the text gives, and the
@@ -2330,7 +2351,7 @@ impl<'a> Walker<'a> {
                 let Some(n) = lit.designator() else {
                     return Den::Silent;
                 };
-                let v = resolve_name(self.db, self.project, f, &n);
+                let v = self.resolve_name(f, &n);
                 let den = self.simple(self.expr_site(e), &n, &v, Want::Value);
                 self.outer_block_name(self.expr_site(e), f, &n, &den);
                 den
@@ -2410,7 +2431,7 @@ impl<'a> Walker<'a> {
                 }
             }
         }
-        resolve_name(self.db, self.project, f, n)
+        self.resolve_name(f, n)
     }
 
     fn simple(&mut self, site: Site, n: &Name, v: &Visible, want: Want) -> Den {
@@ -2705,7 +2726,7 @@ impl<'a> Walker<'a> {
     fn attribute(&mut self, e: ExprId, d: &Name, f: Frame, prefix: &Den) {
         let quiet = matches!(prefix, Den::Silent);
         let site = self.expr_site(e);
-        let v = resolve_name(self.db, self.project, f, d);
+        let v = self.resolve_name(f, d);
         let user: Vec<Def> = v
             .candidates()
             .into_iter()
@@ -2880,7 +2901,7 @@ impl<'a> Walker<'a> {
                 let site = Site::Path(self.arena, e, i as u32);
                 let Some(n) = n else { return };
                 if i == 0 {
-                    let v = resolve_name(self.db, self.project, f, n);
+                    let v = self.resolve_name(f, n);
                     match v.candidates().as_slice() {
                         [Def::Library(l)] => {
                             let lib = vec![Def::Library(l.clone())];
@@ -3086,7 +3107,7 @@ impl<'a> Walker<'a> {
                     // is written through: a library, a design unit, a
                     // package, a package instance or a label (LRM 8.3).
                     Formals::Deferred | Formals::Unknown if !simple => {
-                        let v = resolve_name(self.db, self.project, f, n);
+                        let v = self.resolve_name(f, n);
                         !v.candidates().iter().any(|d| {
                             matches!(d, Def::Library(_) | Def::Unit(_))
                                 || matches!(
@@ -3103,7 +3124,7 @@ impl<'a> Walker<'a> {
                     Formals::Deferred | Formals::Unknown => {
                         // A conversion names a visible function or type;
                         // anything else is an indexed or sliced formal.
-                        let v = resolve_name(self.db, self.project, f, n);
+                        let v = self.resolve_name(f, n);
                         !v.candidates().iter().any(|d| {
                             matches!(
                                 decl_kind(self.db, d),

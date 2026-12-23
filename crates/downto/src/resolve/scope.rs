@@ -7,7 +7,7 @@
 //! a protected type body or nested package body also sees its declaration;
 //! a block configuration sees the block it configures, then the
 //! configuration.
-use super::data::{exprs, items, stub, unit_kind};
+use super::data::{Held, exprs, items, stub, unit_kind};
 use super::table::{ItemDef, table};
 use super::{Arena, Pos, ScopeId};
 use crate::base::Name;
@@ -57,8 +57,10 @@ pub(super) fn interface_sub(pos: Pos) -> u32 {
 /// reachable from such a place only through [`fallback_frames`], for the
 /// deviation DT0908.
 pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
-    let text = in_external_configuration(db, start.scope).then_some(false);
-    walk_chain(db, project, start, text)
+    let mut slot = None;
+    let text = external_in(Held::of(db, &mut slot, start.scope.arena), start.scope.region)
+        .then_some(false);
+    walk_chain_with(db, project, start, text, &mut slot)
 }
 
 /// The frames that name resolution searched before the text was followed,
@@ -91,12 +93,17 @@ pub(crate) fn text_chain(db: &dyn Db, project: Project, start: Frame, outside: b
 /// which only a component configuration holds, or in one of its items:
 /// where [`text_chain`] and [`chain`] differ.
 pub(crate) fn in_external_configuration(db: &dyn Db, scope: ScopeId) -> bool {
-    if !matches!(scope.arena, Arena::Unit(_)) {
-        return false;
-    }
-    let held = items(db, scope.arena);
-    let tree = held.tree();
-    let mut r = Some(scope.region);
+    external_in(&Held::new(db, scope.arena), scope.region)
+}
+
+/// [`in_external_configuration`] for a region of an arena at hand.
+pub(crate) fn external_in(held: &Held, region: RegionId) -> bool {
+    matches!(held.arena, Arena::Unit(_)) && external_region(held.tree(), region)
+}
+
+/// [`in_external_configuration`] for a region of a unit's item tree.
+pub(crate) fn external_region(tree: &ItemTree, region: RegionId) -> bool {
+    let mut r = Some(region);
     while let Some(cur) = r {
         let Some(region) = tree.regions.get(cur.0 as usize) else {
             return false;
@@ -114,7 +121,18 @@ pub(crate) fn in_external_configuration(db: &dyn Db, scope: ScopeId) -> bool {
 }
 
 /// The frames of [`chain`], or of [`text_chain`] when `text` is given.
-fn walk_chain(db: &dyn Db, project: Project, start: Frame, mut text: Option<bool>) -> Vec<Frame> {
+fn walk_chain(db: &dyn Db, project: Project, start: Frame, text: Option<bool>) -> Vec<Frame> {
+    walk_chain_with(db, project, start, text, &mut None)
+}
+
+/// [`walk_chain`] with the arena last read held in `slot`.
+fn walk_chain_with<'a>(
+    db: &'a dyn Db,
+    project: Project,
+    start: Frame,
+    mut text: Option<bool>,
+    slot: &mut Option<Held<'a>>,
+) -> Vec<Frame> {
     let mut frames = Vec::new();
     let mut cur = Some(start);
     let mut in_body = false;
@@ -125,7 +143,7 @@ fn walk_chain(db: &dyn Db, project: Project, start: Frame, mut text: Option<bool
             break;
         }
         let arena = f.scope.arena;
-        let held = items(db, arena);
+        let held = Held::of(db, slot, arena);
         let tree = held.tree();
         let Some(region) = tree.regions.get(f.scope.region.0 as usize) else {
             break;

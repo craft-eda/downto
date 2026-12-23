@@ -14,7 +14,6 @@ use crate::hir::{
 use crate::index::{self, AstPtr, UnitId, UnitKind, UnitSource, ast_id_map, file_units};
 use crate::syntax::{SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -685,9 +684,7 @@ fn path_text_from(db: &dyn Db, arena: Arena, path: &[RegionSeg], from: usize, ou
             RegionSeg::Decl(n, which) => {
                 out.push_str(n.as_str());
                 if count(&t, &path[..i], n) > 1 {
-                    let d = t
-                        .by_key
-                        .get(&(Arc::from(&path[..i]), n.clone(), which.clone()));
+                    let d = t.find_at(&path[..i], n, which);
                     let ordinal = d.map_or(which.nth, |d| t.ordinals[d.0 as usize]);
                     out.push_str(&format!("[{}]", ordinal + 1));
                 }
@@ -766,10 +763,7 @@ fn ast_text(tree: &ItemTree, ast: index::FileAstId, out: &mut String) {
 /// The declarations of `name` in a region, without attribute
 /// specifications and bodies, which declare nothing.
 fn count(t: &Table, region: &[RegionSeg], name: &Name) -> usize {
-    t.homographs
-        .get(&(Arc::from(region), name.clone()))
-        .copied()
-        .unwrap_or(0)
+    t.homograph_count(region, name)
 }
 
 /// The region a declaration belongs to: its arena and region path, or the
@@ -810,28 +804,112 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
 /// that locating many uses in deep expressions stays linear.
 #[derive(Default)]
 pub(crate) struct Nodes(
-    RefCell<BTreeMap<(FileId, index::FileAstId), BTreeMap<NodeKey, SyntaxNode>>>,
+    RefCell<FastMap<(FileId, index::FileAstId), UnitNodes>>,
     /// The use clause nodes of each region.
     RefCell<FastMap<ScopeId, Arc<Vec<SyntaxNode>>>>,
 );
 
-fn node_at(db: &dyn Db, nodes: &Nodes, unit: UnitSource, key: NodeKey) -> Option<SyntaxNode> {
-    let mut cache = nodes.0.borrow_mut();
-    let map = cache
-        .entry((unit.file.id(db), unit.ast))
-        .or_insert_with(|| {
-            let Some(root) = ast_node(db, unit, unit.ast) else {
-                return BTreeMap::new();
+/// The nodes of one unit's syntax tree by range and kind. The index walks
+/// the green tree once; a node becomes a positioned [`SyntaxNode`] only
+/// when a use asks for it, together with the ancestors it hangs from, which
+/// later requests share.
+pub(crate) struct UnitNodes {
+    root: Option<SyntaxNode>,
+    /// Per node in preorder: its parent's index, its index among the
+    /// parent's children and its start.
+    nodes: Vec<(u32, u32, usize)>,
+    /// The last node in preorder with each range and kind.
+    by_key: FastMap<NodeKey, u32>,
+    made: RefCell<Vec<Option<SyntaxNode>>>,
+}
+
+impl UnitNodes {
+    fn new(root: Option<SyntaxNode>) -> Self {
+        let mut nodes = Vec::new();
+        let mut by_key = FastMap::default();
+        if let Some(root) = &root {
+            let start = root.text_range().start;
+            // (green node, its index, its start, next child to visit, offset of that child)
+            let mut stack: Vec<(&crate::syntax::GreenNode, u32, usize, usize)> = Vec::new();
+            let green = root.green();
+            by_key.insert((start, start + green.text_len(), green.kind()), 0);
+            nodes.push((0, 0, start));
+            stack.push((green, 0, 0, start));
+            while let Some(top) = stack.last_mut() {
+                let (node, me, next, offset) = *top;
+                let Some(child) = node.children().get(next) else {
+                    stack.pop();
+                    continue;
+                };
+                top.2 += 1;
+                top.3 += child.text_len();
+                if let crate::syntax::GreenElement::Node(g) = child {
+                    let index = nodes.len() as u32;
+                    nodes.push((me, next as u32, offset));
+                    by_key.insert((offset, offset + g.text_len(), g.kind()), index);
+                    stack.push((g, index, 0, offset));
+                }
+            }
+        }
+        let made = RefCell::new(vec![None; nodes.len()]);
+        Self {
+            root,
+            nodes,
+            by_key,
+            made,
+        }
+    }
+
+    /// The node with index `i`, made from its nearest made ancestor down.
+    /// Iterative: operator chains nest deeply.
+    fn node(&self, i: u32) -> Option<SyntaxNode> {
+        let mut made = self.made.borrow_mut();
+        let mut path = Vec::new();
+        let mut cur = i;
+        let mut node = loop {
+            if let Some(n) = made.get(cur as usize)?.clone() {
+                break n;
+            }
+            if cur == 0 {
+                let root = self.root.clone()?;
+                made[0] = Some(root.clone());
+                break root;
+            }
+            path.push(cur);
+            cur = self.nodes.get(cur as usize)?.0;
+        };
+        while let Some(j) = path.pop() {
+            let (_, child, start) = self.nodes[j as usize];
+            let crate::syntax::GreenElement::Node(green) =
+                node.green().children().get(child as usize)?
+            else {
+                return None;
             };
-            root.descendants()
-                .map(|n| {
-                    let r = n.text_range();
-                    ((r.start, r.end, n.kind()), n)
-                })
-                .collect()
-        });
-    if let Some(n) = map.get(&key) {
-        return Some(n.clone());
+            let range = start..start + green.text_len();
+            let same = |n: &SyntaxNode| Arc::ptr_eq(n.green(), green) && n.text_range() == range;
+            // The child containing the range, unless an empty sibling
+            // before it contains it too.
+            let next = match node.child_containing(&range).filter(same) {
+                Some(n) => n,
+                None => node.children().find(same)?,
+            };
+            made[j as usize] = Some(next.clone());
+            node = next;
+        }
+        Some(node)
+    }
+}
+
+fn node_at(db: &dyn Db, nodes: &Nodes, unit: UnitSource, key: NodeKey) -> Option<SyntaxNode> {
+    let found = {
+        let mut cache = nodes.0.borrow_mut();
+        let index = cache
+            .entry((unit.file.id(db), unit.ast))
+            .or_insert_with(|| UnitNodes::new(ast_node(db, unit, unit.ast)));
+        index.by_key.get(&key).and_then(|&i| index.node(i))
+    };
+    if found.is_some() {
+        return found;
     }
     let tree = &parse(db, unit.file).tree;
     AstPtr {

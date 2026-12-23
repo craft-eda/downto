@@ -2,9 +2,9 @@
 //! references of each region (LRM 12.4, 13.4).
 use super::data::{decl_target, instance_target, items, unit_kind};
 use super::scope::{Frame, chain};
-use super::table::{ItemDef, table};
+use super::table::{ItemDef, Table, table};
 use super::visible::{
-    Selected, alias_members, container_of, item_def, lookup, resolve_path, select, what,
+    Selected, alias_members, container_of, item_def_in, lookup, resolve_path, select, what,
 };
 use super::{Arena, Def, Issue, NameUse, Pos, Res, ScopeId, Site, code};
 use crate::base::{FastMap, Name};
@@ -342,7 +342,7 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
                 }
                 plain = true;
             }
-            if let Some(def) = item_def(db, arena, item) {
+            if let Some(def) = item_def_in(db, &t, arena, item) {
                 // An incomplete type and its full declaration are one.
                 let defs = out.names.entry(name.clone()).or_default();
                 if !defs.contains(&def) {
@@ -370,7 +370,14 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
                 .extend(defs.iter().cloned());
         }
     }
-    // Literals, units and implicit operations of each type.
+    // Literals, units and implicit operations of each type. The type of a
+    // literal or unit is the type declaration of the same source.
+    let mut types: FastMap<crate::hir::Src, crate::hir::DeclId> = FastMap::default();
+    for (i, x) in tree.decls.iter().enumerate() {
+        if matches!(x.kind, DeclKind::Type(_)) {
+            types.entry(x.src).or_insert(crate::hir::DeclId(i as u32));
+        }
+    }
     for (name, list) in &t.region(lookup).names {
         for item in list {
             let (ItemDef::Decl(d) | ItemDef::Implicit(d)) = item.def else {
@@ -379,18 +386,16 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
             let decl = tree.decl(d);
             let owner_type = match (&item.def, &decl.kind) {
                 (ItemDef::Implicit(_), _) => Some(d),
-                (_, DeclKind::EnumLiteral | DeclKind::PhysicalUnit { .. }) => tree
-                    .decls
-                    .iter()
-                    .position(|x| x.src == decl.src && matches!(x.kind, DeclKind::Type(_)))
-                    .map(|i| crate::hir::DeclId(i as u32)),
+                (_, DeclKind::EnumLiteral | DeclKind::PhysicalUnit { .. }) => {
+                    types.get(&decl.src).copied()
+                }
                 _ => None,
             };
             let Some(ty) = owner_type else { continue };
             let Some(type_name) = tree.decl(ty).name.clone() else {
                 continue;
             };
-            if let Some(def) = item_def(db, arena, item) {
+            if let Some(def) = item_def_in(db, &t, arena, item) {
                 out.extras
                     .entry(type_name)
                     .or_default()
@@ -451,8 +456,12 @@ pub(crate) fn region_imports(db: &dyn Db, project: Project, scope: ScopeId) -> A
 /// a package instance declared before it in the same region without
 /// depending on itself.
 pub(crate) fn imports_before(db: &dyn Db, scope: ScopeId, pos: Pos) -> u32 {
-    let t = table(db, scope.arena);
-    let uses = &t.region(scope.region).uses;
+    imports_before_in(&table(db, scope.arena), scope.region, pos)
+}
+
+/// [`imports_before`] with the table of the region's arena at hand.
+pub(crate) fn imports_before_in(t: &Table, region: RegionId, pos: Pos) -> u32 {
+    let uses = &t.region(region).uses;
     uses.partition_point(|(p, _)| *p < pos) as u32
 }
 
