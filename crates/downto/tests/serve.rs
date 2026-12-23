@@ -7,9 +7,10 @@ mod common;
 use common::lsp::{self, Client, Options};
 use common::mutate::Rng;
 use common::pool;
+use downto::api::Target;
 use downto::serve::{self, Config, ProjectFile, Server};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// A client and a server driven one step at a time: after each step the
@@ -49,7 +50,7 @@ impl Live {
         }
     }
 
-    fn check(&self, what: &str) {
+    fn check(&mut self, what: &str) {
         let differences = lsp::agreement(&self.opts, &self.client, &self.published);
         assert!(
             differences.is_empty(),
@@ -57,7 +58,126 @@ impl Live {
             differences.join(""),
             self.transcript
         );
+        self.check_navigation(what);
     }
+
+    /// Navigation after the edits equals that of a fresh server given the
+    /// same texts: the occurrences of every file, and the references the
+    /// server answers from its index at each occurrence of an open buffer.
+    fn check_navigation(&mut self, what: &str) {
+        // Project files as last saved.
+        let mut config = self.opts.config.clone();
+        for f in &mut config.files {
+            let part = f.path.strip_prefix(lsp::ROOT).unwrap_or(&f.path);
+            if let Some(saved) = self.client.saved.get(part) {
+                f.text = saved.clone();
+            }
+        }
+        let mut fresh = Server::new(config);
+        let mut client = Client::default();
+        client.initialize(self.client.init.clone());
+        let mut order: Vec<&String> = self.client.joined.iter().collect();
+        order.extend(self.client.open.iter().filter(|p| !self.client.joined.contains(p)));
+        for part in order {
+            if self.client.open.contains(part) {
+                client.open(part, &self.client.texts[part]);
+            }
+        }
+        let mut out = Vec::new();
+        for msg in lsp::frames(&client.input) {
+            fresh.handle(Ok(msg), &mut out).unwrap();
+        }
+        fresh.publish(&mut out).unwrap();
+        let want = navigation(&fresh);
+        assert_eq!(navigation(&self.server), want, "{what}: navigation differs from a fresh server");
+        // References at every occurrence of each open buffer: the
+        // occurrences of any file that share a target with it.
+        let mut by_target: BTreeMap<&String, BTreeSet<(String, usize, usize)>> = BTreeMap::new();
+        for (path, occurrences) in &want {
+            for (range, _, targets) in occurrences {
+                for t in targets {
+                    by_target.entry(t).or_default().insert((path.clone(), range.0, range.1));
+                }
+            }
+        }
+        for part in self.client.open.clone() {
+            let text = &self.client.texts[&part];
+            let Some(occurrences) = want.get(&part) else {
+                continue;
+            };
+            for (range, _, targets) in occurrences {
+                let mut expected = BTreeSet::new();
+                for t in targets {
+                    for (path, start, end) in &by_target[t] {
+                        let t = &self.client.texts[path];
+                        expected.insert(json!({"uri":lsp::uri(path),"range":{"start":pos(t, *start),"end":pos(t, *end)}}).to_string());
+                    }
+                }
+                let at = json!({"textDocument":{"uri":lsp::uri(&part)},"position":pos(text, range.0),"context":{"includeDeclaration":true}});
+                let mut out = Vec::new();
+                let msg = json!({"jsonrpc":"2.0","id":"refs","method":"textDocument/references","params":at});
+                self.server.handle(Ok(msg), &mut out).unwrap();
+                let reply = lsp::frames(&out).into_iter().find(|m| m["id"] == "refs").unwrap();
+                let got: BTreeSet<String> = reply["result"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|v| v.to_string())
+                    .collect();
+                assert_eq!(got, expected, "{what}: references at {part} {range:?} of {targets:?}\n{text}\n{want:?}");
+            }
+        }
+    }
+}
+
+/// The protocol position of a byte of a text.
+fn pos(text: &str, byte: usize) -> Value {
+    let (line, character) = lsp::position(text, byte);
+    json!({"line":line,"character":character})
+}
+
+/// A file's occurrences as range, whether it is a defining name, and its
+/// targets, each as the location of its defining name or else its
+/// description.
+type Occurrences = Vec<((usize, usize), bool, Vec<String>)>;
+
+/// The occurrences of every file of a server, by path: what definition,
+/// references and highlights answer from.
+fn navigation(server: &Server) -> BTreeMap<String, Occurrences> {
+    let session = server.session();
+    // Project files have paths, buffers their URIs.
+    let part = |id: downto::SourceId| -> Option<String> {
+        let path = session.path(id)?;
+        let path = path.strip_prefix("file://").unwrap_or(&path);
+        path.strip_prefix(lsp::ROOT).map(str::to_owned)
+    };
+    let mut out: BTreeMap<String, Occurrences> = BTreeMap::new();
+    for i in 0..1024 {
+        let id = downto::SourceId(i);
+        let (Some(name), Some(marks)) = (part(id), session.marks(id)) else {
+            continue;
+        };
+        let list = out.entry(name).or_default();
+        for o in &marks.occurrences {
+            let targets = o
+                .targets
+                .iter()
+                .map(|t| match (session.target_span(t), t) {
+                    (Some(s), _) if part(s.source).is_some() => {
+                        format!("{}@{}..{}", part(s.source).unwrap(), s.range.start, s.range.end)
+                    }
+                    (_, Target::Implicit(_, n)) => {
+                        format!("{} #{n}", session.describe_target(t, ""))
+                    }
+                    _ => session.describe_target(t, ""),
+                })
+                .collect();
+            list.push(((o.range.start, o.range.end), o.declaration, targets));
+        }
+        list.sort();
+        list.dedup();
+    }
+    out
 }
 
 /// Byte offsets of the character boundaries of `text`.
@@ -228,32 +348,6 @@ fn edits_agree_with_batch(input: &Input, seed: u64, steps: usize) {
     live.check(&format!("{name}: closed"));
 }
 
-/// The parts of a lit fixture with their libraries: `LIB=PART` on its RUN
-/// line names a library, otherwise work.
-fn fixture_parts(text: &str) -> Vec<(String, String, String)> {
-    let mut parts: Vec<(String, String, String)> = Vec::new();
-    let mut libraries = BTreeMap::new();
-    for line in text.split_inclusive('\n') {
-        if let Some(name) = line.trim_end().strip_prefix("-- FILE: ") {
-            parts.push((name.to_owned(), String::new(), String::new()));
-        } else if let Some(last) = parts.last_mut() {
-            last.2.push_str(line);
-        } else if let Some(run) = line.trim_end().strip_prefix("-- RUN: ") {
-            for arg in run.split_whitespace() {
-                if let Some((lib, part)) = arg.split_once('=')
-                    && !lib.starts_with('-')
-                {
-                    libraries.insert(part.to_owned(), lib.to_ascii_lowercase());
-                }
-            }
-        }
-    }
-    for part in &mut parts {
-        part.1 = libraries.get(&part.0).cloned().unwrap_or_else(|| "work".to_owned());
-    }
-    parts
-}
-
 /// After any sequence of edits, split into random ranged changes, the
 /// published diagnostics equal those of batch eval on the same texts: over
 /// every corpus design and a sample of the lit fixtures of the analysing
@@ -279,7 +373,7 @@ fn published_diagnostics_equal_batch_after_random_edits() {
         // Every third fixture of each stage.
         for path in paths.iter().step_by(3) {
             let text = std::fs::read_to_string(path).unwrap();
-            let parts = fixture_parts(&text);
+            let parts = lsp::fixture_parts(&text);
             if !parts.is_empty() {
                 let name = path.strip_prefix(&root).unwrap().display().to_string();
                 inputs.push((name, parts));
@@ -682,7 +776,7 @@ fn file_diagnostics_equal_batch_eval() {
         paths.sort();
         for path in &paths {
             let text = std::fs::read_to_string(path).unwrap();
-            let mut parts = fixture_parts(&text);
+            let mut parts = lsp::fixture_parts(&text);
             if parts.is_empty() {
                 parts.push(("input.vhd".to_owned(), "work".to_owned(), text));
             }
@@ -833,3 +927,4 @@ fn published_diagnostics_follow_name_resolution_shifts() {
         },
     );
 }
+

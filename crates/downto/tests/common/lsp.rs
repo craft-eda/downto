@@ -574,3 +574,32 @@ pub fn lit_tool(inv: &craft_lit::Invocation) -> craft_lit::Output {
         Err(e) => fail(e),
     }
 }
+
+/// The parts of a lit fixture as path, library and text: `LIB=PART` on its
+/// RUN line names a library, otherwise work.
+pub fn fixture_parts(text: &str) -> Vec<(String, String, String)> {
+    let mut parts: Vec<(String, String, String)> = Vec::new();
+    let mut libraries = BTreeMap::new();
+    for line in text.split_inclusive('\n') {
+        if let Some(name) = line.trim_end().strip_prefix("-- FILE: ") {
+            parts.push((name.to_owned(), String::new(), String::new()));
+        } else if let Some(last) = parts.last_mut() {
+            last.2.push_str(line);
+        } else if let Some(run) = line.trim_end().strip_prefix("-- RUN: ") {
+            for arg in run.split_whitespace() {
+                if let Some((lib, part)) = arg.split_once('=')
+                    && !lib.starts_with('-')
+                {
+                    libraries.insert(part.to_owned(), lib.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    for part in &mut parts {
+        part.1 = libraries
+            .get(&part.0)
+            .cloned()
+            .unwrap_or_else(|| "work".to_owned());
+    }
+    parts
+}

@@ -13,6 +13,7 @@
 //! a [`lines::LineIndex`] built once per document version.
 pub mod frame;
 pub mod lines;
+mod nav;
 
 use crate::SourceId as FileId;
 use crate::api::{self, Diagnostic, Severity, StdLibraries};
@@ -242,6 +243,10 @@ pub struct Server {
     /// The open buffers.
     open: BTreeSet<FileId>,
     work: Work,
+    /// The name occurrences of each file as its last check found them.
+    marks: HashMap<FileId, Arc<api::Marks>>,
+    /// The files with an occurrence of each target.
+    refs: HashMap<api::Target, BTreeSet<FileId>>,
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -302,6 +307,8 @@ impl Server {
             rendered: HashMap::new(),
             open: BTreeSet::new(),
             work: Work::default(),
+            marks: HashMap::new(),
+            refs: HashMap::new(),
         };
         for f in config.files {
             let Some(id) = server.fresh_id() else {
@@ -428,10 +435,15 @@ impl Server {
                 self.shutdown = true;
                 json!({"jsonrpc":"2.0","id":id,"result":null})
             }
-            "textDocument/definition" => match self.definition(p) {
-                Some(location) => json!({"jsonrpc":"2.0","id":id,"result":location}),
-                None => error(id, code::INVALID_PARAMS, "Invalid params"),
-            },
+            _ if nav::METHODS.contains(&method) => {
+                // Answers read the index of references, which publishing
+                // keeps fresh.
+                self.publish(out)?;
+                match self.navigate(method, p) {
+                    Some(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+                    None => error(id, code::INVALID_PARAMS, "Invalid params"),
+                }
+            }
             _ => error(id, code::METHOD_NOT_FOUND, "Method not found"),
         };
         send(out, &reply)?;
@@ -452,11 +464,12 @@ impl Server {
         // disk relies on. Whole-document changes are applied either way.
         let change = if options["sync"] == "full" { 1 } else { 2 };
         let sync = json!({"openClose":true,"change":change,"save":{"includeText":false}});
-        json!({"capabilities":{
+        let mut caps = json!({
             "textDocumentSync":sync,
-            "positionEncoding":"utf-16",
-            "definitionProvider":true
-        }})
+            "positionEncoding":"utf-16"
+        });
+        nav::capabilities(&mut caps);
+        json!({ "capabilities": caps })
     }
 
     fn notification(&mut self, method: &str, p: &Value, out: &mut dyn Write) -> io::Result<()> {
@@ -838,6 +851,16 @@ impl Server {
                 for id in gone {
                     self.forget(id);
                 }
+                // And the occurrences of files that left it.
+                let gone: Vec<FileId> = self
+                    .marks
+                    .keys()
+                    .filter(|id| !self.files.contains_key(id))
+                    .copied()
+                    .collect();
+                for id in gone {
+                    self.index(id);
+                }
                 // Every file is rendered again: one that left the project or
                 // changed its URI may be named by any.
                 let render = all.iter().copied().collect();
@@ -845,6 +868,9 @@ impl Server {
             }
         };
         for &id in &check {
+            // What a checked file's names denote may have changed with it;
+            // no other file's can have.
+            self.index(id);
             let diagnostics = self.session.file_diagnostics(id);
             self.work.checked += 1;
             if self
@@ -947,30 +973,6 @@ impl Server {
         self.work.rendered += 1;
         self.work.diagnostics += rendered.len();
         Value::Array(rendered)
-    }
-
-    fn definition(&self, p: &Value) -> Option<Value> {
-        let uri = p["textDocument"]["uri"].as_str()?;
-        let (line, character) = position(&p["position"])?;
-        let Some(&id) = self
-            .keys
-            .get(&key_of_uri(uri))
-            .and_then(|ids| ids.first())
-            .filter(|id| self.files[id].version.is_some())
-        else {
-            return Some(Value::Null);
-        };
-        let file = &self.files[&id];
-        let target = file
-            .lines
-            .exact_offset(&file.text, line, character)
-            .and_then(|byte| self.session.declaration_at(id, byte));
-        // A declaration in a bundled library has no URI.
-        let found = target.and_then(|span| {
-            let f = self.files.get(&span.source)?;
-            Some(json!({"uri":f.uri,"range":self.range(f, &span.range)}))
-        });
-        Some(found.unwrap_or(Value::Null))
     }
 }
 

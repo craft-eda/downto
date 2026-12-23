@@ -67,6 +67,7 @@ pub mod hir;
 pub mod index;
 mod infer;
 mod ir;
+mod nav;
 pub mod resolve;
 pub mod serve;
 pub mod ty;

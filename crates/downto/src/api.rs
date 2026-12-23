@@ -202,6 +202,9 @@ impl Default for Database {
                 .ingredient::<crate::elab::external_packages_query>()
                 .ingredient::<crate::elab::unit_packages_query>()
                 .ingredient::<crate::elab::package_bodies_query>()
+                .ingredient::<crate::nav::unit_marks_query>()
+                .ingredient::<crate::nav::file_marks_query>()
+                .ingredient::<crate::nav::file_symbols_query>()
                 .build(),
             executions: Arc::default(),
             steps: Arc::default(),
@@ -805,5 +808,52 @@ impl Session {
         self.mode_types(&mut r.eval.exprs.types);
         self.mode(&mut [&mut r.diagnostics]);
         Ok(r)
+    }
+}
+
+pub use crate::nav::{Marks, Occurrence, Symbol, SymbolKind, Target};
+
+impl Session {
+    /// The name occurrences of the host file `id`, sorted by range: each
+    /// name use with the declarations it denotes, as [`Session::resolve`]
+    /// resolves it or, where resolution leaves the choice to typing, as
+    /// [`Session::exprs`] chose it; each operator symbol whose operation
+    /// typing chose; and each defining name. `None` for an unknown file.
+    /// Memoised per design unit, free of other files' byte offsets: an
+    /// edit of another file costs a cache hit unless it changes what the
+    /// file's names denote.
+    pub fn marks(&self, id: FileId) -> Option<Arc<Marks>> {
+        let file = *self.files.get(&id)?;
+        Some(crate::nav::file_marks(&self.db, self.project, file))
+    }
+
+    /// The defining name of a target in the current texts: a declaration
+    /// that is not implicit, or a design unit. It can lie in a bundled
+    /// file.
+    pub fn target_span(&self, target: &Target) -> Option<Span> {
+        crate::nav::target_span(&self.db, target)
+    }
+
+    /// A target in the words of [`Session::resolve`]: `lib.unit.name@kind`,
+    /// with `name` the designator of a use of a predefined operation.
+    pub fn describe_target(&self, target: &Target, name: &str) -> String {
+        match target {
+            Target::Def(d) => resolve::describe(&self.db, d, &Name::new(name)),
+            Target::Implicit(..) => crate::nav::hover(&self.db, self.project, target).join(" "),
+        }
+    }
+
+    /// The lines that describe a target: the line `downto types` prints for
+    /// its declaration, or its kind and name, then the line `downto eval`
+    /// prints for its value where it has one.
+    pub fn hover(&self, target: &Target) -> Vec<String> {
+        crate::nav::hover(&self.db, self.project, target)
+    }
+
+    /// The declarations of the host file `id` as a tree of symbols, in
+    /// byte ranges; `None` for an unknown file. Memoised per file.
+    pub fn symbols(&self, id: FileId) -> Option<Arc<Vec<Symbol>>> {
+        let file = *self.files.get(&id)?;
+        Some(crate::nav::file_symbols(&self.db, file))
     }
 }
