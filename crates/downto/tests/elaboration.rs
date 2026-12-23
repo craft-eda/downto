@@ -1569,8 +1569,9 @@ fn library_package_value_work_is_linear() {
 
 /// `n` library packages whose bodies form one cycle through the calls of
 /// their functions, each calling the function of the next, and whose
-/// deferred constants form a chain, each read from the body before: the
-/// constants of each body are elaborated after the body they read.
+/// deferred constants form a chain, each read from the body before, every
+/// other one through a function of its own body: the constants of each
+/// body are elaborated after the body they read.
 fn library_body_cycle(n: usize) -> String {
     let mut src = String::from(
         "entity leaf is\n  generic (g : integer);\nend entity;\n\
@@ -1578,14 +1579,22 @@ fn library_body_cycle(n: usize) -> String {
     );
     for i in 0..=n {
         let next = (i + 1) % (n + 1);
-        let value = if i == 0 {
-            "<< constant .top.u.c : integer >>".to_string()
+        let (own, value) = if i == 0 {
+            (String::new(), "<< constant .top.u.c : integer >>".to_string())
+        } else if i % 2 == 1 {
+            (
+                format!(
+                    "  function g return integer is begin return work.p{}.d + 1; end function;\n",
+                    i - 1
+                ),
+                "g".to_string(),
+            )
         } else {
-            format!("work.p{}.d + 1", i - 1)
+            (String::new(), format!("work.p{}.d + 1", i - 1))
         };
         src.push_str(&format!(
             "package p{i} is\n  constant d : integer;\n  function f (x : integer) return integer;\nend package;\n\
-             package body p{i} is\n  constant d : integer := {value};\n\
+             package body p{i} is\n{own}  constant d : integer := {value};\n\
              \x20 function f (x : integer) return integer is\n  begin\n    if x <= 0 then\n      return d;\n    end if;\n    return work.p{next}.f(x - 1);\n  end function;\nend package body;\n"
         ));
     }
@@ -1596,6 +1605,86 @@ fn library_body_cycle(n: usize) -> String {
          \x20 u : entity work.leaf generic map (g => 1);\n  v : entity work.reader;\nend architecture;\n"
     ));
     src
+}
+
+/// Three library packages whose bodies depend on each other, named `x`,
+/// `y` and `z` in turn, with the bodies in source order when `forward`
+/// holds and in reverse order otherwise. The body of `x` calls its own
+/// `g`, which calls `y.f`, which reads the deferred constant of `z`; the
+/// body of `z` reads the declaration of `x` and has a function calling
+/// into `x` that elaboration never calls.
+fn library_roles(x: &str, y: &str, z: &str, forward: bool) -> String {
+    let mut src = String::from(
+        "entity cell is\n  generic (g : integer := 1);\nend entity;\n\
+         architecture a of cell is\n  constant c : integer := g;\nbegin\nend architecture;\n",
+    );
+    src.push_str(&format!(
+        "package {x} is\n  constant c1 : integer := << constant .top.u.c : integer >>;\n\
+         \x20 function g2 return integer;\n  constant pc : integer;\nend package;\n\
+         package {y} is\n  function f return integer;\n  constant qc : integer;\nend package;\n\
+         package {z} is\n  constant k : integer;\nend package;\n"
+    ));
+    let mut bodies = vec![
+        format!(
+            "package body {x} is\n  function g2 return integer is begin return 1; end function;\n\
+             \x20 function g return integer is begin return work.{y}.f; end function;\n\
+             \x20 constant pc : integer := g + c1;\nend package body;\n"
+        ),
+        format!(
+            "package body {y} is\n  function f return integer is begin return work.{z}.k; end function;\n\
+             \x20 function h return integer is begin return work.{x}.g2; end function;\n\
+             \x20 constant qc : integer := work.{x}.c1 + 1;\nend package body;\n"
+        ),
+        format!(
+            "package body {z} is\n  constant k : integer := work.{x}.c1 * 10;\n\
+             \x20 function h return integer is begin return work.{x}.pc; end function;\nend package body;\n"
+        ),
+    ];
+    if !forward {
+        bodies.reverse();
+    }
+    src.extend(bodies);
+    src.push_str(&format!(
+        "entity reader is\nend entity;\narchitecture a of reader is\n\
+         \x20 constant r1 : integer := work.{x}.pc;\n  constant r2 : integer := work.{y}.qc;\n\
+         \x20 constant r3 : integer := work.{z}.k;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture rtl of top is\nbegin\n\
+         \x20 u : entity work.cell generic map (g => 4);\n  v : entity work.reader;\nend architecture;\n"
+    ));
+    src
+}
+
+/// The order of library package bodies follows what their elaboration
+/// reads and calls (LRM 14.2, 14.4.2.1), not the names of the packages or
+/// the order of the source: every naming and both orders of the bodies
+/// give the same values.
+#[test]
+fn library_body_order_ignores_names_and_source_order() {
+    let names = ["pa", "pb", "pc"];
+    let perms = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for [i, j, k] in perms {
+        for forward in [true, false] {
+            let (x, y, z) = (names[i], names[j], names[k]);
+            let s = session(&[("t.vhd", "work", &library_roles(x, y, z, forward))]);
+            let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+            assert!(
+                diagnostics(&report).is_empty(),
+                "{x} {y} {z} {forward}: {:?}",
+                diagnostics(&report)
+            );
+            let text = downto::dump::elab(&report);
+            let want = "    constant r1 : integer = 44\n    constant r2 : integer = 5\n    \
+                        constant r3 : integer = 40\n";
+            assert!(text.contains(want), "{x} {y} {z} {forward}:\n{text}");
+        }
+    }
 }
 
 /// Library package bodies that depend on each other are ordered in one

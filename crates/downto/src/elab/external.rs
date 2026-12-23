@@ -2475,167 +2475,201 @@ pub(super) struct LibraryBlocks {
     pub(super) issues: Vec<(String, ElabIssue)>,
 }
 
-/// How a unit needs the body of a package it uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub enum BodyNeed {
-    /// It uses the declaration only.
-    #[default]
-    None,
-    /// A subprogram body of the unit uses a deferred constant or a
-    /// subprogram of the package: the body is needed if elaboration calls
-    /// that subprogram.
-    Call,
-    /// A declaration of the unit itself does, so its elaboration needs the
-    /// body (LRM 4.8, 14.4.2.1).
-    Direct,
+/// What elaborating the declarations of one arena, or running one
+/// subprogram body, needs of library units: a package declaration a name
+/// denotes a declaration of, the body of a package whose deferred constant
+/// it reads (LRM 4.8), or a subprogram body it calls (LRM 14.4.2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Need {
+    Decl(UnitSource),
+    Body(UnitSource),
+    Call(BodyId),
 }
 
-/// The packages that the names of unit `unit` itself, a package
-/// declaration or a package body, denote declarations of or select from,
-/// other than `unit`, each with how a use needs the package body: through
-/// a deferred constant, whose full declaration is there (LRM 4.8), or a
-/// subprogram, whose body is (LRM 14.4.2.1).
+/// The needs of the names of `arena` itself, not of the bodies nested in
+/// it: each a [`Need`], once, in a fixed order.
 #[salsa::tracked(returns(clone))]
-pub fn unit_package_needs_query(
-    db: &dyn Db,
-    project: Project,
-    unit: UnitSource,
-) -> Arc<[(UnitSource, BodyNeed)]> {
-    let mut out: FastMap<UnitSource, BodyNeed> = FastMap::default();
-    for arena in crate::eval::unit_arenas(db, unit) {
-        let direct = arena == Arena::Unit(unit);
-        let resolved = crate::ty::narrowed(db, project, arena);
-        for x in &resolved.uses {
-            let (u, need) = match &x.res {
-                Res::Def(Def::Unit(u)) => (*u, BodyNeed::None),
-                Res::Def(Def::Decl(k)) => (
-                    k.arena.unit(),
-                    match (needs_body(db, k), direct) {
-                        (false, _) => BodyNeed::None,
-                        (true, false) => BodyNeed::Call,
-                        (true, true) => BodyNeed::Direct,
-                    },
-                ),
-                _ => continue,
-            };
-            if u != unit && is_package(db, u) {
-                let e = out.entry(u).or_default();
-                *e = (*e).max(need);
+pub fn arena_needs_query(db: &dyn Db, project: Project, arena: Arena) -> Arc<[Need]> {
+    let resolved = crate::ty::narrowed(db, project, arena);
+    let mut seen: crate::base::FastSet<Need> = crate::base::FastSet::default();
+    let mut out = Vec::new();
+    for x in &resolved.uses {
+        let need = match &x.res {
+            Res::Def(Def::Unit(u)) if is_package(db, *u) => Need::Decl(*u),
+            Res::Def(Def::Decl(k)) if k.instance.is_none() => {
+                let Arena::Unit(u) = k.arena else {
+                    // A local of a subprogram: the subprogram itself.
+                    continue;
+                };
+                let (f, a, kk) = crate::infer::split(k.arena);
+                let table = crate::resolve::table_query(db, f, a, kk);
+                let tree = hir::item_tree(db, u);
+                match table.find(k).map(|d| &tree.decl(d).kind) {
+                    Some(DeclKind::Constant { deferred: true }) => Need::Body(u),
+                    Some(DeclKind::Subprogram { .. }) => {
+                        match crate::ir::subprogram_body_query(db, project, k.clone()) {
+                            Some(b) => Need::Call(b),
+                            None => continue,
+                        }
+                    }
+                    _ => Need::Decl(u),
+                }
             }
+            _ => continue,
+        };
+        if seen.insert(need) {
+            out.push(need);
         }
     }
-    let mut v: Vec<(UnitSource, BodyNeed)> = out.into_iter().collect();
-    v.sort_by_key(|(u, _)| (u.file.id(db), u.ast));
-    Arc::from(v)
-}
-
-/// Whether declaration `k` of a package is a deferred constant or a
-/// subprogram, whose use needs the package body.
-fn needs_body(db: &dyn Db, k: &DeclKey) -> bool {
-    let Arena::Unit(u) = k.arena else {
-        return false;
-    };
-    if k.instance.is_some() {
-        return false;
-    }
-    let (f, a, kk) = crate::infer::split(k.arena);
-    let table = crate::resolve::table_query(db, f, a, kk);
-    table.find(k).is_some_and(|d| {
-        matches!(
-            hir::item_tree(db, u).decl(d).kind,
-            DeclKind::Constant { deferred: true } | DeclKind::Subprogram { .. }
-        )
-    })
+    Arc::from(out)
 }
 
 /// The order in which the declarations and bodies of library packages
 /// `libs` are elaborated, each as the index of its package and whether it
-/// is the body (LRM 14.2). A declaration comes after the declarations it
-/// uses; a body after its own declaration and those it uses. Where a
-/// declaration or body uses a deferred constant or subprogram of another
-/// package, it also comes after that package body, unless they depend on
-/// each other: then, as 14.2 lets the elaboration of a body wait for the
-/// declarations of the packages it depends on, the declarations of the
-/// packages that depend on each other come first, each after those it uses,
-/// then their bodies, each after the bodies its declarations need where the
-/// cycle allows.
-/// Linear in the packages and their uses.
+/// is the body (LRM 14.2), in one pass linear in the parts, the subprogram
+/// bodies their elaboration can call, and their uses.
+///
+/// The parts and those subprogram bodies form a graph. A part depends on
+/// the declarations its names use, a body also on its own declaration; on
+/// the body of another package whose deferred constant it reads (LRM 4.8);
+/// and on each subprogram it calls, which in turn depends on what its body
+/// uses, and, called from another package, on the package body that holds
+/// it (LRM 14.4.2.1). A use in a subprogram counts only where elaboration
+/// can reach that subprogram from a part, so a subprogram no part calls
+/// orders nothing. Where this graph has no cycle, its order meets every
+/// need, whatever the names of the packages. A cycle is a set of needs no
+/// order meets: its declarations come first, as 14.2 lets a body wait for
+/// the declarations it depends on, then its bodies along their needs, and
+/// the reads or calls that come too early report themselves.
 fn library_schedule(db: &dyn Db, project: Project, libs: &[UnitSource]) -> Vec<(usize, bool)> {
-    let at: FastMap<UnitSource, usize> = libs.iter().enumerate().map(|(i, &u)| (u, i)).collect();
+    let n = libs.len();
     let bodies: Vec<Option<UnitSource>> =
         libs.iter().map(|&u| package_body(db, project, u)).collect();
-    let n = libs.len();
-    // Node 2i is the declaration of package i, 2i + 1 its body. Hard
-    // edges first, then the edges to bodies.
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); 2 * n];
-    let mut soft: Vec<Vec<usize>> = vec![Vec::new(); 2 * n];
-    // The bodies a declaration of a body itself needs.
-    let mut direct: Vec<Vec<usize>> = vec![Vec::new(); 2 * n];
-    let mut decls: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for i in 0..n {
-        let mut parts = vec![(2 * i, libs[i])];
+    // The package of each library unit: its declaration and its body.
+    let mut package: FastMap<UnitSource, usize> = FastMap::default();
+    for (i, &u) in libs.iter().enumerate() {
+        package.insert(u, i);
         if let Some(b) = bodies[i] {
-            parts.push((2 * i + 1, b));
-            adj[2 * i + 1].push(2 * i);
+            package.insert(b, i);
         }
-        for (node, u) in parts {
-            for &(q, nb) in unit_package_needs_query(db, project, u).iter() {
-                let Some(&j) = at.get(&q) else {
-                    continue;
-                };
-                if j == i {
-                    continue;
-                }
-                adj[node].push(2 * j);
-                if node == 2 * i {
-                    decls[i].push(j);
-                }
-                if nb != BodyNeed::None && bodies[j].is_some() {
-                    soft[node].push(2 * j + 1);
-                    if nb == BodyNeed::Direct {
-                        direct[node].push(2 * j + 1);
+    }
+    // Node 2i is the declaration of package i, 2i + 1 its body; the
+    // subprogram bodies reached follow, each with its package, if listed.
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); 2 * n];
+    let mut owner: Vec<Option<usize>> = (0..2 * n).map(|x| Some(x / 2)).collect();
+    let mut arenas: Vec<Arena> = Vec::with_capacity(2 * n);
+    for i in 0..n {
+        arenas.push(Arena::Unit(libs[i]));
+        arenas.push(Arena::Unit(bodies[i].unwrap_or(libs[i])));
+    }
+    let mut subs: FastMap<BodyId, usize> = FastMap::default();
+    let mut next = 0;
+    while next < arenas.len() {
+        let x = next;
+        next += 1;
+        if x < 2 * n && x % 2 == 1 {
+            if bodies[x / 2].is_none() {
+                continue;
+            }
+            adj[x].push(x - 1);
+        }
+        let own = owner[x];
+        let mut edges = Vec::new();
+        for need in arena_needs_query(db, project, arenas[x]).iter() {
+            match *need {
+                Need::Decl(u) => {
+                    if let Some(&j) = package.get(&u)
+                        && x != 2 * j
+                    {
+                        edges.push(2 * j);
                     }
+                }
+                Need::Body(u) => {
+                    if let Some(&j) = package.get(&u)
+                        && Some(j) != own
+                        && bodies[j].is_some()
+                    {
+                        edges.push(2 * j + 1);
+                    }
+                }
+                Need::Call(b) => {
+                    let unit = b.unit();
+                    // The bundled libraries call no project package.
+                    if matches!(unit.file.origin(db), crate::db::Origin::Bundled(_)) {
+                        continue;
+                    }
+                    let j = package.get(&unit).copied();
+                    if let Some(j) = j
+                        && Some(j) != own
+                        && bodies[j].is_some()
+                    {
+                        edges.push(2 * j + 1);
+                    }
+                    let s = *subs.entry(b).or_insert_with(|| {
+                        arenas.push(Arena::Body(b));
+                        adj.push(Vec::new());
+                        owner.push(j);
+                        arenas.len() - 1
+                    });
+                    edges.push(s);
                 }
             }
         }
-    }
-    for (a, s) in adj.iter_mut().zip(&soft) {
-        a.extend_from_slice(s);
+        adj[x].extend(edges);
     }
     db.note_steps(
         "elab library schedule",
-        2 * n + adj.iter().map(Vec::len).sum::<usize>(),
+        adj.len() + adj.iter().map(Vec::len).sum::<usize>(),
     );
     // The declarations alone, each after those it uses: their rank.
+    let decls: Vec<Vec<usize>> = (0..n)
+        .map(|i| {
+            adj[2 * i]
+                .iter()
+                .filter(|&&y| y < 2 * n && y.is_multiple_of(2))
+                .map(|&y| y / 2)
+                .collect()
+        })
+        .collect();
     let mut rank = vec![0usize; n];
     for (r, c) in components(&decls).into_iter().flatten().enumerate() {
         rank[c] = r;
     }
     let comps = components(&adj);
-    let mut comp_of = vec![0usize; 2 * n];
+    let mut comp_of = vec![0usize; adj.len()];
     for (c, nodes) in comps.iter().enumerate() {
         for &x in nodes {
             comp_of[x] = c;
         }
     }
+    let part = |x: usize| x < 2 * n && (x.is_multiple_of(2) || bodies[x / 2].is_some());
     let mut out = Vec::new();
-    let mut seen = vec![false; 2 * n];
+    let mut seen = vec![false; adj.len()];
     for (c, nodes) in comps.iter().enumerate() {
         if let [x] = nodes[..] {
-            if x % 2 == 0 || bodies[x / 2].is_some() {
+            if part(x) {
                 out.push((x / 2, x % 2 == 1));
             }
             continue;
         }
-        let mut ds: Vec<usize> = nodes.iter().copied().filter(|x| x % 2 == 0).collect();
+        let mut ds: Vec<usize> = nodes
+            .iter()
+            .copied()
+            .filter(|&x| x < 2 * n && x.is_multiple_of(2))
+            .collect();
         ds.sort_by_key(|&x| rank[x / 2]);
         out.extend(ds.iter().map(|&x| (x / 2, false)));
-        // The bodies, each after the bodies its own declarations need in
-        // the component, depth first; a body met again on the way is a
-        // cycle, which the reads themselves report. A use in a subprogram
-        // does not order the bodies here, as it needs the other body only
-        // if elaboration calls the subprogram.
-        let mut bs: Vec<usize> = nodes.iter().copied().filter(|x| x % 2 == 1).collect();
+        for &d in &ds {
+            seen[d] = true;
+        }
+        // The bodies, each after what it needs in the cycle, depth first
+        // through the subprograms; a body met again on the way is where
+        // the cycle closes.
+        let mut bs: Vec<usize> = nodes
+            .iter()
+            .copied()
+            .filter(|&x| part(x) && x % 2 == 1)
+            .collect();
         bs.sort_by_key(|&x| rank[x / 2]);
         for start in bs {
             if seen[start] {
@@ -2644,18 +2678,20 @@ fn library_schedule(db: &dyn Db, project: Project, libs: &[UnitSource]) -> Vec<(
             seen[start] = true;
             let mut stack = vec![(start, 0usize)];
             while let Some(&(x, k)) = stack.last() {
-                if let Some(&y) = direct[x].get(k) {
+                if let Some(&y) = adj[x].get(k) {
                     if let Some(top) = stack.last_mut() {
                         top.1 += 1;
                     }
-                    if y % 2 == 1 && comp_of[y] == c && !seen[y] {
+                    if comp_of[y] == c && !seen[y] {
                         seen[y] = true;
                         stack.push((y, 0));
                     }
                     continue;
                 }
                 stack.pop();
-                out.push((x / 2, true));
+                if part(x) {
+                    out.push((x / 2, true));
+                }
             }
         }
     }
@@ -2800,7 +2836,17 @@ fn library_part(
     let statics = crate::eval::arena_values(db, project, arena);
     let rec = &mut st.rec;
     let mut ev = crate::eval::Ev::elaborating(db, project, arena, env.clone(), &mut st.cxs);
-    for e in &tree.region(hir::ItemTree::ROOT).entries {
+    // The regions being walked and the next entry of each: a package
+    // declared in the part is elaborated where it is declared, before the
+    // declarations that follow it (LRM 14.4.2.1).
+    let mut stack = vec![(hir::ItemTree::ROOT, 0usize)];
+    while let Some(top) = stack.last_mut() {
+        let (region, at) = *top;
+        let Some(e) = tree.region(region).entries.get(at) else {
+            stack.pop();
+            continue;
+        };
+        top.1 += 1;
         let hir::EntryKind::Decl(d) = e.kind else {
             continue;
         };
@@ -2808,7 +2854,47 @@ fn library_part(
             continue;
         };
         rec.tick += 1;
-        let kind = &tree.decl(d).kind;
+        let decl = tree.decl(d);
+        let kind = &decl.kind;
+        if let (DeclKind::Package { generic: false }, Some(r)) = (kind, decl.region) {
+            stack.push((r, 0));
+            continue;
+        }
+        if *kind == DeclKind::PackageInstance {
+            // The objects of a package instance have the values its
+            // actuals give them here, where static evaluation left an
+            // actual to elaboration (LRM 14.4.2.9).
+            let site = crate::resolve::Container::Decl(key.clone());
+            if let Some((spec, inst)) = crate::eval::elaborated_instance(&mut ev, &site) {
+                rec.drain(&mut ev, "", Role::Read);
+                let (f, a, k) = crate::infer::split(spec);
+                let stable = crate::resolve::table_query(db, f, a, k);
+                let exports = crate::resolve::exports_query(db, project, site);
+                for defs in exports.names.values() {
+                    let [Def::Decl(k)] = defs.as_slice() else {
+                        continue;
+                    };
+                    let base = k.uninstantiated();
+                    if base.arena != spec {
+                        continue;
+                    }
+                    let Some(v) = stable
+                        .find(&base)
+                        .and_then(|x| inst.decls.get(x.0 as usize))
+                    else {
+                        continue;
+                    };
+                    if matches!(v, crate::eval::DeclVal::None) {
+                        continue;
+                    }
+                    ev.bind_instance(k.clone(), v.clone());
+                    values.push((k.clone(), v.clone()));
+                }
+                let found = ev.take_issues().into_iter().chain(inst.issues);
+                issues.extend(found.map(|i| ElabIssue::of(arena, i)));
+            }
+            continue;
+        }
         if let (
             DeclKind::Alias { .. },
             Some(hir::DeclData::Alias {

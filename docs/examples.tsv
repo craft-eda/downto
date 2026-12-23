@@ -261,6 +261,7 @@ DT-06	external_chain_work_is_linear
 DT-06	mutated_external_names_elaborate_without_panicking
 DT-06	library_package_value_work_is_linear
 DT-06	library_body_cycle_work_is_linear
+DT-05	library_body_order_ignores_names_and_source_order
 DT-05	elab
 DT-03	static_rule_reports_are_not_repeated_by_evaluation
 DT-06	strict_mode_only_adds_diagnostics_on_the_lit_fixtures
