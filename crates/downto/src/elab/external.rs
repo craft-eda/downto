@@ -2273,15 +2273,19 @@ pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> A
     {
         arenas.extend(crate::eval::unit_arenas(db, b));
     }
-    let mut out = crate::base::FastSet::default();
+    // In the order of the first use of each, so that the order does not
+    // depend on the names of the packages or where they are declared.
+    let mut seen = crate::base::FastSet::default();
+    let mut out = Vec::new();
     let mut add = |u: UnitSource| {
         if u != unit
             && matches!(
                 crate::resolve::unit_id(db, u).map(|i| i.kind),
                 Some(crate::index::UnitKind::Package)
             )
+            && seen.insert(u)
         {
-            out.insert(u);
+            out.push(u);
         }
     };
     for arena in arenas {
@@ -2294,9 +2298,7 @@ pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> A
             }
         }
     }
-    let mut v: Vec<UnitSource> = out.into_iter().collect();
-    v.sort_by_key(|u| (u.file.id(db), u.ast));
-    Arc::from(v)
+    Arc::from(out)
 }
 
 /// The library packages the units of the hierarchy use, directly or
@@ -2304,21 +2306,21 @@ pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> A
 /// through other packages, one that does: their elaboration gives values
 /// that static evaluation leaves to it (LRM 14.2). Packages whose
 /// declarations or bodies use each other form one component and are listed
-/// together; the list is in no particular order beyond being fixed.
+/// together, after the components they use, in the order elaboration
+/// first meets them, whatever their names or where they are declared.
 pub(super) fn library_packages(db: &dyn Db, project: Project, index: &Index) -> Vec<UnitSource> {
     let candidates = external_packages_query(db, project);
     if candidates.is_empty() {
         return Vec::new();
     }
     let candidates: crate::base::FastSet<UnitSource> = candidates.iter().copied().collect();
-    let mut roots: Vec<UnitSource> = index
+    // The units of the hierarchy in the order of elaboration.
+    let roots: Vec<UnitSource> = index
         .insts
         .iter()
         .filter(|i| !i.lib)
         .flat_map(|i| i.units.iter().copied())
         .collect();
-    roots.sort_by_key(|u| (u.file.id(db), u.ast));
-    roots.dedup();
     // The units the hierarchy reaches, each once, with the packages each
     // uses.
     let mut ids: FastMap<UnitSource, usize> = FastMap::default();
@@ -2344,6 +2346,23 @@ pub(super) fn library_packages(db: &dyn Db, project: Project, index: &Index) -> 
         adj.push(out);
         next += 1;
     }
+    // The order in which elaboration first meets each unit: depth first
+    // from the units of the hierarchy, along the uses of each in order, as
+    // the packages a unit uses are elaborated before it (LRM 14.2).
+    let mut rank = vec![usize::MAX; units.len()];
+    let mut ranked = 0usize;
+    let mut todo: Vec<usize> = Vec::new();
+    for r in 0..units.len() {
+        todo.push(r);
+        while let Some(n) = todo.pop() {
+            if rank[n] != usize::MAX {
+                continue;
+            }
+            rank[n] = ranked;
+            ranked += 1;
+            todo.extend(adj[n].iter().rev().copied());
+        }
+    }
     // A package is listed when its component holds a candidate or reaches
     // a listed one; each component comes after those it reaches.
     let comps = components(&adj);
@@ -2363,13 +2382,13 @@ pub(super) fn library_packages(db: &dyn Db, project: Project, index: &Index) -> 
                     .any(|&w| comp_of[w] != c && listed[comp_of[w]])
         });
         if listed[c] {
-            let mut mine: Vec<UnitSource> = nodes
+            let mut mine: Vec<usize> = nodes
                 .iter()
-                .map(|&n| units[n])
-                .filter(|&u| is_package(db, u))
+                .copied()
+                .filter(|&n| is_package(db, units[n]))
                 .collect();
-            mine.sort_by_key(|u| (u.file.id(db), u.ast));
-            out.extend(mine);
+            mine.sort_by_key(|&n| rank[n]);
+            out.extend(mine.into_iter().map(|n| units[n]));
         }
     }
     out
@@ -2552,22 +2571,46 @@ pub(super) fn library_blocks(
         }
     }
     let library = Rc::new(library);
-    let starts = libs
+    let starts: Vec<UnitSource> = libs
         .iter()
         .zip(&bodies)
-        .flat_map(|(&u, &b)| std::iter::once(u).chain(b));
-    // The parts being elaborated, innermost last, and those done, in the
-    // order they were done.
+        .flat_map(|(&u, &b)| std::iter::once(u).chain(b))
+        .collect();
+    // The parts being elaborated, innermost last, those set aside, and
+    // those done, in the order they were done.
     let mut running: Vec<LibraryPart> = Vec::new();
+    let mut paused: FastMap<UnitSource, (LibraryPart, crate::eval::Running)> = FastMap::default();
     let mut done: Vec<(usize, UnitSource, Rc<crate::eval::Env>)> = Vec::new();
     let mut steps = 0usize;
-    for start in starts {
-        if library.state(start) != Some(crate::eval::Part::Waiting) {
-            continue;
-        }
-        let mut next = Some(start);
+    // Each part in turn, then those still set aside, in the same order.
+    let mut turn = 0usize;
+    while turn < starts.len() || !paused.is_empty() {
+        let start = if turn < starts.len() {
+            turn += 1;
+            starts[turn - 1]
+        } else {
+            let Some(&u) = starts.iter().find(|u| paused.contains_key(u)) else {
+                break;
+            };
+            u
+        };
+        let mut next = match library.state(start) {
+            Some(crate::eval::Part::Waiting | crate::eval::Part::Paused) => Some(start),
+            _ => continue,
+        };
         loop {
-            if let Some(u) = next.take() {
+            let u = next.take();
+            if let Some(u) = u
+                && let Some((part, frame)) = paused.remove(&u)
+            {
+                // A part set aside goes on.
+                library
+                    .parts
+                    .borrow_mut()
+                    .insert(u, crate::eval::Part::Running);
+                library.stack.borrow_mut().push(frame);
+                running.push(part);
+            } else if let Some(u) = u {
                 let i = package[&u];
                 library
                     .parts
@@ -2605,8 +2648,30 @@ pub(super) fn library_blocks(
                     // The declaration waits for the part it needs.
                     if let Some(r) = library.stack.borrow_mut().last_mut() {
                         r.wait = Some(need);
+                        r.cycle = false;
                     }
-                    next = Some(need.part);
+                    if library.state(need.part) == Some(crate::eval::Part::Running) {
+                        // A read of a declaration not elaborated yet closed a
+                        // cycle: the parts above the one that goes on first
+                        // are set aside.
+                        let mut stack = library.stack.borrow_mut();
+                        let keep = stack
+                            .iter()
+                            .rposition(|r| r.cycle)
+                            .map_or(stack.len(), |j| j + 1);
+                        while stack.len() > keep {
+                            let (Some(frame), Some(part)) = (stack.pop(), running.pop()) else {
+                                break;
+                            };
+                            library
+                                .parts
+                                .borrow_mut()
+                                .insert(frame.unit, crate::eval::Part::Paused);
+                            paused.insert(frame.unit, (part, frame));
+                        }
+                    } else {
+                        next = Some(need.part);
+                    }
                 }
                 None => {
                     let Some(part) = running.pop() else { break };

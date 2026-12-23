@@ -79,6 +79,10 @@ pub(crate) struct Library {
 pub(crate) enum Part {
     Waiting,
     Running,
+    /// Set aside while a part below it on the stack, which a read of it
+    /// found on a cycle, goes on; it goes on when it is needed again or
+    /// once the parts below it are elaborated.
+    Paused,
     Done,
 }
 
@@ -119,8 +123,9 @@ pub(crate) enum Access {
     /// The part is not elaborated yet: the declaration being evaluated
     /// waits for it and is evaluated again once it is.
     Need,
-    /// The read or call has no value, silently: it closes a cycle, which
-    /// a read or call of the part that was waiting reports.
+    /// The read or call has no value, silently: it closes a cycle on which
+    /// no part waits for a body. A read finds what is elaborated of the
+    /// declaration.
     Silent,
     /// The read or call that a cycle closed on: it is reported, and has no
     /// value.
@@ -158,17 +163,18 @@ impl Library {
         }
         match self.state(part) {
             None | Some(Part::Done) => Access::Free,
-            Some(Part::Waiting) => {
+            Some(Part::Waiting | Part::Paused) => {
                 self.need.set(Some(Need { part, of, kind }));
                 Access::Need
             }
             Some(Part::Running) => {
                 // A cycle: the part waits, through the parts above it, for
                 // the one being elaborated. A read of a deferred constant or
-                // a call is reported here. A read of a declaration reads
-                // what is elaborated of it, and the first part on the way
-                // that waits for a body reports the read or call it waits
-                // for when it resumes.
+                // a call is reported here. A read of a declaration not
+                // elaborated yet waits instead: the first part on the way
+                // that waits for a body goes on first, with the read or call
+                // it waits for reported, and the parts above it are set
+                // aside until it is elaborated.
                 if kind != NeedKind::Decl {
                     self.reports.set(self.reports.get() + 1);
                     return Access::Report;
@@ -181,6 +187,8 @@ impl Library {
                     })
                 {
                     r.cycle = true;
+                    self.need.set(Some(Need { part, of, kind }));
+                    return Access::Need;
                 }
                 Access::Silent
             }

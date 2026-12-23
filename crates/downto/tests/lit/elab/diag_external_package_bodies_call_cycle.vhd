@@ -10,9 +10,9 @@
 -- CHECK-NEXT:     generic g : integer = 4
 -- CHECK-NEXT:     constant c : integer = 4
 -- CHECK-NEXT:   v: work.reader(a)
--- CHECK-NEXT:     constant r1 : ?
--- CHECK-NEXT:     constant r2 : integer = 6
--- CHECK-NEXT: t.vhd:477..486: error[DT0413]: h is called before its body is elaborated: the body is in the body of package p2, whose elaboration waits for the part that calls it, so the parts wait for each other (LRM 14.2, 14.4.2.1) (in package @work.p1)
+-- CHECK-NEXT:     constant r1 : integer = 41
+-- CHECK-NEXT:     constant r2 : ?
+-- CHECK-NEXT: t.vhd:696..705: error[DT0413]: f is called before its body is elaborated: the body is in the body of package p1, whose elaboration waits for the part that calls it, so the parts wait for each other (LRM 14.2, 14.4.2.1) (in package @work.p2)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity cell is

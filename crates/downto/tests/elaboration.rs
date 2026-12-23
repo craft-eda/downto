@@ -1841,6 +1841,135 @@ fn a_cycle_of_library_bodies_is_reported_once() {
     }
 }
 
+/// Two library packages, named `p` and `q`, with the package of `p`
+/// declared first when `forward` holds. The declaration of `p` reads the
+/// deferred constant of `q` between two constants that read an external
+/// name, and the body of `q` reads the second of them, so the declaration
+/// waits for the body and the body for a declaration after the read.
+fn library_declaration_cycle(p: &str, q: &str, forward: bool) -> String {
+    let mut src = String::from(
+        "entity cell is\n  generic (g : integer := 1);\nend entity;\n\
+         architecture a of cell is\n  constant c : integer := g;\nbegin\nend architecture;\n",
+    );
+    let mut units = vec![
+        format!(
+            "package {p} is\n  constant c1 : integer := << constant .top.u.c : integer >>;\n\
+             \x20 constant c2 : integer := work.{q}.d + c1;\n  constant c3 : integer := c1 + 3;\nend package;\n"
+        ),
+        format!(
+            "package {q} is\n  constant d : integer;\nend package;\n\
+             package body {q} is\n  constant d : integer := work.{p}.c3 + 1;\nend package body;\n"
+        ),
+    ];
+    if !forward {
+        units.reverse();
+    }
+    src.extend(units);
+    src.push_str(&format!(
+        "entity reader is\nend entity;\narchitecture a of reader is\n\
+         \x20 constant r1 : integer := work.{p}.c2;\n  constant r2 : integer := work.{q}.d;\n\
+         \x20 constant r3 : integer := work.{p}.c3;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture rtl of top is\nbegin\n\
+         \x20 u : entity work.cell generic map (g => 4);\n  v : entity work.reader;\nend architecture;\n"
+    ));
+    src
+}
+
+/// A cycle that a read of a declaration not elaborated yet closes: the
+/// declaration that waits for a body goes on first, with its read of the
+/// deferred constant reported (LRM 4.8, 14.2), and the body then reads the
+/// declaration after it, whichever package is named or declared first.
+#[test]
+fn a_declaration_read_on_a_cycle_waits_for_the_declaration() {
+    for (p, q) in [("pa", "pb"), ("pb", "pa")] {
+        for forward in [true, false] {
+            let s = session(&[("t.vhd", "work", &library_declaration_cycle(p, q, forward))]);
+            let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+            let found = diagnostics(&report);
+            assert_eq!(found.len(), 1, "{p} {q} {forward}: {found:?}");
+            assert!(
+                found[0].contains("DT0468") && found[0].contains(&format!("package @work.{p}")),
+                "{p} {q} {forward}: {found:?}"
+            );
+            let text = downto::dump::elab(&report);
+            let want = "    constant r1 : ?\n    constant r2 : integer = 8\n    constant r3 : integer = 7\n";
+            assert!(text.contains(want), "{p} {q} {forward}:\n{text}");
+        }
+    }
+}
+
+/// Three library packages in the roles `p`, `q` and `s`, with their units
+/// in the source order `order` gives. The declaration of `p` reads the
+/// deferred constant of `q`, whose full declaration reads `p`; the
+/// declaration of `q` reads the deferred constant of `s`; and the body of
+/// `s` reads a declaration of `p` after the read: one cycle through two
+/// reads of deferred constants and a read of a declaration.
+fn library_three_cycle([p, q, s]: [&str; 3], order: [usize; 3]) -> String {
+    let mut src = String::from(
+        "entity cell is\n  generic (g : integer := 1);\nend entity;\n\
+         architecture a of cell is\n  constant c : integer := g;\nbegin\nend architecture;\n",
+    );
+    let units = [
+        format!(
+            "package {p} is\n  constant c1 : integer := << constant .top.u.c : integer >>;\n\
+             \x20 constant c2 : integer := work.{q}.d + c1;\n  constant c3 : integer := c1 + 3;\nend package;\n"
+        ),
+        format!(
+            "package {q} is\n  constant k : integer := work.{s}.d + 1;\n  constant d : integer;\nend package;\n\
+             package body {q} is\n  constant d : integer := work.{p}.c1 + 1;\nend package body;\n"
+        ),
+        format!(
+            "package {s} is\n  constant d : integer;\nend package;\n\
+             package body {s} is\n  constant d : integer := work.{p}.c3 + 1;\nend package body;\n"
+        ),
+    ];
+    for i in order {
+        src.push_str(&units[i]);
+    }
+    src.push_str(&format!(
+        "entity reader is\nend entity;\narchitecture a of reader is\n\
+         \x20 constant r1 : integer := work.{p}.c2;\n  constant r2 : integer := work.{q}.k;\n\
+         \x20 constant r3 : integer := work.{s}.d;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture rtl of top is\nbegin\n\
+         \x20 u : entity work.cell generic map (g => 4);\n  v : entity work.reader;\nend architecture;\n"
+    ));
+    src
+}
+
+/// A cycle through two reads of deferred constants and a read of a
+/// declaration is entered where the hierarchy first uses one of its
+/// packages, `p` here (LRM 14.2), and is reported once, at the read that
+/// package waits for, with the same values, under every naming of the
+/// packages and every source order.
+#[test]
+fn a_cycle_through_declarations_is_reported_once() {
+    let names = ["pa", "pb", "pc"];
+    let perms = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for [i, j, k] in perms {
+        let roles = [names[i], names[j], names[k]];
+        for order in perms {
+            let s = session(&[("t.vhd", "work", &library_three_cycle(roles, order))]);
+            let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+            let found = diagnostics(&report);
+            assert_eq!(found.len(), 1, "{roles:?} {order:?}: {found:?}");
+            assert!(
+                found[0].contains("DT0468") && found[0].contains(&format!("package @work.{}", roles[0])),
+                "{roles:?} {order:?}: {found:?}"
+            );
+            let text = downto::dump::elab(&report);
+            let want = "    constant r1 : ?\n    constant r2 : integer = 9\n    constant r3 : integer = 8\n";
+            assert!(text.contains(want), "{roles:?} {order:?}:\n{text}");
+        }
+    }
+}
+
 /// `n` library packages whose declarations form a chain through constants
 /// that read an external name, each reading the one before, and whose
 /// bodies form a chain the other way through deferred constants, each

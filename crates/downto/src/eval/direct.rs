@@ -590,8 +590,17 @@ impl<'a> Ev<'a> {
         let Some(library) = self.library.clone() else {
             return self.decl_val_here(key);
         };
-        if let Some(v) = library.live.borrow().get(key) {
-            return v.clone();
+        let live = library.live.borrow().get(key).cloned();
+        if let Some(v) = live {
+            // A part waits for the whole of a part it reads (LRM 14.2), so
+            // a read of a part still in progress closes a cycle even where
+            // the declaration it reads is elaborated.
+            if let Some(u) = library_unit(key)
+                && library.access(u, super::env::NeedKind::Decl) == super::env::Access::Need
+            {
+                return DeclVal::Deferred(Why::Order);
+            }
+            return v;
         }
         let v = self.decl_val_here(key);
         // While library packages are elaborated, a value only the
