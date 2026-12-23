@@ -744,8 +744,10 @@ fn overloads(n: usize) -> String {
     src
 }
 
+/// Counts query executions only: every call of `f` sees all `n`
+/// overloads, so the instructions of binding grow faster than this.
 #[test]
-fn binding_is_linear_in_the_size_of_an_overload_set() {
+fn binding_query_executions_are_linear_in_the_size_of_an_overload_set() {
     assert_linear("overloads", 20, |n| {
         bind_work(&[("p.vhd", "work", &overloads(n))])
     });
