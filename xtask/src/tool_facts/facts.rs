@@ -256,12 +256,39 @@ pub fn find_outside(text: &str, c: char) -> Option<usize> {
     None
 }
 
+/// How a text writes a quotation mark inside a string literal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quotes {
+    /// Undoubled, as both tools print it.
+    Printed,
+    /// Doubled, as the source writes it (LRM 15.7).
+    Source,
+}
+
+fn string_end(text: &str, open: usize) -> Option<usize> {
+    string_end_in(text, open, Quotes::Printed)
+}
+
 /// The byte index of the quotation mark that closes the string literal
 /// opened at byte `open` of `text`. Both tools print a quotation mark inside
 /// a string undoubled, so a mark closes the literal only when no letter,
-/// digit or other mark follows it.
-fn string_end(text: &str, open: usize) -> Option<usize> {
+/// digit or other mark follows it. In the source a doubled mark stands for
+/// one inside.
+fn string_end_in(text: &str, open: usize, quotes: Quotes) -> Option<usize> {
     let b = text.as_bytes();
+    if quotes == Quotes::Source {
+        let mut j = open + 1;
+        while j < b.len() {
+            if b[j] == b'"' {
+                if b.get(j + 1) != Some(&b'"') {
+                    return Some(j);
+                }
+                j += 1;
+            }
+            j += 1;
+        }
+        return None;
+    }
     (open + 1..b.len()).find(|&j| {
         b[j] == b'"'
             && !b
@@ -310,6 +337,16 @@ pub fn strings_closed(text: &str) -> bool {
 /// Splits `text` at each `sep` outside parentheses, string and character
 /// literals and extended identifiers.
 pub fn split_top(text: &str, sep: char) -> Vec<&str> {
+    split_in(text, sep, Quotes::Printed)
+}
+
+/// [`split_top`] for source text, whose strings double a quotation mark
+/// inside.
+pub fn split_source(text: &str, sep: char) -> Vec<&str> {
+    split_in(text, sep, Quotes::Source)
+}
+
+fn split_in(text: &str, sep: char, quotes: Quotes) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0i32;
     let mut start = 0;
@@ -319,7 +356,7 @@ pub fn split_top(text: &str, sep: char) -> Vec<&str> {
         match c {
             '"' | '\\' => {
                 let end = if c == '"' {
-                    string_end(text, i)
+                    string_end_in(text, i, quotes)
                 } else {
                     text[i + 1..].find('\\').map(|e| i + 1 + e)
                 };
@@ -353,11 +390,21 @@ pub fn split_top(text: &str, sep: char) -> Vec<&str> {
 /// The text inside the parentheses that start at byte `open` of `text`, and
 /// the byte after the closing one.
 pub fn parenthesised(text: &str, open: usize) -> Option<(&str, usize)> {
+    parenthesised_in(text, open, Quotes::Printed)
+}
+
+/// [`parenthesised`] for source text, whose strings double a quotation mark
+/// inside.
+pub fn parenthesised_source(text: &str, open: usize) -> Option<(&str, usize)> {
+    parenthesised_in(text, open, Quotes::Source)
+}
+
+fn parenthesised_in(text: &str, open: usize, quotes: Quotes) -> Option<(&str, usize)> {
     let mut depth = 0i32;
     let mut i = open;
     while i < text.len() {
         match text.as_bytes()[i] {
-            b'"' => i = string_end(text, i)?,
+            b'"' => i = string_end_in(text, i, quotes)?,
             b'\\' => i += 1 + text[i + 1..].find('\\')?,
             // A character literal `'x'`, not the tick of an attribute name.
             b'\''
@@ -551,5 +598,23 @@ mod tests {
         assert_eq!(literal(" LOGARITHMIC "), "logarithmic");
         assert_eq!(literal("'U'"), "'U'");
         assert_eq!(range("27", "downto", "+0"), "27 downto 0");
+    }
+
+    /// The source doubles a quotation mark inside a string; the tools print
+    /// it once.
+    #[test]
+    fn source_strings_double_their_quotation_marks() {
+        let text = "a := \"x\"\"; b\"; c := \"\"\"\"; d";
+        assert_eq!(
+            split_source(text, ';'),
+            ["a := \"x\"\"; b\"", "c := \"\"\"\"", "d"]
+        );
+        assert_eq!(
+            split_top(text, ';'),
+            ["a := \"x\"\"", "b\"; c := \"\"\"\"", "d"]
+        );
+        let open = "(s := \"(\"\")\"); x";
+        assert_eq!(parenthesised_source(open, 0), Some(("s := \"(\"\")\"", 13)));
+        assert_eq!(split_source("\"a", ';'), ["\"a"]);
     }
 }

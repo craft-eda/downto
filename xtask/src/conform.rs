@@ -109,7 +109,8 @@ pub fn tool_facts(
     limit: Duration,
     ours: Option<&Ours>,
 ) -> Result<(Facts, WrapperOutcome), String> {
-    let x = extract(tool, design, top, corpus, out, limit)?;
+    let units = ours.map_or(&[][..], |o| o.units.as_slice());
+    let x = extract(tool, design, top, corpus, out, limit, units)?;
     let mut facts = x.facts.clone();
     let mut outcome = WrapperOutcome::default();
     let Some(ours) = ours else {

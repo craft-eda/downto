@@ -141,7 +141,7 @@ crc_gen 1 nvc generic 15 0 0 0 0 0 0
 crc_gen 1 nvc port 22 0 0 0 0 0 0
 crc_gen 1 nvc signal 9 0 0 0 0 0 0
 crc_gen 1 nvc bounds 31 0 0 0 0 0 0
-crc_gen 1 nvc wrapper probes 3 read 15 filled 5 dropped 0 skipped 0 mismatches 0
+crc_gen 1 nvc wrapper probes 3 read 15 filled 13 dropped 0 skipped 0 mismatches 0
 crc_gen 1 ghdl scope 63 0 0 0 0 0 0
 crc_gen 1 ghdl instance 4 0 0 0 0 0 0
 crc_gen 1 ghdl generic 15 0 0 0 0 0 0
@@ -155,7 +155,7 @@ crc_gen 2 nvc generic 21 0 0 0 0 0 0
 crc_gen 2 nvc port 27 0 0 0 0 0 0
 crc_gen 2 nvc signal 22 0 0 0 0 0 0
 crc_gen 2 nvc bounds 49 0 0 0 0 0 0
-crc_gen 2 nvc wrapper probes 5 read 21 filled 8 dropped 0 skipped 0 mismatches 0
+crc_gen 2 nvc wrapper probes 5 read 21 filled 16 dropped 0 skipped 0 mismatches 0
 crc_gen 2 ghdl scope 101 0 0 0 0 0 0
 crc_gen 2 ghdl instance 6 0 0 0 0 0 0
 crc_gen 2 ghdl generic 21 0 0 0 0 0 0
@@ -169,7 +169,7 @@ crc_gen 3 nvc generic 21 0 0 0 0 0 0
 crc_gen 3 nvc port 27 0 0 0 0 0 0
 crc_gen 3 nvc signal 22 0 0 0 0 0 0
 crc_gen 3 nvc bounds 49 0 0 0 0 0 0
-crc_gen 3 nvc wrapper probes 5 read 21 filled 8 dropped 0 skipped 0 mismatches 0
+crc_gen 3 nvc wrapper probes 5 read 21 filled 16 dropped 0 skipped 0 mismatches 0
 crc_gen 3 ghdl scope 99 0 0 0 0 0 0
 crc_gen 3 ghdl instance 6 0 0 0 0 0 0
 crc_gen 3 ghdl generic 21 0 0 0 0 0 0
@@ -183,7 +183,7 @@ crc_gen 4 nvc generic 21 0 0 0 0 0 0
 crc_gen 4 nvc port 27 0 0 0 0 0 0
 crc_gen 4 nvc signal 22 0 0 0 0 0 0
 crc_gen 4 nvc bounds 49 0 0 0 0 0 0
-crc_gen 4 nvc wrapper probes 5 read 21 filled 8 dropped 0 skipped 0 mismatches 0
+crc_gen 4 nvc wrapper probes 5 read 21 filled 16 dropped 0 skipped 0 mismatches 0
 crc_gen 4 ghdl scope 98 0 0 0 0 0 0
 crc_gen 4 ghdl instance 6 0 0 0 0 0 0
 crc_gen 4 ghdl generic 21 0 0 0 0 0 0
@@ -1735,7 +1735,7 @@ textio_report 1 nvc generic 8 0 0 0 0 0 0
 textio_report 1 nvc port 8 0 0 0 0 0 0
 textio_report 1 nvc signal 12 0 0 0 0 0 0
 textio_report 1 nvc bounds 20 0 0 0 0 0 0
-textio_report 1 nvc wrapper probes 2 read 8 filled 0 dropped 0 skipped 0 mismatches 0
+textio_report 1 nvc wrapper probes 2 read 8 filled 5 dropped 0 skipped 0 mismatches 0
 textio_report 1 ghdl scope 2 0 0 0 0 0 0
 textio_report 1 ghdl instance 2 0 0 0 0 0 0
 textio_report 1 ghdl generic 8 0 0 0 0 0 0
@@ -1749,7 +1749,7 @@ textio_report 2 nvc generic 8 0 0 0 0 0 0
 textio_report 2 nvc port 8 0 0 0 0 0 0
 textio_report 2 nvc signal 12 0 0 0 0 0 0
 textio_report 2 nvc bounds 20 0 0 0 0 0 0
-textio_report 2 nvc wrapper probes 2 read 8 filled 0 dropped 0 skipped 0 mismatches 0
+textio_report 2 nvc wrapper probes 2 read 8 filled 5 dropped 0 skipped 0 mismatches 0
 textio_report 2 ghdl scope 2 0 0 0 0 0 0
 textio_report 2 ghdl instance 2 0 0 0 0 0 0
 textio_report 2 ghdl generic 8 0 0 0 0 0 0
@@ -2259,7 +2259,7 @@ adc_logger 1 nvc generic 6 0 0 0 0 0 0
 adc_logger 1 nvc port 7 0 0 0 0 0 0
 adc_logger 1 nvc signal 8 0 0 0 0 0 0
 adc_logger 1 nvc bounds 14 0 0 0 1 0 0
-adc_logger 1 nvc wrapper probes 2 read 6 filled 0 dropped 0 skipped 0 mismatches 0
+adc_logger 1 nvc wrapper probes 2 read 6 filled 4 dropped 0 skipped 0 mismatches 0
 adc_logger 1 ghdl failed ghdl --elab-run failed (Exited(1))
 adc_logger 2 nvc scope 2 0 0 0 0 0 0
 adc_logger 2 nvc instance 2 0 0 0 0 0 0
@@ -2267,7 +2267,7 @@ adc_logger 2 nvc generic 6 0 0 0 0 0 0
 adc_logger 2 nvc port 7 0 0 0 0 0 0
 adc_logger 2 nvc signal 8 0 0 0 0 0 0
 adc_logger 2 nvc bounds 14 0 0 0 1 0 0
-adc_logger 2 nvc wrapper probes 2 read 6 filled 0 dropped 0 skipped 0 mismatches 0
+adc_logger 2 nvc wrapper probes 2 read 6 filled 4 dropped 0 skipped 0 mismatches 0
 adc_logger 2 ghdl failed ghdl --elab-run failed (Exited(1))
 adc_logger 3 nvc scope 1 0 0 0 0 0 0
 adc_logger 3 nvc instance 1 0 0 0 0 0 0
@@ -2275,7 +2275,7 @@ adc_logger 3 nvc generic 4 0 0 0 0 0 0
 adc_logger 3 nvc port 7 0 0 0 0 0 0
 adc_logger 3 nvc signal 1 0 0 0 0 0 0
 adc_logger 3 nvc bounds 7 0 0 0 1 0 0
-adc_logger 3 nvc wrapper probes 1 read 4 filled 0 dropped 0 skipped 0 mismatches 0
+adc_logger 3 nvc wrapper probes 1 read 4 filled 4 dropped 0 skipped 0 mismatches 0
 adc_logger 3 ghdl failed ghdl --elab-run failed (Exited(1))
 filter_bank 1 ghdl failed ghdl --elab-run failed (Exited(1))
 filter_bank 2 ghdl failed ghdl --elab-run failed (Exited(1))
@@ -3102,7 +3102,7 @@ irq_wired 3 ghdl bounds 20 0 0 0 2 0 0
 irq_wired 3 ghdl wrapper probes 3 read 3 filled 0 dropped 0 skipped 0 mismatches 0
 trace_recorder 1 nvc scope 2 0 0 0 0 0 0
 trace_recorder 1 nvc instance 2 0 0 0 0 0 0
-trace_recorder 1 nvc generic 5 0 0 0 0 0 0
+trace_recorder 1 nvc generic 2 0 0 0 3 0 0
 trace_recorder 1 nvc port 6 0 0 0 0 0 0
 trace_recorder 1 nvc signal 8 0 0 0 0 0 0
 trace_recorder 1 nvc bounds 14 0 0 0 0 0 0
@@ -3116,7 +3116,7 @@ trace_recorder 1 ghdl bounds 14 0 0 0 0 0 0
 trace_recorder 1 ghdl wrapper probes 2 read 0 filled 0 dropped 0 skipped 0 mismatches 0 failed the design names its root trace_tb in an absolute pathname
 trace_recorder 2 nvc scope 2 0 0 0 0 0 0
 trace_recorder 2 nvc instance 2 0 0 0 0 0 0
-trace_recorder 2 nvc generic 5 0 0 0 0 0 0
+trace_recorder 2 nvc generic 2 0 0 0 3 0 0
 trace_recorder 2 nvc port 6 0 0 0 0 0 0
 trace_recorder 2 nvc signal 8 0 0 0 0 0 0
 trace_recorder 2 nvc bounds 14 0 0 0 0 0 0
@@ -5769,7 +5769,7 @@ lcd_seq_2008 4 nvc generic 8 0 0 0 0 0 0
 lcd_seq_2008 4 nvc port 7 0 0 0 0 0 0
 lcd_seq_2008 4 nvc signal 4 0 0 0 0 0 0
 lcd_seq_2008 4 nvc bounds 11 0 0 0 0 0 0
-lcd_seq_2008 4 nvc wrapper probes 1 read 8 filled 0 dropped 0 skipped 0 mismatches 0
+lcd_seq_2008 4 nvc wrapper probes 1 read 8 filled 8 dropped 0 skipped 0 mismatches 0
 lcd_seq_2008 4 ghdl scope 1 0 0 0 0 0 0
 lcd_seq_2008 4 ghdl instance 1 0 0 0 0 0 0
 lcd_seq_2008 4 ghdl generic 8 0 0 0 0 0 0
@@ -5900,7 +5900,7 @@ total ghdl bounds 14388 0 0 0 221 3 193 (disagree 0)
 total nvc scope 9333 0 1633 1596 0 0 50 (disagree 3229)
 total nvc instance 1329 11 686 686 9 0 14 (disagree 1383)
 total nvc alternative 315 0 316 4 0 0 36 (disagree 320)
-total nvc generic 2574 8 1162 1168 145 0 14 (disagree 2338)
+total nvc generic 2568 8 1162 1168 151 0 14 (disagree 2338)
 total nvc port 6464 0 2028 2040 0 0 98 (disagree 4068)
 total nvc signal 5499 0 397 398 0 0 14 (disagree 795)
 total nvc bounds 11111 25 2425 2438 779 48 112 (disagree 4888)
@@ -5908,7 +5908,7 @@ total ghdl tops 430 failed 15 exempt 0
 total nvc tops 415 failed 1 exempt 4
 # wrapper totals, `failed` counting tops without a wrapper run, and the tops or probes per cause
 total ghdl wrapper probes 1991 read 3692 filled 0 dropped 79 skipped 0 mismatches 0 failed 13
-total nvc wrapper probes 1732 read 3441 filled 706 dropped 36 skipped 0 mismatches 0 failed 12
+total nvc wrapper probes 1732 read 3441 filled 768 dropped 36 skipped 0 mismatches 0 failed 12
 total ghdl probe dropped, ADA.ASSERTIONS.ASSERTION_ERROR : no field Identifier: 44
 total ghdl probe dropped, synth_pathname(2a): cannot handle IIR_KIND_CASE_GENERATE_STATEMENT: 35
 total ghdl wrapper failed, the design names its root in an absolute pathname: 13

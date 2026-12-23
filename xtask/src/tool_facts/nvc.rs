@@ -28,7 +28,27 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The facts in the coverage XML `cover`, the `--dump --elab` output `dump`
 /// and the VCD `vcd`, for a top whose generics `overridden` were set on the
 /// command line.
+#[cfg(test)]
 pub fn facts(cover: &str, dump: &str, vcd: &str, overridden: &[String]) -> Result<Facts, String> {
+    facts_with(cover, dump, vcd, overridden, &|_| None)
+}
+
+/// The generic constants of an entity's header in the design's own source,
+/// `(name, type mark)` in order, by the entity's name in the fact form;
+/// `None` when the source gives no such header, or more than one, or one
+/// with a generic that is no constant.
+pub type Headers<'a> = &'a dyn Fn(&str) -> Option<Vec<(String, String)>>;
+
+/// [`facts`], with the generic headers of the design's entities from its
+/// source, against which the generics printed in the dump are confirmed
+/// ([`confirm`]).
+pub fn facts_with(
+    cover: &str,
+    dump: &str,
+    vcd: &str,
+    overridden: &[String],
+    headers: Headers,
+) -> Result<Facts, String> {
     let scopes = cover_scopes(cover);
     if scopes.is_empty() {
         return Err("no scopes in the coverage database".into());
@@ -62,14 +82,14 @@ pub fn facts(cover: &str, dump: &str, vcd: &str, overridden: &[String]) -> Resul
     }
     let map = |raw: &str| -> String { paths.get(raw).cloned().unwrap_or_else(|| raw.to_string()) };
     let is_entity = |raw: &str| paths.get(raw).and_then(|p| entities.get(p)) == Some(&true);
-    let blocks = dump_blocks(dump, &is_entity);
+    let blocks = dump_blocks_with_clauses(dump, &is_entity);
     // The VCD writes every name in lower case, extended identifiers too, so
     // objects whose paths differ only in the case of an extended identifier
     // share one VCD name and their bounds are unknown.
     let bounds = vcd_bounds(vcd);
     let lower = |raw: &str, name: &str| (raw.to_ascii_lowercase(), name.to_ascii_lowercase());
     let mut sharing: BTreeMap<(String, String), BTreeSet<(&str, &str)>> = BTreeMap::new();
-    for b in &blocks {
+    for (b, _) in &blocks {
         let names = b.ports.iter().map(|(n, _)| n).chain(&b.signals);
         for name in names {
             sharing
@@ -88,12 +108,17 @@ pub fn facts(cover: &str, dump: &str, vcd: &str, overridden: &[String]) -> Resul
             .cloned()
             .unwrap_or_else(|| UNKNOWN.to_string())
     };
-    for (i, b) in blocks.iter().enumerate() {
+    for (i, (b, clause)) in blocks.iter().enumerate() {
         let path = map(&b.raw);
         if b.instance {
             let known = if i == 0 { overridden } else { &[] };
             let raw = b.map_raw.as_deref();
-            for (name, value) in generics(&b.generics, &b.generic_map, raw, known) {
+            let entity = out
+                .get(Kind::Instance, &path, "")
+                .map(|v| v.split('(').next().unwrap_or(v).to_string());
+            let source = entity.and_then(|e| headers(&e));
+            let (declared, stand) = confirm(&b.generics, clause.as_deref(), source.as_deref());
+            for (name, value) in generics_from(&declared, stand, &b.generic_map, raw, known) {
                 out.add(Kind::Generic, &path, &name, &value);
             }
             for (name, mode) in &b.ports {
@@ -190,7 +215,19 @@ struct DumpBlock {
 /// bound to a component instance in a block of its own, named after the
 /// entity; that block takes the path of the component instance, which
 /// `is_entity` says the coverage database binds to a design entity.
+#[cfg(test)]
 fn dump_blocks(dump: &str, is_entity: &dyn Fn(&str) -> bool) -> Vec<DumpBlock> {
+    dump_blocks_with_clauses(dump, is_entity)
+        .into_iter()
+        .map(|(b, _)| b)
+        .collect()
+}
+
+/// [`dump_blocks`], each with the text inside its generic clause.
+fn dump_blocks_with_clauses(
+    dump: &str,
+    is_entity: &dyn Fn(&str) -> bool,
+) -> Vec<(DumpBlock, Option<String>)> {
     let lines: Vec<&str> = dump.lines().collect();
     let mut out = Vec::new();
     // (indent, raw path, design entity) of the open blocks.
@@ -234,6 +271,11 @@ fn dump_blocks(dump: &str, is_entity: &dyn Fn(&str) -> bool) -> Vec<DumpBlock> {
             i += 1;
         }
         let counts = map_counts(&items);
+        let generic_clause = items
+            .iter()
+            .filter(|i| !i.starts_with("generic map "))
+            .find_map(|i| clause(i.strip_prefix("generic ")?))
+            .map(|c| c.trim().to_string());
         for item in &items {
             header_item_counted(item, &mut block, counts);
         }
@@ -243,7 +285,7 @@ fn dump_blocks(dump: &str, is_entity: &dyn Fn(&str) -> bool) -> Vec<DumpBlock> {
             None => format!(":{}", fold(label)),
         };
         stack.push((indent, block.raw.clone(), block.instance));
-        out.push(block);
+        out.push((block, generic_clause));
     }
     out
 }
@@ -492,19 +534,23 @@ fn split_other_generics(chunk: &str, others_only: bool) -> (Option<&str>, usize)
 /// string unless [`positional_strings_fit`], or one of
 /// these marks elsewhere. NVC prints `"a"" b"` as `"a" b"` and `\a\\b\` as
 /// `\a\b\`, which can split in more than one way.
+#[cfg(test)]
 fn generics(
     declared: &[Generic],
     actuals: &[String],
     raw: Option<&str>,
     overridden: &[String],
 ) -> Vec<(String, String)> {
-    if !map_is_certain(declared, actuals, raw) {
-        return declared
-            .iter()
-            .filter(|g| !g.name.is_empty())
-            .map(|g| (g.name.clone(), UNKNOWN.to_string()))
-            .collect();
-    }
+    generics_with(declared, actuals, raw, overridden, false)
+}
+
+/// The values of `actuals` for the generics `declared`, the map being
+/// certain.
+fn read_actuals(
+    declared: &[Generic],
+    actuals: &[String],
+    overridden: &[String],
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (
         i,
@@ -552,9 +598,129 @@ fn generics(
     out
 }
 
+/// How the generics of a dumped block stand against the design's source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// The source gives no header of constants for the entity.
+    Absent,
+    /// A reading of the printed clause has the source's constants.
+    Confirmed,
+    /// No reading of the printed clause has the source's constants.
+    Contradicted,
+}
+
+/// The generics of a dumped block, and how the design's source stands to
+/// them. NVC prints a quotation mark inside a string undoubled, so a default
+/// can add or hide a generic in the printed clause. The generics are
+/// confirmed when one reading of the clause `clause` has exactly the
+/// constants of the entity's header in the source, `source`, by name and in
+/// order; they then take the type marks of the source. When no reading has
+/// them, the source's constants are returned, contradicted, and none of
+/// their values is read. Without a source the generics `dumped` stand.
+fn confirm(
+    dumped: &[Generic],
+    clause: Option<&str>,
+    source: Option<&[(String, String)]>,
+) -> (Vec<Generic>, Source) {
+    let Some(source) = source else {
+        return (dumped.to_vec(), Source::Absent);
+    };
+    // A block without a generic clause has no generics.
+    let readings = match clause {
+        Some(c) => [
+            generic_items(&split_top(c, ';')),
+            generic_items_split_at_every_separator(c),
+        ],
+        None => [Some(Vec::new()), None],
+    };
+    for reading in readings.into_iter().flatten() {
+        let same = reading.len() == source.len()
+            && reading.iter().zip(source).all(|(g, (n, _))| g.name == *n);
+        if same {
+            let confirmed = reading
+                .into_iter()
+                .zip(source)
+                .map(|(g, (_, mark))| Generic {
+                    mark: mark.clone(),
+                    ..g
+                })
+                .collect();
+            return (confirmed, Source::Confirmed);
+        }
+    }
+    let named = source
+        .iter()
+        .map(|(name, mark)| Generic {
+            name: name.clone(),
+            mark: mark.clone(),
+            default: None,
+        })
+        .collect();
+    (named, Source::Contradicted)
+}
+
+/// The generics of a dumped block, `(name, value)`, for the generics
+/// `declared` that the source stands to as `source` ([`confirm`]).
+fn generics_from(
+    declared: &[Generic],
+    source: Source,
+    actuals: &[String],
+    raw: Option<&str>,
+    overridden: &[String],
+) -> Vec<(String, String)> {
+    if source == Source::Contradicted {
+        return unknown(declared);
+    }
+    generics_with(
+        declared,
+        actuals,
+        raw,
+        overridden,
+        source == Source::Confirmed,
+    )
+}
+
+/// Every named generic of `declared`, its value unknown.
+fn unknown(declared: &[Generic]) -> Vec<(String, String)> {
+    declared
+        .iter()
+        .filter(|g| !g.name.is_empty())
+        .map(|g| (g.name.clone(), UNKNOWN.to_string()))
+        .collect()
+}
+
+/// [`generics`] for generics that the source confirms or not
+/// ([`confirm`]).
+fn generics_with(
+    declared: &[Generic],
+    actuals: &[String],
+    raw: Option<&str>,
+    overridden: &[String],
+    confirmed: bool,
+) -> Vec<(String, String)> {
+    if !map_is_certain_with(declared, actuals, raw, confirmed) {
+        return unknown(declared);
+    }
+    read_actuals(declared, actuals, overridden)
+}
+
 /// Whether the generic map `raw`, split into `actuals`, certainly gives one
-/// actual per generic of `declared`; see [`generics`].
+/// actual per generic of `declared`; see [`generics`]. Several strings are
+/// never certain here, as the generics are not confirmed by the source.
+#[cfg(test)]
 fn map_is_certain(declared: &[Generic], actuals: &[String], raw: Option<&str>) -> bool {
+    map_is_certain_with(declared, actuals, raw, false)
+}
+
+/// [`map_is_certain`] for `declared` generics that the source confirms or
+/// not. Only confirmed generics, whose number does not come from the dump,
+/// can make a map with several strings certain ([`positional_strings_fit`]).
+fn map_is_certain_with(
+    declared: &[Generic],
+    actuals: &[String],
+    raw: Option<&str>,
+    confirmed: bool,
+) -> bool {
     let Some(raw) = raw else {
         return actuals.is_empty();
     };
@@ -597,7 +763,8 @@ fn map_is_certain(declared: &[Generic], actuals: &[String], raw: Option<&str>) -
         .collect();
     let extended = values.iter().filter(|v| v.starts_with('\\')).count();
     let in_strings: usize = strings.iter().map(|s| s.matches('\\').count()).sum();
-    (strings.len() <= 1 || positional_strings_fit(declared, &values, named.is_empty()))
+    (strings.len() <= 1
+        || (confirmed && positional_strings_fit(declared, &values, named.is_empty())))
         && extended <= 1
         && raw.matches('"').count() == 2 * strings.len()
         && raw.matches('\\').count() == 2 * extended + in_strings
@@ -642,14 +809,23 @@ const NOT_NUMERIC: [&str; 7] = [
 /// Whether a positional map whose `values` hold several strings, each
 /// without a quotation mark inside, could be read in no other way. NVC
 /// prints one item per generic, `open` for one without an actual, so a
-/// string `"a"", ""b"` printed `"a", "b"` gives one item more than there
-/// are generics. As a second check, each item must fit its formal's type
+/// string `"a"", 1, ""b"` printed `"a", 1, "b"` gives two items more than
+/// there are generics, whose number comes from the source. No two strings may be
+/// neighbours. As a last check, each item must fit its formal's type
 /// mark: a string only a character array of STD or IEEE, a number only a
 /// type that is none of these and no other non-numeric scalar of STD or
 /// IEEE, and a character literal neither a character array nor a numeric
 /// type of STD.
 fn positional_strings_fit(declared: &[Generic], values: &[&str], positional: bool) -> bool {
     if !positional || values.len() != declared.len() {
+        return false;
+    }
+    // A string right before another, `"a", "b"`, could also be the one
+    // string `"a"", ""b"`, with a phantom item elsewhere in the map.
+    if values
+        .windows(2)
+        .any(|w| w[0].starts_with('"') && w[1].starts_with('"'))
+    {
         return false;
     }
     declared.iter().zip(values).all(|(g, v)| {
@@ -686,7 +862,7 @@ fn known_shape(text: &str) -> bool {
 }
 
 /// A generic declared in the header of a dumped block.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Generic {
     name: String,
     /// The type mark of its subtype indication, folded.
@@ -1201,29 +1377,40 @@ mod tests {
         assert!(!map_is_certain(&two, &map("1, 2"), None));
     }
 
-    /// Several strings in a positional map are certain when the count is
-    /// the number of generics and each fits its formal's type mark.
+    /// Several strings in a positional map are certain only for generics
+    /// the source confirms, when the count is the number of generics, no
+    /// two strings are neighbours and each item fits its formal's type mark.
     #[test]
     fn positional_maps_with_several_strings() {
+        let certain = |d: &[Generic], raw: &str| map_is_certain_with(d, &map(raw), Some(raw), true);
         let strings = declared(&[("s", "string"), ("t", "string")]);
-        let certain = |d: &[Generic], raw: &str| map_is_certain(d, &map(raw), Some(raw));
-        assert!(certain(&strings, "\"a\", \"b\""));
-        let three = declared(&[("s", "string"), ("t", "string"), ("n", "integer")]);
-        assert!(!certain(&three, "\"a\", \"b\""));
-        assert!(certain(&three, "\"a\", \"b\", 4"));
+        // `"a"", ""b"` also prints `"a", "b"`, a phantom item elsewhere
+        // making up the count.
+        assert!(!certain(&strings, "\"a\", \"b\""));
+        let three = declared(&[("s", "string"), ("n", "integer"), ("t", "string")]);
+        assert!(certain(&three, "\"a\", 4, \"b\""));
+        assert!(!map_is_certain(
+            &three,
+            &map("\"a\", 4, \"b\""),
+            Some("\"a\", 4, \"b\"")
+        ));
+        assert!(!certain(&three, "\"a\", 4"));
+        // `("a"", 4, ""b")` gives NVC's one item per formal, `open` filled.
+        assert!(!certain(&three, "\"a\", 4, \"b\", open, open"));
         // A string or a character against a formal that cannot take it.
-        assert!(!certain(&three, "\"a\", 4, \"b\""));
-        assert!(!certain(&three, "\"a\", \"b\", '4'"));
-        let user = declared(&[("s", "string"), ("w", "word_t")]);
-        assert!(!certain(&user, "\"a\", \"b\""));
-        let flag = declared(&[("s", "string"), ("t", "string"), ("f", "boolean")]);
-        assert!(!certain(&flag, "\"a\", \"b\", 1"));
-        assert!(certain(&flag, "\"a\", \"b\", TRUE"));
+        assert!(!certain(&three, "\"a\", \"b\", 4"));
+        assert!(!certain(&three, "\"a\", '4', \"b\""));
+        assert!(!certain(&three, "4, \"a\", \"b\""));
+        let user = declared(&[("s", "string"), ("n", "integer"), ("w", "word_t")]);
+        assert!(!certain(&user, "\"a\", 4, \"b\""));
+        let flag = declared(&[("s", "string"), ("f", "boolean"), ("t", "string")]);
+        assert!(!certain(&flag, "\"a\", 1, \"b\""));
+        assert!(certain(&flag, "\"a\", TRUE, \"b\""));
         // Named actuals may leave a formal out.
-        assert!(!certain(&strings, "s => \"a\", t => \"b\""));
+        assert!(!certain(&three, "s => \"a\", n => 4, t => \"b\""));
         // A quotation mark inside a string, a string inside an expression.
-        assert!(!certain(&three, "\"a\" b\", \"c\", 4"));
-        assert!(!certain(&three, "\"a\" & \"b\", \"c\", 4"));
+        assert!(!certain(&three, "\"a\" b\", 4, \"c\""));
+        assert!(!certain(&three, "\"a\" & \"b\", 4, \"c\""));
         // An actual of no known shape around a string pair.
         assert!(!certain(
             &declared(&[("s", "string"), ("n", "integer")]),
@@ -1266,12 +1453,209 @@ mod tests {
         );
         // `("a"", ""b", 5)` prints as five items for four generics.
         assert!(values(leaf[1]).iter().all(|(_, v)| v == "?"));
-        assert_eq!(
-            values(leaf[2]),
-            pairs(&[("s", "\"a\""), ("n", "5"), ("t", "\"c\""), ("u", "\"d\"")])
-        );
+        // Several strings, the generics unconfirmed.
+        assert!(values(leaf[2]).iter().all(|(_, v)| v == "?"));
         assert_eq!(values(leaf[3])[1], ("n".to_string(), "4".to_string()));
         assert_eq!(values(leaf[3])[3], ("u".to_string(), "\"w\"".to_string()));
+        // Confirmed by the source, `"c", "d"` are still neighbours.
+        let source = header(&[
+            ("s", "string"),
+            ("n", "integer"),
+            ("t", "string"),
+            ("u", "string"),
+        ]);
+        let blocks = dump_blocks_with_clauses(dump, &|_| false);
+        let confirmed = read_blocks(&blocks, Some(&source));
+        assert_eq!(confirmed[":t:u1"], values(leaf[0]));
+        assert!(confirmed[":t:u3"].iter().all(|(_, v)| v == "?"));
+    }
+
+    fn header(marks: &[(&str, &str)]) -> Vec<(String, String)> {
+        marks
+            .iter()
+            .map(|(n, m)| (n.to_string(), m.to_string()))
+            .collect()
+    }
+
+    /// The generics of each instance block, by raw path, against `source`.
+    fn read_blocks(
+        blocks: &[(DumpBlock, Option<String>)],
+        source: Option<&[(String, String)]>,
+    ) -> BTreeMap<String, Vec<(String, String)>> {
+        blocks
+            .iter()
+            .filter(|(b, _)| b.instance)
+            .map(|(b, clause)| {
+                let (declared, stand) = confirm(&b.generics, clause.as_deref(), source);
+                let raw = b.map_raw.as_deref();
+                (
+                    b.raw.clone(),
+                    generics_from(&declared, stand, &b.generic_map, raw, &[]),
+                )
+            })
+            .collect()
+    }
+
+    /// NVC 1.23.1's dump of `testdata/quotes.vhd`. A default of LEAF prints
+    /// a generic Z that the entity does not have, and the map item
+    /// `"p"", ""q"` prints as two. Neither gives a value, with or without
+    /// the source; with the source, Z is gone. A map with strings apart is
+    /// certain for confirmed generics only.
+    #[test]
+    fn quotation_marks_that_hide_or_add_generics() {
+        let dump = include_str!("testdata/quotes.nvc-dump.txt");
+        let blocks = dump_blocks_with_clauses(dump, &|_| false);
+        let leaf = header(&[("a", "string"), ("b", "string")]);
+        let leaf3 = header(&[("a", "string"), ("n", "integer"), ("b", "string")]);
+        let unconfirmed = read_blocks(&blocks, None);
+        // The root T and its four instances.
+        assert_eq!(unconfirmed.len(), 5);
+        for (path, generics) in &unconfirmed {
+            assert!(generics.iter().all(|(_, v)| v == "?"), "{path}");
+        }
+        let u1 = read_blocks(&blocks[..2], Some(&leaf));
+        assert_eq!(u1[":t:u1"], header(&[("a", "?"), ("b", "?")]));
+        // A clause the source contradicts gives no value, even from a map
+        // that splits one way.
+        let (declared, stand) = confirm(&blocks[1].0.generics, blocks[1].1.as_deref(), Some(&leaf));
+        assert_eq!(stand, Source::Contradicted);
+        // The root T has no generic clause, as its entity has no generics.
+        let (_, root) = confirm(&blocks[0].0.generics, blocks[0].1.as_deref(), Some(&[]));
+        assert_eq!(root, Source::Confirmed);
+        let map = ["1".to_string(), "2".to_string()];
+        let read = generics_from(&declared, stand, &map, Some("1, 2"), &[]);
+        assert_eq!(read, header(&[("a", "?"), ("b", "?")]));
+        let rest = read_blocks(&blocks[2..], Some(&leaf3));
+        assert_eq!(
+            rest[":t:u2"],
+            header(&[("a", "\"p\""), ("n", "1"), ("b", "\"q\"")])
+        );
+        // `("p"", 1, ""q", 2, "r")` and `("p"", 1, ""q", 2)`.
+        for path in [":t:u3", ":t:u4"] {
+            assert!(rest[path].iter().all(|(_, v)| v == "?"), "{path}");
+        }
+        // The same through the coverage database, by entity name.
+        let headers = |entity: &str| match entity {
+            "leaf" => Some(leaf.clone()),
+            "leaf3" => Some(leaf3.clone()),
+            _ => None,
+        };
+        let cover = include_str!("testdata/quotes.nvc-cover.xml");
+        let f = facts_with(cover, dump, "", &[], &headers).unwrap();
+        let get = |path: &str, name: &str| f.get(Kind::Generic, path, name).map(str::to_string);
+        assert_eq!(get(":t:u1", "a").as_deref(), Some("?"));
+        assert_eq!(get(":t:u1", "z"), None);
+        assert_eq!(get(":t:u2", "a").as_deref(), Some("\"p\""));
+        assert_eq!(get(":t:u2", "b").as_deref(), Some("\"q\""));
+        let f = facts(cover, dump, "", &[]).unwrap();
+        assert_eq!(f.get(Kind::Generic, ":t:u1", "z"), Some("?"));
+        assert_eq!(f.get(Kind::Generic, ":t:u2", "a"), Some("?"));
+    }
+
+    /// Generic clauses and positional maps built at random from strings
+    /// with doubled quotation marks, commas, semicolons, `constant`, `:=`
+    /// and parentheses, printed as NVC prints them, quotation marks
+    /// undoubled: every value read with the source is the true one, and no
+    /// generic is read that the entity lacks.
+    #[test]
+    fn printed_quotation_marks_never_give_a_wrong_value() {
+        // Pieces of a string's body as written, quotation marks doubled.
+        const PARTS: [&str; 14] = [
+            "a",
+            "\"\"",
+            ",",
+            ", ",
+            ";",
+            "; ",
+            " constant ",
+            ":=",
+            "(",
+            ")",
+            "1",
+            "\"\", \"\"",
+            "\"\"; constant Z : in STRING := \"\"",
+            "\"\"; constant Z : in INTEGER := 1; constant Y : in STRING := \"\"",
+        ];
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n
+        };
+        // A string literal as written, and as NVC prints it.
+        let string = |next: &mut dyn FnMut(usize) -> usize| {
+            let body: String = (0..next(4)).map(|_| PARTS[next(PARTS.len())]).collect();
+            let printed = format!("\"{}\"", body.replace("\"\"", "\""));
+            (format!("\"{body}\""), printed)
+        };
+        let (mut certain, mut strings_apart) = (0, 0);
+        for _ in 0..20_000 {
+            let count = 1 + next(4);
+            let mut source = Vec::new();
+            let mut clause = Vec::new();
+            // The value of each generic, as written, and as printed.
+            let mut truth = Vec::new();
+            let mut printed = Vec::new();
+            for i in 0..count {
+                let name = format!("g{i}");
+                let string_formal = next(2) == 0;
+                let mark = if string_formal { "string" } else { "integer" };
+                let constant = |n: &str, m: &str| format!("constant {n} : in {m}");
+                let mut decl = constant(&name.to_uppercase(), &mark.to_uppercase());
+                let default = match next(3) {
+                    0 => None,
+                    _ if string_formal => Some(string(&mut next)),
+                    _ => Some(("3".to_string(), "3".to_string())),
+                };
+                if let Some((_, shown)) = &default {
+                    decl.push_str(&format!(" := {shown}"));
+                }
+                clause.push(decl);
+                let actual = match next(4) {
+                    0 => None,
+                    _ if string_formal => Some(string(&mut next)),
+                    _ => {
+                        let n = next(100).to_string();
+                        Some((n.clone(), n))
+                    }
+                };
+                let (value, shown) = match (actual, &default) {
+                    (Some((v, s)), _) => (facts::value(&v), s),
+                    (None, Some((v, _))) => (facts::value(v), "open".to_string()),
+                    (None, None) => (UNKNOWN.to_string(), "open".to_string()),
+                };
+                truth.push(value);
+                printed.push(shown);
+                source.push((name, mark.to_string()));
+            }
+            let (clause, raw) = (clause.join("; "), printed.join(", "));
+            let dump = format!(
+                "  T: block is\n  begin\n    U: block is\n      generic ( {clause} );\n      \
+                 generic map ({raw});\n      -- Instance WORK.T.U\n    begin\n    end block;\n  \
+                 end block;\n"
+            );
+            let blocks = dump_blocks_with_clauses(&dump, &|_| false);
+            let read = read_blocks(&blocks, Some(&source));
+            let got = &read[":t:u"];
+            let names: Vec<&String> = got.iter().map(|(n, _)| n).collect();
+            let expected: Vec<&String> = source.iter().map(|(n, _)| n).collect();
+            assert_eq!(names, expected, "{dump}");
+            let strings = printed.iter().filter(|p| p.starts_with('"')).count();
+            for ((name, value), true_value) in got.iter().zip(&truth) {
+                if value != UNKNOWN {
+                    certain += 1;
+                    strings_apart += usize::from(strings > 1);
+                    assert_eq!(value, true_value, "{name} in {dump}");
+                }
+            }
+        }
+        // The generator reaches certain values, some in maps of several
+        // strings.
+        assert!(
+            certain > 1000 && strings_apart > 100,
+            "{certain} {strings_apart}"
+        );
     }
 
     /// The map's count chooses the reading of a clause: a default printed

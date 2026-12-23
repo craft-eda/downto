@@ -30,7 +30,9 @@
 //! An element whose image is not a character literal, such as `NUL`, makes
 //! the value `?`. The values of other composite types and of reals have no
 //! exact string representation, so they are not reported.
-use crate::tool_facts::facts::{find_outside, fold, parenthesised, split_top, value};
+use crate::tool_facts::facts::{
+    find_outside, fold, parenthesised_source, split_source, split_top, value,
+};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -249,8 +251,8 @@ pub fn header(entity: &str) -> Option<Header> {
         if !entity[end..open].trim().is_empty() {
             return None;
         }
-        let (inner, after) = parenthesised(entity, open)?;
-        let items = split_top(inner, ';')
+        let (inner, after) = parenthesised_source(entity, open)?;
+        let items = split_source(inner, ';')
             .into_iter()
             .filter(|i| !i.is_empty())
             .map(item)

@@ -524,7 +524,7 @@ VALUE is one of the following:
 - `?` for a real, which neither tool prints exactly;
 - `?` for a string with a quotation mark inside, which both tools print undoubled;
 - `?` for a negative number without a unit from NVC, unless the generic is of type INTEGER, because NVC prints negative physical values without their unit;
-- `?` for every generic of an NVC instance whose printed generic map does not split in only one way, because NVC prints doubled quotation marks in strings and doubled backslashes in extended identifiers undoubled. NVC prints one map item per generic. So a positional map with several strings, none holding a quotation mark, splits one way when it has one item per generic and each item fits its formal's type mark ([0046](decisions/0046-conformance-run.md)). The generic and port clauses of NVC's dump are split outside strings, unless a string would then run to the end of the clause;
+- `?` for every generic of an NVC instance whose printed generic map does not split in only one way, because NVC prints doubled quotation marks in strings and doubled backslashes in extended identifiers undoubled. A map with several strings splits one way only against the generics that the entity declares in the design's own source, under the conditions of [0046](decisions/0046-conformance-run.md);
 - `?` for any other composite value.
 
 BOUNDS is one of the following:

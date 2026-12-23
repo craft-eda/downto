@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<scope name="WORK">
+  <scope name="T" block_name="T-A" file="quotes.vhd" line="15">
+    <scope name="U1" block_name="LEAF-A" line="17">
+    </scope>
+    <scope name="U2" block_name="LEAF3-A" line="18">
+    </scope>
+    <scope name="U3" block_name="LEAF3-A" line="19">
+    </scope>
+    <scope name="U4" block_name="LEAF3-A" line="20">
+    </scope>
+  </scope>
+</scope>

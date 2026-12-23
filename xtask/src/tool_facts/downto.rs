@@ -6,8 +6,9 @@
 //! architecture takes the one that comes last in that order (LRM 7.3.3).
 //! downto prints `pending PATH KIND` for a construct it does not elaborate:
 //! a configuration instance or root, or a generate statement whose range,
-//! condition or expression has no known value. Those paths are returned apart, and every fact of a tool at or
-//! under one of them is left out of the comparison and counted as pending.
+//! condition or expression has no known value. Those paths are returned
+//! apart, and every fact of a tool at or under one of them is left out of
+//! the comparison and counted as pending.
 use super::facts::{Facts, Kind, find_outside};
 use crate::conform::wrapper::strip_comments;
 use downto::SourceId;
