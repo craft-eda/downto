@@ -316,6 +316,18 @@ pub(crate) struct Ev<'a> {
     /// The instances of generic packages and subprograms met, and the one
     /// the code being evaluated belongs to.
     pub(crate) inst: super::instance::Scopes,
+    /// The external names met while evaluating, by arena, each with the
+    /// place it was met at, for elaboration to bind (LRM 8.7).
+    pub(super) externals: Vec<(Arena, ExprId, u32)>,
+    /// The place in the order of elaboration that elaboration gives what
+    /// is evaluated next: the generic or port of a header being elaborated,
+    /// or 0.
+    pub(crate) place: u32,
+    /// The aliases of external names that elaboration watches, shared by
+    /// the evaluators of one query, and the reads of them met: the alias,
+    /// the name that reads it, and the place.
+    pub(super) watch: Option<Rc<std::cell::RefCell<crate::base::FastSet<DeclKey>>>>,
+    pub(super) alias_reads: Vec<(DeclKey, Arena, ExprId, u32)>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -358,6 +370,10 @@ impl<'a> Ev<'a> {
             shape: false,
             inst: super::instance::Scopes::default(),
             shared: None,
+            externals: Vec::new(),
+            place: 0,
+            watch: None,
+            alias_reads: Vec::new(),
         }
     }
 
@@ -395,6 +411,11 @@ impl<'a> Ev<'a> {
         r
     }
 
+    /// Evaluate `f` with the expressions of `arena`.
+    pub(crate) fn in_arena<T>(&mut self, arena: Arena, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.within(arena, f)
+    }
+
     /// An evaluator that computes the arena's declarations on demand.
     pub(super) fn lazy(db: &'a dyn Db, project: Project, arena: Arena) -> Self {
         let n = arena_parts(db, arena).tree().decls.len();
@@ -430,7 +451,7 @@ impl<'a> Ev<'a> {
     }
 
     pub(super) fn fact(&self, e: ExprId) -> Option<&Typed> {
-        match self.cx.infer.facts.get(e.0 as usize) {
+        match self.cx.infer.fact(e) {
             Some(Fact::Typed(t)) => Some(t),
             _ => None,
         }
@@ -446,7 +467,7 @@ impl<'a> Ev<'a> {
     }
 
     pub(super) fn untyped(&self, e: ExprId) -> Stop {
-        match self.cx.infer.facts.get(e.0 as usize) {
+        match self.cx.infer.fact(e) {
             Some(Fact::Error) => Stop::Failed,
             _ => Stop::NotStatic(Why::Typing),
         }
@@ -525,6 +546,18 @@ impl<'a> Ev<'a> {
         match r {
             Ok(v) => Ok(v),
             Err(f) => self.fail(e, f),
+        }
+    }
+
+    /// Note that name `e` reads `k`, when `k` is an alias of an external
+    /// name that elaboration watches.
+    pub(super) fn note_alias(&mut self, k: &DeclKey, e: ExprId) {
+        if let Some(w) = &self.watch
+            && !w.borrow().is_empty()
+            && w.borrow().contains(k)
+        {
+            self.alias_reads
+                .push((k.clone(), self.cx.arena, e, self.place));
         }
     }
 
@@ -779,6 +812,9 @@ impl<'a> Ev<'a> {
                 },
                 None => Ok(None),
             },
+            // The view of the object an external constant name denotes
+            // (LRM 8.7).
+            Expr::External { .. } => self.object_sub(e, true),
             _ => Ok(None),
         }
     }
@@ -1394,7 +1430,7 @@ impl<'a> Ev<'a> {
         // The typing and the expression are read through a handle of the
         // context, so neither is copied.
         let cx = self.cx.clone();
-        let Some(Fact::Typed(t)) = cx.infer.facts.get(e.0 as usize) else {
+        let Some(Fact::Typed(t)) = cx.infer.fact(e) else {
             return Err(self.untyped(e));
         };
         let v = self.value(&cx, e, t, hint)?;
@@ -1436,7 +1472,7 @@ impl<'a> Ev<'a> {
             }
             Expr::Aggregate(list) => self.aggregate(e, list, &t.ty, hint),
             Expr::Allocator(x) => self.allocator(e, *x, &t.ty),
-            Expr::External { .. } => Err(Stop::NotStatic(Why::Object)),
+            Expr::External { subtype, .. } => self.external_value(e, *subtype),
             Expr::Missing => Err(Stop::Failed),
             _ => Err(Stop::NotStatic(Why::Unsupported)),
         }
@@ -1609,6 +1645,7 @@ impl<'a> Ev<'a> {
         let Some(k) = self.decl_of(e) else {
             return Err(Stop::NotStatic(Why::Typing));
         };
+        self.note_alias(&k, e);
         match self.decl_val(&k) {
             DeclVal::Unit(u) => {
                 if let DeclTy::Unit(ut) = ty::decl_type(self.db, self.project, &k) {
@@ -2565,6 +2602,7 @@ impl<'a> Ev<'a> {
                 let Some(k) = self.decl_of(p) else {
                     return Err(Stop::NotStatic(Why::Attribute));
                 };
+                self.note_alias(&k, p);
                 match self.decl_val(&k) {
                     DeclVal::Subtype(s) => s,
                     DeclVal::Constant(c) => c.map(|c| {
@@ -2577,6 +2615,11 @@ impl<'a> Ev<'a> {
                 }
             }
             Expr::Attribute { .. } => self.mark(p),
+            // The object an external name denotes, bound by elaboration
+            // (LRM 8.7).
+            Expr::External { .. } => self
+                .object_sub(p, true)?
+                .ok_or(Stop::NotStatic(Why::Attribute)),
             _ => Err(Stop::NotStatic(Why::Attribute)),
         }
     }

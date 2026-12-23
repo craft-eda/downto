@@ -163,6 +163,7 @@ impl Default for Database {
                 .ingredient::<crate::infer::infer_arena_query>()
                 .ingredient::<crate::infer::alias_targets_query>()
                 .ingredient::<crate::infer::alias_query>()
+                .ingredient::<crate::infer::alias_res_query>()
                 .ingredient::<crate::infer::procedure_body_query>()
                 .ingredient::<crate::infer::procedure_bodies_query>()
                 .ingredient::<crate::infer::effects_query>()
@@ -182,10 +183,16 @@ impl Default for Database {
                 .ingredient::<crate::eval::instance_values_query>()
                 .ingredient::<crate::eval::generated_processes_query>()
                 .ingredient::<crate::eval::arena_names_query>()
+                .ingredient::<crate::eval::arena_externals_query>()
+                .ingredient::<crate::eval::project_externals_query>()
                 .ingredient::<crate::elab::elab_block_query>()
                 .ingredient::<crate::elab::configuration_rejected_query>()
                 .ingredient::<crate::elab::shapes_query>()
                 .ingredient::<crate::elab::process_shape_query>()
+                .ingredient::<crate::elab::external_sites_query>()
+                .ingredient::<crate::elab::external_packages_query>()
+                .ingredient::<crate::elab::unit_packages_query>()
+                .ingredient::<crate::elab::package_bodies_query>()
                 .build(),
             executions: Arc::default(),
             steps: Arc::default(),

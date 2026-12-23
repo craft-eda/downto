@@ -45,6 +45,7 @@ pub use staticness::stat_decl_lit_query;
 pub use strict::strict_static_query;
 
 pub use effects::{call_rules_query, effects_query, procedure_bodies_query, procedure_body_query};
+pub(crate) use engine::children as expr_children;
 #[cfg(test)]
 pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
@@ -56,8 +57,8 @@ pub(crate) use staticness::{Classes, Static as StaticClass};
 #[cfg(test)]
 pub(crate) use staticness::{Static, arena_static};
 pub use staticness::{report as static_report, stat_cycles_query, stat_decl_query, stat_res_query};
-pub use stmt::alias_query;
-pub(crate) use stmt::{Denotes, ObjClass, Origin, decl_denotes};
+pub(crate) use stmt::{Denotes, ObjClass, Origin, decl_denotes, external as external_denotes};
+pub use stmt::{alias_query, alias_res_query};
 
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, ExprId};

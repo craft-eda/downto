@@ -2426,8 +2426,23 @@ impl<'a> Engine<'a> {
             }
             Expr::Attribute { .. } => self.attr_check(e, e, &[], want),
             Expr::Apply { prefix, args } => self.apply(e, prefix, &args, want),
-            Expr::External { subtype, .. } => match self.mark(subtype) {
-                Some(t) => self.leaf(e, t, want),
+            Expr::External { subtype, path, .. } => match self.mark(subtype) {
+                Some(t) => {
+                    // The index of a generate statement's pathname element
+                    // is a complete context of its own (LRM 8.7, 12.5).
+                    for i in path.segments.iter().filter_map(|s| s.index) {
+                        self.check(i, &Want::Unknown);
+                    }
+                    // The constraint of the subtype indication, which
+                    // elaboration evaluates to view the object (LRM 8.7).
+                    if let Expr::Subtype(si) = self.expr(subtype)
+                        && let Some(c) = &si.constraint
+                    {
+                        self.constraint(c, Some(t.clone()));
+                    }
+                    self.keep_external_facts(e);
+                    self.leaf(e, t, want)
+                }
                 None => {
                     self.set_fact(e, Fact::Deferred(Deferral::External));
                     None
@@ -3560,8 +3575,63 @@ impl<'a> Engine<'a> {
     }
 }
 
+/// The expressions of constraint `c` that are not within one another.
+pub(crate) fn constraint_exprs(c: &crate::hir::Constraint, out: &mut Vec<ExprId>) {
+    match c {
+        crate::hir::Constraint::Range(r) => out.push(*r),
+        crate::hir::Constraint::Array { index, element } => {
+            out.extend(index.iter().flatten().copied());
+            if let Some(el) = element {
+                constraint_exprs(el, out);
+            }
+        }
+        crate::hir::Constraint::Record(fields) => {
+            for c in fields.iter().filter_map(|(_, c)| c.as_ref()) {
+                constraint_exprs(c, out);
+            }
+        }
+    }
+}
+
+impl Engine<'_> {
+    /// Move the typing of the indices and the constraint of external name
+    /// `e` to [`Inferred::external_facts`].
+    fn keep_external_facts(&mut self, e: ExprId) {
+        let Expr::External { subtype, path, .. } = self.expr(e) else {
+            return;
+        };
+        let mut todo: Vec<ExprId> = path.segments.iter().filter_map(|s| s.index).collect();
+        if let Expr::Subtype(si) = self.expr(subtype)
+            && let Some(c) = &si.constraint
+        {
+            constraint_exprs(c, &mut todo);
+        }
+        while let Some(x) = todo.pop() {
+            let x_expr = self.expr(x);
+            if let Expr::Subtype(si) = &x_expr
+                && let Some(c) = &si.constraint
+            {
+                constraint_exprs(c, &mut todo);
+            }
+            children(&x_expr, &mut todo);
+            let Some(slot) = self.out.facts.get_mut(x.0 as usize) else {
+                continue;
+            };
+            let f = std::mem::replace(slot, Fact::None);
+            if matches!(f, Fact::None) {
+                continue;
+            }
+            let v = &mut self.out.external_facts;
+            match v.binary_search_by_key(&x, |y| y.0) {
+                Ok(i) => v[i].1 = f,
+                Err(i) => v.insert(i, (x, f)),
+            }
+        }
+    }
+}
+
 /// The direct children of an expression, in reverse source order.
-pub(super) fn children(e: &Expr, out: &mut Vec<ExprId>) {
+pub(crate) fn children(e: &Expr, out: &mut Vec<ExprId>) {
     match e {
         Expr::Missing | Expr::Literal(_) | Expr::Name(_) | Expr::Subtype(_) => {}
         Expr::Physical { unit, .. } => out.push(*unit),

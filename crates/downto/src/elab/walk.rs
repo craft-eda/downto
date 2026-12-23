@@ -36,6 +36,14 @@ pub(super) struct Walk<'a> {
     withheld: usize,
     first_withheld: Option<ElabIssue>,
     first_withheld_path: String,
+    /// What the external names of each instance were bound to, by path,
+    /// from the walk before (LRM 8.7).
+    pub(super) inputs: FastMap<Arc<str>, Arc<super::external::ExtIn>>,
+    /// The object aliases of signals that library packages declare.
+    pub(super) lib_aliases: Arc<[super::external::LibraryAlias]>,
+    /// Every region of the hierarchy by path, for binding external names.
+    pub(super) index: super::external::Index,
+    root_name: Option<Name>,
 }
 
 /// The most reports of the limits on depth and instances (DT0434, DT0435)
@@ -67,6 +75,10 @@ struct Visit {
     /// The declared signals each port of the instance is associated with,
     /// through the ports of the instances above it, by port name.
     up: Rc<Ups>,
+    /// Its place in the order of elaboration of the hierarchy.
+    key: Vec<u32>,
+    /// The external names of its header, which the instance above bound.
+    externals: Vec<super::external::ExtLine>,
 }
 
 /// The declared signals the ports of an instance are associated with.
@@ -89,6 +101,7 @@ struct InstCx<'b> {
     path: &'b str,
     roots: &'b [super::drivers::Root],
     up: &'b Ups,
+    key: &'b [u32],
 }
 
 impl InstCx<'_> {
@@ -172,6 +185,10 @@ impl<'a> Walk<'a> {
             withheld: 0,
             first_withheld: None,
             first_withheld_path: String::new(),
+            inputs: FastMap::default(),
+            lib_aliases: Arc::from(Vec::new()),
+            index: super::external::Index::new(!*crate::eval::project_externals_query(db, project)),
+            root_name: None,
         }
     }
 
@@ -239,11 +256,24 @@ impl<'a> Walk<'a> {
             .map_or_else(|| "?".to_owned(), |n| segment(&n));
         let mut cxs = Contexts::default();
         let mut issues = Vec::new();
+        // The external names of the root's generic and port clauses, bound
+        // as the walk bound them (LRM 8.7).
+        let path = format!(":{}", segment(&id.primary));
+        let mut env = Env::default();
+        if let Some(i) = self.inputs.get(path.as_str()) {
+            let map: crate::eval::ExtMap = i
+                .binds
+                .iter()
+                .filter(|(r, ..)| r.is_empty())
+                .map(|(_, a, e, b)| ((*a, *e), b.clone()))
+                .collect();
+            env.ext = Some(Rc::new(map));
+        }
         let mut ev = Ev::elaborating(
             self.db,
             self.project,
             Arena::Unit(entity),
-            Rc::new(Env::default()),
+            Rc::new(env),
             &mut cxs,
         );
         let h = header::elaborate(
@@ -262,8 +292,11 @@ impl<'a> Walk<'a> {
             ports: Arc::from(h.ports),
             config,
             place: None,
+            ext: None,
+            nested: false,
+            met: Arc::from(ev.take_externals()),
         };
-        let path = format!(":{}", segment(&id.primary));
+        self.root_name = Some(id.primary.clone());
         self.issues(&path, &issues);
         self.visit(Visit {
             header,
@@ -279,6 +312,8 @@ impl<'a> Walk<'a> {
             note,
             faulty: false,
             up: Rc::default(),
+            key: Vec::new(),
+            externals: Vec::new(),
         });
         Ok(())
     }
@@ -370,14 +405,46 @@ impl<'a> Walk<'a> {
             };
             self.metrics.instances += 1;
             self.shared.clear();
+            let mut header = v.header.clone();
+            if let Some(i) = self.inputs.get(v.path.as_str()) {
+                // A value an instance visited before this one settled in
+                // this walk reaches this one in this walk.
+                let i = match self.index.refresh(i) {
+                    Some(fresh) => {
+                        self.inputs
+                            .insert(Arc::from(v.path.as_str()), fresh.clone());
+                        fresh
+                    }
+                    None => i.clone(),
+                };
+                header.ext = Some(i);
+            }
+            // The aliases library packages declare, which any unit may name.
+            if !self.lib_aliases.is_empty() {
+                let mut e = header.ext.as_deref().cloned().unwrap_or_default();
+                e.aliases = self.lib_aliases.clone();
+                header.ext = Some(Arc::new(e));
+            }
             let b: Arc<Block> = elab_block_query(
                 self.db,
                 self.project,
-                v.header.clone(),
+                header,
                 self.req.arch_default,
                 self.req.max_instances,
             );
             self.instance(&v, &b);
+            let root = if v.key.is_empty() {
+                self.root_name.clone()
+            } else {
+                None
+            };
+            self.index.instance(
+                &v.path,
+                v.key.clone(),
+                b.clone(),
+                root,
+                vec![v.header.entity, v.header.arch],
+            );
             // An instance whose generic has no value, after an error
             // reported for it, elaborates nothing beneath it: whatever
             // depends on that value would only repeat the error.
@@ -387,6 +454,7 @@ impl<'a> Walk<'a> {
                 .iter()
                 .any(|(_, g)| matches!(g, Generic::Value(Err(Stop::Failed))));
             if failed && (!b.region.children.is_empty() || !b.region.processes.is_empty()) {
+                self.index.gone(&v.path);
                 self.lines.push(Line {
                     depth: v.depth + 1,
                     text: "statements: not elaborated, a generic has no value".to_owned(),
@@ -398,6 +466,7 @@ impl<'a> Walk<'a> {
             // beneath it would only repeat that error or, in a recursive
             // design, never end.
             if v.faulty && (!b.region.children.is_empty() || !b.region.processes.is_empty()) {
+                self.index.gone(&v.path);
                 self.lines.push(Line {
                     depth: v.depth + 1,
                     text: "statements: not elaborated, its association has an error".to_owned(),
@@ -410,6 +479,7 @@ impl<'a> Walk<'a> {
                 path: &v.path,
                 roots: &b.roots,
                 up: &v.up,
+                key: &v.key,
             };
             self.children(
                 &b.region,
@@ -465,6 +535,34 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// The external names of a block, each with the path of its object
+    /// (LRM 8.7).
+    fn externals(&mut self, r: &Region, path: &str, depth: usize, out: &mut Vec<Work>) {
+        self.external_lines(&r.externals, path, depth, out);
+    }
+
+    fn external_lines(
+        &mut self,
+        lines: &[super::external::ExtLine],
+        path: &str,
+        depth: usize,
+        out: &mut Vec<Work>,
+    ) {
+        for x in lines {
+            self.metrics.externals += 1;
+            if x.target.is_some() {
+                self.metrics.bound_externals += 1;
+            }
+            let target = x.target.as_deref().unwrap_or("?");
+            out.push(Work::Line(
+                depth,
+                format!("external {} {} : {} -> {target}", x.class, x.path, x.view),
+            ));
+            self.facts
+                .push(format!("external {path} {} {} {target}", x.class, x.path));
+        }
+    }
+
     /// The children of the block at `path`, whose lines are at `depth`, in
     /// an instance at depth `level` below the root: their lines and
     /// facts, and the instances to visit, in order, appended to `out`.
@@ -503,13 +601,29 @@ impl<'a> Walk<'a> {
                             ),
                             &cpath,
                         );
+                        self.index.kid(path, &c.label, super::external::Kid::Gone);
                         out.push(Work::Line(depth, format!("{label}: not elaborated")));
                         continue;
                     }
                     if !self.admit(carena, c.at, "instance", &cpath) {
+                        self.index.kid(path, &c.label, super::external::Kid::Gone);
                         out.push(Work::Line(depth, format!("{label}: not elaborated")));
                         continue;
                     }
+                    self.index.kid(
+                        path,
+                        &c.label,
+                        super::external::Kid::Region(Arc::from(cpath.as_str())),
+                    );
+                    // The place of the instance in the order of elaboration, for
+                    // binding external names.
+                    let key = if self.index.off {
+                        Vec::new()
+                    } else {
+                        let mut key = inst.key.to_vec();
+                        key.push(c.tick);
+                        key
+                    };
                     let unit = format!(
                         "{}.{}({})",
                         segment(library),
@@ -532,11 +646,15 @@ impl<'a> Walk<'a> {
                         note,
                         faulty: c.issues.iter().any(|i| i.severity == Severity::Error),
                         up: Rc::new(child_up(inst, header, &c.up)),
+                        key,
+                        externals: c.externals.clone(),
                     })));
                 }
                 ChildKind::Unbound { component } => {
                     // An unbound instance has no block (LRM 14.5.4).
                     self.metrics.unbound += 1;
+                    self.index
+                        .kid(path, &c.label, super::external::Kid::Unbound);
                     self.facts.push(format!("instance {cpath} unbound"));
                     out.push(Work::Line(
                         depth,
@@ -545,14 +663,27 @@ impl<'a> Walk<'a> {
                 }
                 ChildKind::Block(inner) => {
                     if !self.admit(carena, c.at, "block", &cpath) {
+                        self.index.kid(path, &c.label, super::external::Kid::Gone);
                         out.push(Work::Line(depth, format!("{label}: not elaborated")));
                         continue;
                     }
+                    self.index.kid(
+                        path,
+                        &c.label,
+                        super::external::Kid::Region(Arc::from(cpath.as_str())),
+                    );
+                    self.index.region(&cpath);
                     out.push(Work::Line(depth, format!("{label}: block")));
                     self.issues(&cpath, &inner.issues);
                     self.block(inner, &cpath, depth + 1, level, carena, inst, out);
                 }
-                ChildKind::Generate { what, blocks } => {
+                ChildKind::Generate {
+                    what,
+                    blocks,
+                    param,
+                } => {
+                    let mut fors = FastMap::default();
+                    let mut alt = None;
                     if blocks.is_empty() {
                         out.push(Work::Line(
                             depth,
@@ -570,6 +701,15 @@ impl<'a> Walk<'a> {
                             Some(i) => format!("{label}({i})"),
                             None => label.clone(),
                         };
+                        if !self.index.off {
+                            match g.value {
+                                Some(v) => {
+                                    fors.insert(v, Arc::<str>::from(gpath.as_str()));
+                                }
+                                None => alt = Some(Arc::<str>::from(gpath.as_str())),
+                            }
+                        }
+                        self.index.region(&gpath);
                         if !self.admit(carena, c.at, "generated block", &gpath) {
                             out.push(Work::Line(depth, format!("{shown}: not elaborated")));
                             break;
@@ -601,15 +741,29 @@ impl<'a> Walk<'a> {
                         self.block(&g.region, &gpath, depth + 1, level, carena, inst, out);
                     }
                     self.shared.insert(key, seen);
+                    if !self.index.off {
+                        let kid = if param.is_some() {
+                            super::external::Kid::For {
+                                param: param.clone(),
+                                blocks: fors,
+                            }
+                        } else {
+                            super::external::Kid::Alt(alt)
+                        };
+                        self.index.kid(path, &c.label, kid);
+                    }
                 }
                 ChildKind::Pending(kind) => {
+                    self.index.kid(path, &c.label, super::external::Kid::Gone);
                     self.pending(&cpath, kind);
                     out.push(Work::Line(depth, format!("{label}: pending {kind}")));
                 }
                 ChildKind::Stopped(why) => {
+                    self.index.kid(path, &c.label, super::external::Kid::Gone);
                     out.push(Work::Line(depth, format!("{label}: not elaborated, {why}")));
                 }
                 ChildKind::Failed => {
+                    self.index.kid(path, &c.label, super::external::Kid::Gone);
                     out.push(Work::Line(depth, format!("{label}: not elaborated")));
                 }
             }
@@ -700,6 +854,19 @@ impl<'a> Walk<'a> {
                     }
                 }
             }
+            for (t, part) in &p.remote {
+                self.metrics.drivers += 1;
+                out.push(Work::Line(depth + 1, format!("drives {t}{part}")));
+                if let Some((region, name)) = t.rsplit_once(':') {
+                    let part = if part.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {part}")
+                    };
+                    self.facts
+                        .push(format!("driver {region} {name} {ppath}{part}"));
+                }
+            }
         }
     }
 
@@ -719,6 +886,7 @@ impl<'a> Walk<'a> {
         self.metrics.blocks += 1;
         self.facts.push(format!("scope {path}"));
         self.items(r, path, depth, out);
+        self.externals(r, path, depth, out);
         self.children(r, path, depth, level, carena, inst, out);
     }
 
@@ -744,10 +912,20 @@ impl<'a> Walk<'a> {
         self.metrics.unknown_generics += b.unknown_generics;
         let mut out = Vec::new();
         self.items(&b.region, path, v.depth + 1, &mut out);
+        self.external_lines(&v.externals, path, v.depth + 1, &mut out);
+        self.externals(&b.region, path, v.depth + 1, &mut out);
         for w in out {
             if let Work::Line(depth, text) = w {
                 self.lines.push(Line { depth, text });
             }
+        }
+    }
+
+    /// Report the faults of binding external names, each with the path
+    /// of the instance of the name.
+    pub(super) fn external_issues(&mut self, issues: Vec<(String, ElabIssue)>) {
+        for (path, i) in issues {
+            self.issues(&path, &[i]);
         }
     }
 

@@ -34,6 +34,79 @@ pub(crate) struct Env {
     /// a block nested in another shares its environment instead of
     /// copying it.
     pub(crate) parent: Option<Rc<Env>>,
+    /// What elaboration bound the external names of this block, and of
+    /// the blocks around it, to (LRM 8.7), by arena and expression.
+    pub(crate) ext: Option<Rc<ExtMap>>,
+    /// The objects of the instance, and of the instances below it, that
+    /// elaboration has reached so far: an external name bound to one of
+    /// them reads it here, in the order of elaboration (LRM 14.2).
+    pub(crate) local: Option<Rc<dyn LocalObjects>>,
+}
+
+/// The objects of an instance and of those below it, as elaboration
+/// reaches them.
+pub(crate) trait LocalObjects: std::fmt::Debug {
+    /// What the object `local` names is bound to, once it is elaborated.
+    fn object(&self, db: &dyn Db, local: &Local) -> Option<ExtWhat>;
+}
+
+/// An object of the instance being elaborated or of an instance below it:
+/// the instances to descend through, each by its path relative to the one
+/// before, from the instance being elaborated, then the region of the
+/// object in the last and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Local {
+    pub hops: Vec<std::sync::Arc<str>>,
+    pub rel: std::sync::Arc<str>,
+    pub name: crate::base::Name,
+}
+
+/// What elaboration bound one external name to in the design hierarchy
+/// (LRM 8.7): the path of the object, when it was found, and what
+/// evaluation can read of it.
+impl Env {
+    /// What the external name `e` of `arena` is bound to, here or in an
+    /// enclosing block.
+    pub(crate) fn external(&self, arena: Arena, e: ExprId) -> Option<&ExtBind> {
+        let mut env = self;
+        for _ in 0..4096 {
+            if let Some(b) = env.ext.as_ref().and_then(|m| m.get(&(arena, e))) {
+                return Some(b);
+            }
+            env = env.parent.as_deref()?;
+        }
+        None
+    }
+}
+
+/// The bindings of external names, by arena and expression.
+pub(crate) type ExtMap = FastMap<(Arena, ExprId), ExtBind>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ExtBind {
+    /// The path of the object, `:root:label:name`.
+    pub target: Option<std::sync::Arc<str>>,
+    pub what: ExtWhat,
+    /// The object, when it is in the instance that reads it or below it:
+    /// read there as elaboration reaches it.
+    pub local: Option<std::sync::Arc<Local>>,
+    /// Whether a read of the name during elaboration comes before its
+    /// object (LRM 14.2), so that it has no value.
+    pub late: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ExtWhat {
+    /// A constant with its value, of the subtype of the object.
+    Constant(super::Const),
+    /// A signal, a variable or a constant whose value is not known: the
+    /// subtype of the object, and the declaration that declares it.
+    Object { sub: Sub, key: DeclKey },
+    /// A constant of a package, or of a package instance, whose value the
+    /// evaluator computes as for its name.
+    Decl(DeclKey),
+    /// No object: a fault reported for the name, or one not bound.
+    None(Stop),
 }
 
 impl Env {
@@ -42,6 +115,17 @@ impl Env {
         Self {
             parent: Some(parent),
             ..Self::default()
+        }
+    }
+
+    /// The objects elaboration has reached, here or in an enclosing block.
+    pub(crate) fn local_objects(&self) -> Option<&Rc<dyn LocalObjects>> {
+        let mut env = self;
+        loop {
+            if let Some(l) = &env.local {
+                return Some(l);
+            }
+            env = env.parent.as_deref()?;
         }
     }
 
@@ -114,12 +198,31 @@ pub(crate) fn fill(view: &Sub, object: &Sub) -> Sub {
     }
 }
 
+/// Whether a static value stopped at an object or an alias, which may be
+/// an external name or an alias of one (LRM 8.7).
+pub(crate) fn waits_for_object(v: &DeclVal) -> bool {
+    let object = |s: &Stop| matches!(s, Stop::NotStatic(Why::Object | Why::Alias));
+    match v {
+        DeclVal::Constant(Err(s))
+        | DeclVal::Subtype(Err(s))
+        | DeclVal::Object(Err(s))
+        | DeclVal::Unit(Err(s)) => object(s),
+        DeclVal::Deferred(w) => matches!(w, Why::Object | Why::Alias),
+        _ => false,
+    }
+}
+
 /// Whether a static value is one that elaboration must compute again: one
-/// that waits for the value of a generic, or for an attribute of an object
+/// that waits for the value of a generic, for an attribute of an object
 /// whose subtype an instance fixes, such as the index range of an
-/// unconstrained port (LRM 5.3.2.2 e).
+/// unconstrained port (LRM 5.3.2.2 e), or for an external name (8.7).
 pub(crate) fn needs_instance(v: &DeclVal) -> bool {
-    let waits = |s: &Stop| matches!(s, Stop::NotStatic(Why::Generic | Why::Attribute));
+    let waits = |s: &Stop| {
+        matches!(
+            s,
+            Stop::NotStatic(Why::Generic | Why::Attribute | Why::External)
+        )
+    };
     match v {
         DeclVal::Constant(Err(s))
         | DeclVal::Subtype(Err(s))
@@ -134,6 +237,10 @@ pub(crate) fn needs_instance(v: &DeclVal) -> bool {
 #[derive(Default)]
 pub(crate) struct Contexts {
     cxs: FastMap<Arena, Rc<Cx>>,
+    /// The aliases of external names elaboration watches the reads of.
+    pub(crate) watch: Rc<std::cell::RefCell<crate::base::FastSet<DeclKey>>>,
+    /// Whether the project has an external name, once asked.
+    externals: Option<bool>,
 }
 
 impl Contexts {
@@ -159,14 +266,24 @@ impl<'a> Ev<'a> {
         let cx = contexts.get(db, project, arena);
         let values = arena_values(db, project, arena);
         let n = cx.tree().decls.len();
+        // Static evaluation stops at an external name as at any object; in
+        // an arena that has one, such a declaration is evaluated again with
+        // the names bound.
+        let external = *contexts
+            .externals
+            .get_or_insert_with(|| super::reaches_externals(db, project, arena));
         let slots = (0..n)
             .map(|i| match values.decls.get(i) {
+                Some(v) if external && waits_for_object(v) => Slot::Todo,
                 Some(v) if !needs_instance(v) => Slot::Shared,
                 _ => Slot::Todo,
             })
             .collect();
         let mut ev = Self::with_cx(db, project, cx, Own::Lazy(slots));
         ev.shared = Some(values);
+        if external {
+            ev.watch = Some(contexts.watch.clone());
+        }
         ev.replace_env(Some(env));
         ev
     }
@@ -216,6 +333,111 @@ impl<'a> Ev<'a> {
     /// The elaborated declaration `d` of the evaluator's arena.
     pub(crate) fn decl(&mut self, d: DeclId) -> DeclVal {
         self.own_decl(d)
+    }
+
+    /// What elaboration bound the external name `e` of the arena being
+    /// evaluated to, if anything; the name is noted as met, so that
+    /// elaboration can bind it (LRM 8.7).
+    pub(super) fn external_bind(&mut self, e: ExprId) -> Option<ExtBind> {
+        let arena = self.cx.arena;
+        let met = (arena, e, self.place);
+        if self.externals.last() != Some(&met) {
+            self.externals.push(met);
+        }
+        let env = self.env.as_ref()?;
+        let mut b = env.external(arena, e).cloned()?;
+        // An object elaborated already in this instance or below it is
+        // read as elaboration left it; a read before it has no value.
+        if !b.late
+            && let Some(l) = &b.local
+            && let Some(objects) = env.local_objects()
+            && let Some(w) = objects.object(self.db, l)
+        {
+            b.what = w;
+        }
+        Some(b)
+    }
+
+    /// The subtype the object alias `key` views its object with, if it is
+    /// bound in the environment.
+    pub(crate) fn env_alias(&self, key: &DeclKey) -> Option<Sub> {
+        self.env.as_ref()?.alias(key).cloned()
+    }
+
+    /// The database, and the arena being evaluated.
+    pub(crate) fn db(&self) -> &'a dyn Db {
+        self.db
+    }
+
+    pub(crate) fn arena(&self) -> Arena {
+        self.cx.arena
+    }
+
+    /// The reads of watched aliases met since the last call: the alias,
+    /// the arena and name that read it, and the place.
+    pub(crate) fn take_alias_reads(&mut self) -> Vec<(DeclKey, Arena, ExprId, u32)> {
+        std::mem::take(&mut self.alias_reads)
+    }
+
+    /// Whether elaboration watches the reads of any alias.
+    pub(crate) fn watching(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| !w.borrow().is_empty())
+    }
+
+    /// Watch the reads of alias `key` of an external name.
+    pub(crate) fn watch_alias(&mut self, key: DeclKey) {
+        if let Some(w) = &self.watch {
+            w.borrow_mut().insert(key);
+        }
+    }
+
+    /// The external names met since the last call, by arena, each once
+    /// per place, in the order they were first met.
+    pub(crate) fn take_externals(&mut self) -> Vec<(Arena, ExprId, u32)> {
+        let mut v = std::mem::take(&mut self.externals);
+        let mut seen = crate::base::FastSet::default();
+        v.retain(|x| seen.insert(*x));
+        v
+    }
+
+    /// The subtype an external name with the subtype indication `subtype`
+    /// views an object of subtype `object` with (LRM 8.7): a scalar one as
+    /// the indication's, a composite one with the indication's index ranges
+    /// where it defines them and the object's elsewhere.
+    pub(crate) fn external_view(&mut self, subtype: ExprId, object: &Sub) -> R<Sub> {
+        let view = self.indication(subtype)?;
+        Ok(match view {
+            Sub::Scalar(_) => view,
+            _ => fill(&view, object),
+        })
+    }
+
+    /// The value of the external constant name `e` with subtype
+    /// indication `subtype`, viewed with that subtype (LRM 8.7).
+    pub(super) fn external_value(&mut self, e: ExprId, subtype: ExprId) -> R<Value> {
+        // An external name is never locally static (LRM 9.4.2).
+        self.global = true;
+        match self.external_bind(e).map(|b| b.what) {
+            Some(ExtWhat::Constant(c)) => {
+                let view = self.external_view(subtype, &c.sub)?;
+                self.convert_to(e, c.value, &view).map(|(v, _)| v)
+            }
+            Some(ExtWhat::Decl(k)) => match self.decl_val(&k) {
+                DeclVal::Constant(Ok(c)) => {
+                    let view = self.external_view(subtype, &c.sub)?;
+                    self.convert_to(e, c.value, &view).map(|(v, _)| v)
+                }
+                DeclVal::Constant(Err(s)) => Err(s),
+                _ => Err(Stop::NotStatic(Why::Object)),
+            },
+            Some(ExtWhat::Object { .. }) => Err(Stop::NotStatic(Why::Object)),
+            Some(ExtWhat::None(s)) => Err(s),
+            // Outside elaboration an external name denotes an object no
+            // static evaluation knows; during elaboration, one the walk has
+            // not bound yet.
+            None if self.env.is_none() => Err(Stop::NotStatic(Why::Object)),
+            None => Err(Stop::NotStatic(Why::External)),
+        }
     }
 
     /// The issues found since the last call.
@@ -296,17 +518,37 @@ impl<'a> Ev<'a> {
     }
 
     /// [`Ev::actual_sub`], or [`Ev::name_sub`] with `constants`.
-    fn object_sub(&mut self, e: ExprId, constants: bool) -> R<Option<Sub>> {
+    pub(super) fn object_sub(&mut self, e: ExprId, constants: bool) -> R<Option<Sub>> {
         let via = match self.fact(e) {
             Some(t) => t.via.clone(),
             None => return Err(self.untyped(e)),
         };
         match (self.expr(e), via) {
             (Expr::Paren(x), _) => self.object_sub(x, constants),
+            // The object an external name denotes, viewed with the name's
+            // subtype (LRM 8.7).
+            (Expr::External { subtype, .. }, _) => match self.external_bind(e).map(|b| b.what) {
+                Some(ExtWhat::Object { sub, .. }) => self.external_view(subtype, &sub).map(Some),
+                Some(ExtWhat::Constant(c)) if constants => {
+                    self.external_view(subtype, &c.sub).map(Some)
+                }
+                Some(ExtWhat::Constant(_)) => Ok(None),
+                Some(ExtWhat::Decl(k)) => match self.decl_val(&k) {
+                    DeclVal::Constant(Ok(c)) if constants => {
+                        self.external_view(subtype, &c.sub).map(Some)
+                    }
+                    DeclVal::Constant(Err(s)) if constants => Err(s),
+                    _ => Ok(None),
+                },
+                Some(ExtWhat::None(s)) => Err(s),
+                None if self.env.is_none() => Ok(None),
+                None => Err(Stop::NotStatic(Why::External)),
+            },
             (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {
                 let Some(k) = self.decl_of(e) else {
                     return Ok(None);
                 };
+                self.note_alias(&k, e);
                 if let Some(s) = self.env.as_ref().and_then(|env| env.alias(&k)) {
                     return Ok(Some(s.clone()));
                 }
@@ -417,6 +659,11 @@ impl Ev<'_> {
         self.replace_env(Some(env));
     }
 
+    /// The environment of the instance being elaborated.
+    pub(crate) fn env_rc(&self) -> Option<Rc<Env>> {
+        self.env.clone()
+    }
+
     /// A discrete range as a scalar subtype of the type of its bounds, as a
     /// generate parameter specification gives it (LRM 11.8, 14.5.3).
     pub(crate) fn discrete_range(&mut self, e: ExprId) -> R<super::subtype::Scalar> {
@@ -460,6 +707,16 @@ impl Ev<'_> {
     /// The expression `e` of the evaluator's arena.
     pub(crate) fn expr_of(&self, e: ExprId) -> Expr {
         self.expr(e)
+    }
+
+    /// The value of declaration `k` in the environment.
+    pub(crate) fn decl_value(&mut self, k: &DeclKey) -> DeclVal {
+        self.decl_val(k)
+    }
+
+    /// The declaration name `e` of the evaluator's arena denotes, if any.
+    pub(crate) fn denotes(&self, e: ExprId) -> Option<DeclKey> {
+        self.decl_of(e)
     }
 }
 

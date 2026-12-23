@@ -27,6 +27,9 @@ pub(crate) struct SignalPlace {
     pub sub: Sub,
     /// The subtype of the whole object or alias `key`.
     pub whole: Sub,
+    /// For the object of an external name, its path (LRM 8.7): `key` is
+    /// then a declaration of the design entity that declares it.
+    pub ext: Option<std::sync::Arc<str>>,
 }
 
 /// The number of scalar subelements of an object of subtype `s`, if its
@@ -88,6 +91,30 @@ impl Ev<'_> {
                     hi,
                     whole: sub.clone(),
                     sub,
+                    ext: None,
+                }))
+            }
+            // The signal an external name denotes, viewed with the name's
+            // subtype (LRM 8.7), whose scalars match the object's from the
+            // left.
+            (Expr::External { subtype, .. }, _) => {
+                let Some(b) = self.external_bind(e) else {
+                    return Ok(None);
+                };
+                let crate::eval::ExtWhat::Object { sub, key } = b.what else {
+                    return Ok(None);
+                };
+                let view = self.external_view(subtype, &sub)?;
+                let Some(hi) = scalars(&view) else {
+                    return Ok(None);
+                };
+                Ok(Some(SignalPlace {
+                    key,
+                    lo: 0,
+                    hi,
+                    whole: view.clone(),
+                    sub: view,
+                    ext: b.target,
                 }))
             }
             (Expr::Selected { prefix, .. }, Via::Element(name)) => {
@@ -104,6 +131,7 @@ impl Ev<'_> {
                         return Ok(Some(SignalPlace {
                             key: p.key.clone(),
                             whole: p.whole.clone(),
+                            ext: p.ext.clone(),
                             lo,
                             hi: lo.checked_add(size).ok_or(Stop::Failed)?,
                             sub: f.clone(),
@@ -151,6 +179,7 @@ impl Ev<'_> {
                 Ok(Some(SignalPlace {
                     key: p.key.clone(),
                     whole: p.whole.clone(),
+                    ext: p.ext.clone(),
                     lo,
                     hi: lo.checked_add(size).ok_or(Stop::Failed)?,
                     sub: a.element.clone(),
@@ -195,6 +224,7 @@ impl Ev<'_> {
                 Ok(Some(SignalPlace {
                     key: p.key.clone(),
                     whole: p.whole.clone(),
+                    ext: p.ext.clone(),
                     lo,
                     hi: len
                         .checked_mul(size)
@@ -242,7 +272,7 @@ impl Ev<'_> {
         let via = self.fact(e).map(|t| t.via.clone())?;
         match (self.expr(e), via) {
             (Expr::Paren(x), _) => self.written_place_of(x, steps, depth + 1),
-            (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {
+            (Expr::Name(_) | Expr::Selected { .. }, Via::Value) | (Expr::External { .. }, _) => {
                 self.signal_place(e).map(|p| p.key)
             }
             (Expr::Selected { prefix, .. }, Via::Element(name)) => {
