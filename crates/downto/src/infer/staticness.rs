@@ -1736,9 +1736,15 @@ impl<'a> Stat<'a> {
         let mut nested = false;
         for _ in 0..64 {
             match c {
+                // Below the outermost level, `(open)` over an element whose
+                // index ranges are open leaves them open, so the subtype is
+                // only partially constrained (LRM 5.1, 5.3.2.2).
                 Constraint::Array {
-                    element: Some(ec), ..
-                } if matches!(open, Open::Deep | Open::Both) => {
+                    index,
+                    element: Some(ec),
+                } if open == Open::Deep
+                    || (open == Open::Both && (index.is_some() || !nested)) =>
+                {
                     open = elements.first().1;
                     elements = elements.inner();
                     mark = mark.and_then(|m| self.element_of(&m));

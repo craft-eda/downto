@@ -440,8 +440,12 @@ fn bundled_files_are_not_reparsed_on_user_edits() {
     let mut s = Session::default();
     s.set_file(SourceId(1), "e.vhd", "work", IEEE_USER);
     s.units();
+    // Every session of the process shares the parses of bundled files, so
+    // whether this session parses them depends on what other tests ran
+    // before; it summarises them in any case.
     let first = s.take_executions();
-    assert!(first.get("parse").is_some_and(|&n| n > 1), "{first:?}");
+    assert!(first.get("parse").is_some_and(|&n| n >= 1), "{first:?}");
+    assert!(first.get("file_units").is_some_and(|&n| n > 1), "{first:?}");
     let edited = IEEE_USER.replace("begin\n", "  signal s : bit;\nbegin\n");
     s.set_file(SourceId(1), "e.vhd", "work", edited);
     s.units();
