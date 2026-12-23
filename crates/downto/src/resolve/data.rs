@@ -26,6 +26,74 @@ impl Items {
     }
 }
 
+/// The item tree and the name table of one arena, each fetched on its first
+/// use, for code that reads them many times while it computes one result:
+/// a walk over the regions of a scope chain then fetches each arena once
+/// rather than at every step. It lives no longer than that computation, so
+/// every query still records each of its own reads.
+pub(crate) struct Held<'a> {
+    db: &'a dyn Db,
+    pub(crate) arena: Arena,
+    items: std::cell::OnceCell<Items>,
+    table: std::cell::OnceCell<Arc<super::table::Table>>,
+}
+
+impl<'a> Held<'a> {
+    pub(crate) fn new(db: &'a dyn Db, arena: Arena) -> Self {
+        Self {
+            db,
+            arena,
+            items: std::cell::OnceCell::new(),
+            table: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// An arena whose item tree and table the caller has fetched already.
+    pub(crate) fn filled(
+        db: &'a dyn Db,
+        arena: Arena,
+        items: Items,
+        table: Arc<super::table::Table>,
+    ) -> Self {
+        Self {
+            db,
+            arena,
+            items: std::cell::OnceCell::from(items),
+            table: std::cell::OnceCell::from(table),
+        }
+    }
+
+    /// The arena of `slot`, replaced when it holds another one.
+    pub(crate) fn of<'s>(db: &'a dyn Db, slot: &'s mut Option<Held<'a>>, arena: Arena) -> &'s Self {
+        if slot.as_ref().is_some_and(|h| h.arena != arena) {
+            *slot = None;
+        }
+        slot.get_or_insert_with(|| Held::new(db, arena))
+    }
+
+    pub(crate) fn items(&self) -> &Items {
+        self.items.get_or_init(|| items(self.db, self.arena))
+    }
+
+    pub(crate) fn tree(&self) -> &ItemTree {
+        self.items().tree()
+    }
+
+    pub(crate) fn table(&self) -> &Arc<super::table::Table> {
+        self.table
+            .get_or_init(|| super::table::table(self.db, self.arena))
+    }
+
+    /// The region whose table entries a region's declarations are in.
+    pub(crate) fn lookup(&self, region: RegionId) -> RegionId {
+        self.table()
+            .lookup
+            .get(region.0 as usize)
+            .copied()
+            .unwrap_or(region)
+    }
+}
+
 pub(crate) fn items(db: &dyn Db, arena: Arena) -> Items {
     match arena {
         Arena::Unit(u) => Items::Unit(hir::item_tree(db, u)),
