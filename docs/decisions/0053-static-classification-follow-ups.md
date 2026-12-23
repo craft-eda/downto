@@ -9,7 +9,7 @@ Context: several readings of the static classification and of fully constrained 
 - The expressions of the subtype indication of an external name are typed apart from those of the arena. The classifier did not read that typing and bounded them by their syntactic form, so a locally static bound such as `ca(1)` was `unknown`.
 - An element, a slice or a record element of an object as an attribute prefix was `unknown`, although each is an object of its own subtype (LRM 6.4.1, 8.3 to 8.5) and so an object name for LRM 9.4.2 f and a prefix appropriate for a globally static attribute where its object is (LRM 9.4.3).
 - The test of fully constrained subtypes for open ports, aggregates with `others` and allocators gave up on element and record constraints, so a partially constrained subtype such as `ok(0 to 1)(open)` passed DT0367, DT0319 and DT0320 (LRM 5.1, 6.5.6.3, 9.3.3.3, 9.3.7).
-- An object alias of a dereference, or of a name with an index that is not static, was accepted. LRM 6.6.2 c requires a static name, and LRM 8.1 makes neither one. Read literally, LRM 8.1 also excludes a simple or selected name that denotes an object of an access type or a protected type; GHDL 6.1.0 and NVC 1.23.1 accept such aliases.
+- An object alias of a dereference, or of a name with an index that is not static, was accepted. LRM 6.6.2 c requires a static name, and LRM 8.1 makes neither one. Read literally, LRM 8.1 also excludes a simple or selected name that denotes an object of an access type or a protected type; common practice accepts such aliases.
 - The explanation of a strict report named a constant as not locally static even where the place requires only a static expression.
 
 Alternatives:
