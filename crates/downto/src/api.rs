@@ -163,6 +163,7 @@ impl Default for Database {
                 .ingredient::<crate::infer::infer_arena_query>()
                 .ingredient::<crate::infer::alias_targets_query>()
                 .ingredient::<crate::infer::alias_query>()
+                .ingredient::<crate::infer::alias_res_query>()
                 .ingredient::<crate::infer::procedure_body_query>()
                 .ingredient::<crate::infer::procedure_bodies_query>()
                 .ingredient::<crate::infer::effects_query>()

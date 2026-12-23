@@ -1351,3 +1351,57 @@ fn mutated_external_names_elaborate_without_panicking() {
     );
     assert!(total >= 600, "{total}");
 }
+
+/// A root with `n` object aliases in its architecture: of a signal, or of
+/// an external name of a signal when `external` holds.
+fn aliases(n: usize, external: bool) -> String {
+    let mut src = String::from(
+        "entity top is\nend entity;\narchitecture a of top is\n  signal s : bit;\n",
+    );
+    for j in 0..n {
+        if external {
+            src.push_str(&format!("  alias a{j} is << signal .top.s : bit >>;\n"));
+        } else {
+            src.push_str(&format!("  alias a{j} is s;\n"));
+        }
+    }
+    src.push_str("begin\nend architecture;\n");
+    src
+}
+
+/// Many object aliases in one region cost work linear in their number:
+/// following the name of each alias looks up the resolution of its own
+/// expressions and copies nothing of its arena, with or without external
+/// names.
+#[test]
+fn alias_work_is_linear_in_the_aliases_of_one_region() {
+    for external in [false, true] {
+        let run = |n: usize| {
+            let s = counting(&[("t.vhd", "work", &aliases(n, external))]);
+            let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+            assert!(
+                diagnostics(&report).is_empty(),
+                "{:?}",
+                diagnostics(&report)
+            );
+            let steps = s.take_steps();
+            let runs = s.take_executions();
+            (
+                steps.get("infer alias name").copied().unwrap_or(0),
+                runs.get("alias_res").copied().unwrap_or(0),
+                steps
+                    .iter()
+                    .filter(|(k, _)| k.starts_with("elab"))
+                    .map(|(_, v)| v)
+                    .sum::<usize>(),
+            )
+        };
+        let (a, b, c) = (run(1000), run(2000), run(4000));
+        // One step for each alias, each time its name is followed.
+        assert_eq!((2 * a.0, 2 * b.0), (b.0, c.0), "{external} {a:?} {b:?} {c:?}");
+        assert!(a.0 >= 1000, "{a:?}");
+        // The resolution of the arena's names is computed once.
+        assert!(a.1 <= 2 && c.1 <= 2, "{a:?} {c:?}");
+        assert_eq!(2 * (b.2 - a.2), c.2 - b.2, "{external} {a:?} {b:?} {c:?}");
+    }
+}
