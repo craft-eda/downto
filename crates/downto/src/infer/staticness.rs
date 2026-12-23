@@ -138,8 +138,9 @@ enum Fill {
 }
 
 thread_local! {
-    /// How many levels of [`Elements`] were built since the last
-    /// declaration was classified, noted as work for the scaling tests.
+    /// How many levels of [`Elements`] were built, and how many levels of
+    /// an aliased object were read, since the work was last noted, for
+    /// the scaling tests.
     static LEVELS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -165,7 +166,10 @@ impl Elements {
         match &self.fill {
             Fill::Open => (class, open),
             Fill::Floor(s) => (class.min(*s), Open::Closed),
-            Fill::Object(o) => (class.min(o.first().0), Open::Closed),
+            Fill::Object(o) => {
+                LEVELS_BUILT.with(|n| n.set(n.get() + 1));
+                (class.min(o.first().0), Open::Closed)
+            }
         }
     }
 
@@ -217,7 +221,17 @@ impl Elements {
     /// these, of an object whose element subtypes are `object`: each level
     /// the indication leaves open takes its index ranges from the object
     /// (LRM 6.6.2), and is as static as both.
+    /// An alias seen with the subtype of its object, as each alias of a
+    /// chain written with the same type mark is, has the object's levels
+    /// themselves, so that a chain of aliases does not nest.
     fn of_alias(&self, object: &Elements) -> Elements {
+        let same = match (&self.list, &object.list) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if same && !object.open() {
+            return object.clone();
+        }
         self.closed_by(Fill::Object(Arc::new(object.clone())))
     }
 
@@ -1042,6 +1056,8 @@ impl<'a> Stat<'a> {
             return None;
         }
         self.db.note_steps("static attribute subtype", 1);
+        let built = LEVELS_BUILT.with(|n| n.replace(0));
+        self.db.note_steps("static element level", built);
         if !matches!(self.res(e), Some(Res::PredefinedAttribute)) {
             return Some(Shape::default());
         }
@@ -1139,61 +1155,32 @@ impl<'a> Stat<'a> {
 
     /// The subtype of the object a name denotes, fully constrained, as far
     /// as it can be followed: its class, its element subtypes and its class
-    /// as an attribute prefix. Each form of name has its own rule, and a
-    /// form or level that cannot be followed is `unknown`, never a lower
-    /// class (decision 0041):
+    /// as an attribute prefix. Each form of name has a rule of three cases
+    /// (decision 0041): where the subtype is followed, its class; where it
+    /// is not followed but can never be locally static, as when it comes
+    /// from an allocator, an actual, the elaborated object or a value that
+    /// is not locally static, `global` as a prefix; where it could be
+    /// locally static but that cannot be shown, `unknown`.
     /// - an object, alias, generic, port or parameter: as its declaration
     ///   is classified;
-    /// - a slice: the index range of its discrete range and the element
-    ///   subtypes of its prefix (LRM 8.5);
-    /// - an indexed name: the element subtype of its prefix (LRM 8.4);
-    /// - a record element: the subtype its element declaration gives where
-    ///   that is fully constrained, otherwise that subtype with the element
-    ///   constraint the record constraint of the declaration of the record
-    ///   object gives it, or locally static in a locally static record
-    ///   object (LRM 5.3.3, 8.3);
+    /// - a slice: the class of its discrete range and of the element
+    ///   subtype of its prefix (LRM 8.5); an indexed name: the element
+    ///   subtype of its prefix (LRM 8.4); where that is not followed, the
+    ///   class of the prefix as a prefix;
+    /// - a record element: see [`Self::field_shape`];
     /// - an external name: the subtype its subtype indication gives where
-    ///   that is fully constrained (LRM 8.7);
-    /// - a dereference, an attribute name or another name: `unknown`.
+    ///   that is fully constrained; one that is not takes its index ranges
+    ///   from the object, identified at elaboration, so is `global` (LRM
+    ///   8.7, 6.6.2);
+    /// - a dereference: the designated subtype where that is a fully
+    ///   constrained type mark; one that is not takes its index ranges from
+    ///   the allocator, so is `global` (LRM 5.3.2.2, 9.3.7);
+    /// - an attribute name or another name: `unknown`.
     fn object_shape(&mut self, e: ExprId) -> (Static, Elements, Static) {
         let unknown = (Static::Unknown, Elements::default(), Static::Unknown);
-        let known = |c: Static, els: Elements| {
-            let p = match c {
-                Static::Unknown => Static::Unknown,
-                Static::Local => Static::Local,
-                _ => Static::Global,
-            };
-            (c, els, p)
-        };
+        let never_local = (Static::Unknown, Elements::default(), Static::Global);
         if self.record_element(e) {
-            let Expr::Selected { prefix, .. } = self.src.expr(e).clone() else {
-                return unknown;
-            };
-            let Some(k) = self.field_key(e) else {
-                return unknown;
-            };
-            let field = self.decl(&k);
-            if field.open == Open::Closed {
-                return known(field.subtype, field.elements);
-            }
-            let c = match self.record_constraint(prefix, &k.name) {
-                Some(c) if closes(&c, field.open) == Open::Closed => c,
-                // Without a record constraint to follow, a locally static
-                // record object, as a constant constrained by a locally
-                // static initial value, has locally static element
-                // subtypes; another is not followed.
-                _ => {
-                    return match self.object_shape(prefix).0 {
-                        Static::Local => {
-                            known(field.subtype, field.elements.of_object(Static::Local))
-                        }
-                        _ => unknown,
-                    };
-                }
-            };
-            let class = self.constraint(&c, field.subtype);
-            let elements = self.constrain_elements(&c, field.elements);
-            return known(class, elements);
+            return self.field_shape(e);
         }
         match self.src.expr(e).clone() {
             Expr::Apply { prefix, args } => {
@@ -1201,25 +1188,55 @@ impl<'a> Stat<'a> {
                     Fact::Typed(t) => Some(t.via.clone()),
                     _ => None,
                 };
-                let (_, elements, _) = self.object_shape(prefix);
-                match via {
+                let (_, elements, p) = self.object_shape(prefix);
+                let (c, els) = match via {
                     Some(Via::Slice) => {
                         let mut c = elements.first().0;
                         for r in args.iter().filter_map(|a| actual(&a.actual)) {
                             c = c.min(self.range(r));
                         }
-                        known(c, elements)
+                        (c, elements)
                     }
-                    Some(Via::Index) => known(elements.first().0, elements.inner()),
-                    _ => unknown,
-                }
+                    Some(Via::Index) => (elements.first().0, elements.inner()),
+                    _ => return unknown,
+                };
+                known(c, els, p)
             }
-            // An external name has the subtype its subtype indication
-            // gives where that is fully constrained (LRM 8.7).
             Expr::External { subtype, .. } => {
                 let s = self.subtype_shape(subtype);
-                match s.open {
-                    Open::Closed => known(s.class, s.elements),
+                if s.open != Open::Closed {
+                    return never_local;
+                }
+                let c = match s.class {
+                    Static::Unknown => self.indication_bound(subtype),
+                    c => c,
+                };
+                known(c, s.elements, Static::Unknown)
+            }
+            Expr::Selected {
+                prefix, all: true, ..
+            } => {
+                let designated = match self.fact(prefix) {
+                    Fact::Typed(t) => {
+                        ty::type_def(self.db, self.project, &t.ty).and_then(|d| match d.kind {
+                            ty::TypeKind::Access { designated } => Some(designated),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                };
+                let Some(d) = designated else {
+                    return unknown;
+                };
+                match (d.constraint, d.mark) {
+                    (None, Some(m)) => {
+                        let s = self.decl(&m).shape();
+                        if s.open == Open::Closed {
+                            known(s.class, s.elements, Static::Unknown)
+                        } else {
+                            never_local
+                        }
+                    }
                     _ => unknown,
                 }
             }
@@ -1234,6 +1251,163 @@ impl<'a> Stat<'a> {
                 None => unknown,
             },
             _ => unknown,
+        }
+    }
+
+    /// [`Self::object_shape`] of a selected name of a record element: the
+    /// subtype its element declaration gives where that is fully
+    /// constrained; otherwise that subtype with the element constraint
+    /// that the record constraint in the declaration of the record object
+    /// gives it (LRM 5.3.3, 8.3). Without one to read, a locally static
+    /// record object has locally static element subtypes. A record object
+    /// declared with its record type unconstrained has its element
+    /// constrained by its actual, `global` for a generic or port (LRM
+    /// 5.3.2.2, 9.4.3 c), or by its initial value: of the class of the
+    /// object when that is the only element left open. Otherwise the
+    /// element could be locally static and is `unknown`.
+    fn field_shape(&mut self, e: ExprId) -> (Static, Elements, Static) {
+        let unknown = (Static::Unknown, Elements::default(), Static::Unknown);
+        let Expr::Selected { prefix, .. } = self.src.expr(e).clone() else {
+            return unknown;
+        };
+        let Some(k) = self.field_key(e) else {
+            return unknown;
+        };
+        let (rc, _, rp) = self.object_shape(prefix);
+        let field = self.decl(&k);
+        if field.open == Open::Closed {
+            return known(field.subtype, field.elements, rp);
+        }
+        if let Some(c) = self.record_constraint(prefix, &k.name)
+            && closes(&c, field.open) == Open::Closed
+        {
+            let class = self.constraint(&c, field.subtype);
+            let elements = self.constrain_elements(&c, field.elements);
+            return known(class, elements, rp);
+        }
+        if rc == Static::Local {
+            return known(field.subtype, field.elements.of_object(Static::Local), rp);
+        }
+        let Some((interface, record)) = self.bare_record_object(prefix) else {
+            return unknown;
+        };
+        if interface {
+            return (Static::Unknown, Elements::default(), Static::Global);
+        }
+        if self.open_fields(&record) == 1 {
+            let class = field.subtype.min(rc);
+            return known(class, field.elements.of_object(rc), rp);
+        }
+        unknown
+    }
+
+    /// For a simple name of a record object whose declaration gives its
+    /// record type without a constraint: whether it is an interface object,
+    /// and the key of the record type.
+    fn bare_record_object(&mut self, p: ExprId) -> Option<(bool, DeclKey)> {
+        if !matches!(self.src.expr(p), Expr::Name(_)) {
+            return None;
+        }
+        let k = self.res_decl(p)?;
+        let DeclTy::Object(s) = ty::decl_type(self.db, self.project, &k) else {
+            return None;
+        };
+        let Ty::Decl(record) = &s.base else {
+            return None;
+        };
+        if s.constraint.is_some() || s.mark.as_ref() != Some(record) {
+            return None;
+        }
+        let (file, ast, key) = super::split(k.arena);
+        let table = crate::resolve::table_query(self.db, file, ast, key);
+        let tree = arena_tree(self.db, k.arena);
+        let interface = matches!(
+            tree.decl(table.find(&k)?).kind,
+            DeclKind::InterfaceObject { .. }
+        );
+        Some((interface, record.clone()))
+    }
+
+    /// How many element declarations of record type `record` give a subtype
+    /// that is not fully constrained.
+    fn open_fields(&mut self, record: &DeclKey) -> usize {
+        let (file, ast, key) = super::split(record.arena);
+        let table = crate::resolve::table_query(self.db, file, ast, key);
+        let tree = arena_tree(self.db, record.arena);
+        let Some(r) = table.find(record).and_then(|d| tree.decl(d).region) else {
+            return 0;
+        };
+        let fields: Vec<DeclKey> = tree
+            .region(r)
+            .entries
+            .iter()
+            .filter_map(|x| match x.kind {
+                hir::EntryKind::Decl(f) if tree.decl(f).kind == DeclKind::Field => {
+                    table.key(f).cloned().map(|mut k| {
+                        k.instance = record.instance.clone();
+                        k
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        fields
+            .iter()
+            .filter(|k| self.decl(k).open != Open::Closed)
+            .count()
+    }
+
+    /// The best class the subtype indication `e` of an external name can
+    /// have, whose expressions typing does not visit: the least class of
+    /// its names and literals, as any operator of an operand that is not
+    /// locally static is not locally static either (LRM 9.4.2 e, 9.4.3 i).
+    /// Locally static operands may still be combined by an operator that
+    /// is not, so that bound is `unknown`.
+    fn indication_bound(&mut self, e: ExprId) -> Static {
+        let b = self.bound(e);
+        if b == Static::Local {
+            Static::Unknown
+        } else {
+            b
+        }
+    }
+
+    fn bound(&mut self, e: ExprId) -> Static {
+        match self.src.expr(e).clone() {
+            Expr::Subtype(si) => {
+                let m = self.mark_shape(si.mark).class;
+                match &si.constraint {
+                    Some(c) => self.constraint_bound(c, m),
+                    None => m,
+                }
+            }
+            Expr::Range { left, right, .. } => self.bound(left).min(self.bound(right)),
+            Expr::Binary { lhs, rhs, .. } => self.bound(lhs).min(self.bound(rhs)),
+            Expr::Unary { operand, .. } | Expr::Paren(operand) => self.bound(operand),
+            _ => self.expr(e),
+        }
+    }
+
+    fn constraint_bound(&mut self, c: &Constraint, start: Static) -> Static {
+        match c {
+            Constraint::Range(r) => start.min(self.bound(*r)),
+            Constraint::Array { index, element } => {
+                let mut s = start;
+                for r in index.iter().flatten() {
+                    s = s.min(self.bound(*r));
+                }
+                match element {
+                    Some(c) => self.constraint_bound(c, s),
+                    None => s,
+                }
+            }
+            Constraint::Record(list) => {
+                let mut s = start;
+                for c in list.iter().filter_map(|(_, c)| c.as_ref()) {
+                    s = self.constraint_bound(c, s);
+                }
+                s
+            }
         }
     }
 
@@ -2559,4 +2733,21 @@ fn stat_all_children(src: &Src, e: ExprId, out: &mut Vec<ExprId>) {
         }
         _ => out.extend(stat_children(src, e)),
     }
+}
+
+/// An object subtype of class `c` with element subtypes `els`, and its
+/// class as an attribute prefix: as the class says where that is known;
+/// otherwise `fallback`, the class as a prefix of the object it is part of,
+/// where that shows it is never locally static, and `unknown` where it
+/// could be.
+fn known(c: Static, els: Elements, fallback: Static) -> (Static, Elements, Static) {
+    let p = match c {
+        Static::Local => Static::Local,
+        Static::Unknown => match fallback {
+            Static::Local => Static::Unknown,
+            f => f,
+        },
+        _ => Static::Global,
+    };
+    (c, els, p)
 }
