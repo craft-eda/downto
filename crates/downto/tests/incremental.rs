@@ -75,6 +75,34 @@ struct Pkg {
     decls: Vec<Decl>,
     /// Declares the generic `k` (second generator).
     generic: bool,
+    /// The actual of `k` in a generic map of the package header (second
+    /// generator): a name that a use clause before the header, or one of
+    /// the declarative part after it, may make visible.
+    map: Option<String>,
+}
+
+/// A new package of `decls` declarations: of the second generator only,
+/// with a generic `k` in one of four, and with a header generic map in one
+/// of two of those, whose actual is a name, possibly selected from a
+/// package.
+fn new_pkg(r: &mut Rng, decls: usize) -> Pkg {
+    let name = format!("p{}", r.below(5));
+    let decls = (0..r.below(decls)).map(|_| rand_decl(r)).collect();
+    let generic = r.wide && r.chance(4);
+    let map = (generic && r.chance(2)).then(|| {
+        if r.chance(2) {
+            format!("{}.{}", naming_prefix(r), rand_name(r))
+        } else {
+            rand_name(r)
+        }
+    });
+    Pkg {
+        name,
+        uses: vec![],
+        decls,
+        generic,
+        map,
+    }
 }
 
 /// A context declaration of the second generator: its file slot, name
@@ -285,6 +313,10 @@ fn render(m: &Model) -> Texts {
             s.push_str(&format!("package {} is\n", p.name));
             if p.generic {
                 s.push_str("  generic (k : integer := 0);\n");
+                if let Some(a) = &p.map {
+                    let a = a.replace('@', &p.name);
+                    s.push_str(&format!("  generic map (k => {a});\n"));
+                }
             }
             let mut decls = String::new();
             for d in &p.decls {
@@ -386,12 +418,7 @@ fn initial(r: &mut Rng) -> Model {
         let lib = if r.chance(3) { "lib2" } else { "work" };
         let mut pkgs = vec![];
         for _ in 0..r.below(3) {
-            pkgs.push(Pkg {
-                name: format!("p{}", r.below(5)),
-                uses: vec![],
-                decls: (0..r.below(6)).map(|_| rand_decl(r)).collect(),
-                generic: r.wide && r.chance(4),
-            });
+            pkgs.push(new_pkg(r, 6));
         }
         m.files.push((lib.into(), pkgs, i == nf - 1));
     }
@@ -572,12 +599,8 @@ fn edit(r: &mut Rng, m: &mut Model) -> String {
                 return "nesting".into();
             }
             if m.files[f].1.is_empty() || r.chance(2) {
-                m.files[f].1.push(Pkg {
-                    name: format!("p{}", r.below(5)),
-                    uses: vec![],
-                    decls: (0..r.below(4)).map(|_| rand_decl(r)).collect(),
-                    generic: r.wide && r.chance(4),
-                });
+                let p = new_pkg(r, 4);
+                m.files[f].1.push(p);
                 format!("add pkg {f}")
             } else {
                 let i = r.below(m.files[f].1.len());
