@@ -43,7 +43,9 @@ pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
 pub(crate) use direct::{Ev, arena_names_query, generated_processes_query};
-pub(crate) use env::{Contexts, Env, ExtBind, ExtMap, ExtWhat, GenChoice, fill, needs_instance};
+pub(crate) use env::{
+    Contexts, Env, ExtBind, ExtMap, ExtWhat, GenChoice, fill, needs_instance, waits_for_object,
+};
 pub(crate) use instance::{instance_info_query, instance_issues, instance_values_query, same_ty};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
@@ -354,4 +356,26 @@ fn deferred(v: &DeclVal) -> bool {
             | DeclVal::Object(Err(Stop::NotStatic(_)))
             | DeclVal::Unit(Err(Stop::NotStatic(_)))
     )
+}
+
+/// Whether the expressions of an arena hold an external name (LRM 8.7),
+/// whose object elaboration binds.
+pub fn arena_externals(db: &dyn Db, arena: Arena) -> bool {
+    let (file, ast, key) = crate::infer::split(arena);
+    *arena_externals_query(db, file, ast, key)
+}
+
+#[salsa::tracked]
+pub fn arena_externals_query(
+    db: &dyn Db,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> bool {
+    let arena = crate::infer::join(file, unit_ast, key);
+    let external = |e: &crate::hir::Expr| matches!(e, crate::hir::Expr::External { .. });
+    match arena {
+        Arena::Unit(u) => crate::hir::decl_exprs(db, u).exprs.iter().any(external),
+        Arena::Body(b) => crate::hir::body(db, b).exprs.iter().any(external),
+    }
 }

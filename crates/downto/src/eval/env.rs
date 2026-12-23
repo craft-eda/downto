@@ -159,6 +159,20 @@ pub(crate) fn fill(view: &Sub, object: &Sub) -> Sub {
     }
 }
 
+/// Whether a static value stopped at an object or an alias, which may be
+/// an external name or an alias of one (LRM 8.7).
+pub(crate) fn waits_for_object(v: &DeclVal) -> bool {
+    let object = |s: &Stop| matches!(s, Stop::NotStatic(Why::Object | Why::Alias));
+    match v {
+        DeclVal::Constant(Err(s))
+        | DeclVal::Subtype(Err(s))
+        | DeclVal::Object(Err(s))
+        | DeclVal::Unit(Err(s)) => object(s),
+        DeclVal::Deferred(w) => matches!(w, Why::Object | Why::Alias),
+        _ => false,
+    }
+}
+
 /// Whether a static value is one that elaboration must compute again: one
 /// that waits for the value of a generic, for an attribute of an object
 /// whose subtype an instance fixes, such as the index range of an
@@ -209,8 +223,13 @@ impl<'a> Ev<'a> {
         let cx = contexts.get(db, project, arena);
         let values = arena_values(db, project, arena);
         let n = cx.tree().decls.len();
+        // Static evaluation stops at an external name as at any object; in
+        // an arena that has one, such a declaration is evaluated again with
+        // the names bound.
+        let external = super::arena_externals(db, arena);
         let slots = (0..n)
             .map(|i| match values.decls.get(i) {
+                Some(v) if external && waits_for_object(v) => Slot::Todo,
                 Some(v) if !needs_instance(v) => Slot::Shared,
                 _ => Slot::Todo,
             })
@@ -335,6 +354,10 @@ impl<'a> Ev<'a> {
             },
             Some(ExtWhat::Object { .. }) => Err(Stop::NotStatic(Why::Object)),
             Some(ExtWhat::None(s)) => Err(s),
+            // Outside elaboration an external name denotes an object no
+            // static evaluation knows; during elaboration, one the walk has
+            // not bound yet.
+            None if self.env.is_none() => Err(Stop::NotStatic(Why::Object)),
             None => Err(Stop::NotStatic(Why::External)),
         }
     }
@@ -440,6 +463,7 @@ impl<'a> Ev<'a> {
                     _ => Ok(None),
                 },
                 Some(ExtWhat::None(s)) => Err(s),
+                None if self.env.is_none() => Ok(None),
                 None => Err(Stop::NotStatic(Why::External)),
             },
             (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {

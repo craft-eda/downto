@@ -1119,7 +1119,12 @@ fn declarations(
             if let Some(x) = super::external::external_root(db, arena, *target) {
                 rec.aliases
                     .insert(key.clone(), (std::sync::Arc::from(rel), arena, x));
-                // An alias of an external constant has its value (6.6.2).
+            }
+            // An alias of an external constant, or of an alias of one, has
+            // its value (6.6.2); static evaluation left it to elaboration.
+            if matches!(stat, None | Some(DeclVal::None)) && crate::eval::arena_externals(db, arena)
+            {
+                ev.forget(&[d]);
                 if let DeclVal::Constant(Ok(c)) = ev.decl(d) {
                     added.decls.push((key.clone(), DeclVal::Constant(Ok(c))));
                 }
@@ -1146,7 +1151,11 @@ fn declarations(
             rec.tick += 1;
             continue;
         }
-        let again = generated || stat.is_some_and(needs_instance);
+        // A declaration static evaluation left to an object may read an
+        // external name, which elaboration binds (LRM 8.7).
+        let external = stat.is_some_and(crate::eval::waits_for_object)
+            && crate::eval::arena_externals(db, arena);
+        let again = generated || stat.is_some_and(needs_instance) || external;
         let v = if again {
             let v = ev.decl(d);
             added.decls.push((key.clone(), v.clone()));
