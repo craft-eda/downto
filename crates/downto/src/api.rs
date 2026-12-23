@@ -173,6 +173,7 @@ impl Default for Database {
                 .ingredient::<crate::infer::stat_res_query>()
                 .ingredient::<crate::infer::stat_cycles_query>()
                 .ingredient::<crate::infer::stat_decl_lit_query>()
+                .ingredient::<crate::infer::stat_decl_step_query>()
                 .ingredient::<crate::infer::strict_static_query>()
                 .ingredient::<crate::ir::subprogram_body_query>()
                 .ingredient::<crate::ir::subprogram_bodies_query>()

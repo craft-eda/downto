@@ -1618,7 +1618,16 @@ impl<'a> Typer<'a> {
     /// Check a constraint against the subtype it constrains (LRM 6.3) and
     /// give its shape.
     fn constraint(&mut self, s: &Subtype, c: &Constraint, at: ExprId) -> ConstraintShape {
-        let def = self.def_of(&s.base);
+        let mut def = self.def_of(&s.base);
+        // A subtype that denotes a base type, as one an attribute chain
+        // ending at 'BASE declares, has the base type's element subtypes
+        // (LRM 5.3.2.1, 5.3.3).
+        if let Some(d) = &mut def
+            && matches!(d.kind, TypeKind::Array { .. } | TypeKind::Record { .. })
+            && let Some(kind) = super::element::definition(s, &mut |k| self.of_key(k))
+        {
+            d.kind = kind;
+        }
         let ty = self.ty_name(&s.base);
         // An interface type has no class to constrain (LRM 6.5.3).
         let def = match def {

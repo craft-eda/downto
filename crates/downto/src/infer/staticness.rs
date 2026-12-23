@@ -375,7 +375,7 @@ pub fn arena_static(db: &dyn Db, project: Project, arena: Arena) -> ArenaStatic 
 #[salsa::tracked(returns(clone), cycle_result = stat_decl_cycle)]
 pub fn stat_decl_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
     db.note_execution("stat_decl");
-    classify_decl(db, project, key, false)
+    classify_decl(db, project, key, Reading::Common)
 }
 
 /// [`stat_decl_query`] under the literal reading of LRM 9.4.2 i, j and
@@ -385,7 +385,7 @@ pub fn stat_decl_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStati
 #[salsa::tracked(returns(clone), cycle_result = stat_decl_lit_cycle)]
 pub fn stat_decl_lit_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
     db.note_execution("stat_decl_lit");
-    classify_decl(db, project, key, true)
+    classify_decl(db, project, key, Reading::OpenMark)
 }
 
 fn stat_decl_lit_cycle(
@@ -397,7 +397,45 @@ fn stat_decl_lit_cycle(
     DeclStatic::cycle()
 }
 
-fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: bool) -> DeclStatic {
+/// [`stat_decl_query`] under the literal reading of LRM 9.4.2 and 9.4.3
+/// for composite subtypes, where an array or record constraint imposed on
+/// a type mark whose subtype is not unconstrained forms no static subtype.
+/// Only strict mode asks for it (DT0913).
+#[salsa::tracked(returns(clone), cycle_result = stat_decl_step_cycle)]
+pub fn stat_decl_step_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
+    db.note_execution("stat_decl_step");
+    classify_decl(db, project, key, Reading::SecondStep)
+}
+
+fn stat_decl_step_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _key: DeclKey,
+) -> DeclStatic {
+    DeclStatic::cycle()
+}
+
+/// The reading of LRM 9.4.2 and 9.4.3 a classifier applies: the common one
+/// of the default mode, or the literal one of a row of the strict mode
+/// table, which only strict mode asks for (decision 0033).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Reading {
+    #[default]
+    Common,
+    /// DT0903: a qualified expression or a conversion with a type mark
+    /// that is not fully constrained is not static (LRM 9.4.2 i, j; 9.4.3
+    /// n, o).
+    OpenMark,
+    /// DT0913: a static array or record subtype is formed only by a
+    /// constraint imposed on an unconstrained type (LRM 9.4.2, 9.4.3, 5.1),
+    /// so one imposed on a mark whose subtype is already constrained, as
+    /// `(open)` over a mark that gives the index ranges or a record
+    /// constraint over a record subtype that has one, forms none.
+    SecondStep,
+}
+
+fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, reading: Reading) -> DeclStatic {
     // A declaration seen through an instance is classified in the
     // uninstantiated unit under the classes of the instance's generics.
     let (base, inst) = if key.instance.is_some() {
@@ -409,11 +447,7 @@ fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: bool) -> 
             Err(mut class) => {
                 let base = key.uninstantiated();
                 if !class.cyclic && base.instance.is_none() {
-                    let of = if literal {
-                        stat_decl_lit_query(db, project, base)
-                    } else {
-                        stat_decl_query(db, project, base)
-                    };
+                    let of = decl_query_of(db, project, base, reading);
                     if of.cyclic {
                         class.cyclic = true;
                         class.prefix = Static::Unknown;
@@ -438,12 +472,21 @@ fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: bool) -> 
     NESTING.with(|n| n.set(depth + 1));
     let mut s = Stat::lazy(db, project, base.arena);
     s.query = true;
-    s.literal = literal;
+    s.reading = reading;
     s.inst = inst;
     let out = s.own(d);
     NESTING.with(|n| n.set(depth));
-    mark_done(db, &key, literal);
+    mark_done(db, &key, reading);
     out
+}
+
+/// The query that classifies declaration `k` under `reading`.
+fn decl_query_of(db: &dyn Db, project: Project, k: DeclKey, reading: Reading) -> DeclStatic {
+    match reading {
+        Reading::Common => stat_decl_query(db, project, k),
+        Reading::OpenMark => stat_decl_lit_query(db, project, k),
+        Reading::SecondStep => stat_decl_step_query(db, project, k),
+    }
 }
 
 /// How many classifications of declarations deep [`stat_decl_query`] may
@@ -456,12 +499,11 @@ thread_local! {
     /// The declarations [`stat_decl_query`] has classified on this thread,
     /// for one database and revision, whose class the query returns from
     /// its memo.
-    /// The second set holds those of [`stat_decl_lit_query`].
-    static DONE: std::cell::RefCell<Done> =
-        std::cell::RefCell::new((0, None, [FastSet::default(), FastSet::default()]));
+    /// One set per [`Reading`], in its order.
+    static DONE: std::cell::RefCell<Done> = std::cell::RefCell::new((0, None, Default::default()));
 }
 
-type Done = (usize, Option<salsa::Revision>, [FastSet<DeclKey>; 2]);
+type Done = (usize, Option<salsa::Revision>, [FastSet<DeclKey>; 3]);
 
 /// The tag of the database and revision `DONE` holds entries for.
 fn done_tag(db: &dyn Db) -> (usize, Option<salsa::Revision>) {
@@ -471,22 +513,22 @@ fn done_tag(db: &dyn Db) -> (usize, Option<salsa::Revision>) {
     )
 }
 
-fn mark_done(db: &dyn Db, key: &DeclKey, literal: bool) {
+fn mark_done(db: &dyn Db, key: &DeclKey, reading: Reading) {
     let (at, rev) = done_tag(db);
     DONE.with(|d| {
         let mut d = d.borrow_mut();
         if (d.0, d.1) != (at, rev) {
-            *d = (at, rev, [FastSet::default(), FastSet::default()]);
+            *d = (at, rev, Default::default());
         }
-        d.2[usize::from(literal)].insert(key.clone());
+        d.2[reading as usize].insert(key.clone());
     });
 }
 
-fn is_done(db: &dyn Db, key: &DeclKey, literal: bool) -> bool {
+fn is_done(db: &dyn Db, key: &DeclKey, reading: Reading) -> bool {
     let (at, rev) = done_tag(db);
     DONE.with(|d| {
         let d = d.borrow();
-        (d.0, d.1) == (at, rev) && d.2[usize::from(literal)].contains(key)
+        (d.0, d.1) == (at, rev) && d.2[reading as usize].contains(key)
     })
 }
 
@@ -676,10 +718,9 @@ pub(super) struct Stat<'a> {
     query: bool,
     /// Whether the arena is the package STANDARD.
     standard: bool,
-    /// The literal reading of LRM 9.4.2 i, j and 9.4.3 n, o, for strict
-    /// mode: a qualified expression or a conversion with a type mark that is
-    /// not fully constrained is not static (decision 0033).
-    pub(super) literal: bool,
+    /// The reading of LRM 9.4.2 and 9.4.3 applied: the common one, or for
+    /// strict mode the literal one of a row of the table (decision 0033).
+    pub(super) reading: Reading,
     /// The instance whose declarations this classifier classifies: the
     /// classes of its generics, and the declarations of its unit seen
     /// through it.
@@ -719,7 +760,7 @@ impl<'a> Stat<'a> {
             depth: 0,
             query: false,
             standard: is_standard(db, arena),
-            literal: false,
+            reading: Reading::Common,
             inst: None,
         }
     }
@@ -1275,7 +1316,7 @@ impl<'a> Stat<'a> {
             // the classes of the instance's generics (LRM 4.9, 9.4.2 c).
             let (base, inst) = instance::scope(self.db, self.project, &k).ok()?;
             let mut s = Stat::lazy(self.db, self.project, base.arena);
-            s.literal = self.literal;
+            s.reading = self.reading;
             s.inst = Some(inst);
             let d = s.table.find(&base)?;
             return match s.src.decl(d).clone() {
@@ -1291,7 +1332,7 @@ impl<'a> Stat<'a> {
             };
         }
         let mut s = Stat::lazy(self.db, self.project, k.arena);
-        s.literal = self.literal;
+        s.reading = self.reading;
         let d = s.table.find(&k)?;
         match s.src.decl(d).clone() {
             DeclData::Type(HirTypeDef::Access(e)) => Some(s.subtype_shape(e)),
@@ -1518,10 +1559,37 @@ impl<'a> Stat<'a> {
     /// o, which ask for a static subtype (decisions 0027, 0033). Under the
     /// literal reading such a mark makes the expression not static.
     fn operand_mark(&mut self, e: ExprId) -> Static {
-        if self.literal {
+        if self.reading == Reading::OpenMark {
             return self.mark(e);
         }
         self.mark_full(e).0
+    }
+
+    /// The class, under the literal reading of DT0913, of the subtype that
+    /// constraint `c` forms on a type mark whose subtype is `prior` as the
+    /// type stage gives it, where the common reading gives it `class`. An
+    /// array or record constraint imposed on a composite subtype that is
+    /// not unconstrained forms no static subtype (LRM 5.1, 9.4.2, 9.4.3).
+    /// An access subtype is no composite subtype, and is static whatever
+    /// constrains it. Where the type stage gives no subtype, as for a mark
+    /// written as an attribute, the constraint is taken to form one, as by
+    /// the common reading.
+    fn second_step_class(
+        &self,
+        c: &Constraint,
+        prior: Option<&ty::Subtype>,
+        class: Static,
+    ) -> Static {
+        if matches!(c, Constraint::Range(_)) || class < Static::Global {
+            return class;
+        }
+        let (db, project) = (self.db, self.project);
+        match prior {
+            Some(p) if !ty::unconstrained(p, &mut |k| ty::decl_type(db, project, k)) => {
+                Static::None
+            }
+            _ => class,
+        }
     }
 
     /// A subtype indication, type mark or discrete range written as a
@@ -1540,12 +1608,18 @@ impl<'a> Stat<'a> {
                 let m = self.mark_shape(si.mark);
                 let prior = self.mark_subtype(si.mark);
                 match &si.constraint {
-                    Some(c) => Shape {
-                        class: self.constraint(c, m.class),
-                        open: self.close(c, m.open, &m.elements, prior.clone()),
-                        elements: self.constrain_elements(c, m.elements, prior),
-                        base: m.base,
-                    },
+                    Some(c) => {
+                        let mut class = self.constraint(c, m.class);
+                        if self.reading == Reading::SecondStep {
+                            class = self.second_step_class(c, prior.as_ref(), class);
+                        }
+                        Shape {
+                            class,
+                            open: self.close(c, m.open, &m.elements, prior.clone()),
+                            elements: self.constrain_elements(c, m.elements, prior),
+                            base: m.base,
+                        }
+                    }
                     None => m,
                 }
             }
@@ -1681,8 +1755,12 @@ impl<'a> Stat<'a> {
         };
         let element = mark.and_then(|m| self.element_of(&m));
         let (class, open) = elements.first();
+        let mut level = self.constraint(ec, class);
+        if self.reading == Reading::SecondStep {
+            level = self.second_step_class(ec, element.as_ref(), level);
+        }
         let first = (
-            self.constraint(ec, class),
+            level,
             self.close(ec, open, &elements.inner(), element.clone()),
         );
         let rest = self.constrain_elements(ec, elements.inner(), element);
@@ -1835,11 +1913,7 @@ impl<'a> Stat<'a> {
     }
 
     fn decl_query(&self, k: DeclKey) -> DeclStatic {
-        if self.literal {
-            stat_decl_lit_query(self.db, self.project, k)
-        } else {
-            stat_decl_query(self.db, self.project, k)
-        }
+        decl_query_of(self.db, self.project, k, self.reading)
     }
 
     /// The class of declaration `d` of this arena. The declaration is
@@ -1919,8 +1993,8 @@ impl<'a> Stat<'a> {
                 .table
                 .key(d)
                 .is_some_and(|k| match self.inst.as_ref().and_then(|i| i.lift(k)) {
-                    Some(l) => is_done(self.db, &l, self.literal),
-                    None => is_done(self.db, k, self.literal),
+                    Some(l) => is_done(self.db, &l, self.reading),
+                    None => is_done(self.db, k, self.reading),
                 })
     }
 
