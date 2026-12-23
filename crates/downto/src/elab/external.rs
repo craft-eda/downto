@@ -1949,9 +1949,10 @@ pub(super) fn library_block(
 ) -> (Block, Vec<LibraryAlias>) {
     let mut rec = Rec::of(db, project, &[unit], input, false);
     let mut cxs = crate::eval::Contexts::default();
-    let mut env = crate::eval::Env::default();
-    env.ext = rec.map("");
-    let env = Rc::new(env);
+    let env = Rc::new(crate::eval::Env {
+        ext: rec.map(""),
+        ..Default::default()
+    });
     let arena = Arena::Unit(unit);
     let tree = hir::item_tree(db, unit);
     let data = hir::decl_exprs(db, unit);
@@ -1976,8 +1977,8 @@ pub(super) fn library_block(
             ) => {
                 let view = ev.alias_view(*subtype, *target);
                 rec.drain(&mut ev, "", Role::Bind);
-                rec.alias(&mut ev, &key, *target);
-                if let (Ok(Some(s)), Some(&i)) = (view, rec.aliases.get(&key)) {
+                rec.alias(&mut ev, key, *target);
+                if let (Ok(Some(s)), Some(&i)) = (view, rec.aliases.get(key)) {
                     let u = &rec.uses[i];
                     if let Some(t) = rec
                         .bound("", u.arena, u.expr)

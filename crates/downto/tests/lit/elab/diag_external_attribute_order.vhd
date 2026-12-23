@@ -4,22 +4,25 @@
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   constant w0 : ?
--- CHECK-NEXT:   external signal .top.dut.data : bit_vector -> :top:dut:data
--- CHECK-NEXT:   dut: work.dut(a)
--- CHECK-NEXT:     port data : in bit_vector(7 downto 0)
+-- CHECK-NEXT:   external signal .top.core : ? -> ?
+-- CHECK-NEXT:   core: work.core(a)
 -- CHECK-NEXT:   b: block
--- CHECK-NEXT:     constant w1 : integer = 8
--- CHECK-NEXT:     external signal .top.dut.data : bit_vector -> :top:dut:data
--- CHECK-NEXT: t.vhd:195..234: error[DT0465]: data at :top:dut:data is not yet elaborated where the external name is read during elaboration: it is elaborated after this place (LRM 14.2) (in instance :top)
+-- CHECK-NEXT:     constant w1 : ?
+-- CHECK-NEXT:     external signal .top.core : ? -> ?
+-- CHECK-NEXT: t.vhd:21..24: error[DT0101]: a reserved word cannot be an identifier
+-- CHECK-NEXT: t.vhd:196..216: warning[DT0467]: the external name is of class signal, but core at :top:core is not an object (LRM 8.7); the name is evaluated only during simulation (in instance :top)
+-- CHECK-NEXT: t.vhd:216..216: error[DT0101]: expected a pathname element
+-- CHECK-NEXT: t.vhd:318..338: warning[DT0467]: the external name is of class signal, but core at :top:core is not an object (LRM 8.7); the name is evaluated only during simulation (in instance :top)
+-- CHECK-NEXT: t.vhd:338..338: error[DT0101]: expected a pathname element
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
-entity dut is port (data : in bit_vector(7 downto 0) := (others => '0')); end; architecture a of dut is begin end;
+entity core is port (bus : in bit_vector(7 downto 0) := (others => '0')); end; architecture a of core is begin end;
 entity top is end entity;
 architecture rtl of top is
-  constant w0 : integer := << signal .top.dut.data : bit_vector >>'length;
+  constant w0 : integer := << signal .top.core.bus : bit_vector >>'length;
 begin
-  dut : entity work.dut;
+  core : entity work.core;
   b : block
-    constant w1 : integer := << signal .top.dut.data : bit_vector >>'length;
+    constant w1 : integer := << signal .top.core.bus : bit_vector >>'length;
   begin end block;
 end architecture;

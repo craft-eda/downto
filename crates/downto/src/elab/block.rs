@@ -846,7 +846,7 @@ fn process<'a>(
             if let (DeclKind::Alias { .. }, Some(DeclData::Alias { target, .. })) =
                 (&decl.kind, data)
             {
-                cx.ext.alias(&mut ev, &key, *target);
+                cx.ext.alias(&mut ev, key, *target);
             }
         }
         cx.ext.kind = super::external::ReadKind::Elab;
