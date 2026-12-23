@@ -48,9 +48,11 @@ pub struct Item {
 
 /// The names of one region. Interface lists contribute to their owner's
 /// region; a record's element region is never searched.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct RTable {
-    pub names: BTreeMap<Name, Vec<Item>>,
+    /// The entries of each name, by position. Iterate with
+    /// [`RTable::sorted_names`] where the order of names matters.
+    pub names: FastMap<Name, Vec<Item>>,
     /// Use clauses and context references: position and index into the
     /// region's `uses`.
     pub uses: Vec<(Pos, u32)>,
@@ -59,6 +61,34 @@ pub struct RTable {
     /// Aliases without a signature, which may denote a type and then
     /// implicitly alias its literals, units and operations (LRM 6.6.3).
     pub aliases: Vec<(Pos, DeclId)>,
+}
+
+impl RTable {
+    /// The names of the region with their entries, in the order of names.
+    pub fn sorted_names(&self) -> Vec<(&Name, &Vec<Item>)> {
+        let mut out: Vec<_> = self.names.iter().collect();
+        out.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        out
+    }
+}
+
+impl std::fmt::Debug for RTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RTable")
+            .field("names", &DebugNames(self.sorted_names()))
+            .field("uses", &self.uses)
+            .field("transparent", &self.transparent)
+            .field("aliases", &self.aliases)
+            .finish()
+    }
+}
+
+struct DebugNames<'a>(Vec<(&'a Name, &'a Vec<Item>)>);
+
+impl std::fmt::Debug for DebugNames<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.0.iter().copied()).finish()
+    }
 }
 
 /// The parameter names of a subprogram, to pair a body with its
@@ -116,9 +146,7 @@ impl Table {
     /// `path`.
     pub fn find_at(&self, path: &[RegionSeg], name: &Name, which: &Homograph) -> Option<DeclId> {
         let r = *self.path_regions.get(path)?;
-        self.by_key
-            .get(&(r, name.clone(), which.clone()))
-            .copied()
+        self.by_key.get(&(r, name.clone(), which.clone())).copied()
     }
     /// How many declarations of the region at `path` declare `name`,
     /// without specifications and bodies, which declare nothing.
@@ -208,7 +236,11 @@ const FILE: &[&str] = &[
 /// union over element classes; typing keeps only those that apply. The
 /// lists are built once per process and shared: a table lists them for
 /// every type declaration.
-pub(crate) fn implicit_names(kind: &DeclKind, name: Option<&Name>, standard: bool) -> &'static [Name] {
+pub(crate) fn implicit_names(
+    kind: &DeclKind,
+    name: Option<&Name>,
+    standard: bool,
+) -> &'static [Name] {
     use std::sync::OnceLock;
     /// The classes of type declarations with distinct lists.
     #[derive(Clone, Copy)]
@@ -714,7 +746,10 @@ fn build(
             }
             EntryKind::ImplicitOps(d) => {
                 let decl = tree.decl(d);
-                for name in implicit_names(&decl.kind, decl.name.as_ref(), standard).iter().cloned() {
+                for name in implicit_names(&decl.kind, decl.name.as_ref(), standard)
+                    .iter()
+                    .cloned()
+                {
                     t.regions[i].names.entry(name).or_default().push(Item {
                         pos,
                         start: pos,

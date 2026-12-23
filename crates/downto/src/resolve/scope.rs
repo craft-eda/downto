@@ -58,8 +58,11 @@ pub(super) fn interface_sub(pos: Pos) -> u32 {
 /// deviation DT0908.
 pub fn chain(db: &dyn Db, project: Project, start: Frame) -> Vec<Frame> {
     let mut slot = None;
-    let text = external_in(Held::of(db, &mut slot, start.scope.arena), start.scope.region)
-        .then_some(false);
+    let text = external_in(
+        Held::of(db, &mut slot, start.scope.arena),
+        start.scope.region,
+    )
+    .then_some(false);
     walk_chain_with(db, project, start, text, &mut slot)
 }
 

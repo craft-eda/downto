@@ -2,8 +2,7 @@
 //! selected name denotes given its prefix (LRM 8.3).
 use super::data::{Held, decl_target, items, unit_kind};
 use super::imports::{
-    Container, Import, ImportKind, exported, exports, imports_before_in,
-    region_imports_query,
+    Container, Import, ImportKind, exported, exports, imports_before_in, region_imports_query,
 };
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, Table, table};
@@ -499,7 +498,10 @@ pub(crate) fn type_members(db: &dyn Db, ty: &DeclKey) -> Vec<(Name, Def)> {
     let unit = ty.arena.unit();
     let standard = unit.file.library(db).as_str() == "std"
         && super::data::stub(db, unit).is_some_and(|s| s.name.as_str() == "standard");
-    for name in super::table::implicit_names(&decl.kind, decl.name.as_ref(), standard).iter().cloned() {
+    for name in super::table::implicit_names(&decl.kind, decl.name.as_ref(), standard)
+        .iter()
+        .cloned()
+    {
         out.push((name, Def::Implicit(ty.clone())));
     }
     out
@@ -868,13 +870,15 @@ pub(crate) fn lookup(
     let mut arenas: Vec<Held> = Vec::new();
     let slots: Vec<usize> = frames
         .iter()
-        .map(|f| match arenas.iter().position(|h| h.arena == f.scope.arena) {
-            Some(k) => k,
-            None => {
-                arenas.push(Held::new(db, f.scope.arena));
-                arenas.len() - 1
-            }
-        })
+        .map(
+            |f| match arenas.iter().position(|h| h.arena == f.scope.arena) {
+                Some(k) => k,
+                None => {
+                    arenas.push(Held::new(db, f.scope.arena));
+                    arenas.len() - 1
+                }
+            },
+        )
         .collect();
     let held_of: Vec<&Held> = slots.iter().map(|&k| &arenas[k]).collect();
     for (i, frame) in frames.iter().enumerate() {

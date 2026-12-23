@@ -296,7 +296,7 @@ impl<'a> Walker<'a> {
             if rt.transparent && !self.is_record(RegionId(r as u32)) {
                 continue;
             }
-            for (name, list) in &rt.names {
+            for (name, list) in rt.sorted_names() {
                 let decls: Vec<DeclId> = list
                     .iter()
                     .filter_map(|i| match i.def {
@@ -325,7 +325,8 @@ impl<'a> Walker<'a> {
                     let earlier = if overloadable(kind) {
                         let by_profile = homographs
                             .then(|| self.profile(later))
-                            .flatten().and_then(|p| match profiles.entry(p) {
+                            .flatten()
+                            .and_then(|p| match profiles.entry(p) {
                                 std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
                                 std::collections::hash_map::Entry::Vacant(v) => {
                                     v.insert(later);
@@ -390,7 +391,7 @@ impl<'a> Walker<'a> {
                 .copied()
                 .unwrap_or(region);
             let root = t.region(ItemTree::ROOT).clone();
-            for (name, list) in &root.names {
+            for (name, list) in root.sorted_names() {
                 let Some(theirs) = other.region(lookup).names.get(name) else {
                     continue;
                 };

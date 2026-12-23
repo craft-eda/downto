@@ -328,7 +328,7 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
     let tree = it.tree();
     let mut out = Exports::default();
     let lookup = t.lookup.get(region.0 as usize).copied().unwrap_or(region);
-    for (name, list) in &t.region(lookup).names {
+    for (name, list) in t.region(lookup).sorted_names() {
         let mut plain = false;
         for item in list {
             if matches!(item.def, ItemDef::Library(_) | ItemDef::Unit) {
@@ -378,7 +378,7 @@ fn region_exports(db: &dyn Db, project: Project, arena: Arena, region: RegionId)
             types.entry(x.src).or_insert(crate::hir::DeclId(i as u32));
         }
     }
-    for (name, list) in &t.region(lookup).names {
+    for (name, list) in t.region(lookup).sorted_names() {
         for item in list {
             let (ItemDef::Decl(d) | ItemDef::Implicit(d)) = item.def else {
                 continue;
