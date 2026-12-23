@@ -1,0 +1,9 @@
+probe_run.vhd:111:5:@0ms:(assertion note): conform-generic :top:u w 5
+probe_run.vhd:112:5:@0ms:(assertion note): conform-generic :top:u k 1
+probe_run.vhd:113:5:@0ms:(assertion note): conform-generic :top:u v "11111"
+probe_run.vhd:114:5:@0ms:(assertion note): conform-generic :top:u s "hi"
+probe_run.vhd:115:5:@0ms:(assertion note): conform-generic :top:u t 3000000 fs
+probe_run.vhd:116:5:@0ms:(assertion note): conform-generic :top:u q 'Z'
+probe_run.vhd:117:5:@0ms:(assertion note): conform-generic :top:u e \Ext\
+probe_run.vhd:118:5:@0ms:(assertion note): conform-generic :top:u z ?
+ghdl:info: simulation stopped by --stop-time @0ms

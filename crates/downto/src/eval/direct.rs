@@ -1095,7 +1095,37 @@ impl<'a> Ev<'a> {
 
     /// The subtype a type mark denotes.
     fn mark(&mut self, e: ExprId) -> R<Sub> {
-        self.rejected(e)?;
+        // `'BASE` and parentheses are walked without recursion: the base
+        // type of a base type is itself (LRM 5.1, 16.2.2), so a chain of
+        // any length takes one step at the end.
+        let mut at = e;
+        let mut base = false;
+        loop {
+            self.rejected(at)?;
+            match self.expr(at) {
+                Expr::Attribute {
+                    prefix,
+                    designator: Some(d),
+                    ..
+                } if d.as_str() == "base" => {
+                    base = true;
+                    at = prefix;
+                }
+                Expr::Paren(x) => at = x,
+                _ => break,
+            }
+        }
+        let s = self.mark_named(at)?;
+        if base {
+            let t = s.ty().clone();
+            self.base_sub(&t)
+        } else {
+            Ok(s)
+        }
+    }
+
+    /// [`Self::mark`] of a mark that is neither `'BASE` nor parenthesised.
+    fn mark_named(&mut self, e: ExprId) -> R<Sub> {
         match self.expr(e) {
             Expr::Name(_) | Expr::Selected { .. } => {
                 let Some(k) = self.decl_of(e) else {
@@ -1120,17 +1150,7 @@ impl<'a> Ev<'a> {
                     },
                 }
             }
-            Expr::Attribute {
-                prefix,
-                designator: Some(d),
-                ..
-            } if d.as_str() == "base" => {
-                let s = self.mark(prefix)?;
-                let t = s.ty().clone();
-                self.base_sub(&t)
-            }
             Expr::Subtype(_) => self.indication(e),
-            Expr::Paren(x) => self.mark(x),
             _ => Err(Stop::NotStatic(Why::Attribute)),
         }
     }

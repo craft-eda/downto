@@ -89,6 +89,14 @@ impl Facts {
         self.0.len()
     }
 
+    /// Every fact as `(kind, path, name, value)`, sorted by kind, path and
+    /// name.
+    pub fn iter(&self) -> impl Iterator<Item = (Kind, &str, &str, &str)> {
+        self.0
+            .iter()
+            .map(|((k, p, n), v)| (*k, p.as_str(), n.as_str(), v.as_str()))
+    }
+
     /// The number of facts whose value is unknown.
     pub fn unknown(&self) -> usize {
         self.0.values().filter(|v| v.contains(UNKNOWN)).count()
