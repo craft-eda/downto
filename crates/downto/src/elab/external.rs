@@ -1,0 +1,1342 @@
+//! External names (LRM 8.7): each one bound, at elaboration, to the object
+//! its pathname denotes in the design hierarchy.
+//!
+//! One query elaborates one design entity for one header, and an external
+//! name may denote an object of any other instance, so binding happens
+//! between queries. Each query records the objects its concurrent regions
+//! declare and the external names it meets: those evaluated during
+//! elaboration, with the place in the order of elaboration where each is
+//! read, and those left to simulation. The walk indexes every region of
+//! the hierarchy by path, binds every name, checks it, and gives each
+//! instance what its names were bound to as part of its header: the value
+//! of each external constant, the object of each signal or variable, and
+//! the drivers that processes elsewhere have on its signals through
+//! external names. The walk is repeated until no header changes.
+use super::block::Block;
+use super::{ElabIssue, code};
+use crate::base::Name;
+use crate::db::{Db, Project};
+use crate::eval::{Const, ExtBind, ExtMap, ExtWhat, Severity, Stop, Sub};
+use crate::hir::{self, BodyId, DeclKind, Expr, ExprId, ExternalClass, Owner, PathKind, RegionId};
+use crate::index::UnitSource;
+use crate::ir::FastMap;
+use crate::resolve::{Arena, DeclKey, Def, Res, Site};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// The class of an object a concurrent region declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Class {
+    Constant,
+    Signal,
+    /// A variable, and whether it is shared.
+    Variable(bool),
+    /// Another named entity: the word for it.
+    Other(&'static str),
+}
+
+impl Class {
+    fn word(self) -> &'static str {
+        match self {
+            Class::Constant => "a constant",
+            Class::Signal => "a signal",
+            Class::Variable(true) => "a shared variable",
+            Class::Variable(false) => "a variable",
+            Class::Other(w) => w,
+        }
+    }
+}
+
+/// One object of a concurrent region of an instance: a generic, port,
+/// signal, constant or shared variable, or another declaration whose
+/// simple name an external name may give.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Obj {
+    /// The path of the region relative to the instance.
+    pub rel: Arc<str>,
+    pub name: Name,
+    pub class: Class,
+    pub key: DeclKey,
+    /// The subtype of a signal, variable or constant.
+    pub sub: Option<Sub>,
+    /// The value of a constant, or why it is not known.
+    pub value: Option<Result<Const, Stop>>,
+    /// Its place in the order of elaboration of the instance.
+    pub tick: u32,
+}
+
+/// How an external name is met during the elaboration of its instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Role {
+    /// Only in code that runs during simulation.
+    Runtime,
+    /// Elaboration needs the object, but not its value: an alias, a
+    /// sensitivity list, the target of a driver.
+    Bind,
+    /// Read as a primary of an expression evaluated during elaboration,
+    /// or an actual of a port map: the object must be elaborated already
+    /// (LRM 14.2).
+    Read,
+}
+
+/// The value of the index of a pathname element, its type, and the value
+/// as a literal.
+pub type IndexValue = (i64, crate::ty::Ty, String);
+
+/// One external name of an instance, as its query meets it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExtUse {
+    /// The path of the innermost concurrent region of the name, relative
+    /// to the instance.
+    pub rel: Arc<str>,
+    pub arena: Arena,
+    pub expr: ExprId,
+    pub role: Role,
+    /// Where in the order of elaboration of the instance it is read.
+    pub tick: u32,
+    /// The value and type of the index of each pathname element that has
+    /// one, by element.
+    pub index: Vec<Option<Result<IndexValue, Stop>>>,
+    /// The subtype of its subtype indication.
+    pub view: Result<Sub, Stop>,
+}
+
+/// A driver that a process of one instance has, through an external
+/// name, on a signal of another.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Remote {
+    /// The path of the signal.
+    pub target: Arc<str>,
+    pub lo: u64,
+    pub hi: u64,
+    /// The process, by its path relative to its instance.
+    pub who: String,
+    pub at: (Arena, crate::eval::Loc),
+}
+
+/// A driver on a signal of an instance from a process of another.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Incoming {
+    pub rel: Arc<str>,
+    pub name: Name,
+    pub lo: u64,
+    pub hi: u64,
+    /// The process, by its path.
+    pub who: String,
+    pub at: (Arena, crate::eval::Loc),
+}
+
+/// What the walk gives an instance of the binding of external names: what
+/// each of its names was bound to, by region, and the drivers that other
+/// instances have on its signals.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ExtIn {
+    pub binds: Vec<(Arc<str>, Arena, ExprId, ExtBind)>,
+    pub incoming: Vec<Incoming>,
+}
+
+/// One external name of a region, for the dump: its class, pathname and
+/// subtype as written and evaluated, and the path of its object.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExtLine {
+    pub class: &'static str,
+    pub path: String,
+    pub view: String,
+    pub target: Option<Arc<str>>,
+}
+
+/// One external name of a design unit and the concurrent region of the
+/// unit it occurs in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExtSite {
+    pub arena: Arena,
+    pub expr: ExprId,
+    pub region: RegionId,
+}
+
+/// The external names of a design unit, each with its innermost
+/// concurrent region (LRM 8.7): the unit, a block statement or the body of
+/// a generate statement.
+#[salsa::tracked(returns(clone))]
+pub fn external_sites_query(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<[ExtSite]> {
+    let mut arenas = vec![Arena::Unit(unit), Arena::Body(BodyId::Concurrent(unit))];
+    arenas.extend(hir::bodies(db, unit).iter().map(|b| Arena::Body(*b)));
+    let mut out = Vec::new();
+    for arena in arenas {
+        let n = match arena {
+            Arena::Unit(u) => hir::decl_exprs(db, u)
+                .exprs
+                .iter()
+                .filter(|e| matches!(e, Expr::External { .. }))
+                .count(),
+            Arena::Body(b) => hir::body(db, b)
+                .exprs
+                .iter()
+                .filter(|e| matches!(e, Expr::External { .. }))
+                .count(),
+        };
+        if n == 0 {
+            continue;
+        }
+        let resolved = crate::ty::narrowed(db, project, arena);
+        let mut seen = crate::base::FastSet::default();
+        for u in &resolved.uses {
+            let Site::Path(a, e, _) = u.site else {
+                continue;
+            };
+            if a != arena || !seen.insert(e) {
+                continue;
+            }
+            let Some(f) = u.at else {
+                continue;
+            };
+            if let Some(region) = concurrent_region(db, f.scope.arena, f.scope.region) {
+                out.push(ExtSite {
+                    arena,
+                    expr: e,
+                    region,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|s| (s.region.0, s.expr.0));
+    Arc::from(out)
+}
+
+/// The innermost concurrent region around `region` of `arena`, in the
+/// item tree of the unit.
+fn concurrent_region(db: &dyn Db, arena: Arena, region: RegionId) -> Option<RegionId> {
+    let (mut arena, mut region) = (arena, region);
+    for _ in 0..256 {
+        match arena {
+            Arena::Body(BodyId::Concurrent(u)) => arena = Arena::Unit(u),
+            Arena::Body(_) => (arena, region) = crate::resolve::body_parent(db, arena)?,
+            Arena::Unit(u) => {
+                let tree = hir::item_tree(db, u);
+                let mut r = region;
+                for _ in 0..4096 {
+                    let data = tree.regions.get(r.0 as usize)?;
+                    if matches!(
+                        data.owner,
+                        Owner::Unit(_)
+                            | Owner::Block { .. }
+                            | Owner::ForGenerate { .. }
+                            | Owner::Alternative { .. }
+                    ) {
+                        return Some(r);
+                    }
+                    r = data.parent?;
+                }
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// The external name `e` of `arena`.
+pub(super) fn external_of(
+    db: &dyn Db,
+    arena: Arena,
+    e: ExprId,
+) -> Option<(ExternalClass, hir::ExternalPath, ExprId)> {
+    let x = match arena {
+        Arena::Unit(u) => hir::decl_exprs(db, u).exprs.get(e.0 as usize).cloned(),
+        Arena::Body(b) => hir::body(db, b).exprs.get(e.0 as usize).cloned(),
+    };
+    match x {
+        Some(Expr::External {
+            class,
+            path,
+            subtype,
+        }) => Some((class, path, subtype)),
+        _ => None,
+    }
+}
+
+/// The external names an instance's query meets and the objects its
+/// regions declare, while it elaborates.
+#[derive(Default)]
+pub(super) struct Rec {
+    /// What the walk bound the names of the instance to.
+    pub(super) input: Option<Arc<ExtIn>>,
+    /// The bindings of each region, with those of the regions around it.
+    maps: FastMap<Arc<str>, Option<Rc<ExtMap>>>,
+    pub(super) tick: u32,
+    pub(super) objs: Vec<Obj>,
+    pub(super) uses: Vec<ExtUse>,
+    /// The use of each name, by region.
+    seen: FastMap<(Arc<str>, Arena, ExprId), usize>,
+    pub(super) remote: Vec<Remote>,
+    project: Option<Project>,
+    /// The external names of the architecture and of the entity.
+    pub(super) sites: Vec<(UnitSource, Arc<[ExtSite]>)>,
+    /// The external name each object alias of one denotes, by alias: its
+    /// region and the name.
+    pub(super) aliases: FastMap<DeclKey, (Arc<str>, Arena, ExprId)>,
+}
+
+impl Rec {
+    pub(super) fn new(db: &dyn Db, project: Project, h: &super::block::Header) -> Self {
+        let mut sites = Vec::new();
+        for u in [h.entity, h.arch] {
+            let s = external_sites_query(db, project, u);
+            if !s.is_empty() {
+                sites.push((u, s));
+            }
+        }
+        Self {
+            input: h.ext.clone(),
+            sites,
+            project: Some(project),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the design entity has no external name.
+    pub(super) fn none(&self) -> bool {
+        self.sites.is_empty()
+    }
+
+    /// The bindings of the external names of region `rel` and of the
+    /// regions around it.
+    pub(super) fn map(&mut self, rel: &str) -> Option<Rc<ExtMap>> {
+        let input = self.input.clone()?;
+        if let Some(m) = self.maps.get(rel) {
+            return m.clone();
+        }
+        let mut m = ExtMap::default();
+        for (r, a, e, b) in &input.binds {
+            if within(rel, r) {
+                m.insert((*a, *e), b.clone());
+            }
+        }
+        let m = (!m.is_empty()).then(|| Rc::new(m));
+        self.maps.insert(Arc::from(rel), m.clone());
+        m
+    }
+
+    /// The drivers other instances have on signal `name` of region `rel`.
+    pub(super) fn incoming(&self, rel: &str, name: &Name) -> Vec<Incoming> {
+        match &self.input {
+            Some(i) => i
+                .incoming
+                .iter()
+                .filter(|x| &*x.rel == rel && &x.name == name)
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The object of an external name the walk bound, by region.
+    pub(super) fn bound(&self, rel: &str, arena: Arena, e: ExprId) -> Option<&ExtBind> {
+        let input = self.input.as_ref()?;
+        input
+            .binds
+            .iter()
+            .filter(|(r, a, x, _)| *a == arena && *x == e && within(rel, r))
+            .max_by_key(|(r, ..)| r.len())
+            .map(|(.., b)| b)
+    }
+
+    /// Note the names `ev` met since the last call, in region `rel`, with
+    /// role `role`.
+    pub(super) fn drain(&mut self, ev: &mut crate::eval::Ev<'_>, rel: &str, role: Role) {
+        let met = ev.take_externals();
+        if self.none() && met.is_empty() {
+            return;
+        }
+        for (arena, e) in met {
+            self.note(ev, rel, arena, e, role);
+        }
+    }
+
+    /// Note one name, met in region `rel` with role `role`.
+    pub(super) fn note(
+        &mut self,
+        ev: &mut crate::eval::Ev<'_>,
+        rel: &str,
+        arena: Arena,
+        e: ExprId,
+        role: Role,
+    ) {
+        let key = (Arc::<str>::from(rel), arena, e);
+        if let Some(&i) = self.seen.get(&key) {
+            let u = &mut self.uses[i];
+            if role > u.role {
+                u.role = role;
+                u.tick = self.tick;
+            }
+            return;
+        }
+        let Some((_, path, subtype)) = external_of(ev.db(), arena, e) else {
+            return;
+        };
+        let same = ev.arena() == arena;
+        let mut index = Vec::with_capacity(path.segments.len());
+        for s in &path.segments {
+            index.push(s.index.map(|x| {
+                if !same {
+                    return Err(Stop::NotStatic(crate::eval::Why::Unsupported));
+                }
+                ev.global = false;
+                let ty = ev.type_of(x).unwrap_or(crate::ty::Ty::Error);
+                let v = ev.expr_in(x, None)?;
+                let i = v
+                    .int()
+                    .ok_or(Stop::NotStatic(crate::eval::Why::Unsupported))?;
+                let s = ev.base_scalar(&ty).ok();
+                let text = match (self.project, &s) {
+                    (Some(p), Some(s)) => super::show::Show::new(ev.db(), p).bound(i, Some(s)),
+                    _ => i.to_string(),
+                };
+                Ok((i, ty, text))
+            }));
+        }
+        let view = if same {
+            ev.indication(subtype)
+        } else {
+            Err(Stop::NotStatic(crate::eval::Why::Unsupported))
+        };
+        let _ = ev.take_externals();
+        self.seen.insert(key.clone(), self.uses.len());
+        self.uses.push(ExtUse {
+            rel: key.0,
+            arena,
+            expr: e,
+            role,
+            tick: self.tick,
+            index,
+            view,
+        });
+    }
+
+    /// Note an alias of an external name associated as a port actual at
+    /// the current place: its object must be elaborated already (LRM
+    /// 14.2).
+    pub(super) fn actual_alias(&mut self, key: &DeclKey) {
+        let Some((rel, arena, e)) = self.aliases.get(key).cloned() else {
+            return;
+        };
+        if let Some(&i) = self.seen.get(&(rel, arena, e)) {
+            let u = &mut self.uses[i];
+            if u.role < Role::Read {
+                u.role = Role::Read;
+                u.tick = self.tick;
+            }
+        }
+    }
+
+    /// The external names of region `rel`, for the dump.
+    pub(super) fn lines(
+        &self,
+        db: &dyn Db,
+        show: &super::show::Show<'_>,
+        rel: &str,
+    ) -> Vec<ExtLine> {
+        self.uses
+            .iter()
+            .filter(|u| &*u.rel == rel)
+            .filter_map(|u| {
+                let (class, path, _) = external_of(db, u.arena, u.expr)?;
+                Some(ExtLine {
+                    class: class_word(class),
+                    path: written(&path, &u.index),
+                    view: u
+                        .view
+                        .as_ref()
+                        .map_or_else(|_| "?".to_owned(), |s| show.sub(s)),
+                    target: self
+                        .bound(rel, u.arena, u.expr)
+                        .and_then(|b| b.target.clone()),
+                })
+            })
+            .collect()
+    }
+
+    /// Note the names of the concurrent region `region` of `unit`, whose
+    /// path is `rel`, that elaboration did not meet: they are evaluated
+    /// during simulation.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn rest(
+        &mut self,
+        db: &dyn Db,
+        project: Project,
+        cxs: &mut crate::eval::Contexts,
+        env: &Rc<crate::eval::Env>,
+        unit: UnitSource,
+        region: RegionId,
+        rel: &str,
+    ) {
+        let Some(sites) = self
+            .sites
+            .iter()
+            .find(|(u, _)| *u == unit)
+            .map(|(_, s)| s.clone())
+        else {
+            return;
+        };
+        let start = sites.partition_point(|s| s.region.0 < region.0);
+        let mut evs: FastMap<Arena, crate::eval::Ev<'_>> = FastMap::default();
+        for s in sites[start..].iter().take_while(|s| s.region == region) {
+            let key = (Arc::<str>::from(rel), s.arena, s.expr);
+            if self.seen.contains_key(&key) {
+                continue;
+            }
+            let ev = evs.entry(s.arena).or_insert_with(|| {
+                crate::eval::Ev::elaborating(db, project, s.arena, env.clone(), cxs)
+            });
+            self.note(ev, rel, s.arena, s.expr, Role::Runtime);
+        }
+    }
+}
+
+/// Whether region `inner` is region `outer` or within it.
+fn within(inner: &str, outer: &str) -> bool {
+    inner == outer
+        || (inner.starts_with(outer) && matches!(inner.as_bytes().get(outer.len()), Some(b':')))
+}
+
+/// The class of the declaration `kind` as a region declares it.
+pub(super) fn class_of(kind: &DeclKind) -> Class {
+    match kind {
+        DeclKind::Constant { .. } => Class::Constant,
+        DeclKind::Signal(_) | DeclKind::Guard => Class::Signal,
+        DeclKind::Variable { shared } => Class::Variable(*shared),
+        DeclKind::File => Class::Other("a file"),
+        DeclKind::Alias { .. } => Class::Other("an alias"),
+        DeclKind::Component => Class::Other("a component"),
+        _ => Class::Other("not an object"),
+    }
+}
+
+// ---------------------------------------------------------------------
+// Binding, between the queries of the walk.
+
+/// One elaborated instance, as the walk visits it.
+pub(super) struct Inst {
+    pub(super) path: Arc<str>,
+    /// Its place in the order of elaboration of the hierarchy: the places
+    /// of the statements that lead to it, each within its instance.
+    pub(super) key: Vec<u32>,
+    pub(super) block: Arc<Block>,
+}
+
+/// What a pathname element names within a region.
+#[derive(Debug, Clone)]
+pub(super) enum Kid {
+    /// A block statement, or an instance bound to a design entity.
+    Region(Arc<str>),
+    /// A for generate statement: its blocks by the value of the parameter,
+    /// with the type and range of the parameter.
+    For {
+        param: Option<Param>,
+        blocks: FastMap<i64, Arc<str>>,
+    },
+    /// An if or case generate statement and the block it represents.
+    Alt(Option<Arc<str>>),
+    /// A component instance bound to no design entity.
+    Unbound,
+    /// A statement not elaborated, after a fault reported for it.
+    Gone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Param {
+    pub ty: crate::ty::Ty,
+    pub left: i64,
+    pub right: i64,
+    pub ascending: bool,
+    /// The type mark, for messages.
+    pub mark: String,
+    /// Whether the parameter is of an integer type, so that a universal
+    /// integer index converts to it (LRM 12.5).
+    pub integer: bool,
+    /// The range, for messages.
+    pub range: String,
+}
+
+/// One concurrent region of the hierarchy.
+#[derive(Default)]
+struct Reg {
+    /// The instance it belongs to.
+    inst: usize,
+    children: FastMap<Name, Kid>,
+    objs: FastMap<Name, usize>,
+    /// Whether its statements were not elaborated, after a fault reported
+    /// for the instance.
+    gone: bool,
+}
+
+/// Every region of the hierarchy by path.
+#[derive(Default)]
+pub(super) struct Index {
+    pub(super) insts: Vec<Inst>,
+    regions: FastMap<Arc<str>, Reg>,
+    root: Option<(Name, Arc<str>)>,
+}
+
+/// The outcome of binding every external name of the hierarchy.
+#[derive(Default)]
+pub(super) struct Bound {
+    pub(super) inputs: FastMap<Arc<str>, Arc<ExtIn>>,
+    pub(super) issues: Vec<(String, ElabIssue)>,
+}
+
+/// Where a name was bound.
+struct Target {
+    inst: usize,
+    obj: usize,
+    path: Arc<str>,
+}
+
+impl Index {
+    /// Index instance `block` at `path`, whose regions' children the walk
+    /// adds with [`Index::kid`].
+    pub(super) fn instance(
+        &mut self,
+        path: &str,
+        key: Vec<u32>,
+        block: Arc<Block>,
+        root: Option<Name>,
+    ) {
+        let i = self.insts.len();
+        if let Some(n) = root {
+            self.root = Some((n, Arc::from(path)));
+        }
+        self.regions.entry(Arc::from(path)).or_default().inst = i;
+        for (o, obj) in block.objs.iter().enumerate() {
+            let rpath: Arc<str> = Arc::from(format!("{path}{}", obj.rel));
+            let r = self.regions.entry(rpath).or_default();
+            r.inst = i;
+            r.objs.entry(obj.name.clone()).or_insert(o);
+        }
+        self.insts.push(Inst {
+            path: Arc::from(path),
+            key,
+            block,
+        });
+    }
+
+    /// Note what `label` names in the region at `path`.
+    pub(super) fn kid(&mut self, path: &str, label: &Name, kid: Kid) {
+        let inst = self.insts.len().saturating_sub(1);
+        let r = self.regions.entry(Arc::from(path)).or_default();
+        if r.children.is_empty() && r.objs.is_empty() {
+            r.inst = inst;
+        }
+        r.children.insert(label.clone(), kid);
+    }
+
+    /// Note that the statements of the instance at `path` were not
+    /// elaborated.
+    pub(super) fn gone(&mut self, path: &str) {
+        self.regions.entry(Arc::from(path)).or_default().gone = true;
+    }
+
+    /// Note a block region at `path`.
+    pub(super) fn region(&mut self, path: &str) {
+        let inst = self.insts.len().saturating_sub(1);
+        self.regions.entry(Arc::from(path)).or_default().inst = inst;
+    }
+
+    /// Whether any instance has an external name.
+    pub(super) fn any(&self) -> bool {
+        self.insts.iter().any(|i| !i.block.uses.is_empty())
+    }
+
+    /// Bind every external name of the hierarchy and check it.
+    pub(super) fn bind(&self, db: &dyn Db, project: Project) -> Bound {
+        let mut out = Bound::default();
+        let mut ins: FastMap<Arc<str>, ExtIn> = FastMap::default();
+        for (ii, inst) in self.insts.iter().enumerate() {
+            for u in &inst.block.uses {
+                let issue = |code: &'static str, message: String| ElabIssue {
+                    arena: u.arena,
+                    at: crate::eval::Loc::Expr(u.expr),
+                    code: if u.role == Role::Runtime {
+                        code::EXTERNAL_AT_RUNTIME
+                    } else {
+                        code
+                    },
+                    severity: if u.role == Role::Runtime {
+                        Severity::Warning
+                    } else {
+                        Severity::Error
+                    },
+                    message: if u.role == Role::Runtime {
+                        format!("{message}; the name is evaluated only during simulation")
+                    } else {
+                        message
+                    },
+                    related: None,
+                    more: Vec::new(),
+                };
+                let bind = match self.bind_one(db, project, ii, u) {
+                    Ok((b, late)) => {
+                        if let Some((code, message)) = late {
+                            out.issues
+                                .push((inst.path.to_string(), issue(code, message)));
+                        }
+                        b
+                    }
+                    Err(Some((code, message))) => {
+                        out.issues
+                            .push((inst.path.to_string(), issue(code, message)));
+                        ExtBind {
+                            target: None,
+                            what: ExtWhat::None(Stop::Failed),
+                        }
+                    }
+                    Err(None) => ExtBind {
+                        target: None,
+                        what: ExtWhat::None(Stop::Failed),
+                    },
+                };
+                // A view whose elements outnumber the object's.
+                if let (Some(_), Ok(view)) = (&bind.target, &u.view)
+                    && let Some(longer) = self.longer(&bind, view)
+                {
+                    let mut i = issue(code::VIEW_LONGER, longer);
+                    i.severity = Severity::Warning;
+                    i.code = code::VIEW_LONGER;
+                    out.issues.push((inst.path.to_string(), i));
+                }
+                ins.entry(inst.path.clone()).or_default().binds.push((
+                    u.rel.clone(),
+                    u.arena,
+                    u.expr,
+                    bind,
+                ));
+            }
+            for r in &inst.block.remote {
+                let Some(t) = self.target_of(&r.target) else {
+                    continue;
+                };
+                let (ti, obj) = t;
+                let o = &self.insts[ti].block.objs[obj];
+                ins.entry(self.insts[ti].path.clone())
+                    .or_default()
+                    .incoming
+                    .push(Incoming {
+                        rel: o.rel.clone(),
+                        name: o.name.clone(),
+                        lo: r.lo,
+                        hi: r.hi,
+                        who: format!("process {}{}", inst.path, rel_who(&r.who)),
+                        at: r.at,
+                    });
+            }
+        }
+        for (k, mut v) in ins {
+            v.binds.sort_by(|a, b| (&a.0, a.2.0).cmp(&(&b.0, b.2.0)));
+            v.incoming.sort_by(|a, b| {
+                (&a.rel, &a.name, a.lo, &a.who).cmp(&(&b.rel, &b.name, b.lo, &b.who))
+            });
+            out.inputs.insert(k, Arc::new(v));
+        }
+        out.issues.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// The instance and object at the object path `target`.
+    fn target_of(&self, target: &str) -> Option<(usize, usize)> {
+        let (region, name) = target.rsplit_once(':')?;
+        let r = self.regions.get(region)?;
+        let o = r.objs.get(&Name::new(name)).copied().or_else(|| {
+            r.objs
+                .iter()
+                .find(|(n, _)| super::walk::segment(n) == name)
+                .map(|(_, o)| *o)
+        })?;
+        Some((r.inst, o))
+    }
+
+    /// Bind external name `u` of instance `ii`: the object, or the fault,
+    /// or None for a fault reported already.
+    #[allow(clippy::type_complexity)]
+    fn bind_one(
+        &self,
+        db: &dyn Db,
+        project: Project,
+        ii: usize,
+        u: &ExtUse,
+    ) -> Result<(ExtBind, Option<(&'static str, String)>), Option<(&'static str, String)>> {
+        let (class, path, _) = external_of(db, u.arena, u.expr).ok_or(None)?;
+        if path.kind == PathKind::Package {
+            return self
+                .bind_package(db, project, u, class, &path)
+                .map(|b| (b, None));
+        }
+        let t = self.locate(ii, u, &path)?;
+        let inst = &self.insts[t.inst];
+        let obj = &inst.block.objs[t.obj];
+        let name = &obj.name;
+        let wanted = match class {
+            ExternalClass::Constant => Class::Constant,
+            ExternalClass::Signal => Class::Signal,
+            ExternalClass::Variable => Class::Variable(true),
+        };
+        let ok = match (wanted, obj.class) {
+            (Class::Variable(_), Class::Variable(true)) => true,
+            (a, b) => a == b,
+        };
+        if !ok {
+            return Err(Some((
+                code::EXTERNAL_CLASS,
+                format!(
+                    "the external name is of class {}, but {} at {} is {} (LRM 8.7)",
+                    class_word(class),
+                    super::walk::segment(name),
+                    t.path,
+                    obj.class.word()
+                ),
+            )));
+        }
+        // Read during elaboration, or a port actual: the object must have
+        // been elaborated before (LRM 14.2).
+        // The name is bound all the same, so that what depends on it is
+        // elaborated and not reported again.
+        let mut late = None;
+        if u.role == Role::Read {
+            let here = {
+                let mut k = self.insts[ii].key.clone();
+                k.push(u.tick);
+                k
+            };
+            let there = {
+                let mut k = inst.key.clone();
+                k.push(obj.tick);
+                k
+            };
+            if there >= here {
+                late = Some((
+                    code::NOT_YET_ELABORATED,
+                    format!(
+                        "{} at {} is not yet elaborated where the external name is read during elaboration: it is elaborated after this place (LRM 14.2)",
+                        super::walk::segment(name),
+                        t.path
+                    ),
+                ));
+            }
+        }
+        let Some(sub) = obj
+            .sub
+            .clone()
+            .or_else(|| obj.value.clone().and_then(|v| v.ok()).map(|c| c.sub))
+        else {
+            // A constant whose value is not known, after a fault reported
+            // for it.
+            return Ok((
+                ExtBind {
+                    target: Some(t.path),
+                    what: ExtWhat::None(Stop::Failed),
+                },
+                late,
+            ));
+        };
+        if let Ok(view) = &u.view
+            && !crate::eval::same_ty(view.ty(), sub.ty())
+        {
+            let show = super::show::Show::new(db, project);
+            return Err(Some((
+                code::EXTERNAL_TYPE,
+                format!(
+                    "the subtype {} of the external name is not of the type of {} at {}, {} (LRM 8.7)",
+                    show.sub(view),
+                    super::walk::segment(name),
+                    t.path,
+                    show.sub(&sub)
+                ),
+            )));
+        }
+        if let Ok(view) = &u.view
+            && let Some(m) = view_mismatch(db, project, view, &sub)
+        {
+            return Err(Some((
+                code::EXTERNAL_VIEW,
+                format!(
+                    "the external name views {} at {} with {m} (LRM 8.7)",
+                    super::walk::segment(name),
+                    t.path
+                ),
+            )));
+        }
+        let what = match (class, &obj.value) {
+            (ExternalClass::Constant, Some(Ok(c))) => ExtWhat::Constant(c.clone()),
+            (ExternalClass::Constant, Some(Err(s))) => ExtWhat::None(*s),
+            _ => ExtWhat::Object {
+                sub,
+                key: obj.key.clone(),
+            },
+        };
+        Ok((
+            ExtBind {
+                target: Some(t.path),
+                what,
+            },
+            late,
+        ))
+    }
+
+    /// Follow the pathname of `u`, of instance `ii`, to its object.
+    fn locate(
+        &self,
+        ii: usize,
+        u: &ExtUse,
+        path: &hir::ExternalPath,
+    ) -> Result<Target, Option<(&'static str, String)>> {
+        let n = path.segments.len();
+        let names: Vec<&Name> = path
+            .segments
+            .iter()
+            .filter_map(|s| s.name.as_ref())
+            .collect();
+        if names.len() != n || n == 0 {
+            return Err(None);
+        }
+        let shown = |_: usize| -> String { written(path, &u.index) };
+        let (mut region, first): (Arc<str>, usize) = match path.kind {
+            PathKind::Absolute => {
+                let Some((root, rpath)) = &self.root else {
+                    return Err(None);
+                };
+                if n < 2 || names[0] != root {
+                    return Err(Some((
+                        code::PATH_REGION,
+                        format!(
+                            "the absolute pathname {} does not start with the root design entity {} (LRM 8.7)",
+                            shown(n),
+                            super::walk::segment(root)
+                        ),
+                    )));
+                }
+                if path.segments[0].index.is_some() {
+                    return Err(Some((
+                        code::GENERATE_ELEMENT,
+                        format!(
+                            "{} names the root design entity, which takes no index (LRM 8.7)",
+                            super::walk::segment(root)
+                        ),
+                    )));
+                }
+                (rpath.clone(), 1)
+            }
+            PathKind::Relative(ups) => {
+                let mut r: String = format!("{}{}", self.insts[ii].path, u.rel);
+                for _ in 0..ups {
+                    match r.rfind(':') {
+                        Some(i) if i > 0 => r.truncate(i),
+                        _ => {
+                            return Err(Some((
+                                code::PATH_REGION,
+                                format!(
+                                    "the pathname {} goes up past the root of the design hierarchy (LRM 8.7)",
+                                    shown(n)
+                                ),
+                            )));
+                        }
+                    }
+                }
+                (Arc::from(r), 0)
+            }
+            PathKind::Package => return Err(None),
+        };
+        for (i, label) in names.iter().copied().enumerate().take(n - 1).skip(first) {
+            let Some(reg) = self.regions.get(&region) else {
+                return Err(None);
+            };
+            if reg.gone {
+                return Err(None);
+            }
+            let Some(kid) = reg.children.get(label) else {
+                return Err(Some((
+                    code::PATH_REGION,
+                    format!(
+                        "{} at {} is no block, generate statement or instance; the pathname {} names no region (LRM 8.7)",
+                        super::walk::segment(label),
+                        region,
+                        shown(n)
+                    ),
+                )));
+            };
+            let idx = u.index.get(i).cloned().flatten();
+            region = match kid {
+                Kid::Region(p) => {
+                    if idx.is_some() {
+                        return Err(Some((
+                            code::GENERATE_ELEMENT,
+                            format!(
+                                "{} at {region} is not a for generate statement, so its pathname element takes no index (LRM 8.7)",
+                                super::walk::segment(label)
+                            ),
+                        )));
+                    }
+                    p.clone()
+                }
+                Kid::Alt(Some(p)) => p.clone(),
+                Kid::Alt(None) => {
+                    return Err(Some((
+                        code::PATH_REGION,
+                        format!(
+                            "generate statement {} at {region} represents no block, so the pathname {} names no region (LRM 8.7)",
+                            super::walk::segment(label),
+                            shown(n)
+                        ),
+                    )));
+                }
+                Kid::Unbound => {
+                    return Err(Some((
+                        code::PATH_REGION,
+                        format!(
+                            "component instance {} at {region} is bound to no design entity, so the pathname {} names no region (LRM 8.7)",
+                            super::walk::segment(label),
+                            shown(n)
+                        ),
+                    )));
+                }
+                Kid::Gone => return Err(None),
+                Kid::For { param, blocks } => {
+                    let Some(idx) = idx else {
+                        return Err(Some((
+                            code::GENERATE_ELEMENT,
+                            format!(
+                                "{} at {region} is a for generate statement, so its pathname element needs the value of its parameter (LRM 8.7)",
+                                super::walk::segment(label)
+                            ),
+                        )));
+                    };
+                    let (v, ty, text) = idx.map_err(|_| None)?;
+                    if let Some(p) = param {
+                        let universal = matches!(ty, crate::ty::Ty::UniversalInteger);
+                        if (universal && !p.integer)
+                            || (!universal
+                                && ty != crate::ty::Ty::Error
+                                && !crate::eval::same_ty(&ty, &p.ty))
+                        {
+                            return Err(Some((
+                                code::GENERATE_ELEMENT,
+                                format!(
+                                    "the index of {} is not of type {}, the type of the parameter of the generate statement (LRM 8.7)",
+                                    super::walk::segment(label),
+                                    p.mark
+                                ),
+                            )));
+                        }
+                        let (lo, hi) = if p.ascending {
+                            (p.left, p.right)
+                        } else {
+                            (p.right, p.left)
+                        };
+                        if v < lo || v > hi {
+                            return Err(Some((
+                                code::GENERATE_ELEMENT,
+                                format!(
+                                    "the index {text} of {} is outside the range {} of the generate parameter (LRM 8.7)",
+                                    super::walk::segment(label),
+                                    p.range
+                                ),
+                            )));
+                        }
+                    }
+                    match blocks.get(&v) {
+                        Some(p) => p.clone(),
+                        None => return Err(None),
+                    }
+                }
+            };
+        }
+        let name = names[n - 1];
+        let Some(reg) = self.regions.get(&region) else {
+            return Err(Some((
+                code::NO_OBJECT,
+                format!(
+                    "{} declares no object {} (LRM 8.7)",
+                    region,
+                    super::walk::segment(name)
+                ),
+            )));
+        };
+        let Some(&obj) = reg.objs.get(name) else {
+            return Err(Some((
+                code::NO_OBJECT,
+                format!(
+                    "{region} declares no object {} (LRM 8.7)",
+                    super::walk::segment(name)
+                ),
+            )));
+        };
+        Ok(Target {
+            inst: reg.inst,
+            obj,
+            path: Arc::from(format!("{region}:{}", super::walk::segment(name))),
+        })
+    }
+
+    /// Bind a package pathname, which analysis resolved to its object.
+    fn bind_package(
+        &self,
+        db: &dyn Db,
+        project: Project,
+        u: &ExtUse,
+        class: ExternalClass,
+        path: &hir::ExternalPath,
+    ) -> Result<ExtBind, Option<(&'static str, String)>> {
+        let n = path.segments.len() as u32;
+        if n < 3 {
+            return Err(None);
+        }
+        let resolved = crate::ty::narrowed(db, project, u.arena);
+        let at = |i: u32| {
+            resolved
+                .uses
+                .iter()
+                .find(|x| x.site == Site::Path(u.arena, u.expr, i))
+                .map(|x| x.res.clone())
+        };
+        // The package must not be an uninstantiated one (LRM 8.7).
+        if let Some(Res::Def(Def::Unit(p))) = at(n - 2)
+            && generic(db, p)
+        {
+            return Err(Some((
+                code::PATH_REGION,
+                format!(
+                    "{} is an uninstantiated package, so the pathname {} names no object (LRM 8.7)",
+                    pathname(path, n as usize - 1),
+                    pathname(path, n as usize)
+                ),
+            )));
+        }
+        let Some(Res::Def(Def::Decl(k))) = at(n - 1) else {
+            return Err(None);
+        };
+        let (f, a, kk) = crate::infer::split(k.arena);
+        let table = crate::resolve::table_query(db, f, a, kk);
+        let d = table.find(&k).ok_or(None)?;
+        let kind = match k.arena {
+            Arena::Unit(x) => hir::item_tree(db, x).decl(d).kind.clone(),
+            Arena::Body(b) => hir::body(db, b).locals.decl(d).kind.clone(),
+        };
+        let oc = class_of(&kind);
+        let ok = matches!(
+            (class, oc),
+            (ExternalClass::Constant, Class::Constant)
+                | (ExternalClass::Signal, Class::Signal)
+                | (ExternalClass::Variable, Class::Variable(true))
+        );
+        let target: Arc<str> = Arc::from(format!(
+            "@{}",
+            path.segments
+                .iter()
+                .filter_map(|s| s.name.as_ref())
+                .map(super::walk::segment)
+                .collect::<Vec<_>>()
+                .join(".")
+        ));
+        if !ok {
+            return Err(Some((
+                code::EXTERNAL_CLASS,
+                format!(
+                    "the external name is of class {}, but {} is {} (LRM 8.7)",
+                    class_word(class),
+                    target,
+                    oc.word()
+                ),
+            )));
+        }
+        let statics = crate::eval::arena_values(db, project, k.arena);
+        let what = match statics.decls.get(d.0 as usize) {
+            Some(crate::eval::DeclVal::Constant(Ok(c))) => ExtWhat::Constant(c.clone()),
+            Some(crate::eval::DeclVal::Constant(Err(_))) => ExtWhat::Decl(k.clone()),
+            Some(crate::eval::DeclVal::Object(Ok(s))) => ExtWhat::Object {
+                sub: s.clone(),
+                key: k.clone(),
+            },
+            _ => return Err(None),
+        };
+        let sub = match &what {
+            ExtWhat::Constant(c) => Some(c.sub.clone()),
+            ExtWhat::Object { sub, .. } => Some(sub.clone()),
+            ExtWhat::None(_) | ExtWhat::Decl(_) => None,
+        };
+        if let (Some(sub), Ok(view)) = (&sub, &u.view) {
+            if !crate::eval::same_ty(view.ty(), sub.ty()) {
+                let show = super::show::Show::new(db, project);
+                return Err(Some((
+                    code::EXTERNAL_TYPE,
+                    format!(
+                        "the subtype {} of the external name is not of the type of {target}, {} (LRM 8.7)",
+                        show.sub(view),
+                        show.sub(sub)
+                    ),
+                )));
+            }
+            if let Some(m) = view_mismatch(db, project, view, sub) {
+                return Err(Some((
+                    code::EXTERNAL_VIEW,
+                    format!("the external name views {target} with {m} (LRM 8.7)"),
+                )));
+            }
+        }
+        Ok(ExtBind {
+            target: Some(target),
+            what,
+        })
+    }
+
+    /// Why a view has elements the object lacks, if it has.
+    fn longer(&self, b: &ExtBind, view: &Sub) -> Option<String> {
+        let sub = match &b.what {
+            ExtWhat::Constant(c) => &c.sub,
+            ExtWhat::Object { sub, .. } => sub,
+            ExtWhat::None(_) | ExtWhat::Decl(_) => return None,
+        };
+        let (v, o) = first_length_difference(view, sub)?;
+        (v > o).then(|| {
+            format!(
+                "the external name views {} with {v} elements where the object has {o}: the elements beyond those of the object match none (LRM 8.7, 9.2.3)",
+                b.target.as_deref().unwrap_or("?")
+            )
+        })
+    }
+}
+
+/// Whether package unit `p` has a generic clause.
+fn generic(db: &dyn Db, p: UnitSource) -> bool {
+    let tree = hir::item_tree(db, p);
+    tree.region(hir::ItemTree::ROOT).entries.iter().any(|e| {
+        matches!(e.kind, hir::EntryKind::Interface(r)
+            if matches!(tree.region(r).owner, Owner::Interface(hir::ListKind::Generic)))
+    })
+}
+
+fn class_word(c: ExternalClass) -> &'static str {
+    match c {
+        ExternalClass::Constant => "constant",
+        ExternalClass::Signal => "signal",
+        ExternalClass::Variable => "variable",
+    }
+}
+
+/// The pathname as written, through its element `upto`.
+pub(super) fn pathname(path: &hir::ExternalPath, upto: usize) -> String {
+    let names: Vec<String> = path
+        .segments
+        .iter()
+        .take(upto)
+        .map(|s| {
+            let n = s
+                .name
+                .as_ref()
+                .map_or_else(|| "?".to_owned(), super::walk::segment);
+            if s.index.is_some() {
+                format!("{n}(..)")
+            } else {
+                n
+            }
+        })
+        .collect();
+    match path.kind {
+        PathKind::Package => format!("@{}", names.join(".")),
+        PathKind::Absolute => format!(".{}", names.join(".")),
+        PathKind::Relative(0) => names.join("."),
+        PathKind::Relative(n) => format!("{}.{}", vec!["^"; n as usize].join("."), names.join(".")),
+    }
+}
+
+/// The pathname with the value of each index, `?` for one not known.
+fn written(path: &hir::ExternalPath, index: &[Option<Result<IndexValue, Stop>>]) -> String {
+    let names: Vec<String> = path
+        .segments
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let n = s
+                .name
+                .as_ref()
+                .map_or_else(|| "?".to_owned(), super::walk::segment);
+            match index.get(i) {
+                Some(Some(Ok((_, _, v)))) => format!("{n}({v})"),
+                Some(Some(Err(_))) => format!("{n}(?)"),
+                _ => n,
+            }
+        })
+        .collect();
+    match path.kind {
+        PathKind::Package => format!("@{}", names.join(".")),
+        PathKind::Absolute => format!(".{}", names.join(".")),
+        PathKind::Relative(0) => names.join("."),
+        PathKind::Relative(n) => format!("{}.{}", vec!["^"; n as usize].join("."), names.join(".")),
+    }
+}
+
+/// The lengths of the first dimension where a view and its object differ:
+/// the view's and the object's.
+fn first_length_difference(view: &Sub, object: &Sub) -> Option<(u128, u128)> {
+    match (view, object) {
+        (Sub::Array(v), Sub::Array(o)) => {
+            if let (Some(vb), Some(ob)) = (&v.bounds, &o.bounds) {
+                for (a, b) in vb.iter().zip(ob) {
+                    if a.len() != b.len() {
+                        return Some((a.len(), b.len()));
+                    }
+                }
+            }
+            first_length_difference(&v.element, &o.element)
+        }
+        (Sub::Record(v), Sub::Record(o)) => v
+            .fields
+            .iter()
+            .zip(&o.fields)
+            .find_map(|((_, a), (_, b))| first_length_difference(a, b)),
+        _ => None,
+    }
+}
+
+/// How a view fails its object, if it does (LRM 8.7): a scalar view with
+/// other bounds or direction, or a composite view without a matching
+/// element for some element of the object (9.2.3).
+fn view_mismatch(db: &dyn Db, project: Project, view: &Sub, object: &Sub) -> Option<String> {
+    let show = super::show::Show::new(db, project);
+    if let (Sub::Scalar(v), Sub::Scalar(o)) = (view, object) {
+        return (v.range != o.range).then(|| {
+            format!(
+                "the scalar subtype {}, whose bounds or direction differ from those of its subtype {}",
+                show.sub(view),
+                show.sub(object)
+            )
+        });
+    }
+    let (v, o) = first_length_difference(view, object)?;
+    (v < o).then(|| {
+        format!(
+            "{v} elements where it has {o}: some of its elements have no matching element in the view"
+        )
+    })
+}
+
+/// The process path `who` of a remote driver, relative to its instance.
+fn rel_who(who: &str) -> String {
+    let w = who.trim_start_matches("process ");
+    format!(":{w}")
+}
+
+/// The external name a name of an object, or of a part of one, starts
+/// from, if any: `<<signal .a.b : t>>(3).f`.
+pub(super) fn external_root(db: &dyn Db, arena: Arena, e: ExprId) -> Option<ExprId> {
+    let get = |x: ExprId| match arena {
+        Arena::Unit(u) => hir::decl_exprs(db, u).exprs.get(x.0 as usize).cloned(),
+        Arena::Body(b) => hir::body(db, b).exprs.get(x.0 as usize).cloned(),
+    };
+    let mut e = e;
+    for _ in 0..256 {
+        match get(e)? {
+            Expr::External { .. } => return Some(e),
+            Expr::Paren(x) => e = x,
+            Expr::Apply { prefix, .. } | Expr::Selected { prefix, .. } => e = prefix,
+            _ => return None,
+        }
+    }
+    None
+}

@@ -531,7 +531,7 @@ fn designated() -> Denotes {
     })
 }
 
-fn external(class: crate::hir::ExternalClass) -> Denotes {
+pub(crate) fn external(class: crate::hir::ExternalClass) -> Denotes {
     let class = match class {
         crate::hir::ExternalClass::Constant => ObjClass::Constant,
         crate::hir::ExternalClass::Signal => ObjClass::Signal,

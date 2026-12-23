@@ -316,6 +316,9 @@ pub(crate) struct Ev<'a> {
     /// The instances of generic packages and subprograms met, and the one
     /// the code being evaluated belongs to.
     pub(crate) inst: super::instance::Scopes,
+    /// The external names met while evaluating, by arena, for elaboration
+    /// to bind (LRM 8.7).
+    pub(super) externals: Vec<(Arena, ExprId)>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -358,6 +361,7 @@ impl<'a> Ev<'a> {
             shape: false,
             inst: super::instance::Scopes::default(),
             shared: None,
+            externals: Vec::new(),
         }
     }
 
@@ -1416,7 +1420,7 @@ impl<'a> Ev<'a> {
             }
             Expr::Aggregate(list) => self.aggregate(e, list, &t.ty, hint),
             Expr::Allocator(x) => self.allocator(e, *x, &t.ty),
-            Expr::External { .. } => Err(Stop::NotStatic(Why::Object)),
+            Expr::External { subtype, .. } => self.external_value(e, *subtype),
             Expr::Missing => Err(Stop::Failed),
             _ => Err(Stop::NotStatic(Why::Unsupported)),
         }

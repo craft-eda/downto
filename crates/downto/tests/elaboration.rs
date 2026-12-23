@@ -44,6 +44,8 @@ fn add(total: &mut ElabMetrics, m: &ElabMetrics) {
     total.signals += m.signals;
     total.processes += m.processes;
     total.drivers += m.drivers;
+    total.externals += m.externals;
+    total.bound_externals += m.bound_externals;
     total.diagnostics += m.diagnostics;
     for (k, v) in &m.pending {
         *total.pending.entry(k).or_default() += v;
@@ -109,7 +111,7 @@ fn corpus_tops_elaborate_cleanly() {
         }
     }
     println!(
-        "{table}TOTAL {tops} tops ({without_pending} without pending blocks or instances): instances {} generics {} unknown {} ports {} signals {} processes {} drivers {} pending {:?}\nelab time {:.3}s",
+        "{table}TOTAL {tops} tops ({without_pending} without pending blocks or instances): instances {} generics {} unknown {} ports {} signals {} processes {} drivers {} externals {} bound {} pending {:?}\nelab time {:.3}s",
         total.instances,
         total.generics,
         total.unknown_generics,
@@ -117,6 +119,8 @@ fn corpus_tops_elaborate_cleanly() {
         total.signals,
         total.processes,
         total.drivers,
+        total.externals,
+        total.bound_externals,
         total.pending,
         elapsed.as_secs_f64()
     );
@@ -129,6 +133,9 @@ fn corpus_tops_elaborate_cleanly() {
     // their drivers (LRM 14.5.5, 14.7.2).
     assert_eq!(total.pending.get("process"), None, "{:?}", total.pending);
     assert!(total.processes > 0 && total.drivers > 0);
+    // Every external name of the corpus is bound to its object (LRM 8.7).
+    assert!(total.externals > 0);
+    assert_eq!(total.externals, total.bound_externals);
 }
 
 /// The elab-stage reject cases elaboration diagnoses on their defect line:
@@ -137,8 +144,13 @@ fn corpus_tops_elaborate_cleanly() {
 /// 14.3.3.2, 14.4.2.5), also in a generated block; an index outside its
 /// range in a generated block; a component whose local generics or ports
 /// the default binding cannot associate (LRM 7.3.3); and a binding to an
-/// architecture that does not exist (LRM 7.3.2.2); and a signal that is not
-/// resolved with two sources, at its declaration (LRM 6.4.2.3).
+/// architecture that does not exist (LRM 7.3.2.2); a signal that is not
+/// resolved with two sources, at its declaration (LRM 6.4.2.3); and an
+/// external name whose pathname names no object, or an object of another
+/// class or type, or one of a for generate statement's blocks that does
+/// not exist (LRM 8.7). Of these the view longer than its object is a
+/// warning: its extra elements match no element of the object, which the
+/// text allows (LRM 8.7, 9.2.3).
 const ELAB_CAUGHT: &[&str] = &[
     "elab-range-violation-fifo-depth",
     "elab-range-violation-pwm-period",
@@ -163,6 +175,12 @@ const ELAB_CAUGHT: &[&str] = &[
     "unresolved-multiple-drivers-lane-state",
     "unresolved-multiple-drivers-port-and-process",
     "unresolved-multiple-drivers-tristate-bus",
+    "external-name-mismatch-missing-object",
+    "external-name-mismatch-wrong-class",
+    "external-name-mismatch-wrong-type",
+    "external-name-mismatch-generate-index",
+    "external-name-mismatch-length",
+    "external-name-mismatch-variable-class",
 ];
 
 /// The elab-stage reject cases whose defect is a value that is itself of
@@ -318,7 +336,7 @@ const ELAB_WARNINGS: &[(&str, &str, usize, &str, usize)] = &[
 /// case gets a diagnostic of evaluation or elaboration on any other line
 /// beyond the warnings of [`ELAB_WARNINGS`], each of which it gets exactly
 /// as often as listed, and no twin of any stage has a diagnostic. Any other case is left to a
-/// later slice: external names, or a function the evaluator does not run.
+/// later slice: a function the evaluator does not run.
 #[test]
 fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
     let mut wrong = Vec::new();
@@ -425,7 +443,7 @@ fn elab_stage_reject_cases_are_diagnosed_at_their_defect() {
         wrong.join("\n"),
         noisy.join("\n")
     );
-    assert_eq!((caught.len(), at_use.len(), total), (23, 22, 51));
+    assert_eq!((caught.len(), at_use.len(), total), (29, 22, 51));
 }
 
 /// Disputed cases that elaboration rules on following the LRM text (see

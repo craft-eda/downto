@@ -43,8 +43,8 @@ pub use subtype::{Kind, Num, Sub};
 pub use value::Value;
 
 pub(crate) use direct::{Ev, arena_names_query, generated_processes_query};
-pub(crate) use env::{Contexts, Env, GenChoice, fill, needs_instance};
-pub(crate) use instance::{instance_info_query, instance_issues, instance_values_query};
+pub(crate) use env::{Contexts, Env, ExtBind, ExtMap, ExtWhat, GenChoice, fill, needs_instance};
+pub(crate) use instance::{instance_info_query, instance_issues, instance_values_query, same_ty};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
 use crate::db::{Db, Project, SourceFile};
@@ -108,6 +108,9 @@ pub enum Why {
     /// 6.4.2.5), a file object declared outside the call, or a file
     /// operation this slice does not evaluate.
     File,
+    /// An external name, whose object elaboration binds in the design
+    /// hierarchy (LRM 8.7).
+    External,
 }
 
 impl Why {
@@ -132,6 +135,7 @@ impl Why {
             Why::Overlap => "overlap",
             Why::File => "file",
             Why::Dangling => "dangling",
+            Why::External => "external",
         }
     }
 }

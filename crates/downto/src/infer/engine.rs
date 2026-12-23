@@ -2426,8 +2426,22 @@ impl<'a> Engine<'a> {
             }
             Expr::Attribute { .. } => self.attr_check(e, e, &[], want),
             Expr::Apply { prefix, args } => self.apply(e, prefix, &args, want),
-            Expr::External { subtype, .. } => match self.mark(subtype) {
-                Some(t) => self.leaf(e, t, want),
+            Expr::External { subtype, path, .. } => match self.mark(subtype) {
+                Some(t) => {
+                    // The index of a generate statement's pathname element
+                    // is a complete context of its own (LRM 8.7, 12.5).
+                    for i in path.segments.iter().filter_map(|s| s.index) {
+                        self.check(i, &Want::Unknown);
+                    }
+                    // The constraint of the subtype indication, which
+                    // elaboration evaluates to view the object (LRM 8.7).
+                    if let Expr::Subtype(si) = self.expr(subtype)
+                        && let Some(c) = &si.constraint
+                    {
+                        self.constraint(c, Some(t.clone()));
+                    }
+                    self.leaf(e, t, want)
+                }
                 None => {
                     self.set_fact(e, Fact::Deferred(Deferral::External));
                     None

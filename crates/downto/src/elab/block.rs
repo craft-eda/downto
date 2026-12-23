@@ -49,6 +49,10 @@ pub struct Header {
     /// the explicit configuration item that holds it. Its default bindings
     /// are made within the scope of the use clauses there (3.4.2, 7.3.3).
     pub place: Option<super::config::Conf>,
+    /// What the external names of the instance were bound to, and the
+    /// drivers processes of other instances have on its signals through
+    /// external names (LRM 8.7, 14.7.2).
+    pub ext: Option<Arc<super::external::ExtIn>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,6 +104,8 @@ pub enum ChildKind {
     Generate {
         what: &'static str,
         blocks: Vec<Generated>,
+        /// The type and range of the parameter of a for generate statement.
+        param: Option<super::external::Param>,
     },
     /// A construct of a later slice, or one whose elaboration needs a value
     /// that is not known: `configuration` or `generate`.
@@ -121,6 +127,8 @@ pub struct Generated {
     /// The alternative of an if or case generate statement: its label, or
     /// its position from 1 when it has none.
     pub alternative: Option<(Option<Name>, usize)>,
+    /// The value of the parameter of a for generate statement.
+    pub value: Option<i64>,
     pub region: Region,
 }
 
@@ -139,6 +147,8 @@ pub struct Child {
     /// block that each of its ports of mode out, inout, buffer or linkage
     /// is associated with as a whole, by port name.
     pub up: Vec<(Name, Vec<super::drivers::Link>)>,
+    /// Its place in the order of elaboration of the instance.
+    pub tick: u32,
 }
 
 /// A process statement or a concurrent statement equivalent to one,
@@ -159,6 +169,9 @@ pub struct Proc {
     pub items: Vec<Item>,
     /// The scalars of each signal of the block it drives, in order.
     pub drives: Vec<super::drivers::Drive>,
+    /// The parts of signals of other instances it drives through external
+    /// names, by path.
+    pub remote: Vec<(Arc<str>, String)>,
 }
 
 /// The declarations and statements of one block.
@@ -169,6 +182,8 @@ pub struct Region {
     /// Process statements and the concurrent statements equivalent to
     /// processes, in order.
     pub processes: Vec<Proc>,
+    /// The external names of the block, with what each was bound to.
+    pub externals: Vec<super::external::ExtLine>,
     /// The issues of the block's own declarations and statements, reported
     /// with its path.
     pub issues: Vec<ElabIssue>,
@@ -195,6 +210,12 @@ pub struct Block {
     /// The signals and ports of the block and of the blocks within it, as
     /// the drives of its processes name them.
     pub roots: Vec<super::drivers::Root>,
+    /// The objects of its concurrent regions, the external names it met,
+    /// and the drivers its processes have through external names on
+    /// signals of other instances (LRM 8.7).
+    pub objs: Vec<super::external::Obj>,
+    pub uses: Vec<super::external::ExtUse>,
+    pub remote: Vec<super::external::Remote>,
 }
 
 #[salsa::tracked(returns(clone))]
@@ -295,6 +316,8 @@ pub(super) struct Elab<'a> {
     /// For the component instance being elaborated, the number of scalars
     /// of each local port.
     pub(super) local_sizes: Option<Vec<(DeclKey, Option<u64>)>>,
+    /// The external names met and the objects declared (LRM 8.7).
+    pub(super) ext: super::external::Rec,
 }
 
 fn uses(
@@ -322,6 +345,8 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     let show = Show::new(db, project);
     let mut cxs = Contexts::default();
     let mut env = Env::default();
+    let mut rec = super::external::Rec::new(db, project, h);
+    env.ext = rec.map("");
     let mut items = Vec::new();
     let mut issues: Vec<ElabIssue> = Vec::new();
     let mut unknown_generics = 0;
@@ -361,6 +386,21 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         if fact.as_deref().is_none_or(|f| f == UNKNOWN) {
             unknown_generics += 1;
         }
+        rec.objs.push(super::external::Obj {
+            rel: Arc::from(""),
+            name: k.name.clone(),
+            class: match g {
+                Generic::Value(_) => super::external::Class::Constant,
+                _ => super::external::Class::Other("a generic that is no constant"),
+            },
+            key: k.clone(),
+            sub: None,
+            value: match g {
+                Generic::Value(v) => Some(v.clone()),
+                _ => None,
+            },
+            tick: 0,
+        });
         items.push(Item {
             kind: ItemKind::Generic,
             name: k.name.clone(),
@@ -370,6 +410,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         });
     }
     let edata = hir::decl_exprs(db, h.entity);
+    rec.tick = 1;
     let mut sigs = super::drivers::Signals::default();
     sigs.types.extend(gtypes);
     for (k, s) in h.ports.iter() {
@@ -380,7 +421,17 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
                 Some(DeclData::Object { subtype, .. }) => Some((Arena::Unit(h.entity), *subtype)),
                 _ => None,
             });
-        sigs.declare("", k.clone(), s.as_ref().ok().cloned(), true, at);
+        let id = sigs.declare("", k.clone(), s.as_ref().ok().cloned(), true, at);
+        sigs.incoming(id, rec.incoming("", &k.name));
+        rec.objs.push(super::external::Obj {
+            rel: Arc::from(""),
+            name: k.name.clone(),
+            class: super::external::Class::Signal,
+            key: k.clone(),
+            sub: s.as_ref().ok().cloned(),
+            value: None,
+            tick: 0,
+        });
         let mode = etable
             .find(k)
             .map(|d| match etree.decl(d).kind {
@@ -414,12 +465,14 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
             ItemTree::ROOT,
             false,
             &mut items,
+            &mut rec,
+            "",
         );
         for (k, v) in added.decls {
             env.decls.insert(k, v);
         }
         env.aliases.extend(added.aliases);
-        added.signals.register(&mut sigs, "", arena);
+        added.signals.register(&mut sigs, "", arena, &rec);
         issues.extend(
             ev.take_issues()
                 .into_iter()
@@ -453,6 +506,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
                     env: env.clone(),
                     sigs: &mut sigs,
                     rel: "",
+                    ext: &mut rec,
                 };
                 processes.push(process(
                     &mut cx,
@@ -537,21 +591,28 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         shapes: super::process::shapes(db, project, arch),
         bound_ports: None,
         local_sizes: None,
+        ext: rec,
     };
     let mut region = Region {
         items,
         children: Vec::new(),
         processes,
         issues,
+        externals: Vec::new(),
     };
     el.declarations(ItemTree::ROOT, false, &mut region);
     el.statements(&body.top, ItemTree::ROOT, false, &mut region);
+    el.externals_of(h.entity, ItemTree::ROOT);
+    el.externals(ItemTree::ROOT, &mut region);
     let show = Show::new(db, project);
     el.sigs.leave(db, project, &show, 0, &mut region.issues);
     Block {
         region,
         unknown_generics,
         roots: std::mem::take(&mut el.sigs.roots),
+        objs: std::mem::take(&mut el.ext.objs),
+        uses: std::mem::take(&mut el.ext.uses),
+        remote: std::mem::take(&mut el.ext.remote),
     }
 }
 
@@ -577,6 +638,8 @@ pub(super) struct ProcCx<'c, 'a> {
     pub(super) sigs: &'c mut super::drivers::Signals,
     /// The path of the block being elaborated relative to the instance.
     pub(super) rel: &'c str,
+    /// The external names met and the objects declared.
+    pub(super) ext: &'c mut super::external::Rec,
 }
 
 /// The path of a statement relative to the instance, for messages:
@@ -707,7 +770,13 @@ fn process<'a>(
                     // drives of the process name through it.
                     if let Ok(Some(view)) = ev.alias_view(*subtype, *target) {
                         ev.bind_alias(key.clone(), view);
-                        if let Some(p) = ev.signal_place(*target)
+                        let p = ev.signal_place(*target);
+                        if let Some(p) = &p
+                            && let Some(t) = p.ext.clone()
+                        {
+                            cx.sigs
+                                .remote_alias(key.clone(), t, p.lo, Some(p.whole.clone()));
+                        } else if let Some(p) = p
                             && let Some((root, base)) = cx.sigs.find(&p.key)
                         {
                             cx.sigs.alias(key.clone(), root, base.saturating_add(p.lo));
@@ -716,6 +785,12 @@ fn process<'a>(
                 }
                 _ => {}
             }
+            let role = if matches!(decl.kind, DeclKind::Alias { .. }) {
+                super::external::Role::Bind
+            } else {
+                super::external::Role::Read
+            };
+            cx.ext.drain(&mut ev, cx.rel, role);
         }
         issues.extend(
             ev.take_issues()
@@ -742,11 +817,26 @@ fn process<'a>(
             (p, name)
         };
     let mut drives: Vec<super::drivers::Drive> = Vec::new();
+    let mut remote: Vec<(std::sync::Arc<str>, u64, u64, Option<Sub>)> = Vec::new();
     for l in &shape.drivers {
         // A null slice drives no scalar (LRM 14.7.2).
-        if let (Some(p), _) = place(l.arena, l.expr, false, cev, cx)
-            && p.lo < p.hi
-            && let Some((root, base)) = cx.sigs.find(&p.key)
+        let Some(p) = place(l.arena, l.expr, false, cev, cx).0 else {
+            continue;
+        };
+        if p.lo >= p.hi {
+            continue;
+        }
+        // A driver on a signal of another instance, through an external
+        // name or an alias of one (LRM 8.7, 14.7.2).
+        if let Some(t) = p.ext.clone() {
+            remote.push((t, p.lo, p.hi, Some(p.whole.clone())));
+            continue;
+        }
+        if let Some((t, base, sub)) = cx.sigs.find_remote(&p.key) {
+            remote.push((t, base.saturating_add(p.lo), base.saturating_add(p.hi), sub));
+            continue;
+        }
+        if let Some((root, base)) = cx.sigs.find(&p.key)
             && let (Some(lo), Some(hi)) = (base.checked_add(p.lo), base.checked_add(p.hi))
         {
             drives.push(super::drivers::Drive { root, lo, hi });
@@ -760,6 +850,34 @@ fn process<'a>(
             Some(m) if m.root == d.root && d.lo <= m.hi => m.hi = m.hi.max(d.hi),
             _ => merged.push(d),
         }
+    }
+    remote.sort_by(|a, b| (&a.0, a.1, a.2).cmp(&(&b.0, b.1, b.2)));
+    // The parts one process drives of one signal, merged as its drivers on
+    // the signals of its own block are.
+    remote.dedup_by(|b, a| {
+        if a.0 == b.0 && b.1 <= a.2 {
+            a.2 = a.2.max(b.2);
+            true
+        } else {
+            false
+        }
+    });
+    let mut remote_lines = Vec::new();
+    for (t, lo, hi, sub) in &remote {
+        let parts = match sub {
+            Some(s) => super::drivers::parts(cx.show, s, *lo, *hi),
+            None => vec![String::new()],
+        };
+        for part in parts {
+            remote_lines.push((t.clone(), part));
+        }
+        cx.ext.remote.push(super::external::Remote {
+            target: t.clone(),
+            lo: *lo,
+            hi: *hi,
+            who: process_path(cx.rel, &label),
+            at: (carena, crate::eval::Loc::Stmt(s)),
+        });
     }
     if !merged.is_empty() {
         let by = cx
@@ -787,7 +905,14 @@ fn process<'a>(
             }
             (Some(p), None) => super::drivers::parts(cx.show, &p.whole, p.lo, p.hi)
                 .into_iter()
-                .map(|part| format!("{}{part}{attribute}", p.key.name))
+                .map(|part| {
+                    format!(
+                        "{}{part}{attribute}",
+                        p.ext
+                            .as_deref()
+                            .map_or_else(|| p.key.name.to_string(), str::to_owned)
+                    )
+                })
                 .collect::<Vec<_>>(),
             (None, _) => vec![format!("{UNKNOWN}{attribute}")],
         }
@@ -811,8 +936,10 @@ fn process<'a>(
         let v: Vec<String> = v.into_iter().filter(|n| seen.insert(n.clone())).collect();
         (all, v)
     });
+    cx.ext.drain(cev, cx.rel, super::external::Role::Bind);
     for (arena, mut ev) in evs {
         if arena != carena {
+            cx.ext.drain(&mut ev, cx.rel, super::external::Role::Bind);
             issues.extend(
                 ev.take_issues()
                     .into_iter()
@@ -828,6 +955,7 @@ fn process<'a>(
         sensitivity,
         items,
         drives: merged,
+        remote: remote_lines,
     }
 }
 
@@ -891,11 +1019,25 @@ pub(super) struct Declared {
 impl Declared {
     /// Declare the signals and aliases in the region of `sigs` being
     /// elaborated, whose path relative to the instance is `rel`.
-    pub(super) fn register(self, sigs: &mut super::drivers::Signals, rel: &str, arena: Arena) {
+    pub(super) fn register(
+        self,
+        sigs: &mut super::drivers::Signals,
+        rel: &str,
+        arena: Arena,
+        rec: &super::external::Rec,
+    ) {
         for (k, sub, at) in self.signals {
-            sigs.declare(rel, k, sub, false, at.map(|e| (arena, e)));
+            let from = rec.incoming(rel, &k.name);
+            let id = sigs.declare(rel, k, sub, false, at.map(|e| (arena, e)));
+            sigs.incoming(id, from);
         }
         for (k, p) in self.aliases {
+            // An alias of an external name denotes a signal of another
+            // instance (LRM 8.7, 6.6.2).
+            if let Some(t) = p.ext.clone() {
+                sigs.remote_alias(k, t, p.lo, Some(p.whole.clone()));
+                continue;
+            }
             if let Some((root, base)) = sigs.find(&p.key) {
                 sigs.alias(k, root, base.saturating_add(p.lo));
             }
@@ -919,6 +1061,8 @@ fn declarations(
     region: RegionId,
     generated: bool,
     items: &mut Vec<Item>,
+    rec: &mut super::external::Rec,
+    rel: &str,
 ) -> Added {
     let arena = Arena::Unit(unit);
     let tree = hir::item_tree(db, unit);
@@ -950,7 +1094,9 @@ fn declarations(
                 subtype, target, ..
             }),
         ) = (&decl.kind, data.decls.get(d.0 as usize))
-            && (generated || matches!(stat, None | Some(DeclVal::None)))
+            && (generated
+                || matches!(stat, None | Some(DeclVal::None))
+                || stat.is_some_and(needs_instance))
         {
             if let Ok(Some(s)) = ev.alias_view(*subtype, *target) {
                 added.aliases.push((key.clone(), s.clone()));
@@ -959,6 +1105,30 @@ fn declarations(
                     added.signals.aliases.push((key.clone(), p));
                 }
             }
+            rec.drain(ev, rel, super::external::Role::Bind);
+            if let Some(x) = super::external::external_root(db, arena, *target) {
+                rec.aliases
+                    .insert(key.clone(), (std::sync::Arc::from(rel), arena, x));
+            }
+            let class = match crate::infer::decl_denotes(db, project, key) {
+                crate::infer::Denotes::Object(o) => match o.class {
+                    crate::infer::ObjClass::Signal => super::external::Class::Signal,
+                    crate::infer::ObjClass::Constant => super::external::Class::Constant,
+                    crate::infer::ObjClass::Variable => super::external::Class::Variable(true),
+                    _ => super::external::Class::Other("an alias"),
+                },
+                _ => super::external::Class::Other("an alias"),
+            };
+            rec.objs.push(super::external::Obj {
+                rel: std::sync::Arc::from(rel),
+                name: key.name.clone(),
+                class,
+                key: key.clone(),
+                sub: ev.env_alias(key),
+                value: None,
+                tick: rec.tick,
+            });
+            rec.tick += 1;
             continue;
         }
         let again = generated || stat.is_some_and(needs_instance);
@@ -969,6 +1139,23 @@ fn declarations(
         } else {
             stat.cloned().unwrap_or_default()
         };
+        rec.drain(ev, rel, super::external::Role::Read);
+        rec.objs.push(super::external::Obj {
+            rel: std::sync::Arc::from(rel),
+            name: key.name.clone(),
+            class: super::external::class_of(&decl.kind),
+            key: key.clone(),
+            sub: match &v {
+                DeclVal::Object(Ok(s)) => Some(s.clone()),
+                _ => None,
+            },
+            value: match &v {
+                DeclVal::Constant(c) => Some(c.clone()),
+                _ => None,
+            },
+            tick: rec.tick,
+        });
+        rec.tick += 1;
         match (&decl.kind, &v) {
             (DeclKind::Signal(_), DeclVal::Object(s)) => {
                 if let (
@@ -1028,6 +1215,63 @@ fn declarations(
 }
 
 impl<'a> Elab<'a> {
+    /// Note the external names of the concurrent region `region` of the
+    /// architecture, the region being elaborated, that elaboration did not
+    /// meet; then list every external name of the region in `out`.
+    pub(super) fn externals(&mut self, region: RegionId, out: &mut Region) {
+        self.externals_of(self.arch, region);
+        let rel = self.rel.clone();
+        out.externals = self.ext.lines(self.db, &self.show, &rel);
+    }
+
+    /// Note the external names of the concurrent region `region` of `unit`
+    /// that elaboration did not meet: they are evaluated during
+    /// simulation.
+    pub(super) fn externals_of(&mut self, unit: UnitSource, region: RegionId) {
+        if self.ext.none() {
+            return;
+        }
+        let rel = self.rel.clone();
+        self.ext.rest(
+            self.db,
+            self.project,
+            &mut self.cxs,
+            &self.env,
+            unit,
+            region,
+            &rel,
+        );
+    }
+
+    /// Note the aliases of external names that the port map `map`
+    /// associates as actuals at the current place (LRM 14.2).
+    fn alias_actuals(&mut self, map: &[hir::Assoc]) {
+        if self.ext.aliases.is_empty() {
+            return;
+        }
+        for a in map {
+            let (hir::Actual::Expr(x) | hir::Actual::Inertial(x)) = a.actual else {
+                continue;
+            };
+            let mut x = x;
+            for _ in 0..256 {
+                match self.body.expr(x) {
+                    hir::Expr::Paren(p) => x = *p,
+                    hir::Expr::Apply { prefix, .. } | hir::Expr::Selected { prefix, .. }
+                        if !matches!(self.res.get(&x), Some(Res::Def(Def::Decl(_)))) =>
+                    {
+                        x = *prefix
+                    }
+                    _ => break,
+                }
+            }
+            if let Some(Res::Def(Def::Decl(k))) = self.res.get(&x) {
+                let k = k.clone();
+                self.ext.actual_alias(&k);
+            }
+        }
+    }
+
     /// Take the environment of the block being elaborated, to extend it.
     pub(super) fn take_env(&mut self) -> Env {
         self.uev.set_env(Rc::default());
@@ -1067,6 +1311,11 @@ impl<'a> Elab<'a> {
 
     /// The issues the evaluators found since the last call.
     pub(super) fn take_issues(&mut self, out: &mut Vec<ElabIssue>) {
+        let rel = self.rel.clone();
+        self.ext
+            .drain(&mut self.uev, &rel, super::external::Role::Read);
+        self.ext
+            .drain(&mut self.cev, &rel, super::external::Role::Read);
         let aarena = Arena::Unit(self.arch);
         out.extend(
             self.uev
@@ -1095,10 +1344,17 @@ impl<'a> Elab<'a> {
             region,
             generated,
             &mut out.items,
+            &mut self.ext,
+            &self.rel,
         );
         self.take_issues(&mut out.issues);
         let rel = self.rel.clone();
-        std::mem::take(&mut added.signals).register(&mut self.sigs, &rel, Arena::Unit(self.arch));
+        std::mem::take(&mut added.signals).register(
+            &mut self.sigs,
+            &rel,
+            Arena::Unit(self.arch),
+            &self.ext,
+        );
         if !added.decls.is_empty() || !added.aliases.is_empty() {
             let mut env = self.take_env();
             env.decls.extend(added.decls);
@@ -1119,6 +1375,8 @@ impl<'a> Elab<'a> {
         let body = self.body.clone();
         let cc_bound = std::mem::take(&mut self.cc_bound);
         for &s in stmts {
+            self.ext.tick += 1;
+            let tick = self.ext.tick;
             let st = body.stmt(s);
             let label = st.label.clone().unwrap_or_else(|| Name::new("?"));
             let mut issues = Vec::new();
@@ -1132,6 +1390,7 @@ impl<'a> Elab<'a> {
                     at: crate::eval::Loc::Stmt(s),
                     issues,
                     up: Vec::new(),
+                    tick,
                 });
                 continue;
             }
@@ -1149,6 +1408,7 @@ impl<'a> Elab<'a> {
                     env: self.env.clone(),
                     sigs: &mut self.sigs,
                     rel: &self.rel,
+                    ext: &mut self.ext,
                 };
                 let p = process(
                     &mut cx,
@@ -1171,6 +1431,7 @@ impl<'a> Elab<'a> {
                     at: crate::eval::Loc::Stmt(s),
                     issues,
                     up: Vec::new(),
+                    tick,
                 });
                 continue;
             }
@@ -1275,6 +1536,18 @@ impl<'a> Elab<'a> {
                 }
                 _ => Vec::new(),
             };
+            if let StmtKind::Instance {
+                port_map: Some(map),
+                ..
+            } = &st.kind
+            {
+                self.alias_actuals(map);
+            }
+            let rel = self.rel.clone();
+            self.ext
+                .drain(&mut self.uev, &rel, super::external::Role::Read);
+            self.ext
+                .drain(&mut self.cev, &rel, super::external::Role::Read);
             self.bound_ports = None;
             self.local_sizes = None;
             out.children.push(Child {
@@ -1283,6 +1556,7 @@ impl<'a> Elab<'a> {
                 at,
                 issues,
                 up,
+                tick,
             });
         }
         self.cc_bound = cc_bound;
@@ -1651,6 +1925,7 @@ impl<'a> Elab<'a> {
                     ports: Arc::from(h.ports),
                     config: through.conf,
                     place: through.conf.map_or(through.place, |_| None),
+                    ext: None,
                 }),
                 library: id.library.clone(),
                 entity: id.primary.clone(),
@@ -1722,6 +1997,14 @@ impl<'a> Elab<'a> {
                 },
                 issues,
             );
+            let rel = self.rel.clone();
+            self.ext
+                .drain(&mut self.uev, &rel, super::external::Role::Read);
+            self.ext
+                .drain(&mut self.cev, &rel, super::external::Role::Read);
+            if let Some(map) = port_map {
+                self.alias_actuals(map);
+            }
             let Ok(h) = elaborated else {
                 self.put_env(parent);
                 self.conf = outer;
@@ -1735,6 +2018,7 @@ impl<'a> Elab<'a> {
             block_links = self.block_links(label, region, port_map, &h.ports);
             self.rel = format!("{outer_rel}:{}", super::walk::segment(label));
             let mut env = self.copy_env();
+            env.ext = self.ext.map(&self.rel);
             for (k, g) in &h.generics {
                 let v = match g {
                     Generic::Value(v) => v.clone(),
@@ -1771,6 +2055,16 @@ impl<'a> Elab<'a> {
                 if let Ok(c) = &v {
                     debug_assert!(!c.value.holds_object(), "a kept generic holds an object");
                 }
+                self.ext.objs.push(super::external::Obj {
+                    rel: Arc::from(self.rel.as_str()),
+                    name: k.name.clone(),
+                    class: super::external::Class::Constant,
+                    key: k.clone(),
+                    sub: None,
+                    value: Some(v.clone()),
+                    tick: self.ext.tick,
+                });
+                self.ext.tick += 1;
                 env.decls.insert(k.clone(), DeclVal::Constant(v));
             }
             for (k, s) in &h.ports {
@@ -1809,11 +2103,26 @@ impl<'a> Elab<'a> {
                 if let Some(l) = block_links.remove(k) {
                     self.sigs.roots[id as usize].up = l;
                 }
+                let from = self.ext.incoming(&rel, &k.name);
+                self.sigs.incoming(id, from);
+                self.ext.objs.push(super::external::Obj {
+                    rel: Arc::from(rel.as_str()),
+                    name: k.name.clone(),
+                    class: super::external::Class::Signal,
+                    key: k.clone(),
+                    sub: s.as_ref().ok().cloned(),
+                    value: None,
+                    tick: self.ext.tick,
+                });
+                self.ext.tick += 1;
                 env.decls.insert(k.clone(), DeclVal::Object(s.clone()));
             }
             self.put_env(Rc::new(env));
         } else {
-            let copy = self.copy_env();
+            let mut copy = self.copy_env();
+            copy.ext = self
+                .ext
+                .map(&format!("{outer_rel}:{}", super::walk::segment(label)));
             self.put_env(Rc::new(copy));
         }
         if !has_header {
@@ -1842,6 +2151,7 @@ impl<'a> Elab<'a> {
         }
         self.declarations(region, generated, &mut out);
         self.statements(stmts, region, generated, &mut out);
+        self.externals(region, &mut out);
         self.leave(mark, &mut out.issues);
         self.rel = outer_rel;
         self.next_process = outer_next;
@@ -1986,11 +2296,12 @@ impl<'a> Elab<'a> {
         &mut self,
         region: RegionId,
         stmts: &[StmtId],
-        env: Env,
+        mut env: Env,
         conf: Option<super::config::Conf>,
         rel: String,
         mut out: Region,
     ) -> Region {
+        env.ext = self.ext.map(&rel);
         let mark = self.sigs.mark();
         let outer_rel = std::mem::replace(&mut self.rel, rel);
         let outer_next = std::mem::replace(&mut self.next_process, 0);
@@ -2004,6 +2315,7 @@ impl<'a> Elab<'a> {
         self.put_env(Rc::new(env));
         self.declarations(region, true, &mut out);
         self.statements(stmts, region, true, &mut out);
+        self.externals(region, &mut out);
         self.leave(mark, &mut out.issues);
         self.rel = outer_rel;
         self.next_process = outer_next;
