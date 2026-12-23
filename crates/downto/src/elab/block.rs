@@ -1224,7 +1224,7 @@ fn declarations(
             stat.cloned().unwrap_or_default()
         };
         // The actuals of a package instance are read when it is elaborated
-        // (LRM 14.4.2.1); evaluation of the instance itself does not follow
+        // (LRM 14.3.3, 14.4.2.9); evaluation of the instance itself does not follow
         // the hierarchy, so their external names are noted here.
         if decl.kind == DeclKind::PackageInstance
             && crate::eval::arena_externals(db, arena)

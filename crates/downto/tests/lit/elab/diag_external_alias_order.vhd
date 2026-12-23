@@ -1,8 +1,9 @@
 -- An alias of an external name denotes the object of the name (LRM 6.6.2),
 -- so each read of the alias during elaboration reads that object, which
 -- must already be elaborated (LRM 14.2): in the value of a constant and in
--- a generic actual before the instance, but not after it. Each read is
--- reported where the alias is read, and reads no value.
+-- a generic actual before the instance, but not after it. Each such read is
+-- reported where the alias is read, and the name then has no value at any
+-- of its reads, so what depends on it is unknown and not reported again.
 -- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   constant k0 : ?
