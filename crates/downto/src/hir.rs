@@ -57,12 +57,12 @@ pub use tree::{
 };
 
 use crate::base::{Diagnostic, FileId, Name};
-use crate::db::{Db, SourceFile, parse};
+use crate::db::{Db, SharedBy, SourceFile, parse, shared_by};
 use crate::index::{FileAstId, UnitId, UnitSource, ast_id_map, file_units};
 use crate::syntax::SyntaxNode;
 use crate::syntax::ast::LibraryUnit;
 use lower::Lower;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Everything lowering one unit produces. Compared as a whole, so it
 /// changes with every edit of the unit; [`item_tree`] and [`decl_exprs`]
@@ -95,6 +95,15 @@ pub fn lower_unit(db: &dyn Db, unit: UnitSource) -> Arc<UnitLowering> {
 #[salsa::tracked(returns(clone))]
 pub fn lower_unit_query(db: &dyn Db, file: SourceFile, ast: FileAstId) -> Arc<UnitLowering> {
     db.note_execution("lower_unit");
+    // Lowering reads the unit's own file alone, so a bundled unit is lowered
+    // once per process.
+    static SHARED: SharedBy<FileAstId, Arc<UnitLowering>> = OnceLock::new();
+    shared_by(&SHARED, "bundled unit lowering", db, file, ast, || {
+        lower_unit_uncached(db, file, ast)
+    })
+}
+
+fn lower_unit_uncached(db: &dyn Db, file: SourceFile, ast: FileAstId) -> Arc<UnitLowering> {
     let unit = UnitSource { file, ast };
     let map = ast_id_map(db, unit.file);
     let mut lower = Lower::new(&map, None);
@@ -246,6 +255,26 @@ pub fn lower_body_query(
     key: BodyKey,
 ) -> Arc<(Arc<Body>, Arc<SourceMap>)> {
     db.note_execution("lower_body");
+    // A body reads its own file alone: the item tree of its unit and the
+    // syntax of the body.
+    type Lowered = Arc<(Arc<Body>, Arc<SourceMap>)>;
+    static SHARED: SharedBy<(FileAstId, BodyKey), Lowered> = OnceLock::new();
+    shared_by(
+        &SHARED,
+        "bundled body lowering",
+        db,
+        file,
+        (unit_ast, key),
+        || lower_body_uncached(db, file, unit_ast, key),
+    )
+}
+
+fn lower_body_uncached(
+    db: &dyn Db,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: BodyKey,
+) -> Arc<(Arc<Body>, Arc<SourceMap>)> {
     let id = join(file, unit_ast, key);
     let unit = id.unit();
     let map = ast_id_map(db, unit.file);

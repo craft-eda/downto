@@ -115,7 +115,7 @@ pub struct Parse {
 pub fn parse(db: &dyn Db, file: SourceFile) -> Arc<Parse> {
     db.note_execution("parse");
     static SHARED: Shared<Arc<Parse>> = OnceLock::new();
-    shared(&SHARED, db, file, || {
+    shared(&SHARED, "bundled parse", db, file, || {
         let text = file.text(db);
         let (tree, _, diagnostics) = parse_tree(Source {
             id: file.id(db),
@@ -126,26 +126,48 @@ pub fn parse(db: &dyn Db, file: SourceFile) -> Arc<Parse> {
 }
 
 /// Results for bundled files shared by every database of the process.
-pub type Shared<T> = OnceLock<Mutex<HashMap<(FileId, u64), T>>>;
+pub type Shared<T> = SharedBy<(), T>;
+
+/// Results for parts of bundled files, such as one design unit or one body
+/// of a file, shared by every database of the process; `K` names the part.
+pub type SharedBy<K, T> = OnceLock<Mutex<HashMap<(FileId, u64, K), T>>>;
 
 /// `compute()` for a user file. A bundled file never changes, so its result
 /// is computed once per process, keyed by its id and content hash, and
 /// shared by every database. Only per-file results that do not depend on
-/// other files may be shared.
+/// other files may be shared. The database that computes it counts it as
+/// `what` ([`Db::note_bundled`]).
 pub fn shared<T: Clone>(
     store: &'static Shared<T>,
+    what: &'static str,
     db: &dyn Db,
     file: SourceFile,
+    compute: impl FnOnce() -> T,
+) -> T {
+    shared_by(store, what, db, file, (), compute)
+}
+
+/// [`shared`] for the part `part` of a file: the result is computed once
+/// per process for each part of a bundled file. The result may read only
+/// the file itself, never another file or a project setting, and must hold
+/// no Salsa id, since the ids of one database mean nothing in another.
+pub fn shared_by<K: Eq + std::hash::Hash, T: Clone>(
+    store: &'static SharedBy<K, T>,
+    what: &'static str,
+    db: &dyn Db,
+    file: SourceFile,
+    part: K,
     compute: impl FnOnce() -> T,
 ) -> T {
     let Origin::Bundled(hash) = file.origin(db) else {
         return compute();
     };
-    let key = (file.id(db), hash);
+    let key = (file.id(db), hash, part);
     let cache = store.get_or_init(Mutex::default);
     if let Some(value) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
         return value;
     }
+    db.note_bundled(what);
     let value = compute();
     // When another database stored a result meanwhile, share that one.
     match cache.lock() {
@@ -161,4 +183,7 @@ pub trait Db: salsa::Database {
     /// Count `steps` units of work of one kind, such as the candidates a
     /// lookup examines, for tests that pin how work grows with the input.
     fn note_steps(&self, what: &'static str, steps: usize);
+    /// Count one result for a bundled file that this database computed
+    /// itself rather than took from another database of the process.
+    fn note_bundled(&self, what: &'static str);
 }

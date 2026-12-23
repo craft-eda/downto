@@ -3,6 +3,7 @@ mod lsp;
 use downto::{Session, Source, SourceId, api, binding::Base, dump, lex, parse};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufWriter, Write};
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -17,6 +18,13 @@ fn exit_status(severities: impl IntoIterator<Item = Severity>) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// The session of one command line action. The process exits when the
+/// action returns, and the operating system takes back the memory of the
+/// analysis faster than dropping it would, so the session is never dropped.
+fn action_session() -> ManuallyDrop<api::Session> {
+    ManuallyDrop::new(api::Session::default())
 }
 
 /// Source text: UTF-8 when the bytes are valid UTF-8, otherwise ISO 8859-1
@@ -185,7 +193,7 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
         ));
     }
     let external: Vec<&str> = external.iter().map(String::as_str).collect();
-    let mut session = api::Session::default();
+    let mut session = action_session();
     session.set_std(std);
     session.set_external_libraries(&external);
     // A file named again for the same library, under any spelling of its
@@ -322,7 +330,7 @@ fn hir(args: &[OsString]) -> Result<ExitCode, String> {
     if files.is_empty() {
         return Err("no source files".to_owned());
     }
-    let mut session = api::Session::default();
+    let mut session = action_session();
     add_files(&mut session, files)?;
     let report = session.hir();
     let filter = filter.as_ref().map(|(l, n)| (l.as_str(), n.as_str()));
@@ -396,7 +404,7 @@ fn bind(args: &[OsString]) -> Result<ExitCode, String> {
     if files.is_empty() {
         return Err("no source files".to_owned());
     }
-    let mut session = api::Session::default();
+    let mut session = action_session();
     session.set_std(std);
     session.set_strict(strict);
     add_files(&mut session, files)?;
@@ -532,7 +540,7 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     if files.is_empty() {
         return Err("no source files".to_owned());
     }
-    let mut session = api::Session::default();
+    let mut session = action_session();
     session.set_std(std);
     session.set_strict(strict);
     session.set_intrinsics(intrinsics);
@@ -684,7 +692,7 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
     if let Some(n) = max_instances {
         req.max_instances = n;
     }
-    let mut session = api::Session::default();
+    let mut session = action_session();
     session.set_std(std);
     session.set_strict(strict);
     session.set_intrinsics(intrinsics);
