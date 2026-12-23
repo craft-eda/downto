@@ -10,7 +10,7 @@
 -- CHECK-NEXT:   99..100 w : global
 -- CHECK-NEXT:   103..104 1 : local
 -- CHECK-NEXT:   112..113 0 : local
--- CHECK-NEXT:   subtype s : subtype unknown
+-- CHECK-NEXT:   subtype s : subtype global
 -- CHECK-NEXT:   constant c_len : global subtype local
 -- CHECK-NEXT:   174..182 s'length : global
 -- CHECK-NOT: {{[a-z]}}

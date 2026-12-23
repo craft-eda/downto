@@ -451,6 +451,45 @@ fn configuration_items_are_found_by_value_and_label() {
     );
 }
 
+/// An architecture whose case choice is `INTEGER` followed by `k`
+/// attributes `'BASE` and then `'HIGH`.
+fn base_chain(k: usize) -> String {
+    let mut src = String::from(
+        "entity e is end entity;\narchitecture a of e is\nbegin\n  process\n    \
+         variable v : integer := 0;\n  begin\n    case v is\n      when integer",
+    );
+    for _ in 0..k {
+        src.push_str("'base");
+    }
+    src.push_str("'high => null;\n      when others => null;\n    end case;\n    wait;\n  end process;\nend architecture;\n");
+    src
+}
+
+/// The subtype each attribute of a chain of `'BASE`, `'SUBTYPE` and
+/// `'ELEMENT` denotes is classified once, not again for each attribute
+/// whose prefix the chain is (LRM 9.4.2 f, 16.2.2).
+#[test]
+fn a_chain_of_subtype_attributes_is_classified_once_per_attribute() {
+    let steps = |k: usize| {
+        let src = base_chain(k);
+        let s = session(&[("e.vhd", "work", &src)]);
+        let report = s.statics();
+        assert!(
+            report.types.diagnostics.is_empty(),
+            "{:?}",
+            report.types.diagnostics
+        );
+        let runs = s.take_steps();
+        runs.get("static attribute subtype").copied().unwrap_or(0)
+    };
+    let (small, large) = (steps(10), steps(200));
+    assert!(small > 0, "no attribute subtype classified");
+    assert!(
+        large * 10 <= small * 200 * 2,
+        "{small} attribute subtypes classified for 10 attributes, {large} for 200"
+    );
+}
+
 /// A package of `n` constants, each naming the one before it, with a type
 /// declared by an incomplete type declaration when `incomplete` is set.
 fn chained_constants(n: usize, incomplete: bool) -> String {
@@ -492,4 +531,99 @@ fn the_incomplete_type_check_is_linear_and_free_without_one() {
     // Four times the names may cost at most about four times the work; a
     // scan of the declarations per name costs sixteen times.
     assert!(large <= small * 5, "{small} steps for 250, {large} for 1000");
+}
+
+/// A package of `n` array types, each of two elements of the one before,
+/// each with a constant, and `n` signals of the deepest type.
+fn nested_objects(n: usize) -> String {
+    let mut src =
+        String::from("package p is\n  subtype t0 is bit_vector(0 to 1);\n  constant c0 : t0 := \"01\";\n");
+    for i in 1..=n {
+        src.push_str(&format!(
+            "  type t{i} is array (0 to 1) of t{};\n  constant c{i} : t{i} := (others => c{});\n",
+            i - 1,
+            i - 1
+        ));
+    }
+    for i in 0..n {
+        src.push_str(&format!("  signal s{i} : t{n};\n"));
+    }
+    src.push_str("end package;\n");
+    src
+}
+
+/// The element subtypes an object has are those of its declared subtype,
+/// shared rather than copied for each object, so the work of classifying
+/// objects of nested array types does not grow with the nesting depth
+/// (LRM 5.3.2.2, 16.2.3).
+#[test]
+fn objects_share_the_element_subtypes_of_their_type() {
+    let steps = |n: usize| {
+        let src = nested_objects(n);
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.statics();
+        assert!(
+            report.types.diagnostics.is_empty(),
+            "{:?}",
+            report.types.diagnostics
+        );
+        let runs = s.take_steps();
+        runs.get("static element level").copied().unwrap_or(0)
+    };
+    let (small, large) = (steps(20), steps(160));
+    assert!(small > 0, "no element level built");
+    assert!(
+        large * 20 <= small * 160 * 2,
+        "{small} element levels built for 20 types and objects, {large} for 160"
+    );
+}
+
+/// A package of `n` aliases, each of the one before, each read through
+/// `'ELEMENT` by a constant; with `alternate`, every other alias is seen
+/// with the subtype `uu(open)(open)` instead of `uu`.
+fn alias_chain(n: usize, alternate: bool) -> String {
+    let mut src = String::from(
+        "package p is\n  type uu is array (natural range <>) of bit_vector;\n  \
+         constant c : uu(0 to 1)(3 downto 0) := (others => x\"0\");\n  alias a0 : uu is c;\n",
+    );
+    for i in 1..n {
+        src.push_str(&format!(
+            "  alias a{i} : {} is a{};\n  constant k{i} : integer := a{i}'element'length;\n",
+            if alternate && i % 2 == 1 {
+                "uu(open)(open)"
+            } else {
+                "uu"
+            },
+            i - 1
+        ));
+    }
+    src.push_str("end package;\n");
+    src
+}
+
+/// An alias of an alias reads the element subtypes of the object at the
+/// end of the chain in a fixed number of steps, whatever the length of the
+/// chain (LRM 6.6.2).
+#[test]
+fn an_alias_of_an_alias_reads_its_element_subtypes_directly() {
+    let steps = |n: usize, alternate: bool| {
+        let src = alias_chain(n, alternate);
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.statics();
+        assert!(
+            report.types.diagnostics.is_empty(),
+            "{:?}",
+            report.types.diagnostics
+        );
+        let runs = s.take_steps();
+        runs.get("static element level").copied().unwrap_or(0)
+    };
+    for alternate in [false, true] {
+        let (small, large) = (steps(20, alternate), steps(320, alternate));
+        assert!(small > 0, "no element level read");
+        assert!(
+            large * 20 <= small * 320 * 2,
+            "{small} element levels built or read for 20 aliases, {large} for 320, alternating: {alternate}"
+        );
+    }
 }
