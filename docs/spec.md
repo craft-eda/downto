@@ -243,7 +243,7 @@ Expression typing reports:
 
 | Code | Meaning |
 |---|---|
-| DT0302 | An expression whose type is not the type its context requires, or a condition that is neither BOOLEAN nor converted by a visible `??`. Its related sites are the declaration of the required type, then those of the types the expression can have, each once, where the host's files declare them |
+| DT0302 | An expression whose type is not the type its context requires, or a condition that is neither BOOLEAN nor converted by a visible `??`. Its related sites are the declaration of the required type, then those of the types the expression can have, each site once, where the host's files declare them |
 | DT0305 | More than one interpretation of a call, operator, name or literal fits its context, or the bounds of a discrete range that nothing else types fit more than one type (LRM 5.3.2.2) |
 | DT0315 | No visible subprogram, operator or indexable prefix accepts the operands |
 | DT0316 | A selected name of an element that the record type does not have, or a choice of a record aggregate that names no element |

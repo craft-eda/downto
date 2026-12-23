@@ -448,10 +448,17 @@ pub fn unit_diagnostics(
 }
 
 /// The sites of the declarations an issue names as related, with their
-/// notes; a declaration without a span is left out.
+/// notes, each site once: the types of two instances of one generic
+/// package share their declaration. A declaration without a span is left
+/// out.
 fn related_sites(db: &dyn Db, related: &[(DeclKey, &'static str)]) -> Vec<(Span, String)> {
-    related
-        .iter()
-        .filter_map(|(k, note)| Some((resolve::decl_span(db, k)?, (*note).to_owned())))
-        .collect()
+    let mut sites: Vec<(Span, String)> = Vec::new();
+    for (k, note) in related {
+        if let Some(span) = resolve::decl_span(db, k)
+            && !sites.iter().any(|(s, _)| *s == span)
+        {
+            sites.push((span, (*note).to_owned()));
+        }
+    }
+    sites
 }
