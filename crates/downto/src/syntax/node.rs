@@ -190,9 +190,39 @@ impl SyntaxNode {
     }
     /// All tokens in source order, including trivia and missing markers.
     pub fn tokens(&self) -> impl Iterator<Item = SyntaxToken> {
-        self.preorder().filter_map(|e| match e {
-            WalkEvent::Enter(SyntaxElement::Token(t)) => Some(t),
-            _ => None,
+        // A cursor per entered node: its next child and that child's
+        // offset. Views are made only of the nodes entered, as they are
+        // reached.
+        let mut stack = vec![(self.clone(), 0usize, self.0.offset)];
+        std::iter::from_fn(move || {
+            loop {
+                let (node, index, offset) = stack.last_mut()?;
+                let Some(child) = node.0.green.children().get(*index) else {
+                    stack.pop();
+                    continue;
+                };
+                let at = *offset;
+                let i = *index;
+                *index += 1;
+                *offset += child.text_len();
+                match child {
+                    GreenElement::Token(_) => {
+                        return Some(SyntaxToken {
+                            parent: node.clone(),
+                            index: i,
+                            offset: at,
+                        });
+                    }
+                    GreenElement::Node(green) => {
+                        let view = SyntaxNode(Arc::new(NodeData {
+                            green: green.clone(),
+                            parent: Some(node.clone()),
+                            offset: at,
+                        }));
+                        stack.push((view, 0, at));
+                    }
+                }
+            }
         })
     }
     /// Non-trivia tokens in source order, excluding missing markers.
