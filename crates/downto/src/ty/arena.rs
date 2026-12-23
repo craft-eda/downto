@@ -166,13 +166,14 @@ pub fn arena_types_query(
 }
 
 fn arena_types_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _file: SourceFile,
     _unit_ast: FileAstId,
     _key: Option<BodyKey>,
 ) -> Arc<ArenaTypes> {
+    db.note_execution("type cycle");
     Arc::default()
 }
 
@@ -200,7 +201,8 @@ pub fn decl_type_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclTy {
     }
 }
 
-fn decl_type_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> DeclTy {
+fn decl_type_cycle(db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> DeclTy {
+    db.note_execution("type cycle");
     DeclTy::Untyped(Untyped::Cycle)
 }
 

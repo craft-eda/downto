@@ -936,3 +936,46 @@ fn unit_reports_are_kept_across_analyses() {
     s.resolve(false);
     assert_eq!(s.take_executions().get("unit bind report"), Some(&2));
 }
+
+/// Edits that add, remove, repeat and reorder declarations, overloads and
+/// use clauses leave a session binding exactly what a fresh session over
+/// the final texts binds, diagnostics included.
+#[test]
+fn incremental_binding_after_declaration_edits_matches_fresh_sessions() {
+    const P: &str = "package p is\n  type t is (a, b, c);\n  constant k : integer := 1;\n  function f(x : integer) return integer;\nend package;\n";
+    const Q: &str = "package q is\n  constant m : integer := 2;\nend package;\n";
+    const E: &str = "use work.p.all;\nentity e is end entity;\narchitecture a of e is\n  signal s : t;\n  signal x : integer;\nbegin\n  x <= f(k);\n  s <= b;\nend architecture;\n";
+    let steps: [(usize, &str, &str); 8] = [
+        (0, "constant k", "constant j : integer := 0;\n  constant k"),
+        (0, "function f(x : integer)", "function f(x : t) return t;\n  function f(x : integer)"),
+        (2, "begin\n", "  signal s : t;\nbegin\n"),
+        (2, "use work.p.all;\n", "use work.p.all;\nuse work.q.all;\n"),
+        (2, "x <= f(k);", "x <= f(k) + m;"),
+        (0, "type t is (a, b, c);", "type t is (c, b, a, d);"),
+        (2, "  signal s : t;\nbegin\n", "begin\n"),
+        (0, "constant j : integer := 0;\n  ", ""),
+    ];
+    let mut texts = [P.to_owned(), Q.to_owned(), E.to_owned()];
+    let paths = ["p.vhd", "q.vhd", "e.vhd"];
+    let files = |texts: &[String; 3]| -> Vec<(&str, &str, String)> {
+        (0..3).map(|i| (paths[i], "work", texts[i].clone())).collect()
+    };
+    let mut s = Session::default();
+    for (i, (path, library, text)) in files(&texts).into_iter().enumerate() {
+        s.set_file(SourceId(i as u32), path, library, text);
+    }
+    s.resolve(false);
+    for (file, from, to) in steps {
+        assert!(texts[file].contains(from), "{from:?} not in file {file}");
+        texts[file] = texts[file].replacen(from, to, 1);
+        s.set_file(SourceId(file as u32), paths[file], "work", texts[file].clone());
+        let incremental = text(&s.resolve(false));
+        let fresh_files = files(&texts);
+        let fresh_refs: Vec<(&str, &str, &str)> = fresh_files
+            .iter()
+            .map(|(p, l, t)| (*p, *l, t.as_str()))
+            .collect();
+        let fresh = text(&session(&fresh_refs).resolve(false));
+        assert_eq!(incremental, fresh, "after replacing {from:?} by {to:?}");
+    }
+}

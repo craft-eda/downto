@@ -1,0 +1,71 @@
+entity WORK.T.elab is
+end entity;
+
+architecture elab of WORK.T.elab is
+begin
+  T: block is
+    -- Instance WORK.T
+    signal S3 : STRING(1 to 20);
+  begin
+    U1: block is
+      generic (
+        constant S : in STRING := "q; constant Z : in INTEGER := 7";
+        constant N : in INTEGER := 3;
+        constant T : in STRING := "x"y";
+        constant U : in STRING := "u" );
+      generic map ("ab", 5, open, open);
+      port (
+        signal P : in STRING := "a; signal b : in bit";
+        signal Q : in BIT := '0' );
+      port map (S3, open);
+      -- Instance WORK.T.U1
+    begin
+    end block;
+
+    U2: block is
+      generic (
+        constant S : in STRING := "q; constant Z : in INTEGER := 7";
+        constant N : in INTEGER := 3;
+        constant T : in STRING := "x"y";
+        constant U : in STRING := "u" );
+      generic map ("a", "b", 5, open, open);
+      port (
+        signal P : in STRING := "a; signal b : in bit";
+        signal Q : in BIT := '0' );
+      port map (S3, open);
+      -- Instance WORK.T.U2 (clone of WORK.T.U1)
+    begin
+    end block;
+
+    U3: block is
+      generic (
+        constant S : in STRING := "q; constant Z : in INTEGER := 7";
+        constant N : in INTEGER := 3;
+        constant T : in STRING := "x"y";
+        constant U : in STRING := "u" );
+      generic map ("a", 5, "c", "d");
+      port (
+        signal P : in STRING := "a; signal b : in bit";
+        signal Q : in BIT := '0' );
+      port map (S3, open);
+      -- Instance WORK.T.U3 (clone of WORK.T.U1)
+    begin
+    end block;
+
+    U4: block is
+      generic (
+        constant S : in STRING := "q; constant Z : in INTEGER := 7";
+        constant N : in INTEGER := 3;
+        constant T : in STRING := "x"y";
+        constant U : in STRING := "u" );
+      generic map (open, 4, open, "w");
+      port (
+        signal P : in STRING := "a; signal b : in bit";
+        signal Q : in BIT := '0' );
+      port map (S3, open);
+      -- Instance WORK.T.U4
+    begin
+    end block;
+  end block;
+end architecture;
+

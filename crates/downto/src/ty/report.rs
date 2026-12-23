@@ -724,3 +724,36 @@ fn shape(c: &ConstraintShape) -> String {
         }
     }
 }
+
+/// The diagnostics of typing the declarations of one unit and its bodies,
+/// as [`report`] gives them, without the lines.
+pub fn unit_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<Diagnostic> {
+    let file = unit.file.id(db);
+    let mut out = Vec::new();
+    for arena in arenas(db, unit) {
+        let types: Arc<ArenaTypes> = arena_types(db, project, arena);
+        if types.issues.is_empty() {
+            continue;
+        }
+        let map = match arena {
+            Arena::Unit(u) => hir::decl_exprs_with_source_map(db, u).1,
+            Arena::Body(b) => hir::body_with_source_map(db, b).1,
+        };
+        let table = super::arena::table(db, arena);
+        for issue in &types.issues {
+            let span = match issue.at {
+                At::Expr(e) => map.expr_node(e).map(|(s, e, _)| Span {
+                    source: file,
+                    range: s..e,
+                }),
+                At::Decl(d) => table.key(d).and_then(|k| resolve::decl_span(db, k)),
+            }
+            .unwrap_or(Span {
+                source: file,
+                range: 0..0,
+            });
+            out.push(Diagnostic::error(issue.code, span, issue.message.clone()));
+        }
+    }
+    out
+}

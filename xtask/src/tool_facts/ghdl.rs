@@ -142,7 +142,7 @@ impl Walker<'_> {
                 Kind::Instance,
                 path,
                 "",
-                &format!("?({})", self.nodes[arch].name),
+                &format!("?({})", unit_name(&self.nodes[arch].name)),
             );
             return;
         };
@@ -151,7 +151,11 @@ impl Walker<'_> {
             Kind::Instance,
             path,
             "",
-            &format!("{}({})", e.name, self.nodes[arch].name),
+            &format!(
+                "{}({})",
+                unit_name(&e.name),
+                unit_name(&self.nodes[arch].name)
+            ),
         );
         for &c in &e.children {
             let n = &self.nodes[c];
@@ -426,6 +430,22 @@ fn value(text: &str) -> String {
     facts::value(text)
 }
 
+/// The name of an entity or architecture as written. GHDL 6.1.0 copies a
+/// design entity that has a generic type for each instance and names the
+/// copies `leafO1(rtlO2)`, in the RTI dump and the tree alike. It prints
+/// basic identifiers in lower case, so a capital `O` followed by digits at
+/// the end of a basic identifier is such a suffix.
+fn unit_name(name: &str) -> &str {
+    if name.ends_with('\\') {
+        return name;
+    }
+    let digits = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    match digits.strip_suffix('O') {
+        Some(base) if digits.len() < name.len() && !base.is_empty() => base,
+        _ => name,
+    }
+}
+
 /// `(path, port, mode)` for every port of a design entity in the
 /// `--disp-tree=port` output: lines `+-name [kind]` nested two columns per
 /// level. Entity and architecture lines add no path element.
@@ -441,7 +461,10 @@ fn port_modes(tree: &str) -> Vec<(String, String, String)> {
             continue;
         };
         // Diagnostics before the tree can end in `[-Wbinding]`.
-        if name.contains(' ') || (!root_seen && (depth != 0 || kind != "entity")) {
+        // An extended identifier may hold a space.
+        if facts::find_outside(name, ' ').is_some()
+            || (!root_seen && (depth != 0 || kind != "entity"))
+        {
             continue;
         }
         if depth == 0 {
@@ -763,6 +786,35 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// Recorded from corpus top lexical_zoo 3: ports named by extended
+    /// identifiers that hold a space.
+    #[test]
+    fn port_modes_of_extended_identifiers_with_spaces() {
+        let tree = "periph [entity]\n+-clk [port in]\n+-\\bus addr\\ [port in]\n\
+            +-\\bus rdata\\ [port out]\n`-rtl [arch]\n  +-\\tick count\\ [signal]\n";
+        assert_eq!(
+            port_modes(tree),
+            [
+                (":periph".to_string(), "clk".to_string(), "in".to_string()),
+                (":periph".into(), "\\bus addr\\".into(), "in".into()),
+                (":periph".into(), "\\bus rdata\\".into(), "out".into()),
+            ]
+        );
+    }
+
+    /// GHDL 6.1.0 names the copy of an entity with a generic type
+    /// `dp_ramO1(rtlO2)` (corpus design dp_ram).
+    #[test]
+    fn copies_of_units_take_the_name_as_written() {
+        assert_eq!(unit_name("dp_ramO1"), "dp_ram");
+        assert_eq!(unit_name("rtlO50"), "rtl");
+        assert_eq!(unit_name("rtl"), "rtl");
+        assert_eq!(unit_name("o2"), "o2");
+        assert_eq!(unit_name("O12"), "O12");
+        assert_eq!(unit_name("\\AO1\\"), "\\AO1\\");
+        assert_eq!(unit_name("leafO"), "leafO");
     }
 
     #[test]

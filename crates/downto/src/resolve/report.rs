@@ -14,7 +14,6 @@ use crate::hir::{
 use crate::index::{self, AstPtr, UnitId, UnitKind, UnitSource, ast_id_map, file_units};
 use crate::syntax::{SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -190,20 +189,17 @@ pub fn report_with(
     out
 }
 
-fn is_primary(kind: UnitKind) -> bool {
+pub fn is_primary(kind: UnitKind) -> bool {
     !matches!(kind, UnitKind::Architecture | UnitKind::PackageBody)
 }
 
-/// The primary units other than `unit` that its name uses denote or
-/// select from, each with the first use.
-fn dependencies(db: &dyn Db, unit: UnitSource, uses: &[ResolvedUse]) -> Vec<(UnitSource, Span)> {
-    let mut out: Vec<(UnitSource, Span)> = Vec::new();
+/// The units other than `unit` that its name uses denote or select from,
+/// each with the range of its first use.
+pub fn used_units(unit: UnitSource, uses: &[ResolvedUse]) -> Vec<(UnitSource, Range<usize>)> {
+    let mut out: Vec<(UnitSource, Range<usize>)> = Vec::new();
     let mut add = |u: UnitSource, range: &Range<usize>| {
-        if u != unit
-            && unit_kind(db, u).is_some_and(is_primary)
-            && !out.iter().any(|(x, _)| *x == u)
-        {
-            out.push((u, span(db, unit, range.clone())));
+        if u != unit && !out.iter().any(|(x, _)| *x == u) {
+            out.push((u, range.clone()));
         }
     };
     let mut def_units = |def: &Def, range: &Range<usize>| match def {
@@ -240,6 +236,20 @@ fn dependencies(db: &dyn Db, unit: UnitSource, uses: &[ResolvedUse]) -> Vec<(Uni
     out
 }
 
+/// The primary units other than `unit` that its name uses denote or
+/// select from, each with the first use.
+pub fn dependencies(
+    db: &dyn Db,
+    unit: UnitSource,
+    uses: &[ResolvedUse],
+) -> Vec<(UnitSource, Span)> {
+    used_units(unit, uses)
+        .into_iter()
+        .filter(|(u, _)| unit_kind(db, *u).is_some_and(is_primary))
+        .map(|(u, range)| (u, span(db, unit, range)))
+        .collect()
+}
+
 type Node = (
     (Name, Name, i32, Option<Name>, Arc<str>, u32),
     UnitSource,
@@ -249,7 +259,8 @@ type Node = (
 
 /// Circular dependencies among primary units through names that the index
 /// does not see (LRM 13.5): one diagnostic per cycle, at the first unit's
-/// use of the next, unless the index reported the cycle.
+/// use of the next, unless the index reported the cycle, as a dependency
+/// cycle or a context reference cycle.
 fn dependency_cycles(
     db: &dyn Db,
     graph: &[Node],
@@ -267,27 +278,73 @@ fn dependency_cycles(
             e
         })
         .collect();
+    let targets: Vec<Vec<usize>> = edges
+        .iter()
+        .map(|e| e.iter().map(|(j, _)| *j).collect())
+        .collect();
     let mut out = Vec::new();
-    let mut done = vec![false; graph.len()];
-    for start in 0..graph.len() {
+    for cycle in shortest_cycles(&targets) {
+        let start = cycle[0];
+        let ids = cycle_ids(db, &cycle, |i| graph[i].1);
+        let known = reported.iter().any(|(_, d)| {
+            matches!(
+                d.code,
+                index::code::DEPENDENCY_CYCLE | index::code::CONTEXT_CYCLE
+            ) && ids.iter().all(|id| d.message.contains(id.as_str()))
+        });
+        if known {
+            continue;
+        }
+        let next = cycle.get(1).copied().unwrap_or(start);
+        let Some((_, span)) = edges[start].iter().find(|(j, _)| *j == next) else {
+            continue;
+        };
+        out.push((
+            graph[start].2.clone(),
+            Diagnostic::error(
+                index::code::DEPENDENCY_CYCLE,
+                span.clone(),
+                format!("circular dependency: {}", ids.join(" -> ")),
+            ),
+        ));
+    }
+    out
+}
+
+/// The names of the units of a cycle of [`shortest_cycles`], its first
+/// unit repeated at the end.
+pub fn cycle_ids(db: &dyn Db, cycle: &[usize], unit: impl Fn(usize) -> UnitSource) -> Vec<String> {
+    cycle
+        .iter()
+        .chain(cycle.first())
+        .map(|&i| unit_id(db, unit(i)).map_or_else(|| "?".to_owned(), |id| id.to_string()))
+        .collect()
+}
+
+/// The cycles of a graph whose edges are sorted by target: from each node
+/// in turn that lies on no cycle found yet, the shortest path back to
+/// itself over such nodes, by breadth. Each cycle begins at that node.
+pub fn shortest_cycles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    let mut done = vec![false; edges.len()];
+    for start in 0..edges.len() {
         if done[start] {
             continue;
         }
-        // The shortest path from `start` back to itself, by breadth.
-        let mut prev: Vec<Option<usize>> = vec![None; graph.len()];
+        let mut prev: Vec<Option<usize>> = vec![None; edges.len()];
         let mut queue = std::collections::VecDeque::from([start]);
-        let mut seen = vec![false; graph.len()];
+        let mut seen = vec![false; edges.len()];
         let mut back = None;
         while let Some(i) = queue.pop_front() {
-            for (j, _) in &edges[i] {
-                if *j == start {
+            for &j in &edges[i] {
+                if j == start {
                     back = Some(i);
                     break;
                 }
-                if !seen[*j] && !done[*j] {
-                    seen[*j] = true;
-                    prev[*j] = Some(i);
-                    queue.push_back(*j);
+                if !seen[j] && !done[j] {
+                    seen[j] = true;
+                    prev[j] = Some(i);
+                    queue.push_back(j);
                 }
             }
             if back.is_some() {
@@ -307,30 +364,7 @@ fn dependency_cycles(
         for &i in &cycle {
             done[i] = true;
         }
-        let ids: Vec<String> = cycle
-            .iter()
-            .chain(std::iter::once(&start))
-            .map(|&i| unit_id(db, graph[i].1).map_or_else(|| "?".to_owned(), |id| id.to_string()))
-            .collect();
-        let known = reported.iter().any(|(_, d)| {
-            d.code == index::code::DEPENDENCY_CYCLE
-                && ids.iter().all(|id| d.message.contains(id.as_str()))
-        });
-        if known {
-            continue;
-        }
-        let next = cycle.get(1).copied().unwrap_or(start);
-        let Some((_, span)) = edges[start].iter().find(|(j, _)| *j == next) else {
-            continue;
-        };
-        out.push((
-            graph[start].2.clone(),
-            Diagnostic::error(
-                index::code::DEPENDENCY_CYCLE,
-                span.clone(),
-                format!("circular dependency: {}", ids.join(" -> ")),
-            ),
-        ));
+        out.push(cycle);
     }
     out
 }
@@ -427,6 +461,8 @@ struct Described {
     sets: FastMap<(Arc<[Def]>, Name), Vec<String>>,
     /// The defining name of each definition a use denotes.
     targets: FastMap<Def, Option<Span>>,
+    /// Whether each definition a use denotes is a label.
+    labels: FastMap<Def, bool>,
 }
 
 impl Described {
@@ -444,6 +480,16 @@ impl Described {
         let t = def_span_in(db, nodes, def);
         self.targets.insert(def.clone(), t.clone());
         t
+    }
+
+    fn is_label(&mut self, db: &dyn Db, def: &Def) -> bool {
+        if let Some(&l) = self.labels.get(def) {
+            return l;
+        }
+        let l = matches!(def, Def::Alternative(..))
+            || matches!(decl_kind(db, def), Some(DeclKind::Label(_)));
+        self.labels.insert(def.clone(), l);
+        l
     }
 
     fn candidates(&mut self, db: &dyn Db, defs: &Arc<[Def]>, name: &Name) -> Vec<String> {
@@ -479,9 +525,7 @@ fn resolved_use(
     let (category, text) = match res {
         Res::Def(def) => {
             target = described.target(db, nodes, def);
-            let label = matches!(def, Def::Alternative(..))
-                || matches!(decl_kind(db, def), Some(DeclKind::Label(_)));
-            let category = if label {
+            let category = if described.is_label(db, def) {
                 Category::Label
             } else {
                 Category::Declaration
@@ -685,9 +729,7 @@ fn path_text_from(db: &dyn Db, arena: Arena, path: &[RegionSeg], from: usize, ou
             RegionSeg::Decl(n, which) => {
                 out.push_str(n.as_str());
                 if count(&t, &path[..i], n) > 1 {
-                    let d = t
-                        .by_key
-                        .get(&(Arc::from(&path[..i]), n.clone(), which.clone()));
+                    let d = t.find_at(&path[..i], n, which);
                     let ordinal = d.map_or(which.nth, |d| t.ordinals[d.0 as usize]);
                     out.push_str(&format!("[{}]", ordinal + 1));
                 }
@@ -766,10 +808,7 @@ fn ast_text(tree: &ItemTree, ast: index::FileAstId, out: &mut String) {
 /// The declarations of `name` in a region, without attribute
 /// specifications and bodies, which declare nothing.
 fn count(t: &Table, region: &[RegionSeg], name: &Name) -> usize {
-    t.homographs
-        .get(&(Arc::from(region), name.clone()))
-        .copied()
-        .unwrap_or(0)
+    t.homograph_count(region, name)
 }
 
 /// The region a declaration belongs to: its arena and region path, or the
@@ -810,28 +849,112 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
 /// that locating many uses in deep expressions stays linear.
 #[derive(Default)]
 pub(crate) struct Nodes(
-    RefCell<BTreeMap<(FileId, index::FileAstId), BTreeMap<NodeKey, SyntaxNode>>>,
+    RefCell<FastMap<(FileId, index::FileAstId), UnitNodes>>,
     /// The use clause nodes of each region.
     RefCell<FastMap<ScopeId, Arc<Vec<SyntaxNode>>>>,
 );
 
-fn node_at(db: &dyn Db, nodes: &Nodes, unit: UnitSource, key: NodeKey) -> Option<SyntaxNode> {
-    let mut cache = nodes.0.borrow_mut();
-    let map = cache
-        .entry((unit.file.id(db), unit.ast))
-        .or_insert_with(|| {
-            let Some(root) = ast_node(db, unit, unit.ast) else {
-                return BTreeMap::new();
+/// The nodes of one unit's syntax tree by range and kind. The index walks
+/// the green tree once; a node becomes a positioned [`SyntaxNode`] only
+/// when a use asks for it, together with the ancestors it hangs from, which
+/// later requests share.
+pub(crate) struct UnitNodes {
+    root: Option<SyntaxNode>,
+    /// Per node in preorder: its parent's index, its index among the
+    /// parent's children and its start.
+    nodes: Vec<(u32, u32, usize)>,
+    /// The last node in preorder with each range and kind.
+    by_key: FastMap<NodeKey, u32>,
+    made: RefCell<Vec<Option<SyntaxNode>>>,
+}
+
+impl UnitNodes {
+    fn new(root: Option<SyntaxNode>) -> Self {
+        let mut nodes = Vec::new();
+        let mut by_key = FastMap::default();
+        if let Some(root) = &root {
+            let start = root.text_range().start;
+            // (green node, its index, its start, next child to visit, offset of that child)
+            let mut stack: Vec<(&crate::syntax::GreenNode, u32, usize, usize)> = Vec::new();
+            let green = root.green();
+            by_key.insert((start, start + green.text_len(), green.kind()), 0);
+            nodes.push((0, 0, start));
+            stack.push((green, 0, 0, start));
+            while let Some(top) = stack.last_mut() {
+                let (node, me, next, offset) = *top;
+                let Some(child) = node.children().get(next) else {
+                    stack.pop();
+                    continue;
+                };
+                top.2 += 1;
+                top.3 += child.text_len();
+                if let crate::syntax::GreenElement::Node(g) = child {
+                    let index = nodes.len() as u32;
+                    nodes.push((me, next as u32, offset));
+                    by_key.insert((offset, offset + g.text_len(), g.kind()), index);
+                    stack.push((g, index, 0, offset));
+                }
+            }
+        }
+        let made = RefCell::new(vec![None; nodes.len()]);
+        Self {
+            root,
+            nodes,
+            by_key,
+            made,
+        }
+    }
+
+    /// The node with index `i`, made from its nearest made ancestor down.
+    /// Iterative: operator chains nest deeply.
+    fn node(&self, i: u32) -> Option<SyntaxNode> {
+        let mut made = self.made.borrow_mut();
+        let mut path = Vec::new();
+        let mut cur = i;
+        let mut node = loop {
+            if let Some(n) = made.get(cur as usize)?.clone() {
+                break n;
+            }
+            if cur == 0 {
+                let root = self.root.clone()?;
+                made[0] = Some(root.clone());
+                break root;
+            }
+            path.push(cur);
+            cur = self.nodes.get(cur as usize)?.0;
+        };
+        while let Some(j) = path.pop() {
+            let (_, child, start) = self.nodes[j as usize];
+            let crate::syntax::GreenElement::Node(green) =
+                node.green().children().get(child as usize)?
+            else {
+                return None;
             };
-            root.descendants()
-                .map(|n| {
-                    let r = n.text_range();
-                    ((r.start, r.end, n.kind()), n)
-                })
-                .collect()
-        });
-    if let Some(n) = map.get(&key) {
-        return Some(n.clone());
+            let range = start..start + green.text_len();
+            let same = |n: &SyntaxNode| Arc::ptr_eq(n.green(), green) && n.text_range() == range;
+            // The child containing the range, unless an empty sibling
+            // before it contains it too.
+            let next = match node.child_containing(&range).filter(same) {
+                Some(n) => n,
+                None => node.children().find(same)?,
+            };
+            made[j as usize] = Some(next.clone());
+            node = next;
+        }
+        Some(node)
+    }
+}
+
+fn node_at(db: &dyn Db, nodes: &Nodes, unit: UnitSource, key: NodeKey) -> Option<SyntaxNode> {
+    let found = {
+        let mut cache = nodes.0.borrow_mut();
+        let index = cache
+            .entry((unit.file.id(db), unit.ast))
+            .or_insert_with(|| UnitNodes::new(ast_node(db, unit, unit.ast)));
+        index.by_key.get(&key).and_then(|&i| index.node(i))
+    };
+    if found.is_some() {
+        return found;
     }
     let tree = &parse(db, unit.file).tree;
     AstPtr {

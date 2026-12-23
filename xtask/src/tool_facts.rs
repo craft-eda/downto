@@ -32,8 +32,8 @@
 //! `TIMEOUT` sets the per-command wall-clock limit in seconds (default 120).
 //! A tool whose version differs from the pin is an error unless
 //! `ALLOW_UNPINNED=1`.
-mod downto;
-mod facts;
+pub mod downto;
+pub mod facts;
 mod ghdl;
 mod nvc;
 
@@ -109,12 +109,26 @@ pub fn main(args: &[String]) -> i32 {
         name.push_str(&format!(" {g}={v}"));
     }
     sink.outln(format!("# design {} top {n}: {name}", design.name));
+    // downto first: the wrapper pass reads its units and values.
+    let ours = downto::facts(design, top);
     let mut results: Vec<(&str, Facts)> = Vec::new();
     let mut status = 0;
     for tool in &tools {
-        let extracted = extract(tool, design, top, &dir, &out_dir, limit);
+        let extracted = crate::conform::tool_facts(
+            tool,
+            design,
+            top,
+            &dir,
+            &out_dir,
+            limit,
+            ours.as_ref().ok(),
+        );
         match extracted {
-            Ok(f) => {
+            Ok((f, w)) => {
+                sink.outln(format!("# {tool} wrapper: {}", w.describe()));
+                for m in &w.mismatches {
+                    sink.outln(format!("# {tool} wrapper value differs from the dump: {m}"));
+                }
                 let text: String = f.lines().iter().map(|l| format!("{l}\n")).collect();
                 let _ = std::fs::write(out_dir.join(format!("{tool}.facts")), text);
                 results.push((tool, f));
@@ -158,8 +172,13 @@ pub fn main(args: &[String]) -> i32 {
     }
     // downto's facts against each tool's, outside the constructs downto
     // leaves to later slices.
-    match downto::facts(design, top) {
-        Ok((ours, pending, errors)) => {
+    match ours {
+        Ok(downto::Ours {
+            facts: ours,
+            pending,
+            errors,
+            ..
+        }) => {
             let _ = std::fs::write(
                 out_dir.join("downto.facts"),
                 ours.lines()
@@ -194,18 +213,52 @@ pub fn main(args: &[String]) -> i32 {
     status
 }
 
+/// The facts of a first elaboration, and the libraries the design was
+/// analysed into, for the wrapper pass.
+pub struct Extraction {
+    pub facts: Facts,
+    /// The scratch directory; removed on drop.
+    pub work: TempDir,
+    /// The directory holding the tool's libraries.
+    pub libraries: String,
+}
+
 /// Analyses the design with `tool`, elaborates `top` and reads its facts.
-fn extract(
+pub fn extract(
     tool: &str,
     design: &Design,
     top: &Top,
     corpus: &Path,
     out: &Path,
     limit: Duration,
-) -> Result<Facts, String> {
+    units: &[downto::Unit],
+) -> Result<Extraction, String> {
     let work = TempDir::new_in(out, &format!("{tool}.")).map_err(|e| e.to_string())?;
     let libraries = libs(work.path(), tool);
     std::fs::create_dir_all(&libraries).map_err(|e| e.to_string())?;
+    let facts = first_pass(
+        tool, design, top, corpus, out, limit, &work, &libraries, units,
+    )?;
+    Ok(Extraction {
+        facts,
+        work,
+        libraries,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn first_pass(
+    tool: &str,
+    design: &Design,
+    top: &Top,
+    corpus: &Path,
+    out: &Path,
+    limit: Duration,
+    work: &TempDir,
+    libraries: &str,
+    units: &[downto::Unit],
+) -> Result<Facts, String> {
+    let libraries = libraries.to_string();
     let log = out.join(format!("{tool}-analyse.log"));
     let _ = std::fs::write(&log, "");
     for file in &design.files {
@@ -264,10 +317,22 @@ fn extract(
         if status != Status::Exited(0) {
             return Err(format!("nvc --cover-export failed ({status:?})"));
         }
-        let read =
-            |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+        // NVC 1.23.1 can write the value of an array of integers into the
+        // VCD as raw memory, which is no text; only the header is read.
+        let read = |p: &Path| {
+            std::fs::read(p)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .map_err(|e| format!("{}: {e}", p.display()))
+        };
         let overridden: Vec<String> = top.generics.iter().map(|(g, _)| g.clone()).collect();
-        nvc::facts(&read(&cover)?, &read(&dump)?, &read(&vcd)?, &overridden)
+        let headers = |entity: &str| entity_header(units, entity);
+        nvc::facts_with(
+            &read(&cover)?,
+            &read(&dump)?,
+            &read(&vcd)?,
+            &overridden,
+            &headers,
+        )
     } else {
         let mut args = base;
         args.insert(0, "--elab-run".into());
@@ -294,4 +359,106 @@ fn find_ncdb(dir: &Path) -> Option<PathBuf> {
         .ok()?
         .filter_map(|e| Some(e.ok()?.path()))
         .find(|p| p.extension().is_some_and(|e| e == "ncdb"))
+}
+
+/// The constant generics of entity `entity` (in the fact form, folded) in
+/// the design's own units, `(name, type mark)` in order; `None` unless one
+/// entity of the design has that name and a header of constants only. NVC
+/// confirms against it the generics its dump prints.
+fn entity_header(units: &[downto::Unit], entity: &str) -> Option<Vec<(String, String)>> {
+    let mut named = units.iter().filter(|u| {
+        u.kind == ::downto::api::UnitKind::Entity && facts::fold(&u.name) == facts::fold(entity)
+    });
+    let unit = named.next()?;
+    if named.next().is_some() {
+        return None;
+    }
+    let header = crate::conform::wrapper::header(&unit.text)?;
+    if !header.objects_only() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for g in &header.generics {
+        let mark = type_mark(&g.subtype);
+        out.extend(g.names.iter().map(|n| (facts::fold(n), mark.clone())));
+    }
+    Some(out)
+}
+
+/// The type mark of a subtype indication, folded, without a resolution
+/// indication, a constraint or the prefix of a selected name; `""` when the
+/// indication starts with an element resolution.
+fn type_mark(subtype: &str) -> String {
+    let lower = subtype.to_ascii_lowercase();
+    let end = [lower.find('('), lower.find(" range ")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(lower.len());
+    let mark = subtype[..end].split_whitespace().last().unwrap_or("");
+    facts::fold(mark.rsplit('.').next().unwrap_or(mark))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::downto::api::UnitKind;
+
+    fn entity(library: &str, text: &str) -> downto::Unit {
+        let name = text.split_whitespace().nth(1).unwrap_or("").to_string();
+        downto::Unit {
+            library: library.into(),
+            kind: UnitKind::Entity,
+            name,
+            secondary: None,
+            target: None,
+            context: String::new(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn entity_headers_from_the_source() {
+        let units = [
+            entity(
+                "work",
+                "entity Leaf is generic (A, B : ieee.numeric_std.unsigned(3 downto 0); \
+                 N : resolved std_ulogic; R : integer range 0 to 3; S : string := \"x\"\"; Z\"); \
+                 end entity;",
+            ),
+            entity("work", "entity twin is end;"),
+            entity("other", "entity twin is end;"),
+            entity("work", "entity g is generic (type t; n : natural); end;"),
+            entity(
+                "work",
+                "entity quoted is generic (A : string := \"x\"\"; \
+                 constant Z : in STRING := \"\"z\"; B : string := \"b\"); end entity;",
+            ),
+        ];
+        let pairs = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(n, m)| (n.to_string(), m.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            entity_header(&units, "LEAF"),
+            Some(pairs(&[
+                ("a", "unsigned"),
+                ("b", "unsigned"),
+                ("n", "std_ulogic"),
+                ("r", "integer"),
+                ("s", "string"),
+            ]))
+        );
+        // Two entities of the name, a generic type, no entity.
+        assert_eq!(entity_header(&units, "twin"), None);
+        assert_eq!(entity_header(&units, "g"), None);
+        assert_eq!(entity_header(&units, "none"), None);
+        assert_eq!(type_mark("(resolved) std_ulogic_vector"), "");
+        // A default that NVC prints as a generic Z.
+        assert_eq!(
+            entity_header(&units, "quoted"),
+            Some(pairs(&[("a", "string"), ("b", "string")]))
+        );
+    }
 }

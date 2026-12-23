@@ -41,6 +41,7 @@ impl Engine<'_> {
     pub(super) fn deviation(&mut self, code: &'static str, e: ExprId, message: String) {
         debug_assert!(strict::row(code).is_some(), "{code} is not a deviation");
         self.out.issues.push(Issue {
+            related: Vec::new(),
             code,
             expr: e,
             message,
@@ -66,59 +67,89 @@ pub fn strict_static_query(
     db.note_execution("strict_static");
     let arena = super::join(file, unit_ast, key);
     let inferred = super::infer_arena(db, project, arena);
-    if inferred.static_needs.is_empty() {
-        return Arc::default();
-    }
-    let mut s = Stat::lazy(db, project, arena);
-    s.reading = Reading::OpenMark;
-    // The classifier of the second reading is made for the first place
-    // that passes the first, if any.
-    let mut steps: Option<Stat> = None;
     let mut out = Vec::new();
-    for n in &inferred.static_needs {
-        let got = if n.range { s.range(n.e) } else { s.expr(n.e) };
-        if got == Static::Unknown {
-            continue;
-        }
-        if got < n.want {
-            let why = s
+    if !inferred.static_needs.is_empty() {
+        let mut s = Stat::lazy(db, project, arena);
+        s.literal = Reading::Marks;
+        // The classifier of the second reading is made for the first place
+        // that passes the first, if any.
+        let mut steps: Option<Stat> = None;
+        for n in &inferred.static_needs {
+            let got = if n.range { s.range(n.e) } else { s.expr(n.e) };
+            if got == Static::Unknown {
+                continue;
+            }
+            if got < n.want {
+                let why = s
+                    .why(n.e, n.want)
+                    .map_or_else(String::new, |w| format!(", as {w}"));
+                out.push(Issue {
+                    related: Vec::new(),
+                    code: strict::OPEN_MARK_STATIC,
+                    expr: n.e,
+                    message: format!(
+                        "{} is {} only because a qualified expression or a conversion with a type mark that is not fully constrained counts as static by its operand{why}; read literally, LRM 9.4.2 i, j and 9.4.3 n, o make it not static (LRM {})",
+                        n.what,
+                        n.want.required(),
+                        n.clause
+                    ),
+                });
+                continue;
+            }
+            // DT0913: one report per place, and none where DT0903 is
+            // reported.
+            let t = steps.get_or_insert_with(|| {
+                let mut t = Stat::lazy(db, project, arena);
+                t.literal = Reading::SecondStep;
+                t
+            });
+            let got = if n.range { t.range(n.e) } else { t.expr(n.e) };
+            if got == Static::Unknown || got >= n.want {
+                continue;
+            }
+            let why = t
                 .why(n.e, n.want)
                 .map_or_else(String::new, |w| format!(", as {w}"));
             out.push(Issue {
-                code: strict::OPEN_MARK_STATIC,
+                related: Vec::new(),
+                code: strict::SECOND_STEP_STATIC,
                 expr: n.e,
                 message: format!(
-                    "{} is {} only because a qualified expression or a conversion with a type mark that is not fully constrained counts as static by its operand{why}; read literally, LRM 9.4.2 i, j and 9.4.3 n, o make it not static (LRM {})",
+                    "{} is {} only because a subtype whose constraint is imposed on a type mark that is already constrained counts as static{why}; read literally, LRM 9.4.2 and 9.4.3 form a static array or record subtype only by imposing a static constraint on an unconstrained type (LRM 5.1, {})",
                     n.what,
                     n.want.required(),
                     n.clause
                 ),
             });
-            continue;
         }
-        // DT0913: one report per place, and none where DT0903 is reported.
-        let t = steps.get_or_insert_with(|| {
-            let mut t = Stat::lazy(db, project, arena);
-            t.reading = Reading::SecondStep;
-            t
-        });
-        let got = if n.range { t.range(n.e) } else { t.expr(n.e) };
-        if got == Static::Unknown || got >= n.want {
-            continue;
+    }
+    // A place whose class downto leaves undecided, classified again with
+    // external constant names not static: LRM 9.4.3 lists no external name
+    // among the globally static primaries, and item f admits an alias only
+    // of a name that is one (DT0912).
+    if !inferred.static_unknown.is_empty() {
+        let mut s = Stat::lazy(db, project, arena);
+        s.literal = Reading::External;
+        for n in &inferred.static_unknown {
+            let got = if n.range { s.range(n.e) } else { s.expr(n.e) };
+            if got != Static::None {
+                continue;
+            }
+            let why = s
+                .why(n.e, n.want)
+                .map_or_else(String::new, |w| format!(", as {w}"));
+            out.push(Issue {
+                related: Vec::new(),
+                code: strict::EXTERNAL_STATIC,
+                expr: n.e,
+                message: format!(
+                    "{} depends on an external constant name, which downto accepts where a {} expression is required{why}; read literally, LRM 9.4.3 makes it not static (LRM {})",
+                    n.what,
+                    n.want.required(),
+                    n.clause
+                ),
+            });
         }
-        let why = t
-            .why(n.e, n.want)
-            .map_or_else(String::new, |w| format!(", as {w}"));
-        out.push(Issue {
-            code: strict::SECOND_STEP_STATIC,
-            expr: n.e,
-            message: format!(
-                "{} is {} only because a subtype whose constraint is imposed on a type mark that is already constrained counts as static{why}; read literally, LRM 9.4.2 and 9.4.3 form a static array or record subtype only by imposing a static constraint on an unconstrained type (LRM 5.1, {})",
-                n.what,
-                n.want.required(),
-                n.clause
-            ),
-        });
     }
     out.into()
 }

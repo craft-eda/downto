@@ -129,6 +129,9 @@ pub struct Issue {
     pub code: &'static str,
     pub expr: ExprId,
     pub message: String,
+    /// Declarations the diagnostic names as related sites, with their
+    /// notes, in order.
+    pub related: Vec<(crate::resolve::DeclKey, &'static str)>,
 }
 
 /// An offset-free diagnostic of a statement rule, placed at the statement.
@@ -170,6 +173,10 @@ pub struct Inferred {
     /// The places that require a static expression and get one, for the
     /// literal classification of strict mode (decision 0033).
     pub static_needs: Vec<super::strict::StaticNeed>,
+    /// The places that require a static or globally static expression and
+    /// whose class is not decided, for the literal reading of external
+    /// constant names in strict mode (DT0912).
+    pub static_unknown: Vec<super::strict::StaticNeed>,
     /// The typing of the expressions within an external name, the indices
     /// of its pathname and the constraint of its subtype indication, by
     /// expression: elaboration evaluates them (LRM 8.7), and they are kept

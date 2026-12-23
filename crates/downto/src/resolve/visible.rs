@@ -1,15 +1,15 @@
 //! What a simple name denotes at a place (LRM 12.3 and 12.4), and what a
 //! selected name denotes given its prefix (LRM 8.3).
-use super::data::{decl_target, items, unit_kind};
+use super::data::{Held, decl_target, items, unit_kind};
 use super::imports::{
-    Container, Import, ImportKind, exported, exports, imports_before, region_imports_query,
+    Container, Import, ImportKind, exported, exports, imports_before_in, region_imports_query,
 };
 use super::scope::{Frame, chain};
-use super::table::{Item, ItemDef, table};
+use super::table::{Item, ItemDef, Table, table};
 use super::{Arena, DeclKey, Def, Pos, ScopeId};
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
-use crate::hir::{BodyId, DeclId, DeclKind, ItemTree, Owner, Src};
+use crate::hir::{BodyId, DeclId, DeclKind, ItemTree, Owner, RegionId, Src};
 use crate::index::{Expect, UnitKind, UnitLookup, lookup_unit};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -79,7 +79,7 @@ pub fn resolve_name_query(
     pos: Pos,
     name: Name,
 ) -> Arc<Visible> {
-    let f = canonical_frame(db, Frame { scope, pos }, &name);
+    let f = canonical_frame(db, Frame { scope, pos }, &name, None);
     resolve_name_at_query(db, project, f.scope, f.pos, name)
 }
 
@@ -95,12 +95,16 @@ pub fn resolve_name_query(
 /// else: each later frame is entered at the same position, and the frames
 /// a lookup groups by completion keep their grouping. In the region
 /// reached, the position becomes the first of its run ([`canonical_pos`]).
-fn canonical_frame(db: &dyn Db, start: Frame, name: &Name) -> Frame {
+fn canonical_frame(db: &dyn Db, start: Frame, name: &Name, own: Option<&Held>) -> Frame {
     use crate::hir::TypeKind;
     let mut f = start;
+    let mut slot: Option<Held> = None;
     for _ in 0..256 {
         let arena = f.scope.arena;
-        let held = items(db, arena);
+        let held = match own {
+            Some(h) if h.arena == arena => h,
+            _ => Held::of(db, &mut slot, arena),
+        };
         let tree = held.tree();
         let Some(region) = tree.regions.get(f.scope.region.0 as usize) else {
             return f;
@@ -120,7 +124,7 @@ fn canonical_frame(db: &dyn Db, start: Frame, name: &Name) -> Frame {
             (Owner::Interface(_), None) => return f,
             _ => {}
         }
-        f.pos = canonical_pos(db, f.scope, f.pos, name);
+        f.pos = canonical_pos(held, f.scope.region, f.pos, name);
         let next = match (&region.owner, region.parent) {
             (Owner::Decl(d), Some(p))
                 if !matches!(
@@ -157,7 +161,7 @@ fn canonical_frame(db: &dyn Db, start: Frame, name: &Name) -> Frame {
             },
             _ => return f,
         };
-        if !silent(db, f, name) {
+        if !silent(held, f, name) {
             return f;
         }
         f = next;
@@ -167,16 +171,11 @@ fn canonical_frame(db: &dyn Db, start: Frame, name: &Name) -> Frame {
 
 /// Whether the region of a place, not a unit's root, contributes nothing
 /// to a lookup of `name` there: see [`canonical_frame`].
-fn silent(db: &dyn Db, f: Frame, name: &Name) -> bool {
-    let t = table(db, f.scope.arena);
-    let lookup = t
-        .lookup
-        .get(f.scope.region.0 as usize)
-        .copied()
-        .unwrap_or(f.scope.region);
-    let own = t.region(lookup);
+fn silent(held: &Held, f: Frame, name: &Name) -> bool {
+    let t = held.table();
+    let own = t.region(held.lookup(f.scope.region));
     !own.names.contains_key(name)
-        && imports_before(db, f.scope, f.pos) == 0
+        && imports_before_in(t, f.scope.region, f.pos) == 0
         && own.aliases.first().is_none_or(|(p, _)| *p >= f.pos)
 }
 
@@ -192,23 +191,16 @@ fn silent(db: &dyn Db, f: Frame, name: &Name) -> bool {
 /// belongs to. The regions enclosing `scope` are entered at positions that
 /// depend on `scope` alone, except from an interface list, whose place is
 /// kept.
-fn canonical_pos(db: &dyn Db, scope: ScopeId, pos: Pos, name: &Name) -> Pos {
+fn canonical_pos(held: &Held, region: RegionId, pos: Pos, name: &Name) -> Pos {
     if pos == Pos::START {
         return pos;
     }
-    {
-        let held = items(db, scope.arena);
-        match held.tree().regions.get(scope.region.0 as usize) {
-            Some(r) if !matches!(r.owner, Owner::Interface(_)) => {}
-            _ => return pos,
-        }
+    match held.tree().regions.get(region.0 as usize) {
+        Some(r) if !matches!(r.owner, Owner::Interface(_)) => {}
+        _ => return pos,
     }
-    let t = table(db, scope.arena);
-    let lookup = t
-        .lookup
-        .get(scope.region.0 as usize)
-        .copied()
-        .unwrap_or(scope.region);
+    let t = held.table();
+    let lookup = held.lookup(region);
     let after = |p: Pos| Pos(p.0.saturating_add(1));
     let mut start = Pos::START;
     let mut see = |p: Pos| {
@@ -223,7 +215,7 @@ fn canonical_pos(db: &dyn Db, scope: ScopeId, pos: Pos, name: &Name) -> Pos {
             see(i.start);
         }
     }
-    let uses = &t.region(scope.region).uses;
+    let uses = &t.region(region).uses;
     let n = uses.partition_point(|(p, _)| *p < pos);
     if let Some((p, _)) = n.checked_sub(1).and_then(|k| uses.get(k)) {
         see(after(*p));
@@ -301,13 +293,14 @@ pub(crate) fn name_chain(db: &dyn Db, project: Project, at: Frame, name: &Name) 
 }
 
 fn resolve_name_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _pos: Pos,
     _name: Name,
 ) -> Arc<Visible> {
+    db.note_execution("binding cycle");
     Arc::new(Visible {
         cycle: true,
         ..Visible::default()
@@ -333,7 +326,7 @@ pub fn text_name_query(
 }
 
 fn text_name_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
@@ -341,6 +334,7 @@ fn text_name_cycle(
     _outside: bool,
     _name: Name,
 ) -> Arc<Visible> {
+    db.note_execution("binding cycle");
     Arc::new(Visible {
         cycle: true,
         ..Visible::default()
@@ -354,6 +348,18 @@ pub(crate) fn resolve_name(
     name: &Name,
 ) -> Arc<Visible> {
     resolve_name_query(db, project, frame.scope, frame.pos, name.clone())
+}
+
+/// [`resolve_name`] from code that holds the arena of most of its places.
+pub(crate) fn resolve_name_in(
+    db: &dyn Db,
+    project: Project,
+    frame: Frame,
+    name: &Name,
+    own: &Held,
+) -> Arc<Visible> {
+    let f = canonical_frame(db, frame, name, Some(own));
+    resolve_name_at_query(db, project, f.scope, f.pos, name.clone())
 }
 
 /// The candidates of a simple name at a place, direct first, each with how
@@ -457,11 +463,12 @@ pub fn alias_members_query(
 }
 
 fn alias_members_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _alias: DeclKey,
 ) -> Arc<BTreeMap<Name, Vec<Def>>> {
+    db.note_execution("binding cycle");
     Arc::default()
 }
 
@@ -494,7 +501,10 @@ pub(crate) fn type_members(db: &dyn Db, ty: &DeclKey) -> Vec<(Name, Def)> {
     let unit = ty.arena.unit();
     let standard = unit.file.library(db).as_str() == "std"
         && super::data::stub(db, unit).is_some_and(|s| s.name.as_str() == "standard");
-    for name in super::table::implicit_names(&decl.kind, decl.name.as_ref(), standard) {
+    for name in super::table::implicit_names(&decl.kind, decl.name.as_ref(), standard)
+        .iter()
+        .cloned()
+    {
         out.push((name, Def::Implicit(ty.clone())));
     }
     out
@@ -510,7 +520,11 @@ pub(crate) fn alias_members(
 
 /// The definition an item of an arena's table stands for.
 pub(crate) fn item_def(db: &dyn Db, arena: Arena, item: &Item) -> Option<Def> {
-    let t = table(db, arena);
+    item_def_in(db, &table(db, arena), arena, item)
+}
+
+/// [`item_def`] with the table of the arena at hand.
+pub(crate) fn item_def_in(db: &dyn Db, t: &Table, arena: Arena, item: &Item) -> Option<Def> {
     Some(match &item.def {
         ItemDef::Decl(d) => Def::Decl(t.key(*d)?.clone()),
         ItemDef::Implicit(d) => Def::Implicit(t.key(*d)?.clone()),
@@ -649,12 +663,11 @@ pub(crate) fn drop_completions(db: &dyn Db, defs: &mut Vec<Def>) {
 /// extends, as [`chain`] lists it right after it: a package body's package,
 /// a protected type body's declaration or an architecture's entity. The
 /// subprogram bodies of `frame` complete specifications of `next`.
-fn completes_next(db: &dyn Db, frame: &Frame, next: &Frame) -> bool {
+fn completes_next(frame: (&Frame, &Held), next: (&Frame, &Held)) -> bool {
     use crate::hir::TypeKind as T;
     // 1 and 2: a unit extending another; 3 and 4: a nested package body
     // and its package; 5 and 6: a protected type body and its declaration.
-    let owner = |f: &Frame| {
-        let held = items(db, f.scope.arena);
+    let owner = |(f, held): (&Frame, &Held)| {
         let tree = held.tree();
         match tree
             .regions
@@ -675,30 +688,21 @@ fn completes_next(db: &dyn Db, frame: &Frame, next: &Frame) -> bool {
     };
     match owner(frame) {
         1 => owner(next) == 2,
-        o @ (3 | 5) => next.pos == Pos::END && owner(next) == o + 1,
+        o @ (3 | 5) => next.0.pos == Pos::END && owner(next) == o + 1,
         _ => false,
     }
 }
 
 /// Visible items of one frame's region named `name`.
-fn frame_items(db: &dyn Db, frame: &Frame, name: &Name) -> Vec<Item> {
-    let t = table(db, frame.scope.arena);
-    let lookup = t
-        .lookup
-        .get(frame.scope.region.0 as usize)
-        .copied()
-        .unwrap_or(frame.scope.region);
-    t.region(lookup)
+fn frame_items<'h>(held: &'h Held, frame: &Frame, name: &Name) -> impl Iterator<Item = &'h Item> {
+    let t = held.table();
+    let pos = frame.pos;
+    t.region(held.lookup(frame.scope.region))
         .names
         .get(name)
-        .map(|items| {
-            items
-                .iter()
-                .filter(|i| i.pos < frame.pos)
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter(move |i| i.pos < pos)
 }
 
 /// The members named `name` of the type aliases of a frame's region that
@@ -706,15 +710,12 @@ fn frame_items(db: &dyn Db, frame: &Frame, name: &Name) -> Vec<Item> {
 fn frame_alias_members(
     db: &dyn Db,
     project: Project,
+    held: &Held,
     frame: &Frame,
     name: &Name,
 ) -> Vec<(Pos, Def)> {
-    let t = table(db, frame.scope.arena);
-    let lookup = t
-        .lookup
-        .get(frame.scope.region.0 as usize)
-        .copied()
-        .unwrap_or(frame.scope.region);
+    let t = held.table();
+    let lookup = held.lookup(frame.scope.region);
     let aliases = &t.region(lookup).aliases;
     let before = aliases.partition_point(|(pos, _)| *pos < frame.pos);
     let chunk = before / ALIAS_CHUNK;
@@ -782,72 +783,75 @@ pub fn alias_index_query(
 }
 
 fn alias_index_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _chunks: u32,
 ) -> Arc<BTreeMap<Name, Vec<(Pos, Def)>>> {
+    db.note_execution("binding cycle");
     Arc::default()
 }
 
 /// Whether a declaration of `name` in the frame's region has begun but not
 /// ended at the frame's position.
-fn declaring(db: &dyn Db, frame: &Frame, name: &Name) -> bool {
-    let t = table(db, frame.scope.arena);
-    let lookup = t
-        .lookup
-        .get(frame.scope.region.0 as usize)
-        .copied()
-        .unwrap_or(frame.scope.region);
-    t.region(lookup).names.get(name).is_some_and(|items| {
-        items
-            .iter()
-            .any(|i| !i.overloadable && i.start <= frame.pos && i.pos >= frame.pos)
-    })
+fn declaring(held: &Held, frame: &Frame, name: &Name) -> bool {
+    let t = held.table();
+    t.region(held.lookup(frame.scope.region))
+        .names
+        .get(name)
+        .is_some_and(|items| {
+            items
+                .iter()
+                .any(|i| !i.overloadable && i.start <= frame.pos && i.pos >= frame.pos)
+        })
 }
 
 /// The deferred constant of its package that a full constant declaration
 /// of a library package body completes: a deferred constant and its full
 /// declaration declare one constant (LRM 4.8), whose identity is the
-/// deferred declaration that users of the package see.
-fn deferred_of(db: &dyn Db, frames: &[Frame], frame: &Frame, name: &Name) -> Option<Def> {
+/// deferred declaration that users of the package see. `held` gives the
+/// arena of each frame.
+fn deferred_of(
+    db: &dyn Db,
+    frames: &[Frame],
+    held: &[&Held],
+    at: usize,
+    name: &Name,
+) -> Option<Def> {
+    let frame = &frames[at];
     let Arena::Unit(u) = frame.scope.arena else {
         return None;
     };
     if frame.scope.region != ItemTree::ROOT || unit_kind(db, u) != Some(UnitKind::PackageBody) {
         return None;
     }
-    let full = frame_items(db, frame, name)
-        .into_iter()
-        .any(|i| match i.def {
-            ItemDef::Decl(d) => matches!(
-                items(db, frame.scope.arena).tree().decl(d).kind,
-                DeclKind::Constant { deferred: false }
-            ),
-            _ => false,
-        });
+    let full = frame_items(held[at], frame, name).any(|i| match i.def {
+        ItemDef::Decl(d) => matches!(
+            held[at].tree().decl(d).kind,
+            DeclKind::Constant { deferred: false }
+        ),
+        _ => false,
+    });
     if !full {
         return None;
     }
-    let package = frames.iter().find(|f| {
+    let k = frames.iter().position(|f| {
         f.scope.region == ItemTree::ROOT
             && matches!(f.scope.arena, Arena::Unit(p) if p != u && unit_kind(db, p) == Some(UnitKind::Package))
     })?;
-    let it = items(db, package.scope.arena);
-    frame_items(db, package, name)
-        .into_iter()
-        .find_map(|i| match i.def {
-            ItemDef::Decl(d)
-                if matches!(
-                    it.tree().decl(d).kind,
-                    DeclKind::Constant { deferred: true }
-                ) =>
-            {
-                item_def(db, package.scope.arena, &i)
-            }
-            _ => None,
-        })
+    let (package, it) = (&frames[k], held[k]);
+    frame_items(it, package, name).find_map(|i| match i.def {
+        ItemDef::Decl(d)
+            if matches!(
+                it.tree().decl(d).kind,
+                DeclKind::Constant { deferred: true }
+            ) =>
+        {
+            item_def_in(db, it.table(), package.scope.arena, i)
+        }
+        _ => None,
+    })
 }
 
 /// The core lookup over a chain of frames. `own` supplies the imports of
@@ -866,17 +870,33 @@ pub(crate) fn lookup(
     // declaration it completes, which `chain` lists right after it.
     let mut groups: Vec<usize> = Vec::new();
     let mut group = 0;
+    // Each arena of the chain, fetched once for all its frames.
+    let mut arenas: Vec<Held> = Vec::new();
+    let slots: Vec<usize> = frames
+        .iter()
+        .map(
+            |f| match arenas.iter().position(|h| h.arena == f.scope.arena) {
+                Some(k) => k,
+                None => {
+                    arenas.push(Held::new(db, f.scope.arena));
+                    arenas.len() - 1
+                }
+            },
+        )
+        .collect();
+    let held_of: Vec<&Held> = slots.iter().map(|&k| &arenas[k]).collect();
     for (i, frame) in frames.iter().enumerate() {
-        if i > 0 && !completes_next(db, &frames[i - 1], frame) {
+        let here = held_of[i];
+        if i > 0 && !completes_next((&frames[i - 1], held_of[i - 1]), (frame, here)) {
             group += 1;
         }
         // Inside the declaration of a non-overloadable homograph of this
         // region: the name is hidden but not yet visible.
-        if declaring(db, frame, name) {
+        if declaring(here, frame, name) {
             v.later = true;
             return v;
         }
-        let items = frame_items(db, frame, name);
+        let items: Vec<&Item> = frame_items(here, frame, name).collect();
         let held;
         let scanned = match own {
             Some((s, list, seen)) if s == frame.scope => {
@@ -905,7 +925,7 @@ pub(crate) fn lookup(
                 &held
             }
             _ => {
-                let n = imports_before(db, frame.scope, frame.pos);
+                let n = imports_before_in(here.table(), frame.scope.region, frame.pos);
                 // Only the root region of a unit imports without a use
                 // clause of its own: STANDARD and the context clause.
                 held = if n == 0
@@ -923,8 +943,8 @@ pub(crate) fn lookup(
         let mut overloads: Vec<Def> = Vec::new();
         let mut implicit: Vec<Def> = Vec::new();
         let mut unit: Option<(Pos, Def)> = None;
-        for item in &items {
-            let Some(def) = item_def(db, frame.scope.arena, item) else {
+        for item in items {
+            let Some(def) = item_def_in(db, here.table(), frame.scope.arena, item) else {
                 continue;
             };
             match (&item.def, item.overloadable) {
@@ -940,7 +960,7 @@ pub(crate) fn lookup(
         if overloads.is_empty() {
             plain.extend(unit);
         }
-        for (pos, def) in frame_alias_members(db, project, frame, name) {
+        for (pos, def) in frame_alias_members(db, project, here, frame, name) {
             match &def {
                 Def::Implicit(_) => implicit.push(def),
                 _ if is_overloadable(db, &def) => overloads.push(def),
@@ -962,7 +982,7 @@ pub(crate) fn lookup(
                     .map(|(_, d)| d)
                     .unwrap_or(Def::Library(name.clone()));
                 v.direct
-                    .push(deferred_of(db, frames, frame, name).unwrap_or(def));
+                    .push(deferred_of(db, frames, &held_of, i, name).unwrap_or(def));
             }
             stopped = true;
             break;
@@ -991,9 +1011,15 @@ pub(crate) fn lookup(
         // Only explicit declarations hide imports: implicit operations are
         // a superset that never hides (see above).
         let have_direct = !v.direct.is_empty();
+        // Declarations the use clauses make potentially visible that are
+        // not all overloadable are none of them made directly visible (LRM
+        // 12.4 c), even where a direct homograph keeps the non-overloadable
+        // ones from being so (LRM 12.4 a).
+        let mixed = have_direct && !plain.is_empty();
         for d in over {
             match d {
                 Def::Implicit(_) => v.implicit_from.push(d),
+                _ if mixed => {}
                 _ => v.via_use.push(d),
             }
         }
@@ -1147,12 +1173,13 @@ pub fn providers_index_query(
 }
 
 fn providers_index_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _upto: u32,
 ) -> Arc<Providers> {
+    db.note_execution("binding cycle");
     Arc::default()
 }
 
@@ -1183,24 +1210,26 @@ pub fn providers_query(
 }
 
 fn providers_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _upto: u32,
     _name: Name,
 ) -> Arc<[u32]> {
+    db.note_execution("binding cycle");
     Arc::from([])
 }
 
 fn imported_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _scope: ScopeId,
     _upto: u32,
     _name: Name,
 ) -> Arc<Imported> {
+    db.note_execution("binding cycle");
     Arc::default()
 }
 
@@ -1402,12 +1431,14 @@ fn enclosed_frames(db: &dyn Db, frames: &[Frame], def: &Def) -> Vec<Frame> {
 fn within(db: &dyn Db, regions: &[Frame], suffix: &Name) -> Vec<Def> {
     let mut over = Vec::new();
     let mut plain: Vec<(Pos, Def)> = Vec::new();
+    let mut slot: Option<Held> = None;
     for f in regions {
-        for item in frame_items(db, f, suffix) {
+        let held = Held::of(db, &mut slot, f.scope.arena);
+        for item in frame_items(held, f, suffix) {
             if matches!(item.def, ItemDef::Library(_) | ItemDef::Unit) {
                 continue;
             }
-            let Some(def) = item_def(db, f.scope.arena, &item) else {
+            let Some(def) = item_def_in(db, held.table(), f.scope.arena, item) else {
                 continue;
             };
             if item.overloadable {
@@ -1429,6 +1460,39 @@ fn within(db: &dyn Db, regions: &[Frame], suffix: &Name) -> Vec<Def> {
     dedup(&mut defs);
     drop_completions(db, &mut defs);
     defs
+}
+
+/// An expanded name whose prefix denotes a package that encloses the place:
+/// the declarations of `suffix` immediately within the package and visible
+/// there (LRM 12.3), with what its type aliases before the place implicitly
+/// alias. None when the package does not enclose the place.
+///
+/// Inside a package its own declarations are selected by place, never
+/// through what the package exports: those exports depend on resolving the
+/// package's own aliases, and reading them while resolving the package
+/// would make its resolution depend on itself.
+fn own_package(
+    db: &dyn Db,
+    project: Project,
+    frames: &[Frame],
+    def: &Def,
+    suffix: &Name,
+) -> Option<Vec<Def>> {
+    let regions = enclosed_frames(db, frames, def);
+    if regions.is_empty() {
+        return None;
+    }
+    let mut defs = within(db, &regions, suffix);
+    let mut slot: Option<Held> = None;
+    for f in &regions {
+        let held = Held::of(db, &mut slot, f.scope.arena);
+        for (_, d) in frame_alias_members(db, project, held, f, suffix) {
+            if !defs.contains(&d) {
+                defs.push(d);
+            }
+        }
+    }
+    Some(defs)
 }
 
 /// Select `suffix` from a prefix denoting `prefix` at a place inside
@@ -1486,6 +1550,18 @@ fn select_depth(
             },
             Def::Unit(u) => match unit_kind(db, *u) {
                 Some(UnitKind::Package | UnitKind::PackageInstance) => {
+                    if unit_kind(db, *u) == Some(UnitKind::Package)
+                        && let Some(own) = own_package(db, project, frames, def, suffix)
+                    {
+                        return found(own, what(db, def));
+                    }
+                    // A package on a naming cycle with this unit: the cycle
+                    // is reported once (DT0211) and nothing is selected.
+                    if let Some(f) = frames.first()
+                        && super::cycles::mutual(db, project, f.scope.arena.unit(), *u)
+                    {
+                        return Selected::Silent;
+                    }
                     let c = Container::Unit(*u);
                     let e = exported(db, project, &c, suffix);
                     if e.is_empty() && exports(db, project, c).broken {
@@ -1518,6 +1594,11 @@ fn select_depth(
                     DeclKind::Package { .. }
                     | DeclKind::PackageInstance
                     | DeclKind::InterfacePackage { .. } => {
+                        if matches!(kind, DeclKind::Package { .. })
+                            && let Some(own) = own_package(db, project, frames, def, suffix)
+                        {
+                            return found(own, what(db, def));
+                        }
                         let c = Container::Decl(k.clone());
                         let e = exported(db, project, &c, suffix);
                         if e.is_empty() && exports(db, project, c).broken {
@@ -1667,11 +1748,12 @@ pub(crate) fn base_of(db: &dyn Db, project: Project, mut def: Def) -> Def {
 }
 
 fn subtype_mark_cycle(
-    _db: &dyn Db,
+    db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
     _file: crate::db::SourceFile,
     _key: DeclKey,
 ) -> Option<Def> {
+    db.note_execution("binding cycle");
     None
 }

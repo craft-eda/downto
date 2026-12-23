@@ -20,6 +20,11 @@ impl Drop for NodeData {
     fn drop(&mut self) {
         let mut parent = self.parent.take();
         while let Some(node) = parent {
+            // Usually other views share the parent, and it outlives this
+            // one: drop the reference without trying to take the parent.
+            if Arc::strong_count(&node.0) > 1 {
+                return;
+            }
             parent = match Arc::try_unwrap(node.0) {
                 Ok(mut data) => data.parent.take(),
                 Err(_) => None,
@@ -34,6 +39,15 @@ impl SyntaxNode {
             green,
             parent: None,
             offset: 0,
+        }))
+    }
+    /// A view of `green` at `offset` without its ancestors, for reading
+    /// its own subtree only.
+    pub(crate) fn detached(green: Arc<GreenNode>, offset: usize) -> Self {
+        Self(Arc::new(NodeData {
+            green,
+            parent: None,
+            offset,
         }))
     }
     pub fn kind(&self) -> SyntaxKind {
@@ -109,14 +123,44 @@ impl SyntaxNode {
         }
         None
     }
+    /// Direct child nodes. A view is made for each child node only: the
+    /// tokens between them are skipped without one.
     pub fn children(&self) -> impl Iterator<Item = SyntaxNode> + '_ {
-        self.children_with_tokens()
-            .filter_map(SyntaxElement::into_node)
+        let mut offset = self.0.offset;
+        self.0.green.children().iter().filter_map(move |child| {
+            let at = offset;
+            offset += child.text_len();
+            match child {
+                GreenElement::Node(green) => Some(SyntaxNode(Arc::new(NodeData {
+                    green: green.clone(),
+                    parent: Some(self.clone()),
+                    offset: at,
+                }))),
+                GreenElement::Token(_) => None,
+            }
+        })
     }
-    /// Direct child tokens, including trivia and missing markers.
+    /// Direct child tokens, including trivia and missing markers. The child
+    /// nodes between them are skipped without making views of them.
     pub fn child_tokens(&self) -> impl Iterator<Item = SyntaxToken> + '_ {
-        self.children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
+        let mut offset = self.0.offset;
+        self.0
+            .green
+            .children()
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, child)| {
+                let at = offset;
+                offset += child.text_len();
+                match child {
+                    GreenElement::Token(_) => Some(SyntaxToken {
+                        parent: self.clone(),
+                        index,
+                        offset: at,
+                    }),
+                    GreenElement::Node(_) => None,
+                }
+            })
     }
     /// Preorder over this node and all descendants, without recursion.
     pub fn preorder(&self) -> impl Iterator<Item = WalkEvent> {
@@ -126,8 +170,11 @@ impl SyntaxNode {
             Some(match step {
                 Step::Enter(SyntaxElement::Node(node)) => {
                     stack.push(Step::Leave(node.clone()));
-                    let children: Vec<_> = node.children_with_tokens().collect();
-                    stack.extend(children.into_iter().rev().map(Step::Enter));
+                    // The children in reverse on the stack itself, without a
+                    // list of their own.
+                    let first = stack.len();
+                    stack.extend(node.children_with_tokens().map(Step::Enter));
+                    stack[first..].reverse();
                     WalkEvent::Enter(SyntaxElement::Node(node))
                 }
                 Step::Enter(token) => WalkEvent::Enter(token),
@@ -136,16 +183,51 @@ impl SyntaxNode {
         })
     }
     pub fn descendants(&self) -> impl Iterator<Item = SyntaxNode> {
-        self.preorder().filter_map(|e| match e {
-            WalkEvent::Enter(SyntaxElement::Node(n)) => Some(n),
-            _ => None,
+        // Nodes alone in preorder, without views of the tokens between them.
+        let mut stack = vec![self.clone()];
+        std::iter::from_fn(move || {
+            let node = stack.pop()?;
+            let first = stack.len();
+            stack.extend(node.children());
+            stack[first..].reverse();
+            Some(node)
         })
     }
     /// All tokens in source order, including trivia and missing markers.
     pub fn tokens(&self) -> impl Iterator<Item = SyntaxToken> {
-        self.preorder().filter_map(|e| match e {
-            WalkEvent::Enter(SyntaxElement::Token(t)) => Some(t),
-            _ => None,
+        // A cursor per entered node: its next child and that child's
+        // offset. Views are made only of the nodes entered, as they are
+        // reached.
+        let mut stack = vec![(self.clone(), 0usize, self.0.offset)];
+        std::iter::from_fn(move || {
+            loop {
+                let (node, index, offset) = stack.last_mut()?;
+                let Some(child) = node.0.green.children().get(*index) else {
+                    stack.pop();
+                    continue;
+                };
+                let at = *offset;
+                let i = *index;
+                *index += 1;
+                *offset += child.text_len();
+                match child {
+                    GreenElement::Token(_) => {
+                        return Some(SyntaxToken {
+                            parent: node.clone(),
+                            index: i,
+                            offset: at,
+                        });
+                    }
+                    GreenElement::Node(green) => {
+                        let view = SyntaxNode(Arc::new(NodeData {
+                            green: green.clone(),
+                            parent: Some(node.clone()),
+                            offset: at,
+                        }));
+                        stack.push((view, 0, at));
+                    }
+                }
+            }
         })
     }
     /// Non-trivia tokens in source order, excluding missing markers.
@@ -164,8 +246,24 @@ impl SyntaxNode {
         }
         text
     }
+    /// The first child node of `kind`, made without views of the children
+    /// before it.
     pub fn first_child_of(&self, kind: SyntaxKind) -> Option<SyntaxNode> {
-        self.children().find(|c| c.kind() == kind)
+        let mut offset = self.0.offset;
+        for child in self.0.green.children() {
+            let at = offset;
+            offset += child.text_len();
+            if let GreenElement::Node(green) = child
+                && green.kind() == kind
+            {
+                return Some(SyntaxNode(Arc::new(NodeData {
+                    green: green.clone(),
+                    parent: Some(self.clone()),
+                    offset: at,
+                })));
+            }
+        }
+        None
     }
     pub fn first_token_of(&self, kind: Kind) -> Option<SyntaxToken> {
         self.child_tokens().find(|t| t.kind() == kind)

@@ -10,6 +10,7 @@
 //! ```
 mod bench;
 mod bind_crosscheck;
+mod conform;
 mod corpus;
 mod fetch_ieee;
 mod reject;
@@ -36,6 +37,15 @@ commands:
                                       finish
   corpus --self-test                  check the run classifier against fake
                                       tools
+  conform [--jobs N] [--write] [DESIGN[:N] ...]
+                                      compare downto's elaboration facts with
+                                      NVC's and GHDL's for every corpus top,
+                                      reading generics through a wrapper of
+                                      external names; write
+                                      target/conform/summary.txt and fail when
+                                      it differs from xtask/conform-expected.txt,
+                                      or on a run of selected tops when their
+                                      rows differ (--write records a full run)
   reject [--disputed] [CASE ...]      check that both tools reject every
                                       reject-corpus case as recorded
   reject --self-test                  check the reject classifier against
@@ -91,6 +101,7 @@ fn main() {
         "bench-child" => bench::child(&args),
         "test-time" => test_time::main(&args),
         "tool-facts" => tool_facts::main(&args),
+        "conform" => conform::main(&args),
         "help" | "-h" | "--help" => {
             print!("{USAGE}");
             0

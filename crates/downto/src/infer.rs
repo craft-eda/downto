@@ -41,7 +41,7 @@ mod stmt;
 mod strict;
 mod walk;
 
-pub use staticness::{stat_decl_lit_query, stat_decl_step_query};
+pub use staticness::{stat_decl_ext_query, stat_decl_lit_query, stat_decl_step_query};
 pub use strict::strict_static_query;
 
 pub use effects::{call_rules_query, effects_query, procedure_bodies_query, procedure_body_query};
@@ -50,7 +50,7 @@ pub(crate) use engine::children as expr_children;
 pub(crate) use engine::contagion;
 pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
 pub(crate) use report::arenas;
-pub use report::{ExprsReport, ExprsUnit, report};
+pub use report::{ExprsReport, ExprsUnit, report, unit_diagnostics};
 pub(crate) use staticness::instance_static_query;
 pub(crate) use staticness::static_package;
 pub(crate) use staticness::{Classes, Static as StaticClass};

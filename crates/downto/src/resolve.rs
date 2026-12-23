@@ -33,6 +33,7 @@
 //! in [`report`].
 pub use data::instantiated_query;
 mod bound;
+mod cycles;
 mod data;
 mod imports;
 mod report;
@@ -42,6 +43,10 @@ mod visible;
 mod walk;
 
 pub(crate) use bound::{default_entity, generate_parameter};
+pub use cycles::{
+    cycle_peers_query, depends_on_itself, named_packages_query, naming_cycles_query,
+    site_depends_on_itself,
+};
 pub use data::{instance_target, unit_id};
 pub use imports::{
     Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,
@@ -49,8 +54,9 @@ pub use imports::{
 };
 pub(crate) use imports::{imports_before, uninstantiated_unit};
 pub use report::{
-    BindReport, BindUnit, Category, ResolvedUse, UnitReport, decl_span, describe, report,
-    report_with, resolved, unit_report, unit_report_query, unit_report_with,
+    BindReport, BindUnit, Category, ResolvedUse, UnitReport, cycle_ids, decl_span, dependencies,
+    describe, is_primary, report, report_with, resolved, shortest_cycles, unit_report,
+    unit_report_query, unit_report_with, used_units,
 };
 #[cfg(test)]
 pub(crate) use scope::in_external_configuration;

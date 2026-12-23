@@ -1,0 +1,14 @@
+synth_pathname(2a): cannot handle IIR_KIND_CASE_GENERATE_STATEMENT (/ROOT/crates/downto/tests/corpus/line_coder/line_tx.vhd:21:5)
+
+******************** GHDL Bug occurred ***************************
+Please report this bug on https://github.com/ghdl/ghdl/issues
+GHDL release: 6.1.0 (tarball) [Dunoon edition]
+Compiled with GNAT Version: 16.2.0
+Target: arm64-apple-darwin
+/ROOT/target/conform/line_coder-1/ghdl.8406818c97d50409/
+Command line:
+ghdl --elab-run --std=08 --work=work --workdir=/ROOT/target/conform/line_coder-1/ghdl.8406818c97d50409/ghdl -P/ROOT/target/conform/line_coder-1/ghdl.8406818c97d50409/ghdl conform_wrap --stop-time=0fs --assert-level=none
+Exception TYPES.INTERNAL_ERROR raised
+Exception information:
+raised TYPES.INTERNAL_ERROR : vhdl-errors.adb:30
+******************************************************************

@@ -48,9 +48,11 @@ pub struct Item {
 
 /// The names of one region. Interface lists contribute to their owner's
 /// region; a record's element region is never searched.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct RTable {
-    pub names: BTreeMap<Name, Vec<Item>>,
+    /// The entries of each name, by position. Iterate with
+    /// [`RTable::sorted_names`] where the order of names matters.
+    pub names: FastMap<Name, Vec<Item>>,
     /// Use clauses and context references: position and index into the
     /// region's `uses`.
     pub uses: Vec<(Pos, u32)>,
@@ -59,6 +61,34 @@ pub struct RTable {
     /// Aliases without a signature, which may denote a type and then
     /// implicitly alias its literals, units and operations (LRM 6.6.3).
     pub aliases: Vec<(Pos, DeclId)>,
+}
+
+impl RTable {
+    /// The names of the region with their entries, in the order of names.
+    pub fn sorted_names(&self) -> Vec<(&Name, &Vec<Item>)> {
+        let mut out: Vec<_> = self.names.iter().collect();
+        out.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        out
+    }
+}
+
+impl std::fmt::Debug for RTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RTable")
+            .field("names", &DebugNames(self.sorted_names()))
+            .field("uses", &self.uses)
+            .field("transparent", &self.transparent)
+            .field("aliases", &self.aliases)
+            .finish()
+    }
+}
+
+struct DebugNames<'a>(Vec<(&'a Name, &'a Vec<Item>)>);
+
+impl std::fmt::Debug for DebugNames<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.0.iter().copied()).finish()
+    }
 }
 
 /// The parameter names of a subprogram, to pair a body with its
@@ -79,7 +109,13 @@ pub struct Table {
     pub at: Vec<(RegionId, Pos)>,
     /// Per region: the region whose table holds its entries.
     pub lookup: Vec<RegionId>,
-    pub by_key: FastMap<(Arc<[RegionSeg]>, Name, Homograph), DeclId>,
+    /// Per region path: the first lookup region that has it, which stands
+    /// for the path in the maps below, so that building them hashes each
+    /// path once rather than once per declaration.
+    pub path_regions: FastMap<Arc<[RegionSeg]>, RegionId>,
+    /// Per region path, by its region, designator and homograph identity:
+    /// the declaration.
+    pub by_key: FastMap<(RegionId, Name, Homograph), DeclId>,
     /// Per declaration: its index among the declarations of its designator
     /// in its region, in order, to tell homographs apart in descriptions.
     pub ordinals: Vec<u32>,
@@ -89,9 +125,10 @@ pub struct Table {
     /// The end of a design unit's context clause: its own name and its
     /// declarations become visible only after it.
     pub context_end: Pos,
-    /// Per region path and designator: how many declarations declare it,
-    /// without specifications and bodies, which declare nothing.
-    pub homographs: FastMap<(Arc<[RegionSeg]>, Name), usize>,
+    /// Per region path, by its region, and designator: how many
+    /// declarations declare it, without specifications and bodies, which
+    /// declare nothing.
+    pub homographs: FastMap<(RegionId, Name), usize>,
     /// The attribute specifications listed in each region, by attribute
     /// and by entity designator, or `None` for `others` and `all`: the
     /// earliest position among them (LRM 7.2).
@@ -103,9 +140,22 @@ pub struct Table {
 
 impl Table {
     pub fn find(&self, key: &DeclKey) -> Option<DeclId> {
-        self.by_key
-            .get(&(key.region.clone(), key.name.clone(), key.which.clone()))
+        self.find_at(&key.region, &key.name, &key.which)
+    }
+    /// The declaration of `name` with identity `which` in the region at
+    /// `path`.
+    pub fn find_at(&self, path: &[RegionSeg], name: &Name, which: &Homograph) -> Option<DeclId> {
+        let r = *self.path_regions.get(path)?;
+        self.by_key.get(&(r, name.clone(), which.clone())).copied()
+    }
+    /// How many declarations of the region at `path` declare `name`,
+    /// without specifications and bodies, which declare nothing.
+    pub fn homograph_count(&self, path: &[RegionSeg], name: &Name) -> usize {
+        self.path_regions
+            .get(path)
+            .and_then(|r| self.homographs.get(&(*r, name.clone())))
             .copied()
+            .unwrap_or(0)
     }
     pub fn key(&self, d: DeclId) -> Option<&DeclKey> {
         self.keys.get(d.0 as usize).and_then(Option::as_ref)
@@ -183,62 +233,101 @@ const FILE: &[&str] = &[
 
 /// The designators of the operations a type declaration implicitly
 /// declares (LRM 5 and 9.2). Without element types the array set is the
-/// union over element classes; typing keeps only those that apply.
-pub(crate) fn implicit_names(kind: &DeclKind, name: Option<&Name>, standard: bool) -> Vec<Name> {
-    let named = |n: &str| standard && name.is_some_and(|x| x.as_str() == n);
-    let mut out: Vec<&str> = Vec::new();
-    match kind {
-        DeclKind::Type(TypeKind::Enumeration) => {
-            out.extend(EQ);
-            out.extend(ORDER);
-            out.push("to_string");
-            if named("boolean") || named("bit") {
-                out.extend(LOGICAL);
-                out.extend(["rising_edge", "falling_edge"]);
-            }
-            // BIT and STD_ULOGIC of IEEE.STD_LOGIC_1164 declare the matching
-            // relations; typing keeps them for those types only.
-            out.extend(MATCHING);
-            if named("bit") {
-                out.push("\"??\"");
-            }
-        }
-        DeclKind::Type(TypeKind::Range) => {
-            out.extend(EQ);
-            out.extend(ORDER);
-            out.extend(ARITHMETIC);
-            out.push("to_string");
-        }
-        DeclKind::Type(TypeKind::Physical) => {
-            out.extend(EQ);
-            out.extend(ORDER);
-            out.extend(PHYSICAL);
-            out.push("to_string");
-        }
-        DeclKind::Type(TypeKind::Array { .. }) => {
-            out.extend(EQ);
-            out.extend(ORDER);
-            out.push("\"&\"");
-            out.extend(LOGICAL);
-            out.extend(SHIFT);
-            out.extend(MATCHING);
-            out.push("to_string");
-            if named("bit_vector") {
-                out.extend(BIT_STRINGS);
-            }
-        }
-        DeclKind::Type(TypeKind::Record) | DeclKind::InterfaceType => out.extend(EQ),
-        DeclKind::Type(TypeKind::Access) => {
-            out.extend(EQ);
-            out.push("deallocate");
-        }
-        DeclKind::Type(TypeKind::File) => out.extend(FILE),
-        _ => {}
+/// union over element classes; typing keeps only those that apply. The
+/// lists are built once per process and shared: a table lists them for
+/// every type declaration.
+pub(crate) fn implicit_names(
+    kind: &DeclKind,
+    name: Option<&Name>,
+    standard: bool,
+) -> &'static [Name] {
+    use std::sync::OnceLock;
+    /// The classes of type declarations with distinct lists.
+    #[derive(Clone, Copy)]
+    enum Class {
+        Enumeration,
+        /// BOOLEAN or BIT of STD.STANDARD.
+        Logical,
+        Bit,
+        Range,
+        Physical,
+        Array,
+        BitVector,
+        Equality,
+        Access,
+        File,
     }
-    let mut names: Vec<Name> = out.into_iter().map(Name::new).collect();
-    names.sort();
-    names.dedup();
-    names
+    const CLASSES: usize = 10;
+    static LISTS: [OnceLock<Vec<Name>>; CLASSES] = [const { OnceLock::new() }; CLASSES];
+    let named = |n: &str| standard && name.is_some_and(|x| x.as_str() == n);
+    let class = match kind {
+        DeclKind::Type(TypeKind::Enumeration) if named("bit") => Class::Bit,
+        DeclKind::Type(TypeKind::Enumeration) if named("boolean") => Class::Logical,
+        DeclKind::Type(TypeKind::Enumeration) => Class::Enumeration,
+        DeclKind::Type(TypeKind::Range) => Class::Range,
+        DeclKind::Type(TypeKind::Physical) => Class::Physical,
+        DeclKind::Type(TypeKind::Array { .. }) if named("bit_vector") => Class::BitVector,
+        DeclKind::Type(TypeKind::Array { .. }) => Class::Array,
+        DeclKind::Type(TypeKind::Record) | DeclKind::InterfaceType => Class::Equality,
+        DeclKind::Type(TypeKind::Access) => Class::Access,
+        DeclKind::Type(TypeKind::File) => Class::File,
+        _ => return &[],
+    };
+    LISTS[class as usize].get_or_init(|| {
+        let mut out: Vec<&str> = Vec::new();
+        match class {
+            Class::Enumeration | Class::Logical | Class::Bit => {
+                out.extend(EQ);
+                out.extend(ORDER);
+                out.push("to_string");
+                if matches!(class, Class::Logical | Class::Bit) {
+                    out.extend(LOGICAL);
+                    out.extend(["rising_edge", "falling_edge"]);
+                }
+                // BIT and STD_ULOGIC of IEEE.STD_LOGIC_1164 declare the
+                // matching relations; typing keeps them for those types
+                // only.
+                out.extend(MATCHING);
+                if matches!(class, Class::Bit) {
+                    out.push("\"??\"");
+                }
+            }
+            Class::Range => {
+                out.extend(EQ);
+                out.extend(ORDER);
+                out.extend(ARITHMETIC);
+                out.push("to_string");
+            }
+            Class::Physical => {
+                out.extend(EQ);
+                out.extend(ORDER);
+                out.extend(PHYSICAL);
+                out.push("to_string");
+            }
+            Class::Array | Class::BitVector => {
+                out.extend(EQ);
+                out.extend(ORDER);
+                out.push("\"&\"");
+                out.extend(LOGICAL);
+                out.extend(SHIFT);
+                out.extend(MATCHING);
+                out.push("to_string");
+                if matches!(class, Class::BitVector) {
+                    out.extend(BIT_STRINGS);
+                }
+            }
+            Class::Equality => out.extend(EQ),
+            Class::Access => {
+                out.extend(EQ);
+                out.push("deallocate");
+            }
+            Class::File => out.extend(FILE),
+        }
+        let mut names: Vec<Name> = out.into_iter().map(Name::new).collect();
+        names.sort();
+        names.dedup();
+        names
+    })
 }
 
 pub(crate) fn table(db: &dyn Db, arena: Arena) -> Arc<Table> {
@@ -367,11 +456,12 @@ fn build(
         keys: vec![None; n_decls],
         at: vec![(ItemTree::ROOT, Pos::START); n_decls],
         lookup: (0..n_regions as u32).map(RegionId).collect(),
-        by_key: FastMap::default(),
+        path_regions: FastMap::with_capacity_and_hasher(n_regions, Default::default()),
+        by_key: FastMap::with_capacity_and_hasher(n_decls, Default::default()),
         ordinals: Vec::new(),
         shapes: BTreeMap::new(),
         region_paths: Vec::new(),
-        homographs: FastMap::default(),
+        homographs: FastMap::with_capacity_and_hasher(n_decls, Default::default()),
         attribute_specs: FastMap::default(),
         bodies: FastMap::default(),
         context_end: Pos::START,
@@ -396,7 +486,7 @@ fn build(
         }
     }
     // Positions of declarations, flattened into their lookup region.
-    let mut entries: Vec<(RegionId, Pos, EntryKind)> = Vec::new();
+    let mut entries: Vec<(RegionId, Pos, EntryKind)> = Vec::with_capacity(n_decls);
     for (i, region) in tree.regions.iter().enumerate() {
         let r = RegionId(i as u32);
         if matches!(region.owner, Owner::Interface(_)) {
@@ -451,20 +541,29 @@ fn build(
         .collect();
     let mut nth: Vec<Homograph> = vec![Homograph::default(); n_decls];
     let mut ordinals: Vec<u32> = vec![0; n_decls];
-    let mut counts: FastMap<(RegionId, Name), u32> = FastMap::default();
-    let mut same: FastMap<(RegionId, Name, Arc<str>), u32> = FastMap::default();
     let mut home: Vec<RegionId> = vec![ItemTree::ROOT; n_decls];
     // An incomplete type declaration and the full declaration that
     // completes it declare one type (LRM 5.8): the full declaration is its
     // identity, and names of the incomplete one denote it.
     let mut completed_by: Vec<Option<DeclId>> = vec![None; n_decls];
-    for i in 0..n_regions {
-        let mut list: Vec<DeclId> = Vec::new();
+    // Per region, reused: its declarations, the open incomplete types and
+    // the counts of each designator and of each designator and profile.
+    // Only a region of its own lookup has declarations here, as interface
+    // lists contribute to their owner's.
+    let mut list: Vec<DeclId> = Vec::new();
+    let mut open: FastMap<&Name, DeclId> = FastMap::default();
+    let mut counts: FastMap<&Name, u32> = FastMap::default();
+    let mut same: FastMap<(&Name, Arc<str>), u32> = FastMap::default();
+    for (i, &lookup) in t.lookup.iter().enumerate() {
+        list.clear();
         collect_decls(tree, RegionId(i as u32), &mut list);
-        let mut open: BTreeMap<Name, DeclId> = BTreeMap::new();
-        for d in list {
+        if list.is_empty() {
+            continue;
+        }
+        open.clear();
+        for &d in &list {
             let decl = tree.decl(d);
-            let Some(name) = decl.name.clone() else {
+            let Some(name) = &decl.name else {
                 continue;
             };
             match decl.kind {
@@ -472,31 +571,28 @@ fn build(
                     open.entry(name).or_insert(d);
                 }
                 DeclKind::Type(_) => {
-                    if let Some(incomplete) = open.remove(&name) {
+                    if let Some(incomplete) = open.remove(name) {
                         completed_by[incomplete.0 as usize] = Some(d);
                     }
                 }
                 _ => {}
             }
         }
-    }
-    for (i, &lookup) in t.lookup.iter().enumerate() {
-        let r = RegionId(i as u32);
-        let mut list: Vec<DeclId> = Vec::new();
-        collect_decls(tree, r, &mut list);
-        for d in list {
+        counts.clear();
+        same.clear();
+        for &d in &list {
             home[d.0 as usize] = lookup;
-            let Some(name) = tree.decl(d).name.clone() else {
+            let Some(name) = &tree.decl(d).name else {
                 continue;
             };
             if completed_by[d.0 as usize].is_some() {
                 continue;
             }
-            let c = counts.entry((lookup, name.clone())).or_default();
+            let c = counts.entry(name).or_default();
             ordinals[d.0 as usize] = *c;
             *c += 1;
             let profile = profile(tree, d, &literal_types);
-            let c = same.entry((lookup, name, profile.clone())).or_default();
+            let c = same.entry((name, profile.clone())).or_default();
             nth[d.0 as usize] = Homograph { profile, nth: *c };
             *c += 1;
         }
@@ -510,6 +606,17 @@ fn build(
         .iter()
         .map(|p| p.clone().unwrap_or_else(|| Arc::from([])))
         .collect();
+    // The region standing for each path: the first lookup region with it.
+    let mut canon: Vec<RegionId> = vec![ItemTree::ROOT; n_regions];
+    for (i, &lookup) in t.lookup.iter().enumerate() {
+        if lookup.0 as usize == i {
+            let r = *t
+                .path_regions
+                .entry(t.region_paths[i].clone())
+                .or_insert(lookup);
+            canon[i] = r;
+        }
+    }
     for (i, decl) in tree.decls.iter().enumerate() {
         let Some(name) = decl.name.clone() else {
             continue;
@@ -518,23 +625,20 @@ fn build(
             continue;
         }
         let home = home[i];
-        let region = paths[home.0 as usize]
-            .clone()
-            .unwrap_or_else(|| Arc::from([]));
+        let region = t.region_paths[home.0 as usize].clone();
+        let at = canon[home.0 as usize];
         let key = DeclKey {
             arena,
-            region: region.clone(),
+            region,
             name: name.clone(),
             which: nth[i].clone(),
             instance: None,
         };
         if !declares_nothing(&decl.kind) {
-            *t.homographs
-                .entry((region.clone(), name.clone()))
-                .or_default() += 1;
+            *t.homographs.entry((at, name.clone())).or_default() += 1;
         }
         t.by_key
-            .insert((region, name, nth[i].clone()), DeclId(i as u32));
+            .insert((at, name, nth[i].clone()), DeclId(i as u32));
         t.keys[i] = Some(key);
         if let DeclKind::Subprogram { function, form, .. } = decl.kind {
             let params = decl
@@ -572,34 +676,30 @@ fn build(
     }
     // A subprogram body completing a specification of its region is not
     // another homograph of it.
-    type Spec = (Arc<[RegionSeg]>, Name, bool, Vec<Option<Name>>);
+    // Specifications by the region standing for their path.
+    let spec_at = |d: DeclId| canon[home[d.0 as usize].0 as usize];
+    type Spec<'s> = (RegionId, &'s Name, bool, &'s [Option<Name>]);
     let specs: FastSet<Spec> = t
         .shapes
         .iter()
         .filter(|(_, s)| !s.body)
         .filter_map(|(d, s)| {
             let k = t.keys[d.0 as usize].as_ref()?;
-            Some((
-                k.region.clone(),
-                k.name.clone(),
-                s.function,
-                s.params.clone(),
-            ))
+            Some((spec_at(*d), &k.name, s.function, s.params.as_slice()))
         })
         .collect();
+    let mut completing: Vec<(RegionId, Name)> = Vec::new();
     for (d, s) in &t.shapes {
         let Some(k) = t.keys[d.0 as usize].as_ref() else {
             continue;
         };
-        if s.body
-            && specs.contains(&(
-                k.region.clone(),
-                k.name.clone(),
-                s.function,
-                s.params.clone(),
-            ))
-            && let Some(c) = t.homographs.get_mut(&(k.region.clone(), k.name.clone()))
-        {
+        if s.body && specs.contains(&(spec_at(*d), &k.name, s.function, s.params.as_slice())) {
+            completing.push((spec_at(*d), k.name.clone()));
+        }
+    }
+    drop(specs);
+    for key in completing {
+        if let Some(c) = t.homographs.get_mut(&key) {
             *c = c.saturating_sub(1);
         }
     }
@@ -646,7 +746,10 @@ fn build(
             }
             EntryKind::ImplicitOps(d) => {
                 let decl = tree.decl(d);
-                for name in implicit_names(&decl.kind, decl.name.as_ref(), standard) {
+                for name in implicit_names(&decl.kind, decl.name.as_ref(), standard)
+                    .iter()
+                    .cloned()
+                {
                     t.regions[i].names.entry(name).or_default().push(Item {
                         pos,
                         start: pos,
@@ -798,6 +901,11 @@ fn profile(tree: &ItemTree, d: DeclId, literal_types: &FastMap<Src, Name>) -> Ar
             }
         }
         _ => {}
+    }
+    if out.is_empty() {
+        // Most declarations: one shared empty profile.
+        static EMPTY: std::sync::OnceLock<Arc<str>> = std::sync::OnceLock::new();
+        return EMPTY.get_or_init(|| Arc::from("")).clone();
     }
     Arc::from(out)
 }

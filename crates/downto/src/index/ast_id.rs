@@ -6,10 +6,11 @@
 //! folded name or label and its ordinal among siblings with the same key.
 //! Edits elsewhere in the file therefore leave the id unchanged. An
 //! [`AstPtr`] locates the node again in a later tree by kind and range.
-use crate::base::Name;
-use crate::syntax::{SyntaxKind, SyntaxNode};
-use std::collections::{BTreeMap, HashMap};
+use crate::base::{FastMap, Name};
+use crate::syntax::{GreenElement, GreenNode, SyntaxKind, SyntaxNode};
+use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// File-local id of an item-like node. Its value is a hash: it is never
 /// printed and never used to order output.
@@ -143,28 +144,61 @@ fn key_name(node: &SyntaxNode) -> String {
 
 /// 64-bit FNV-1a, fixed so ids are reproducible across runs and platforms.
 fn fnv(parts: &[&[u8]]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut hash = Fnv::default();
     for part in parts {
-        for &byte in *part {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        hash.bytes(part);
+        hash.end_part();
     }
-    hash
+    hash.0
+}
+
+/// [`fnv`] fed one part at a time.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv {
+    fn byte(&mut self, byte: u8) {
+        self.0 ^= u64::from(byte);
+        self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    fn bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.byte(byte);
+        }
+    }
+    fn end_part(&mut self) {
+        self.byte(0xff);
+    }
+}
+
+/// Text written into a part, such as a kind's debug name, without a copy.
+impl std::fmt::Write for Fnv {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.bytes(s.as_bytes());
+        Ok(())
+    }
 }
 
 /// The id of an item before collisions are resolved: a hash of its parent's
 /// id, its kind, its key name and its ordinal among siblings with that key.
 fn first_id(parent: u64, kind: SyntaxKind, name: &str, ordinal: u32) -> u64 {
-    let kind = format!("{kind:?}");
-    fnv(&[
-        &parent.to_le_bytes(),
-        kind.as_bytes(),
-        name.as_bytes(),
-        &ordinal.to_le_bytes(),
-    ])
+    use std::fmt::Write as _;
+    let mut hash = Fnv::default();
+    hash.bytes(&parent.to_le_bytes());
+    hash.end_part();
+    // Writing to the hash cannot fail.
+    let _ = write!(hash, "{kind:?}");
+    hash.end_part();
+    hash.bytes(name.as_bytes());
+    hash.end_part();
+    hash.bytes(&ordinal.to_le_bytes());
+    hash.end_part();
+    hash.0
 }
 
 impl FileAstId {
@@ -180,24 +214,45 @@ impl FileAstId {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AstIdMap {
     ptrs: BTreeMap<FileAstId, AstPtr>,
-    ids: HashMap<AstPtr, FileAstId>,
+    ids: FastMap<AstPtr, FileAstId>,
 }
 
 impl AstIdMap {
     pub fn from_tree(root: &SyntaxNode) -> Self {
         let mut map = Self::default();
-        let mut ordinals: HashMap<(u64, SyntaxKind, String), u32> = HashMap::new();
-        for node in root.descendants() {
-            if !is_item(node.kind()) {
+        let mut ordinals: FastMap<(u64, SyntaxKind, String), u32> = FastMap::default();
+        // The nodes in preorder over the green tree, each with its offset
+        // and the pointer of its nearest enclosing item. Preorder assigns
+        // every enclosing item its id first.
+        let mut stack: Vec<(&Arc<GreenNode>, usize, Option<AstPtr>)> =
+            vec![(root.green(), root.text_range().start, None)];
+        while let Some((green, offset, enclosing)) = stack.pop() {
+            let ptr = AstPtr {
+                kind: green.kind(),
+                range: offset..offset + green.text_len(),
+            };
+            let item = is_item(green.kind());
+            let inner = if item {
+                Some(ptr.clone())
+            } else {
+                enclosing.clone()
+            };
+            let first = stack.len();
+            let mut at = offset;
+            for child in green.children() {
+                if let GreenElement::Node(n) = child {
+                    stack.push((n, at, inner.clone()));
+                }
+                at += child.text_len();
+            }
+            stack[first..].reverse();
+            if !item {
                 continue;
             }
-            // Preorder assigns every enclosing item its id first.
-            let parent = node
-                .ancestors()
-                .skip(1)
-                .find(|a| is_item(a.kind()))
-                .and_then(|a| map.id(&a))
+            let parent = enclosing
+                .and_then(|a| map.ids.get(&a).copied())
                 .map_or(0, |FileAstId(id)| id);
+            let node = SyntaxNode::detached(green.clone(), offset);
             let name = key_name(&node);
             let ordinal = ordinals
                 .entry((parent, node.kind(), name.clone()))
@@ -208,7 +263,6 @@ impl AstIdMap {
             while id == 0 || map.ptrs.contains_key(&FileAstId(id)) {
                 id = fnv(&[&id.to_le_bytes()]);
             }
-            let ptr = AstPtr::new(&node);
             map.ptrs.insert(FileAstId(id), ptr.clone());
             map.ids.insert(ptr, FileAstId(id));
         }
@@ -226,5 +280,39 @@ impl AstIdMap {
     }
     pub fn is_empty(&self) -> bool {
         self.ptrs.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 64-bit FNV-1a over the parts, each followed by 0xff, as one loop.
+    fn reference(parts: &[&[u8]]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in parts.iter().flat_map(|p| p.iter().chain([&0xff])) {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    /// Ids hash the debug name of the kind as written by `format!`.
+    #[test]
+    fn first_id_hashes_the_parts_in_order() {
+        for (parent, kind, name, ordinal) in [
+            (0, SyntaxKind::PackageBody, "numeric_std", 0),
+            (7, SyntaxKind::SubprogramBody, "to_unsigned", 3),
+            (u64::MAX, SyntaxKind::ProcessStatement, "", u32::MAX),
+        ] {
+            let kind_name = format!("{kind:?}");
+            let parts: [&[u8]; 4] = [
+                &parent.to_le_bytes(),
+                kind_name.as_bytes(),
+                name.as_bytes(),
+                &ordinal.to_le_bytes(),
+            ];
+            assert_eq!(first_id(parent, kind, name, ordinal), reference(&parts));
+            assert_eq!(fnv(&parts), reference(&parts));
+        }
     }
 }

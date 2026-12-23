@@ -9,14 +9,43 @@
 //! condition or expression has no known value. Those paths are returned
 //! apart, and every fact of a tool at or under one of them is left out of
 //! the comparison and counted as pending.
-use super::facts::{Facts, Kind};
+use super::facts::{Facts, Kind, find_outside};
+use crate::conform::wrapper::strip_comments;
 use downto::SourceId;
-use downto::api::{ArchDefault, ElabRequest, Session};
+use downto::api::{ArchDefault, ElabRequest, Session, UnitKind};
 use downto_testdata::corpus::{Design, Top};
 
-/// The facts of `top`, the paths of the pending constructs, and the number
-/// of error diagnostics.
-pub fn facts(design: &Design, top: &Top) -> Result<(Facts, Vec<String>, usize), String> {
+/// downto's elaboration of one top.
+pub struct Ours {
+    pub facts: Facts,
+    /// The paths of the pending constructs.
+    pub pending: Vec<String>,
+    /// The number of error diagnostics.
+    pub errors: usize,
+    /// The entities, architectures and configurations of the design.
+    pub units: Vec<Unit>,
+}
+
+/// The text of one design unit, for the wrapper pass.
+#[derive(Debug, Clone)]
+pub struct Unit {
+    pub library: String,
+    pub kind: UnitKind,
+    /// The unit's name; the entity's for an architecture.
+    pub name: String,
+    /// The architecture's name.
+    pub secondary: Option<String>,
+    /// The entity a configuration configures: library and name.
+    pub target: Option<(String, String)>,
+    /// The context clause before the unit, comments removed.
+    pub context: String,
+    /// The unit from its first reserved word, comments removed.
+    pub text: String,
+}
+
+/// The facts of `top`, its pending constructs and errors, and the units of
+/// the design.
+pub fn facts(design: &Design, top: &Top) -> Result<Ours, String> {
     let mut session = Session::default();
     for (i, file) in design.files.iter().enumerate() {
         session.set_file(
@@ -38,16 +67,8 @@ pub fn facts(design: &Design, top: &Top) -> Result<(Facts, Vec<String>, usize), 
     let mut facts = Facts::default();
     let mut pending = Vec::new();
     for line in &report.facts {
-        let mut fields = line.splitn(4, ' ');
-        let (Some(word), Some(path)) = (fields.next(), fields.next()) else {
+        let Some((word, path, name, value)) = fields(line) else {
             continue;
-        };
-        let rest: Vec<&str> = fields.collect();
-        let (name, value) = match rest.as_slice() {
-            [] => ("", ""),
-            [a] => ("", *a),
-            [a, b] => (*a, *b),
-            _ => continue,
         };
         let kind = match word {
             "scope" => Kind::Scope,
@@ -71,7 +92,84 @@ pub fn facts(design: &Design, top: &Top) -> Result<(Facts, Vec<String>, usize), 
         };
         facts.add(kind, path, name, value);
     }
-    Ok((facts, pending, errors))
+    Ok(Ours {
+        facts,
+        pending,
+        errors,
+        units: units(&session, design),
+    })
+}
+
+/// `(word, path, name, value)` of a fact line, split at the first three
+/// spaces outside extended identifiers, which may hold spaces; a line with
+/// two fields after the path has a name and a value, with one a value only.
+fn fields(line: &str) -> Option<(&str, &str, &str, &str)> {
+    let mut rest = line;
+    let mut parts = Vec::new();
+    while parts.len() < 3 {
+        match find_outside(rest, ' ') {
+            Some(i) => {
+                parts.push(&rest[..i]);
+                rest = &rest[i + 1..];
+            }
+            None => break,
+        }
+    }
+    parts.push(rest);
+    match parts.as_slice() {
+        [w, p] => Some((w, p, "", "")),
+        [w, p, v] => Some((w, p, "", v)),
+        [w, p, n, v] => Some((w, p, n, v)),
+        _ => None,
+    }
+}
+
+/// The entities, architectures and configurations of the design, each with
+/// the context clause that precedes it: the text between the end of the
+/// unit before it in its file, or the start of the file, and its first
+/// reserved word.
+fn units(session: &Session, design: &Design) -> Vec<Unit> {
+    let index = session.units();
+    let mut out = Vec::new();
+    for u in index.units.iter().filter(|u| !u.bundled) {
+        let Some(file) = design.files.get(u.file.0 as usize) else {
+            continue;
+        };
+        let text = file.text.as_str();
+        let start = index
+            .units
+            .iter()
+            .filter(|v| v.file == u.file && v.range.end <= u.range.start)
+            .map(|v| v.range.end)
+            .max()
+            .unwrap_or(0);
+        let (Some(context), Some(body)) =
+            (text.get(start..u.range.start), text.get(u.range.clone()))
+        else {
+            continue;
+        };
+        if !matches!(
+            u.id.kind,
+            UnitKind::Entity | UnitKind::Architecture | UnitKind::Configuration
+        ) {
+            continue;
+        }
+        out.push(Unit {
+            library: u.id.library.as_str().to_string(),
+            kind: u.id.kind,
+            name: u.id.primary.as_str().to_string(),
+            secondary: u.id.secondary.as_ref().map(|s| s.as_str().to_string()),
+            target: u.target.as_ref().map(|t| {
+                (
+                    t.library.as_str().to_string(),
+                    t.primary.as_str().to_string(),
+                )
+            }),
+            context: strip_comments(context),
+            text: strip_comments(body),
+        });
+    }
+    out
 }
 
 /// Whether `path` is a pending construct or lies under one. A pending root
@@ -85,4 +183,32 @@ pub fn under(pending: &[String], path: &str) -> bool {
                 .strip_prefix(p.as_str())
                 .is_some_and(|r| r.starts_with(':') || r.starts_with('('))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Extended identifiers may hold spaces (corpus design lexical_zoo).
+    #[test]
+    fn fact_lines_split_outside_extended_identifiers() {
+        assert_eq!(fields("scope :t"), Some(("scope", ":t", "", "")));
+        assert_eq!(
+            fields("instance :t:u leaf(rtl)"),
+            Some(("instance", ":t:u", "", "leaf(rtl)"))
+        );
+        assert_eq!(
+            fields("port :periph \\bus we\\ in"),
+            Some(("port", ":periph", "\\bus we\\", "in"))
+        );
+        assert_eq!(
+            fields("bounds :t:\\a b\\ s (0 to 1)(3 downto 0)"),
+            Some(("bounds", ":t:\\a b\\", "s", "(0 to 1)(3 downto 0)"))
+        );
+        assert_eq!(
+            fields("generic :t d 5000 fs"),
+            Some(("generic", ":t", "d", "5000 fs"))
+        );
+        assert_eq!(fields("scope"), None);
+    }
 }

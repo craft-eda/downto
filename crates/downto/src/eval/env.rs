@@ -15,6 +15,7 @@ use super::value::Value;
 use super::{DeclVal, Issue, Stop, Why, arena_values};
 use crate::db::{Db, Project};
 use crate::hir::{DeclId, Expr, ExprId};
+use crate::index::UnitSource;
 use crate::infer::Via;
 use crate::ir::FastMap;
 use crate::resolve::{Arena, DeclKey};
@@ -41,6 +42,166 @@ pub(crate) struct Env {
     /// elaboration has reached so far: an external name bound to one of
     /// them reads it here, in the order of elaboration (LRM 14.2).
     pub(crate) local: Option<Rc<dyn LocalObjects>>,
+    /// The values elaboration gave the declarations of library packages
+    /// that static evaluation left to it: those that read an external
+    /// name, directly or through another declaration (LRM 8.7, 14.2).
+    /// Consulted after the declarations of every enclosing block.
+    pub(crate) lib: Option<LibMap>,
+    /// While library packages are elaborated, the progress of their
+    /// elaboration (LRM 14.2).
+    pub(crate) library: Option<Rc<Library>>,
+}
+
+/// The progress of the elaboration of the library packages, shared by the
+/// evaluators of their parts: each part, a package declaration or body, is
+/// elaborated when elaboration first needs it (LRM 14.2), and the values
+/// elaborated so far are read here.
+#[derive(Debug, Default)]
+pub(crate) struct Library {
+    /// The state of each part, by its design unit.
+    pub(crate) parts: std::cell::RefCell<crate::base::FastMap<UnitSource, Part>>,
+    /// The declaration of each package body among the parts.
+    pub(crate) decl_of: crate::base::FastMap<UnitSource, UnitSource>,
+    /// The values elaboration gave declarations of the parts so far.
+    pub(crate) live: std::cell::RefCell<crate::base::FastMap<DeclKey, DeclVal>>,
+    /// The declarations of the parts elaborated so far, whatever their
+    /// values, and the subprogram bodies among them.
+    pub(crate) elaborated: std::cell::RefCell<crate::base::FastSet<DeclKey>>,
+    pub(crate) bodies: std::cell::RefCell<crate::base::FastSet<crate::hir::BodyId>>,
+    /// The part being elaborated.
+    pub(crate) current: std::cell::Cell<Option<UnitSource>>,
+    /// The needs met by the evaluation of the declaration being
+    /// elaborated, in the order met: every one the evaluation reaches.
+    pub(crate) needs: std::cell::RefCell<Vec<Need>>,
+    /// What `needs` names, to find each once.
+    pub(crate) needed: std::cell::RefCell<crate::base::FastSet<Target>>,
+    /// The reads and calls of the declaration being elaborated that close
+    /// a cycle no order resolves, each with whether it is reported: they
+    /// have no value when it is evaluated again.
+    pub(crate) give_up: std::cell::RefCell<Vec<(Target, bool)>>,
+    /// How many reads and calls were reported as closing a cycle.
+    pub(crate) reports: std::cell::Cell<u32>,
+    /// How many reads of declarations, and reads and calls checked
+    /// against the parts, the evaluations of the parts made: a measure of
+    /// their work.
+    pub(crate) accesses: std::cell::Cell<usize>,
+    /// How many reads and calls that closed a cycle were given up.
+    pub(crate) given: std::cell::Cell<usize>,
+}
+
+/// The state of a part of a library package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    Waiting,
+    /// On the stack of the parts being elaborated.
+    Running,
+    /// Set aside, with what it waits for, until it is needed again or the
+    /// parts before it are elaborated.
+    Paused,
+    Done,
+}
+
+/// How a part needs another: it reads a declaration of it, reads a
+/// deferred constant whose full declaration it holds (LRM 4.8), or calls a
+/// subprogram whose body it holds (LRM 14.4.2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NeedKind {
+    Decl,
+    Deferred,
+    Call,
+}
+
+/// What a read or call needs elaborated: a declaration, the full
+/// declaration of a deferred constant, or the body of a subprogram.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Target {
+    Decl(DeclKey),
+    Body(crate::hir::BodyId),
+}
+
+/// A need of one part: the declaration or body that must be elaborated,
+/// in the part `of`, and how it is needed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Need {
+    pub(crate) of: UnitSource,
+    pub(crate) kind: NeedKind,
+    pub(crate) target: Target,
+}
+
+/// What a read or call of a part may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// What it needs is elaborated, or it is of the part being elaborated.
+    Free,
+    /// It needs a declaration not elaborated yet: the declaration being
+    /// evaluated waits for it and is evaluated again once it is.
+    Need,
+    /// It closes a cycle on which no part waits for a body, and has no
+    /// value, silently.
+    Silent,
+    /// It closes a cycle: it is reported, and has no value.
+    Report,
+}
+
+impl Library {
+    pub(crate) fn state(&self, u: UnitSource) -> Option<Part> {
+        self.parts.borrow().get(&u).copied()
+    }
+
+    /// Whether what `target` names is elaborated: the declaration or body
+    /// itself, or the whole part `of` that holds it (LRM 4.8, 14.2).
+    pub(crate) fn satisfied(&self, need: &Need) -> bool {
+        let here = match &need.target {
+            Target::Decl(k) => self.elaborated.borrow().contains(k),
+            Target::Body(b) => self.bodies.borrow().contains(b),
+        };
+        here || !matches!(
+            self.state(need.of),
+            Some(Part::Waiting | Part::Running | Part::Paused)
+        )
+    }
+
+    /// The part to elaborate next for `need`: a body after its declaration
+    /// (LRM 14.2).
+    pub(crate) fn part_for(&self, need: &Need) -> UnitSource {
+        match self.decl_of.get(&need.of) {
+            Some(&d) if self.state(d) != Some(Part::Done) => d,
+            _ => need.of,
+        }
+    }
+
+    /// Whether the evaluation of the declaration being elaborated met a
+    /// need, so that it is undone: what it evaluates after that only finds
+    /// further needs.
+    pub(crate) fn probing(&self) -> bool {
+        !self.needs.borrow().is_empty()
+    }
+
+    /// A read or call, of `kind`, of `target` in part `of`, by the part
+    /// being elaborated.
+    pub(crate) fn access(&self, of: UnitSource, kind: NeedKind, target: Target) -> Access {
+        self.accesses.set(self.accesses.get() + 1);
+        let need = Need { of, kind, target };
+        {
+            let mut give_up = self.give_up.borrow_mut();
+            if let Some(i) = give_up.iter().position(|(t, _)| *t == need.target) {
+                let (_, report) = give_up.remove(i);
+                self.given.set(self.given.get() + 1);
+                if report {
+                    self.reports.set(self.reports.get() + 1);
+                    return Access::Report;
+                }
+                return Access::Silent;
+            }
+        }
+        if self.satisfied(&need) || Some(self.part_for(&need)) == self.current.get() {
+            return Access::Free;
+        }
+        if self.needed.borrow_mut().insert(need.target.clone()) {
+            self.needs.borrow_mut().push(need);
+        }
+        Access::Need
+    }
 }
 
 /// The objects of an instance and of those below it, as elaboration
@@ -135,6 +296,32 @@ impl Env {
         loop {
             if let Some(v) = env.decls.get(key) {
                 return Some(v);
+            }
+            if let Some(v) = env.lib.as_ref().and_then(|l| l.get(key)) {
+                return Some(v);
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
+
+    /// The progress of the elaboration of the library packages, here or
+    /// in an enclosing environment, while they are elaborated.
+    pub(crate) fn library(&self) -> Option<Rc<Library>> {
+        let mut env = self;
+        loop {
+            if let Some(p) = &env.library {
+                return Some(p.clone());
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
+
+    /// The values of library packages, here or in an enclosing block.
+    pub(crate) fn lib_values(&self) -> Option<LibMap> {
+        let mut env = self;
+        loop {
+            if let Some(l) = &env.lib {
+                return Some(l.clone());
             }
             env = env.parent.as_deref()?;
         }
@@ -232,6 +419,39 @@ pub(crate) fn needs_instance(v: &DeclVal) -> bool {
     }
 }
 
+/// Whether the elaboration of library packages computes a static value
+/// again: one that waits for an object or elaboration, or one static
+/// evaluation could not give, as on a cycle of the units (LRM 14.2).
+pub(crate) fn left_to_elaboration(v: &DeclVal) -> bool {
+    let open = |w: &Why| matches!(w, Why::Instance | Why::Typing);
+    waits_for_object(v)
+        || needs_elaboration(v)
+        || match v {
+            DeclVal::Deferred(w) => open(w),
+            DeclVal::Constant(Err(Stop::NotStatic(w)))
+            | DeclVal::Subtype(Err(Stop::NotStatic(w)))
+            | DeclVal::Object(Err(Stop::NotStatic(w))) => open(w),
+            _ => false,
+        }
+}
+
+/// Whether elaboration must compute a static value again: one that waits
+/// for what [`needs_instance`] names, or for a deferred constant, which
+/// has the value of its full declaration once its package body is
+/// elaborated (LRM 4.8, 14.2).
+pub(crate) fn needs_elaboration(v: &DeclVal) -> bool {
+    let deferred = |s: &Stop| matches!(s, Stop::NotStatic(Why::DeferredConstant));
+    needs_instance(v)
+        || match v {
+            DeclVal::Constant(Err(s))
+            | DeclVal::Subtype(Err(s))
+            | DeclVal::Object(Err(s))
+            | DeclVal::Unit(Err(s)) => deferred(s),
+            DeclVal::Deferred(w) => *w == Why::DeferredConstant,
+            _ => false,
+        }
+}
+
 /// The contexts of the arenas an elaboration evaluates, built once each
 /// and shared by the evaluators of every instance of one query.
 #[derive(Default)]
@@ -274,8 +494,8 @@ impl<'a> Ev<'a> {
             .get_or_insert_with(|| super::reaches_externals(db, project, arena));
         let slots = (0..n)
             .map(|i| match values.decls.get(i) {
-                Some(v) if external && waits_for_object(v) => Slot::Todo,
-                Some(v) if !needs_instance(v) => Slot::Shared,
+                Some(v) if external && left_to_elaboration(v) => Slot::Todo,
+                Some(v) if !needs_elaboration(v) => Slot::Shared,
                 _ => Slot::Todo,
             })
             .collect();
@@ -724,5 +944,52 @@ impl Ev<'_> {
     /// How typing took expression `e`: as a value, a call, a conversion.
     pub(crate) fn fact_via(&self, e: ExprId) -> Option<Via> {
         self.fact(e).map(|t| t.via.clone())
+    }
+}
+
+/// The values of the declarations of library packages that elaboration
+/// computed, by declaration.
+pub(crate) type LibMap = std::sync::Arc<FastMap<DeclKey, DeclVal>>;
+
+/// The values elaboration gave the declarations of library packages, as
+/// every header of one walk shares them: hashed once, and equal at the
+/// cost of a pointer comparison for the headers of one walk, so that
+/// giving them to every instance costs nothing per value.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LibValues {
+    list: std::sync::Arc<[(DeclKey, DeclVal)]>,
+    pub(crate) map: LibMap,
+    hash: u64,
+}
+
+impl LibValues {
+    pub(crate) fn new(list: Vec<(DeclKey, DeclVal)>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        list.hash(&mut h);
+        Self {
+            map: std::sync::Arc::new(list.iter().cloned().collect()),
+            list: list.into(),
+            hash: h.finish(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
+impl PartialEq for LibValues {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.list, &other.list)
+            || (self.hash == other.hash && self.list == other.list)
+    }
+}
+
+impl Eq for LibValues {}
+
+impl std::hash::Hash for LibValues {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
     }
 }

@@ -3,6 +3,7 @@ mod lsp;
 use downto::{Session, Source, SourceId, api, binding::Base, dump, lex, parse};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufWriter, Write};
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -17,6 +18,13 @@ fn exit_status(severities: impl IntoIterator<Item = Severity>) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// The session of one command line action. The process exits when the
+/// action returns, and the operating system takes back the memory of the
+/// analysis faster than dropping it would, so the session is never dropped.
+fn action_session() -> ManuallyDrop<api::Session> {
+    ManuallyDrop::new(api::Session::default())
 }
 
 /// Source text: UTF-8 when the bytes are valid UTF-8, otherwise ISO 8859-1
@@ -185,7 +193,7 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
         ));
     }
     let external: Vec<&str> = external.iter().map(String::as_str).collect();
-    let mut session = api::Session::default();
+    let mut session = action_session();
     session.set_std(std);
     session.set_external_libraries(&external);
     // A file named again for the same library, under any spelling of its
@@ -213,7 +221,7 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
         stdout.write_all(dump::units(&report).as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in &report.diagnostics {
+        for (path, d) in by_source(&session, &report.diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -232,24 +240,53 @@ fn units(args: &[OsString]) -> Result<ExitCode, String> {
     ))
 }
 
+/// A file named on the command line, read.
+struct ReadFile {
+    library: String,
+    /// The path as named.
+    shown: String,
+    canonical: PathBuf,
+    text: String,
+}
+
 /// Files named on the command line, each read once per library under any
 /// spelling of its path, at its first position.
-fn add_files(
-    session: &mut api::Session,
-    files: Vec<(String, PathBuf)>,
-) -> Result<Vec<String>, String> {
+fn read_files(files: Vec<(String, PathBuf)>) -> Result<Vec<ReadFile>, String> {
     let mut seen = std::collections::BTreeSet::new();
-    let mut paths = Vec::new();
+    let mut read = Vec::new();
     for (library, path) in files {
         let shown = path.to_string_lossy().into_owned();
         let fail = |e: io::Error| format!("{shown}: {e}");
         let canonical = std::fs::canonicalize(&path).map_err(fail)?;
-        if !seen.insert((library.clone(), canonical)) {
+        if !seen.insert((library.clone(), canonical.clone())) {
             continue;
         }
         let text = read_source(&path).map_err(fail)?;
-        session.set_file(SourceId(paths.len() as u32), &shown, &library, text);
-        paths.push(shown);
+        read.push(ReadFile {
+            library,
+            shown,
+            canonical,
+            text,
+        });
+    }
+    Ok(read)
+}
+
+/// Add the files named on the command line to a session, as
+/// [`read_files`] reads them.
+fn add_files(
+    session: &mut api::Session,
+    files: Vec<(String, PathBuf)>,
+) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    for file in read_files(files)? {
+        session.set_file(
+            SourceId(paths.len() as u32),
+            &file.shown,
+            &file.library,
+            file.text,
+        );
+        paths.push(file.shown);
     }
     Ok(paths)
 }
@@ -293,7 +330,7 @@ fn hir(args: &[OsString]) -> Result<ExitCode, String> {
     if files.is_empty() {
         return Err("no source files".to_owned());
     }
-    let mut session = api::Session::default();
+    let mut session = action_session();
     add_files(&mut session, files)?;
     let report = session.hir();
     let filter = filter.as_ref().map(|(l, n)| (l.as_str(), n.as_str()));
@@ -302,7 +339,7 @@ fn hir(args: &[OsString]) -> Result<ExitCode, String> {
         stdout.write_all(dump::hir_with_digest(&report, filter, bodies, digest).as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in &report.diagnostics {
+        for (path, d) in by_source(&session, &report.diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -367,7 +404,7 @@ fn bind(args: &[OsString]) -> Result<ExitCode, String> {
     if files.is_empty() {
         return Err("no source files".to_owned());
     }
-    let mut session = api::Session::default();
+    let mut session = action_session();
     session.set_std(std);
     session.set_strict(strict);
     add_files(&mut session, files)?;
@@ -378,7 +415,7 @@ fn bind(args: &[OsString]) -> Result<ExitCode, String> {
         stdout.write_all(dump::bind(&report, filter, candidates).as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in &report.diagnostics {
+        for (path, d) in by_source(&session, &report.diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -503,7 +540,7 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     if files.is_empty() {
         return Err("no source files".to_owned());
     }
-    let mut session = api::Session::default();
+    let mut session = action_session();
     session.set_std(std);
     session.set_strict(strict);
     session.set_intrinsics(intrinsics);
@@ -530,7 +567,7 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
         stdout.write_all(text.as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in &report.diagnostics {
+        for (path, d) in by_source(&session, &report.diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -655,7 +692,7 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
     if let Some(n) = max_instances {
         req.max_instances = n;
     }
-    let mut session = api::Session::default();
+    let mut session = action_session();
     session.set_std(std);
     session.set_strict(strict);
     session.set_intrinsics(intrinsics);
@@ -671,7 +708,7 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
         stdout.write_all(text.as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in &report.diagnostics {
+        for (path, d) in by_source(&session, &report.diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -700,18 +737,18 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|facts]
                    [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...
        downto static [--std=bundled|none] [--unit LIB.NAME] [--strict] [--] [LIB=]PATH...
-       downto lsp";
+       downto lsp [--std=bundled|none] [--assume-lib LIB]... [--strict] [--] [LIB=]PATH...";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let command = args.first().and_then(|a| a.to_str());
     match (command, args.len()) {
-        (Some("lsp"), 1) => {
-            return lsp::run().unwrap_or_else(|e| {
-                eprintln!("downto: {e}");
-                ExitCode::from(2)
-            });
-        }
+        (Some("lsp"), _) => match lsp::run(&args[1..]) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
         (Some("units"), _) => match units(&args[1..]) {
             Ok(status) => return status,
             Err(error) => {
@@ -774,4 +811,34 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::from(2)
+}
+
+/// Diagnostics labelled with the path of the file their range lies in,
+/// which may differ from the file of the unit that raised them, such as a
+/// subprogram declaration without a body, reported from the package body
+/// at the declaration. Sorted again by that path, position, code and
+/// message; the order is otherwise the report's.
+fn by_source<'a>(
+    session: &api::Session,
+    list: &'a [(std::sync::Arc<str>, api::Diagnostic)],
+) -> Vec<(std::sync::Arc<str>, &'a api::Diagnostic)> {
+    let mut out: Vec<(std::sync::Arc<str>, &api::Diagnostic)> = list
+        .iter()
+        .map(|(path, d)| {
+            (
+                session.path(d.span.source).unwrap_or_else(|| path.clone()),
+                d,
+            )
+        })
+        .collect();
+    out.sort_by(|(pa, a), (pb, b)| {
+        (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
+            pb,
+            b.span.range.start,
+            b.span.range.end,
+            b.code,
+            &b.message,
+        ))
+    });
+    out
 }
