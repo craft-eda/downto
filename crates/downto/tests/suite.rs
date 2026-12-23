@@ -33,6 +33,7 @@ modules!(
     hir_facts = "hir_facts.rs",
     hir_literals = "hir_literals.rs",
     hir_scopes = "hir_scopes.rs",
+    incremental = "incremental.rs",
     intrinsics = "intrinsics.rs",
     layering = "layering.rs",
     lexer = "lexer.rs",
@@ -57,7 +58,7 @@ modules!(
 
 /// Test files that the package declares as binaries of their own, with the
 /// reason in its manifest.
-const OWN_BINARIES: &[&str] = &["index.rs"];
+const OWN_BINARIES: &[&str] = &["bundled.rs", "index.rs"];
 
 /// Every Rust file beside this one is a module of the suite or a binary of
 /// its own: the package declares its test binaries explicitly, so a test

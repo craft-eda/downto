@@ -396,7 +396,7 @@ fn published_diagnostics_equal_batch_after_random_edits() {
         // Every third fixture of each stage.
         for path in paths.iter().step_by(3) {
             let text = std::fs::read_to_string(path).unwrap();
-            let parts = lsp::fixture_parts(&text);
+            let parts = common::edits::fixture_parts(&text);
             if !parts.is_empty() {
                 let name = path.strip_prefix(&root).unwrap().display().to_string();
                 inputs.push((name, parts));
@@ -876,7 +876,7 @@ fn file_diagnostics_equal_batch_eval() {
         paths.sort();
         for path in &paths {
             let text = std::fs::read_to_string(path).unwrap();
-            let mut parts = lsp::fixture_parts(&text);
+            let mut parts = common::edits::fixture_parts(&text);
             if parts.is_empty() {
                 parts.push(("input.vhd".to_owned(), "work".to_owned(), text));
             }

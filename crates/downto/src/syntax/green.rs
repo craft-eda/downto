@@ -8,31 +8,83 @@ use super::SyntaxKind;
 use crate::Kind;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct GreenToken {
     kind: Kind,
     /// Empty only for a zero-width marker of an expected but absent token.
-    text: Box<str>,
+    text: TokenText,
+}
+
+/// The spelling of a token. The most frequent spellings, such as
+/// delimiters, reserved words in lower case and indentation, are static, so
+/// that building a tree allocates only for the others.
+#[derive(Debug, Clone)]
+enum TokenText {
+    Static(&'static str),
+    Owned(Box<str>),
+}
+
+/// Every graphic ASCII character, and the space, in code order.
+const ASCII_GRAPHIC: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+/// A line feed and the spaces that may indent the next line.
+const INDENTED_LINE: &str = "\n                                                                ";
+
+/// Delimiters of two and three characters.
+const COMPOUND: [&str; 16] = [
+    "=>", "**", ":=", "/=", ">=", "<=", "<>", "??", "?=", "?/=", "?<", "?<=", "?>", "?>=", "<<",
+    ">>",
+];
+
+/// A static string equal to `text`, if it is one of the frequent spellings.
+fn static_spelling(kind: Kind, text: &str) -> Option<&'static str> {
+    if let Some(keyword) = kind.keyword_text().filter(|k| *k == text) {
+        return Some(keyword);
+    }
+    match text.as_bytes() {
+        [] => Some(""),
+        [b] if (b' '..=b'~').contains(b) => {
+            let at = usize::from(b - b' ');
+            ASCII_GRAPHIC.get(at..at + 1)
+        }
+        [b'\n', rest @ ..] if rest.iter().all(|&b| b == b' ') => INDENTED_LINE.get(..text.len()),
+        [b' ', ..] if text.bytes().all(|b| b == b' ') => INDENTED_LINE.get(1..text.len() + 1),
+        [_, _] | [_, _, _] => COMPOUND.iter().copied().find(|c| *c == text),
+        _ => None,
+    }
 }
 
 impl GreenToken {
     pub fn new(kind: Kind, text: &str) -> Self {
         Self {
             kind,
-            text: text.into(),
+            text: match static_spelling(kind, text) {
+                Some(text) => TokenText::Static(text),
+                None => TokenText::Owned(text.into()),
+            },
         }
     }
     pub fn kind(&self) -> Kind {
         self.kind
     }
     pub fn text(&self) -> &str {
-        &self.text
+        match &self.text {
+            TokenText::Static(text) => text,
+            TokenText::Owned(text) => text,
+        }
     }
     /// A zero-width placeholder inserted by recovery. Every lexed token is nonempty.
     pub fn is_missing(&self) -> bool {
-        self.text.is_empty()
+        self.text().is_empty()
     }
 }
+
+impl PartialEq for GreenToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.text() == other.text()
+    }
+}
+impl Eq for GreenToken {}
 
 #[derive(Debug, Clone)]
 pub enum GreenElement {
@@ -44,7 +96,7 @@ impl GreenElement {
     pub fn text_len(&self) -> usize {
         match self {
             GreenElement::Node(n) => n.text_len(),
-            GreenElement::Token(t) => t.text.len(),
+            GreenElement::Token(t) => t.text().len(),
         }
     }
 }
@@ -185,6 +237,51 @@ impl GreenBuilder {
         match self.children.pop() {
             Some(GreenElement::Node(root)) => root,
             _ => unreachable!("root is a node"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A token keeps its spelling whether it is static or owned, and
+    /// compares by kind and spelling alone.
+    #[test]
+    fn static_spellings_are_the_text() {
+        let samples = [
+            (Kind::Entity, "entity", true),
+            (Kind::Entity, "ENTITY", false),
+            (Kind::Identifier, "entity", false),
+            (Kind::Semicolon, ";", true),
+            (Kind::Assign, ":=", true),
+            (Kind::MatchNotEqual, "?/=", true),
+            (Kind::Whitespace, " ", true),
+            (Kind::Whitespace, "    ", true),
+            (Kind::Whitespace, "\n      ", true),
+            (Kind::Whitespace, "\n\n", false),
+            (Kind::Whitespace, "\t", false),
+            (Kind::Whitespace, &" ".repeat(200), false),
+            (Kind::Whitespace, &format!("\n{}", " ".repeat(200)), false),
+            (Kind::Identifier, "x", true),
+            (Kind::Identifier, "\u{e9}", false),
+            (Kind::Semicolon, "", true),
+            (Kind::Identifier, "count", false),
+        ];
+        for (kind, text, fixed) in samples {
+            assert_eq!(static_spelling(kind, text).is_some(), fixed, "{text:?}");
+            if let Some(spelling) = static_spelling(kind, text) {
+                assert_eq!(spelling, text);
+            }
+            let token = GreenToken::new(kind, text);
+            assert_eq!(token.text(), text);
+            assert_eq!(token.is_missing(), text.is_empty());
+            let owned = GreenToken {
+                kind,
+                text: TokenText::Owned(text.into()),
+            };
+            assert_eq!(token, owned);
+            assert_ne!(token, GreenToken::new(Kind::Comment, text));
         }
     }
 }

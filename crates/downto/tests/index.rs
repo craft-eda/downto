@@ -1,7 +1,9 @@
 //! Native tests of the index stage: unit lookup across libraries, failed
 //! lookups repaired by new files, early cutoff for body-only edits, stable AST
 //! ids and independent sessions.
-use downto::api::{Dependency, FIRST_BUNDLED_FILE, Lookup, Session, StdLibraries, UnitKind};
+use downto::api::{
+    Dependency, FIRST_BUNDLED_FILE, Intrinsics, Lookup, Session, StdLibraries, UnitKind,
+};
 use downto::index::AstIdMap;
 use downto::syntax::ast::{AstNode, SourceFile};
 use downto::{Source, SourceId, dump, parse};
@@ -552,4 +554,46 @@ fn only_the_bundled_files_a_design_reaches_are_parsed() {
         runs.get("parse").is_some_and(|&n| (1..=4).contains(&n)),
         "{runs:?}"
     );
+}
+
+/// A design that calls a function of NUMERIC_STD with static actuals.
+const NUMERIC_CALL: &str = "\
+library ieee;
+use ieee.numeric_std.all;
+entity e is
+end entity;
+architecture rtl of e is
+  constant c : unsigned(7 downto 0) := to_unsigned(7, 8);
+begin
+end architecture;
+";
+
+fn evaluated(intrinsics: Intrinsics) -> (Session, String) {
+    let mut s = Session::default();
+    s.set_intrinsics(intrinsics);
+    s.set_file(SourceId(1), "e.vhd", "work", NUMERIC_CALL);
+    let report = s.eval(false);
+    (s, dump::eval(&report, None))
+}
+
+/// Every session of a process shares the parse and the lowering of each
+/// bundled unit and body it reaches: a session that analyses a design some
+/// session analysed before computes none of them itself, still runs the
+/// queries that take them, and reports the same.
+#[test]
+fn a_second_session_reuses_the_bundled_parses_and_lowerings() {
+    for intrinsics in [Intrinsics::On, Intrinsics::Off] {
+        let (first, first_dump) = evaluated(intrinsics);
+        assert!(first_dump.contains("c = \"00000111\""), "{first_dump}");
+        first.take_bundled_computations();
+        let (second, second_dump) = evaluated(intrinsics);
+        assert_eq!(first_dump, second_dump);
+        let computed = second.take_bundled_computations();
+        assert!(computed.is_empty(), "{intrinsics:?}: {computed:?}");
+        // The queries still run, and take the shared results.
+        let runs = second.take_executions();
+        for query in ["file_units", "lower_unit"] {
+            assert!(runs.get(query).is_some_and(|&n| n > 1), "{query}: {runs:?}");
+        }
+    }
 }

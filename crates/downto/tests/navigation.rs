@@ -38,7 +38,7 @@ fn inputs() -> Vec<Input> {
     paths.sort();
     for path in &paths {
         let text = std::fs::read_to_string(path).unwrap();
-        let mut parts = lsp::fixture_parts(&text);
+        let mut parts = common::edits::fixture_parts(&text);
         // The script of a serve fixture is not VHDL.
         parts.retain(|(name, _, _)| name != "session");
         if parts.is_empty() {

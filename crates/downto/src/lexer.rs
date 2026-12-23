@@ -201,7 +201,12 @@ struct Lexer<'a> {
 
 impl Lexer<'_> {
     fn peek(&self) -> Option<char> {
-        self.source.text[self.pos..].chars().next()
+        // An ASCII byte is a character of its own, read without decoding.
+        match self.source.text.as_bytes().get(self.pos) {
+            Some(&b) if b.is_ascii() => Some(char::from(b)),
+            Some(_) => self.source.text[self.pos..].chars().next(),
+            None => None,
+        }
     }
 
     fn peek_at(&self, n: usize) -> Option<char> {
@@ -487,7 +492,7 @@ impl Lexer<'_> {
         if matches!(self.peek(), Some('"' | '%')) && base_specifier(word).is_some() {
             return self.bit_string(start, self.pos);
         }
-        if word.ends_with('_') || word.contains("__") {
+        if word.ends_with('_') || word.as_bytes().windows(2).any(|w| w == b"__") {
             self.error(
                 start..self.pos,
                 "DT0003",

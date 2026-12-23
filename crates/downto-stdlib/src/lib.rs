@@ -161,6 +161,16 @@ fn decode_latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
 }
 
+/// [`decode_latin1`] of embedded bytes, kept for the life of the process.
+/// ASCII decodes to itself, so ASCII bytes are taken as they are, without
+/// a copy.
+fn decode_latin1_static(bytes: &'static [u8]) -> &'static str {
+    match std::str::from_utf8(bytes) {
+        Ok(text) if bytes.is_ascii() => text,
+        _ => String::leak(decode_latin1(bytes)),
+    }
+}
+
 /// The vendored IEEE packages in the order of [`IEEE_2008_FILES`], with
 /// library `ieee`.
 ///
@@ -178,7 +188,7 @@ pub fn ieee_2008() -> &'static [StdSource] {
                 library: "ieee",
                 name,
                 path: String::leak(format!("vendor/ieee/{name}.vhdl")),
-                text: String::leak(decode_latin1(bytes)),
+                text: decode_latin1_static(bytes),
                 units,
             })
             .collect()
@@ -263,6 +273,15 @@ mod tests {
             assert!(e.path.ends_with(&format!("/{}.vhdl", e.name)));
         }
         assert!(std::ptr::eq(ieee_2008(), embedded));
+    }
+
+    #[test]
+    fn embedded_ascii_is_taken_without_a_copy() {
+        let ascii: &'static [u8] = b"entity e is end;";
+        assert!(std::ptr::eq(decode_latin1_static(ascii).as_bytes(), ascii));
+        let latin1: &'static [u8] = b"-- \xa9\n";
+        assert_eq!(decode_latin1_static(latin1), decode_latin1(latin1));
+        assert_eq!(decode_latin1_static(latin1), "-- \u{a9}\n");
     }
 
     #[test]

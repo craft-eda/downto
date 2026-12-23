@@ -33,6 +33,7 @@
 //! in [`report`].
 pub use data::instantiated_query;
 mod bound;
+mod cycles;
 mod data;
 mod imports;
 mod report;
@@ -42,6 +43,10 @@ mod visible;
 mod walk;
 
 pub(crate) use bound::{default_entity, generate_parameter};
+pub use cycles::{
+    cycle_peers_query, depends_on_itself, named_packages_query, naming_cycles_query,
+    site_depends_on_itself,
+};
 pub use data::{instance_target, unit_id};
 pub use imports::{
     Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,

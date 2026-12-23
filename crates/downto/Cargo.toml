@@ -31,3 +31,11 @@ path = "tests/suite.rs"
 [[test]]
 name = "index"
 path = "tests/index.rs"
+
+# Counts what a process computes for the bundled libraries from a cold
+# start. Every session of a process shares those results, so the counts
+# depend on what other tests of the process analysed before: this one runs
+# in a process of its own.
+[[test]]
+name = "bundled"
+path = "tests/bundled.rs"
