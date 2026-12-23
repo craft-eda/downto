@@ -39,6 +39,8 @@ pub(super) struct Walk<'a> {
     /// What the external names of each instance were bound to, by path,
     /// from the walk before (LRM 8.7).
     pub(super) inputs: FastMap<Arc<str>, Arc<super::external::ExtIn>>,
+    /// The object aliases of signals that library packages declare.
+    pub(super) lib_aliases: Arc<[super::external::LibraryAlias]>,
     /// Every region of the hierarchy by path, for binding external names.
     pub(super) index: super::external::Index,
     root_name: Option<Name>,
@@ -184,6 +186,7 @@ impl<'a> Walk<'a> {
             first_withheld: None,
             first_withheld_path: String::new(),
             inputs: FastMap::default(),
+            lib_aliases: Arc::from(Vec::new()),
             index: super::external::Index::default(),
             root_name: None,
         }
@@ -393,6 +396,12 @@ impl<'a> Walk<'a> {
             if let Some(i) = self.inputs.get(v.path.as_str()) {
                 header.ext = Some(i.clone());
             }
+            // The aliases library packages declare, which any unit may name.
+            if !self.lib_aliases.is_empty() {
+                let mut e = header.ext.as_deref().cloned().unwrap_or_default();
+                e.aliases = self.lib_aliases.clone();
+                header.ext = Some(Arc::new(e));
+            }
             let b: Arc<Block> = elab_block_query(
                 self.db,
                 self.project,
@@ -406,7 +415,13 @@ impl<'a> Walk<'a> {
             } else {
                 None
             };
-            self.index.instance(&v.path, v.key.clone(), b.clone(), root);
+            self.index.instance(
+                &v.path,
+                v.key.clone(),
+                b.clone(),
+                root,
+                vec![v.header.entity, v.header.arch],
+            );
             // An instance whose generic has no value, after an error
             // reported for it, elaborates nothing beneath it: whatever
             // depends on that value would only repeat the error.

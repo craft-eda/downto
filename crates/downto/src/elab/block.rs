@@ -428,6 +428,14 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     let edata = hir::decl_exprs(db, h.entity);
     let mut sigs = super::drivers::Signals::default();
     sigs.types.extend(gtypes);
+    // The object aliases that library packages declare of signals that
+    // external names denote (LRM 6.6.2, 8.7).
+    if let Some(x) = &h.ext {
+        for (k, t, s) in x.aliases.iter() {
+            env.aliases.insert(k.clone(), s.clone());
+            sigs.remote_alias(k.clone(), t.clone(), 0, Some(s.clone()));
+        }
+    }
     for (k, s) in h.ports.iter() {
         slot += 1;
         env.decls.insert(k.clone(), DeclVal::Object(s.clone()));

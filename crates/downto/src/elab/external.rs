@@ -162,6 +162,8 @@ pub struct Incoming {
 pub struct ExtIn {
     pub binds: Vec<(Arc<str>, Arena, ExprId, ExtBind)>,
     pub incoming: Vec<Incoming>,
+    /// The object aliases of signals that library packages declare.
+    pub aliases: Arc<[LibraryAlias]>,
 }
 
 /// One external name of a region, for the dump: its class, pathname and
@@ -381,8 +383,20 @@ pub(super) struct Rec {
 
 impl Rec {
     pub(super) fn new(db: &dyn Db, project: Project, h: &super::block::Header) -> Self {
+        Self::of(db, project, &[h.entity, h.arch], h.ext.clone(), h.nested)
+    }
+
+    /// The record of the units `units`, with what the walk bound their
+    /// names to.
+    fn of(
+        db: &dyn Db,
+        project: Project,
+        units: &[UnitSource],
+        ext: Option<Arc<ExtIn>>,
+        nested: bool,
+    ) -> Self {
         let mut sites = Vec::new();
-        for u in [h.entity, h.arch] {
+        for &u in units {
             let s = external_sites_query(db, project, u);
             if !s.is_empty() {
                 sites.push((u, s));
@@ -398,7 +412,7 @@ impl Rec {
         }
         let mut maps: FastMap<Arc<str>, ExtMap> = FastMap::default();
         let mut by_signal: FastMap<(Arc<str>, Name), Vec<usize>> = FastMap::default();
-        if let Some(input) = &h.ext {
+        if let Some(input) = &ext {
             db.note_steps(
                 "elab external input",
                 input.binds.len() + input.incoming.len(),
@@ -419,12 +433,12 @@ impl Rec {
             maps: maps.into_iter().map(|(k, v)| (k, Rc::new(v))).collect(),
             by_signal,
             site_region,
-            open: vec![
-                (h.entity, hir::ItemTree::ROOT, Arc::from("")),
-                (h.arch, hir::ItemTree::ROOT, Arc::from("")),
-            ],
-            input: h.ext.clone(),
-            nested: h.nested,
+            open: units
+                .iter()
+                .map(|u| (*u, hir::ItemTree::ROOT, Arc::from("")))
+                .collect(),
+            input: ext,
+            nested,
             sites,
             project: Some(project),
             ..Self::default()
@@ -842,6 +856,10 @@ pub(super) struct Inst {
     /// of the statements that lead to it, each within its instance.
     pub(super) key: Vec<u32>,
     pub(super) block: Arc<Block>,
+    /// Its entity and architecture.
+    pub(super) units: Vec<UnitSource>,
+    /// Whether it is a library package, elaborated before the root.
+    pub(super) lib: bool,
 }
 
 /// What a pathname element names within a region.
@@ -921,6 +939,7 @@ impl Index {
         key: Vec<u32>,
         block: Arc<Block>,
         root: Option<Name>,
+        units: Vec<UnitSource>,
     ) {
         let i = self.insts.len();
         if let Some(n) = root {
@@ -947,6 +966,19 @@ impl Index {
             path: Arc::from(path),
             key,
             block,
+            units,
+            lib: false,
+        });
+    }
+
+    /// Index the external names of library package `unit`, at `path`.
+    pub(super) fn library(&mut self, path: Arc<str>, unit: UnitSource, block: Block) {
+        self.insts.push(Inst {
+            path,
+            key: Vec::new(),
+            block: Arc::new(block),
+            units: vec![unit],
+            lib: true,
         });
     }
 
@@ -1048,7 +1080,15 @@ impl Index {
                 };
                 let (ti, oi) = (*ti, *oi);
                 let obj = &self.insts[ti].block.objs[oi];
-                let Some(own) = late(&inst.key, r.tick, r.place, &self.insts[ti].key, obj) else {
+                // A library package is elaborated before the root, so before
+                // every object of the hierarchy.
+                let lib = inst.lib && !self.insts[ti].lib;
+                let own = if lib {
+                    false
+                } else if let Some(own) = late(&inst.key, r.tick, r.place, &self.insts[ti].key, obj)
+                {
+                    own
+                } else {
                     continue;
                 };
                 let how = match &r.alias {
@@ -1059,7 +1099,9 @@ impl Index {
                     None => "the external name is read".to_owned(),
                 };
                 let path = b.target.clone().unwrap_or_else(|| Arc::from("?"));
-                let why = if own {
+                let why = if lib {
+                    "the package is elaborated before the root design entity"
+                } else if own {
                     "the name is in its own declaration"
                 } else {
                     "it is elaborated after this place"
@@ -1292,6 +1334,17 @@ impl Index {
                     )));
                 }
                 (rpath.clone(), 1)
+            }
+            // A library package is declared in no concurrent region, so a
+            // name in it has no innermost concurrent region.
+            PathKind::Relative(_) if self.insts[ii].lib => {
+                return Err(Some((
+                    code::PATH_REGION,
+                    format!(
+                        "the relative pathname {} is in a library package, which is in no concurrent region (LRM 8.7)",
+                        shown(n)
+                    ),
+                )));
             }
             PathKind::Relative(ups) => {
                 let mut r: String = format!("{}{}", self.insts[ii].path, u.rel);
@@ -1695,4 +1748,183 @@ fn view_mismatch(db: &dyn Db, project: Project, view: &Sub, object: &Sub) -> Opt
             "{v} elements where it has {o}: some of its elements have no matching element in the view"
         )
     })
+}
+
+// ---------------------------------------------------------------------
+// Library packages, elaborated before the root (LRM 14.2).
+
+/// The packages of the project, outside the bundled libraries, whose
+/// declarations hold an external name.
+#[salsa::tracked(returns(clone))]
+pub fn external_packages_query(db: &dyn Db, project: Project) -> Arc<[UnitSource]> {
+    let mut out = Vec::new();
+    for &file in project.files(db).iter() {
+        if matches!(file.origin(db), crate::db::Origin::Bundled(_)) {
+            continue;
+        }
+        for s in crate::index::file_units(db, file).units().iter() {
+            let u = UnitSource { file, ast: s.ast };
+            if s.kind == crate::index::UnitKind::Package
+                && crate::eval::arena_externals(db, Arena::Unit(u))
+            {
+                out.push(u);
+            }
+        }
+    }
+    Arc::from(out)
+}
+
+/// The packages that the names of unit `unit` denote declarations of or
+/// select from.
+#[salsa::tracked(returns(clone))]
+pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<[UnitSource]> {
+    let mut arenas = vec![Arena::Unit(unit)];
+    if !matches!(
+        crate::resolve::unit_id(db, unit).map(|i| i.kind),
+        Some(crate::index::UnitKind::Package)
+    ) {
+        arenas.push(Arena::Body(BodyId::Concurrent(unit)));
+    }
+    arenas.extend(hir::bodies(db, unit).iter().map(|b| Arena::Body(*b)));
+    let mut out = crate::base::FastSet::default();
+    let mut add = |u: UnitSource| {
+        if u != unit
+            && matches!(
+                crate::resolve::unit_id(db, u).map(|i| i.kind),
+                Some(crate::index::UnitKind::Package)
+            )
+        {
+            out.insert(u);
+        }
+    };
+    for arena in arenas {
+        let resolved = crate::ty::narrowed(db, project, arena);
+        for x in &resolved.uses {
+            match &x.res {
+                Res::Def(Def::Unit(u)) => add(*u),
+                Res::Def(Def::Decl(k)) => add(k.arena.unit()),
+                _ => {}
+            }
+        }
+    }
+    let mut v: Vec<UnitSource> = out.into_iter().collect();
+    v.sort_by_key(|u| (u.file.id(db), u.ast));
+    Arc::from(v)
+}
+
+/// The packages with external names that the units of the hierarchy use,
+/// directly or through other packages: they are elaborated before the
+/// root (LRM 14.2).
+pub(super) fn library_packages(db: &dyn Db, project: Project, index: &Index) -> Vec<UnitSource> {
+    let candidates = external_packages_query(db, project);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = crate::base::FastSet::default();
+    let mut todo: Vec<UnitSource> = index
+        .insts
+        .iter()
+        .flat_map(|i| i.units.iter().copied())
+        .collect();
+    let mut out = Vec::new();
+    while let Some(u) = todo.pop() {
+        if !seen.insert(u) {
+            continue;
+        }
+        if candidates.contains(&u) {
+            out.push(u);
+        }
+        todo.extend(unit_packages_query(db, project, u).iter().copied());
+    }
+    out.sort_by_key(|u| (u.file.id(db), u.ast));
+    out
+}
+
+/// The path under which the walk binds the names of library package
+/// `unit`.
+pub(super) fn library_path(db: &dyn Db, unit: UnitSource) -> Arc<str> {
+    match crate::resolve::unit_id(db, unit) {
+        Some(id) => Arc::from(format!(
+            "@{}.{}",
+            super::walk::segment(&id.library),
+            super::walk::segment(&id.primary)
+        )),
+        None => Arc::from("@?"),
+    }
+}
+
+/// An object alias, declared in a library package, of a signal an
+/// external name denotes: the alias, the path of the signal, and the
+/// subtype the alias views it with.
+pub type LibraryAlias = (DeclKey, Arc<str>, Sub);
+
+/// The external names of library package `unit`, elaborated before the
+/// root with what the walk bound them to: every name in a declaration is
+/// read then (LRM 14.2), except the name of an object alias, which is
+/// bound for later reads. Also the aliases of signals it declares.
+pub(super) fn library_block(
+    db: &dyn Db,
+    project: Project,
+    unit: UnitSource,
+    input: Option<Arc<ExtIn>>,
+) -> (Block, Vec<LibraryAlias>) {
+    let mut rec = Rec::of(db, project, &[unit], input, false);
+    let mut cxs = crate::eval::Contexts::default();
+    let mut env = crate::eval::Env::default();
+    env.ext = rec.map("");
+    let env = Rc::new(env);
+    let arena = Arena::Unit(unit);
+    let tree = hir::item_tree(db, unit);
+    let data = hir::decl_exprs(db, unit);
+    let (f, a, k) = crate::infer::split(arena);
+    let table = crate::resolve::table_query(db, f, a, k);
+    let mut ev = crate::eval::Ev::elaborating(db, project, arena, env.clone(), &mut cxs);
+    let mut aliases = Vec::new();
+    for e in &tree.region(hir::ItemTree::ROOT).entries {
+        let hir::EntryKind::Decl(d) = e.kind else {
+            continue;
+        };
+        let Some(key) = table.key(d) else {
+            continue;
+        };
+        rec.tick += 1;
+        match (&tree.decl(d).kind, data.decls.get(d.0 as usize)) {
+            (
+                DeclKind::Alias { .. },
+                Some(hir::DeclData::Alias {
+                    subtype, target, ..
+                }),
+            ) => {
+                let view = ev.alias_view(*subtype, *target);
+                rec.drain(&mut ev, "", Role::Bind);
+                rec.alias(&mut ev, &key, *target);
+                if let (Ok(Some(s)), Some(&i)) = (view, rec.aliases.get(&key)) {
+                    let u = &rec.uses[i];
+                    if let Some(t) = rec
+                        .bound("", u.arena, u.expr)
+                        .and_then(|b| b.target.clone())
+                    {
+                        aliases.push((key.clone(), t, s));
+                    }
+                }
+            }
+            (DeclKind::Constant { .. } | DeclKind::Signal(_) | DeclKind::Variable { .. }, _) => {
+                let _ = ev.decl(d);
+                rec.drain(&mut ev, "", Role::Read);
+            }
+            _ => {}
+        }
+    }
+    rec.rest(db, project, &mut cxs, &env, unit, hir::ItemTree::ROOT, "");
+    let block = Block {
+        region: super::block::Region::default(),
+        unknown_generics: 0,
+        roots: Vec::new(),
+        objs: Vec::new(),
+        uses: std::mem::take(&mut rec.uses),
+        reads: std::mem::take(&mut rec.reads),
+        packages: Vec::new(),
+        remote: Vec::new(),
+    };
+    (block, aliases)
 }

@@ -56,7 +56,7 @@ mod show;
 
 pub use block::elab_block_query;
 pub use config::configuration_rejected_query;
-pub use external::external_sites_query;
+pub use external::{external_packages_query, external_sites_query, unit_packages_query};
 pub use process::{process_shape_query, shapes_query};
 
 use crate::base::{Diagnostic, Name, Span};
@@ -336,15 +336,31 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     let mut inputs = Default::default();
     let mut round = 0usize;
     let mut states: crate::base::FastSet<u64> = crate::base::FastSet::default();
+    // The library packages with external names that the hierarchy of the
+    // last walk uses, elaborated before its root.
+    let mut libs: Vec<crate::index::UnitSource> = Vec::new();
     let mut out = loop {
         round += 1;
         let mut walk = walk::Walk::new(db, project, req);
         walk.inputs = std::mem::take(&mut inputs);
+        let mut lib_blocks = Vec::new();
+        let mut aliases = Vec::new();
+        for &p in &libs {
+            let path = external::library_path(db, p);
+            let (b, a) = external::library_block(db, project, p, walk.inputs.get(&path).cloned());
+            aliases.extend(a);
+            lib_blocks.push((path, p, b));
+        }
+        walk.lib_aliases = Arc::from(aliases);
         match &root {
             Root::Entity(entity) => walk.root(*entity)?,
             Root::Configuration(unit) => walk.configuration_root(*unit)?,
         }
-        if !walk.index.any() {
+        for (path, p, b) in lib_blocks {
+            walk.index.library(path, p, b);
+        }
+        let next = external::library_packages(db, project, &walk.index);
+        if !walk.index.any() && next == libs {
             break walk.finish();
         }
         let bound = walk.index.bind(db, project);
@@ -357,7 +373,8 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
             keys.hash(&mut h);
             h.finish()
         };
-        let stable = bound.inputs == walk.inputs;
+        let stable = bound.inputs == walk.inputs && next == libs;
+        libs = next;
         debug_assert!(
             stable || (round <= names + 2 && !states.contains(&state)),
             "the binding of external names reaches no fixed point"
@@ -438,7 +455,11 @@ impl ElabIssue {
                 source: unit.file.id(db),
                 range,
             },
-            format!("{} (in instance {path})", self.message),
+            if path.starts_with('@') {
+                format!("{} (in package {path})", self.message)
+            } else {
+                format!("{} (in instance {path})", self.message)
+            },
         );
         d.severity = self.severity;
         let more = self.more.iter().map(|n| (n.arena, n.at, n.count));
