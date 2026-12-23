@@ -2440,6 +2440,7 @@ impl<'a> Engine<'a> {
                     {
                         self.constraint(c, Some(t.clone()));
                     }
+                    self.keep_external_facts(e);
                     self.leaf(e, t, want)
                 }
                 None => {
@@ -3570,6 +3571,61 @@ impl<'a> Engine<'a> {
         {
             let t = self.mark(si.mark);
             self.constraint(c, t);
+        }
+    }
+}
+
+/// The expressions of constraint `c` that are not within one another.
+pub(crate) fn constraint_exprs(c: &crate::hir::Constraint, out: &mut Vec<ExprId>) {
+    match c {
+        crate::hir::Constraint::Range(r) => out.push(*r),
+        crate::hir::Constraint::Array { index, element } => {
+            out.extend(index.iter().flatten().copied());
+            if let Some(el) = element {
+                constraint_exprs(el, out);
+            }
+        }
+        crate::hir::Constraint::Record(fields) => {
+            for c in fields.iter().filter_map(|(_, c)| c.as_ref()) {
+                constraint_exprs(c, out);
+            }
+        }
+    }
+}
+
+impl Engine<'_> {
+    /// Move the typing of the indices and the constraint of external name
+    /// `e` to [`Inferred::external_facts`].
+    fn keep_external_facts(&mut self, e: ExprId) {
+        let Expr::External { subtype, path, .. } = self.expr(e) else {
+            return;
+        };
+        let mut todo: Vec<ExprId> = path.segments.iter().filter_map(|s| s.index).collect();
+        if let Expr::Subtype(si) = self.expr(subtype)
+            && let Some(c) = &si.constraint
+        {
+            constraint_exprs(c, &mut todo);
+        }
+        while let Some(x) = todo.pop() {
+            let x_expr = self.expr(x);
+            if let Expr::Subtype(si) = &x_expr
+                && let Some(c) = &si.constraint
+            {
+                constraint_exprs(c, &mut todo);
+            }
+            children(&x_expr, &mut todo);
+            let Some(slot) = self.out.facts.get_mut(x.0 as usize) else {
+                continue;
+            };
+            let f = std::mem::replace(slot, Fact::None);
+            if matches!(f, Fact::None) {
+                continue;
+            }
+            let v = &mut self.out.external_facts;
+            match v.binary_search_by_key(&x, |y| y.0) {
+                Ok(i) => v[i].1 = f,
+                Err(i) => v.insert(i, (x, f)),
+            }
         }
     }
 }

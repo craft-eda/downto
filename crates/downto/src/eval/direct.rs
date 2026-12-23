@@ -439,7 +439,7 @@ impl<'a> Ev<'a> {
     }
 
     pub(super) fn fact(&self, e: ExprId) -> Option<&Typed> {
-        match self.cx.infer.facts.get(e.0 as usize) {
+        match self.cx.infer.fact(e) {
             Some(Fact::Typed(t)) => Some(t),
             _ => None,
         }
@@ -455,7 +455,7 @@ impl<'a> Ev<'a> {
     }
 
     pub(super) fn untyped(&self, e: ExprId) -> Stop {
-        match self.cx.infer.facts.get(e.0 as usize) {
+        match self.cx.infer.fact(e) {
             Some(Fact::Error) => Stop::Failed,
             _ => Stop::NotStatic(Why::Typing),
         }
@@ -1386,7 +1386,7 @@ impl<'a> Ev<'a> {
         // The typing and the expression are read through a handle of the
         // context, so neither is copied.
         let cx = self.cx.clone();
-        let Some(Fact::Typed(t)) = cx.infer.facts.get(e.0 as usize) else {
+        let Some(Fact::Typed(t)) = cx.infer.fact(e) else {
             return Err(self.untyped(e));
         };
         let v = self.value(&cx, e, t, hint)?;
