@@ -13,7 +13,7 @@
 -- CHECK-NEXT:   112..113 1 : local
 -- CHECK-NEXT:   121..122 0 : local
 -- CHECK-NEXT:   type word_array : subtype none
--- CHECK-NEXT:   subtype hw : subtype unknown
+-- CHECK-NEXT:   subtype hw : subtype global
 -- CHECK-NEXT:   262..263 0 : local
 -- CHECK-NEXT:   282..283 n : none
 -- CHECK-NEXT:   298..307 hw'length : global

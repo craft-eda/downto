@@ -14,12 +14,12 @@
 -- CHECK-NEXT:   108..109 1 : local
 -- CHECK-NEXT:   117..118 0 : local
 -- CHECK-NEXT:   type la : subtype none
--- CHECK-NEXT:   subtype e : subtype unknown
--- CHECK-NEXT:   type arr : subtype unknown
+-- CHECK-NEXT:   subtype e : subtype global
+-- CHECK-NEXT:   type arr : subtype global
 -- CHECK-NEXT:   218..224 0 to 3 : local
 -- CHECK-NEXT:   218..219 0 : local
 -- CHECK-NEXT:   223..224 3 : local
--- CHECK-NEXT:   type rec : subtype unknown
+-- CHECK-NEXT:   type rec : subtype global
 -- CHECK-NEXT:   constant c_arr : global subtype local
 -- CHECK-NEXT:   308..318 arr'length : global
 -- CHECK-NEXT:   constant c_rec : unknown subtype local
