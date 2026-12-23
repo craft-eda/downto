@@ -20,7 +20,7 @@ Consequences:
 - Sums, conjunctions, disjunctions, short-circuited conjunctions and concatenations of 100,000 operands have their values on a stack of 2 MiB (`long_operator_chains_have_their_values`), as do expressions nested in 63 parentheses with an operator of each precedence at each level (`expressions_nested_to_the_limit_have_their_values`). One existing expectation changes: the 3,000-operand sum of `long_expressions_type_on_a_small_stack` is typed instead of deferred.
 - Evaluation of 6,000 package bodies whose functions call the next three, read through deferred constants, runs on a stack of 2 MiB with executions linear in the packages (`package_bodies_read_through_calls_evaluate_on_a_small_stack`).
 - The evaluation report no longer renders the per-expression lines of typing, which held the source text of every expression and so grew with the square of a chain's length; no command printed them.
-- Instructions retired, release build, `xtask bench-child corpus`, before → after: `types` 17,034 M → 16,331 M (−4.1 %), `eval` 19,563 M → 18,893 M (−3.4 %), `elab` 33,697 M → 31,108 M (−7.7 %).
+- Instructions retired, release build, `xtask bench-child corpus`, before → after: `types` 17,199 M → 16,429 M (−4.5 %), `eval` 19,622 M → 18,895 M (−3.7 %), `elab` 33,767 M → 31,224 M (−7.5 %).
 - Chains of user-defined operators are typed iteratively but evaluated by calls, one native frame per operator. The preparation of arenas follows names and called subprograms only; a read it does not foresee evaluates its arena in place, as before.
 
 This record supersedes no decision.
