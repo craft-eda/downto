@@ -183,9 +183,12 @@ impl Engine<'_> {
             {
                 return Some(true);
             }
+            // A subtype without a mark is the base type, and the base type
+            // of an array type is unbounded, even of one a constrained
+            // array definition declares (LRM 5.3.2.1).
             let Some(k) = s.mark.clone() else {
                 return match self.def(&s.base)?.kind {
-                    TypeKind::Array { constrained, .. } => Some(constrained),
+                    TypeKind::Array { .. } => Some(false),
                     _ => Some(true),
                 };
             };

@@ -7,7 +7,7 @@
 //! The walk follows the marks a subtype names, at most `MARKS` of them,
 //! and reads declarations through a lookup the caller gives, so that the
 //! type stage can use it on the declarations it is typing.
-use super::model::{AliasTy, ConstraintShape, DeclTy, Subtype, Ty, TypeKind};
+use super::model::{AliasTy, ConstraintShape, DeclTy, Subtype, Ty, TypeDef, TypeKind};
 use crate::resolve::DeclKey;
 
 /// How many marks a walk follows: more than any chain of subtypes of
@@ -96,7 +96,8 @@ pub fn constrains_field(
 }
 
 /// Walk `s` and the marks it names to the type definition, noting each
-/// constraint on the way, outermost first.
+/// constraint on the way, outermost first. A subtype without a mark is the
+/// base type itself, whose definition is [`base_kind`] of the declared one.
 fn walk(
     s: &Subtype,
     of_key: &mut dyn FnMut(&DeclKey) -> DeclTy,
@@ -109,7 +110,7 @@ fn walk(
         let Some(k) = mark.take() else {
             return match base {
                 Ty::Decl(k) => match of_key(&k) {
-                    DeclTy::Type(def) => Some(def.kind),
+                    DeclTy::Type(def) => Some(base_kind(def.kind, of_key)),
                     _ => None,
                 },
                 _ => None,
@@ -126,6 +127,121 @@ fn walk(
         }
     }
     None
+}
+
+/// The definition of the type of `s`, read through the marks it names:
+/// that of its base type where `s` denotes the base type itself, as
+/// [`base_kind`] gives it.
+pub fn definition(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) -> Option<TypeKind> {
+    walk(s, of_key, |_| {})
+}
+
+/// The definition of the base type of a type declared as `kind`. A type
+/// declaration whose array or record definition writes a constrained
+/// composite element declares a subtype of an anonymous type, whose
+/// element subtypes are the base types of those elements, and whose array
+/// definition is unbounded even where the declared one is constrained (LRM
+/// 5.3.2.1, 5.3.3).
+fn base_kind(kind: TypeKind, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) -> TypeKind {
+    let mut base_of = |s: Subtype| -> Subtype {
+        if composite(&s.base, of_key) {
+            Subtype::of(s.base)
+        } else {
+            s
+        }
+    };
+    match kind {
+        TypeKind::Array {
+            indices, element, ..
+        } => TypeKind::Array {
+            indices: indices
+                .into_iter()
+                .map(|i| super::model::Index {
+                    unbounded: true,
+                    ..i
+                })
+                .collect(),
+            element: base_of(element),
+            constrained: false,
+        },
+        TypeKind::Record { fields } => TypeKind::Record {
+            fields: fields.into_iter().map(|(n, s)| (n, base_of(s))).collect(),
+        },
+        k => k,
+    }
+}
+
+/// Whether `t` is an array or record type.
+fn composite(t: &Ty, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) -> bool {
+    match t {
+        Ty::Decl(k) => matches!(
+            of_key(k),
+            DeclTy::Type(TypeDef {
+                kind: TypeKind::Array { .. } | TypeKind::Record { .. },
+                ..
+            })
+        ),
+        _ => false,
+    }
+}
+
+/// How many element and record element subtypes [`unconstrained`] reads
+/// before it gives up and answers that the subtype is unconstrained.
+const ELEMENTS: usize = 4096;
+
+/// Whether the subtype `s` is unconstrained, or no composite subtype at
+/// all: no constraint it or a subtype it names writes gives an index range
+/// or constrains an element, its type is no constrained array type, and
+/// each element subtype of its type that is composite is unconstrained
+/// again, at every depth and in every record element (LRM 5.1). A
+/// constraint written by an attribute (`X'SUBTYPE`) is a constraint. An
+/// access type is no composite type. Where a mark does not resolve, or
+/// the types nest past what is read, the answer is true.
+pub fn unconstrained(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) -> bool {
+    fn gives(c: &ConstraintShape) -> bool {
+        match c {
+            ConstraintShape::Array {
+                indices: None,
+                element,
+            } => element.as_deref().is_some_and(gives),
+            ConstraintShape::Record(list) => list.iter().any(|(_, c)| gives(c)),
+            _ => true,
+        }
+    }
+    let mut todo = vec![s.clone()];
+    let mut seen: crate::base::FastSet<Subtype> = crate::base::FastSet::default();
+    let mut read = 0;
+    while let Some(s) = todo.pop() {
+        read += 1;
+        if read > ELEMENTS {
+            return true;
+        }
+        if !composite(&s.base, of_key) {
+            continue;
+        }
+        let mut given = false;
+        let kind = walk(&s, of_key, |c| given |= c.as_ref().is_some_and(gives));
+        match kind {
+            _ if given => return false,
+            Some(TypeKind::Array {
+                constrained: true, ..
+            }) => return false,
+            Some(TypeKind::Array { element, .. }) => {
+                if seen.insert(element.clone()) {
+                    todo.push(element);
+                }
+            }
+            Some(TypeKind::Record { fields }) => {
+                for (_, f) in fields {
+                    if seen.insert(f.clone()) {
+                        todo.push(f);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 /// `element` with the constraints `imposed` (outermost first) imposed on

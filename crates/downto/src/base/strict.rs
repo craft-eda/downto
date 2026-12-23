@@ -68,6 +68,10 @@ pub const PROCESS_EARLY_EXTERNAL: &str = "DT0911";
 /// An external constant name, or an alias of one, where a static or
 /// globally static expression is required.
 pub const EXTERNAL_STATIC: &str = "DT0912";
+/// An array or record constraint imposed on a type mark whose subtype is
+/// already constrained, counted as forming a static subtype where a static
+/// expression, range or subtype is required.
+pub const SECOND_STEP_STATIC: &str = "DT0913";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -147,6 +151,12 @@ pub const TABLE: &[Deviation] = &[
         code: EXTERNAL_STATIC,
         name: "external-name-as-static",
         clause: "9.4.3; 6.5.2, 7.4, 8.7, 11.8, 16.2.4",
+        default: None,
+    },
+    Deviation {
+        code: SECOND_STEP_STATIC,
+        name: "constraint-on-constrained-mark-static",
+        clause: "5.1, 9.4.2, 9.4.3",
         default: None,
     },
 ];
