@@ -21,7 +21,7 @@
 -- CHECK-NEXT: t.vhd:230..269: warning[DT0467]: :top:u declares no object missing (LRM 8.7); the name is evaluated only during simulation (in instance :top)
 -- CHECK-NEXT: t.vhd:499..532: warning[DT0467]: :top:u declares no object nothere (LRM 8.7); the name is evaluated only during simulation (in instance :top)
 -- CHECK-NEXT: t.vhd:562..595: warning[DT0467]: the external name is of class constant, but s at :top:u:s is a signal (LRM 8.7); the name is evaluated only during simulation (in instance :top)
--- CHECK-NEXT: t.vhd:625..658: warning[DT0467]: v at :top is no block, generate statement or instance; the pathname .top.v.c names no region (LRM 8.7); the name is evaluated only during simulation (in instance :top)
+-- CHECK-NEXT: t.vhd:625..658: warning[DT0467]: v at :top is no block, generate statement, instance or package; the pathname .top.v.c names no region (LRM 8.7); the name is evaluated only during simulation (in instance :top)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity leaf is

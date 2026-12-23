@@ -222,6 +222,7 @@ pub struct Block {
     pub objs: Vec<super::external::Obj>,
     pub uses: Vec<super::external::ExtUse>,
     pub reads: Vec<super::external::ExtRead>,
+    pub packages: Vec<(std::sync::Arc<str>, Name)>,
     pub remote: Vec<super::external::Remote>,
 }
 
@@ -631,6 +632,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         objs: std::mem::take(&mut el.ext.objs),
         uses: std::mem::take(&mut el.ext.uses),
         reads: std::mem::take(&mut el.ext.reads),
+        packages: std::mem::take(&mut el.ext.packages),
         remote: std::mem::take(&mut el.ext.remote),
     }
 }
@@ -1198,6 +1200,19 @@ fn declarations(
             tick: rec.tick,
             place: 0,
         });
+        // A package or package instance declared in a concurrent region is
+        // a pathname element whose objects an external name may denote
+        // (LRM 8.7); they are elaborated with it.
+        if matches!(
+            decl.kind,
+            DeclKind::Package { generic: false } | DeclKind::PackageInstance
+        ) {
+            let region = match decl.kind {
+                DeclKind::Package { .. } => decl.region.map(|r| (unit, r)),
+                _ => None,
+            };
+            rec.package(ev, rel, key, region);
+        }
         rec.tick += 1;
         match (&decl.kind, &v) {
             (DeclKind::Signal(_), DeclVal::Object(s)) => {

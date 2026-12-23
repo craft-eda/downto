@@ -30,8 +30,8 @@
 -- CHECK-NEXT:     external constant @work.p.k : integer -> @work.p.k
 -- CHECK-NEXT: t.vhd:354..381: error[DT0459]: the pathname ^.^.here goes up past the root of the design hierarchy (LRM 8.7) (in instance :top)
 -- CHECK-NEXT: t.vhd:405..434: error[DT0459]: the absolute pathname .other.u.s does not start with the root design entity top (LRM 8.7) (in instance :top)
--- CHECK-NEXT: t.vhd:458..485: error[DT0459]: v at :top is no block, generate statement or instance; the pathname .top.v.s names no region (LRM 8.7) (in instance :top)
--- CHECK-NEXT: t.vhd:515..545: error[DT0459]: here at :top is no block, generate statement or instance; the pathname .top.here.s names no region (LRM 8.7) (in instance :top)
+-- CHECK-NEXT: t.vhd:458..485: error[DT0459]: v at :top is no block, generate statement, instance or package; the pathname .top.v.s names no region (LRM 8.7) (in instance :top)
+-- CHECK-NEXT: t.vhd:515..545: error[DT0459]: here at :top is no block, generate statement, instance or package; the pathname .top.here.s names no region (LRM 8.7) (in instance :top)
 -- CHECK-NEXT: t.vhd:577..607: error[DT0460]: u at :top is not a for generate statement, so its pathname element takes no index (LRM 8.7) (in instance :top)
 -- CHECK-NEXT: t.vhd:635..665: error[DT0460]: top names the root design entity, which takes no index (LRM 8.7) (in instance :top)
 -- CHECK-NEXT: t.vhd:696..724: error[DT0459]: component instance cg at :top is bound to no design entity, so the pathname .top.cg.s names no region (LRM 8.7) (in instance :top)

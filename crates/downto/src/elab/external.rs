@@ -269,6 +269,32 @@ fn header_exprs(db: &dyn Db, u: UnitSource) -> crate::base::FastSet<ExprId> {
     out
 }
 
+/// Whether `r` is a concurrent region (LRM 8.7): the unit, a block, the
+/// block of a generate statement, or a package declared immediately within
+/// a concurrent region.
+fn concurrent(tree: &hir::ItemTree, r: RegionId) -> bool {
+    let mut r = r;
+    for _ in 0..4096 {
+        let Some(data) = tree.regions.get(r.0 as usize) else {
+            return false;
+        };
+        match data.owner {
+            Owner::Unit(_)
+            | Owner::Block { .. }
+            | Owner::ForGenerate { .. }
+            | Owner::Alternative { .. } => return true,
+            Owner::Decl(d) if matches!(tree.decl(d).kind, DeclKind::Package { generic: false }) => {
+                let Some(p) = data.parent else {
+                    return false;
+                };
+                r = p;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// The innermost concurrent region around `region` of `arena`, in the
 /// item tree of the unit.
 fn concurrent_region(db: &dyn Db, arena: Arena, region: RegionId) -> Option<RegionId> {
@@ -281,17 +307,10 @@ fn concurrent_region(db: &dyn Db, arena: Arena, region: RegionId) -> Option<Regi
                 let tree = hir::item_tree(db, u);
                 let mut r = region;
                 for _ in 0..4096 {
-                    let data = tree.regions.get(r.0 as usize)?;
-                    if matches!(
-                        data.owner,
-                        Owner::Unit(_)
-                            | Owner::Block { .. }
-                            | Owner::ForGenerate { .. }
-                            | Owner::Alternative { .. }
-                    ) {
+                    if concurrent(&tree, r) {
                         return Some(r);
                     }
-                    r = data.parent?;
+                    r = tree.regions.get(r.0 as usize)?.parent?;
                 }
                 return None;
             }
@@ -348,6 +367,9 @@ pub(super) struct Rec {
     pub(super) aliases: FastMap<DeclKey, usize>,
     /// The name last noted of each expression.
     last: FastMap<(Arena, ExprId), usize>,
+    /// The packages and package instances declared in each region, by
+    /// region and name.
+    pub(super) packages: Vec<(Arc<str>, Name)>,
     /// The reads of the names during elaboration, each once per place.
     pub(super) reads: Vec<ExtRead>,
     read_seen: crate::base::FastSet<(usize, Arena, crate::eval::Loc)>,
@@ -495,6 +517,105 @@ impl Rec {
         }
     }
 
+    /// Note the package or package instance `key` declared in region
+    /// `rel` at the current place, with the constants, signals and shared
+    /// variables it declares (LRM 8.7).
+    pub(super) fn package(
+        &mut self,
+        ev: &mut crate::eval::Ev<'_>,
+        rel: &str,
+        key: &DeclKey,
+        region: Option<(UnitSource, RegionId)>,
+    ) {
+        let Some(project) = self.project else {
+            return;
+        };
+        let db = ev.db();
+        let prel: Arc<str> = Arc::from(format!("{rel}:{}", super::walk::segment(&key.name)));
+        self.packages.push((Arc::from(rel), key.name.clone()));
+        let exports = crate::resolve::exports_query(
+            db,
+            project,
+            crate::resolve::Container::Decl(key.clone()),
+        );
+        // Its objects, in the order of their declarations, each with a place
+        // of its own (LRM 14.4.1).
+        let mut objs = Vec::new();
+        for (name, defs) in &exports.names {
+            let [Def::Decl(k)] = defs.as_slice() else {
+                continue;
+            };
+            let class = match crate::infer::decl_denotes(db, project, k) {
+                crate::infer::Denotes::Object(o) => match o.class {
+                    crate::infer::ObjClass::Signal => Class::Signal,
+                    crate::infer::ObjClass::Constant => Class::Constant,
+                    crate::infer::ObjClass::Variable => Class::Variable(true),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let base = k.uninstantiated();
+            let (f, a, kk) = crate::infer::split(base.arena);
+            let order = crate::resolve::table_query(db, f, a, kk)
+                .find(&base)
+                .map_or(u32::MAX, |d| d.0);
+            objs.push((order, name.clone(), k.clone(), class));
+        }
+        objs.sort_by_key(|o| o.0);
+        if let Some((u, r)) = region {
+            self.open.push((u, r, prel.clone()));
+        }
+        // The bindings of the names of the package.
+        let saved = ev.env_rc();
+        let inner = self.map(&prel);
+        if let (Some(m), Some(env)) = (&inner, &saved) {
+            let mut e = crate::eval::Env::inside(env.clone());
+            e.ext = Some(m.clone());
+            ev.set_env(Rc::new(e));
+        }
+        for (j, (_, name, k, class)) in objs.into_iter().enumerate() {
+            let place = u32::try_from(j + 1).unwrap_or(u32::MAX);
+            ev.place = place;
+            let v = ev.decl_value(&k);
+            ev.place = 0;
+            self.drain(ev, &prel, Role::Read);
+            let (sub, value) = match v {
+                crate::eval::DeclVal::Constant(c) => (None, Some(c)),
+                crate::eval::DeclVal::Object(Ok(s)) => (Some(s), None),
+                _ => (None, None),
+            };
+            self.objs.push(Obj {
+                rel: prel.clone(),
+                name,
+                class,
+                key: k,
+                sub,
+                value,
+                tick: self.tick,
+                place,
+            });
+        }
+        if let (Some(_), Some(env)) = (inner, saved) {
+            ev.set_env(env);
+        }
+        // The names of the package that its objects do not read.
+        if let Some((u, r)) = region {
+            let sites = self
+                .sites
+                .iter()
+                .find(|(x, _)| *x == u)
+                .map(|(_, s)| s.clone())
+                .unwrap_or_default();
+            let arena = ev.arena();
+            for s in sites.iter().filter(|s| s.region == r && s.arena == arena) {
+                if !self.seen.contains_key(&(prel.clone(), s.arena, s.expr)) {
+                    self.note(ev, &prel, s.arena, s.expr, Role::Runtime, 0);
+                }
+            }
+            self.open.pop();
+        }
+    }
+
     /// Note a read of name `i` by the name at `at` of `arena`, at the
     /// current place, through `alias` if given.
     fn read(
@@ -595,16 +716,23 @@ impl Rec {
         }
     }
 
-    /// The external names of region `rel`, for the dump.
+    /// The external names of region `rel`, and of the packages it
+    /// declares, for the dump.
     pub(super) fn lines(
         &self,
         db: &dyn Db,
         show: &super::show::Show<'_>,
         rel: &str,
     ) -> Vec<ExtLine> {
+        let packages: Vec<String> = self
+            .packages
+            .iter()
+            .filter(|(p, _)| &**p == rel)
+            .map(|(p, n)| format!("{p}:{}", super::walk::segment(n)))
+            .collect();
         self.uses
             .iter()
-            .filter(|u| &*u.rel == rel)
+            .filter(|u| &*u.rel == rel || packages.iter().any(|p| **p == *u.rel))
             .filter_map(|u| {
                 let (class, path, _) = external_of(db, u.arena, u.expr)?;
                 Some(ExtLine {
@@ -615,7 +743,7 @@ impl Rec {
                         .as_ref()
                         .map_or_else(|_| "?".to_owned(), |s| show.sub(s)),
                     target: self
-                        .bound(rel, u.arena, u.expr)
+                        .bound(&u.rel, u.arena, u.expr)
                         .and_then(|b| b.target.clone()),
                 })
             })
@@ -804,6 +932,16 @@ impl Index {
             let r = self.regions.entry(rpath).or_default();
             r.inst = i;
             r.objs.entry(obj.name.clone()).or_insert(o);
+        }
+        for (parent, label) in &block.packages {
+            let p: Arc<str> = Arc::from(format!("{path}{parent}:{}", super::walk::segment(label)));
+            self.regions.entry(p.clone()).or_default().inst = i;
+            let r = self
+                .regions
+                .entry(Arc::from(format!("{path}{parent}")))
+                .or_default();
+            r.inst = i;
+            r.children.insert(label.clone(), Kid::Region(p));
         }
         self.insts.push(Inst {
             path: Arc::from(path),
@@ -1186,7 +1324,7 @@ impl Index {
                 return Err(Some((
                     code::PATH_REGION,
                     format!(
-                        "{} at {} is no block, generate statement or instance; the pathname {} names no region (LRM 8.7)",
+                        "{} at {} is no block, generate statement, instance or package; the pathname {} names no region (LRM 8.7)",
                         super::walk::segment(label),
                         region,
                         shown(n)

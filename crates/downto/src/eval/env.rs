@@ -603,6 +603,11 @@ impl Ev<'_> {
         self.replace_env(Some(env));
     }
 
+    /// The environment of the instance being elaborated.
+    pub(crate) fn env_rc(&self) -> Option<Rc<Env>> {
+        self.env.clone()
+    }
+
     /// A discrete range as a scalar subtype of the type of its bounds, as a
     /// generate parameter specification gives it (LRM 11.8, 14.5.3).
     pub(crate) fn discrete_range(&mut self, e: ExprId) -> R<super::subtype::Scalar> {
@@ -646,6 +651,11 @@ impl Ev<'_> {
     /// The expression `e` of the evaluator's arena.
     pub(crate) fn expr_of(&self, e: ExprId) -> Expr {
         self.expr(e)
+    }
+
+    /// The value of declaration `k` in the environment.
+    pub(crate) fn decl_value(&mut self, k: &DeclKey) -> DeclVal {
+        self.decl_val(k)
     }
 
     /// The declaration name `e` of the evaluator's arena denotes, if any.
