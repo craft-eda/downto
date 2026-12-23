@@ -11,7 +11,10 @@
 //! instance what its names were bound to as part of its header: the value
 //! of each external constant, the object of each signal or variable, and
 //! the drivers that processes elsewhere have on its signals through
-//! external names. The walk is repeated until no header changes.
+//! external names. A name whose object is in its own instance or below it
+//! is read within the query as elaboration reaches the object, and the
+//! walk gives each instance the values the instances before it have in the
+//! same walk. The walk is repeated until no header changes.
 use super::block::Block;
 use super::{ElabIssue, code};
 use crate::base::Name;
@@ -164,6 +167,10 @@ pub struct ExtIn {
     pub incoming: Vec<Incoming>,
     /// The object aliases of signals that library packages declare.
     pub aliases: Arc<[LibraryAlias]>,
+    /// What the walk gives each instance below this one that an external
+    /// name of this one reaches through, by its path from this one: what a
+    /// read of such a name during elaboration elaborates it with.
+    pub below: Vec<(Arc<str>, Arc<ExtIn>)>,
 }
 
 /// One external name of a region, for the dump: its class, pathname and
@@ -339,16 +346,171 @@ pub(super) fn external_of(
     }
 }
 
+/// What an external name bound to object `obj` reads of it: the value of a
+/// constant, or the subtype of another object.
+pub(super) fn what_of(obj: &Obj) -> ExtWhat {
+    let Some(sub) = obj
+        .sub
+        .clone()
+        .or_else(|| obj.value.clone().and_then(|v| v.ok()).map(|c| c.sub))
+    else {
+        // A constant whose value is not known, after a fault reported for
+        // it.
+        return ExtWhat::None(Stop::Failed);
+    };
+    match (obj.class, &obj.value) {
+        (Class::Constant, Some(Ok(c))) => ExtWhat::Constant(c.clone()),
+        (Class::Constant, Some(Err(s))) => ExtWhat::None(*s),
+        _ => ExtWhat::Object {
+            sub,
+            key: obj.key.clone(),
+        },
+    }
+}
+
+/// The objects one query has elaborated so far, and the headers of the
+/// instances it has elaborated, so that an external name of the instance
+/// bound to an object of it or of an instance below it reads that object in
+/// the order of elaboration (LRM 14.2) within the one query: the value then
+/// flows down a chain of such names in one walk.
+#[derive(Debug)]
+pub(super) struct LocalState {
+    project: Project,
+    policy: super::ArchDefault,
+    limit: usize,
+    input: Arc<ExtIn>,
+    own: std::cell::RefCell<FastMap<(Arc<str>, Name), ExtWhat>>,
+    children: std::cell::RefCell<FastMap<Arc<str>, super::block::Header>>,
+}
+
+impl LocalState {
+    /// The state of a query whose names `input` binds, when one of them
+    /// reads an object of the instance or of one below it.
+    pub(super) fn new(
+        project: Project,
+        policy: super::ArchDefault,
+        limit: usize,
+        input: Option<&Arc<ExtIn>>,
+    ) -> Option<Rc<Self>> {
+        let input = input?;
+        if !input.binds.iter().any(|b| b.3.local.is_some()) {
+            return None;
+        }
+        Some(Rc::new(Self {
+            project,
+            policy,
+            limit,
+            input: input.clone(),
+            own: Default::default(),
+            children: Default::default(),
+        }))
+    }
+
+    /// `header` as the walk elaborates it below an instance whose input is
+    /// `above`, at `rel` from it.
+    fn header(
+        &self,
+        mut header: super::block::Header,
+        above: &ExtIn,
+        rel: &str,
+    ) -> super::block::Header {
+        let below = above
+            .below
+            .binary_search_by(|(p, _)| (**p).cmp(rel))
+            .ok()
+            .map(|i| above.below[i].1.clone());
+        header.ext = below;
+        if !self.input.aliases.is_empty() {
+            let mut e = header.ext.as_deref().cloned().unwrap_or_default();
+            e.aliases = self.input.aliases.clone();
+            header.ext = Some(Arc::new(e));
+        }
+        header
+    }
+}
+
+impl crate::eval::LocalObjects for LocalState {
+    fn object(&self, db: &dyn Db, local: &crate::eval::Local) -> Option<ExtWhat> {
+        let Some((first, rest)) = local.hops.split_first() else {
+            return self
+                .own
+                .borrow()
+                .get(&(local.rel.clone(), local.name.clone()))
+                .cloned();
+        };
+        let raw = self.children.borrow().get(first)?.clone();
+        let mut header = self.header(raw, &self.input, first);
+        let mut hops = rest.iter();
+        let block = loop {
+            let above = header.ext.clone().unwrap_or_default();
+            let block =
+                super::block::elab_block_query(db, self.project, header, self.policy, self.limit);
+            let Some(hop) = hops.next() else {
+                break block;
+            };
+            let raw = child_header(&block.region, hop)?.clone();
+            header = self.header(raw, &above, hop);
+        };
+        block
+            .objs
+            .iter()
+            .find(|o| o.rel == local.rel && o.name == local.name)
+            .map(what_of)
+    }
+}
+
+/// The header of the instance at `rel` within `region`, a path relative to
+/// the block of the region.
+fn child_header<'r>(
+    region: &'r super::block::Region,
+    rel: &str,
+) -> Option<&'r super::block::Header> {
+    use super::block::ChildKind;
+    for c in &region.children {
+        let cpath = format!(":{}", super::walk::segment(&c.label));
+        let Some(after) = rel.strip_prefix(cpath.as_str()) else {
+            continue;
+        };
+        match &c.kind {
+            ChildKind::Instance { header, .. } if after.is_empty() => return Some(header),
+            ChildKind::Block(inner) if after.starts_with(':') => {
+                return child_header(inner, after);
+            }
+            ChildKind::Generate { blocks, .. } => {
+                for g in blocks {
+                    let gpath = match &g.index {
+                        Some(i) => format!("({i})"),
+                        None => String::new(),
+                    };
+                    if let Some(inner) = after.strip_prefix(gpath.as_str())
+                        && inner.starts_with(':')
+                    {
+                        return child_header(&g.region, inner);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The external names an instance's query meets and the objects its
 /// regions declare, while it elaborates.
 #[derive(Default)]
 pub(super) struct Rec {
     /// What the walk bound the names of the instance to.
     pub(super) input: Option<Arc<ExtIn>>,
+    /// The objects elaborated so far, for the names of the instance that
+    /// read objects of it or of instances below it.
+    pub(super) local: Option<Rc<LocalState>>,
     /// The bindings of the names of each region.
     maps: FastMap<Arc<str>, Rc<ExtMap>>,
     /// The drivers from other instances on each signal, by region and name.
     by_signal: FastMap<(Arc<str>, Name), Vec<usize>>,
+    /// Whether the project has an external name anywhere: without one,
+    /// no object is recorded and no alias watched.
+    pub(super) on: bool,
     pub(super) tick: u32,
     pub(super) objs: Vec<Obj>,
     pub(super) uses: Vec<ExtUse>,
@@ -438,8 +600,31 @@ impl Rec {
             input: ext,
             nested,
             sites,
+            on: *crate::eval::project_externals_query(db, project),
             project: Some(project),
             ..Self::default()
+        }
+    }
+
+    /// Record object `o` as elaborated.
+    pub(super) fn object(&mut self, o: Obj) {
+        if !self.on {
+            return;
+        }
+        if let Some(l) = &self.local {
+            l.own
+                .borrow_mut()
+                .insert((o.rel.clone(), o.name.clone()), what_of(&o));
+        }
+        self.objs.push(o);
+    }
+
+    /// Record the header of the instance at `rel` as elaborated.
+    pub(super) fn child(&mut self, rel: &str, header: &super::block::Header) {
+        if let Some(l) = &self.local {
+            l.children
+                .borrow_mut()
+                .insert(Arc::from(rel), header.clone());
         }
     }
 
@@ -456,6 +641,9 @@ impl Rec {
 
     /// The drivers other instances have on signal `name` of region `rel`.
     pub(super) fn incoming(&self, rel: &str, name: &Name) -> Vec<Incoming> {
+        if self.by_signal.is_empty() {
+            return Vec::new();
+        }
         match (
             &self.input,
             self.by_signal.get(&(Arc::from(rel), name.clone())),
@@ -505,6 +693,9 @@ impl Rec {
     /// or an alias of one, or a part of such an alias: its reads during
     /// elaboration are then reads of that external name (LRM 6.6.2, 14.2).
     pub(super) fn alias(&mut self, ev: &mut crate::eval::Ev<'_>, key: &DeclKey, target: ExprId) {
+        if !self.on {
+            return;
+        }
         let arena = ev.arena();
         let mut e = target;
         let mut name = None;
@@ -622,7 +813,7 @@ impl Rec {
                 crate::eval::DeclVal::Object(Ok(s)) => (Some(s), None),
                 _ => (None, None),
             };
-            self.objs.push(Obj {
+            self.object(Obj {
                 rel: prel.clone(),
                 name,
                 class,
@@ -931,6 +1122,9 @@ pub(super) struct Index {
     pub(super) insts: Vec<Inst>,
     regions: FastMap<Arc<str>, Reg>,
     root: Option<(Name, Arc<str>)>,
+    /// Whether the project has no external name, so that nothing is
+    /// indexed.
+    pub(super) off: bool,
 }
 
 /// The outcome of binding every external name of the hierarchy.
@@ -940,6 +1134,10 @@ pub(super) struct Bound {
     pub(super) issues: Vec<(String, ElabIssue)>,
 }
 
+/// An instance below another that a name reaches through: its path from
+/// that one, and its own path.
+type Edge = (Arc<str>, Arc<str>);
+
 /// Where a name was bound.
 struct Target {
     inst: usize,
@@ -948,6 +1146,14 @@ struct Target {
 }
 
 impl Index {
+    /// An empty index; with `off`, one that indexes nothing.
+    pub(super) fn new(off: bool) -> Self {
+        Self {
+            off,
+            ..Self::default()
+        }
+    }
+
     /// Index instance `block` at `path`, whose regions' children the walk
     /// adds with [`Index::kid`].
     pub(super) fn instance(
@@ -958,6 +1164,9 @@ impl Index {
         root: Option<Name>,
         units: Vec<UnitSource>,
     ) {
+        if self.off {
+            return;
+        }
         let i = self.insts.len();
         if let Some(n) = root {
             self.root = Some((n, Arc::from(path)));
@@ -1051,6 +1260,9 @@ impl Index {
 
     /// Note what `label` names in the region at `path`.
     pub(super) fn kid(&mut self, path: &str, label: &Name, kid: Kid) {
+        if self.off {
+            return;
+        }
         let inst = self.insts.len().saturating_sub(1);
         let r = self.regions.entry(Arc::from(path)).or_default();
         if r.children.is_empty() && r.objs.is_empty() {
@@ -1062,11 +1274,17 @@ impl Index {
     /// Note that the statements of the instance at `path` were not
     /// elaborated.
     pub(super) fn gone(&mut self, path: &str) {
+        if self.off {
+            return;
+        }
         self.regions.entry(Arc::from(path)).or_default().gone = true;
     }
 
     /// Note a block region at `path`.
     pub(super) fn region(&mut self, path: &str) {
+        if self.off {
+            return;
+        }
         let inst = self.insts.len().saturating_sub(1);
         self.regions.entry(Arc::from(path)).or_default().inst = inst;
     }
@@ -1081,6 +1299,7 @@ impl Index {
         let mut out = Bound::default();
         let points = self.library_points(db, project);
         let mut ins: FastMap<Arc<str>, ExtIn> = FastMap::default();
+        let mut edges: FastMap<Arc<str>, Vec<Edge>> = FastMap::default();
         for (ii, inst) in self.insts.iter().enumerate() {
             let mut binds: Vec<(ExtBind, Option<(usize, usize)>)> =
                 Vec::with_capacity(inst.block.uses.len());
@@ -1115,6 +1334,8 @@ impl Index {
                             ExtBind {
                                 target: None,
                                 what: ExtWhat::None(Stop::Failed),
+                                local: None,
+                                late: false,
                             },
                             None,
                         )
@@ -1123,6 +1344,8 @@ impl Index {
                         ExtBind {
                             target: None,
                             what: ExtWhat::None(Stop::Failed),
+                            local: None,
+                            late: false,
                         },
                         None,
                     ),
@@ -1135,6 +1358,10 @@ impl Index {
                     i.severity = Severity::Warning;
                     i.code = code::VIEW_LONGER;
                     out.issues.push((inst.path.to_string(), i));
+                }
+                let mut bind = bind;
+                if let Some((ti, oi)) = at {
+                    bind.local = self.local(ii, ti, oi).map(Arc::new);
                 }
                 binds.push((bind, at));
             }
@@ -1187,6 +1414,7 @@ impl Index {
                 let (code, message) = match r.kind {
                     ReadKind::Elab => {
                         b.what = ExtWhat::None(Stop::Failed);
+                        b.late = true;
                         (
                             code::NOT_YET_ELABORATED,
                             format!(
@@ -1216,6 +1444,16 @@ impl Index {
                     },
                 ));
             }
+            // The instances below this one that its names reach through.
+            for (b, _) in &binds {
+                let Some(l) = &b.local else { continue };
+                let mut p = inst.path.clone();
+                for h in &l.hops {
+                    let c: Arc<str> = Arc::from(format!("{p}{h}"));
+                    edges.entry(p).or_default().push((h.clone(), c.clone()));
+                    p = c;
+                }
+            }
             if !binds.is_empty() {
                 let entry = ins.entry(inst.path.clone()).or_default();
                 for (u, (bind, _)) in inst.block.uses.iter().zip(binds) {
@@ -1228,6 +1466,21 @@ impl Index {
                 };
                 let (ti, obj) = t;
                 let o = &self.insts[ti].block.objs[obj];
+                // The process as the messages of the instance of the signal
+                // name its own sources: by its label within that instance,
+                // by the path from it below it, else by its full path.
+                let there = &self.insts[ti].path;
+                let who = if inst.path == *there {
+                    format!("{} {}", r.who.0, r.who.1)
+                } else if let Some(below) = inst
+                    .path
+                    .strip_prefix(&**there)
+                    .and_then(|p| p.strip_prefix(':'))
+                {
+                    format!("{} {} of instance {below}", r.who.0, r.who.1)
+                } else {
+                    format!("{} {} of instance {}", r.who.0, r.who.1, inst.path)
+                };
                 ins.entry(self.insts[ti].path.clone())
                     .or_default()
                     .incoming
@@ -1236,20 +1489,107 @@ impl Index {
                         name: o.name.clone(),
                         lo: r.lo,
                         hi: r.hi,
-                        who: format!("{} {} of instance {}", r.who.0, r.who.1, inst.path),
+                        who,
                         at: r.at,
                     });
             }
         }
-        for (k, mut v) in ins {
+        // Each instance after those below it, so that what it gives the
+        // instances below it is what the walk gives them.
+        let mut keys: Vec<Arc<str>> = ins.keys().chain(edges.keys()).cloned().collect();
+        keys.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        keys.dedup();
+        for k in keys {
+            let mut below: Vec<(Arc<str>, Arc<ExtIn>)> = edges
+                .get(&k)
+                .into_iter()
+                .flatten()
+                .filter_map(|(rel, c)| Some((rel.clone(), out.inputs.get(c)?.clone())))
+                .collect();
+            below.sort_by(|a, b| a.0.cmp(&b.0));
+            below.dedup_by(|a, b| a.0 == b.0);
+            let v = ins.remove(&k);
+            if v.is_none() && below.is_empty() {
+                continue;
+            }
+            let mut v = v.unwrap_or_default();
             v.binds.sort_by(|a, b| (&a.0, a.2.0).cmp(&(&b.0, b.2.0)));
             v.incoming.sort_by(|a, b| {
                 (&a.rel, &a.name, a.lo, &a.who).cmp(&(&b.rel, &b.name, b.lo, &b.who))
             });
+            v.below = below;
             out.inputs.insert(k, Arc::new(v));
         }
         out.issues.sort_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+
+    /// Object `oi` of instance `ti` as instance `ii` reaches it, when `ti`
+    /// is `ii` or below it: the instances between them, then the object.
+    fn local(&self, ii: usize, ti: usize, oi: usize) -> Option<crate::eval::Local> {
+        let reader = &self.insts[ii];
+        let target = &self.insts[ti];
+        let obj = &target.block.objs[oi];
+        let local = |hops| crate::eval::Local {
+            hops,
+            rel: obj.rel.clone(),
+            name: obj.name.clone(),
+        };
+        if ti == ii {
+            return Some(local(Vec::new()));
+        }
+        let below = target
+            .path
+            .strip_prefix(&*reader.path)
+            .is_some_and(|r| r.starts_with(':'));
+        if !below {
+            return None;
+        }
+        // Each instance on the way down, by its path from the one above.
+        let mut hops = Vec::new();
+        let mut from = reader.path.len();
+        let path = &*target.path;
+        let mut cuts: Vec<usize> = path[from + 1..]
+            .match_indices(':')
+            .map(|(i, _)| from + 1 + i)
+            .collect();
+        cuts.push(path.len());
+        for cut in cuts {
+            let prefix = &path[..cut];
+            let is_instance = self
+                .regions
+                .get(prefix)
+                .is_some_and(|r| &*self.insts[r.inst].path == prefix);
+            if is_instance {
+                hops.push(Arc::from(&path[from..cut]));
+                from = cut;
+            }
+        }
+        (from == path.len()).then(|| local(hops))
+    }
+
+    /// `input` with each name bound to an object of an instance indexed
+    /// already reading that object as binding would: in the order of
+    /// elaboration, the instances before one are indexed before it, so its
+    /// names read the values of this walk rather than those of the last.
+    pub(super) fn refresh(&self, input: &Arc<ExtIn>) -> Option<Arc<ExtIn>> {
+        let mut out: Option<ExtIn> = None;
+        for (j, (_, _, _, b)) in input.binds.iter().enumerate() {
+            let Some(t) = &b.target else { continue };
+            // A read before its object has no value (LRM 14.2); a library
+            // package is indexed after the walk.
+            if b.late {
+                continue;
+            }
+            let Some((ti, oi)) = self.target_of(t) else {
+                continue;
+            };
+            let w = what_of(&self.insts[ti].block.objs[oi]);
+            if w != b.what {
+                out.get_or_insert_with(|| (**input).clone()).binds[j].3.what = w;
+            }
+        }
+        out.map(Arc::new)
     }
 
     /// The instance and object at the object path `target`.
@@ -1320,6 +1660,8 @@ impl Index {
                 ExtBind {
                     target: Some(t.path),
                     what: ExtWhat::None(Stop::Failed),
+                    local: None,
+                    late: false,
                 },
                 late,
             ));
@@ -1363,6 +1705,8 @@ impl Index {
             ExtBind {
                 target: Some(t.path),
                 what,
+                local: None,
+                late: false,
             },
             late,
         ))
@@ -1683,6 +2027,8 @@ impl Index {
         Ok(ExtBind {
             target: Some(target),
             what,
+            local: None,
+            late: false,
         })
     }
 
@@ -1837,6 +2183,9 @@ fn view_mismatch(db: &dyn Db, project: Project, view: &Sub, object: &Sub) -> Opt
 #[salsa::tracked(returns(clone))]
 pub fn external_packages_query(db: &dyn Db, project: Project) -> Arc<[UnitSource]> {
     let mut out = Vec::new();
+    if !*crate::eval::project_externals_query(db, project) {
+        return Arc::from(out);
+    }
     for &file in project.files(db).iter() {
         if matches!(file.origin(db), crate::db::Origin::Bundled(_)) {
             continue;
@@ -1853,18 +2202,54 @@ pub fn external_packages_query(db: &dyn Db, project: Project) -> Arc<[UnitSource
     Arc::from(out)
 }
 
+/// The package body of each package of the project outside the bundled
+/// libraries.
+#[salsa::tracked(returns(clone))]
+pub fn package_bodies_query(db: &dyn Db, project: Project) -> Arc<FastMap<UnitSource, UnitSource>> {
+    let mut packages: FastMap<(Name, Name), UnitSource> = FastMap::default();
+    let mut bodies = Vec::new();
+    for &file in project.files(db).iter() {
+        if matches!(file.origin(db), crate::db::Origin::Bundled(_)) {
+            continue;
+        }
+        for s in crate::index::file_units(db, file).units().iter() {
+            let u = UnitSource { file, ast: s.ast };
+            let Some(id) = crate::resolve::unit_id(db, u) else {
+                continue;
+            };
+            match id.kind {
+                crate::index::UnitKind::Package => {
+                    packages.insert((id.library.clone(), id.primary.clone()), u);
+                }
+                crate::index::UnitKind::PackageBody => {
+                    bodies.push(((id.library.clone(), id.primary.clone()), u));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = FastMap::default();
+    for (k, b) in bodies {
+        if let Some(&p) = packages.get(&k) {
+            out.insert(p, b);
+        }
+    }
+    Arc::new(out)
+}
+
 /// The packages that the names of unit `unit` denote declarations of or
-/// select from.
+/// select from, in any of its bodies; for a package, also those of its
+/// package body, which is elaborated with it (LRM 14.2).
 #[salsa::tracked(returns(clone))]
 pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<[UnitSource]> {
-    let mut arenas = vec![Arena::Unit(unit)];
-    if !matches!(
+    let mut arenas = crate::eval::unit_arenas(db, unit);
+    if matches!(
         crate::resolve::unit_id(db, unit).map(|i| i.kind),
         Some(crate::index::UnitKind::Package)
-    ) {
-        arenas.push(Arena::Body(BodyId::Concurrent(unit)));
+    ) && let Some(&b) = package_bodies_query(db, project).get(&unit)
+    {
+        arenas.extend(crate::eval::unit_arenas(db, b));
     }
-    arenas.extend(hir::bodies(db, unit).iter().map(|b| Arena::Body(*b)));
     let mut out = crate::base::FastSet::default();
     let mut add = |u: UnitSource| {
         if u != unit

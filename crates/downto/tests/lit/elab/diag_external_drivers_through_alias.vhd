@@ -12,7 +12,7 @@
 -- CHECK-NEXT:     drives s
 -- CHECK-NEXT:   p2: process
 -- CHECK-NEXT:     drives :top:as1
--- CHECK-NEXT: t.vhd:143..146: error[DT0458]: signal s is not resolved and has 3 sources: process p2 of instance :top, port q of instance u and process p1 (LRM 6.4.2.3) (in instance :top)
+-- CHECK-NEXT: t.vhd:143..146: error[DT0458]: signal s is not resolved and has 3 sources: process p2, port q of instance u and process p1 (LRM 6.4.2.3) (in instance :top)
 -- CHECK-NEXT: t.vhd:266..339: note: a source
 -- CHECK-NEXT: t.vhd:210..211: note: a source
 -- CHECK-NEXT: t.vhd:216..263: note: a source

@@ -44,7 +44,8 @@ pub use value::Value;
 
 pub(crate) use direct::{Ev, arena_names_query, generated_processes_query};
 pub(crate) use env::{
-    Contexts, Env, ExtBind, ExtMap, ExtWhat, GenChoice, fill, needs_instance, waits_for_object,
+    Contexts, Env, ExtBind, ExtMap, ExtWhat, GenChoice, Local, LocalObjects, fill, needs_instance,
+    waits_for_object,
 };
 pub(crate) use instance::{instance_info_query, instance_issues, instance_values_query, same_ty};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
@@ -365,11 +366,11 @@ pub fn arena_externals(db: &dyn Db, arena: Arena) -> bool {
     *arena_externals_query(db, file, ast, key)
 }
 
-/// Whether evaluating the declarations of `arena` may read an external
-/// name: the arena holds one, or another arena of the project does, whose
-/// subprograms the arena may call.
-pub fn reaches_externals(db: &dyn Db, project: Project, arena: Arena) -> bool {
-    arena_externals(db, arena) || *project_externals_query(db, project)
+/// Whether evaluating the declarations of an arena may read an external
+/// name: some arena of the project holds one, the arena itself or another
+/// whose subprograms it may call. The bundled libraries hold none.
+pub fn reaches_externals(db: &dyn Db, project: Project, _arena: Arena) -> bool {
+    *project_externals_query(db, project)
 }
 
 /// Whether any arena of the project outside the bundled libraries holds an
@@ -377,7 +378,10 @@ pub fn reaches_externals(db: &dyn Db, project: Project, arena: Arena) -> bool {
 #[salsa::tracked]
 pub fn project_externals_query(db: &dyn Db, project: Project) -> bool {
     project.files(db).iter().any(|&file| {
+        // An external name starts with `<<`: a file without the two
+        // characters holds none, and its expressions are not scanned.
         !matches!(file.origin(db), crate::db::Origin::Bundled(_))
+            && file.text(db).contains("<<")
             && crate::index::file_units(db, file).units().iter().any(|s| {
                 let u = crate::index::UnitSource { file, ast: s.ast };
                 unit_arenas(db, u)

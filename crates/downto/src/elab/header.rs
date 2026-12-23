@@ -624,10 +624,12 @@ pub(super) fn elaborate(
         ev.bind_instance(k.clone(), DeclVal::Constant(value.clone()));
         out_generics.push((k.clone(), Generic::Value(value)));
     }
-    // Ports, in the environment of every generic (LRM 14.3.4, 14.3.5).
+    // Ports, in the environment of every generic (LRM 14.3.4, 14.3.5). Every
+    // port is elaborated before any port association (14.3.1), so the
+    // associations have one place after that of the ports.
     let mut out_ports = Vec::with_capacity(ports.len());
-    for (j, ((d, k), slot)) in ports.iter().zip(&pslots).enumerate() {
-        set_place(ev, &mut actuals, generics.len() + 1 + j);
+    set_place(ev, &mut actuals, generics.len() + 2);
+    for ((d, k), slot) in ports.iter().zip(&pslots) {
         let decl = tree.decl(*d);
         let mode = match decl.kind {
             DeclKind::InterfaceObject { mode, .. } => mode,
@@ -658,6 +660,7 @@ pub(super) fn elaborate(
                 ..
             },
         ) = (slot, &mut actuals)
+            && *crate::eval::project_externals_query(db, project)
         {
             for a in map.iter() {
                 let (Some(f), Actual::Expr(x) | Actual::Inertial(x)) = (a.formal, &a.actual) else {

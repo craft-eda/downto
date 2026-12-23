@@ -37,6 +37,28 @@ pub(crate) struct Env {
     /// What elaboration bound the external names of this block, and of
     /// the blocks around it, to (LRM 8.7), by arena and expression.
     pub(crate) ext: Option<Rc<ExtMap>>,
+    /// The objects of the instance, and of the instances below it, that
+    /// elaboration has reached so far: an external name bound to one of
+    /// them reads it here, in the order of elaboration (LRM 14.2).
+    pub(crate) local: Option<Rc<dyn LocalObjects>>,
+}
+
+/// The objects of an instance and of those below it, as elaboration
+/// reaches them.
+pub(crate) trait LocalObjects: std::fmt::Debug {
+    /// What the object `local` names is bound to, once it is elaborated.
+    fn object(&self, db: &dyn Db, local: &Local) -> Option<ExtWhat>;
+}
+
+/// An object of the instance being elaborated or of an instance below it:
+/// the instances to descend through, each by its path relative to the one
+/// before, from the instance being elaborated, then the region of the
+/// object in the last and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Local {
+    pub hops: Vec<std::sync::Arc<str>>,
+    pub rel: std::sync::Arc<str>,
+    pub name: crate::base::Name,
 }
 
 /// What elaboration bound one external name to in the design hierarchy
@@ -65,6 +87,12 @@ pub(crate) struct ExtBind {
     /// The path of the object, `:root:label:name`.
     pub target: Option<std::sync::Arc<str>>,
     pub what: ExtWhat,
+    /// The object, when it is in the instance that reads it or below it:
+    /// read there as elaboration reaches it.
+    pub local: Option<std::sync::Arc<Local>>,
+    /// Whether a read of the name during elaboration comes before its
+    /// object (LRM 14.2), so that it has no value.
+    pub late: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -87,6 +115,17 @@ impl Env {
         Self {
             parent: Some(parent),
             ..Self::default()
+        }
+    }
+
+    /// The objects elaboration has reached, here or in an enclosing block.
+    pub(crate) fn local_objects(&self) -> Option<&Rc<dyn LocalObjects>> {
+        let mut env = self;
+        loop {
+            if let Some(l) = &env.local {
+                return Some(l);
+            }
+            env = env.parent.as_deref()?;
         }
     }
 
@@ -200,6 +239,8 @@ pub(crate) struct Contexts {
     cxs: FastMap<Arena, Rc<Cx>>,
     /// The aliases of external names elaboration watches the reads of.
     pub(crate) watch: Rc<std::cell::RefCell<crate::base::FastSet<DeclKey>>>,
+    /// Whether the project has an external name, once asked.
+    externals: Option<bool>,
 }
 
 impl Contexts {
@@ -228,7 +269,9 @@ impl<'a> Ev<'a> {
         // Static evaluation stops at an external name as at any object; in
         // an arena that has one, such a declaration is evaluated again with
         // the names bound.
-        let external = super::reaches_externals(db, project, arena);
+        let external = *contexts
+            .externals
+            .get_or_insert_with(|| super::reaches_externals(db, project, arena));
         let slots = (0..n)
             .map(|i| match values.decls.get(i) {
                 Some(v) if external && waits_for_object(v) => Slot::Todo,
@@ -238,7 +281,9 @@ impl<'a> Ev<'a> {
             .collect();
         let mut ev = Self::with_cx(db, project, cx, Own::Lazy(slots));
         ev.shared = Some(values);
-        ev.watch = Some(contexts.watch.clone());
+        if external {
+            ev.watch = Some(contexts.watch.clone());
+        }
         ev.replace_env(Some(env));
         ev
     }
@@ -299,7 +344,18 @@ impl<'a> Ev<'a> {
         if self.externals.last() != Some(&met) {
             self.externals.push(met);
         }
-        self.env.as_ref()?.external(arena, e).cloned()
+        let env = self.env.as_ref()?;
+        let mut b = env.external(arena, e).cloned()?;
+        // An object elaborated already in this instance or below it is
+        // read as elaboration left it; a read before it has no value.
+        if !b.late
+            && let Some(l) = &b.local
+            && let Some(objects) = env.local_objects()
+            && let Some(w) = objects.object(self.db, l)
+        {
+            b.what = w;
+        }
+        Some(b)
     }
 
     /// The subtype the object alias `key` views its object with, if it is

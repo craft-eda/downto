@@ -361,6 +361,11 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     let mut env = Env::default();
     let mut rec = super::external::Rec::new(db, project, h);
     env.ext = rec.map("");
+    rec.local = super::external::LocalState::new(project, policy, limit, h.ext.as_ref());
+    env.local = rec
+        .local
+        .clone()
+        .map(|l| l as Rc<dyn crate::eval::LocalObjects>);
     // The names of the root's header, read where its generics and ports
     // are elaborated, each at its own place (LRM 14.2, 14.3).
     if !h.met.is_empty() {
@@ -419,22 +424,24 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         if fact.as_deref().is_none_or(|f| f == UNKNOWN) {
             unknown_generics += 1;
         }
-        rec.objs.push(super::external::Obj {
-            rel: Arc::from(""),
-            name: k.name.clone(),
-            class: match g {
-                Generic::Value(_) => super::external::Class::Constant,
-                _ => super::external::Class::Other("a generic that is no constant"),
-            },
-            key: k.clone(),
-            sub: None,
-            value: match g {
-                Generic::Value(v) => Some(v.clone()),
-                _ => None,
-            },
-            tick: slot,
-            place: 0,
-        });
+        if rec.on {
+            rec.object(super::external::Obj {
+                rel: Arc::from(""),
+                name: k.name.clone(),
+                class: match g {
+                    Generic::Value(_) => super::external::Class::Constant,
+                    _ => super::external::Class::Other("a generic that is no constant"),
+                },
+                key: k.clone(),
+                sub: None,
+                value: match g {
+                    Generic::Value(v) => Some(v.clone()),
+                    _ => None,
+                },
+                tick: slot,
+                place: 0,
+            });
+        }
         items.push(Item {
             kind: ItemKind::Generic,
             name: k.name.clone(),
@@ -454,8 +461,10 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
             sigs.remote_alias(k.clone(), t.clone(), 0, Some(s.clone()));
         }
     }
+    // Every port is elaborated before any port association (LRM 14.3.1,
+    // 14.3.4), so all have one place, after the generics.
+    slot += 1;
     for (k, s) in h.ports.iter() {
-        slot += 1;
         env.decls.insert(k.clone(), DeclVal::Object(s.clone()));
         let at = etable
             .find(k)
@@ -465,16 +474,18 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
             });
         let id = sigs.declare("", k.clone(), s.as_ref().ok().cloned(), true, at);
         sigs.incoming(id, rec.incoming("", &k.name));
-        rec.objs.push(super::external::Obj {
-            rel: Arc::from(""),
-            name: k.name.clone(),
-            class: super::external::Class::Signal,
-            key: k.clone(),
-            sub: s.as_ref().ok().cloned(),
-            value: None,
-            tick: slot,
-            place: 0,
-        });
+        if rec.on {
+            rec.object(super::external::Obj {
+                rel: Arc::from(""),
+                name: k.name.clone(),
+                class: super::external::Class::Signal,
+                key: k.clone(),
+                sub: s.as_ref().ok().cloned(),
+                value: None,
+                tick: slot,
+                place: 0,
+            });
+        }
         let mode = etable
             .find(k)
             .map(|d| match etree.decl(d).kind {
@@ -749,7 +760,7 @@ fn process<'a>(
         let anew = statics.decls.iter().any(generated);
         // The initial values of variables are evaluated where they may read
         // an external name or an alias of one.
-        let external = crate::eval::reaches_externals(db, project, arena) || ev.watching();
+        let external = cx.ext.on || ev.watching();
         // Reads in the declarative part of a process (LRM 14.5.5).
         cx.ext.kind = super::external::ReadKind::Process;
         if anew {
@@ -1177,11 +1188,15 @@ fn declarations(
                     added.signals.aliases.push((key.clone(), p));
                 }
             }
-            rec.drain(ev, rel, super::external::Role::Bind);
-            rec.alias(ev, key, *target);
+            if rec.on {
+                rec.drain(ev, rel, super::external::Role::Bind);
+                rec.alias(ev, key, *target);
+            }
             // An alias of an external constant, or of an alias of one, has
             // its value (6.6.2); static evaluation left it to elaboration.
-            if matches!(stat, None | Some(DeclVal::None)) && crate::eval::arena_externals(db, arena)
+            if rec.on
+                && matches!(stat, None | Some(DeclVal::None))
+                && crate::eval::arena_externals(db, arena)
             {
                 ev.forget(&[d]);
                 if let DeclVal::Constant(Ok(c)) = ev.decl(d) {
@@ -1189,32 +1204,33 @@ fn declarations(
                 }
                 rec.drain(ev, rel, super::external::Role::Bind);
             }
-            let class = match crate::infer::decl_denotes(db, project, key) {
-                crate::infer::Denotes::Object(o) => match o.class {
-                    crate::infer::ObjClass::Signal => super::external::Class::Signal,
-                    crate::infer::ObjClass::Constant => super::external::Class::Constant,
-                    crate::infer::ObjClass::Variable => super::external::Class::Variable(true),
+            if rec.on {
+                let class = match crate::infer::decl_denotes(db, project, key) {
+                    crate::infer::Denotes::Object(o) => match o.class {
+                        crate::infer::ObjClass::Signal => super::external::Class::Signal,
+                        crate::infer::ObjClass::Constant => super::external::Class::Constant,
+                        crate::infer::ObjClass::Variable => super::external::Class::Variable(true),
+                        _ => super::external::Class::Other("an alias"),
+                    },
                     _ => super::external::Class::Other("an alias"),
-                },
-                _ => super::external::Class::Other("an alias"),
-            };
-            rec.objs.push(super::external::Obj {
-                rel: std::sync::Arc::from(rel),
-                name: key.name.clone(),
-                class,
-                key: key.clone(),
-                sub: ev.env_alias(key),
-                value: None,
-                tick: rec.tick,
-                place: 0,
-            });
+                };
+                rec.object(super::external::Obj {
+                    rel: std::sync::Arc::from(rel),
+                    name: key.name.clone(),
+                    class,
+                    key: key.clone(),
+                    sub: ev.env_alias(key),
+                    value: None,
+                    tick: rec.tick,
+                    place: 0,
+                });
+            }
             rec.tick += 1;
             continue;
         }
         // A declaration static evaluation left to an object may read an
         // external name, which elaboration binds (LRM 8.7).
-        let external = stat.is_some_and(crate::eval::waits_for_object)
-            && crate::eval::reaches_externals(db, project, arena);
+        let external = stat.is_some_and(crate::eval::waits_for_object) && rec.on;
         let again = generated || stat.is_some_and(needs_instance) || external;
         let v = if again {
             let v = ev.decl(d);
@@ -1227,6 +1243,7 @@ fn declarations(
         // (LRM 14.3.3, 14.4.2.9); evaluation of the instance itself does not follow
         // the hierarchy, so their external names are noted here.
         if decl.kind == DeclKind::PackageInstance
+            && rec.on
             && crate::eval::arena_externals(db, arena)
             && let Some(DeclData::Package {
                 generic_map: Some(map),
@@ -1246,7 +1263,7 @@ fn declarations(
                 init: Some(init), ..
             }),
         ) = (&decl.kind, &v, data.decls.get(d.0 as usize))
-            && (again || crate::eval::reaches_externals(db, project, arena))
+            && (again || rec.on)
         {
             // The initial value must belong to the subtype (LRM 14.4.2.5
             // b); static evaluation checked it when the subtype did not
@@ -1263,22 +1280,24 @@ fn declarations(
             }
         }
         rec.drain(ev, rel, super::external::Role::Read);
-        rec.objs.push(super::external::Obj {
-            rel: std::sync::Arc::from(rel),
-            name: key.name.clone(),
-            class: super::external::class_of(&decl.kind),
-            key: key.clone(),
-            sub: match &v {
-                DeclVal::Object(Ok(s)) => Some(s.clone()),
-                _ => None,
-            },
-            value: match &v {
-                DeclVal::Constant(c) => Some(c.clone()),
-                _ => None,
-            },
-            tick: rec.tick,
-            place: 0,
-        });
+        if rec.on {
+            rec.object(super::external::Obj {
+                rel: std::sync::Arc::from(rel),
+                name: key.name.clone(),
+                class: super::external::class_of(&decl.kind),
+                key: key.clone(),
+                sub: match &v {
+                    DeclVal::Object(Ok(s)) => Some(s.clone()),
+                    _ => None,
+                },
+                value: match &v {
+                    DeclVal::Constant(c) => Some(c.clone()),
+                    _ => None,
+                },
+                tick: rec.tick,
+                place: 0,
+            });
+        }
         // A package or package instance declared in a concurrent region is
         // a pathname element whose objects an external name may denote
         // (LRM 8.7); they are elaborated with it.
@@ -1528,8 +1547,14 @@ impl<'a> Elab<'a> {
                 });
                 continue;
             }
-            let child_rel = format!("{}:{}", self.rel, super::walk::segment(&label));
-            self.header_rel = Some(child_rel.clone());
+            // The path of the instance, the region of the external names of its
+            // header (LRM 8.7), when the project has any.
+            let child_rel = if self.ext.on {
+                format!("{}:{}", self.rel, super::walk::segment(&label))
+            } else {
+                String::new()
+            };
+            self.header_rel = self.ext.on.then(|| child_rel.clone());
             let (kind, at) = match &st.kind {
                 StmtKind::Instance {
                     unit: InstantiatedUnit::Entity { name, architecture },
@@ -1631,15 +1656,24 @@ impl<'a> Elab<'a> {
                 }
                 _ => Vec::new(),
             };
-            let rel = self.rel.clone();
-            self.ext
-                .drain(&mut self.uev, &rel, super::external::Role::Read);
-            self.ext
-                .drain(&mut self.cev, &rel, super::external::Role::Read);
+            if self.ext.on {
+                let rel = self.rel.clone();
+                self.ext
+                    .drain(&mut self.uev, &rel, super::external::Role::Read);
+                self.ext
+                    .drain(&mut self.cev, &rel, super::external::Role::Read);
+            }
             self.bound_ports = None;
             self.local_sizes = None;
             self.header_rel = None;
-            let externals = self.ext.lines(self.db, &self.show, &child_rel);
+            let externals = if self.ext.on {
+                if let ChildKind::Instance { header, .. } = &kind {
+                    self.ext.child(&child_rel, header);
+                }
+                self.ext.lines(self.db, &self.show, &child_rel)
+            } else {
+                Vec::new()
+            };
             out.children.push(Child {
                 label,
                 kind,
@@ -2007,6 +2041,11 @@ impl<'a> Elab<'a> {
         if let Some(r) = &header_rel {
             henv.ext = self.ext.map(r);
         }
+        henv.local = self
+            .ext
+            .local
+            .clone()
+            .map(|l| l as Rc<dyn crate::eval::LocalObjects>);
         let mut ev = Ev::elaborating(
             self.db,
             self.project,
@@ -2160,20 +2199,24 @@ impl<'a> Elab<'a> {
                 if let Ok(c) = &v {
                     debug_assert!(!c.value.holds_object(), "a kept generic holds an object");
                 }
-                self.ext.objs.push(super::external::Obj {
-                    rel: Arc::from(self.rel.as_str()),
-                    name: k.name.clone(),
-                    class: super::external::Class::Constant,
-                    key: k.clone(),
-                    sub: None,
-                    value: Some(v.clone()),
-                    tick: self.ext.tick,
-                    place: slot,
-                });
+                if self.ext.on {
+                    self.ext.object(super::external::Obj {
+                        rel: Arc::from(self.rel.as_str()),
+                        name: k.name.clone(),
+                        class: super::external::Class::Constant,
+                        key: k.clone(),
+                        sub: None,
+                        value: Some(v.clone()),
+                        tick: self.ext.tick,
+                        place: slot,
+                    });
+                }
                 env.decls.insert(k.clone(), DeclVal::Constant(v));
             }
+            // Every port is elaborated before any port association (LRM
+            // 14.3.1, 14.3.4), so all have one place, after the generics.
+            slot += 1;
             for (k, s) in &h.ports {
-                slot += 1;
                 let mode = self
                     .table
                     .find(k)
@@ -2211,16 +2254,18 @@ impl<'a> Elab<'a> {
                 }
                 let from = self.ext.incoming(&rel, &k.name);
                 self.sigs.incoming(id, from);
-                self.ext.objs.push(super::external::Obj {
-                    rel: Arc::from(rel.as_str()),
-                    name: k.name.clone(),
-                    class: super::external::Class::Signal,
-                    key: k.clone(),
-                    sub: s.as_ref().ok().cloned(),
-                    value: None,
-                    tick: self.ext.tick,
-                    place: slot,
-                });
+                if self.ext.on {
+                    self.ext.object(super::external::Obj {
+                        rel: Arc::from(rel.as_str()),
+                        name: k.name.clone(),
+                        class: super::external::Class::Signal,
+                        key: k.clone(),
+                        sub: s.as_ref().ok().cloned(),
+                        value: None,
+                        tick: self.ext.tick,
+                        place: slot,
+                    });
+                }
                 env.decls.insert(k.clone(), DeclVal::Object(s.clone()));
             }
             self.put_env(Rc::new(env));

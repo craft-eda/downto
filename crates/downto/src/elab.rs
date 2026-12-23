@@ -56,7 +56,9 @@ mod show;
 
 pub use block::elab_block_query;
 pub use config::configuration_rejected_query;
-pub use external::{external_packages_query, external_sites_query, unit_packages_query};
+pub use external::{
+    external_packages_query, external_sites_query, package_bodies_query, unit_packages_query,
+};
 pub use process::{process_shape_query, shapes_query};
 
 use crate::base::{Diagnostic, Name, Span};
@@ -327,9 +329,14 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     // The walks reach a fixed point. A read of an object not yet
     // elaborated gets no value (LRM 14.2), so each value read flows from an
     // object to a place after it in the order of elaboration, and what is
-    // before a place depends on nothing after it. After walk `n`, every
-    // place whose values depend on a chain of fewer than `n` external names
-    // has its final values, and a chain is no longer than the names of the
+    // before a place depends on nothing after it. A query reads the objects
+    // of its own instance and of those below it as it elaborates them, and
+    // the walk, which visits the instances in the order of elaboration,
+    // gives each instance the values the instances before it have in this
+    // walk: a chain of names settles within one walk, and a walk is
+    // repeated only for a name met or bound for the first time, or a value
+    // that changes the hierarchy. Each repetition settles at least one more
+    // link of any chain, and a chain is no longer than the names of the
     // hierarchy: the walks stop after at most that many and two more. The
     // bound is checked all the same, and so is a repeated state, which the
     // argument excludes.

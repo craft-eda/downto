@@ -187,7 +187,7 @@ impl<'a> Walk<'a> {
             first_withheld_path: String::new(),
             inputs: FastMap::default(),
             lib_aliases: Arc::from(Vec::new()),
-            index: super::external::Index::default(),
+            index: super::external::Index::new(!*crate::eval::project_externals_query(db, project)),
             root_name: None,
         }
     }
@@ -407,7 +407,17 @@ impl<'a> Walk<'a> {
             self.shared.clear();
             let mut header = v.header.clone();
             if let Some(i) = self.inputs.get(v.path.as_str()) {
-                header.ext = Some(i.clone());
+                // A value an instance visited before this one settled in
+                // this walk reaches this one in this walk.
+                let i = match self.index.refresh(i) {
+                    Some(fresh) => {
+                        self.inputs
+                            .insert(Arc::from(v.path.as_str()), fresh.clone());
+                        fresh
+                    }
+                    None => i.clone(),
+                };
+                header.ext = Some(i);
             }
             // The aliases library packages declare, which any unit may name.
             if !self.lib_aliases.is_empty() {
@@ -605,8 +615,15 @@ impl<'a> Walk<'a> {
                         &c.label,
                         super::external::Kid::Region(Arc::from(cpath.as_str())),
                     );
-                    let mut key = inst.key.to_vec();
-                    key.push(c.tick);
+                    // The place of the instance in the order of elaboration, for
+                    // binding external names.
+                    let key = if self.index.off {
+                        Vec::new()
+                    } else {
+                        let mut key = inst.key.to_vec();
+                        key.push(c.tick);
+                        key
+                    };
                     let unit = format!(
                         "{}.{}({})",
                         segment(library),
@@ -684,11 +701,13 @@ impl<'a> Walk<'a> {
                             Some(i) => format!("{label}({i})"),
                             None => label.clone(),
                         };
-                        match g.value {
-                            Some(v) => {
-                                fors.insert(v, Arc::<str>::from(gpath.as_str()));
+                        if !self.index.off {
+                            match g.value {
+                                Some(v) => {
+                                    fors.insert(v, Arc::<str>::from(gpath.as_str()));
+                                }
+                                None => alt = Some(Arc::<str>::from(gpath.as_str())),
                             }
-                            None => alt = Some(Arc::<str>::from(gpath.as_str())),
                         }
                         self.index.region(&gpath);
                         if !self.admit(carena, c.at, "generated block", &gpath) {
@@ -722,15 +741,17 @@ impl<'a> Walk<'a> {
                         self.block(&g.region, &gpath, depth + 1, level, carena, inst, out);
                     }
                     self.shared.insert(key, seen);
-                    let kid = if param.is_some() {
-                        super::external::Kid::For {
-                            param: param.clone(),
-                            blocks: fors,
-                        }
-                    } else {
-                        super::external::Kid::Alt(alt)
-                    };
-                    self.index.kid(path, &c.label, kid);
+                    if !self.index.off {
+                        let kid = if param.is_some() {
+                            super::external::Kid::For {
+                                param: param.clone(),
+                                blocks: fors,
+                            }
+                        } else {
+                            super::external::Kid::Alt(alt)
+                        };
+                        self.index.kid(path, &c.label, kid);
+                    }
                 }
                 ChildKind::Pending(kind) => {
                     self.index.kid(path, &c.label, super::external::Kid::Gone);

@@ -1376,12 +1376,20 @@ fn aliases(n: usize, external: bool) -> String {
 /// Many object aliases in one region cost work linear in their number:
 /// following the name of each alias looks up the resolution of its own
 /// expressions and copies nothing of its arena, with or without external
-/// names.
+/// names. In a project without external names, elaboration does not
+/// follow them at all.
 #[test]
 fn alias_work_is_linear_in_the_aliases_of_one_region() {
-    for external in [false, true] {
+    // An entity elsewhere in the project with an external name.
+    let other = "entity other is\nend entity;\narchitecture a of other is\n  \
+                 signal t : bit;\n  alias b is << signal .other.t : bit >>;\nbegin\nend architecture;\n";
+    for (external, elsewhere) in [(false, false), (false, true), (true, false)] {
         let run = |n: usize| {
-            let s = counting(&[("t.vhd", "work", &aliases(n, external))]);
+            let mut src = aliases(n, external);
+            if elsewhere {
+                src.push_str(other);
+            }
+            let s = counting(&[("t.vhd", "work", &src)]);
             let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
             assert!(
                 diagnostics(&report).is_empty(),
@@ -1403,9 +1411,92 @@ fn alias_work_is_linear_in_the_aliases_of_one_region() {
         let (a, b, c) = (run(1000), run(2000), run(4000));
         // One step for each alias, each time its name is followed.
         assert_eq!((2 * a.0, 2 * b.0), (b.0, c.0), "{external} {a:?} {b:?} {c:?}");
-        assert!(a.0 >= 1000, "{a:?}");
+        if external || elsewhere {
+            assert!(a.0 >= 1000, "{a:?}");
+        } else {
+            assert_eq!(c.0, 0, "{c:?}");
+        }
         // The resolution of the arena's names is computed once.
         assert!(a.1 <= 2 && c.1 <= 2, "{a:?} {c:?}");
         assert_eq!(2 * (b.2 - a.2), c.2 - b.2, "{external} {a:?} {b:?} {c:?}");
     }
+}
+
+/// A hierarchy of chains of `n` external constants, each value one more
+/// than the one it reads, in several shapes: instances whose generics read
+/// the instance before them, from the root; architectures that read the
+/// instance before them, beside them; generics that read an instance two
+/// levels down; and `n` architectures that all read one instance.
+fn chains(n: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is\n  generic (g : integer);\nend entity;\n\
+         architecture a of leaf is\n  constant c : integer := g;\nbegin\nend architecture;\n\
+         entity wrap is\n  generic (g : integer);\nend entity;\n\
+         architecture a of wrap is\nbegin\n  v : entity work.leaf generic map (g => g);\nend architecture;\n\
+         entity reader is\n  generic (k : integer);\nend entity;\n\
+         architecture a of reader is\n  constant c : integer := << constant .top.u0.c : integer >> + k;\nbegin\nend architecture;\n\
+         entity e0 is\nend entity;\narchitecture a of e0 is\n  constant c : integer := 1;\nbegin\nend architecture;\n",
+    );
+    for i in 1..=n {
+        src.push_str(&format!(
+            "entity e{i} is\nend entity;\narchitecture a of e{i} is\n  constant c : integer := << constant .top.s{}.c : integer >> + 1;\nbegin\nend architecture;\n",
+            i - 1
+        ));
+    }
+    src.push_str("entity top is\nend entity;\narchitecture a of top is\nbegin\n");
+    src.push_str("  u0 : entity work.leaf generic map (g => 1);\n");
+    src.push_str("  w0 : entity work.wrap generic map (g => 1);\n");
+    src.push_str("  s0 : entity work.e0;\n");
+    for i in 1..=n {
+        let p = i - 1;
+        src.push_str(&format!(
+            "  u{i} : entity work.leaf generic map (g => << constant .top.u{p}.c : integer >> + 1);\n\
+             \x20 w{i} : entity work.wrap generic map (g => << constant .top.w{p}.v.c : integer >> + 1);\n\
+             \x20 s{i} : entity work.e{i};\n\
+             \x20 r{i} : entity work.reader generic map (k => {i});\n"
+        ));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// A chain of external names costs work linear in its length: each value
+/// settles in the walk that reaches it, whether an instance reads an
+/// instance below it while it elaborates or an instance elaborated before
+/// it, so the walks do not repeat once per link.
+#[test]
+fn external_chain_work_is_linear() {
+    let run = |n: usize| {
+        let s = counting(&[("t.vhd", "work", &chains(n))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let text = downto::dump::elab(&report);
+        let last = n + 1;
+        for (what, line) in [
+            ("generic", format!("  u{n}: work.leaf(a)\n    generic g : integer = {last}\n")),
+            ("nested", format!("  w{n}: work.wrap(a)\n    generic g : integer = {last}\n")),
+            ("beside", format!("  s{n}: work.e{n}(a)\n    constant c : integer = {last}\n")),
+            ("fan-in", format!("  r{n}: work.reader(a)\n    generic k : integer = {n}\n    constant c : integer = {last}\n")),
+        ] {
+            assert!(text.contains(&line), "{what} {n}:\n{text}");
+        }
+        let steps = s.take_steps();
+        let runs = s.take_executions();
+        (
+            steps.get("elab external bind").copied().unwrap_or(0),
+            runs.get("elab_block").copied().unwrap_or(0),
+        )
+    };
+    let (a, b, c) = (run(20), run(40), run(80));
+    // Each name is bound once per walk, in as many walks however long the
+    // chains are.
+    assert_eq!(2 * (b.0 - a.0), c.0 - b.0, "{a:?} {b:?} {c:?}");
+    assert!(c.0 <= 3 * 4 * 80 + 40, "{c:?}");
+    // Each instance is elaborated for a bounded number of headers.
+    assert!(c.1 <= 4 * 5 * 80, "{a:?} {b:?} {c:?}");
+    assert!(c.1 - b.1 <= 2 * (b.1 - a.1) + 20, "{a:?} {b:?} {c:?}");
 }

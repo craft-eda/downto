@@ -187,20 +187,22 @@ impl Elab<'_> {
                 self.for_block_conf(label, &confs, v, &index, &mut reported, issues)
             };
             let rel = format!("{}:{}({index})", self.rel, super::walk::segment(label));
-            self.ext.objs.push(super::external::Obj {
-                rel: std::sync::Arc::from(rel.as_str()),
-                name: key.name.clone(),
-                class: super::external::Class::Constant,
-                key: key.clone(),
-                sub: None,
-                value: Some(Ok(Const {
-                    value: Value::Int(v),
-                    sub: sub.clone(),
-                    global: true,
-                })),
-                tick: self.ext.tick,
-                place: 0,
-            });
+            if self.ext.on {
+                self.ext.object(super::external::Obj {
+                    rel: std::sync::Arc::from(rel.as_str()),
+                    name: key.name.clone(),
+                    class: super::external::Class::Constant,
+                    key: key.clone(),
+                    sub: None,
+                    value: Some(Ok(Const {
+                        value: Value::Int(v),
+                        sub: sub.clone(),
+                        global: true,
+                    })),
+                    tick: self.ext.tick,
+                    place: 0,
+                });
+            }
             self.ext.tick += 1;
             let region = self.generated_block(region, stmts, env, conf, rel, out);
             blocks.push(Generated {

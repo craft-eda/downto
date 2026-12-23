@@ -156,6 +156,9 @@ impl Signals {
     /// The signal of another instance and the first scalar an object alias
     /// of an external name denotes.
     pub(super) fn find_remote(&self, key: &DeclKey) -> Option<Remote> {
+        if self.remote.is_empty() {
+            return None;
+        }
         if self.scope.get(key).is_some_and(|v| !v.is_empty()) {
             return None;
         }

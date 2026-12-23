@@ -527,13 +527,45 @@ pub fn alias_res_query(
 ) -> std::sync::Arc<AliasRes> {
     db.note_execution("alias_res");
     let arena = super::join(file, unit_ast, key);
-    let resolved = ty::narrowed(db, project, arena);
-    let mut res = crate::base::FastMap::default();
-    for u in &resolved.uses {
-        if let Site::Expr(a, e) = &u.site
-            && *a == arena
+    // The expressions of the names the aliases of the arena declare: only
+    // their resolutions are kept.
+    let unit_exprs;
+    let body_exprs;
+    let (decls, exprs): (&[DeclData], &[Expr]) = match arena {
+        Arena::Unit(u) => {
+            unit_exprs = hir::decl_exprs(db, u);
+            (&unit_exprs.decls, &unit_exprs.exprs)
+        }
+        Arena::Body(b) => {
+            body_exprs = hir::body(db, b);
+            (&body_exprs.decl_data, &body_exprs.exprs)
+        }
+    };
+    let mut wanted: crate::base::FastSet<ExprId> = crate::base::FastSet::default();
+    let mut todo: Vec<ExprId> = decls
+        .iter()
+        .filter_map(|d| match d {
+            DeclData::Alias { target, .. } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    while let Some(e) = todo.pop() {
+        if wanted.insert(e)
+            && let Some(x) = exprs.get(e.0 as usize)
         {
-            res.entry(*e).or_insert_with(|| u.res.clone());
+            super::engine::children(x, &mut todo);
+        }
+    }
+    let mut res = crate::base::FastMap::default();
+    if !wanted.is_empty() {
+        let resolved = ty::narrowed(db, project, arena);
+        for u in &resolved.uses {
+            if let Site::Expr(a, e) = &u.site
+                && *a == arena
+                && wanted.contains(e)
+            {
+                res.entry(*e).or_insert_with(|| u.res.clone());
+            }
         }
     }
     std::sync::Arc::new(AliasRes(res))

@@ -553,6 +553,7 @@ impl<'a> Ev<'a> {
     /// name that elaboration watches.
     pub(super) fn note_alias(&mut self, k: &DeclKey, e: ExprId) {
         if let Some(w) = &self.watch
+            && !w.borrow().is_empty()
             && w.borrow().contains(k)
         {
             self.alias_reads
