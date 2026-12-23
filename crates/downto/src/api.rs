@@ -122,6 +122,7 @@ impl Default for Database {
                 .ingredient::<index::secondaries>()
                 .ingredient::<index::context_of>()
                 .ingredient::<index::report>()
+                .ingredient::<index::structure>()
                 .ingredient::<hir::lower_unit_query>()
                 .ingredient::<hir::item_tree_query>()
                 .ingredient::<hir::decl_exprs_query>()
@@ -182,6 +183,12 @@ impl Default for Database {
                 .ingredient::<crate::eval::instance_values_query>()
                 .ingredient::<crate::elab::elab_block_query>()
                 .ingredient::<crate::elab::configuration_rejected_query>()
+                .ingredient::<crate::validate::unit_diagnostics_query>()
+                .ingredient::<crate::validate::unit_links_query>()
+                .ingredient::<crate::validate::unit_cycle_notes_query>()
+                .ingredient::<crate::validate::project_links>()
+                .ingredient::<crate::validate::cycle_notes>()
+                .ingredient::<crate::validate::file_diagnostics_query>()
                 .build(),
             executions: Arc::default(),
             steps: Arc::default(),
@@ -695,6 +702,42 @@ impl Session {
     /// more through the lowered IR and the interpreter, and compare.
     pub fn eval_lowered(&self, bundled: bool) -> Lowered {
         crate::validate::lowered(&self.db, self.project, bundled)
+    }
+
+    /// The diagnostics of [`Session::eval`] without the bundled units whose
+    /// span lies in the host file `id`, in the same order and mode; none
+    /// for an unknown file. Each unit's diagnostics and each file's are
+    /// memoised, so a file whose units an edit left unchanged costs a cache
+    /// hit, and nothing walks the units of other files.
+    pub fn file_diagnostics(&self, id: FileId) -> Arc<Vec<crate::base::Diagnostic>> {
+        match self.files.get(&id) {
+            Some(&file) => crate::validate::file_diagnostics_query(&self.db, self.project, file),
+            None => Arc::default(),
+        }
+    }
+
+    /// The design units of the project and the issues of the index, free of
+    /// byte offsets. While it stays equal, [`Session::affected`] names
+    /// every file whose diagnostics an edit can change.
+    pub fn structure(&self) -> Arc<index::Structure> {
+        index::structure(&self.db, self.project)
+    }
+
+    /// The host files whose [`Session::file_diagnostics`] an edit of the
+    /// files `edited` can change while [`Session::structure`] stays equal,
+    /// those included: the files of the units that depend, directly or
+    /// not, on a unit of an edited file or of its primary unit, and those
+    /// where circular dependencies are reported. Unknown files are left
+    /// out.
+    pub fn affected(&self, edited: &[FileId]) -> Vec<FileId> {
+        let files: Vec<SourceFile> = edited
+            .iter()
+            .filter_map(|id| self.files.get(id).copied())
+            .collect();
+        crate::validate::affected(&self.db, self.project, &files)
+            .into_iter()
+            .map(|f| f.id(&self.db))
+            .collect()
     }
 }
 

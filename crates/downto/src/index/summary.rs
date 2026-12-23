@@ -7,7 +7,7 @@ use super::units::{
 };
 use super::{Issue, Loc, Site, UnitId, UnitKind, UnitSource, code};
 use crate::base::{Diagnostic, FileId, Name, Span};
-use crate::db::{Db, Origin, Project, SourceFile, parse};
+use crate::db::{Db, Origin, Project, parse};
 use crate::syntax::SyntaxKind;
 use crate::syntax::ast::{AstNode, LibraryUnit, SimpleName};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -143,6 +143,7 @@ fn diagnostic(db: &dyn Db, issue: &Issue) -> (Arc<str>, Diagnostic) {
     (issue.site.unit.file.path(db), d)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Node {
     id: UnitId,
     source: UnitSource,
@@ -241,25 +242,108 @@ fn node(db: &dyn Db, project: Project, source: UnitSource, stub: &UnitStub) -> (
 pub fn report(db: &dyn Db, project: Project, listing: Listing) -> Arc<IndexReport> {
     db.note_execution("report");
     let mut diagnostics = Vec::new();
-    let mut issues = Vec::new();
-    let mut libraries = BTreeSet::new();
-    let mut nodes = Vec::new();
     let mut seen_files = BTreeSet::new();
-    let mut add_file_diagnostics = |file: SourceFile, diagnostics: &mut Vec<_>| {
+    for &file in project.files(db).iter() {
+        let bundled = matches!(file.origin(db), Origin::Bundled(_));
+        if bundled && listing == Listing::Host {
+            continue;
+        }
         if seen_files.insert(file.id(db)) {
             let path = file.path(db);
             for d in &parse(db, file).diagnostics {
                 diagnostics.push((path.clone(), Diagnostic::from(d)));
             }
         }
-    };
+    }
+    let (nodes, issues, order) = nodes(db, project, listing);
+    for issue in &issues {
+        diagnostics.push(diagnostic(db, issue));
+    }
+    diagnostics.sort_by(|(pa, a), (pb, b)| {
+        (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
+            pb,
+            b.span.range.start,
+            b.span.range.end,
+            b.code,
+            &b.message,
+        ))
+    });
+    diagnostics.dedup();
+    listed(db, nodes, order, listing, diagnostics)
+}
+
+/// One design unit as the index sees it, free of byte offsets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructureUnit {
+    pub source: UnitSource,
+    pub id: UnitId,
+    /// The units of the context, the entity of an architecture and the
+    /// like, as `(library, primary unit name)`; a secondary unit counts as
+    /// its primary unit.
+    pub uses: Vec<(Name, Name)>,
+    /// The unit comes from a bundled standard library file.
+    pub bundled: bool,
+}
+
+/// The units of the project and the index's own issues, which hold no byte
+/// offsets: an edit inside a declaration or a body leaves them unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Structure {
+    /// The host's units and the bundled units they reach, sorted like the
+    /// units of [`report`].
+    pub units: Vec<StructureUnit>,
+    /// What [`report`] reports besides lexical and syntax errors.
+    pub issues: Vec<Issue>,
+}
+
+/// The [`Structure`] of the host's units.
+#[salsa::tracked(returns(clone))]
+pub fn structure(db: &dyn Db, project: Project) -> Arc<Structure> {
+    db.note_execution("structure");
+    let (nodes, issues, _) = nodes(db, project, Listing::Host);
+    let group = |id: &UnitId| (id.library.clone(), id.primary.clone());
+    let units = nodes
+        .into_iter()
+        .map(|n| {
+            let mut uses: Vec<(Name, Name)> = Vec::new();
+            for dep in n.deps.iter().chain(&n.implicit) {
+                if let Dep::Unit(id, _, _) = dep {
+                    uses.push(group(id));
+                }
+            }
+            uses.extend(n.target.iter().map(group));
+            uses.extend(n.binds.iter().map(|(id, _)| group(id)));
+            uses.sort();
+            uses.dedup();
+            StructureUnit {
+                source: n.source,
+                id: n.id,
+                uses,
+                bundled: n.bundled,
+            }
+        })
+        .collect();
+    Arc::new(Structure { units, issues })
+}
+
+/// The diagnostic of an issue of [`Structure::issues`] with the path that
+/// [`report`] gives it, located in the current text.
+pub fn issue_diagnostic(db: &dyn Db, issue: &Issue) -> (Arc<str>, Diagnostic) {
+    diagnostic(db, issue)
+}
+
+/// The units of the project sorted like the units of a report, the issues
+/// besides lexical and syntax errors, and an analysis order.
+fn nodes(db: &dyn Db, project: Project, listing: Listing) -> (Vec<Node>, Vec<Issue>, Vec<usize>) {
+    let mut issues = Vec::new();
+    let mut libraries = BTreeSet::new();
+    let mut nodes = Vec::new();
     for &file in project.files(db).iter() {
         let bundled = matches!(file.origin(db), Origin::Bundled(_));
         if bundled && listing == Listing::Host {
             continue;
         }
         libraries.insert(file.library(db));
-        add_file_diagnostics(file, &mut diagnostics);
         for stub in file_units(db, file).units().iter() {
             let source = UnitSource {
                 file,
@@ -372,21 +456,17 @@ pub fn report(db: &dyn Db, project: Project, listing: Listing) -> Arc<IndexRepor
         }
     }
     let order = analysis_order(&nodes, &edges, &dependents, &mut issues);
+    (nodes, issues, order)
+}
 
-    for issue in &issues {
-        diagnostics.push(diagnostic(db, issue));
-    }
-    diagnostics.sort_by(|(pa, a), (pb, b)| {
-        (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
-            pb,
-            b.span.range.start,
-            b.span.range.end,
-            b.code,
-            &b.message,
-        ))
-    });
-    diagnostics.dedup();
-
+/// The report of the units of [`nodes`].
+fn listed(
+    db: &dyn Db,
+    nodes: Vec<Node>,
+    order: Vec<usize>,
+    listing: Listing,
+    diagnostics: Vec<(Arc<str>, Diagnostic)>,
+) -> Arc<IndexReport> {
     // In a host listing, bundled units are named, not listed.
     let listed = |n: &Node| listing == Listing::All || !n.bundled;
     let bundled: Vec<UnitId> = nodes

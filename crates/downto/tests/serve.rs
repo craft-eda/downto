@@ -568,3 +568,92 @@ fn file_uris_round_trip() {
     assert_eq!(serve::uri_path("file:///bad%zz"), None);
     assert_eq!(serve::uri_path("file:///bad%f"), None);
 }
+
+/// Each host file's diagnostics from the memoised per-file path equal, in
+/// order, those batch eval gives with their span in the file.
+fn file_diagnostics_match(session: &downto::api::Session, count: usize, what: &str) {
+    let per_file: Vec<_> = (0..count)
+        .map(|i| session.file_diagnostics(downto::SourceId(i as u32)))
+        .collect();
+    let mut batch: BTreeMap<u32, Vec<downto::api::Diagnostic>> = BTreeMap::new();
+    for (_, d) in session.eval(false).exprs.types.diagnostics {
+        batch.entry(d.span.source.0).or_default().push(d);
+    }
+    for (i, got) in per_file.iter().enumerate() {
+        let want = batch.remove(&(i as u32)).unwrap_or_default();
+        assert_eq!(**got, want, "{what}: file {i}");
+    }
+}
+
+/// [`downto::api::Session::file_diagnostics`] equals batch eval file by file
+/// in both modes: over every corpus design, every lit fixture of the
+/// analysing stages and every reject case with its twin, each loaded and
+/// then edited once, by a token mutation or an edit inside a body.
+#[test]
+fn file_diagnostics_equal_batch_eval() {
+    let mut inputs: Vec<Input> = common::corpus::designs()
+        .into_iter()
+        .map(|d| {
+            let files = d
+                .files
+                .iter()
+                .map(|f| (f.path.clone(), f.library.clone(), f.text.clone()))
+                .collect();
+            (format!("corpus/{}", d.name), files)
+        })
+        .collect();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
+    for stage in ["check", "units", "bind", "types", "exprs", "static", "eval", "elab", "serve"] {
+        let mut paths = Vec::new();
+        common::edits::lit_fixtures(&root.join(stage), &mut paths);
+        paths.sort();
+        for path in &paths {
+            let text = std::fs::read_to_string(path).unwrap();
+            let mut parts = fixture_parts(&text);
+            if parts.is_empty() {
+                parts.push(("input.vhd".to_owned(), "work".to_owned(), text));
+            }
+            inputs.push((path.strip_prefix(&root).unwrap().display().to_string(), parts));
+        }
+    }
+    let files_of = |files: &[downto_testdata::File]| -> Vec<(String, String, String)> {
+        files
+            .iter()
+            .map(|f| (f.path.clone(), f.library.clone(), f.text.clone()))
+            .collect()
+    };
+    for case in common::reject::cases().into_iter().chain(common::reject::disputed()) {
+        inputs.push((format!("reject/{}", case.name), files_of(&case.files)));
+    }
+    for (name, twin) in common::reject::twins() {
+        inputs.push((format!("reject/{name} twin"), files_of(&twin.files)));
+    }
+    let seeds: Vec<(usize, &Input)> = inputs.iter().enumerate().collect();
+    pool::map(
+        &seeds,
+        |(_, input)| input.0.clone(),
+        || (),
+        |_, (i, (name, files))| {
+            let mut rng = Rng(0xf11e_0000 + *i as u64 | 1);
+            for strict in [false, true] {
+                let mut session = downto::api::Session::default();
+                session.set_strict(strict);
+                for (n, (path, library, text)) in files.iter().enumerate() {
+                    session.set_file(downto::SourceId(n as u32), path, library, text.as_str());
+                }
+                file_diagnostics_match(&session, files.len(), &format!("{name} strict {strict}"));
+                let n = rng.below(files.len());
+                let (path, library, text) = &files[n];
+                let edited = if rng.below(2) == 0 {
+                    common::mutate::mutations(text, &mut rng, 1).remove(0)
+                } else {
+                    common::edits::body_edits(text, &mut rng, 1)
+                        .pop()
+                        .unwrap_or_else(|| format!("{text}\n-- edited\n"))
+                };
+                session.set_file(downto::SourceId(n as u32), path, library, edited);
+                file_diagnostics_match(&session, files.len(), &format!("{name} strict {strict} after editing {path}"));
+            }
+        },
+    );
+}

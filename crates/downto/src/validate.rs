@@ -30,6 +30,12 @@ use crate::ty::{self, Ty, TypeKind};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod files;
+pub use files::{
+    affected, cycle_notes, file_diagnostics_query, project_links, unit_cycle_notes_query,
+    unit_diagnostics_query, unit_links_query,
+};
+
 /// Counts of static evaluation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EvalMetrics {

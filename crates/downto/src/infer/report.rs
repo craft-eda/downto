@@ -380,3 +380,62 @@ impl Render<'_> {
         }
     }
 }
+
+/// The diagnostics of typing the expressions and statements of one unit
+/// and its bodies, in the order [`report`] adds them. Each is paired with
+/// whether [`report`] drops it when a lexical or syntax error of the same
+/// path lies within its range.
+pub fn unit_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<(Diagnostic, bool)> {
+    let strict = project.strict(db);
+    let file = unit.file.id(db);
+    let span = |map: &SourceMap, e: ExprId| Span {
+        source: file,
+        range: map.expr_node(e).map_or(0..0, |(s, e, _)| s..e),
+    };
+    let mut out = Vec::new();
+    for arena in arenas(db, unit) {
+        let inferred = infer_arena(db, project, arena);
+        let map = source_map(db, arena);
+        let (f, ast, key) = super::split(arena);
+        let literal = if strict {
+            super::strict_static_query(db, project, f, ast, key)
+        } else {
+            Arc::default()
+        };
+        for i in inferred.issues.iter().chain(literal.iter()) {
+            let d = Diagnostic::error(i.code, span(&map, i.expr), i.message.clone());
+            out.push((d, true));
+        }
+        for i in &inferred.decl_issues {
+            let span = resolve::table_query(db, f, ast, key)
+                .key(i.decl)
+                .and_then(|k| resolve::decl_span(db, k))
+                .unwrap_or(Span {
+                    source: file,
+                    range: 0..0,
+                });
+            out.push((Diagnostic::error(i.code, span, i.message.clone()), true));
+        }
+        for i in &inferred.key_issues {
+            let span = resolve::decl_span(db, &i.decl).unwrap_or(Span {
+                source: file,
+                range: 0..0,
+            });
+            out.push((Diagnostic::error(i.code, span, i.message.clone()), true));
+        }
+        let calls = super::effects::call_rules(db, project, arena);
+        for issue in inferred.stmt_issues.iter().chain(calls.iter()) {
+            let (start, end) = map.stmt_node(issue.stmt).map_or((0, 0), |(s, e, _)| (s, e));
+            let d = Diagnostic::error(
+                issue.code,
+                Span {
+                    source: file,
+                    range: start..end,
+                },
+                issue.message.clone(),
+            );
+            out.push((d, false));
+        }
+    }
+    out
+}
