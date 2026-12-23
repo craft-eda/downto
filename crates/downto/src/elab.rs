@@ -20,8 +20,11 @@
 //! a driver for each scalar of the longest static prefix of each target
 //! it assigns (14.5.5, 14.7.2). A signal that is not resolved has at most
 //! one source, a driver or a port of an instance or block (6.4.2.3).
-//! External names and PSL directives belong to later slices; each is shown
-//! as a pending item, without a diagnostic.
+//! Each external name is bound to the object of the hierarchy its pathname
+//! denotes (8.7): the walk indexes the objects of every instance, binds the
+//! names and gives each instance the bindings of its names with its header,
+//! walking again while a binding changes a header. PSL directives belong to
+//! a later slice; each is shown as a pending item, without a diagnostic.
 //!
 //! Values come from the evaluator in the environment of the instance
 //! ([`crate::eval::Env`]): a declaration whose static value waits for a
@@ -45,6 +48,7 @@ mod block;
 mod component;
 mod config;
 mod drivers;
+mod external;
 mod generate;
 mod header;
 mod process;
@@ -52,6 +56,9 @@ mod show;
 
 pub use block::elab_block_query;
 pub use config::configuration_rejected_query;
+pub use external::{
+    external_packages_query, external_sites_query, package_bodies_query, unit_packages_query,
+};
 pub use process::{process_shape_query, shapes_query};
 
 use crate::base::{Diagnostic, Name, Span};
@@ -151,6 +158,41 @@ pub mod code {
     /// buffer or linkage of the instances and blocks it is associated with
     /// (LRM 6.4.2.3, 14.7.2).
     pub const MULTIPLE_SOURCES: &str = "DT0458";
+    /// A pathname of an external name that names no region: an element
+    /// that is no label of the region before it, a component instance
+    /// bound to no design entity, an if or case generate statement that
+    /// represents no block, a step up past the root, an absolute pathname
+    /// that does not start with the root design entity, or an
+    /// uninstantiated package (LRM 8.7).
+    pub const PATH_REGION: &str = "DT0459";
+    /// A pathname element of a for generate statement without an index, or
+    /// with an index of another type than the parameter or outside its
+    /// range; or an index on an element of another kind (LRM 8.7).
+    pub const GENERATE_ELEMENT: &str = "DT0460";
+    /// A pathname whose last region declares no object of the simple name
+    /// (LRM 8.7).
+    pub const NO_OBJECT: &str = "DT0461";
+    /// An external name whose class differs from that of its object; a
+    /// variable that is not shared (LRM 8.7).
+    pub const EXTERNAL_CLASS: &str = "DT0462";
+    /// An external name whose subtype indication is of another base type
+    /// than its object (LRM 8.7).
+    pub const EXTERNAL_TYPE: &str = "DT0463";
+    /// A scalar external name whose subtype has other bounds or another
+    /// direction than its object's, or a composite one without a matching
+    /// element for some element of its object (LRM 8.7, 9.2.3).
+    pub const EXTERNAL_VIEW: &str = "DT0464";
+    /// An external name read during elaboration, or a port actual, whose
+    /// object is elaborated after it (LRM 14.2).
+    pub const NOT_YET_ELABORATED: &str = "DT0465";
+    /// A composite external name whose view has elements beyond those of
+    /// its object, which match no element of it (LRM 8.7, 9.2.3): a
+    /// warning.
+    pub const VIEW_LONGER: &str = "DT0466";
+    /// An external name evaluated only during simulation that cannot be
+    /// bound, for any of the reasons above: a warning, as the fault occurs
+    /// only if the name is evaluated (LRM 8.7).
+    pub const EXTERNAL_AT_RUNTIME: &str = "DT0467";
 }
 
 /// How an architecture is chosen for an entity named without one, where
@@ -216,6 +258,10 @@ pub struct ElabMetrics {
     /// The drivers of the processes: per process, each signal or part of
     /// one it drives.
     pub drivers: usize,
+    /// External names, one per name and region, and those bound to an
+    /// object (LRM 8.7).
+    pub externals: usize,
+    pub bound_externals: usize,
     /// Items left to later slices, by kind.
     pub pending: std::collections::BTreeMap<&'static str, usize>,
     pub diagnostics: usize,
@@ -275,12 +321,77 @@ fn root_unit(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<Root, S
 pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabReport, String> {
     let root = root_unit(db, project, req)?;
     let eval = crate::validate::report(db, project, false);
-    let mut walk = walk::Walk::new(db, project, req);
-    match root {
-        Root::Entity(entity) => walk.root(entity)?,
-        Root::Configuration(unit) => walk.configuration_root(unit)?,
-    }
-    let mut out = walk.finish();
+    // The hierarchy is walked once, and again while binding its external
+    // names changes what an instance's header holds: the value of an
+    // external constant can change the hierarchy beneath it, and a driver
+    // through an external name adds a source to a signal elsewhere.
+    //
+    // The walks reach a fixed point. A read of an object not yet
+    // elaborated gets no value (LRM 14.2), so each value read flows from an
+    // object to a place after it in the order of elaboration, and what is
+    // before a place depends on nothing after it. A query reads the objects
+    // of its own instance and of those below it as it elaborates them, and
+    // the walk, which visits the instances in the order of elaboration,
+    // gives each instance the values the instances before it have in this
+    // walk: a chain of names settles within one walk, and a walk is
+    // repeated only for a name met or bound for the first time, or a value
+    // that changes the hierarchy. Each repetition settles at least one more
+    // link of any chain, and a chain is no longer than the names of the
+    // hierarchy: the walks stop after at most that many and two more. The
+    // bound is checked all the same, and so is a repeated state, which the
+    // argument excludes.
+    let mut inputs = Default::default();
+    let mut round = 0usize;
+    let mut states: crate::base::FastSet<u64> = crate::base::FastSet::default();
+    // The library packages with external names that the hierarchy of the
+    // last walk uses, each elaborated with the first block that uses it.
+    let mut libs: Vec<crate::index::UnitSource> = Vec::new();
+    let mut out = loop {
+        round += 1;
+        let mut walk = walk::Walk::new(db, project, req);
+        walk.inputs = std::mem::take(&mut inputs);
+        let mut lib_blocks = Vec::new();
+        let mut aliases = Vec::new();
+        for &p in &libs {
+            let path = external::library_path(db, p);
+            let (b, a) = external::library_block(db, project, p, walk.inputs.get(&path).cloned());
+            aliases.extend(a);
+            lib_blocks.push((path, p, b));
+        }
+        walk.lib_aliases = Arc::from(aliases);
+        match &root {
+            Root::Entity(entity) => walk.root(*entity)?,
+            Root::Configuration(unit) => walk.configuration_root(*unit)?,
+        }
+        for (path, p, b) in lib_blocks {
+            walk.index.library(path, p, b);
+        }
+        let next = external::library_packages(db, project, &walk.index);
+        if !walk.index.any() && next == libs {
+            break walk.finish();
+        }
+        let bound = walk.index.bind(db, project);
+        let names: usize = walk.index.insts.iter().map(|i| i.block.uses.len()).sum();
+        let state = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            let mut keys: Vec<_> = bound.inputs.iter().collect();
+            keys.sort_by(|a, b| a.0.cmp(b.0));
+            keys.hash(&mut h);
+            h.finish()
+        };
+        let stable = bound.inputs == walk.inputs && next == libs;
+        libs = next;
+        debug_assert!(
+            stable || (round <= names + 2 && !states.contains(&state)),
+            "the binding of external names reaches no fixed point"
+        );
+        if stable || round > names + 2 || !states.insert(state) {
+            walk.external_issues(bound.issues);
+            break walk.finish();
+        }
+        inputs = bound.inputs;
+    };
     let mut all = eval.exprs.types.diagnostics.clone();
     all.append(&mut out.diagnostics);
     all.sort_by(|(pa, a), (pb, b)| {
@@ -351,7 +462,11 @@ impl ElabIssue {
                 source: unit.file.id(db),
                 range,
             },
-            format!("{} (in instance {path})", self.message),
+            if path.starts_with('@') {
+                format!("{} (in package {path})", self.message)
+            } else {
+                format!("{} (in instance {path})", self.message)
+            },
         );
         d.severity = self.severity;
         let more = self.more.iter().map(|n| (n.arena, n.at, n.count));

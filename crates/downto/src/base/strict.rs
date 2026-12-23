@@ -62,6 +62,9 @@ pub const PAREN_SUBAGGREGATE: &str = "DT0909";
 /// An alias of a type declared by an incomplete type declaration, before
 /// the end of its full declaration.
 pub const INCOMPLETE_ALIAS: &str = "DT0910";
+/// An external name, or an alias of one, read in the declarative part of
+/// a process before its object is elaborated.
+pub const PROCESS_EARLY_EXTERNAL: &str = "DT0911";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -129,6 +132,12 @@ pub const TABLE: &[Deviation] = &[
         code: INCOMPLETE_ALIAS,
         name: "alias-of-incomplete-type",
         clause: "5.4.2, 6.6.3",
+        default: None,
+    },
+    Deviation {
+        code: PROCESS_EARLY_EXTERNAL,
+        name: "early-external-name-in-process",
+        clause: "14.2, 14.5.5",
         default: None,
     },
 ];

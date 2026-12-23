@@ -309,6 +309,16 @@ impl<'a> Analyser<'a> {
                 {
                     e = *prefix
                 }
+                // The object of an external signal name (LRM 8.7), which
+                // elaboration binds.
+                Expr::External {
+                    class: crate::hir::ExternalClass::Signal,
+                    ..
+                } => {
+                    return Some(crate::infer::external_denotes(
+                        crate::hir::ExternalClass::Signal,
+                    ));
+                }
                 Expr::Name(_) | Expr::Selected { .. } => {
                     let Some(Res::Def(Def::Decl(k))) = self.res.get(&e) else {
                         return None;
@@ -428,7 +438,7 @@ impl<'a> Analyser<'a> {
             }
             let expr = self.expr(e).clone();
             match &expr {
-                Expr::Name(_) | Expr::Selected { .. } => {
+                Expr::Name(_) | Expr::Selected { .. } | Expr::External { .. } => {
                     if let Some(l) = self.lsp(e) {
                         out.push(self.at(l, None));
                     } else if let Expr::Selected { prefix, .. } = &expr

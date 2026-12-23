@@ -59,6 +59,10 @@ pub struct Drive {
     pub hi: u64,
 }
 
+/// The signal of another instance an alias of an external name denotes:
+/// its path, the first scalar of the part, and the subtype of the view.
+type Remote = (std::sync::Arc<str>, u64, Option<Sub>);
+
 /// One source of a root.
 #[derive(Debug, Clone)]
 struct Source {
@@ -88,6 +92,9 @@ pub(super) struct Signals {
     /// The generic types of the instance and its blocks, with how the
     /// subtype each denotes is resolved.
     pub types: FastMap<DeclKey, Res>,
+    /// Object aliases of external signal names: the path of the signal and
+    /// the first scalar of the part each denotes, with its subtype.
+    remote: FastMap<DeclKey, Vec<Remote>>,
 }
 
 impl Signals {
@@ -128,6 +135,43 @@ impl Signals {
             .or_default()
             .push((root, lo));
         self.declared.push((key, true));
+    }
+
+    /// Declare an object alias of the scalars from `lo` of the signal at
+    /// `target` of another instance, which an external name denotes.
+    pub(super) fn remote_alias(
+        &mut self,
+        key: DeclKey,
+        target: std::sync::Arc<str>,
+        lo: u64,
+        sub: Option<Sub>,
+    ) {
+        self.remote
+            .entry(key.clone())
+            .or_default()
+            .push((target, lo, sub));
+        self.declared.push((key, true));
+    }
+
+    /// The signal of another instance and the first scalar an object alias
+    /// of an external name denotes.
+    pub(super) fn find_remote(&self, key: &DeclKey) -> Option<Remote> {
+        if self.remote.is_empty() {
+            return None;
+        }
+        if self.scope.get(key).is_some_and(|v| !v.is_empty()) {
+            return None;
+        }
+        self.remote.get(key).and_then(|v| v.last()).cloned()
+    }
+
+    /// Add the drivers that processes of other instances have on `root`
+    /// through external names (LRM 14.7.2).
+    pub(super) fn incoming(&mut self, root: u32, from: Vec<super::external::Incoming>) {
+        for i in from {
+            let by = self.who(i.who);
+            self.source(root, i.lo, i.hi, by, i.at);
+        }
     }
 
     /// The root and first scalar a declaration denotes in the open
@@ -177,6 +221,11 @@ impl Signals {
                 break;
             };
             if alias {
+                if let Some(v) = self.remote.get_mut(&key)
+                    && v.pop().is_some()
+                {
+                    continue;
+                }
                 if let Some(v) = self.aliases.get_mut(&key) {
                     v.pop();
                 }
