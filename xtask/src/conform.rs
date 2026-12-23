@@ -1,7 +1,7 @@
 //! `cargo xtask conform [--jobs N] [--write] [DESIGN[:N] ...]`: compare
 //! downto's elaboration of every corpus top with pinned NVC and GHDL.
 //!
-//! For each top, in parallel across tops ([decision 0045]):
+//! For each top, in parallel across tops ([decision 0046]):
 //!
 //! 1. downto elaborates the top in process and gives its facts
 //!    ([`crate::tool_facts::downto`]).
@@ -31,7 +31,7 @@
 //! parallelism); `TIMEOUT` the wall-clock limit of each tool command in
 //! seconds (default 120).
 //!
-//! [decision 0045]: ../../docs/decisions/0045-conformance-run.md
+//! [decision 0046]: ../../docs/decisions/0046-conformance-run.md
 pub mod summary;
 pub mod wrapper;
 
@@ -512,8 +512,26 @@ type Compared = (BTreeMap<Kind, Counts>, Vec<String>, WrapperOutcome);
 
 struct ToolResult {
     tool: String,
+    /// The comparison, or why there is none: a failure, or the reason of
+    /// the exemption when `exempt`.
     outcome: Result<Compared, String>,
+    exempt: bool,
     seconds: f64,
+}
+
+/// The reason the corpus manifest gives for not running top `n` (1-based)
+/// of `design` with `tool`, when the tool crashes on it. Such crashes come
+/// and go between runs, which would make the summary differ by chance. A
+/// run exempt for a wrong simulation result elaborates to time 0 as
+/// usual, and so does a `top` line.
+fn exemption<'a>(design: &'a Design, n: usize, tool: &str) -> Option<&'a str> {
+    if !design.runs().any(|i| i == n - 1) {
+        return None;
+    }
+    design
+        .exemption(tool, n - 1)
+        .map(|e| e.reason.as_str())
+        .filter(|reason| reason.contains("crash"))
 }
 
 fn run_top(
@@ -543,6 +561,15 @@ fn run_top(
     let mut tools = Vec::new();
     for tool in &design.tools {
         let t0 = Instant::now();
+        if let Some(reason) = exemption(design, n, tool) {
+            tools.push(ToolResult {
+                tool: tool.clone(),
+                outcome: Err(reason.to_string()),
+                exempt: true,
+                seconds: 0.0,
+            });
+            continue;
+        }
         let got = tool_facts(tool, design, top, corpus, &out, limit, ours.as_ref().ok());
         let outcome = got.and_then(|(theirs, w)| {
             let text: String = theirs.lines().iter().map(|l| format!("{l}\n")).collect();
@@ -561,6 +588,7 @@ fn run_top(
         tools.push(ToolResult {
             tool: tool.clone(),
             outcome,
+            exempt: false,
             seconds: t0.elapsed().as_secs_f64(),
         });
     }
@@ -580,14 +608,15 @@ fn summary(results: &[TopResult]) -> Summary {
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "# cargo xtask conform: downto's facts against each reference tool's (decision 0045).\n\
+        "# cargo xtask conform: downto's facts against each reference tool's (decision 0046).\n\
          # DESIGN N TOOL KIND {COLUMNS}\n\
-         # DESIGN N TOOL failed REASON\n\
+         # DESIGN N TOOL failed REASON | DESIGN N TOOL exempt REASON\n\
          # DESIGN N TOOL wrapper probes P read R filled F dropped D skipped S mismatches M [failed REASON]\n\
          # DESIGN N downto errors E | downto failed REASON"
     );
     let mut totals: BTreeMap<(String, Kind), Counts> = BTreeMap::new();
     let mut failed: BTreeMap<String, usize> = BTreeMap::new();
+    let mut exempt: BTreeMap<String, usize> = BTreeMap::new();
     let mut tops: BTreeMap<String, usize> = BTreeMap::new();
     let mut details = String::new();
     let mut facts = String::new();
@@ -600,6 +629,10 @@ fn summary(results: &[TopResult]) -> Summary {
         for t in &r.tools {
             *tops.entry(t.tool.clone()).or_default() += 1;
             match &t.outcome {
+                Err(e) if t.exempt => {
+                    *exempt.entry(t.tool.clone()).or_default() += 1;
+                    let _ = writeln!(s, "{} {} {} exempt {e}", r.design, r.n, t.tool);
+                }
                 Err(e) => {
                     *failed.entry(t.tool.clone()).or_default() += 1;
                     let _ = writeln!(s, "{} {} {} failed {e}", r.design, r.n, t.tool);
@@ -668,8 +701,9 @@ fn summary(results: &[TopResult]) -> Summary {
     for (tool, n) in &tops {
         let _ = writeln!(
             total,
-            "total {tool} tops {n} failed {}",
-            failed.get(tool).copied().unwrap_or(0)
+            "total {tool} tops {n} failed {} exempt {}",
+            failed.get(tool).copied().unwrap_or(0),
+            exempt.get(tool).copied().unwrap_or(0)
         );
     }
     s.push_str(&total);
@@ -778,7 +812,13 @@ pub fn main(args: &[String]) -> i32 {
                                 ", {} {:.1} s{}",
                                 t.tool,
                                 t.seconds,
-                                if t.outcome.is_err() { " failed" } else { "" }
+                                if t.exempt {
+                                    " exempt"
+                                } else if t.outcome.is_err() {
+                                    " failed"
+                                } else {
+                                    ""
+                                }
                             ))
                             .collect::<String>()
                     );
@@ -901,5 +941,25 @@ mod tests {
     fn bindings_split_into_entity_and_architecture() {
         assert_eq!(split_binding("rotator(rtl)"), ("rtl", "rotator"));
         assert_eq!(split_binding("x"), ("", "x"));
+    }
+
+    /// A run the corpus manifest exempts a tool from is not run, as its
+    /// crash is intermittent; a top that is no run, and other tools, are.
+    #[test]
+    fn manifest_exemptions_skip_runs_only() {
+        let corpus = root().join("crates/downto/tests/corpus");
+        let designs = load(&corpus.join("manifest.txt"), &corpus).expect("manifest");
+        let find = |name: &str| designs.iter().find(|d| d.name == name).expect(name);
+        let bus = find("resolved_bus");
+        assert!(exemption(bus, 1, "nvc").is_some());
+        assert!(exemption(bus, 2, "nvc").is_some());
+        assert!(exemption(bus, 3, "nvc").is_none());
+        assert!(exemption(bus, 1, "ghdl").is_none());
+        let guarded = find("guarded_blocks");
+        assert!(exemption(guarded, 1, "nvc").is_some());
+        assert!(exemption(guarded, 3, "nvc").is_none());
+        // Exempt for a wrong simulation result, not a crash: elaborated.
+        assert!(exemption(find("soc_config"), 1, "nvc").is_none());
+        assert!(exemption(find("aggregates_slices"), 1, "ghdl").is_none());
     }
 }
