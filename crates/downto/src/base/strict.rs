@@ -65,6 +65,9 @@ pub const INCOMPLETE_ALIAS: &str = "DT0910";
 /// An external name, or an alias of one, read in the declarative part of
 /// a process before its object is elaborated.
 pub const PROCESS_EARLY_EXTERNAL: &str = "DT0911";
+/// An external constant name, or an alias of one, where a static or
+/// globally static expression is required.
+pub const EXTERNAL_STATIC: &str = "DT0912";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -138,6 +141,12 @@ pub const TABLE: &[Deviation] = &[
         code: PROCESS_EARLY_EXTERNAL,
         name: "early-external-name-in-process",
         clause: "14.2, 14.5.5",
+        default: None,
+    },
+    Deviation {
+        code: EXTERNAL_STATIC,
+        name: "external-name-as-static",
+        clause: "9.4.3, 11.8",
         default: None,
     },
 ];

@@ -364,11 +364,23 @@ pub(crate) fn instance_values_query(
 ) -> Arc<ArenaValues> {
     db.note_execution("instance_values");
     let info = instance_info(db, project, site.clone());
+    Arc::new(values_with(db, project, site, arena, info))
+}
+
+/// The evaluated declarations of `arena` in the instance `site` whose
+/// formals have the values `info` gives them.
+fn values_with(
+    db: &dyn Db,
+    project: Project,
+    site: Container,
+    arena: Arena,
+    info: Arc<InstanceInfo>,
+) -> ArenaValues {
     let Some(shape) = &info.shape else {
-        return Arc::default();
+        return ArenaValues::default();
     };
     if arena != shape.spec && Some(arena) != shape.body {
-        return Arc::default();
+        return ArenaValues::default();
     }
     // A library package and its body are arenas of their own, evaluated
     // apart from any instance: a declaration whose value there does not
@@ -450,13 +462,13 @@ pub(crate) fn instance_values_query(
             }
         })
         .collect();
-    Arc::new(ArenaValues {
+    ArenaValues {
         decls,
         global_subtypes: std::mem::take(&mut ev.global_subtypes),
         issues,
         shapes: Vec::new(),
         effects: std::mem::take(&mut ev.effects),
-    })
+    }
 }
 
 fn values_cycle(
@@ -1130,4 +1142,99 @@ pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Ve
         }
     }
     out
+}
+
+/// The declarations of the package instance `site`, declared in the arena
+/// `at` evaluates, elaborated with the actuals `at` gives its formals in
+/// the environment of the block being elaborated (LRM 14.4.2.9): static
+/// evaluation left an actual that reads an external name, or an alias of
+/// one, to elaboration (LRM 8.7). Each formal whose static value does not
+/// wait for such an object keeps it. None when no formal waits.
+pub(crate) fn elaborated_instance(
+    at: &mut Ev<'_>,
+    site: &Container,
+) -> Option<(Arena, ArenaValues)> {
+    let (db, project) = (at.db(), at.project);
+    let info = instance_info(db, project, site.clone());
+    let shape = info.shape.clone()?;
+    if !info.values.iter().any(|(_, v)| left_to_elaboration(v)) {
+        return None;
+    }
+    let (arena, _, map) = generic_map(db, site)?;
+    if arena != at.arena() {
+        return None;
+    }
+    let types = ty::instance_types(db, project, site.clone());
+    // The evaluator of the formals' subtypes, under the instance as the
+    // static evaluation of its actuals left it.
+    let cx = Rc::new(Cx::new(db, project, shape.spec));
+    let n = cx.tree().decls.len();
+    let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(vec![Slot::Todo; n]));
+    ev.global_subtypes = vec![false; n];
+    let parent = ev.parent_scope(&info);
+    let root = ev.inst.register(site.clone(), info.clone(), parent);
+    ev.inst.root = root;
+    ev.inst.cur = root;
+    for (d, v) in &info.values {
+        if !left_to_elaboration(v) {
+            ev.set_own(*d, v.clone());
+        }
+    }
+    let at_cx = at.cx.clone();
+    let mut values = info.values.clone();
+    for (i, f) in types.formals.iter().enumerate() {
+        let Some(d) = ev.root_cx.table_find(&f.key) else {
+            continue;
+        };
+        let Some(slot) = values.iter_mut().find(|(x, _)| *x == d) else {
+            continue;
+        };
+        if !left_to_elaboration(&slot.1) {
+            continue;
+        }
+        let Some(DeclData::Object { subtype, .. }) = ev.decl_data(d) else {
+            continue;
+        };
+        let Some(HirActual::Expr(x)) = association(|f| at_cx.res_of(f).cloned(), &map, i, &f.key)
+        else {
+            continue;
+        };
+        let x = *x;
+        let Ok(sub) = ev.indication(subtype) else {
+            continue;
+        };
+        at.global = false;
+        let value = at
+            .expr_in(x, Some(&sub))
+            .and_then(|v| at.convert_to(x, v, &sub))
+            .map(|(value, sub)| Const {
+                value,
+                sub,
+                global: true,
+            });
+        let v = super::direct::kept(DeclVal::Constant(value));
+        ev.set_own(d, v.clone());
+        slot.1 = v;
+    }
+    let info = Arc::new(InstanceInfo {
+        values,
+        ..(*info).clone()
+    });
+    let mut out = values_with(db, project, site.clone(), shape.spec, info.clone());
+    // A declaration of the instance that fails is reported at the
+    // instantiation, with a note where it is.
+    if let Some((_, name)) = info.site {
+        for i in &mut out.issues {
+            i.related = i.related.or(Some((shape.spec, Loc::Expr(i.expr))));
+            i.expr = name;
+        }
+    }
+    Some((shape.spec, out))
+}
+
+/// Whether static evaluation left the value of a formal to elaboration: it
+/// reads an object, such as an external name (LRM 8.7), a generic of the
+/// enclosing block or a generate parameter.
+fn left_to_elaboration(v: &DeclVal) -> bool {
+    super::waits_for_object(v) || needs_instance(v)
 }

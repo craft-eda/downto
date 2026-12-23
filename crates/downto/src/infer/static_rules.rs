@@ -81,6 +81,7 @@ impl Engine<'_> {
             .collect();
         let mut issues = Vec::new();
         let mut passed = Vec::new();
+        let mut unknown = Vec::new();
         {
             let mut stat = Stat::new(
                 self.db,
@@ -99,17 +100,24 @@ impl Engine<'_> {
                 } else {
                     stat.expr(n.e)
                 };
+                let need = || StaticNeed {
+                    e: n.e,
+                    want: n.want,
+                    range,
+                    what: n.what,
+                    clause: n.clause,
+                };
                 if got == Static::Unknown {
+                    // An external constant name is left unclassified; strict
+                    // mode reads LRM 9.4.3 literally where a static or
+                    // globally static expression is required (DT0912).
+                    if n.want == Static::Global {
+                        unknown.push(need());
+                    }
                     continue;
                 }
                 if got >= n.want {
-                    passed.push(StaticNeed {
-                        e: n.e,
-                        want: n.want,
-                        range,
-                        what: n.what,
-                        clause: n.clause,
-                    });
+                    passed.push(need());
                     continue;
                 }
                 let why = stat
@@ -139,6 +147,7 @@ impl Engine<'_> {
         }
         self.out.issues.extend(issues);
         self.out.static_needs = passed;
+        self.out.static_unknown = unknown;
     }
 
     fn stat_decl(&mut self, d: DeclId, decl: &Decl, needs: &mut Vec<Need>) {

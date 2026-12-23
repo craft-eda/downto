@@ -372,7 +372,7 @@ pub fn arena_static(db: &dyn Db, project: Project, arena: Arena) -> ArenaStatic 
 #[salsa::tracked(returns(clone), cycle_result = stat_decl_cycle)]
 pub fn stat_decl_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
     db.note_execution("stat_decl");
-    classify_decl(db, project, key, false)
+    classify_decl(db, project, key, Reading::Default)
 }
 
 /// [`stat_decl_query`] under the literal reading of LRM 9.4.2 i, j and
@@ -382,7 +382,48 @@ pub fn stat_decl_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStati
 #[salsa::tracked(returns(clone), cycle_result = stat_decl_lit_cycle)]
 pub fn stat_decl_lit_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
     db.note_execution("stat_decl_lit");
-    classify_decl(db, project, key, true)
+    classify_decl(db, project, key, Reading::Marks)
+}
+
+/// [`stat_decl_query`] under the literal reading of LRM 9.4.3, where an
+/// external constant name is no globally static primary, nor an alias of
+/// one (items e and f). Only strict mode asks for it (DT0912).
+#[salsa::tracked(returns(clone), cycle_result = stat_decl_lit_cycle)]
+pub fn stat_decl_ext_query(db: &dyn Db, project: Project, key: DeclKey) -> DeclStatic {
+    db.note_execution("stat_decl_ext");
+    classify_decl(db, project, key, Reading::External)
+}
+
+/// The class of declaration `key` under `reading`.
+fn decl_query_of(db: &dyn Db, project: Project, key: DeclKey, reading: Reading) -> DeclStatic {
+    match reading {
+        Reading::Default => stat_decl_query(db, project, key),
+        Reading::Marks => stat_decl_lit_query(db, project, key),
+        Reading::External => stat_decl_ext_query(db, project, key),
+    }
+}
+
+/// Which reading of LRM 9.4 a classifier follows: downto's own, or one
+/// of the literal readings that strict mode checks (decision 0033).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Reading {
+    #[default]
+    Default,
+    /// A qualified expression or a conversion with a type mark that is not
+    /// fully constrained is not static (LRM 9.4.2 i, j; 9.4.3 n, o; DT0903).
+    Marks,
+    /// An external constant name is not static (LRM 9.4.3; DT0912).
+    External,
+}
+
+impl Reading {
+    fn slot(self) -> usize {
+        match self {
+            Self::Default => 0,
+            Self::Marks => 1,
+            Self::External => 2,
+        }
+    }
 }
 
 fn stat_decl_lit_cycle(
@@ -394,7 +435,7 @@ fn stat_decl_lit_cycle(
     DeclStatic::cycle()
 }
 
-fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: bool) -> DeclStatic {
+fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: Reading) -> DeclStatic {
     // A declaration seen through an instance is classified in the
     // uninstantiated unit under the classes of the instance's generics.
     let (base, inst) = if key.instance.is_some() {
@@ -406,11 +447,7 @@ fn classify_decl(db: &dyn Db, project: Project, key: DeclKey, literal: bool) -> 
             Err(mut class) => {
                 let base = key.uninstantiated();
                 if !class.cyclic && base.instance.is_none() {
-                    let of = if literal {
-                        stat_decl_lit_query(db, project, base)
-                    } else {
-                        stat_decl_query(db, project, base)
-                    };
+                    let of = decl_query_of(db, project, base, literal);
                     if of.cyclic {
                         class.cyclic = true;
                         class.prefix = Static::Unknown;
@@ -453,12 +490,13 @@ thread_local! {
     /// The declarations [`stat_decl_query`] has classified on this thread,
     /// for one database and revision, whose class the query returns from
     /// its memo.
-    /// The second set holds those of [`stat_decl_lit_query`].
+    /// The second and third sets hold those of [`stat_decl_lit_query`] and
+    /// [`stat_decl_ext_query`].
     static DONE: std::cell::RefCell<Done> =
-        std::cell::RefCell::new((0, None, [FastSet::default(), FastSet::default()]));
+        std::cell::RefCell::new((0, None, [FastSet::default(), FastSet::default(), FastSet::default()]));
 }
 
-type Done = (usize, Option<salsa::Revision>, [FastSet<DeclKey>; 2]);
+type Done = (usize, Option<salsa::Revision>, [FastSet<DeclKey>; 3]);
 
 /// The tag of the database and revision `DONE` holds entries for.
 fn done_tag(db: &dyn Db) -> (usize, Option<salsa::Revision>) {
@@ -468,22 +506,26 @@ fn done_tag(db: &dyn Db) -> (usize, Option<salsa::Revision>) {
     )
 }
 
-fn mark_done(db: &dyn Db, key: &DeclKey, literal: bool) {
+fn mark_done(db: &dyn Db, key: &DeclKey, literal: Reading) {
     let (at, rev) = done_tag(db);
     DONE.with(|d| {
         let mut d = d.borrow_mut();
         if (d.0, d.1) != (at, rev) {
-            *d = (at, rev, [FastSet::default(), FastSet::default()]);
+            *d = (
+                at,
+                rev,
+                [FastSet::default(), FastSet::default(), FastSet::default()],
+            );
         }
-        d.2[usize::from(literal)].insert(key.clone());
+        d.2[literal.slot()].insert(key.clone());
     });
 }
 
-fn is_done(db: &dyn Db, key: &DeclKey, literal: bool) -> bool {
+fn is_done(db: &dyn Db, key: &DeclKey, literal: Reading) -> bool {
     let (at, rev) = done_tag(db);
     DONE.with(|d| {
         let d = d.borrow();
-        (d.0, d.1) == (at, rev) && d.2[usize::from(literal)].contains(key)
+        (d.0, d.1) == (at, rev) && d.2[literal.slot()].contains(key)
     })
 }
 
@@ -676,7 +718,7 @@ pub(super) struct Stat<'a> {
     /// The literal reading of LRM 9.4.2 i, j and 9.4.3 n, o, for strict
     /// mode: a qualified expression or a conversion with a type mark that is
     /// not fully constrained is not static (decision 0033).
-    pub(super) literal: bool,
+    pub(super) literal: Reading,
     /// The instance whose declarations this classifier classifies: the
     /// classes of its generics, and the declarations of its unit seen
     /// through it.
@@ -716,7 +758,7 @@ impl<'a> Stat<'a> {
             depth: 0,
             query: false,
             standard: is_standard(db, arena),
-            literal: false,
+            literal: Reading::Default,
             inst: None,
         }
     }
@@ -903,6 +945,14 @@ impl<'a> Stat<'a> {
                     _ => Static::Unknown,
                 }
             }
+            // An external name is none of the primaries of LRM 9.4.2 and
+            // 9.4.3. downto leaves an external constant name unclassified, so
+            // that a place requiring a static expression accepts it; the
+            // literal reading of strict mode makes it not static (DT0912).
+            Expr::External {
+                class: hir::ExternalClass::Constant,
+                ..
+            } if self.literal == Reading::External => Static::None,
             Expr::External { .. } => Static::Unknown,
             // A qualified expression (LRM 9.4.2 i, 9.4.3 n).
             Expr::Qualified { mark, operand } => {
@@ -1499,7 +1549,7 @@ impl<'a> Stat<'a> {
     /// o, which ask for a static subtype (decisions 0027, 0033). Under the
     /// literal reading such a mark makes the expression not static.
     fn operand_mark(&mut self, e: ExprId) -> Static {
-        if self.literal {
+        if self.literal == Reading::Marks {
             return self.mark(e);
         }
         self.mark_full(e).0
@@ -1678,11 +1728,7 @@ impl<'a> Stat<'a> {
     }
 
     fn decl_query(&self, k: DeclKey) -> DeclStatic {
-        if self.literal {
-            stat_decl_lit_query(self.db, self.project, k)
-        } else {
-            stat_decl_query(self.db, self.project, k)
-        }
+        decl_query_of(self.db, self.project, k, self.literal)
     }
 
     /// The class of declaration `d` of this arena. The declaration is
@@ -2413,6 +2459,9 @@ impl<'a> Stat<'a> {
                         "operator {op} is user-declared, not predefined or of a static IEEE package"
                     ),
                 });
+            }
+            Expr::External { .. } => {
+                return Some("an external name is not a globally static primary".into());
             }
             Expr::Physical { .. } => {
                 return Some("a literal of type TIME is only globally static".into());

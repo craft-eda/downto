@@ -346,19 +346,34 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     // The library packages with external names that the hierarchy of the
     // last walk uses, each elaborated with the first block that uses it.
     let mut libs: Vec<crate::index::UnitSource> = Vec::new();
+    // The values of the last walk, kept while they do not change, so that
+    // the headers of this walk share them with those of the last.
+    let mut last_lib = crate::eval::LibValues::default();
     let mut out = loop {
         round += 1;
         let mut walk = walk::Walk::new(db, project, req);
         walk.inputs = std::mem::take(&mut inputs);
         let mut lib_blocks = Vec::new();
         let mut aliases = Vec::new();
+        // Each library package is elaborated after those it depends on, and
+        // reads the values they were elaborated with (LRM 14.2).
+        let mut lib_map: crate::eval::LibMap = Default::default();
+        let mut lib_values = Vec::new();
         for &p in &libs {
             let path = external::library_path(db, p);
-            let (b, a) = external::library_block(db, project, p, walk.inputs.get(&path).cloned());
-            aliases.extend(a);
-            lib_blocks.push((path, p, b));
+            let l =
+                external::library_block(db, project, p, walk.inputs.get(&path).cloned(), &lib_map);
+            aliases.extend(l.aliases);
+            Arc::make_mut(&mut lib_map).extend(l.values.iter().cloned());
+            lib_values.extend(l.values);
+            lib_blocks.push((path, p, l.block));
         }
         walk.lib_aliases = Arc::from(aliases);
+        let lib_values = crate::eval::LibValues::new(lib_values);
+        if lib_values != last_lib {
+            last_lib = lib_values;
+        }
+        walk.lib_values = last_lib.clone();
         match &root {
             Root::Entity(entity) => walk.root(*entity)?,
             Root::Configuration(unit) => walk.configuration_root(*unit)?,

@@ -41,6 +41,11 @@ pub(crate) struct Env {
     /// elaboration has reached so far: an external name bound to one of
     /// them reads it here, in the order of elaboration (LRM 14.2).
     pub(crate) local: Option<Rc<dyn LocalObjects>>,
+    /// The values elaboration gave the declarations of library packages
+    /// that static evaluation left to it: those that read an external
+    /// name, directly or through another declaration (LRM 8.7, 14.2).
+    /// Consulted after the declarations of every enclosing block.
+    pub(crate) lib: Option<LibMap>,
 }
 
 /// The objects of an instance and of those below it, as elaboration
@@ -135,6 +140,20 @@ impl Env {
         loop {
             if let Some(v) = env.decls.get(key) {
                 return Some(v);
+            }
+            if let Some(v) = env.lib.as_ref().and_then(|l| l.get(key)) {
+                return Some(v);
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
+
+    /// The values of library packages, here or in an enclosing block.
+    pub(crate) fn lib_values(&self) -> Option<LibMap> {
+        let mut env = self;
+        loop {
+            if let Some(l) = &env.lib {
+                return Some(l.clone());
             }
             env = env.parent.as_deref()?;
         }
@@ -232,6 +251,23 @@ pub(crate) fn needs_instance(v: &DeclVal) -> bool {
     }
 }
 
+/// Whether elaboration must compute a static value again: one that waits
+/// for what [`needs_instance`] names, or for a deferred constant, which
+/// has the value of its full declaration once its package body is
+/// elaborated (LRM 4.8, 14.2).
+pub(crate) fn needs_elaboration(v: &DeclVal) -> bool {
+    let deferred = |s: &Stop| matches!(s, Stop::NotStatic(Why::DeferredConstant));
+    needs_instance(v)
+        || match v {
+            DeclVal::Constant(Err(s))
+            | DeclVal::Subtype(Err(s))
+            | DeclVal::Object(Err(s))
+            | DeclVal::Unit(Err(s)) => deferred(s),
+            DeclVal::Deferred(w) => *w == Why::DeferredConstant,
+            _ => false,
+        }
+}
+
 /// The contexts of the arenas an elaboration evaluates, built once each
 /// and shared by the evaluators of every instance of one query.
 #[derive(Default)]
@@ -275,7 +311,7 @@ impl<'a> Ev<'a> {
         let slots = (0..n)
             .map(|i| match values.decls.get(i) {
                 Some(v) if external && waits_for_object(v) => Slot::Todo,
-                Some(v) if !needs_instance(v) => Slot::Shared,
+                Some(v) if !needs_elaboration(v) => Slot::Shared,
                 _ => Slot::Todo,
             })
             .collect();
@@ -724,5 +760,52 @@ impl Ev<'_> {
     /// How typing took expression `e`: as a value, a call, a conversion.
     pub(crate) fn fact_via(&self, e: ExprId) -> Option<Via> {
         self.fact(e).map(|t| t.via.clone())
+    }
+}
+
+/// The values of the declarations of library packages that elaboration
+/// computed, by declaration.
+pub(crate) type LibMap = std::sync::Arc<FastMap<DeclKey, DeclVal>>;
+
+/// The values elaboration gave the declarations of library packages, as
+/// every header of one walk shares them: hashed once, and equal at the
+/// cost of a pointer comparison for the headers of one walk, so that
+/// giving them to every instance costs nothing per value.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LibValues {
+    list: std::sync::Arc<[(DeclKey, DeclVal)]>,
+    pub(crate) map: LibMap,
+    hash: u64,
+}
+
+impl LibValues {
+    pub(crate) fn new(list: Vec<(DeclKey, DeclVal)>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        list.hash(&mut h);
+        Self {
+            map: std::sync::Arc::new(list.iter().cloned().collect()),
+            list: list.into(),
+            hash: h.finish(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
+impl PartialEq for LibValues {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.list, &other.list)
+            || (self.hash == other.hash && self.list == other.list)
+    }
+}
+
+impl Eq for LibValues {}
+
+impl std::hash::Hash for LibValues {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
     }
 }

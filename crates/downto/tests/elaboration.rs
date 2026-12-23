@@ -1500,3 +1500,69 @@ fn external_chain_work_is_linear() {
     assert!(c.1 <= 4 * 5 * 80, "{a:?} {b:?} {c:?}");
     assert!(c.1 - b.1 <= 2 * (b.1 - a.1) + 20, "{a:?} {b:?} {c:?}");
 }
+
+/// `n` library packages in a chain, the first reading an external name in
+/// its body and each other one the constant of the one before it through
+/// a deferred constant, and `n` instances that each read the last one.
+fn library_chain(n: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is\n  generic (g : integer);\nend entity;\n\
+         architecture a of leaf is\n  constant c : integer := g;\nbegin\nend architecture;\n\
+         package p0 is\n  constant k : integer;\nend package;\n\
+         package body p0 is\n  constant k : integer := << constant .top.u.c : integer >>;\nend package body;\n",
+    );
+    for i in 1..=n {
+        let p = i - 1;
+        src.push_str(&format!(
+            "package p{i} is\n  constant k : integer;\nend package;\n\
+             package body p{i} is\n  constant k : integer := work.p{p}.k + 1;\nend package body;\n"
+        ));
+    }
+    src.push_str(&format!(
+        "entity reader is\n  generic (j : integer);\nend entity;\n\
+         architecture a of reader is\n  constant r : integer := work.p{n}.k + j;\nbegin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture a of top is\nbegin\n\
+         \x20 u : entity work.leaf generic map (g => 1);\n"
+    ));
+    for i in 1..=n {
+        src.push_str(&format!("  r{i} : entity work.reader generic map (j => {i});\n"));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// The values elaboration gives the declarations of library packages cost
+/// work linear in the packages and in the instances that read them: each
+/// package is elaborated once per walk after those it reads, and every
+/// instance shares one set of the values rather than a copy.
+#[test]
+fn library_package_value_work_is_linear() {
+    let run = |n: usize| {
+        let s = counting(&[("t.vhd", "work", &library_chain(n))]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let text = downto::dump::elab(&report);
+        let line = format!(
+            "  r{n}: work.reader(a)\n    generic j : integer = {n}\n    constant r : integer = {}\n",
+            2 * n + 1
+        );
+        assert!(text.contains(&line), "{n}:\n{text}");
+        let steps = s.take_steps();
+        let runs = s.take_executions();
+        (
+            steps
+                .iter()
+                .filter(|(k, _)| k.starts_with("elab"))
+                .map(|(_, v)| v)
+                .sum::<usize>(),
+            runs.get("elab_block").copied().unwrap_or(0),
+        )
+    };
+    let (a, b, c) = (run(50), run(100), run(200));
+    assert!(c.0 - b.0 <= 2 * (b.0 - a.0) + 200, "{a:?} {b:?} {c:?}");
+    assert!(c.1 - b.1 <= 2 * (b.1 - a.1) + 20, "{a:?} {b:?} {c:?}");
+}

@@ -620,11 +620,27 @@ impl<'a> Ev<'a> {
                 if values.global_subtypes.get(d.0 as usize) == Some(&true) {
                     self.global = true;
                 }
-                values
+                let v = values
                     .decls
                     .get(d.0 as usize)
                     .cloned()
-                    .unwrap_or(DeclVal::Deferred(Why::Typing))
+                    .unwrap_or(DeclVal::Deferred(Why::Typing));
+                // During elaboration a deferred constant of a library
+                // package has the value of its full declaration, which the
+                // package body elaborated before any block that uses the
+                // package (LRM 4.8, 14.2).
+                if matches!(v, DeclVal::Deferred(Why::DeferredConstant))
+                    && self.env.is_some()
+                    && let Some((body, full)) =
+                        super::deferred_full_query(self.db, self.project, key.clone())
+                {
+                    let values = super::arena_values(self.db, self.project, body);
+                    if values.global_subtypes.get(full.0 as usize) == Some(&true) {
+                        self.global = true;
+                    }
+                    return values.decls.get(full.0 as usize).cloned().unwrap_or(v);
+                }
+                v
             }
             None => DeclVal::Deferred(Why::Typing),
         }

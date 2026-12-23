@@ -8,7 +8,7 @@ use super::{ArchDefault, ElabIssue, code};
 use crate::base::FastSet;
 use crate::base::Name;
 use crate::db::{Db, Project};
-use crate::eval::{Const, Contexts, DeclVal, Env, Ev, Severity, Stop, Sub, needs_instance};
+use crate::eval::{Const, Contexts, DeclVal, Env, Ev, Severity, Stop, Sub, needs_elaboration};
 use crate::hir::{
     self, BodyId, DeclData, DeclId, DeclKind, EntryKind, InstantiatedUnit, ItemTree, Mode,
     RegionId, StmtId, StmtKind,
@@ -362,6 +362,13 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     let mut rec = super::external::Rec::new(db, project, h);
     env.ext = rec.map("");
     rec.local = super::external::LocalState::new(project, policy, limit, h.ext.as_ref());
+    // The values elaboration gave the declarations of library packages
+    // (LRM 14.2).
+    if let Some(x) = &h.ext
+        && !x.lib.is_empty()
+    {
+        env.lib = Some(x.lib.map.clone());
+    }
     env.local = rec
         .local
         .clone()
@@ -776,7 +783,11 @@ fn process<'a>(
                 continue;
             };
             let data = body.decl_data.get(d.0 as usize);
-            let again = anew || statics.decls.get(d.0 as usize).is_none_or(needs_instance);
+            let again = anew
+                || statics
+                    .decls
+                    .get(d.0 as usize)
+                    .is_none_or(needs_elaboration);
             match (&decl.kind, data) {
                 (DeclKind::Constant { deferred: false }, _) => {
                     let text = match ev.decl(d) {
@@ -1179,7 +1190,7 @@ fn declarations(
         ) = (&decl.kind, data.decls.get(d.0 as usize))
             && (generated
                 || matches!(stat, None | Some(DeclVal::None))
-                || stat.is_some_and(needs_instance))
+                || stat.is_some_and(needs_elaboration))
         {
             if let Ok(Some(s)) = ev.alias_view(*subtype, *target) {
                 added.aliases.push((key.clone(), s.clone()));
@@ -1231,7 +1242,7 @@ fn declarations(
         // A declaration static evaluation left to an object may read an
         // external name, which elaboration binds (LRM 8.7).
         let external = stat.is_some_and(crate::eval::waits_for_object) && rec.on;
-        let again = generated || stat.is_some_and(needs_instance) || external;
+        let again = generated || stat.is_some_and(needs_elaboration) || external;
         let v = if again {
             let v = ev.decl(d);
             added.decls.push((key.clone(), v.clone()));
@@ -1255,6 +1266,38 @@ fn declarations(
                 _ => None,
             });
             rec.actuals(ev, rel, roots.collect());
+        }
+        // The objects of a package instance have the values its actuals
+        // give them here, where static evaluation left an actual to
+        // elaboration (LRM 14.4.2.9).
+        if decl.kind == DeclKind::PackageInstance {
+            let site = crate::resolve::Container::Decl(key.clone());
+            if let Some((spec, values)) = crate::eval::elaborated_instance(ev, &site) {
+                let (f, a, k) = crate::infer::split(spec);
+                let stable = resolve::table_query(db, f, a, k);
+                let exports = crate::resolve::exports_query(db, project, site);
+                for defs in exports.names.values() {
+                    let [crate::resolve::Def::Decl(k)] = defs.as_slice() else {
+                        continue;
+                    };
+                    let base = k.uninstantiated();
+                    if base.arena != spec {
+                        continue;
+                    }
+                    let Some(v) = stable
+                        .find(&base)
+                        .and_then(|x| values.decls.get(x.0 as usize))
+                    else {
+                        continue;
+                    };
+                    if matches!(v, DeclVal::None) {
+                        continue;
+                    }
+                    ev.bind_instance(k.clone(), v.clone());
+                    added.decls.push((k.clone(), v.clone()));
+                }
+                ev.issues.extend(values.issues);
+            }
         }
         if let (
             DeclKind::Signal(_),
@@ -2037,7 +2080,11 @@ impl<'a> Elab<'a> {
         // The external names of the header are in the region of the
         // instance (LRM 8.7).
         let header_rel = self.header_rel.clone();
-        let mut henv = Env::default();
+        // A default of the header may read a library package (LRM 14.2).
+        let mut henv = Env {
+            lib: self.env.lib_values(),
+            ..Env::default()
+        };
         if let Some(r) = &header_rel {
             henv.ext = self.ext.map(r);
         }

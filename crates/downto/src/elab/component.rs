@@ -296,6 +296,12 @@ impl<'a> Elab<'a> {
             r
         } else {
             let (db, project) = (self.db, self.project);
+            // A default of the component may read a library package (LRM
+            // 14.2).
+            let lib = Env {
+                lib: self.env.lib_values(),
+                ..Env::default()
+            };
             let ev = match self.others.entry(unit) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => e.insert(Ev::elaborating(
@@ -307,7 +313,7 @@ impl<'a> Elab<'a> {
                 )),
             };
             ev.forget(&decls);
-            ev.set_env(Rc::new(Env::default()));
+            ev.set_env(Rc::new(lib));
             header::elaborate(
                 self.db,
                 self.project,

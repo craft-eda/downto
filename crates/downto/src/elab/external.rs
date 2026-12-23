@@ -167,6 +167,10 @@ pub struct ExtIn {
     pub incoming: Vec<Incoming>,
     /// The object aliases of signals that library packages declare.
     pub aliases: Arc<[LibraryAlias]>,
+    /// The values elaboration gave the declarations of library packages
+    /// that static evaluation left to it (LRM 14.2), in the order of
+    /// their elaboration.
+    pub lib: crate::eval::LibValues,
     /// What the walk gives each instance below this one that an external
     /// name of this one reaches through, by its path from this one: what a
     /// read of such a name during elaboration elaborates it with.
@@ -420,9 +424,10 @@ impl LocalState {
             .ok()
             .map(|i| above.below[i].1.clone());
         header.ext = below;
-        if !self.input.aliases.is_empty() {
+        if !self.input.aliases.is_empty() || !self.input.lib.is_empty() {
             let mut e = header.ext.as_deref().cloned().unwrap_or_default();
             e.aliases = self.input.aliases.clone();
+            e.lib = self.input.lib.clone();
             header.ext = Some(Arc::new(e));
         }
         header
@@ -1994,6 +1999,21 @@ impl Index {
         let what = match statics.decls.get(d.0 as usize) {
             Some(crate::eval::DeclVal::Constant(Ok(c))) => ExtWhat::Constant(c.clone()),
             Some(crate::eval::DeclVal::Constant(Err(_))) => ExtWhat::Decl(k.clone()),
+            // A deferred constant is read at elaboration, where it has the
+            // value of its full declaration (LRM 4.8, 14.2).
+            Some(crate::eval::DeclVal::Deferred(crate::eval::Why::DeferredConstant)) => {
+                match crate::eval::deferred_full_query(db, project, k.clone()).and_then(
+                    |(body, full)| {
+                        crate::eval::arena_values(db, project, body)
+                            .decls
+                            .get(full.0 as usize)
+                            .cloned()
+                    },
+                ) {
+                    Some(crate::eval::DeclVal::Constant(Ok(c))) => ExtWhat::Constant(c),
+                    _ => ExtWhat::Decl(k.clone()),
+                }
+            }
             Some(crate::eval::DeclVal::Object(Ok(s))) => ExtWhat::Object {
                 sub: s.clone(),
                 key: k.clone(),
@@ -2179,7 +2199,7 @@ fn view_mismatch(db: &dyn Db, project: Project, view: &Sub, object: &Sub) -> Opt
 // uses it (LRM 14.2).
 
 /// The packages of the project, outside the bundled libraries, whose
-/// declarations hold an external name.
+/// declarations or bodies hold an external name.
 #[salsa::tracked(returns(clone))]
 pub fn external_packages_query(db: &dyn Db, project: Project) -> Arc<[UnitSource]> {
     let mut out = Vec::new();
@@ -2193,7 +2213,10 @@ pub fn external_packages_query(db: &dyn Db, project: Project) -> Arc<[UnitSource
         for s in crate::index::file_units(db, file).units().iter() {
             let u = UnitSource { file, ast: s.ast };
             if s.kind == crate::index::UnitKind::Package
-                && crate::eval::arena_externals(db, Arena::Unit(u))
+                && std::iter::once(u)
+                    .chain(package_bodies_query(db, project).get(&u).copied())
+                    .flat_map(|x| crate::eval::unit_arenas(db, x))
+                    .any(|a| crate::eval::arena_externals(db, a))
             {
                 out.push(u);
             }
@@ -2276,31 +2299,67 @@ pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> A
     Arc::from(v)
 }
 
-/// The packages with external names that the units of the hierarchy use,
-/// directly or through other packages: each is elaborated at the start of
-/// the first block that uses it (LRM 14.2).
+/// The library packages the units of the hierarchy use, directly or
+/// through other packages, that hold an external name or use, directly or
+/// through other packages, one that does: each is elaborated at the start of
+/// the first block that uses it, after the packages it depends on (LRM
+/// 14.2), so that a constant reading the value of another package's
+/// external name has it. Listed in that order.
 pub(super) fn library_packages(db: &dyn Db, project: Project, index: &Index) -> Vec<UnitSource> {
     let candidates = external_packages_query(db, project);
     if candidates.is_empty() {
         return Vec::new();
     }
-    let mut seen = crate::base::FastSet::default();
-    let mut todo: Vec<UnitSource> = index
+    let candidates: crate::base::FastSet<UnitSource> = candidates.iter().copied().collect();
+    // Depth first from every unit of the hierarchy, each unit once: a
+    // package is listed after the packages it uses, when it holds an external
+    // name or one of them is listed. A package met again while it is being
+    // visited, on a cycle through package bodies, counts as not listed there.
+    let mut roots: Vec<UnitSource> = index
         .insts
         .iter()
+        .filter(|i| !i.lib)
         .flat_map(|i| i.units.iter().copied())
         .collect();
+    roots.sort_by_key(|u| (u.file.id(db), u.ast));
+    roots.dedup();
+    let mut state: FastMap<UnitSource, bool> = FastMap::default();
     let mut out = Vec::new();
-    while let Some(u) = todo.pop() {
-        if !seen.insert(u) {
+    for root in roots {
+        if state.contains_key(&root) {
             continue;
         }
-        if candidates.contains(&u) {
-            out.push(u);
+        state.insert(root, false);
+        let mut stack = vec![(root, unit_packages_query(db, project, root), 0usize, false)];
+        while let Some(top) = stack.last_mut() {
+            let (u, deps, i, reach) = (top.0, top.1.clone(), top.2, top.3);
+            if i < deps.len() {
+                top.2 += 1;
+                let d = deps[i];
+                match state.get(&d) {
+                    Some(&listed) => top.3 = reach || listed,
+                    None => {
+                        state.insert(d, false);
+                        stack.push((d, unit_packages_query(db, project, d), 0, false));
+                    }
+                }
+                continue;
+            }
+            stack.pop();
+            let package = matches!(
+                crate::resolve::unit_id(db, u).map(|i| i.kind),
+                Some(crate::index::UnitKind::Package)
+            );
+            let listed = package && (reach || candidates.contains(&u));
+            state.insert(u, listed);
+            if listed {
+                out.push(u);
+            }
+            if let Some(parent) = stack.last_mut() {
+                parent.3 = parent.3 || listed;
+            }
         }
-        todo.extend(unit_packages_query(db, project, u).iter().copied());
     }
-    out.sort_by_key(|u| (u.file.id(db), u.ast));
     out
 }
 
@@ -2322,44 +2381,68 @@ pub(super) fn library_path(db: &dyn Db, unit: UnitSource) -> Arc<str> {
 /// subtype the alias views it with.
 pub type LibraryAlias = (DeclKey, Arc<str>, Sub);
 
-/// The external names of library package `unit`, with what the walk bound
-/// them to: every name in a declaration is read when the package is
-/// elaborated (LRM 14.2), except the name of an object alias, which is
-/// bound for later reads. Also the aliases of signals it declares.
+/// What the elaboration of one library package gives the hierarchy: its
+/// external names and their reads, the object aliases of signals it
+/// declares, and the values elaboration gave the declarations that static
+/// evaluation left to it.
+pub(super) struct LibraryBlock {
+    pub(super) block: Block,
+    pub(super) aliases: Vec<LibraryAlias>,
+    pub(super) values: Vec<(DeclKey, crate::eval::DeclVal)>,
+}
+
+/// Elaborate library package `unit` and its body (LRM 14.2, 14.4.2.9),
+/// with what the walk bound their external names to and the values
+/// `lib` holds of the library packages elaborated before it. Every name in
+/// a declaration is read when the package or its body is elaborated,
+/// except the name of an object alias, which is bound for later reads; a
+/// name in a subprogram is read where a call runs it. A deferred constant
+/// has the value of its full declaration in the body (LRM 4.8).
 pub(super) fn library_block(
     db: &dyn Db,
     project: Project,
     unit: UnitSource,
     input: Option<Arc<ExtIn>>,
-) -> (Block, Vec<LibraryAlias>) {
-    let mut rec = Rec::of(db, project, &[unit], input, false);
+    lib: &crate::eval::LibMap,
+) -> LibraryBlock {
+    let body = package_body(db, project, unit);
+    let units: Vec<UnitSource> = std::iter::once(unit).chain(body).collect();
+    let mut rec = Rec::of(db, project, &units, input, false);
     let mut cxs = crate::eval::Contexts::default();
-    let env = Rc::new(crate::eval::Env {
-        ext: rec.map(""),
-        ..Default::default()
-    });
-    let arena = Arena::Unit(unit);
-    let tree = hir::item_tree(db, unit);
-    let data = hir::decl_exprs(db, unit);
-    let (f, a, k) = crate::infer::split(arena);
-    let table = crate::resolve::table_query(db, f, a, k);
-    let mut ev = crate::eval::Ev::elaborating(db, project, arena, env.clone(), &mut cxs);
     let mut aliases = Vec::new();
-    for e in &tree.region(hir::ItemTree::ROOT).entries {
-        let hir::EntryKind::Decl(d) = e.kind else {
-            continue;
-        };
-        let Some(key) = table.key(d) else {
-            continue;
-        };
-        rec.tick += 1;
-        match (&tree.decl(d).kind, data.decls.get(d.0 as usize)) {
-            (
+    let mut values: Vec<(DeclKey, crate::eval::DeclVal)> = Vec::new();
+    let mut own: FastMap<DeclKey, crate::eval::DeclVal> = FastMap::default();
+    for &u in &units {
+        // The body sees the values the declaration was elaborated with.
+        let env = Rc::new(crate::eval::Env {
+            decls: std::mem::take(&mut own),
+            ext: rec.map(""),
+            lib: (!lib.is_empty()).then(|| lib.clone()),
+            ..Default::default()
+        });
+        let arena = Arena::Unit(u);
+        let tree = hir::item_tree(db, u);
+        let data = hir::decl_exprs(db, u);
+        let (f, a, k) = crate::infer::split(arena);
+        let table = crate::resolve::table_query(db, f, a, k);
+        let statics = crate::eval::arena_values(db, project, arena);
+        let mut ev = crate::eval::Ev::elaborating(db, project, arena, env.clone(), &mut cxs);
+        for e in &tree.region(hir::ItemTree::ROOT).entries {
+            let hir::EntryKind::Decl(d) = e.kind else {
+                continue;
+            };
+            let Some(key) = table.key(d) else {
+                continue;
+            };
+            rec.tick += 1;
+            let kind = &tree.decl(d).kind;
+            if let (
                 DeclKind::Alias { .. },
                 Some(hir::DeclData::Alias {
                     subtype, target, ..
                 }),
-            ) => {
+            ) = (kind, data.decls.get(d.0 as usize))
+            {
                 let view = ev.alias_view(*subtype, *target);
                 rec.drain(&mut ev, "", Role::Bind);
                 rec.alias(&mut ev, key, *target);
@@ -2372,15 +2455,40 @@ pub(super) fn library_block(
                         aliases.push((key.clone(), t, s));
                     }
                 }
+                continue;
             }
-            (DeclKind::Constant { .. } | DeclKind::Signal(_) | DeclKind::Variable { .. }, _) => {
-                let _ = ev.decl(d);
-                rec.drain(&mut ev, "", Role::Read);
+            if !matches!(
+                kind,
+                DeclKind::Constant { .. }
+                    | DeclKind::Signal(_)
+                    | DeclKind::Variable { .. }
+                    | DeclKind::Type(_)
+                    | DeclKind::Subtype
+            ) {
+                continue;
             }
-            _ => {}
+            let v = ev.decl(d);
+            rec.drain(&mut ev, "", Role::Read);
+            let stat = statics.decls.get(d.0 as usize);
+            let left = stat.is_some_and(|s| {
+                crate::eval::waits_for_object(s) || crate::eval::needs_elaboration(s)
+            });
+            if !left || stat == Some(&v) {
+                continue;
+            }
+            // The full declaration of a deferred constant gives the value
+            // of the constant users of the package see.
+            let deferred = (u != unit && matches!(kind, DeclKind::Constant { deferred: false }))
+                .then(|| deferred_of(db, unit, &key.name))
+                .flatten();
+            for k in std::iter::once(key.clone()).chain(deferred) {
+                ev.bind_instance(k.clone(), v.clone());
+                own.insert(k.clone(), v.clone());
+                values.push((k, v.clone()));
+            }
         }
+        rec.rest(db, project, &mut cxs, &env, u, hir::ItemTree::ROOT, "");
     }
-    rec.rest(db, project, &mut cxs, &env, unit, hir::ItemTree::ROOT, "");
     let block = Block {
         region: super::block::Region::default(),
         unknown_generics: 0,
@@ -2391,5 +2499,33 @@ pub(super) fn library_block(
         packages: Vec::new(),
         remote: Vec::new(),
     };
-    (block, aliases)
+    LibraryBlock {
+        block,
+        aliases,
+        values,
+    }
+}
+
+/// The package body of library package `unit`, if the project has one.
+fn package_body(db: &dyn Db, project: Project, unit: UnitSource) -> Option<UnitSource> {
+    package_bodies_query(db, project).get(&unit).copied()
+}
+
+/// The deferred constant named `name` that package `unit` declares.
+fn deferred_of(db: &dyn Db, unit: UnitSource, name: &Name) -> Option<DeclKey> {
+    let tree = hir::item_tree(db, unit);
+    let (f, a, k) = crate::infer::split(Arena::Unit(unit));
+    let table = crate::resolve::table_query(db, f, a, k);
+    tree.region(hir::ItemTree::ROOT)
+        .entries
+        .iter()
+        .find_map(|e| match e.kind {
+            hir::EntryKind::Decl(d)
+                if matches!(tree.decl(d).kind, DeclKind::Constant { deferred: true })
+                    && tree.decl(d).name.as_ref() == Some(name) =>
+            {
+                table.key(d).cloned()
+            }
+            _ => None,
+        })
 }

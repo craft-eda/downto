@@ -44,10 +44,12 @@ pub use value::Value;
 
 pub(crate) use direct::{Ev, arena_names_query, generated_processes_query};
 pub(crate) use env::{
-    Contexts, Env, ExtBind, ExtMap, ExtWhat, GenChoice, Local, LocalObjects, fill, needs_instance,
-    waits_for_object,
+    Contexts, Env, ExtBind, ExtMap, ExtWhat, GenChoice, LibMap, LibValues, Local, LocalObjects,
+    fill, needs_elaboration, needs_instance, waits_for_object,
 };
-pub(crate) use instance::{instance_info_query, instance_issues, instance_values_query, same_ty};
+pub(crate) use instance::{
+    elaborated_instance, instance_info_query, instance_issues, instance_values_query, same_ty,
+};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
 use crate::db::{Db, Project, SourceFile};
@@ -430,4 +432,53 @@ pub fn arena_externals_query(
         Arena::Unit(u) => crate::hir::decl_exprs(db, u).exprs.iter().any(external),
         Arena::Body(b) => crate::hir::body(db, b).exprs.iter().any(external),
     }
+}
+
+/// The full declaration of the deferred constant `key` of a library
+/// package: the constant of the same simple name declared immediately in
+/// the package body (LRM 4.8). Elaboration of the body elaborates it, so
+/// a read during the elaboration of the hierarchy has its value (LRM 14.2,
+/// 14.4.2.9).
+#[salsa::tracked(returns(clone))]
+pub fn deferred_full_query(
+    db: &dyn Db,
+    project: Project,
+    key: crate::resolve::DeclKey,
+) -> Option<(Arena, DeclId)> {
+    use crate::index::{Expect, UnitKind, UnitLookup};
+    if key.instance.is_some() {
+        return None;
+    }
+    let Arena::Unit(u) = key.arena else {
+        return None;
+    };
+    let id = crate::resolve::unit_id(db, u)?;
+    if id.kind != UnitKind::Package {
+        return None;
+    }
+    let UnitLookup::Found(_, body) = crate::index::lookup_unit(
+        db,
+        project,
+        id.library,
+        Expect::PackageBody,
+        id.primary,
+        None,
+    ) else {
+        return None;
+    };
+    let tree = crate::hir::item_tree(db, body);
+    tree.region(crate::hir::ItemTree::ROOT)
+        .entries
+        .iter()
+        .find_map(|e| match e.kind {
+            crate::hir::EntryKind::Decl(d)
+                if matches!(
+                    tree.decl(d).kind,
+                    crate::hir::DeclKind::Constant { deferred: false }
+                ) && tree.decl(d).name.as_ref() == Some(&key.name) =>
+            {
+                Some((Arena::Unit(body), d))
+            }
+            _ => None,
+        })
 }
