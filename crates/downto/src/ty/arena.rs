@@ -1300,8 +1300,25 @@ impl<'a> Typer<'a> {
         }
         let mut s = self.prefix_subtype(head).ok_or(Untyped::Expression)?;
         let mut is_type = self.prefix_is_type(head);
+        // Whether `s` is a base type: the element subtype of the base type
+        // of an array type is the base type of a composite element subtype,
+        // and so again at every depth (LRM 5.3.2.1).
+        let mut base = false;
         for w in words.iter().rev() {
             s = self.attribute_of(s, is_type, w)?;
+            base = match w.as_str() {
+                "base" => true,
+                "element" if base => {
+                    let composite = self.def_of(&s.base).is_some_and(|d| {
+                        matches!(d.kind, TypeKind::Array { .. } | TypeKind::Record { .. })
+                    });
+                    if composite {
+                        s = Subtype::of(s.base);
+                    }
+                    composite
+                }
+                _ => false,
+            };
             is_type = true;
         }
         Ok(s)

@@ -37,10 +37,11 @@ pub fn element_subtype(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) 
     Some(impose(element, imposed, full))
 }
 
-/// Whether `s` or a subtype it names writes a constraint that constrains
-/// something: an index range or a record element, at any level of its
-/// element constraints. Such a subtype whose index ranges are left open is
-/// partially constrained rather than unconstrained (LRM 5.1).
+/// Whether `s` constrains something: whether it, a subtype it names or
+/// the element subtype of its array type, at any depth, writes a
+/// constraint that gives an index range or a record element, or is of a
+/// constrained array type. Such a subtype whose index ranges are left open
+/// is partially constrained rather than unconstrained (LRM 5.1).
 pub fn constrains_something(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) -> bool {
     fn any(c: &ConstraintShape) -> bool {
         let mut c = c;
@@ -56,9 +57,38 @@ pub fn constrains_something(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> Dec
         }
         true
     }
+    let mut s = s.clone();
+    for _ in 0..MARKS {
+        let mut found = false;
+        let kind = walk(&s, of_key, |c| {
+            if c.as_ref().is_some_and(any) {
+                found = true;
+            }
+        });
+        match kind {
+            _ if found => return true,
+            Some(TypeKind::Array {
+                constrained: true, ..
+            }) => return true,
+            Some(TypeKind::Array { element, .. }) => s = element,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether `s` or a subtype it names writes a record constraint for its
+/// element `name`.
+pub fn constrains_field(
+    s: &Subtype,
+    name: &crate::base::Name,
+    of_key: &mut dyn FnMut(&DeclKey) -> DeclTy,
+) -> bool {
     let mut found = false;
     walk(s, of_key, |c| {
-        if c.as_ref().is_some_and(any) {
+        if let Some(ConstraintShape::Record(list)) = c
+            && list.iter().any(|(n, _)| n == name)
+        {
             found = true;
         }
     });

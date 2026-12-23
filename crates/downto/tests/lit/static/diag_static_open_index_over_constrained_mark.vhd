@@ -2,11 +2,14 @@
 -- mark denotes (LRM 5.3.2.2): over a mark whose index ranges are given, a
 -- subtype whose element constraint closes its elements is fully
 -- constrained, at the outermost level (d, dg) and in element constraints
--- (f3, f4), and as static as its constraints and its mark. A subtype that
--- leaves an element open is not static (c, d3). A subtype declared by a
--- chain of 'ELEMENT has the class of the element subtype it denotes (nl,
--- ng; LRM 16.2.3). The globally static ones are reported as case choices
--- (LRM 9.4.2, 10.9).
+-- (f3, f4). By default it is as static as its constraints and its mark,
+-- as common practice reads it; read literally, LRM 9.4.2 forms a locally
+-- static array subtype only from an index constraint imposed on an
+-- unconstrained array type, so (open) in its place is not one (a strict
+-- mode row, not checked here). A subtype that leaves an element open is
+-- not static (c, d3). A subtype declared by a chain of 'ELEMENT has the
+-- class of the element subtype it denotes (nl, ng; LRM 16.2.3). The
+-- globally static ones are reported as case choices (LRM 9.4.2, 10.9).
 -- RUN: not downto static t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.e entity t.vhd
 -- CHECK-NEXT:   generic g : global subtype local

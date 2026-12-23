@@ -4,7 +4,7 @@
 -- written as a chain of attributes or declared as a subtype, by one
 -- attribute or by a chain of them (n1, n2, n3). A subtype that constrains
 -- its elements but leaves its own index ranges open is partially
--- constrained (x5; LRM 5.1).
+-- constrained (x5, cw; LRM 5.1).
 -- RUN: not downto exprs t.vhd 2>&1 | FileCheck %s
 -- CHECK: error[DT0330]: the prefix of 'length must be a constrained array subtype or an array object, not unconstrained array type bit_vector
 -- CHECK-NEXT: error[DT0330]: the prefix of 'length must be a constrained array subtype or an array object, not unconstrained array type bit_vector
@@ -13,6 +13,7 @@
 -- CHECK-NEXT: error[DT0330]: the prefix of 'length must be a constrained array subtype or an array object, not unconstrained array type bit_vector
 -- CHECK-NEXT: error[DT0330]: the prefix of 'length must be a constrained array subtype or an array object, not unconstrained array type bit_vector
 -- CHECK-NEXT: error[DT0330]: the prefix of 'length must be a constrained array subtype or an array object, not unconstrained array type u2
+-- CHECK-NEXT: error[DT0330]: the prefix of 'length must be a constrained array subtype or an array object, not a partially constrained subtype of array type cw
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package p is
@@ -32,4 +33,6 @@ package p is
   constant k5 : integer := n1'length;
   constant k6 : integer := n2'length;
   constant k7 : integer := n3'length;
+  type cw is array (natural range <>) of bit_vector(0 to 3);
+  constant k8 : integer := cw'length;
 end package;
