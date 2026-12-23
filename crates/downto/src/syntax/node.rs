@@ -20,6 +20,11 @@ impl Drop for NodeData {
     fn drop(&mut self) {
         let mut parent = self.parent.take();
         while let Some(node) = parent {
+            // Usually other views share the parent, and it outlives this
+            // one: drop the reference without trying to take the parent.
+            if Arc::strong_count(&node.0) > 1 {
+                return;
+            }
             parent = match Arc::try_unwrap(node.0) {
                 Ok(mut data) => data.parent.take(),
                 Err(_) => None,

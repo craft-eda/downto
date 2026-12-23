@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 pub fn ast_id_map(db: &dyn Db, file: SourceFile) -> Arc<AstIdMap> {
     db.note_execution("ast_id_map");
     static SHARED: Shared<Arc<AstIdMap>> = OnceLock::new();
-    shared(&SHARED, db, file, || {
+    shared(&SHARED, "bundled AST ids", db, file, || {
         Arc::new(AstIdMap::from_tree(&parse(db, file).tree))
     })
 }
@@ -299,7 +299,7 @@ fn stub(map: &AstIdMap, ordinal: u32, unit: &LibraryUnit) -> Option<UnitStub> {
 pub fn file_units(db: &dyn Db, file: SourceFile) -> Arc<FileUnits> {
     db.note_execution("file_units");
     static SHARED: Shared<Arc<FileUnits>> = OnceLock::new();
-    shared(&SHARED, db, file, || {
+    shared(&SHARED, "bundled units", db, file, || {
         let parse = parse(db, file);
         let map = ast_id_map(db, file);
         Arc::new(FileUnits::new(

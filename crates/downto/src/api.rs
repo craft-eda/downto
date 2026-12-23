@@ -83,6 +83,8 @@ struct Database {
     storage: salsa::Storage<Self>,
     executions: Arc<Mutex<Executions>>,
     steps: Arc<Mutex<Executions>>,
+    /// Results for bundled files this database computed itself, by kind.
+    bundled: Arc<Mutex<Executions>>,
     /// Whether steps are counted: off unless a test asks, so that counting
     /// costs one relaxed load otherwise.
     counting: Arc<AtomicBool>,
@@ -96,6 +98,11 @@ impl Db for Database {
     fn note_execution(&self, query: &'static str) {
         if let Ok(mut counts) = self.executions.lock() {
             *counts.entry(query).or_default() += 1;
+        }
+    }
+    fn note_bundled(&self, what: &'static str) {
+        if let Ok(mut counts) = self.bundled.lock() {
+            *counts.entry(what).or_default() += 1;
         }
     }
     fn note_steps(&self, what: &'static str, steps: usize) {
@@ -208,6 +215,7 @@ impl Default for Database {
                 .build(),
             executions: Arc::default(),
             steps: Arc::default(),
+            bundled: Arc::default(),
             counting: Arc::default(),
         }
     }
@@ -484,6 +492,18 @@ impl Session {
     pub fn take_steps(&self) -> Executions {
         self.db
             .steps
+            .lock()
+            .map(|mut counts| std::mem::take(&mut *counts))
+            .unwrap_or_default()
+    }
+
+    /// The results for bundled files that this session computed itself since
+    /// the previous call, by kind, such as `bundled parse` or `bundled unit
+    /// lowering`. Every session of a process shares these results, so a
+    /// session computes only those no session of the process computed before.
+    pub fn take_bundled_computations(&self) -> Executions {
+        self.db
+            .bundled
             .lock()
             .map(|mut counts| std::mem::take(&mut *counts))
             .unwrap_or_default()
