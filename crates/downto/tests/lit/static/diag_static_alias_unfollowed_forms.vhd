@@ -6,7 +6,8 @@
 -- (af, ab, agr; LRM 5.3.2.2, 9.4.3 c); the only open element of a
 -- constant whose initial value depends on a generic (acr); a dereference
 -- whose designated subtype is not fully constrained, constrained by its
--- allocator (ad; LRM 9.3.7); an
+-- allocator (ad; LRM 9.3.7), which as a dereference is not a static name
+-- and is also an error (DT0333; LRM 6.6.2 c, 8.1); an
 -- external name with an unconstrained subtype indication, constrained by
 -- the object at elaboration (az; LRM 8.7), or with an indication that
 -- depends on a generic (a1). The aliases whose subtype is followed and
@@ -178,6 +179,7 @@
 -- CHECK-NEXT:   type uu : subtype none
 -- CHECK-NEXT:   type recu : subtype none
 -- CHECK-NEXT:   type recb : subtype none
+-- CHECK-NEXT: t.vhd:1092..1098: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
 -- CHECK-NEXT: t.vhd:1305..1314: error[DT0386]: this choice is only globally static, as the subtype of af is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:1335..1349: error[DT0386]: this choice is only globally static, as the subtype of ab is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:1370..1385: error[DT0386]: this choice is only globally static, as the subtype of acr is not locally static: it must be locally static (LRM 9.4.2, 10.9)

@@ -707,6 +707,9 @@ pub(super) struct Stat<'a> {
     arena: Arena,
     src: Src,
     facts: Option<&'a [Fact]>,
+    /// The typing of the expressions within external names, kept apart
+    /// from `facts` (see [`Inferred::external_facts`]).
+    external: &'a [(ExprId, Fact)],
     lazy_facts: OnceCell<Arc<Inferred>>,
     /// The simple names as array aggregate choices that typing resolved,
     /// read with the facts.
@@ -761,6 +764,7 @@ impl<'a> Stat<'a> {
             arena,
             src,
             facts: None,
+            external: &[],
             lazy_facts: OnceCell::new(),
             lazy_choices: OnceCell::new(),
             res: None,
@@ -788,10 +792,12 @@ impl<'a> Stat<'a> {
         arena: Arena,
         src: &Src,
         facts: &'a [Fact],
+        external: &'a [(ExprId, Fact)],
         res: &'a HashMap<ExprId, Res>,
     ) -> Self {
         let mut s = Self::base(db, project, arena, src_clone(src));
         s.facts = Some(facts);
+        s.external = external;
         s.res = Some(res);
         s
     }
@@ -803,16 +809,22 @@ impl<'a> Stat<'a> {
 
     fn fact(&self, e: ExprId) -> &Fact {
         static NONE: Fact = Fact::None;
-        let facts = match self.facts {
-            Some(f) => f,
-            None => {
-                &self
-                    .lazy_facts
-                    .get_or_init(|| super::infer_arena(self.db, self.project, self.arena))
-                    .facts
-            }
-        };
-        facts.get(e.0 as usize).unwrap_or(&NONE)
+        // An expression within an external name, as a bound of its subtype
+        // indication, is typed apart from the others (LRM 8.7).
+        match self.facts {
+            Some(f) => match f.get(e.0 as usize) {
+                Some(Fact::None) | None if !self.external.is_empty() => self
+                    .external
+                    .binary_search_by_key(&e, |x| x.0)
+                    .map_or(&NONE, |i| &self.external[i].1),
+                got => got.unwrap_or(&NONE),
+            },
+            None => self
+                .lazy_facts
+                .get_or_init(|| super::infer_arena(self.db, self.project, self.arena))
+                .fact(e)
+                .unwrap_or(&NONE),
+        }
     }
 
     fn res(&self, e: ExprId) -> Option<&Res> {
@@ -1525,7 +1537,8 @@ impl<'a> Stat<'a> {
 
     /// The base type `base` as a subtype (LRM 5.1): a scalar, access or
     /// file type is a locally static subtype (LRM 9.4.2); a record type is
-    /// the subtype its declaration declares; an array type is not fully
+    /// the subtype its declaration declares, open where the base type of a
+    /// composite element is (LRM 5.3.3); an array type is not fully
     /// constrained. The element subtype of the base type of an array
     /// definition, constrained or unbounded, is the base type of a
     /// composite element subtype, and so again at every depth, and the
@@ -1556,6 +1569,21 @@ impl<'a> Stat<'a> {
             return Shape::default();
         };
         s.base = Some(base.clone());
+        // A record definition with a constrained composite element defines
+        // an anonymous record type whose elements are of the base types of
+        // the declared ones, and the type's name denotes a subtype of it
+        // (LRM 5.3.3): the base type is fully constrained only where the
+        // base type of each composite element is.
+        if let ty::TypeKind::Record { fields } = &def.kind {
+            let open = fields.iter().any(|(_, f)| {
+                let composite = ty::type_def(self.db, self.project, &f.base)
+                    .is_some_and(|t| matches!(t.class(), Class::Array | Class::Record));
+                composite && self.base_shape(&f.base).open != Open::Closed
+            });
+            if open {
+                s.open = Open::Deep;
+            }
+        }
         if let ty::TypeKind::Array { element, .. } = def.kind {
             s.open = Open::Index;
             let composite = ty::type_def(self.db, self.project, &element.base)
@@ -1673,14 +1701,44 @@ impl<'a> Stat<'a> {
         elements: &Elements,
         mark: Option<ty::Subtype>,
     ) -> Open {
+        // `(open)` with an element constraint over a mark whose index ranges
+        // are not given leaves them open (LRM 5.3.2.2): the subtype is at
+        // best open in its index ranges alone, as `u(open)(3 downto 0)` is.
+        let index_open = matches!(
+            (c, open),
+            (
+                Constraint::Array {
+                    index: None,
+                    element: Some(_),
+                },
+                Open::Both
+            )
+        );
+        let inner = self.close_elements(c, open, elements, mark);
+        match (index_open, inner) {
+            (false, o) => o,
+            (true, Open::Closed) => Open::Index,
+            (true, _) => Open::Both,
+        }
+    }
+
+    /// [`Self::close`], with the index ranges of the outermost level taken
+    /// as given where its constraint leaves them open over a mark that
+    /// leaves them open too.
+    fn close_elements(
+        &mut self,
+        c: &Constraint,
+        open: Open,
+        elements: &Elements,
+        mark: Option<ty::Subtype>,
+    ) -> Open {
         let (mut c, mut open, mut elements, mut mark) = (c, open, elements.clone(), mark);
         let mut nested = false;
         for _ in 0..64 {
             match c {
                 Constraint::Array {
-                    index,
-                    element: Some(ec),
-                } if open == Open::Deep || (open == Open::Both && index.is_some()) => {
+                    element: Some(ec), ..
+                } if matches!(open, Open::Deep | Open::Both) => {
                     open = elements.first().1;
                     elements = elements.inner();
                     mark = mark.and_then(|m| self.element_of(&m));
@@ -1753,11 +1811,40 @@ impl<'a> Stat<'a> {
                 .iter()
                 .find(|(n, _)| n.as_ref() == Some(name))
                 .and_then(|(_, c)| c.as_ref());
+            let earlier = ty::constrains_field(mark, name, &mut |k| ty::decl_type(db, project, k));
             match given {
+                // The element constraint adds to the one the mark imposes
+                // on the element (LRM 5.3.3, 6.3), as `f(0 to 1)` over
+                // `rr(f(open)(3 downto 0))`.
+                Some(fc) if earlier => {
+                    let of_key = &mut |k: &DeclKey| ty::decl_type(db, project, k);
+                    let full = ty::field_subtype(mark, name, of_key).and_then(|mut s| {
+                        let new = super::aggregate::shape(fc);
+                        s.constraint = Some(match s.constraint.take() {
+                            Some(old) => ty::merge_constraint(old, new),
+                            None => new,
+                        });
+                        ty::fully_constrained(&s, of_key)
+                    });
+                    match full {
+                        Some(full) => full,
+                        None => {
+                            self.close(fc, field.open, &field.elements, Some(sub.clone()))
+                                == Open::Closed
+                        }
+                    }
+                }
                 Some(fc) => {
                     self.close(fc, field.open, &field.elements, Some(sub.clone())) == Open::Closed
                 }
-                None => ty::constrains_field(mark, name, &mut |k| ty::decl_type(db, project, k)),
+                // Closed only where the mark's constraints close it.
+                None if earlier => {
+                    let of_key = &mut |k: &DeclKey| ty::decl_type(db, project, k);
+                    ty::field_subtype(mark, name, of_key)
+                        .and_then(|s| ty::fully_constrained(&s, of_key))
+                        .unwrap_or(true)
+                }
+                None => false,
             }
         })
     }
@@ -1909,7 +1996,25 @@ impl<'a> Stat<'a> {
                 }
                 _ => Static::Unknown,
             },
+            // An element or a slice of an object is an object name of the
+            // element subtype or of the slice's subtype (LRM 8.3 to 8.5,
+            // 9.4.2 f, g), and is appropriate for a globally static
+            // attribute where the object it is part of is (LRM 9.4.3).
+            (Expr::Selected { prefix, .. }, _) if self.record_element(p) => {
+                match (self.prefix(prefix), self.object_shape(p).0) {
+                    (Static::Unknown, _) | (_, Static::Unknown) => Static::Unknown,
+                    (_, Static::Local) => Static::Local,
+                    _ => Static::Global,
+                }
+            }
             (Expr::Name(_) | Expr::Selected { .. }, Some(k)) => self.decl(&k).prefix,
+            (Expr::Apply { prefix, .. }, _) if matches!(self.fact(p), Fact::Typed(t) if matches!(t.via, Via::Index | Via::Slice)) => {
+                match (self.prefix(prefix), self.object_shape(p).0) {
+                    (Static::Unknown, _) | (_, Static::Unknown) => Static::Unknown,
+                    (_, Static::Local) => Static::Local,
+                    _ => Static::Global,
+                }
+            }
             _ => Static::Unknown,
         }
     }
@@ -2616,7 +2721,7 @@ impl<'a> Stat<'a> {
                 None => break,
             }
         }
-        self.describe(at)
+        self.describe(at, want)
     }
 
     /// An attribute name written as a simple name followed by attribute
@@ -2633,7 +2738,9 @@ impl<'a> Stat<'a> {
         }
     }
 
-    fn describe(&mut self, e: ExprId) -> Option<String> {
+    /// Why the primary `e` is not as static as `want`: a constant falls
+    /// short of the class required, locally static or static (LRM 9.4.1).
+    fn describe(&mut self, e: ExprId, want: Static) -> Option<String> {
         let name = match self.src.expr(e) {
             Expr::Name(n) => n.clone(),
             Expr::Selected {
@@ -2709,6 +2816,26 @@ impl<'a> Stat<'a> {
                         let text = self.attribute_text(*prefix)?;
                         Some(format!("the subtype {text} denotes is not locally static"))
                     }
+                    // An element, a slice or a record element of an object.
+                    (Expr::Apply { .. } | Expr::Selected { .. }, _) => {
+                        let prefix = *prefix;
+                        let mut root = prefix;
+                        for _ in 0..64 {
+                            match self.src.expr(root).clone() {
+                                Expr::Apply { prefix: p, .. } => root = p,
+                                Expr::Selected { prefix: p, .. } if self.record_element(root) => {
+                                    root = p
+                                }
+                                _ => break,
+                            }
+                        }
+                        match self.src.expr(root) {
+                            Expr::Name(n) if root != prefix => Some(format!(
+                                "the subtype of this part of {n} is not locally static"
+                            )),
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 };
             }
@@ -2730,7 +2857,10 @@ impl<'a> Stat<'a> {
             DeclKind::Constant { .. } if self.literal == Reading::External => {
                 "a constant whose subtype is not globally static"
             }
-            DeclKind::Constant { .. } => "a constant that is not locally static",
+            DeclKind::Constant { .. } if want == Static::Local => {
+                "a constant that is not locally static"
+            }
+            DeclKind::Constant { .. } => "a constant that is not static",
             DeclKind::Signal(_) => "a signal",
             DeclKind::Variable { .. } => "a variable",
             DeclKind::File => "a file",

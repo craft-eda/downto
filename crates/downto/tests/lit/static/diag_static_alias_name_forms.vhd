@@ -20,8 +20,11 @@
 -- constrained (ax locally static, ay globally static), and one that is
 -- not takes its index ranges from the object at elaboration and is
 -- globally static (az).
--- A slice, indexed name or record element as an attribute prefix is not
--- followed either.
+-- A slice or an indexed name of an object is an object (LRM 6.4.1, 8.4,
+-- 8.5), so as an attribute prefix it has the class of its subtype, here
+-- locally static (LRM 9.4.2 f). A dereference is not a static name, so
+-- the alias ad of one is an error (DT0333; LRM 6.6.2 c, 8.1); it keeps
+-- its class.
 -- RUN: not downto static t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.fm entity t.vhd
 -- CHECK-NEXT:   generic g : global subtype local
@@ -199,16 +202,16 @@
 -- CHECK-NEXT:   1890..1899 az'length : global
 -- CHECK-NEXT:   1890..1892 az : unknown
 -- CHECK-NEXT:   1902..1905 113 : local
--- CHECK-NEXT:   1926..1949 cg(0 to 1)'length + 120 : unknown
--- CHECK-NEXT:   1926..1943 cg(0 to 1)'length : unknown
+-- CHECK-NEXT:   1926..1949 cg(0 to 1)'length + 120 : local
+-- CHECK-NEXT:   1926..1943 cg(0 to 1)'length : local
 -- CHECK-NEXT:   1926..1936 cg(0 to 1) : global
 -- CHECK-NEXT:   1926..1928 cg : global
 -- CHECK-NEXT:   1929..1935 0 to 1 : local
 -- CHECK-NEXT:   1929..1930 0 : local
 -- CHECK-NEXT:   1934..1935 1 : local
 -- CHECK-NEXT:   1946..1949 120 : local
--- CHECK-NEXT:   1970..1988 cg(1)'length + 121 : unknown
--- CHECK-NEXT:   1970..1982 cg(1)'length : unknown
+-- CHECK-NEXT:   1970..1988 cg(1)'length + 121 : local
+-- CHECK-NEXT:   1970..1982 cg(1)'length : local
 -- CHECK-NEXT:   1970..1975 cg(1) : global
 -- CHECK-NEXT:   1970..1972 cg : global
 -- CHECK-NEXT:   1973..1974 1 : local
@@ -218,6 +221,7 @@
 -- CHECK-NEXT:   2009..2013 sr.f : none
 -- CHECK-NEXT:   2009..2011 sr : none
 -- CHECK-NEXT:   2023..2026 122 : local
+-- CHECK-NEXT: t.vhd:1172..1178: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
 -- CHECK-NEXT: t.vhd:1377..1391: error[DT0386]: this choice is only globally static, as the subtype of a4 is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:1412..1427: error[DT0386]: this choice is only globally static, as the subtype of as1 is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:1642..1656: error[DT0386]: this choice is only globally static, as the subtype of ap is not locally static: it must be locally static (LRM 9.4.2, 10.9)

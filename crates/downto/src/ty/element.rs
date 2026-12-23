@@ -95,6 +95,97 @@ pub fn constrains_field(
     found
 }
 
+/// The subtype of element `name` of the record subtype `s`, with the
+/// element constraints that the record constraints of `s` and of the
+/// subtypes it names impose on it (LRM 5.3.3, 6.3). A subtype written as
+/// an attribute is fully constrained, and so is each of its elements. None
+/// where `s` is no record subtype or has no such element.
+pub fn field_subtype(
+    s: &Subtype,
+    name: &crate::base::Name,
+    of_key: &mut dyn FnMut(&DeclKey) -> DeclTy,
+) -> Option<Subtype> {
+    let mut imposed: Vec<ConstraintShape> = Vec::new();
+    let mut full = false;
+    let field = walk(s, of_key, |c| match c {
+        Some(ConstraintShape::Record(list)) => {
+            if let Some((_, c)) = list.iter().find(|(n, _)| n == name) {
+                imposed.push(c.clone());
+            }
+        }
+        Some(ConstraintShape::Attribute) => full = true,
+        _ => {}
+    })
+    .and_then(|kind| match kind {
+        TypeKind::Record { fields } => fields.into_iter().find(|(n, _)| n == name),
+        _ => None,
+    })?;
+    Some(impose(field.1, imposed, full))
+}
+
+/// How deep [`fully_constrained`] reads element subtypes before it
+/// answers that it cannot tell.
+const DEPTH: u32 = 16;
+
+/// Whether the subtype `s` is fully constrained (LRM 5.1): a scalar,
+/// access or file subtype is; an array subtype is when an index
+/// constraint, of its own or of a subtype it names, or its constrained
+/// array type gives its index ranges, and its element subtype, with the
+/// element constraints imposed on it, is fully constrained; a record
+/// subtype is when each element subtype, with the record constraints
+/// imposed on it, is (LRM 5.3.2.2, 5.3.3). None where it cannot tell: a
+/// constraint written as an attribute, a mark that does not resolve, or
+/// types nested past [`DEPTH`].
+pub fn fully_constrained(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) -> Option<bool> {
+    fully_constrained_at(s, of_key, 0)
+}
+
+fn fully_constrained_at(
+    s: &Subtype,
+    of_key: &mut dyn FnMut(&DeclKey) -> DeclTy,
+    depth: u32,
+) -> Option<bool> {
+    if depth > DEPTH {
+        return None;
+    }
+    if !composite(&s.base, of_key) {
+        return Some(true);
+    }
+    let (mut index, mut attribute) = (false, false);
+    let kind = walk(s, of_key, |c| match c {
+        Some(ConstraintShape::Array {
+            indices: Some(_), ..
+        }) => index = true,
+        Some(ConstraintShape::Attribute) => attribute = true,
+        _ => {}
+    })?;
+    if attribute {
+        return None;
+    }
+    match kind {
+        TypeKind::Array { constrained, .. } => {
+            if !(index || constrained) {
+                return Some(false);
+            }
+            let element = element_subtype(s, of_key)?;
+            fully_constrained_at(&element, of_key, depth + 1)
+        }
+        TypeKind::Record { fields } => {
+            let mut all = Some(true);
+            for (n, _) in &fields {
+                let f = field_subtype(s, n, of_key);
+                match f.and_then(|f| fully_constrained_at(&f, of_key, depth + 1)) {
+                    Some(false) => return Some(false),
+                    None => all = None,
+                    Some(true) => {}
+                }
+            }
+            all
+        }
+        _ => Some(true),
+    }
+}
+
 /// Walk `s` and the marks it names to the type definition, noting each
 /// constraint on the way, outermost first. A subtype without a mark is the
 /// base type itself, whose definition is [`base_kind`] of the declared one.
@@ -263,7 +354,7 @@ fn impose(mut element: Subtype, imposed: Vec<ConstraintShape>, full: bool) -> Su
 /// Constraint `new` imposed over `old`: each index range or element
 /// constraint `new` gives replaces the one `old` gives, and `(open)` keeps
 /// the index ranges of `old` (LRM 5.3.2.2).
-fn merge(old: ConstraintShape, new: ConstraintShape) -> ConstraintShape {
+pub fn merge(old: ConstraintShape, new: ConstraintShape) -> ConstraintShape {
     match (old, new) {
         (
             ConstraintShape::Array {
