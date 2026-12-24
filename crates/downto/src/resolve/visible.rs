@@ -1342,6 +1342,107 @@ pub(crate) fn alias_target(db: &dyn Db, project: Project, key: &DeclKey) -> Opti
     resolve_path(db, project, Frame::new(key.arena, region, pos), &path)
 }
 
+/// What a name that must denote a component denotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Denoted {
+    Component(DeclKey),
+    /// Something else, reported where the name is.
+    Other,
+    /// An alias whose own name does not resolve, which is reported there.
+    Unknown,
+}
+
+/// The component declaration that `def` denotes: itself, or through a
+/// nonobject alias, of an alias or not (LRM 6.6.1, 6.6.3). An alias seen
+/// through a package instance whose component the uninstantiated package
+/// declares denotes the component of that instance (LRM 4.9).
+pub(crate) fn denoted_component(db: &dyn Db, project: Project, def: &Def) -> Denoted {
+    // No bound on the length of the chain; a cycle, reported where the
+    // aliases are, stops it.
+    let mut seen: FastSet<DeclKey> = FastSet::default();
+    let mut at = def.clone();
+    loop {
+        let Def::Decl(k) = &at else {
+            return Denoted::Other;
+        };
+        let next = match decl_kind(db, &at) {
+            Some(DeclKind::Component) => return Denoted::Component(k.clone()),
+            Some(DeclKind::Alias {
+                signature: false, ..
+            }) => {
+                if !seen.insert(k.clone()) {
+                    return Denoted::Unknown;
+                }
+                match alias_target(db, project, k) {
+                    Some(Def::Decl(t)) => seen_with(t, k),
+                    Some(_) => return Denoted::Other,
+                    None if alias_unresolved(db, project, k) => return Denoted::Unknown,
+                    None => return Denoted::Other,
+                }
+            }
+            _ => return Denoted::Other,
+        };
+        at = Def::Decl(next);
+    }
+}
+
+/// The component declaration `def` denotes, through aliases or not.
+pub(crate) fn component_of(db: &dyn Db, project: Project, def: &Def) -> Option<DeclKey> {
+    match denoted_component(db, project, def) {
+        Denoted::Component(k) => Some(k),
+        _ => None,
+    }
+}
+
+/// The declaration `target` that the alias `alias` names, seen through the
+/// package instance the alias is seen through when the uninstantiated
+/// package declares both.
+fn seen_with(mut target: DeclKey, alias: &DeclKey) -> DeclKey {
+    if let Some(i) = &alias.instance
+        && target.instance.is_none()
+        && target.arena == alias.arena
+        && target
+            .region
+            .starts_with(&alias.region[..(i.depth as usize).min(alias.region.len())])
+    {
+        target.instance = Some(i.clone());
+    }
+    target
+}
+
+/// Whether the name in the declaration of the alias `key` does not resolve,
+/// as opposed to one that denotes part of an object or several
+/// subprograms.
+fn alias_unresolved(db: &dyn Db, project: Project, key: &DeclKey) -> bool {
+    let Some((_, d)) = decl_of(db, key) else {
+        return true;
+    };
+    let Some(path) = decl_target(db, key.arena, d) else {
+        return false;
+    };
+    let Some((region, pos)) = table(db, key.arena).at.get(d.0 as usize).copied() else {
+        return true;
+    };
+    let f = Frame::new(key.arena, region, pos);
+    let Some((first, rest)) = path.split_first() else {
+        return true;
+    };
+    let v = resolve_name(db, project, f, first);
+    let mut defs = v.candidates();
+    if v.conflict || defs.is_empty() {
+        return true;
+    }
+    let frames = name_chain(db, project, f, first);
+    for seg in rest {
+        match select(db, project, &frames, &defs, seg) {
+            Selected::Defs(d) => defs = d,
+            Selected::Deferred => return false,
+            _ => return true,
+        }
+    }
+    false
+}
+
 /// Resolve a name path such as `lib.pkg` at a place to a single definition.
 pub(crate) fn resolve_path(
     db: &dyn Db,

@@ -422,8 +422,9 @@ impl Engine<'_> {
             }
             // A component seen through a package instance is left: the
             // types of its formals are those of the instance.
-            Res::Def(Def::Decl(k)) if k.instance.is_none() => {
-                let k = k.clone();
+            Res::Def(d @ Def::Decl(_)) => {
+                let k = crate::resolve::component_of(self.db, self.project, d)
+                    .filter(|k| k.instance.is_none())?;
                 let (file, ast, key) = super::split(k.arena);
                 let table = crate::resolve::table_query(self.db, file, ast, key);
                 let d = table.find(&k)?;

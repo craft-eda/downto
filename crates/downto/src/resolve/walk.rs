@@ -6,7 +6,7 @@ use super::scope::{
 };
 use super::table::{ItemDef, Table, join, overloadable, table};
 use super::visible::{
-    Selected, Visible, decl_kind, decl_of, item_def, resolve_name, resolve_path, select, what,
+    Denoted, Selected, Visible, component_of, decl_kind, denoted_component, decl_of, item_def, resolve_name, resolve_path, select, what,
 };
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -1260,7 +1260,7 @@ impl<'a> Walker<'a> {
                 self.expr(*after, f);
             }
             DeclData::ConfigurationSpec { component, binding } => {
-                let comp = self.name(*component, f, Want::Component);
+                let comp = self.component(*component, f);
                 if let DeclKind::ConfigurationSpec {
                     instances: Instances::List(labels),
                 } = kind
@@ -1613,7 +1613,7 @@ impl<'a> Walker<'a> {
                     // Inside a block configuration of a missing block,
                     // which is reported already, nothing more is.
                     self.quiet = block.is_none();
-                    let comp = self.name(component, f, Want::Component);
+                    let comp = self.component(component, f);
                     if let Instances::List(labels) = instances {
                         for (k, label) in labels.iter().enumerate() {
                             let Some(label) = label else { continue };
@@ -1842,8 +1842,9 @@ impl<'a> Walker<'a> {
             super::data::Instantiated::Component(Some(path)) => {
                 let at = Frame::new(k.arena, region, Pos::END);
                 if let Some(other) = resolve_path(self.db, self.project, at, &path)
+                    .and_then(|d| component_of(self.db, self.project, &d))
+                    .map(Def::Decl)
                     && other != *comp
-                    && matches!(self.kind_of(&other), Some(DeclKind::Component))
                 {
                     self.issue(
                         code::WRONG_KIND,
@@ -2170,9 +2171,7 @@ impl<'a> Walker<'a> {
                 port_map,
             } => {
                 let target = match what {
-                    InstantiatedUnit::Component { name, .. } => {
-                        self.name(*name, f, Want::Component)
-                    }
+                    InstantiatedUnit::Component { name, .. } => self.component(*name, f),
                     InstantiatedUnit::Entity { name, architecture } => {
                         let d = self.name(*name, f, Want::Unit);
                         if let (Some(arch), Den::Defs(defs)) = (architecture, &d) {
@@ -2671,6 +2670,36 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Resolve the name `e` of a component: what it denotes, through
+    /// aliases (LRM 6.6.1, 7.3.1, 11.7.1). The use recorded is that of the
+    /// alias.
+    fn component(&mut self, e: ExprId, f: Frame) -> Den {
+        match self.name(e, f, Want::Component) {
+            Den::Defs(defs) => match defs.as_slice() {
+                [one] => match denoted_component(self.db, self.project, one) {
+                    Denoted::Component(k) => Den::Defs(vec![Def::Decl(k)]),
+                    Denoted::Other => Den::Defs(defs),
+                    Denoted::Unknown => Den::Silent,
+                },
+                _ => Den::Defs(defs),
+            },
+            den => den,
+        }
+    }
+
+    /// Whether `def`, a declaration of kind `kind`, denotes a component,
+    /// itself or through aliases; an alias whose own name is reported
+    /// counts as one, so that its uses are not reported again.
+    fn is_component(&self, def: &Def, kind: Option<&DeclKind>) -> bool {
+        match kind {
+            Some(DeclKind::Component) => true,
+            Some(DeclKind::Alias { .. }) => {
+                denoted_component(self.db, self.project, def) != Denoted::Other
+            }
+            _ => false,
+        }
+    }
+
     /// Report a definition of the wrong kind for its place.
     fn check(&mut self, site: &Site, n: &Name, def: &Def, want: Want) {
         let ok = self.fits(def, want);
@@ -2690,7 +2719,7 @@ impl<'a> Walker<'a> {
                         | DeclKind::Alias { .. }
                 )
             ),
-            Want::Component => matches!(kind, Some(DeclKind::Component)),
+            Want::Component => self.is_component(def, kind.as_ref()),
             Want::Function => {
                 matches!(def, Def::Implicit(_))
                     || matches!(
@@ -2733,7 +2762,14 @@ impl<'a> Walker<'a> {
                         )
             }
             Want::ComponentOrProcedure => {
-                matches!(kind, Some(DeclKind::Component)) || self.fits(def, Want::Procedure)
+                self.is_component(def, kind.as_ref())
+                    || !matches!(
+                        kind,
+                        Some(DeclKind::Alias {
+                            signature: false,
+                            ..
+                        })
+                    ) && self.fits(def, Want::Procedure)
             }
             Want::Expression | Want::Callee => {
                 let not_value = match def {

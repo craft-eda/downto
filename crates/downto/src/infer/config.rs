@@ -11,7 +11,7 @@ use crate::hir::{
     Actual, Assoc, Binding, DeclData, DeclId, DeclKind, EntityAspect, Instances, ItemTree,
     RegionData, RegionId,
 };
-use crate::resolve::{DeclKey, Def, Res};
+use crate::resolve::{DeclKey, Res};
 use std::collections::HashMap;
 
 impl Engine<'_> {
@@ -38,7 +38,11 @@ impl Engine<'_> {
                         .to_owned(),
                 });
             }
-            let Some(Res::Def(Def::Decl(k))) = self.res.get(&component).cloned() else {
+            let Some(Res::Def(named)) = self.res.get(&component) else {
+                continue;
+            };
+            // A name of another kind is reported by name resolution.
+            let Some(k) = crate::resolve::component_of(self.db, self.project, named) else {
                 continue;
             };
             let region = self.table.at.get(i).map_or(ItemTree::ROOT, |&(r, _)| r);

@@ -75,7 +75,7 @@ pub use visible::{
     imported_query, providers_index_query, providers_query, resolve_name_at_query,
     resolve_name_query, subtype_mark_query, text_name_query,
 };
-pub(crate) use visible::{container_of, name_chain};
+pub(crate) use visible::{component_of, container_of, name_chain};
 pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};
 
 use crate::base::Name;

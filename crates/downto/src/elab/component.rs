@@ -150,7 +150,7 @@ impl<'a> Elab<'a> {
         port_map: Option<&[hir::Assoc]>,
         issues: &mut Vec<ElabIssue>,
     ) -> ChildKind {
-        let Some(comp) = component_of(self.db, &self.res, name) else {
+        let Some(comp) = component_of(self.db, self.project, &self.res, name) else {
             return ChildKind::Failed;
         };
         let Some(locals) = self.locals(&comp, name, generic_map, port_map, issues) else {
@@ -409,10 +409,8 @@ impl<'a> Elab<'a> {
             else {
                 continue;
             };
-            let same = matches!(
-                self.unit_res.get(component),
-                Some(Res::Def(Def::Decl(k))) if k == comp
-            );
+            let same = component_of(self.db, self.project, &self.unit_res, *component).as_ref()
+                == Some(comp);
             let applies = match instances {
                 hir::Instances::List(labels) => {
                     let here = labels.iter().any(|l| l.as_ref() == Some(label));
