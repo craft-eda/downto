@@ -15,13 +15,16 @@ fn arena_tree(db: &dyn Db, arena: Arena) -> Arc<ItemTree> {
     }
 }
 
+/// The path of a declarative region.
+pub type Path = Arc<[RegionSeg]>;
+
 /// The package bodies declared in an arena, apart from one that is the
 /// unit itself.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PackageBodies {
     /// The region path of the declarations of each, by the region and name
     /// of the package it completes.
-    pub of: HashMap<(Arc<[RegionSeg]>, Name), Arc<[RegionSeg]>>,
+    pub of: HashMap<(Path, Name), Path>,
     /// Those that complete a package with a generic list.
     pub generic: std::collections::HashSet<DeclId>,
 }
@@ -54,7 +57,7 @@ pub fn package_bodies_in_query(
     {
         return Arc::new(out);
     }
-    let mut generic: std::collections::HashSet<(Arc<[RegionSeg]>, Name)> = Default::default();
+    let mut generic: std::collections::HashSet<(Path, Name)> = Default::default();
     // The packages with a generic list of this arena and, for a library
     // package body, of the package it completes.
     let spec = match arena {
@@ -113,12 +116,7 @@ pub fn package_bodies_in_query(
 /// the arena, replaced by the package it completes, so that a body in a
 /// package body declared in a declarative part matches the specification
 /// in the package (LRM 4.8).
-pub(crate) fn spec_region(
-    tree: &ItemTree,
-    table: &Table,
-    d: DeclId,
-    region: &Arc<[RegionSeg]>,
-) -> Arc<[RegionSeg]> {
+pub(crate) fn spec_region(tree: &ItemTree, table: &Table, d: DeclId, region: &Path) -> Path {
     let mut path = region.clone();
     let mut r = Some(tree.region_of_decl(d));
     let mut depth = 0;

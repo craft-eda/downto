@@ -437,7 +437,7 @@ fn values_with(
     let mut slots = Vec::with_capacity(n);
     let mut todo = Vec::new();
     let mut outside = vec![false; n];
-    for i in 0..n {
+    for (i, outside) in outside.iter_mut().enumerate() {
         let d = DeclId(i as u32);
         let given = (arena == shape.spec)
             .then(|| info.values.iter().find(|(x, _)| *x == d))
@@ -462,7 +462,7 @@ fn values_with(
                 if inside {
                     todo.push(d);
                 }
-                outside[i] = !inside;
+                *outside = !inside;
             }
         }
     }
