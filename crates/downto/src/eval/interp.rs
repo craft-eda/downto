@@ -374,6 +374,23 @@ impl Ev<'_> {
 
     /// The body `found` if it is elaborated when the call at `at` runs.
     fn elaborated(&mut self, at: ExprId, key: &DeclKey, found: R<Callee>) -> R<(BodyId, Link)> {
+        if matches!(found, Err(Stop::NotStatic(Why::Instance)))
+            && self.env.is_some()
+            && self.library.is_none()
+        {
+            self.report(
+                Some(Loc::Expr(at)),
+                Fault::new(
+                    code::NOT_ELABORATED,
+                    format!(
+                        "{} is not called: it belongs to a package instance whose subprograms \
+                         need the block that declares the instance, so the value is not known",
+                        key.name
+                    ),
+                ),
+                Severity::Warning,
+            );
+        }
         let (b, decl, in_own_body, in_instance, link) = found?;
         let later = matches!(
             (self.run.decls.last(), decl),

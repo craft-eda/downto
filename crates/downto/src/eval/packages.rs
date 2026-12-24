@@ -25,7 +25,7 @@ use crate::db::{Db, Project};
 use crate::hir::{Actual as HirActual, DeclData, DeclId, DeclKind, ExprId};
 use crate::index::UnitKind;
 use crate::resolve::{Arena, Container, DeclKey, Instance};
-use crate::ty::{self, Overload, Shape, association, generic_map};
+use crate::ty::{self, Shape, association, generic_map};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -54,6 +54,8 @@ pub(crate) struct ElabPackage {
     /// Whether its code reads declarations of a block it is passed out of,
     /// so that none of its subprograms runs elsewhere.
     pub(super) opaque: bool,
+    /// Whether it was passed out of the block that declares it.
+    carried: bool,
 }
 
 impl PartialEq for ElabPackage {
@@ -65,6 +67,7 @@ impl PartialEq for ElabPackage {
                 && self.body == o.body
                 && self.parts == o.parts
                 && self.opaque == o.opaque
+                && self.carried == o.carried
     }
 }
 
@@ -84,17 +87,34 @@ impl ElabPackage {
         parts: Vec<(DeclKey, Arc<ElabPackage>)>,
         opaque: bool,
     ) -> Arc<Self> {
+        Arc::new(Self::of(info, spec, body, parts, opaque))
+    }
+
+    fn of(
+        info: Arc<InstanceInfo>,
+        spec: Arc<ArenaValues>,
+        body: Option<Arc<ArenaValues>>,
+        parts: Vec<(DeclKey, Arc<ElabPackage>)>,
+        opaque: bool,
+    ) -> Self {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
         (&info, &spec, &body, &parts, opaque).hash(&mut h);
-        Arc::new(Self {
+        Self {
             hash: h.finish(),
             info,
             spec,
             body,
             parts,
             opaque,
-        })
+            carried: false,
+        }
+    }
+
+    /// Whether the subprogram `k`, the actual of one of its generic
+    /// subprograms, runs where the package is.
+    pub(super) fn runs(&self, db: &dyn Db, k: &DeclKey) -> bool {
+        !self.carried || library_key(db, k)
     }
 
     /// The values of `arena`, the arena of its declaration or its body.
@@ -143,6 +163,7 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
         inst: inst.clone(),
         ..shape.clone()
     });
+    let at = out.len();
     let mut parts = Vec::with_capacity(p.parts.len());
     for (k, part) in &p.parts {
         // An instance declared in this one is seen through it.
@@ -159,21 +180,23 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
             body: part.body.clone(),
             parts: part.parts.clone(),
             opaque: part.opaque,
+            carried: part.carried,
         });
-        let at = out.len();
+        let first = out.len();
         place(&part, &through(k, &inst), out);
-        if let Some((_, placed)) = out.get(at) {
+        if let Some((_, placed)) = out.get(first) {
             parts.push((k.clone(), placed.clone()));
         }
     }
-    let placed = ElabPackage::new(
+    let mut placed = ElabPackage::of(
         Arc::new(info),
         p.spec.clone(),
         p.body.clone(),
         parts,
         p.opaque,
     );
-    out.push((site.clone(), placed));
+    placed.carried = p.carried;
+    out.insert(at, (site.clone(), Arc::new(placed)));
 }
 
 /// The declaration `k` of an uninstantiated package seen through `inst`.
@@ -282,14 +305,14 @@ impl Env {
 /// A library package instance, or one declared in a library package,
 /// elaborated: its values that wait for a deferred constant (LRM 4.8,
 /// 14.2). None when static evaluation gave them all. `visiting` are the
-/// instances whose elaboration reads this one.
+/// instances whose elaboration reads this one. With the failures found.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn library_instance_query(
     db: &dyn Db,
     project: Project,
     site: Container,
     visiting: Vec<Container>,
-) -> Option<Arc<ElabPackage>> {
+) -> Option<(Arc<ElabPackage>, Arc<[super::Issue]>)> {
     db.note_execution("library_instance");
     library_instance(db, project, &site, Env::default(), &visiting)
 }
@@ -300,7 +323,7 @@ fn library_instance(
     site: &Container,
     mut env: Env,
     visiting: &[Container],
-) -> Option<Arc<ElabPackage>> {
+) -> Option<(Arc<ElabPackage>, Arc<[super::Issue]>)> {
     let arena = match site {
         Container::Unit(u) => Arena::Unit(*u),
         Container::Decl(k) => k.arena,
@@ -308,8 +331,44 @@ fn library_instance(
     env.visiting = visiting.to_vec();
     env.visiting.push(site.clone());
     let mut at = Ev::elaborating(db, project, arena, Rc::new(env), &mut Contexts::default());
-    // Its failures are those static evaluation reports.
-    at.elaborate_package(site).map(|(p, _)| p)
+    at.elaborate_package(site).map(|(p, i)| (p, i.into()))
+}
+
+/// The failures of elaborating the package instances of the project that
+/// are library units, outside the bundled libraries, with the values `lib`
+/// of library packages: those static evaluation, which leaves their
+/// deferred constants without a value, does not find (LRM 4.8, 14.4.2.9).
+pub(crate) fn library_instance_issues(
+    db: &dyn Db,
+    project: Project,
+    lib: &super::LibValues,
+) -> Vec<(Arena, super::Issue)> {
+    let mut out = Vec::new();
+    for &file in project.files(db).iter() {
+        if matches!(file.origin(db), crate::db::Origin::Bundled(_)) {
+            continue;
+        }
+        for s in crate::index::file_units(db, file).units().iter() {
+            if s.kind != UnitKind::PackageInstance {
+                continue;
+            }
+            let u = crate::index::UnitSource { file, ast: s.ast };
+            let site = Container::Unit(u);
+            let found = if lib.is_empty() {
+                library_instance_query(db, project, site, Vec::new())
+            } else {
+                let env = Env {
+                    lib: Some(lib.map.clone()),
+                    ..Env::default()
+                };
+                library_instance(db, project, &site, env, &[])
+            };
+            if let Some((_, issues)) = found {
+                out.extend(issues.iter().map(|i| (Arena::Unit(u), i.clone())));
+            }
+        }
+    }
+    out
 }
 
 impl Ev<'_> {
@@ -371,7 +430,7 @@ impl Ev<'_> {
         if visiting.contains(site) {
             return None;
         }
-        match env.lib_values() {
+        let found = match env.lib_values() {
             Some(lib) => {
                 let inner = Env {
                     lib: Some(lib),
@@ -380,7 +439,8 @@ impl Ev<'_> {
                 library_instance(self.db, self.project, site, inner, visiting)
             }
             None => library_instance_query(self.db, self.project, site.clone(), visiting.to_vec()),
-        }
+        };
+        found.map(|(p, _)| p)
     }
 
     /// The package the name `c` of a package denotes, as a generic package
@@ -413,10 +473,6 @@ impl Ev<'_> {
                 PackageActual::Elaborated(e) => parts.push((f.clone(), e)),
             }
         }
-        info.subprograms.retain(|(_, o)| match o {
-            Overload::Decl(k) => library_key(db, k),
-            Overload::Implicit(..) => true,
-        });
         let local = |c: &Option<Container>| {
             c.as_ref()
                 .is_some_and(|c| Some(c) != outer && !library_level(db, c))
@@ -428,13 +484,15 @@ impl Ev<'_> {
                 .shape
                 .as_ref()
                 .is_some_and(|s| !library_arena(db, s.spec));
-        ElabPackage::new(
+        let mut out = ElabPackage::of(
             Arc::new(info),
             p.spec.clone(),
             p.body.clone(),
             parts,
             opaque,
-        )
+        );
+        out.carried = true;
+        Arc::new(out)
     }
 
     /// Whether elaboration gives the instance `site`, as the code being

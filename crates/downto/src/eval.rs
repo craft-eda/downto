@@ -53,7 +53,7 @@ pub(crate) use instance::{
     Nested, elaborated_instance, instance_info_query, instance_issues, instance_values_query,
     same_ty,
 };
-pub(crate) use packages::{PackageActual, library_instance_query};
+pub(crate) use packages::{PackageActual, library_instance_issues, library_instance_query};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
 use crate::db::{Db, Project, SourceFile};

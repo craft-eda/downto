@@ -57,6 +57,11 @@ pub mod code {
     /// value; the result is not defined, so the read has no value (LRM
     /// 4.8, 14.2).
     pub const DEFERRED_EARLY: &str = "DT0468";
+    /// A warning: while a block is elaborated, a read of a deferred
+    /// constant whose full declaration elaboration gives no value, or a call
+    /// of a subprogram of a package instance that needs the block that
+    /// declares the instance, from another one: the value stays unknown.
+    pub const NOT_ELABORATED: &str = "DT0470";
     /// An index of an array aggregate given by no choice or by more than
     /// one.
     pub const COVERAGE: &str = "DT0414";

@@ -1015,6 +1015,11 @@ impl Ev<'_> {
             let Overload::Decl(a) = ov.clone() else {
                 return Err(Stop::NotStatic(Why::Generic));
             };
+            // One of the block that declares the instance, which is not the
+            // one that calls it.
+            if sc.elab.as_ref().is_some_and(|p| !p.runs(self.db, &a)) {
+                return Err(Stop::NotStatic(Why::Instance));
+            }
             let outer = match &sc.info.outer {
                 Some(o) => self.scope_id(o).unwrap_or(0),
                 None => 0,

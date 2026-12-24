@@ -403,6 +403,14 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     };
     let mut all = eval.exprs.types.diagnostics.clone();
     all.append(&mut out.diagnostics);
+    all.extend(
+        eval::library_instance_issues(db, project, &last_lib)
+            .into_iter()
+            .map(|(arena, i)| {
+                let path = external::library_path(db, arena.unit());
+                ElabIssue::of(arena, i).diagnostic(db, &path)
+            }),
+    );
     all.sort_by(|(pa, a), (pb, b)| {
         (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
             pb,

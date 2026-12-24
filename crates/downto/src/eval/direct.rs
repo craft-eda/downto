@@ -1830,7 +1830,9 @@ impl<'a> Ev<'a> {
             }
             return Err(Stop::NotStatic(Why::Order));
         }
-        match self.decl_val(&k) {
+        let v = self.decl_val(&k);
+        self.deferred_without_value(&k, &v, e);
+        match v {
             DeclVal::Unit(u) => {
                 if let DeclTy::Unit(ut) = ty::decl_type(self.db, self.project, &k) {
                     self.time_literal(&ut);
@@ -1846,6 +1848,40 @@ impl<'a> Ev<'a> {
             DeclVal::Object(_) => Err(Stop::NotStatic(self.object_why(&k))),
             _ => Err(Stop::NotStatic(self.object_why(&k))),
         }
+    }
+
+    /// Warn that name `e` reads the deferred constant `k` during the
+    /// elaboration of a block, when its value `v` is not known because it
+    /// waits for a deferred constant all the same (LRM 4.8).
+    fn deferred_without_value(&mut self, k: &DeclKey, v: &DeclVal, e: ExprId) {
+        let why = Why::DeferredConstant;
+        let waits = match v {
+            DeclVal::Deferred(w) => *w == why,
+            DeclVal::Constant(Err(Stop::NotStatic(w))) => *w == why,
+            _ => false,
+        };
+        if !waits
+            || self.env.is_none()
+            || self.library.is_some()
+            || !matches!(
+                ty::decl_kind(self.db, k),
+                Some(DeclKind::Constant { deferred: true })
+            )
+        {
+            return;
+        }
+        self.report(
+            Some(super::Loc::Expr(e)),
+            Fault::new(
+                code::NOT_ELABORATED,
+                format!(
+                    "the deferred constant {} is read, but elaboration gives its full declaration \
+                     no value, so what depends on it is not known (LRM 4.8)",
+                    k.name
+                ),
+            ),
+            super::Severity::Warning,
+        );
     }
 
     fn object_why(&self, k: &DeclKey) -> Why {
