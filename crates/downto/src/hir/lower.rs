@@ -87,6 +87,17 @@ fn after(node: &SyntaxNode, kind: Kind) -> Option<SyntaxNode> {
     None
 }
 
+/// Whether a declaration lacks a part or its semicolon, or holds text the
+/// parser could not place, which is reported there.
+fn unparsed(node: &SyntaxNode) -> bool {
+    node.significant_tokens()
+        .last()
+        .is_none_or(|t| t.is_missing() || t.kind() != Kind::Semicolon)
+        || node
+            .descendants()
+            .any(|n| matches!(n.kind(), K::Missing | K::Error))
+}
+
 /// The first child that is not a label: a statement's target or name.
 fn operand(node: &SyntaxNode) -> Option<SyntaxNode> {
     node.children().find(|n| n.kind() != K::Label)
@@ -563,11 +574,16 @@ impl<'a> Lower<'a> {
             }
             K::ConstantDeclaration | K::SignalDeclaration | K::VariableDeclaration => {
                 let subtype = self.subtype_opt(child(node, K::SubtypeIndication).as_ref());
-                let init = after(node, Kind::Assign).map(|n| self.expr(&n));
+                let mut init = after(node, Kind::Assign).map(|n| self.expr(&n));
                 let kind = match node.kind() {
-                    K::ConstantDeclaration => DeclKind::Constant {
-                        deferred: init.is_none(),
-                    },
+                    K::ConstantDeclaration => {
+                        let deferred = init.is_none();
+                        // A value lost to a syntax error is a missing one.
+                        if deferred && unparsed(node) {
+                            init = Some(self.missing());
+                        }
+                        DeclKind::Constant { deferred }
+                    }
                     K::SignalDeclaration => DeclKind::Signal(if has_token(node, Kind::Register) {
                         SignalKind::Register
                     } else if has_token(node, Kind::Bus) {

@@ -447,7 +447,7 @@ pub fn named_packages_query(
     }
     // The generic map of a package header is resolved in the package, just
     // after its generic list (LRM 4.7, 12.2, 12.4): for the unit's own
-    // header here, for a nested package's below.
+    // header here, for a nested package's or a subprogram's below.
     if let Some(RegionData::GenericMap(m)) = unit_exprs.regions.first() {
         let at =
             super::walk::generic_list_ordinal(tree, crate::hir::ItemTree::ROOT).map(|o| (0, o));
@@ -460,6 +460,11 @@ pub fn named_packages_query(
         if let DeclData::Package {
             uninstantiated: None,
             generic_map: Some(m),
+        }
+        | DeclData::Subprogram {
+            uninstantiated: None,
+            generic_map: Some(m),
+            ..
         } = data
             && let Some(r) = tree.decls[i].region
         {
@@ -469,6 +474,12 @@ pub fn named_packages_query(
             let mut roots = Vec::new();
             actuals(m, &mut roots);
             todo.extend(roots.into_iter().map(|x| (x, header)));
+            if let DeclData::Subprogram {
+                result: Some(x), ..
+            } = data
+            {
+                todo.push((*x, *at));
+            }
             continue;
         }
         let mut roots = Vec::new();

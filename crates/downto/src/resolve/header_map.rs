@@ -1,8 +1,8 @@
-//! Generic maps of package headers whose actuals need a generic of the
+//! Generic maps of package and subprogram headers whose actuals need a generic of the
 //! same header before it has a value (LRM 6.5.7.2, 14.3.3).
 //!
-//! The generics of a package are in scope in the generic map of its own
-//! header (LRM 4.7, 12.2), so an actual there can name one of them. The
+//! The generics of a package or subprogram are in scope in the generic map
+//! of its own header (LRM 4.2.1, 4.7, 12.2), so an actual there can name one of them. The
 //! associations are elaborated in the order of the generic clause, whatever
 //! order the map gives them in, and each gives its generic a value (LRM
 //! 14.3.3.1, 14.3.3.2). So an actual can read a generic declared before the
@@ -18,9 +18,9 @@
 use super::data::Exprs;
 use super::{Arena, Def, Issue, NameUse, Res, Site, code};
 use crate::base::{FastMap, Name};
-use crate::hir::{Actual, Assoc, BinaryOp, Constraint, DeclKind, Expr, ExprId};
+use crate::hir::{Actual, Assoc, BinaryOp, Choice, Constraint, DeclKind, Expr, ExprId};
 
-/// The issues of the generic map `map` of a package header with the
+/// The issues of the generic map `map` of a header with the
 /// generics `generics`, in their order. `uses` are the name uses resolution
 /// recorded for the map, and `kind` gives the kind of a declaration.
 pub(super) fn header_map_issues(
@@ -184,8 +184,9 @@ fn root_expr(exprs: &Exprs, mut e: ExprId) -> ExprId {
 
 /// The names whose values the evaluation of `root` reads for certain, in
 /// source order. The prefix of an attribute name is not read, nor is the
-/// right operand of an operator that may not evaluate it (LRM 9.2.2), and
-/// the choices of an aggregate are left out, as they can name elements.
+/// right operand of an operator that may not evaluate it (LRM 9.2.2). A
+/// choice of an aggregate that is a simple name is left out, as it can name
+/// an element of a record.
 fn reads(exprs: &Exprs, root: ExprId) -> Vec<ExprId> {
     let mut out = Vec::new();
     let mut todo = vec![root];
@@ -205,7 +206,17 @@ fn reads(exprs: &Exprs, root: ExprId) -> Vec<ExprId> {
                 }));
                 todo.push(*prefix);
             }
-            Expr::Aggregate(list) => todo.extend(list.iter().rev().map(|el| el.value)),
+            Expr::Aggregate(list) => {
+                for el in list.iter().rev() {
+                    todo.push(el.value);
+                    // A choice that is no simple name belongs to an array
+                    // aggregate, which evaluates it (LRM 9.3.3.1, 9.3.3.3).
+                    todo.extend(el.choices.iter().flatten().rev().filter_map(|c| match c {
+                        Choice::Expr(x) if !matches!(exprs.expr(*x), Expr::Name(_)) => Some(*x),
+                        _ => None,
+                    }));
+                }
+            }
             Expr::Binary {
                 op: BinaryOp::And | BinaryOp::Or | BinaryOp::Nand | BinaryOp::Nor,
                 lhs,
