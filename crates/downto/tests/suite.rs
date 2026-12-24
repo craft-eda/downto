@@ -45,6 +45,7 @@ modules!(
     parser = "parser.rs",
     reject = "reject.rs",
     resolve = "resolve.rs",
+    rings = "rings.rs",
     scaling = "scaling.rs",
     serve = "serve.rs",
     session = "session.rs",

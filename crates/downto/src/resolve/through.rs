@@ -7,6 +7,7 @@
 //! every package on the way to it that the uninstantiated package declares
 //! is the instance's too, and an interface package is its actual (LRM
 //! 6.5.5). The key found is the one a name through the instance gives.
+use super::cycles::site_depends_on_itself;
 use super::data::{Exprs, exprs, items, name_path, unit_kind};
 use super::imports::{Container, ExportSource, export_source_query};
 use super::scope::Frame;
@@ -34,7 +35,6 @@ pub(super) fn seen_with(db: &dyn Db, project: Project, target: Def, alias: &Decl
     // a header associates it, names inside the package keep the interface
     // package's own declarations, and so does the alias.
     if let Some((i, _)) = through
-        && seen.is_interface_package(&k)
         && let Some(actual) = seen.actual(&i.container, &k)
     {
         return match actual {
@@ -103,9 +103,6 @@ impl Seen<'_> {
             if !self.is_interface_package(k) || !seen.insert(k.clone()) {
                 break;
             }
-            // This ends: the header map of a package names what is declared
-            // before it, and units that depend on each other (DT0211) do not
-            // see each other.
             if let Some(i) = &k.instance {
                 let bare = Container::Decl(k.uninstantiated());
                 return self.container(&bare, Some((i, k)));
@@ -116,7 +113,8 @@ impl Seen<'_> {
                 && inside(k, i, at)
                 && let Some(p) = self.actual(&i.container, k)
             {
-                return p;
+                // It can be an interface package that a header associates.
+                return self.container(&p, None);
             }
             match self.header_actual(k) {
                 Some(p) => c = p,
@@ -130,7 +128,10 @@ impl Seen<'_> {
     }
 
     /// The actual package that the generic map of the instance `site`
-    /// associates with the interface package `formal`.
+    /// associates with the interface package `formal`. None in a unit that
+    /// depends on itself (LRM 13.5, reported as DT0211): the search for the
+    /// actual could need its own result. Elsewhere it ends: a generic map
+    /// names what is declared before it, or units that do not depend on it.
     fn actual(&self, site: &Container, formal: &DeclKey) -> Option<Container> {
         // An instance that another instance holds: the generic map stands in
         // the uninstantiated package, and names what is declared there.
@@ -139,6 +140,9 @@ impl Seen<'_> {
         {
             let p = self.actual(&Container::Decl(k.uninstantiated()), formal)?;
             return Some(self.container(&p, Some((i, k))));
+        }
+        if site_depends_on_itself(self.db, self.project, site) {
+            return None;
         }
         let (at, map, exprs) = self.generic_map(site)?;
         let formals = match export_source_query(self.db, self.project, site.clone()) {
@@ -156,7 +160,8 @@ impl Seen<'_> {
     }
 
     /// The actual package of the interface package `formal` in the generic
-    /// map of the header that declares it.
+    /// map of the header that declares it. Units on a cycle do not look into
+    /// each other, so headers alone never lead back here without end.
     fn header_actual(&self, formal: &DeclKey) -> Option<Container> {
         let t = table(self.db, formal.arena);
         let region = t.at.get(t.find(formal)?.0 as usize)?.0;
