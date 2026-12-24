@@ -974,7 +974,116 @@ impl<'a> Walker<'a> {
             }
             let f = self.frame_of(d);
             let data = self.exprs.decl(d).clone();
+            let first = self.out.uses.len();
             self.declaration(d, &decl.kind, decl.region, &data, f);
+            if matches!(decl.kind, DeclKind::Constant { deferred: true }) {
+                self.constant_without_value(tree, d, first);
+            }
+        }
+    }
+
+    /// A constant declaration without a value declares a deferred constant,
+    /// which only a package declaration may hold (LRM 6.4.2.2). A second
+    /// declaration of the name is reported as that alone (DT0208), and a
+    /// constant of a type that no constant can have by typing (DT0311).
+    /// `first` is where the name uses of the declaration start.
+    fn constant_without_value(&mut self, tree: &ItemTree, d: DeclId, first: usize) {
+        let region = self.frame_of(d).scope.region;
+        if super::deferred::is_region(tree, region, UnitKind::Package)
+            || self.duplicated.contains(&d)
+        {
+            return;
+        }
+        if self.out.uses[first..].iter().any(|u| {
+            matches!(&u.res, Res::Def(def) if matches!(
+                self.kind_of(def),
+                Some(DeclKind::Type(TypeKind::Protected | TypeKind::File | TypeKind::Access))
+            ))
+        }) {
+            return;
+        }
+        let names: Vec<&str> = (d.0..d.0 + tree.list(d).len)
+            .filter_map(|i| tree.decl(DeclId(i)).name.as_ref())
+            .map(Name::as_str)
+            .collect();
+        self.issue(
+            code::NO_VALUE,
+            Site::Decl(self.key(d)),
+            format!(
+                "{} no value; only a package declaration can declare a deferred constant \
+                 (LRM 6.4.2.2)",
+                match names.as_slice() {
+                    [one] => format!("constant {one} has"),
+                    _ => format!("constants {} have", names.join(", ")),
+                }
+            ),
+        );
+    }
+
+    /// Resolve the generic map `map` of a package header at `at`, just
+    /// after the package's generic list, and check that no actual needs a
+    /// generic of the header before it has a value.
+    fn header_map(&mut self, map: &[Assoc], at: Frame, formals: &Formals) {
+        let first = self.out.uses.len();
+        self.assocs(map, at, formals);
+        if let Formals::Known(generics, _) = formals {
+            let issues = super::header_map::header_map_issues(
+                self.arena,
+                &self.exprs,
+                generics,
+                map,
+                &self.out.uses[first..],
+                |d| self.kind_of(d),
+            );
+            self.out.issues.extend(issues);
+        }
+    }
+
+    /// Report a package instantiation at `f`, whose uninstantiated package
+    /// `target` names, inside that package or its body. The instance is
+    /// equivalent to a generic-mapped package with the same text, in which
+    /// the name of the uninstantiated package denotes the generic-mapped
+    /// one (LRM 4.9): there the declaration would instantiate a package
+    /// that is not uninstantiated.
+    fn instantiates_enclosing(&mut self, target: ExprId, den: &Den, f: Frame) {
+        let Den::Defs(defs) = den else { return };
+        let [def] = defs.as_slice() else { return };
+        let (arena, region) = match def {
+            // Named through its library inside its own declaration, the
+            // package is reported as depending on itself (DT0211).
+            Def::Unit(u)
+                if *u == self.arena.unit()
+                    && matches!(self.exprs.expr(target), Expr::Selected { .. }) =>
+            {
+                return;
+            }
+            Def::Unit(u) => (Arena::Unit(*u), ItemTree::ROOT),
+            Def::Decl(k) if k.instance.is_none() => {
+                let Some((it, d)) = decl_of(self.db, k) else {
+                    return;
+                };
+                let decl = it.tree().decl(d);
+                let (true, Some(r)) = (is_package(&decl.kind), decl.region) else {
+                    return;
+                };
+                (k.arena, r)
+            }
+            _ => return,
+        };
+        if chain(self.db, self.project, f)
+            .iter()
+            .any(|x| x.scope.arena == arena && x.scope.region == region)
+        {
+            let what = what(self.db, def);
+            let site = self.expr_site(target);
+            self.issue(
+                code::WRONG_KIND,
+                site,
+                format!(
+                    "{what} is instantiated inside itself: in the instance its name denotes the \
+                     instance, not an uninstantiated package (LRM 4.9)"
+                ),
+            );
         }
     }
 
@@ -1104,6 +1213,11 @@ impl<'a> Walker<'a> {
                 generic_map,
             } => {
                 let target = uninstantiated.map(|u| self.name(u, f, Want::Unit));
+                if let (Some(u), Some(den), DeclKind::PackageInstance) =
+                    (uninstantiated, &target, kind)
+                {
+                    self.instantiates_enclosing(*u, den, f);
+                }
                 if let Some(map) = generic_map {
                     let formals = match &target {
                         Some(Den::Defs(defs)) => self.formals_of(defs, ListKind::Generic),
@@ -1113,12 +1227,14 @@ impl<'a> Walker<'a> {
                     // The map of a nested package's own header is resolved
                     // in the package, just after its generic list, as a
                     // library package's is (LRM 4.7, 12.2, 12.4).
-                    let at = match (target, own) {
-                        (None, Some(r)) => generic_list_ordinal(self.items.tree(), r)
-                            .map_or(inner, |o| Frame::new(self.arena, r, Pos::through(o))),
-                        _ => f,
-                    };
-                    self.assocs(map, at, &formals);
+                    match (target, own) {
+                        (None, Some(r)) => {
+                            let at = generic_list_ordinal(self.items.tree(), r)
+                                .map_or(inner, |o| Frame::new(self.arena, r, Pos::through(o)));
+                            self.header_map(map, at, &formals);
+                        }
+                        _ => self.assocs(map, f, &formals),
+                    }
                 }
             }
             DeclData::Group {
@@ -1309,8 +1425,11 @@ impl<'a> Walker<'a> {
                         continue;
                     }
                     // An incomplete type and its full declaration are one
-                    // named entity (LRM 5.4.2).
-                    if !out.contains(&def) {
+                    // named entity (LRM 5.4.2). No other two declarations of
+                    // the region are, and nothing stands between these: a
+                    // search of the whole list for each of many overloaded
+                    // subprograms would be quadratic.
+                    if out.last() != Some(&def) {
                         out.push(def);
                     }
                 }
@@ -1463,7 +1582,7 @@ impl<'a> Walker<'a> {
                     // 12.4): the map is resolved just after the generic list.
                     let at = generic_list_ordinal(tree, r)
                         .map_or(f, |o| Frame::new(self.arena, r, Pos::through(o)));
-                    self.assocs(&map, at, &formals);
+                    self.header_map(&map, at, &formals);
                 }
                 (
                     Owner::BlockConfiguration { name, .. },

@@ -1524,7 +1524,7 @@ fn class_word(c: EntityClass) -> &'static str {
 struct Decorations {
     /// Each attribute and named entity decorated, by the attribute's
     /// declaration.
-    named: HashSet<(Def, Def)>,
+    named: HashSet<(Def, Entity)>,
     /// Each attribute and class named explicitly.
     classes: HashSet<(Def, EntityClass)>,
     /// Each attribute and class an `others` or `all` specification
@@ -1853,6 +1853,7 @@ impl Engine<'_> {
             // A specification through an object alias decorates the
             // object, and the alias denotes all of it (LRM 7.2).
             let mut objects = Vec::new();
+            let mut aliased = false;
             for def in decorated {
                 match self.alias_object(&def) {
                     AliasOf::Part => {
@@ -1876,14 +1877,29 @@ impl Engine<'_> {
                             ),
                         );
                     }
-                    AliasOf::Whole(o) => objects.push(o),
-                    AliasOf::NotAlias | AliasOf::Unknown => objects.push(def),
+                    AliasOf::Whole(o) => objects.push(Entity::Def(o)),
+                    // An alias of a type, subprogram or other named entity
+                    // denotes that entity (LRM 6.6.1), so a specification
+                    // through it is the one the entity can have (LRM 7.2).
+                    AliasOf::Nonobject => {
+                        aliased = true;
+                        objects.push(self.aliased_entity(&def));
+                    }
+                    AliasOf::NotAlias | AliasOf::Unknown => objects.push(Entity::Def(def)),
                 }
             }
-            let decorated = objects;
-            for def in decorated {
-                if !part.named.insert((attribute.clone(), def.clone())) {
-                    let what = format!("{} {designator}", kind_word(self.db, &def));
+            // An overloaded designator can denote one entity both by its
+            // own name and by an alias of the same name.
+            if aliased {
+                let mut here = HashSet::new();
+                objects.retain(|e| here.insert(e.clone()));
+            }
+            for entity in objects {
+                if !part.named.insert((attribute.clone(), entity.clone())) {
+                    let what = match &entity {
+                        Entity::Def(def) => format!("{} {designator}", kind_word(self.db, def)),
+                        Entity::Operation(..) => format!("predefined operation {designator}"),
+                    };
                     self.decl_issue(
                         code::SPECIFICATION,
                         d,
@@ -2382,10 +2398,20 @@ fn kind_word(db: &dyn crate::db::Db, def: &Def) -> String {
     }
 }
 
+/// A named entity that attribute specifications decorate.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Entity {
+    Def(Def),
+    /// A predefined operation, which only an alias names here.
+    Operation(Ty, u32),
+}
+
 /// What an alias of an object denotes, following aliases of aliases.
 enum AliasOf {
-    /// Not an object alias.
+    /// Not an alias.
     NotAlias,
+    /// An alias of a named entity other than an object.
+    Nonobject,
     /// The entire object this definition declares.
     Whole(Def),
     /// An element or slice of an object.
@@ -2500,32 +2526,11 @@ impl Engine<'_> {
                 return if alias {
                     AliasOf::Unknown
                 } else {
-                    AliasOf::NotAlias
+                    AliasOf::Nonobject
                 };
             }
             alias = true;
-            let target = if k.arena == self.arena {
-                let Some(id) = self.table.find(k) else {
-                    return AliasOf::Unknown;
-                };
-                match self.src.decl(id) {
-                    DeclData::Alias { target, .. } => {
-                        alias_target(self.db, self.project, &self.src, &self.res, *target)
-                    }
-                    _ => Target::Unknown,
-                }
-            } else {
-                let (file, ast, key) = super::split(k.arena);
-                let Some(id) = crate::resolve::table_query(self.db, file, ast, key).find(k) else {
-                    return AliasOf::Unknown;
-                };
-                let targets = alias_targets_query(self.db, self.project, file, ast, key);
-                match targets.binary_search_by_key(&id, |(d, _)| *d) {
-                    Ok(i) => targets[i].1.clone(),
-                    Err(_) => Target::Unknown,
-                }
-            };
-            match target {
+            match self.alias_name(k) {
                 Target::Name(d) => def = d,
                 Target::Part => return AliasOf::Part,
                 Target::Unknown => return AliasOf::Unknown,
@@ -2536,5 +2541,56 @@ impl Engine<'_> {
         } else {
             AliasOf::NotAlias
         }
+    }
+
+    /// What the name of the alias `k` denotes.
+    fn alias_name(&self, k: &crate::resolve::DeclKey) -> Target {
+        if k.arena == self.arena {
+            return match self.table.find(k).map(|id| self.src.decl(id)) {
+                Some(DeclData::Alias { target, .. }) => {
+                    alias_target(self.db, self.project, &self.src, &self.res, *target)
+                }
+                _ => Target::Unknown,
+            };
+        }
+        let (file, ast, key) = super::split(k.arena);
+        let Some(id) = crate::resolve::table_query(self.db, file, ast, key).find(k) else {
+            return Target::Unknown;
+        };
+        let targets = alias_targets_query(self.db, self.project, file, ast, key);
+        match targets.binary_search_by_key(&id, |(d, _)| *d) {
+            Ok(i) => targets[i].1.clone(),
+            Err(_) => Target::Unknown,
+        }
+    }
+
+    /// The named entity that the nonobject alias `def` denotes, following
+    /// aliases of aliases (LRM 6.6.1, 6.6.3): an alias of a subprogram or
+    /// literal denotes the one its signature selects. The alias itself
+    /// where that is not known.
+    fn aliased_entity(&self, def: &Def) -> Entity {
+        let mut at = def.clone();
+        // No bound on the length of the chain; a cycle stops it.
+        let mut seen = HashSet::new();
+        while let Def::Decl(k) = &at
+            && seen.insert(k.clone())
+            && matches!(
+                crate::resolve::decl_kind_query(self.db, k.arena.unit().file, k.uninstantiated()),
+                Some(DeclKind::Alias { .. })
+            )
+        {
+            let next = match ty::decl_type(self.db, self.project, k) {
+                DeclTy::Alias(AliasTy::Subprogram { target, .. }) => match target {
+                    ty::Overload::Decl(t) => Def::Decl(t),
+                    ty::Overload::Implicit(t, op) => return Entity::Operation(t, op),
+                },
+                _ => match self.alias_name(k) {
+                    Target::Name(d) => d,
+                    _ => return Entity::Def(def.clone()),
+                },
+            };
+            at = next;
+        }
+        Entity::Def(at)
     }
 }
