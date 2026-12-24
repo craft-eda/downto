@@ -5,6 +5,7 @@ use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
 };
 use super::table::{ItemDef, Table, join, overloadable, table};
+use super::through::seen_with;
 use super::visible::{
     Denoted, Selected, Visible, alias_target, component_of, decl_kind, decl_of, denoted_component,
     item_def, needs_signature, resolve_name, resolve_path, select, what,
@@ -3455,6 +3456,10 @@ impl<'a> Walker<'a> {
     /// The generic or port list of an instantiated unit, component,
     /// package or subprogram.
     fn formals_of(&self, defs: &[Def], list: ListKind) -> Formals {
+        self.formals_at(defs, list, 0)
+    }
+
+    fn formals_at(&self, defs: &[Def], list: ListKind, depth: u32) -> Formals {
         let [def] = defs else {
             return Formals::Unknown;
         };
@@ -3509,6 +3514,21 @@ impl<'a> Walker<'a> {
                         | DeclKind::Subprogram { .. },
                         Some(r),
                     ) => Formals::Known(interface_of(self.db, k.arena, r, list), what),
+                    // An alias of a subprogram, where no overload resolution
+                    // is needed to tell which (LRM 6.6.3).
+                    (
+                        DeclKind::Alias {
+                            signature: true, ..
+                        },
+                        _,
+                    ) if depth < 16 => match alias_target(self.db, self.project, k) {
+                        Some(t) => self.formals_at(
+                            &[seen_with(self.db, self.project, t, k)],
+                            list,
+                            depth + 1,
+                        ),
+                        None => Formals::Unknown,
+                    },
                     _ => Formals::Unknown,
                 }
             }

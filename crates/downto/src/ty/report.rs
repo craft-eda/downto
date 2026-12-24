@@ -355,46 +355,8 @@ impl<'a> Render<'a> {
             return String::new();
         }
         let mut out = format!("({})", self.source(&parts.map, *range));
-        // The object, through aliases of this arena that are slices too.
-        let resolved = resolve::resolved(self.db, self.project, arena);
-        let mut object = *prefix;
-        let mut seen = crate::base::FastSet::default();
-        let mut of = None;
-        while seen.insert(object) {
-            if let Some(Expr::Apply { prefix, .. }) = expr(object) {
-                object = *prefix;
-                continue;
-            }
-            of = resolved.uses.iter().find_map(|u| match (&u.site, &u.res) {
-                (resolve::Site::Expr(a, e), resolve::Res::Def(Def::Decl(k)))
-                    if *a == arena && *e == object =>
-                {
-                    Some(k.clone())
-                }
-                _ => None,
-            });
-            if let Some(k) = &of
-                && k.arena == arena
-                && let Some(d) = super::arena::table(self.db, arena).find(k)
-                && let Some(DeclData::Alias {
-                    subtype: None,
-                    target,
-                    ..
-                }) = parts.data.get(d.0 as usize)
-            {
-                object = *target;
-            }
-        }
-        if let Some(k) = of
-            && let DeclTy::Object(o) | DeclTy::Alias(AliasTy::Object(o)) =
-                super::decl_type(self.db, self.project, &k)
-            && o.base == s.base
-        {
-            let mut of_key = |k: &DeclKey| super::decl_type(self.db, self.project, k);
-            let element = super::element::element_subtype(&o, &mut of_key);
-            if let Some(c) = element.and_then(|e| e.constraint) {
-                out.push_str(&shape(&c));
-            }
+        if let Some(c) = super::slice::element_constraint(self.db, self.project, arena, *prefix) {
+            out.push_str(&shape(&c));
         }
         out
     }

@@ -33,6 +33,7 @@ mod model;
 mod narrow;
 mod report;
 mod shape;
+mod slice;
 
 pub use arena::{
     ArenaIndex, ArenaTypes, At, Issue, arena_index_query, arena_types, arena_types_query,
