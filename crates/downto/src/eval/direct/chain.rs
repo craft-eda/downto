@@ -10,6 +10,9 @@
 //! next one starts and the native stack does not grow with the chain. The
 //! outermost declared operator starts the run, as its call would: every
 //! call of the chain reports failures at it and counts against one budget.
+//! Each call finds its body while the spine is walked, outermost first,
+//! before any operand is evaluated, as nested calls do: during library
+//! elaboration, the bodies are asked for in the same order and number.
 use super::*;
 
 /// An operator on the left spine, waiting for its left operand.
@@ -25,7 +28,19 @@ enum Pending {
         lhs: ExprId,
         key: DeclKey,
         t: Box<Typed>,
+        /// What the call found before its actuals.
+        found: Option<R<(hir::BodyId, super::super::interp::Link)>>,
     },
+}
+
+/// Where the walk down the left spine ended.
+enum Walk {
+    /// At the first operand, evaluated once the walk is over.
+    Leaf(ExprId),
+    /// With the value of the operand below the last operator.
+    Done(R<Value>),
+    /// At a call that fails before its actuals, which are not evaluated.
+    Unread,
 }
 
 impl Ev<'_> {
@@ -50,46 +65,51 @@ impl Ev<'_> {
     /// The value of the operator chain `e`, evaluated as [`Ev::expr_in`]
     /// evaluates each operator of it.
     pub(super) fn chain_value(&mut self, e: ExprId) -> R<Value> {
-        // What evaluating the left spine changes, so that a declared
-        // operator whose call is not carried out, as when an actual is not
-        // static (DT0413), leaves no trace of its left operand, which the
-        // call would not have evaluated. A call that is carried out
-        // evaluates its actuals, so what they report stands whether or not
-        // the body reads them.
-        let (issues, effects, global) = (self.issues.len(), self.effects.len(), self.global);
         let mut stack: Vec<Pending> = Vec::new();
         // The index on the stack of the operator that started the run.
         let mut started: Option<usize> = None;
         let mut cur = e;
-        let mut result = loop {
+        let walk = loop {
             if !self.chained(cur) {
-                break self.expr_in(cur, None);
+                break Walk::Leaf(cur);
             }
             if let Err(s) = self.rejected(cur) {
-                break Err(s);
+                break Walk::Done(Err(s));
             }
             if !self.run.frames.is_empty()
                 && let Some(v) = self.ready(cur)
             {
-                break Ok(v);
+                break Walk::Done(Ok(v));
             }
             let cx = self.cx.clone();
             let Some(Fact::Typed(t)) = cx.infer.fact(cur) else {
-                break Err(self.untyped(cur));
+                break Walk::Done(Err(self.untyped(cur)));
             };
             let Expr::Binary { lhs, rhs, .. } = *cx.src.expr(cur) else {
                 unreachable!("a chained operator is binary");
             };
             if let Via::Overload(Overload::Decl(k)) = &t.via {
-                if started.is_none() && self.chain_site(cur, k) {
-                    started = Some(stack.len());
+                let found = self.chain_callee(cur, k);
+                let fails = matches!(found, Some(Err(_)));
+                if started.is_none() && !fails {
+                    let body = match &found {
+                        Some(Ok((b, _))) => Some(*b),
+                        _ => None,
+                    };
+                    if self.chain_site(cur, k, body) {
+                        started = Some(stack.len());
+                    }
                 }
                 stack.push(Pending::Declared {
                     e: cur,
                     lhs,
                     key: k.clone(),
                     t: t.clone(),
+                    found,
                 });
+                if fails {
+                    break Walk::Unread;
+                }
             } else {
                 match self.implicit_op(cur, t) {
                     Ok(sig) => stack.push(Pending::Predefined {
@@ -98,10 +118,22 @@ impl Ev<'_> {
                         rhs,
                         t: t.clone(),
                     }),
-                    Err(s) => break Err(s),
+                    Err(s) => break Walk::Done(Err(s)),
                 }
             }
             cur = lhs;
+        };
+        // What evaluating the operands changes from here, so that a declared
+        // operator whose call is not carried out leaves no trace of its left
+        // operand, which the call would not have evaluated. A call that is
+        // carried out evaluates its actuals (LRM 9.3.4), so what they report
+        // stands whether or not the body reads them.
+        let (issues, effects, global) = (self.issues.len(), self.effects.len(), self.global);
+        let mut result = match walk {
+            Walk::Leaf(x) => self.expr_in(x, None),
+            Walk::Done(r) => r,
+            // Never read: the call fails before its actuals.
+            Walk::Unread => Err(Stop::NotStatic(Why::Order)),
         };
         while let Some(p) = stack.pop() {
             let starter = started == Some(stack.len());
@@ -109,12 +141,18 @@ impl Ev<'_> {
                 Pending::Predefined { e, sig, rhs, t } => self
                     .apply_left(e, &sig, result, rhs)
                     .and_then(|v| self.converted(e, &t, v)),
-                Pending::Declared { e, lhs, key, t } => {
+                Pending::Declared {
+                    e,
+                    lhs,
+                    key,
+                    t,
+                    found,
+                } => {
                     let arena = self.cx.arena;
                     self.given.push((arena, lhs, result));
                     let (ib, eb, gb) = (self.issues.len(), self.effects.len(), self.global);
                     let r = self
-                        .call_decl(e, &key)
+                        .call_decl_found(e, &key, found)
                         .and_then(|v| self.converted(e, &t, v));
                     if let Some(i) = self
                         .given
