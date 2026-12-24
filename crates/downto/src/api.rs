@@ -152,6 +152,7 @@ impl Default for Database {
                 .ingredient::<resolve::providers_index_query>()
                 .ingredient::<resolve::providers_query>()
                 .ingredient::<resolve::decl_kind_query>()
+                .ingredient::<resolve::declares_deferred_query>()
                 .ingredient::<hir::spec_tokens_query>()
                 .ingredient::<resolve::instantiated_query>()
                 .ingredient::<resolve::subtype_mark_query>()

@@ -138,27 +138,23 @@ pub(crate) fn choice_issue(
 /// unit and, for a package body, its package, those of them that declare a
 /// deferred constant.
 fn homes(db: &dyn Db, project: Project, arena: Arena, held: &Items) -> Vec<Arena> {
-    let declares = |tree: &ItemTree| {
-        tree.decls
-            .iter()
-            .any(|d| matches!(d.kind, DeclKind::Constant { deferred: true }))
-    };
+    let declares = |a: Arena| declares_deferred_query(db, a.unit().file, a);
     let mut out = Vec::new();
-    if declares(held.tree()) {
+    if declares_deferred(held.tree()) {
         out.push(arena);
     }
     let mut cur = arena;
     let unit = Arena::Unit(arena.unit());
     while cur != unit {
         cur = body_parent(db, cur).map_or(unit, |(p, _)| p);
-        if declares(items(db, cur).tree()) {
+        if declares(cur) {
             out.push(cur);
         }
     }
     let u = arena.unit();
     if unit_kind(db, u) == Some(UnitKind::PackageBody)
         && let Some(p) = extended_unit(db, project, u, UnitKind::PackageBody)
-        && declares(items(db, Arena::Unit(p)).tree())
+        && declares(Arena::Unit(p))
     {
         out.push(Arena::Unit(p));
     }
@@ -398,4 +394,20 @@ fn descendants(exprs: &Exprs, root: ExprId) -> Vec<ExprId> {
         }
     }
     out
+}
+
+/// Whether the declarations of an item tree include a deferred constant.
+fn declares_deferred(tree: &ItemTree) -> bool {
+    tree.decls
+        .iter()
+        .any(|d| matches!(d.kind, DeclKind::Constant { deferred: true }))
+}
+
+/// Whether an arena declares a deferred constant. A query of its own, so
+/// that the check of another arena depends on this alone, not on every
+/// declaration of the arena.
+#[salsa::tracked(returns(copy))]
+pub fn declares_deferred_query(db: &dyn Db, _file: crate::db::SourceFile, arena: Arena) -> bool {
+    db.note_execution("declares_deferred");
+    declares_deferred(items(db, arena).tree())
 }

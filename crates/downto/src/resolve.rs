@@ -50,6 +50,7 @@ pub use cycles::{
 };
 pub use data::{instance_target, unit_id};
 pub(crate) use deferred::choice_issue;
+pub use deferred::declares_deferred_query;
 pub use imports::{
     Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,
     exported_query, exports_query, generic_unit_query, region_imports_query,
