@@ -5,7 +5,7 @@
 -- CHECK: top: work.top(rtl)
 -- CHECK:   generic n : type 0 = 4 at
 -- CHECK:   not yet emitted: attributes (DS-5)
--- CHECK: t.vhd:{{.*}}: error[DT0912]:
+-- CHECK: t.vhd:{{[0-9.]+}}: error[DT0912]:
 -- FILE: t.vhd
 entity leaf is generic (g : integer := 3); end entity;
 architecture a of leaf is begin end architecture;

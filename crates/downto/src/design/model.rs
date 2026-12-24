@@ -287,18 +287,37 @@ pub struct Type {
 pub enum TypeKind {
     /// An enumeration (LRM 5.2.2): its literals by position number, and a
     /// range of position numbers. The encoding is the consumer's choice.
-    Enumeration { literals: Vec<Name>, range: Range },
-    Integer { range: Range },
+    Enumeration {
+        literals: Vec<Name>,
+        range: Range,
+    },
+    Integer {
+        range: Range,
+    },
     /// A physical type (LRM 5.2.4): its values count the primary unit.
-    Physical { units: Vec<PhysicalUnit>, range: Range },
-    Floating { range: RealRange },
+    Physical {
+        units: Vec<PhysicalUnit>,
+        range: Range,
+    },
+    Floating {
+        range: RealRange,
+    },
     /// An array (LRM 5.3.2), one entry of `indexes` per dimension.
-    Array { indexes: Vec<Index>, element: TypeId },
-    Record { fields: Vec<Field> },
+    Array {
+        indexes: Vec<Index>,
+        element: TypeId,
+    },
+    Record {
+        fields: Vec<Field>,
+    },
     /// An access type (LRM 5.4). Its designated subtype can come later in
     /// the table, as a record can hold an access to itself.
-    Access { designated: Known<TypeId> },
-    File { of: Known<TypeId> },
+    Access {
+        designated: Known<TypeId>,
+    },
+    File {
+        of: Known<TypeId>,
+    },
     Protected,
 }
 
@@ -401,7 +420,10 @@ pub struct Generic {
 /// What a generic is, with what its actual or default gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GenericKind {
-    Constant { ty: Known<TypeId>, value: Known<Value> },
+    Constant {
+        ty: Known<TypeId>,
+        value: Known<Value>,
+    },
     /// A generic type and the subtype of its actual.
     Type { ty: Known<TypeId> },
     /// A generic subprogram and the subprogram it denotes.
@@ -440,12 +462,19 @@ pub struct Object {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObjectKind {
     /// A port of the design entity: a signal.
-    Port { resolution: Resolution },
+    Port {
+        resolution: Resolution,
+    },
     /// A signal, with the kind of a guarded one (LRM 6.4.2.3).
-    Signal { resolution: Resolution, guarded: Option<SignalKind> },
+    Signal {
+        resolution: Resolution,
+        guarded: Option<SignalKind>,
+    },
     Constant,
     /// A variable of a process or subprogram, or a shared one.
-    Variable { shared: bool },
+    Variable {
+        shared: bool,
+    },
     File,
     /// The parameter of a loop, which has a value only while it runs.
     LoopParameter,
@@ -495,12 +524,20 @@ pub enum RegionKind {
     DesignEntity,
     /// A block statement with its guard condition. Its generics are
     /// constants of the region, its ports signals of it.
-    Block { guard: Option<ExprId>, ports: Vec<Connection> },
+    Block {
+        guard: Option<ExprId>,
+        ports: Vec<Connection>,
+    },
     /// The block of one value of the parameter of a for generate statement.
-    ForGenerate { parameter: ObjectId },
+    ForGenerate {
+        parameter: ObjectId,
+    },
     /// The block of the alternative an if or case generate statement
     /// chooses: its label, and its position from 0.
-    Alternative { label: Option<Name>, position: u32 },
+    Alternative {
+        label: Option<Name>,
+        position: u32,
+    },
 }
 
 /// A component instantiation statement (LRM 11.7).
@@ -649,10 +686,20 @@ pub enum StmtKind {
     },
     /// `force`, of the effective value of the signal or of its driving
     /// value (LRM 10.5.2.1).
-    Force { target: ExprId, effective: bool, value: ExprId },
+    Force {
+        target: ExprId,
+        effective: bool,
+        value: ExprId,
+    },
     /// `release`, of the same two.
-    Release { target: ExprId, effective: bool },
-    VariableAssign { target: ExprId, value: ExprId },
+    Release {
+        target: ExprId,
+        effective: bool,
+    },
+    VariableAssign {
+        target: ExprId,
+        value: ExprId,
+    },
     Call(Call),
     If {
         /// The condition and statements of each branch in order.
@@ -665,12 +712,23 @@ pub enum StmtKind {
         selector: ExprId,
         alternatives: Vec<Alternative>,
     },
-    Loop { scheme: Scheme, body: Vec<StmtId> },
+    Loop {
+        scheme: Scheme,
+        body: Vec<StmtId>,
+    },
     /// `next` of the loop this many loops outward, 0 for the innermost.
-    Next { outward: u32, condition: Option<ExprId> },
+    Next {
+        outward: u32,
+        condition: Option<ExprId>,
+    },
     /// `exit` of the loop this many loops outward, 0 for the innermost.
-    Exit { outward: u32, condition: Option<ExprId> },
-    Return { value: Option<ExprId> },
+    Exit {
+        outward: u32,
+        condition: Option<ExprId>,
+    },
+    Return {
+        value: Option<ExprId>,
+    },
     Unknown(UnknownId),
 }
 
@@ -743,10 +801,19 @@ pub enum ExprKind {
     Object(ObjectId),
     Global(GlobalId),
     /// An indexed name, one index per dimension.
-    Index { prefix: ExprId, indexes: Vec<ExprId> },
-    Slice { prefix: ExprId, range: Bounds },
+    Index {
+        prefix: ExprId,
+        indexes: Vec<ExprId>,
+    },
+    Slice {
+        prefix: ExprId,
+        range: Bounds,
+    },
     /// A record element by position.
-    Field { prefix: ExprId, field: u32 },
+    Field {
+        prefix: ExprId,
+        field: u32,
+    },
     /// The object an access value designates.
     Dereference(ExprId),
     /// A predefined attribute of a signal or other name that has no value

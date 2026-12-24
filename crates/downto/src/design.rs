@@ -129,7 +129,10 @@ impl<'a> Files<'a> {
     /// files are numbered in the order of their paths, which does not
     /// depend on the order the host gave them in.
     fn unit(&mut self, unit: Arc<Unit>, placed: Placed) -> DesignUnit {
-        let ids = placed.spans.iter().chain(placed.explanations.iter().map(|e| &e.2));
+        let ids = placed
+            .spans
+            .iter()
+            .chain(placed.explanations.iter().map(|e| &e.2));
         let mut named: Vec<(Arc<str>, Name, FileId)> = ids
             .filter_map(|(id, _)| self.all.get(id))
             .map(|f| (f.path(self.db), f.library(self.db), f.id(self.db)))
@@ -247,11 +250,7 @@ fn error_within(
             && range.start <= d.span.range.start
             && d.span.range.end <= range.end
     });
-    let names = |d: &&Diagnostic| {
-        d.message
-            .split_whitespace()
-            .any(|w| w == key.name.as_str())
-    };
+    let names = |d: &&Diagnostic| d.message.split_whitespace().any(|w| w == key.name.as_str());
     let found = within.clone().find(names).or_else(|| within.next())?;
     Some((
         found.code,

@@ -338,3 +338,4 @@ DS-12	corpus_tops_have_designs
 DS-13	corpus_tops_have_designs
 DS-13	designs_do_not_depend_on_file_order
 DS-13	moving_text_keeps_the_unit
+DS-2	design_usage_errors_print_no_design

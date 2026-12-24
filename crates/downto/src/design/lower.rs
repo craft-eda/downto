@@ -191,9 +191,12 @@ impl Build<'_> {
             span,
             open: None,
         };
+        // The subtype of a value has no marks within it, so the declared one
+        // is the better where it leaves nothing to the value.
+        let declared = self.declared(key).filter(closed);
         let kind = match g {
             elab::Generic::Value(Ok(c)) => GenericKind::Constant {
-                ty: self.subtype(&c.sub, &mut holder),
+                ty: self.subtype(declared.as_ref().unwrap_or(&c.sub), &mut holder),
                 value: match value(&c.value) {
                     Some(v) => Known::Known(v),
                     None => Known::Unknown(self.unknown(
@@ -225,9 +228,11 @@ impl Build<'_> {
                     Some(DeclKind::InterfaceType) => ("type", |u| GenericKind::Type {
                         ty: Known::Unknown(u),
                     }),
-                    Some(DeclKind::InterfacePackage { .. }) => ("package", |u| GenericKind::Package {
-                        denotes: Known::Unknown(u),
-                    }),
+                    Some(DeclKind::InterfacePackage { .. }) => {
+                        ("package", |u| GenericKind::Package {
+                            denotes: Known::Unknown(u),
+                        })
+                    }
                     _ => ("subprogram", |u| GenericKind::Subprogram {
                         denotes: Known::Unknown(u),
                     }),
@@ -402,7 +407,10 @@ impl Build<'_> {
             _ => {
                 return Err(self.unknown(
                     Reason::Unsupported,
-                    format!("the range of the subtype of {} is not evaluated", holder.what),
+                    format!(
+                        "the range of the subtype of {} is not evaluated",
+                        holder.what
+                    ),
                     holder.span,
                 ));
             }
@@ -491,7 +499,11 @@ impl Build<'_> {
             if let Some(r) = &s.resolution {
                 return self.indicated(r, &s.base, depth);
             }
-            match s.mark.as_ref().map(|m| ty::decl_type(self.db, self.project, m)) {
+            match s
+                .mark
+                .as_ref()
+                .map(|m| ty::decl_type(self.db, self.project, m))
+            {
                 Some(DeclTy::Subtype(next)) => s = next,
                 _ => return self.of_type(&s.base, depth),
             }
@@ -551,6 +563,15 @@ const NESTING: u32 = 64;
 
 /// How many subtype declarations in a row are followed to the type.
 const MARKS: u32 = 1024;
+
+/// Whether a subtype leaves no index range open.
+fn closed(s: &Sub) -> bool {
+    match s {
+        Sub::Scalar(_) | Sub::Other(_) => true,
+        Sub::Array(a) => a.bounds.is_some() && closed(&a.element),
+        Sub::Record(r) => r.fields.iter().all(|(_, f)| closed(f)),
+    }
+}
 
 /// The resolution of an array whose elements resolve as `r`: an array no
 /// part of which is resolved is unresolved.

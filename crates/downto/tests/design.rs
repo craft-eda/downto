@@ -267,7 +267,7 @@ end architecture;
 /// The typed data of a small design, as a consumer reads it.
 #[test]
 fn a_design_is_typed_data() {
-    let mut s = session(&[("t.vhd", "work", TOP)]);
+    let s = session(&[("t.vhd", "work", TOP)]);
     let report = s.design(&ElabRequest::new("work", "top")).unwrap();
     let design = &report.design;
     let top = &design.units[design.top.unwrap().index()];
@@ -307,4 +307,39 @@ fn moving_text_keeps_the_unit() {
     assert_ne!(changed.units[0].unit, before.units[0].unit);
     let fresh = session(&[("t.vhd", "work", &edited)]).design(&req).unwrap();
     assert_eq!(changed, fresh.design);
+}
+
+/// A root that does not exist, no root and a format of another action are
+/// usage errors: exit status 2 with no design, as for `downto elab`.
+#[test]
+fn design_usage_errors_print_no_design() {
+    let s = session(&[("t.vhd", "work", TOP)]);
+    let missing = ElabRequest::new("work", "missing");
+    assert_eq!(
+        s.design(&missing).unwrap_err(),
+        s.elab(&missing).unwrap_err()
+    );
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/lit/design/empty_entity.vhd"
+    );
+    for (args, message) in [
+        (vec!["--top", "work.missing"], "no unit work.missing"),
+        (vec![], "--top LIB.UNIT[(ARCH)] names the root"),
+        (
+            vec!["--top", "work.top", "--format=facts"],
+            "--format takes text or json, not facts",
+        ),
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_downto"))
+            .arg("design")
+            .args(&args)
+            .arg(file)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(stderr, format!("downto: {message}\n"));
+    }
 }

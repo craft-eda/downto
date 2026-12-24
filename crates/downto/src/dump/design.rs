@@ -1,10 +1,10 @@
 //! The `design` dumps: the typed design as text for people and as JSON for
 //! programs. Both begin with the name and version of the format.
-use crate::api::DesignReport;
+use crate::design::DesignReport;
 use crate::design::{
     ArrayValue, Design, DesignUnit, Direction, Elements, FORMAT, GenericKind, Known, Mode,
-    ObjectKind, Part, Range, RegionKind, Resolution, SourceSpan, Type, TypeId, TypeKind,
-    UnknownId, VERSION, Value,
+    ObjectKind, Part, Range, RegionKind, Resolution, SourceSpan, Type, TypeId, TypeKind, UnknownId,
+    VERSION, Value,
 };
 use std::fmt::Write as _;
 
@@ -113,7 +113,13 @@ impl Text<'_> {
         }
         for p in &u.ports {
             let o = &u.objects[p.object.index()];
-            let _ = write!(out, "  port {} : {} {}", o.name, mode(p.mode), type_ref(&o.ty));
+            let _ = write!(
+                out,
+                "  port {} : {} {}",
+                o.name,
+                mode(p.mode),
+                type_ref(&o.ty)
+            );
             if let ObjectKind::Port { resolution } = &o.kind {
                 let _ = write!(out, ", {}", resolved(resolution));
             }
@@ -125,7 +131,11 @@ impl Text<'_> {
     }
 
     fn place(&self, s: SourceSpan) -> String {
-        let path = self.design.files.get(s.file as usize).map_or("?", |f| &*f.path);
+        let path = self
+            .design
+            .files
+            .get(s.file as usize)
+            .map_or("?", |f| &*f.path);
         format!("{path}:{}..{}", s.start, s.end)
     }
 
@@ -442,7 +452,13 @@ impl Json {
     }
 
     fn range(&mut self, r: &Range) {
-        let _ = write!(self.0, "[{},\"{}\",{}]", r.left, direction(r.direction), r.right);
+        let _ = write!(
+            self.0,
+            "[{},\"{}\",{}]",
+            r.left,
+            direction(r.direction),
+            r.right
+        );
     }
 
     fn type_id(&mut self, t: &Known<TypeId>) {
