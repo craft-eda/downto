@@ -787,6 +787,11 @@ impl<'a> Ev<'a> {
         self.recent.clear();
         self.inst.types.clear();
         self.run.forget();
+        // An instance of a library read meanwhile has more values once what
+        // the declaration waits for is elaborated.
+        if self.inst.rebind() {
+            self.run.rebind();
+        }
     }
 
     /// The evaluated declaration `d` of this arena.
@@ -1897,8 +1902,8 @@ impl<'a> Ev<'a> {
     }
 
     /// Warn that name `e` reads the deferred constant `k` during the
-    /// elaboration of a block, when its value `v` is not known because it
-    /// waits for a deferred constant all the same (LRM 4.8), or that it
+    /// elaboration of a block, when elaboration gave its full declaration no
+    /// value, so that `v` is not known (LRM 4.8), or that it
     /// reads `k` in a package instance of a subprogram with actuals that
     /// depend on the call (14.6).
     fn deferred_without_value(&mut self, k: &DeclKey, v: &DeclVal, e: ExprId) {
@@ -1930,7 +1935,9 @@ impl<'a> Ev<'a> {
             );
             return;
         }
-        if why != Why::DeferredConstant
+        // Library packages that wait for each other are reported where they
+        // do (DT0468).
+        if !matches!(why, Why::DeferredConstant | Why::Cycle)
             || !matches!(
                 ty::decl_kind(self.db, k),
                 Some(DeclKind::Constant { deferred: true })

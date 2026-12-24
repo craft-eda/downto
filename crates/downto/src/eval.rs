@@ -393,7 +393,7 @@ pub fn real_literals_query(
 }
 
 /// Whether evaluation left a declaration unevaluated.
-fn deferred(v: &DeclVal) -> bool {
+pub(crate) fn deferred(v: &DeclVal) -> bool {
     matches!(
         v,
         DeclVal::Deferred(_)

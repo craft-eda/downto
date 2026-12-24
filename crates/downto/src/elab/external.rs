@@ -3088,6 +3088,15 @@ impl<'a> LibraryPart<'a> {
             }
             rec.drain(ev, "", Role::Read);
             let found = ev.take_issues();
+            // Why the library package instances it reads have no value.
+            let through = library.instances.take_unknown();
+            if found.is_empty()
+                && crate::eval::deferred(&v)
+                && !matches!(kind, DeclKind::Constant { deferred: true })
+                && !crate::resolve::uninstantiated_unit(db, unit)
+            {
+                issues.extend(through.into_iter().map(|(a, i)| ElabIssue::of(a, i)));
+            }
             let stat = statics.decls.get(d.0 as usize);
             // A declaration static evaluation gave no value, as one on a
             // cycle of parts, is left to elaboration as well.

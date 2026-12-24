@@ -196,9 +196,10 @@ impl Library {
             self.unsettled.set(self.unsettled.get() + 1);
         }
         {
-            let mut give_up = self.give_up.borrow_mut();
-            if let Some(i) = give_up.iter().position(|(t, _)| *t == need.target) {
-                let (_, report) = give_up.remove(i);
+            // It stays given up for every read of the declaration being
+            // elaborated: an instance may be elaborated again for it.
+            let give_up = self.give_up.borrow();
+            if let Some(&(_, report)) = give_up.iter().find(|(t, _)| *t == need.target) {
                 self.given.set(self.given.get() + 1);
                 if report {
                     self.reports.set(self.reports.get() + 1);

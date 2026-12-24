@@ -300,56 +300,68 @@ fn constants(dump: &str) -> BTreeMap<String, Option<usize>> {
         .collect()
 }
 
-/// The constants without a value, though the design gives one, of `designs`
-/// random designs, each with its units in four orders; and how many have
-/// none by the design.
-fn unknown(seed: u64, designs: usize, mixed: bool) -> (usize, usize) {
-    let mut r = Rng::new(seed);
-    let (mut missing, mut open) = (0, 0);
-    for n in 0..designs {
+/// The random designs `seeds`, each with its units in four orders: no value
+/// differs from the least solution, none depends on the order, and there is a
+/// diagnostic exactly where one is missing. Those with
+/// constants left without a value though the design gives one, and how many
+/// constants have none by the design.
+fn check(seeds: impl IntoIterator<Item = u64>, mixed: bool) -> (Vec<u64>, usize) {
+    let (mut missing, mut open) = (Vec::new(), 0);
+    for seed in seeds {
+        let mut r = Rng::new(seed);
         let d = Design::random(&mut r, mixed);
         let want = d.values();
         let mut first = None;
         for _ in 0..4 {
             let files = d.render(&mut r);
-            let (dump, _) = fresh(&files);
+            let (dump, found) = fresh(&files);
             let got = constants(&dump);
             assert_eq!(got.len(), want.len(), "{dump}");
             for (c, v) in &got {
                 assert!(
                     v.is_none() || *v == want[c],
-                    "design {n}: {c} is {v:?}, not {:?}\n{files:#?}",
+                    "design {seed}: {c} is {v:?}, not {:?}\n{files:#?}",
                     want[c]
                 );
             }
+            assert_eq!(
+                found.is_empty(),
+                got.values().all(Option::is_some),
+                "design {seed}: {found:#?}\n{dump}\n{files:#?}"
+            );
             let first = first.get_or_insert_with(|| got.clone());
-            assert_eq!(&got, first, "design {n} in another order\n{files:#?}");
+            assert_eq!(&got, first, "design {seed} in another order\n{files:#?}");
         }
-        let got = first.unwrap();
-        missing += want.iter().filter(|(c, v)| **v != got[*c]).count();
+        if first.is_some_and(|got| want.iter().any(|(c, v)| *v != got[c])) {
+            missing.push(seed);
+        }
         open += want.values().filter(|v| v.is_none()).count();
     }
     (missing, open)
+}
+
+/// The seeds of the designs of a test: the first `designs`, or as many as
+/// `FUZZ_DESIGNS` says, for a larger run.
+fn seeds(designs: u64) -> std::ops::RangeInclusive<u64> {
+    let n = std::env::var("FUZZ_DESIGNS").ok().and_then(|s| s.parse().ok());
+    1..=n.unwrap_or(designs)
 }
 
 /// Instances that read each other have every value the design gives them,
 /// in every order of the text; a constant that needs its own value has none.
 #[test]
 fn library_instances_have_the_least_solution_in_any_order() {
-    let (missing, open) = unknown(3, 60, false);
-    assert_eq!(missing, 0);
+    let (missing, open) = check(seeds(60), false);
+    assert_eq!(missing, Vec::<u64>::new());
     assert!(open > 50, "{open} constants on a cycle");
 }
 
-/// With packages among the instances no value is wrong and none depends on
-/// the order of the text. The scheduler of the library packages gives up
-/// some cycles of packages that have a solution, which leaves a few values
-/// unknown.
+/// So have packages among the instances, though the scheduler of the
+/// library packages gives up a cycle of whole declarations and bodies.
 #[test]
 fn library_packages_and_instances_agree_in_any_order() {
-    let (missing, open) = unknown(5, 120, true);
-    eprintln!("{missing} missing, {open} on a cycle");
-    assert!(missing <= 0, "{missing} values missing");
+    let (missing, _) = check(seeds(110), true);
+    assert_eq!(missing, Vec::<u64>::new());
 }
 
 /// Random edits of the actuals of instances, and of the declarations and

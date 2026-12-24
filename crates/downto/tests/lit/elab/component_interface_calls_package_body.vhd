@@ -1,8 +1,8 @@
--- The elaboration of a component declaration has no effect (LRM 14.4.2.8): its
--- interface is elaborated with each instance (14.5.4), when the body of the
--- package that declares it, or the body of a function declared after it in
--- an architecture, is elaborated. So its defaults and subtypes may call those
--- functions: n = 2 + 1 = 3 and x is 3 + 1 + 1 = 5 bits.
+-- Nothing in a component's interface is evaluated where the component is
+-- declared (LRM 14.4.2.8), only with each of its instances (14.5.4). By then
+-- the bodies of the package or architecture that declares it are elaborated,
+-- so defaults and subtypes of the interface may call functions whose bodies
+-- follow it: n = 2 + 1 = 3 and x is 3 + 1 + 1 = 5 bits.
 -- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(a)
 -- CHECK-NEXT:   u: work.cm(a) [component cm]

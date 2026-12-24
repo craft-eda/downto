@@ -46,6 +46,10 @@ pub(crate) struct Instances {
     /// The arenas whose names were followed.
     followed: RefCell<FastSet<Arena>>,
     contexts: RefCell<Contexts>,
+    /// While library parts are elaborated, the reports of the reads that
+    /// left an instance without a value, each with the arena of the
+    /// instance, for a declaration of a part that has none for it.
+    unknown: RefCell<Vec<(Arena, Issue)>>,
 }
 
 impl std::fmt::Debug for Instances {
@@ -87,6 +91,20 @@ struct Node {
 }
 
 impl Instances {
+    /// Why the instances read since the last call had no value: the reads
+    /// that close a cycle of the library parts, or else the first without
+    /// a value.
+    pub(crate) fn take_unknown(&self) -> Vec<(Arena, Issue)> {
+        let mut found = self.unknown.take();
+        let cycle = |i: &Issue| i.code == super::ops::code::DEFERRED_EARLY;
+        if found.iter().any(|(_, i)| cycle(i)) {
+            found.retain(|(_, i)| cycle(i));
+        } else {
+            found.truncate(1);
+        }
+        found
+    }
+
     /// The instance `site` as the one being elaborated reads it.
     pub(super) fn read(&self, site: &Container) -> Option<Arc<ElabPackage>> {
         self.reads.borrow_mut().push(site.clone());
@@ -168,6 +186,21 @@ impl Instances {
             let before = library.as_ref().map(|l| l.unsettled.get());
             let value = self.elaborate(db, project, &env, &sites[i]);
             nodes[i].open |= library.as_ref().map(|l| l.unsettled.get()) != before;
+            if library.is_some()
+                && let Some((_, issues)) = &value
+            {
+                let arena = arena_of(&sites[i]);
+                let mut unknown = self.unknown.borrow_mut();
+                for x in issues.iter() {
+                    use super::ops::code;
+                    let x = (arena, x.clone());
+                    if matches!(x.1.code, code::DEFERRED_EARLY | code::NOT_ELABORATED)
+                        && !unknown.contains(&x)
+                    {
+                        unknown.push(x);
+                    }
+                }
+            }
             nodes[i].elaborated = true;
             for r in self.reads.take() {
                 match ids.get(&r) {
@@ -251,10 +284,7 @@ impl Instances {
     /// The instance `site` elaborated with the values the others have.
     fn elaborate(&self, db: &dyn Db, project: Project, env: &Rc<Env>, site: &Container) -> Found {
         db.note_execution("library_instance");
-        let arena = match site {
-            Container::Unit(u) => Arena::Unit(*u),
-            Container::Decl(k) => k.arena,
-        };
+        let arena = arena_of(site);
         let mut at = Ev::elaborating(
             db,
             project,
@@ -289,10 +319,7 @@ impl Instances {
                     if !seen.insert(s.clone()) {
                         continue;
                     }
-                    let arena = match &s {
-                        Container::Unit(u) => Arena::Unit(*u),
-                        Container::Decl(k) => k.arena,
-                    };
+                    let arena = arena_of(&s);
                     let info = instance_info(db, project, s.clone());
                     todo.push(Step::Leave(s));
                     todo.push(Step::Arena(arena));
@@ -358,6 +385,14 @@ fn progress(library: &Library) -> Progress {
         library.given.get(),
         library.current.get(),
     )
+}
+
+/// The arena that declares the instance `site`.
+fn arena_of(site: &Container) -> Arena {
+    match site {
+        Container::Unit(u) => Arena::Unit(*u),
+        Container::Decl(k) => k.arena,
+    }
 }
 
 fn bundled(db: &dyn Db, arena: Arena) -> bool {
@@ -432,10 +467,7 @@ pub(crate) fn library_instances(
         else {
             continue;
         };
-        let arena = match &site {
-            Container::Unit(u) => Arena::Unit(*u),
-            Container::Decl(k) => k.arena,
-        };
+        let arena = arena_of(&site);
         out.issues.extend(issues.iter().map(|i| (arena, i.clone())));
         out.packages.insert(site, p);
     }
