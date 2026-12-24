@@ -92,19 +92,10 @@ impl Seen<'_> {
     }
 
     fn container(&self, c: &Container, through: Through<'_>) -> Container {
-        self.container_after(c, through, &mut FastSet::default())
-    }
-
-    /// `seen` holds the interface packages met so far: header maps that
-    /// associate them with each other, which is an error (DT0224 in one
-    /// header), stop at the first one met again.
-    fn container_after(
-        &self,
-        c: &Container,
-        through: Through<'_>,
-        seen: &mut FastSet<DeclKey>,
-    ) -> Container {
         let mut c = c.clone();
+        // A header map that associates interface packages with each other,
+        // which is an error (DT0224), stops at the first one met again.
+        let mut seen: FastSet<DeclKey> = FastSet::default();
         loop {
             let Container::Decl(k) = &c else {
                 return c;
@@ -112,9 +103,12 @@ impl Seen<'_> {
             if !self.is_interface_package(k) || !seen.insert(k.clone()) {
                 break;
             }
+            // This ends: the header map of a package names what is declared
+            // before it, and units that depend on each other (DT0211) do not
+            // see each other.
             if let Some(i) = &k.instance {
                 let bare = Container::Decl(k.uninstantiated());
-                return self.container_after(&bare, Some((i, k)), seen);
+                return self.container(&bare, Some((i, k)));
             }
             // The generic map is that of the instance, or stands in the
             // header of the package itself (LRM 4.7).
