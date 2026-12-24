@@ -29,7 +29,7 @@ Consequences:
 
 - Values and messages do not depend on the order of files, declarations, names or queries, and an incremental elaboration equals a fresh one (`edits_of_a_generic_package_body_match_a_fresh_elaboration`, `random_call_graphs_summarise_alike_in_any_order`). The work of package instances is linear in their number, in a block (`package_instance_work_is_linear`) and in the libraries, also where they read each other (`library_instance_work_is_linear`).
 - The dump prints a generic package as `?` still, since it is no value.
-- Limits, stated in the spec: what depends on the call in an instance declared in a subprogram, and calls of a subprogram that needs the block it was passed out of, have no value and are DT0470. The defects of issue ISSUENO stay, without a diagnostic of their own.
+- Limits, stated in the spec: what depends on the call in an instance declared in a subprogram, and calls of a subprogram that needs the block it was passed out of, have no value and are DT0470. The defects of issue 223 stay, without a diagnostic of their own; one of them is that static evaluation of a chain of library instances written in the reverse order nests one evaluation for each on the native stack, which a chain of 1,600 overflows.
 - Supersedes the consequence of [0045](0045-library-package-values-and-external-statics.md) that leaves a deferred constant of a package declared in a block without a value, and that of a package instance that is a library unit for deferred constants; external names in the latter stay unbound. Supersedes the iteration of recursive summaries to a fixed point in [0022](0022-sequential-statement-rules.md).
 - Revert path: no stored data changes, so reverting the commits restores the earlier behaviour.
 
