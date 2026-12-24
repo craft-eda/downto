@@ -20,7 +20,7 @@ Alternatives:
 
 Decision:
 
-- `(open)` with an element constraint over a mark that leaves its index ranges open leaves only the index ranges open. A record constraint imposed on a record subtype adds to the record constraints the mark imposes on the same element, and an element it does not name is fully constrained only where the mark's constraints make it so; both are read from the subtype of the record element with those constraints imposed (LRM 5.1, 5.3.3, 6.3).
+- `(open)` with an element constraint over a mark that leaves its index ranges open leaves only the index ranges open. Below the outermost level, `(open)` over an element whose index ranges are open leaves the subtype partially constrained, as `u3(0 to 1)(open)(3 downto 0)` (LRM 5.1). A record constraint imposed on a record subtype adds to the record constraints the mark imposes on the same element, and an element it does not name is fully constrained only where the mark's constraints make it so; both are read from the subtype of the record element with those constraints imposed (LRM 5.1, 5.3.3, 6.3).
 - The base type of a record type is fully constrained only where the base type of each composite element is (LRM 5.3.3).
 - The type stage imposes a constraint on the constraints of an attribute type mark instead of replacing them; `(open)` keeps their index ranges (LRM 5.3.2.2, 6.3, 16.2.3).
 - The classifier reads the typing of expressions within external names where the arena's facts have none (LRM 8.7).
