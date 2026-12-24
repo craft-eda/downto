@@ -2939,12 +2939,13 @@ fn set_aside<'a>(
 }
 
 /// The top of `stack` needs a declaration of part `target`, which is in
-/// progress below it, so the parts from `target` up wait for each other.
-/// The first of them whose needs are met, or that needs a part not started
-/// yet, goes on, and those above it are set aside. If none can, no order
-/// of elaboration resolves the cycle: the first of them that waits for a
-/// deferred constant or a subprogram body, or else the top, gives up that
-/// need: the read or call has no value when it is evaluated again, and is
+/// progress below it, so the parts from `target` up wait for each other,
+/// with any part below that one of them waits for. The first of them whose
+/// needs are met, or that needs a part not started yet, goes on, and those
+/// above it are set aside. If none can, no order of elaboration resolves
+/// the cycle: the first part from `target` up that waits for a deferred
+/// constant or a subprogram body, or else the top, gives up that need:
+/// the read or call has no value when it is evaluated again, and is
 /// reported unless it reads a declaration (LRM 4.8, 14.4.2.1).
 /// Whether a need was given up.
 fn cycle<'a>(
@@ -2958,7 +2959,18 @@ fn cycle<'a>(
         .iter()
         .position(|f| f.part.unit == target)
         .unwrap_or(n - 1);
-    let ready = (from..n - 1).find(|&j| {
+    // A part below `target` that one of them waits for waits with them;
+    // its needs may be met, as it waited for a declaration a part above it
+    // elaborated since.
+    let mut low = from;
+    while let Some(q) = (low..n).find_map(|j| {
+        let x = stack[j].pending.iter().find(|x| !library.satisfied(x))?;
+        let part = library.part_for(x);
+        stack[..low].iter().position(|f| f.part.unit == part)
+    }) {
+        low = q;
+    }
+    let ready = (low..n - 1).find(|&j| {
         let f = &mut stack[j];
         drop_met(library, &mut f.pending);
         f.pending

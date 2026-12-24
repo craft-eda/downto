@@ -2639,7 +2639,9 @@ fn library_design(rng: &mut common::mutate::Rng) -> LibraryDesign {
     }
     // The reads: a declaration reads constants and functions of earlier
     // packages, and constants of its own declared before it that are not
-    // deferred; a body and a function read any constant or function.
+    // deferred; a body and a function read any constant or function, but
+    // a deferred constant of their own package only after its full
+    // declaration (4.8).
     let mut any: Vec<GenRef> = Vec::new();
     for (p, k) in packages.iter().enumerate() {
         any.extend((0..k.consts.len()).map(|i| GenRef::Const(p, i)));
@@ -2670,28 +2672,39 @@ fn library_design(rng: &mut common::mutate::Rng) -> LibraryDesign {
                 .collect();
             pkg.consts[i].refs = refs;
         }
-        for i in 1..pkg.consts.len() {
-            if pkg.consts[i].deferred {
-                let refs = (0..rng.below(3)).map(|_| any[rng.below(any.len())]).collect();
-                pkg.consts[i].refs = refs;
+        // In the body, a deferred constant of the package is named only
+        // after its full declaration (4.8).
+        let body = pkg.body.clone();
+        for (at, e) in body.iter().enumerate() {
+            let named = |r: &GenRef| match *r {
+                GenRef::Const(q, i) if q == p && pkg.consts[i].deferred => {
+                    body[..at].contains(&GenEntry::Const(i))
+                }
+                _ => true,
+            };
+            let refs: Vec<GenRef> = any.iter().copied().filter(named).collect();
+            match *e {
+                GenEntry::Const(i) => {
+                    pkg.consts[i].refs =
+                        (0..rng.below(3)).map(|_| refs[rng.below(refs.len())]).collect();
+                }
+                GenEntry::Own(o) => {
+                    pkg.own[o].refs =
+                        (0..rng.below(3)).map(|_| refs[rng.below(refs.len())]).collect();
+                }
+                GenEntry::Func(f) => {
+                    let consts: Vec<(usize, usize)> = refs
+                        .iter()
+                        .filter_map(|r| match *r {
+                            GenRef::Const(q, i) => Some((q, i)),
+                            GenRef::Call(..) => None,
+                        })
+                        .collect();
+                    pkg.funcs[f].reads = (0..1 + rng.below(3))
+                        .map(|_| consts[rng.below(consts.len())])
+                        .collect();
+                }
             }
-        }
-        for o in 0..pkg.own.len() {
-            let refs = (0..rng.below(3)).map(|_| any[rng.below(any.len())]).collect();
-            pkg.own[o].refs = refs;
-        }
-        let consts: Vec<(usize, usize)> = any
-            .iter()
-            .filter_map(|r| match *r {
-                GenRef::Const(q, i) => Some((q, i)),
-                GenRef::Call(..) => None,
-            })
-            .collect();
-        for f in 0..pkg.funcs.len() {
-            let reads = (0..1 + rng.below(3))
-                .map(|_| consts[rng.below(consts.len())])
-                .collect();
-            pkg.funcs[f].reads = reads;
         }
     }
     LibraryDesign { packages }
@@ -2821,13 +2834,14 @@ enum GenNode {
 }
 
 /// The values a dependency-order evaluation gives the reader's constants
-/// of a random design, by name, for those that need no read on a cycle;
+/// of a random design, by name, for those whose reads reach no cycle;
 /// and whether any read is on a cycle. A part elaborates its entries in
 /// order, a body after its declaration (LRM 14.2); a read of a constant
 /// needs its declaration, or for a deferred one its full declaration
 /// (4.8); a call needs the body of the function and the values it reads
-/// (14.4.2.1). A read on a cycle of these needs has no value; any other
-/// has the value the order gives.
+/// (14.4.2.1). A read whose needs reach a cycle of these needs is not
+/// predicted, as the scheduler chooses which read on the cycle is given
+/// up; any other has the value the order gives.
 fn library_design_values(d: &LibraryDesign) -> (Vec<(String, i64)>, bool) {
     use std::collections::HashMap;
     let mut order: HashMap<GenNode, GenNode> = HashMap::new();
@@ -2923,11 +2937,16 @@ fn library_design_values(d: &LibraryDesign) -> (Vec<(String, i64)>, bool) {
         seen
     };
     let reaches: Vec<Vec<bool>> = (0..nodes.len()).map(reach).collect();
-    let cyclic = |a: usize, b: usize| reaches[a][b] && reaches[b][a];
-    // A node reads on a cycle when a read need of it is on a cycle with it.
+    // A node reads near a cycle when a read need of it reaches a cycle:
+    // which read is given up, and so the values of the parts that lead
+    // into the cycle, is the scheduler's choice (0045).
+    let on_cycle: Vec<bool> = (0..nodes.len()).map(|j| reaches[j][j]).collect();
+    let near: Vec<bool> = (0..nodes.len())
+        .map(|m| on_cycle[m] || (0..nodes.len()).any(|j| reaches[m][j] && on_cycle[j]))
+        .collect();
     let risky: Vec<bool> = (0..nodes.len())
         .map(|i| match expr_of(nodes[i]) {
-            Some((_, refs)) => needs_of(&refs).iter().any(|m| cyclic(i, index[m])),
+            Some((_, refs)) => needs_of(&refs).iter().any(|m| near[index[m]]),
             None => false,
         })
         .collect();
@@ -3009,11 +3028,13 @@ fn library_design_values(d: &LibraryDesign) -> (Vec<(String, i64)>, bool) {
 /// Random designs of library packages with external names, deferred
 /// constants and functions that read other packages, in statements or in
 /// local constants, on cycles of their parts or not: every constant whose
-/// reads need no read on a cycle has the value of a dependency-order
+/// reads reach no cycle of needs has the value of a dependency-order
 /// evaluation (LRM 4.8, 14.2, 14.4.2.1), a design without such a cycle
 /// has no diagnostic, and the elaboration of library packages never stops
-/// for want of progress (DT0469). A small sample runs in debug builds and
-/// the full run in release builds.
+/// for want of progress (DT0469). No design names a deferred constant of
+/// its own package before its full declaration (DT0222) or uses a name
+/// before its declaration (DT0213). A small sample runs in debug builds
+/// and the full run in release builds.
 #[test]
 fn random_library_packages_take_the_values_of_dependency_order() {
     let count = if cfg!(debug_assertions) { 60 } else { 6000 };
@@ -3033,7 +3054,7 @@ fn random_library_packages_take_the_values_of_dependency_order() {
         let diags = diagnostics(&report);
         let at = format!("seed {seed}:\n{src}");
         assert!(
-            diags.iter().all(|d| !d.contains("DT0469")),
+            diags.iter().all(|d| ["DT0469", "DT0222", "DT0213"].iter().all(|c| !d.contains(c))),
             "{at}\n{diags:?}"
         );
         if !any_cycle {
