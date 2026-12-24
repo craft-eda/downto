@@ -666,3 +666,85 @@ end configuration;
     };
     assert!(!crate::resolve::in_external_configuration(db, scope));
 }
+
+/// Two library package bodies whose deferred constants read each other:
+/// the parts wait for each other, and elaboration gives up one read. With
+/// a fault that never gives a read up, the part waits again for the same
+/// need without progress; elaboration stops there with the internal error
+/// DT0469 at the declaration that waits, instead of going on without end,
+/// in release builds as well.
+#[test]
+fn library_elaboration_without_progress_stops() {
+    let text = "\
+entity cell is
+  generic (g : integer := 1);
+end entity;
+architecture a of cell is
+  constant c : integer := g;
+begin
+end architecture;
+package p1 is
+  constant c1 : integer := << constant .top.u.c : integer >>;
+  constant d : integer;
+end package;
+package p2 is
+  constant d : integer;
+end package;
+package body p1 is
+  constant d : integer := work.p2.d + c1;
+end package body;
+package body p2 is
+  constant d : integer := work.p1.d * 10;
+end package body;
+entity reader is
+end entity;
+architecture a of reader is
+  constant r1 : integer := work.p1.d;
+  constant r2 : integer := work.p2.d;
+begin
+end architecture;
+entity top is
+end entity;
+architecture rtl of top is
+begin
+  u : entity work.cell generic map (g => 4);
+  v : entity work.reader;
+end architecture;
+";
+    // Each elaboration runs on its own thread and must end within the
+    // time limit, so a broken bound fails the test instead of hanging it.
+    let elab = |faulty: bool| {
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = Session::default();
+            s.set_file(FileId(0), "t.vhd", "work", text);
+            crate::eval::NEVER_GIVE_UP.with(|f| f.set(faulty));
+            let report = s.elab(&crate::elab::ElabRequest::new("work", "top"));
+            let report = report.expect("root");
+            let found = report
+                .diagnostics
+                .iter()
+                .map(|(_, d)| {
+                    let at = &text[d.span.range.clone()];
+                    format!("{} {}: {}", d.code, at, d.message)
+                })
+                .collect::<Vec<_>>();
+            let _ = send.send(found);
+        });
+        recv.recv_timeout(std::time::Duration::from_secs(120))
+            .expect("elaboration ends within the time limit, without a panic")
+    };
+    let found = elab(false);
+    assert!(
+        found.len() == 1 && found[0].starts_with("DT0468 "),
+        "{found:?}"
+    );
+    let found = elab(true);
+    assert!(
+        found.iter().any(
+            |d| d.starts_with("DT0469 constant d : integer := work.p2.d + c1;: internal error")
+        ),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|d| !d.starts_with("DT0468")), "{found:?}");
+}

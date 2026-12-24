@@ -87,6 +87,21 @@ pub(crate) struct Library {
     pub(crate) accesses: std::cell::Cell<usize>,
     /// How many reads and calls that closed a cycle were given up.
     pub(crate) given: std::cell::Cell<usize>,
+    /// Whether an interpreted call of the declaration being elaborated
+    /// went on past a statement that lacked a value, so that the needs
+    /// met since are found ahead of the statement that lacked one.
+    pub(crate) ahead: std::cell::Cell<bool>,
+    /// Whether the evaluation of the declaration being elaborated met
+    /// what a statement that lacked a value would decide, so that it goes
+    /// on past no further statement.
+    pub(crate) halted: std::cell::Cell<bool>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A fault for the tests of the bound on elaboration without
+    /// progress: a read or call that closes a cycle is never given up.
+    pub(crate) static NEVER_GIVE_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The state of a part of a library package.
@@ -120,12 +135,15 @@ pub(crate) enum Target {
 }
 
 /// A need of one part: the declaration or body that must be elaborated,
-/// in the part `of`, and how it is needed.
+/// in the part `of`, and how it is needed. A need found `ahead`, past a
+/// statement that lacked a value, is one the evaluation reaches only if
+/// that statement completes once it has its value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Need {
     pub(crate) of: UnitSource,
     pub(crate) kind: NeedKind,
     pub(crate) target: Target,
+    pub(crate) ahead: bool,
 }
 
 /// What a read or call of a part may do.
@@ -181,8 +199,17 @@ impl Library {
     /// being elaborated.
     pub(crate) fn access(&self, of: UnitSource, kind: NeedKind, target: Target) -> Access {
         self.accesses.set(self.accesses.get() + 1);
-        let need = Need { of, kind, target };
-        {
+        let need = Need {
+            of,
+            kind,
+            target,
+            ahead: self.ahead.get(),
+        };
+        #[cfg(test)]
+        let faulty = NEVER_GIVE_UP.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let faulty = false;
+        if !faulty {
             let mut give_up = self.give_up.borrow_mut();
             if let Some(i) = give_up.iter().position(|(t, _)| *t == need.target) {
                 let (_, report) = give_up.remove(i);
@@ -201,6 +228,21 @@ impl Library {
             self.needs.borrow_mut().push(need);
         }
         Access::Need
+    }
+
+    /// Start the evaluation of the next declaration: it has met no need
+    /// and gone on past no statement.
+    pub(crate) fn begin(&self) {
+        self.ahead.set(false);
+        self.halted.set(false);
+    }
+
+    /// Whether an interpreted call may go on past a statement that stopped
+    /// with `stop`: it lacked a value because of a need, and the
+    /// evaluation has met nothing that a statement lacking a value would
+    /// decide.
+    pub(crate) fn may_go_on(&self, stop: &super::Stop) -> bool {
+        *stop == super::Stop::NotStatic(super::Why::Need) && !self.halted.get()
     }
 }
 
