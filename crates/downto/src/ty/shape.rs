@@ -98,10 +98,7 @@ pub(crate) fn shape(
     };
     let depth = prefix.len() as u32;
     Some(Shape {
-        inst: Arc::new(Instance {
-            container: site.clone(),
-            depth,
-        }),
+        inst: Arc::new(Instance::new(site.clone(), depth)),
         spec,
         prefix,
         body,

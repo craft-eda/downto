@@ -158,10 +158,7 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
         return;
     }
     let old = Some(&shape.inst.container);
-    let inst = Arc::new(Instance {
-        container: site.clone(),
-        depth: shape.inst.depth,
-    });
+    let inst = Arc::new(Instance::new(site.clone(), shape.inst.depth));
     let mut info = (*p.info).clone();
     for (f, c) in &mut info.packages {
         if p.part(f).is_some() {
@@ -366,10 +363,7 @@ impl Ev<'_> {
                             c.clone()
                         } else {
                             Container::Decl(DeclKey {
-                                instance: Some(Arc::new(Instance {
-                                    container: outer,
-                                    depth: j.depth,
-                                })),
+                                instance: Some(Arc::new(Instance::new(outer, j.depth))),
                                 ..k.clone()
                             })
                         }

@@ -1040,10 +1040,7 @@ impl Ev<'_> {
                 return c.clone();
             }
             return Container::Decl(DeclKey {
-                instance: Some(Arc::new(Instance {
-                    container: outer,
-                    depth: j.depth,
-                })),
+                instance: Some(Arc::new(Instance::new(outer, j.depth))),
                 ..ck.clone()
             });
         }
@@ -1246,10 +1243,7 @@ impl Ev<'_> {
             // instance declared in the unit.
             let c = self.map_container(&j.container);
             let lifted = Ty::Decl(DeclKey {
-                instance: Some(Arc::new(Instance {
-                    container: c,
-                    depth: j.depth,
-                })),
+                instance: Some(Arc::new(Instance::new(c, j.depth))),
                 ..k.clone()
             });
             let saved = std::mem::replace(&mut self.inst.cur, 0);
