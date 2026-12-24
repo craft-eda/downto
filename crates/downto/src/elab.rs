@@ -55,6 +55,7 @@ mod process;
 mod show;
 
 pub use block::elab_block_query;
+pub(crate) use block::{Generic, Header};
 pub use config::configuration_rejected_query;
 pub use external::{
     external_packages_query, external_sites_query, package_bodies_query, unit_packages_query,
@@ -289,6 +290,16 @@ pub struct ElabReport {
     /// The hierarchy as sorted facts (decision 0030).
     pub facts: Vec<String>,
     pub metrics: ElabMetrics,
+    /// The root as elaborated, for the design stage; none when it is not.
+    pub(crate) root: Option<RootUnit>,
+}
+
+/// The root design entity of an elaborated hierarchy.
+#[derive(Debug, Clone)]
+pub(crate) struct RootUnit {
+    pub header: Header,
+    /// The configuration declaration that is the root, if one is.
+    pub configuration: Option<Name>,
 }
 
 /// The library unit an elaboration starts from.
@@ -417,6 +428,9 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     all.dedup();
     out.diagnostics = all;
     out.eval = eval;
+    if let (Some(r), Root::Configuration(unit)) = (&mut out.root, &root) {
+        r.configuration = crate::resolve::unit_id(db, *unit).map(|i| i.primary);
+    }
     Ok(out)
 }
 

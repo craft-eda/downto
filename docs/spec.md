@@ -50,7 +50,7 @@ A unit depends on the units its context names, on its entity or package (archite
 
 Results do not depend on the order in which files are supplied. Adding a unit repairs every lookup that missed it. An edit that keeps every unit's name, target, context and unit references leaves unit maps and lookups unchanged.
 
-`downto units [--std=bundled|none] [--list-bundled] [--assume-lib LIB]... [--strict] [--] [LIB=]PATH...` first names, one `bundled` line each, the bundled units that the host's units reach directly or through other bundled units. It then prints, sorted by library and unit name, each primary unit with its kind, target, path and byte range, its sorted direct dependencies and its bound and unresolved architectures, then its architectures by name and its body. The implicit STD.STANDARD dependency is not printed. Secondary units without a primary unit appear under a `missing` header. External units and the analysis order of the printed units follow. Diagnostics go to stderr. The actions over the project's units, `units` to `elab`, print each diagnostic with the path of the file its range lies in, which for a missing completion raised by a package body is the package's file, and sorts them by that path, range, code and message. Every command-line action (`lex`, `parse`, `tree`, `check`, `units`, `hir`, `bind`, `types`, `exprs`, `eval`) exits with status 1 when it emits a diagnostic of severity error and with 0 otherwise, so warnings alone, such as DT0407, DT0408 and DT0412, leave the status 0; a usage error exits with 2. `--std=none` (or `--std none`) leaves the bundled STD and IEEE out; `--std=bundled` is the default. `--list-bundled` prints every bundled unit in full, under its virtual path, and includes them in the order. `--assume-lib` declares a library external; a misspelt unit of an assumed library is an external dependency, not a diagnostic, so it serves only libraries that are neither bundled nor supplied. While STD and IEEE are bundled, naming either is a usage error, and the API ignores such a declaration. After `--` every argument is a path. A file named again for the same library, under any spelling of its path, is indexed once at its first position. The command line reads every source as UTF-8 when valid and otherwise as ISO 8859-1, one character per byte, matching the lexer's code mapping; byte ranges count bytes of the decoded UTF-8 text. Paths need not be UTF-8.
+`downto units [--std=bundled|none] [--list-bundled] [--assume-lib LIB]... [--strict] [--] [LIB=]PATH...` first names, one `bundled` line each, the bundled units that the host's units reach directly or through other bundled units. It then prints, sorted by library and unit name, each primary unit with its kind, target, path and byte range, its sorted direct dependencies and its bound and unresolved architectures, then its architectures by name and its body. The implicit STD.STANDARD dependency is not printed. Secondary units without a primary unit appear under a `missing` header. External units and the analysis order of the printed units follow. Diagnostics go to stderr. The actions over the project's units, `units` to `design`, print each diagnostic with the path of the file its range lies in, which for a missing completion raised by a package body is the package's file, and sorts them by that path, range, code and message. Every command-line action (`lex`, `parse`, `tree`, `check`, `units`, `hir`, `bind`, `types`, `exprs`, `eval`, `static`, `elab`, `design`) exits with status 1 when it emits a diagnostic of severity error and with 0 otherwise, so warnings alone, such as DT0407, DT0408 and DT0412, leave the status 0; a usage error exits with 2. `--std=none` (or `--std none`) leaves the bundled STD and IEEE out; `--std=bundled` is the default. `--list-bundled` prints every bundled unit in full, under its virtual path, and includes them in the order. `--assume-lib` declares a library external; a misspelt unit of an assumed library is an external dependency, not a diagnostic, so it serves only libraries that are neither bundled nor supplied. While STD and IEEE are bundled, naming either is a usage error, and the API ignores such a declaration. After `--` every argument is a path. A file named again for the same library, under any spelling of its path, is indexed once at its first position. The command line reads every source as UTF-8 when valid and otherwise as ISO 8859-1, one character per byte, matching the lexer's code mapping; byte ranges count bytes of the decoded UTF-8 text. Paths need not be UTF-8.
 
 | Code | Meaning |
 |---|---|
@@ -84,7 +84,7 @@ For DT2.2 resolve one selected member or all directly declared constants per use
 
 Start with a handwritten lexer and recursive descent parser. Use compact local IDs and immutable tables. Keep semantic results outside syntax nodes. Use Salsa behind the API for file parsing, unit indices, interfaces, bodies and pure derived results. Track lookup failures so newly introduced declarations invalidate older answers. Separate interface dependencies from body evaluation. Avoid recording a query per expression. Keep semantic and evaluation interfaces acyclic at the crate level. Begin with modules and split crates as independent responsibilities become clear.
 
-Semantic modules follow the [semantic architecture](decisions/0010-semantic-architecture.md): `base`, the syntax modules, `db`, `index`, `hir`, `resolve`, `ty`, `infer`, `ir`, `eval`, `validate`, `elab`, `dump` and `api`, each importing only earlier layers, as a test enforces. Queries above parsing are free of byte offsets, so edits inside a unit body stop at the first unchanged result. Stable AST ids key item-like syntax nodes by parent, kind, folded name and ordinal. Diagnostics own their messages and are returned with query results. The public API exposes no Salsa types.
+Semantic modules follow the [semantic architecture](decisions/0010-semantic-architecture.md): `base`, the syntax modules, `db`, `index`, `hir`, `resolve`, `ty`, `infer`, `ir`, `eval`, `validate`, `elab`, `design`, `dump` and `api`, each importing only earlier layers, as a test enforces. Queries above parsing are free of byte offsets, so edits inside a unit body stop at the first unchanged result. Stable AST ids key item-like syntax nodes by parent, kind, folded name and ordinal. Diagnostics own their messages and are returned with query results. The public API exposes no Salsa types.
 
 Snapshots support independent sessions, cancellation and bounded concurrency supplied by the host. Deterministic dumps must avoid addresses and allocation order. Expose a printer per stage. Keep the core portable to WebAssembly. Do not require LLVM.
 
@@ -472,6 +472,110 @@ Elaboration reports:
 Following the [standard library decision](decisions/0009-standard-library-sources.md), the data-only crate `downto-stdlib` supplies source text and performs no analysis. `std_2008()` returns STD.STANDARD, STD.TEXTIO and STD.ENV in analysis order, written by the project from IEEE 1076-2008 clauses 16.3 to 16.5. INTEGER is 32-bit, REAL is binary64 and TIME is a 64-bit count of femtoseconds. The universal types and all implicitly declared operations are not written out; the analyser derives them. Every subprogram declared in these packages, including NOW, is decorated with FOREIGN `"downto:intrinsic <library>.<package>.<designator> <signature>"`, and TEXTIO and ENV have placeholder bodies that fail if executed. `content_hash` is 64-bit FNV-1a over the UTF-8 text. Each embedded file also lists its design units in source order, `StdSource::units`, with kind, folded name and, for an architecture, entity. Later stages may bind an intrinsic only for a declaration carrying such a value in a source whose hash is trusted.
 
 The IEEE packages are vendored unmodified under the Apache License 2.0 in `crates/downto-stdlib/vendor/ieee`, with the upstream LICENSE, a NOTICE and per-file provenance. `ieee_2008()` returns them in a fixed analysis order with library `ieee`. The files are ISO 8859-1; they are embedded as bytes and decoded with one scalar per byte. `load_ieee_2008(dir)` applies the same order and decoding to a host directory and skips absent files. Every vendored byte matches the SHA-256 recorded in `crates/downto-stdlib/ieee-2008.sha256` for the pinned upstream commit. `cargo xtask fetch-ieee` refetches that commit, rejects any mismatch and with `--check-vendored` compares the result with the vendored copy. Every STD source and every vendored IEEE source lexes and parses without diagnostics and reprints exactly.
+
+## DS-1 • Design consumer contract
+
+The `design` stage hands the elaborated design to a consumer as typed data. SiliconCraft links downto as a library at a pinned revision and reads this data in process; its adapter owns the lowering to Word IR (DT-01, DT-05, [decision](decisions/0059-typed-design-for-consumers.md)). The stage states what the design is, not what hardware it describes: it infers no registers, latches or memories, flattens nothing and chooses no bit encoding.
+
+`Session::design` takes the request of `Session::elab` and returns the `Design` with the diagnostics of every stage up to this one. The data types are the public module `downto::design`. They name no Salsa type, no syntax node and no id that lives longer than the report, and their enumerations are exhaustive, so a consumer that matches one learns of a new form when it compiles.
+
+`downto design` prints the same data as text for people and as JSON for tests and for consumers that link nothing. Both begin with the name of the format and its version, `downto-design 1`. A change of a member, of its order, spelling or meaning, in the data or in the JSON, raises the version and names the change in a decision record. Two changes do not raise it: a part that a unit lists as not yet emitted (DS-12) becomes emitted in the form this specification gives it, and something that was unknown becomes known.
+
+`downto design [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|json] [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...` takes the options of `downto elab` with the same meaning. The design goes to stdout and the diagnostics to stderr; both, and the exit status, are those of `elab`, with the warnings of this stage added:
+
+| Code | Meaning |
+|---|---|
+| DT0600 | Warning: a value, subtype or part of the design that is not known, with the reason, where no error of an earlier stage gives one (DS-12) |
+
+## DS-2 • Units and the root
+
+A unit is one specialisation of a design entity: the entity and architecture, the values of the generics, the subtypes of the ports and the bindings of the component instances within it. Instances that agree in all of these share one unit, because the block each of them stands for is elaborated the same way (LRM 11.7.3, 14.5.2, 14.5.4). Two instances whose generic values differ, or whose ports take different index ranges from their actuals (LRM 6.5.6.3), have different units. Values that depend on the instance itself, such as those of the attributes PATH_NAME and INSTANCE_NAME (LRM 16.2) or of an external name (LRM 8.7), keep units apart where the design reads them.
+
+The units of a design stand after the units they instantiate, and `top` names the unit of the root (LRM 14.2). A root that is a configuration declaration (LRM 3.4) gives the unit of the entity it configures and its own name. When an error keeps the root from being elaborated, the design has no unit and no top, and the diagnostics say why. A request that names no unit of the project is a usage error, as for `elab`.
+
+Each unit names its library, entity and architecture, and the places of both declarations in the sources.
+
+## DS-3 • Types and values
+
+A unit has a table of the subtypes it uses, each after the subtypes it is made of, and equal subtypes are one entry. An entry gives:
+
+- **Base type:** the expanded name of its declaration. Two types are the same type when their declarations are (LRM 6.2).
+- **Mark:** the name of the subtype, where a type mark denotes it (LRM 6.3).
+- **Constraint, evaluated:**
+  - an enumeration type its literals by position number (LRM 5.2.2), with the range of position numbers;
+  - an integer or floating-point subtype its range (LRM 5.2.3, 5.2.5);
+  - a physical type its units with their positions in the primary unit (LRM 5.2.4);
+  - an array the index subtype and index range of each dimension and the element subtype (LRM 5.3.2);
+  - a record its elements in order with their subtypes (LRM 5.3.3);
+  - an access or file type the subtype it designates or holds (LRM 5.4, 5.5).
+
+Bounds keep the direction and values the source gives them. A null range stays as written.
+
+A value is an integer, the position number of an enumeration or physical value, a binary64 number, an array with its index ranges and its elements from the left bounds on, or a record with the values of its elements in order. Integers have 64 bits. In JSON a floating-point value is a string holding the shortest decimal number that reads back as the same value.
+
+## DS-4 • Generics and ports
+
+A unit lists its generics in the order of the generic clause (LRM 6.5.6.2). A generic constant has its subtype and value, whether that comes from the request, the generic map or the default. A generic type has the subtype of its actual, and a generic subprogram or package the declaration it denotes.
+
+It lists its ports in the order of the port clause (LRM 6.5.6.3), each with its mode, its evaluated subtype, the value of its default expression (LRM 14.3.5) and how it is resolved: not at all, as a whole by a named function, or by its elements, following the resolution indications of its subtype and of the subtypes within it (LRM 4.6, 6.3).
+
+A port whose subtype leaves an index range open takes it from its actual (LRM 5.3.2.2, 6.5.6.3). The ports of the root have no actual, as how they are associated is left to the implementation (LRM 14.2). An index range that is still open there is unknown with the reason `unconstrained`; the port keeps its array type, index subtype and element subtype, and a consumer that needs the range sets it with a generic or a wrapping entity.
+
+## DS-5 • Declared objects and attributes
+
+A unit lists the signals, constants, variables and files that its design entity, blocks, processes and subprograms declare, each with its subtype, its block, the resolution of a signal and the value its declaration gives (LRM 6.4.2, 14.4.2.5). An object without an explicit initial value says so, and the implicit one follows from its subtype (LRM 6.4.2.3, 6.4.2.4). The parameter of a generate or loop statement is an object as well. A signal or shared variable of a package, and the object an external name denotes (LRM 8.7), are objects outside the unit, named by their expanded name or by their path from the root.
+
+The user-defined attributes of the named entities of the unit (LRM 7.2) are listed with the entity, the subtype and the value.
+
+## DS-6 • Blocks and generate statements
+
+A unit lists its blocks as a tree: the block of the design entity, each block statement (LRM 11.2), and each block a generate statement represents (LRM 11.9, 14.5.3). A for generate statement gives one block per value of its parameter, with that value. An if or case generate statement gives the block of the chosen alternative, named by its label or position, or none. Each declared object, instance and process names its block. A block statement carries its guard condition and its header: its generics are constants of the block, and its ports signals of the block with their associations.
+
+## DS-7 • Instances, bindings and connections
+
+Each component instantiation statement (LRM 11.7) is an instance with its label, its block and its binding: a unit, with the component and the configuration declaration the binding goes through where there are any (LRM 7.3, 11.7.1 to 11.7.3), or none. An instance whose component is bound to no design entity (LRM 7.3.3, 14.5.4) is a black box with the values of the generics and the modes and subtypes of the ports of the component declaration, which a consumer maps to a cell of its own.
+
+Connections are given port by port in the order of the port clause of the unit, or of the component of a black box. Individual association gives one connection per part of the port. The actual is an expression; a conversion on the formal or actual side stays visible (LRM 6.5.7.1); an open port, or one left unassociated, has no actual (LRM 6.5.6.3).
+
+## DS-8 • Processes and concurrent statements
+
+Each process statement (LRM 11.3) is given with its label, its block, whether it is postponed, its sensitivity, the objects it declares and its statements. A sensitivity list is given as written, and `all` as the names it stands for (LRM 11.3). Concurrent procedure calls, assertions and signal assignments (LRM 11.4 to 11.6) are given as their equivalent processes, marked with the kind of statement they come from.
+
+## DS-9 • Statements and expressions
+
+Sequential statements (LRM 10) are structured: branches, alternatives and loop bodies hold their statements, and `next` and `exit` name the loop they leave. Conditional and selected assignments are the if and case statements they are equivalent to (LRM 10.5.3, 10.5.4, 10.6.3, 10.6.4). A matching case statement is marked (LRM 10.9). Choices are evaluated (LRM 9.4).
+
+An expression refers to objects by their entries, never by name. Every expression has its subtype. An expression whose value elaboration knows is that value. The implicit conversions of the language are written out: the subtype conversion of an array assignment (LRM 9.3.6, 10.5.2.1, 10.6.2.1) and the condition operator (LRM 9.2.9). An index or slice bound that is not static is an expression. Every statement and expression has its place in the sources.
+
+## DS-10 • Subprograms
+
+A call names a callee, and a unit lists each callee once per call shape: the declaration with the subtypes its parameters take from the call, in particular the index ranges of unconstrained parameters (LRM 4.2.2, 5.3.2.2), and the generic values of its instance. A callee has its parameters with class and mode, its local objects and its statements. A recursive callee names itself. The arguments of a call are in the order of the parameters, with the defaults filled in (LRM 9.3.4). A subprogram decorated with FOREIGN (LRM 20.1) has no statements.
+
+## DS-11 • Identity of operations
+
+Overload resolution decides which operation an operator or call denotes, and the design names it by that decision:
+
+- a predefined operation of a type, such as an operator (LRM 9.2) or `minimum` (LRM 5.2.6, 5.3.2.4);
+- a function of a bundled IEEE package (LRM 16.7, 16.8), by package, designator and the types of its parameters and result, which tell its overloads apart;
+- any other subprogram, by its callee.
+
+A user's function named like one of a standard package is a callee, never one of its operations (DT-05). A consumer can therefore map `ieee.numeric_std."+"` to an adder without reading a body, and trust that it is that function.
+
+## DS-12 • Unknowns and pending parts
+
+Nothing is left out in silence. Where something is not known, the design has an entry for it in place of the value, subtype or statement, with one of three reasons: an error in the design, an index range no actual gives, or a legal construct the tool does not evaluate. Each entry carries the code, message and place of a diagnostic of the same report: the error that is the cause, or otherwise a DT0600 warning. An unknown is never replaced by a default, a guess or a syntactic copy.
+
+A part of the format that this version of the tool does not emit is listed by each unit as pending, with the requirement that describes it. It is listed whether or not the design entity has such a part, so an empty table never means "none" while its part is pending. The text prints `not yet emitted: PART (DS-n)`; the JSON gives `null` for the table and lists the part under `pending`. A unit without pending parts is complete.
+
+## DS-13 • Determinism and reuse
+
+The same sources, libraries and request give byte-identical dumps, whatever the order of the files, the edits before and the machine, as far as the request does not itself refer to the order (`--arch=last`). Tables are in the order of the source or of first use. Files are numbered by path, and no dump shows an id the host chose. The JSON has one canonical form: one line, no white space, every member present in a fixed order.
+
+A unit holds no byte offset. It names places by index, and the table of places stands beside it. An edit that only moves text leaves the unit equal, and in one session it is the same allocation, so a consumer can keep what it derived from it and read the new places apart. The stage elaborates nothing again: it reads the results of `elab`, and a session that never asks for a design does no work for it.
+
+## DS-14 • Limits and cancellation
+
+The limits of elaboration on depth and instances apply. Units, blocks, statements and expressions per design have limits of their own, each reported once with the construct that passes it, and the design is then unknown from there on. No nesting of the source, however deep, exhausts the stack of a thread with the smallest stack the tool supports. A host can cancel a request from another thread; it returns within a bounded amount of work, gives no design, and leaves the session usable. A cancellation is never kept as a result.
 
 ## DT-06 • Correctness and performance
 

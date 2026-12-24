@@ -327,3 +327,14 @@ DT-05	long_declared_operator_chains_have_their_values
 DT-05	postfix_chains_to_the_typing_limit_run_on_a_small_stack
 DT-04	two_sessions_at_one_address_classify_alike
 DT-05	declared_operator_chains_elaborate_as_nested_calls
+DS-1	lit::design
+DS-1	a_design_is_typed_data
+DS-2	lit::design
+DS-3	lit::design
+DS-3	a_design_is_typed_data
+DS-4	lit::design
+DS-12	lit::design
+DS-12	corpus_tops_have_designs
+DS-13	corpus_tops_have_designs
+DS-13	designs_do_not_depend_on_file_order
+DS-13	moving_text_keeps_the_unit

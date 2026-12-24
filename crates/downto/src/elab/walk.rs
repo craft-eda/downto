@@ -46,6 +46,8 @@ pub(super) struct Walk<'a> {
     /// Every region of the hierarchy by path, for binding external names.
     pub(super) index: super::external::Index,
     root_name: Option<Name>,
+    /// The header the root was elaborated with in this walk.
+    root_header: Option<Header>,
 }
 
 /// The most reports of the limits on depth and instances (DT0434, DT0435)
@@ -192,6 +194,7 @@ impl<'a> Walk<'a> {
             lib_values: Default::default(),
             index: super::external::Index::new(!*crate::eval::project_externals_query(db, project)),
             root_name: None,
+            root_header: None,
         }
     }
 
@@ -432,6 +435,9 @@ impl<'a> Walk<'a> {
                 e.aliases = self.lib_aliases.clone();
                 e.lib = self.lib_values.clone();
                 header.ext = Some(Arc::new(e));
+            }
+            if v.key.is_empty() {
+                self.root_header = Some(header.clone());
             }
             let b: Arc<Block> = elab_block_query(
                 self.db,
@@ -958,6 +964,10 @@ impl<'a> Walk<'a> {
             lines: self.lines,
             facts: self.facts,
             metrics: self.metrics,
+            root: self.root_header.map(|header| super::RootUnit {
+                header,
+                configuration: None,
+            }),
         }
     }
 }
