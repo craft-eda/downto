@@ -1,8 +1,8 @@
--- A record type whose elements are all scalar has no subelement to
--- constrain, and a constraint on an array of it imposes nothing on its
--- elements (LRM 5.1, 5.3.3): the subtype is as static as its index
--- constraint, so 'length is a locally static choice (LRM 9.4.2), with and
--- without --strict.
+-- LRM 5.1 can be read either way for whether a record type whose elements
+-- are all scalar is unconstrained, and LRM 5.3.3 gives it no anonymous base
+-- type, so an index constraint on an array of it is not the deviation
+-- DT0913 of a constraint over a constrained mark: 'length of the subtype is
+-- a locally static choice (LRM 9.4.2) in both modes.
 -- RUN: downto types --strict t.vhd 2>&1 | FileCheck %s
 -- CHECK-NOT: DT0
 -- FILE: t.vhd
