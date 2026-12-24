@@ -572,6 +572,32 @@ impl Ev<'_> {
         Ok(())
     }
 
+    /// Start the run of a chain of declared operators at `e`, the outermost
+    /// of them that runs a body or an intrinsic, as [`Self::call_decl`]
+    /// starts the run of that call: a failure in any call of the chain is
+    /// reported at `e`, and the calls share one budget of steps and
+    /// elements, as when each call evaluates the next as its left operand.
+    /// Whether the run was started here.
+    pub(super) fn chain_site(&mut self, e: ExprId, key: &DeclKey) -> bool {
+        if self.run.site.is_some() || self.run.host >= HOST {
+            return false;
+        }
+        let callee = if self.intrinsic_of(key).is_some() {
+            key.name.clone()
+        } else if self.implicit_actual(key).is_some() {
+            return false;
+        } else {
+            match self.callee_body(e, key) {
+                Ok((body, _)) => self.ir(body).name.clone(),
+                Err(_) => return false,
+            }
+        };
+        self.run.site = Some(Site { expr: e, callee });
+        self.run.steps = 0;
+        self.run.elements = 0;
+        true
+    }
+
     /// A call of the declared subprogram `key` in expression `e`, from the
     /// direct evaluator: the actuals are evaluated here, then the body runs.
     /// The result is globally static (LRM 9.4.3 i), unless the function is

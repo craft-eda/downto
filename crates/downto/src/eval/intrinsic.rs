@@ -152,7 +152,7 @@ impl Ev<'_> {
     /// one applies. None applies within the package that declares the
     /// function or within its body, where the body is not elaborated yet
     /// when the package is (LRM 14.4.2.1).
-    fn intrinsic_of(&mut self, key: &DeclKey) -> Option<Op> {
+    pub(super) fn intrinsic_of(&mut self, key: &DeclKey) -> Option<Op> {
         let on = match self.run.intrinsics.on {
             Some(on) => on,
             None => {

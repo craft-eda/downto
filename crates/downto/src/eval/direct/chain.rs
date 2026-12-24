@@ -7,7 +7,9 @@
 //! operator. A declared operator, such as one of NUMERIC_STD, is called
 //! with its left operand evaluated already: the call reads that value
 //! instead of evaluating the operand, so each call returns before the
-//! next one starts and the native stack does not grow with the chain.
+//! next one starts and the native stack does not grow with the chain. The
+//! outermost declared operator starts the run, as its call would: every
+//! call of the chain reports failures at it and counts against one budget.
 use super::*;
 
 /// An operator on the left spine, waiting for its left operand.
@@ -49,10 +51,15 @@ impl Ev<'_> {
     /// evaluates each operator of it.
     pub(super) fn chain_value(&mut self, e: ExprId) -> R<Value> {
         // What evaluating the left spine changes, so that a declared
-        // operator whose call never reads its left operand leaves no trace
-        // of it, as when the operand is evaluated by the call.
+        // operator whose call is not carried out, as when an actual is not
+        // static (DT0413), leaves no trace of its left operand, which the
+        // call would not have evaluated. A call that is carried out
+        // evaluates its actuals, so what they report stands whether or not
+        // the body reads them.
         let (issues, effects, global) = (self.issues.len(), self.effects.len(), self.global);
         let mut stack: Vec<Pending> = Vec::new();
+        // The index on the stack of the operator that started the run.
+        let mut started: Option<usize> = None;
         let mut cur = e;
         let mut result = loop {
             if !self.chained(cur) {
@@ -74,6 +81,9 @@ impl Ev<'_> {
                 unreachable!("a chained operator is binary");
             };
             if let Via::Overload(Overload::Decl(k)) = &t.via {
+                if started.is_none() && self.chain_site(cur, k) {
+                    started = Some(stack.len());
+                }
                 stack.push(Pending::Declared {
                     e: cur,
                     lhs,
@@ -94,6 +104,7 @@ impl Ev<'_> {
             cur = lhs;
         };
         while let Some(p) = stack.pop() {
+            let starter = started == Some(stack.len());
             result = match p {
                 Pending::Predefined { e, sig, rhs, t } => self
                     .apply_left(e, &sig, result, rhs)
@@ -110,11 +121,15 @@ impl Ev<'_> {
                         .iter()
                         .rposition(|(a, x, _)| *a == arena && *x == lhs)
                     {
-                        // The call ended before it read its left operand.
+                        // The call was not carried out: its left operand
+                        // is left unread.
                         let _ = self.given.remove(i);
                         self.issues.drain(issues..ib);
                         self.effects.drain(effects..eb);
                         self.global = global || (self.global && !gb);
+                    }
+                    if starter {
+                        self.run.site = None;
                     }
                     r
                 }
