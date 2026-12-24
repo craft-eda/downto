@@ -2943,9 +2943,11 @@ fn set_aside<'a>(
 /// with any part below that one of them waits for. The first of them whose
 /// needs are met, or that needs a part not started yet, goes on, and those
 /// above it are set aside. If none can, no order of elaboration resolves
-/// the cycle: the first part from `target` up that waits for a deferred
-/// constant or a subprogram body, or else the top, gives up that need:
-/// the read or call has no value when it is evaluated again, and is
+/// the cycle. The parts on it are found from the top, each waiting for the
+/// part of its first need not met; a part that waits for one of them
+/// while none of them waits for it only leads into the cycle. The part on
+/// the cycle lowest on the stack that waits for a deferred constant or a
+/// subprogram body, or else the highest, gives up that need: the read or call has no value when it is evaluated again, and is
 /// reported unless it reads a declaration (LRM 4.8, 14.4.2.1).
 /// Whether a need was given up.
 fn cycle<'a>(
@@ -2981,13 +2983,39 @@ fn cycle<'a>(
     let keep = match ready {
         Some(j) => j + 1,
         None => {
-            let j = (from..n)
-                .find(|&j| {
-                    stack[j]
-                        .pending
-                        .front()
-                        .is_some_and(|x| x.kind != crate::eval::NeedKind::Decl)
-                })
+            // The parts on the cycle: from the top, each waits for the part
+            // of its first need not met, until one is met again. A part
+            // that only leads into the cycle waits for it and is not on it.
+            let mut waits = |j: usize| {
+                drop_met(library, &mut stack[j].pending);
+                let part = library.part_for(stack[j].pending.front()?);
+                stack.iter().position(|f| f.part.unit == part)
+            };
+            let mut chain = vec![n - 1];
+            let on: Vec<usize> = loop {
+                let Some(&last) = chain.last() else {
+                    break Vec::new();
+                };
+                match waits(last) {
+                    Some(w) => match chain.iter().position(|&j| j == w) {
+                        Some(at) => break chain.split_off(at),
+                        None => chain.push(w),
+                    },
+                    None => break (from..n).collect(),
+                }
+            };
+            let first = |j: &usize| {
+                stack[*j]
+                    .pending
+                    .front()
+                    .is_some_and(|x| x.kind != crate::eval::NeedKind::Decl)
+            };
+            let j = on
+                .iter()
+                .copied()
+                .filter(first)
+                .min()
+                .or_else(|| on.iter().copied().max())
                 .unwrap_or(n - 1);
             let f = &mut stack[j];
             if let Some(x) = f.pending.pop_front() {

@@ -711,21 +711,28 @@ begin
   v : entity work.reader;
 end architecture;
 ";
+    // Each elaboration runs on its own thread and must end within the
+    // time limit, so a broken bound fails the test instead of hanging it.
     let elab = |faulty: bool| {
-        let mut s = Session::default();
-        s.set_file(FileId(0), "t.vhd", "work", text);
-        crate::eval::NEVER_GIVE_UP.with(|f| f.set(faulty));
-        let report = s.elab(&crate::elab::ElabRequest::new("work", "top"));
-        crate::eval::NEVER_GIVE_UP.with(|f| f.set(false));
-        let report = report.expect("root");
-        report
-            .diagnostics
-            .iter()
-            .map(|(_, d)| {
-                let at = &text[d.span.range.clone()];
-                format!("{} {}: {}", d.code, at, d.message)
-            })
-            .collect::<Vec<_>>()
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = Session::default();
+            s.set_file(FileId(0), "t.vhd", "work", text);
+            crate::eval::NEVER_GIVE_UP.with(|f| f.set(faulty));
+            let report = s.elab(&crate::elab::ElabRequest::new("work", "top"));
+            let report = report.expect("root");
+            let found = report
+                .diagnostics
+                .iter()
+                .map(|(_, d)| {
+                    let at = &text[d.span.range.clone()];
+                    format!("{} {}: {}", d.code, at, d.message)
+                })
+                .collect::<Vec<_>>();
+            let _ = send.send(found);
+        });
+        recv.recv_timeout(std::time::Duration::from_secs(120))
+            .expect("elaboration ends within the time limit, without a panic")
     };
     let found = elab(false);
     assert!(

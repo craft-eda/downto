@@ -2834,15 +2834,16 @@ enum GenNode {
 }
 
 /// The values a dependency-order evaluation gives the reader's constants
-/// of a random design, by name, for those whose reads reach no cycle;
-/// and whether any read is on a cycle. A part elaborates its entries in
-/// order, a body after its declaration (LRM 14.2); a read of a constant
-/// needs its declaration, or for a deferred one its full declaration
-/// (4.8); a call needs the body of the function and the values it reads
-/// (14.4.2.1). A read whose needs reach a cycle of these needs is not
-/// predicted, as the scheduler chooses which read on the cycle is given
-/// up; any other has the value the order gives.
-fn library_design_values(d: &LibraryDesign) -> (Vec<(String, i64)>, bool) {
+/// of a random design, by name, for those that need no read on a cycle;
+/// the value of each of them by its reads alone, where those reads form
+/// no cycle of values; and whether any read is on a cycle. A part
+/// elaborates its entries in order, a body after its declaration (LRM
+/// 14.2); a read of a constant needs its declaration, or for a deferred
+/// one its full declaration (4.8); a call needs the body of the function
+/// and the values it reads (14.4.2.1). A read on a cycle of these needs
+/// has no value; any other has the value the order gives.
+#[allow(clippy::type_complexity)]
+fn library_design_values(d: &LibraryDesign) -> (Vec<(String, i64)>, Vec<(String, i64)>, bool) {
     use std::collections::HashMap;
     let mut order: HashMap<GenNode, GenNode> = HashMap::new();
     let mut entry_of: HashMap<(usize, GenEntry, bool), GenNode> = HashMap::new();
@@ -2937,16 +2938,11 @@ fn library_design_values(d: &LibraryDesign) -> (Vec<(String, i64)>, bool) {
         seen
     };
     let reaches: Vec<Vec<bool>> = (0..nodes.len()).map(reach).collect();
-    // A node reads near a cycle when a read need of it reaches a cycle:
-    // which read is given up, and so the values of the parts that lead
-    // into the cycle, is the scheduler's choice (0045).
-    let on_cycle: Vec<bool> = (0..nodes.len()).map(|j| reaches[j][j]).collect();
-    let near: Vec<bool> = (0..nodes.len())
-        .map(|m| on_cycle[m] || (0..nodes.len()).any(|j| reaches[m][j] && on_cycle[j]))
-        .collect();
+    let cyclic = |a: usize, b: usize| reaches[a][b] && reaches[b][a];
+    // A node reads on a cycle when a read need of it is on a cycle with it.
     let risky: Vec<bool> = (0..nodes.len())
         .map(|i| match expr_of(nodes[i]) {
-            Some((_, refs)) => needs_of(&refs).iter().any(|m| near[index[m]]),
+            Some((_, refs)) => needs_of(&refs).iter().any(|m| cyclic(i, index[m])),
             None => false,
         })
         .collect();
@@ -2991,45 +2987,48 @@ fn library_design_values(d: &LibraryDesign) -> (Vec<(String, i64)>, bool) {
         memo[i] = Some(v);
         v
     }
-    let mut memo = vec![None; nodes.len()];
     let call = |p: usize, f: usize| {
         let g = &d.packages[p].funcs[f];
         (g.lit, g.reads.clone())
     };
     let idx = |p: usize, c: usize| index[&const_node(p, c)];
-    let mut out = Vec::new();
-    for (p, k) in d.packages.iter().enumerate() {
-        for c in 1..k.consts.len() {
-            if let Some(v) = value(idx(p, c), &nodes, &mut memo, &risky, &expr_of, &call, &idx) {
-                out.push((format!("r{p}_c{c}"), v));
+    let values = |risky: &[bool]| {
+        let mut memo = vec![None; nodes.len()];
+        let mut out = Vec::new();
+        for (p, k) in d.packages.iter().enumerate() {
+            for c in 1..k.consts.len() {
+                if let Some(v) = value(idx(p, c), &nodes, &mut memo, risky, &expr_of, &call, &idx)
+                {
+                    out.push((format!("r{p}_c{c}"), v));
+                }
+            }
+            for f in 0..k.funcs.len() {
+                // A reader's call needs no read on a cycle of its own: the
+                // body and every value it reads have values.
+                let (lit, reads) = call(p, f);
+                let mut t = Some(lit);
+                for (q, c) in reads {
+                    t = t.and_then(|t| {
+                        value(idx(q, c), &nodes, &mut memo, risky, &expr_of, &call, &idx)
+                            .map(|v| t + v)
+                    });
+                }
+                if let Some(v) = t {
+                    out.push((format!("r{p}_f{f}"), v));
+                }
             }
         }
-        for f in 0..k.funcs.len() {
-            let fi = index[&func_node(p, f)];
-            // A reader's call needs no read on a cycle of its own: the
-            // body and every value it reads have values.
-            let (lit, reads) = call(p, f);
-            let mut t = Some(lit);
-            for (q, c) in reads {
-                t = t.and_then(|t| {
-                    value(idx(q, c), &nodes, &mut memo, &risky, &expr_of, &call, &idx)
-                        .map(|v| t + v)
-                });
-            }
-            let _ = fi;
-            if let Some(v) = t {
-                out.push((format!("r{p}_f{f}"), v));
-            }
-        }
-    }
-    (out, any_cycle)
+        out
+    };
+    (values(&risky), values(&vec![false; nodes.len()]), any_cycle)
 }
 
 /// Random designs of library packages with external names, deferred
 /// constants and functions that read other packages, in statements or in
 /// local constants, on cycles of their parts or not: every constant whose
-/// reads reach no cycle of needs has the value of a dependency-order
-/// evaluation (LRM 4.8, 14.2, 14.4.2.1), a design without such a cycle
+/// reads need no read on a cycle has the value of a dependency-order
+/// evaluation (LRM 4.8, 14.2, 14.4.2.1), any other constant that has a
+/// value has the one its reads give, a design without such a cycle
 /// has no diagnostic, and the elaboration of library packages never stops
 /// for want of progress (DT0469). No design names a deferred constant of
 /// its own package before its full declaration (DT0222) or uses a name
@@ -3042,7 +3041,7 @@ fn random_library_packages_take_the_values_of_dependency_order() {
     for seed in 1..=count as u64 {
         let mut rng = common::mutate::Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let design = library_design(&mut rng);
-        let (values, any_cycle) = library_design_values(&design);
+        let (values, by_reads, any_cycle) = library_design_values(&design);
         if values.iter().any(|(_, v)| v.abs() > 1_000_000_000) {
             continue;
         }
@@ -3064,6 +3063,22 @@ fn random_library_packages_take_the_values_of_dependency_order() {
         for (name, v) in &values {
             let want = format!("constant {name} : integer = {v}\n");
             assert!(text.contains(&want), "{at}\nwant {want}{text}\n{diags:?}");
+        }
+        // A constant whose value is not predicted has none, or the one its
+        // reads give.
+        for line in text.lines() {
+            let Some((name, v)) = line
+                .trim()
+                .strip_prefix("constant ")
+                .and_then(|l| l.split_once(" : integer = "))
+            else {
+                continue;
+            };
+            if !name.starts_with('r') || values.iter().any(|(n, _)| n == name) {
+                continue;
+            }
+            let want = by_reads.iter().find(|(n, _)| n == name).map(|(_, w)| w.to_string());
+            assert_eq!(want.as_deref(), Some(v), "{at}\n{name}\n{text}\n{diags:?}");
         }
     }
     // Most designs are checked, and both kinds are common.
