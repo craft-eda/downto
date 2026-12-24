@@ -478,8 +478,9 @@ pub fn arena_externals_query(
 }
 
 /// Whether static evaluation left a declaration of package declaration or
-/// body `unit`, or a generic of a package instance it declares, without a
-/// value because it reads a deferred constant (LRM 4.8).
+/// body `unit` without a value because it reads a deferred constant (LRM
+/// 4.8). The package instances it declares are elaborated apart
+/// ([`instances`]).
 pub(crate) fn waits_for_deferred(
     db: &dyn Db,
     project: Project,
@@ -493,23 +494,10 @@ pub(crate) fn waits_for_deferred(
                 | DeclVal::Object(Err(Stop::NotStatic(Why::DeferredConstant)))
         )
     };
-    let arena = Arena::Unit(unit);
-    if arena_values(db, project, arena).decls.iter().any(waits) {
-        return true;
-    }
-    let tree = crate::hir::item_tree(db, unit);
-    let (file, ast, body) = crate::infer::split(arena);
-    let table = crate::resolve::table_query(db, file, ast, body);
-    tree.decls.iter().enumerate().any(|(i, d)| {
-        d.kind == crate::hir::DeclKind::PackageInstance
-            && table.key(DeclId(i as u32)).is_some_and(|k| {
-                let site = crate::resolve::Container::Decl(k.clone());
-                instance::instance_info(db, project, site)
-                    .values
-                    .iter()
-                    .any(|(_, v)| waits(v))
-            })
-    })
+    arena_values(db, project, Arena::Unit(unit))
+        .decls
+        .iter()
+        .any(waits)
 }
 
 /// The full declaration of the deferred constant `key` of a package: the

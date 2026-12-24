@@ -256,7 +256,12 @@ impl Instances {
             env.clone(),
             &mut self.contexts.borrow_mut(),
         );
-        at.elaborate_package(site).map(|(p, i)| (p, i.into()))
+        // The declarations of the arena are reported where they are
+        // elaborated; an actual that fails is reported here.
+        at.inst.outside = vec![true; at.decl_count()];
+        let (p, mut issues) = at.elaborate_package(site)?;
+        issues.append(&mut at.issues);
+        Some((p, issues.into()))
     }
 
     /// `root` after the instances its names lead to, directly or through

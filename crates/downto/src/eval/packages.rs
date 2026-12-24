@@ -268,8 +268,9 @@ fn waits(v: &DeclVal) -> bool {
         || waits_for_object(v)
         || matches!(
             v,
-            DeclVal::Constant(Err(Stop::NotStatic(Why::Instance)))
-                | DeclVal::Subtype(Err(Stop::NotStatic(Why::Instance)))
+            DeclVal::Constant(Err(Stop::NotStatic(Why::Instance | Why::Generate)))
+                | DeclVal::Subtype(Err(Stop::NotStatic(Why::Instance | Why::Generate)))
+                | DeclVal::Object(Err(Stop::NotStatic(Why::Generate)))
         )
 }
 
@@ -442,8 +443,7 @@ impl Ev<'_> {
             c.as_ref()
                 .is_some_and(|c| Some(c) != outer && !library_level(db, c))
         };
-        let opaque = p.opaque
-            || local(&info.outer)
+        let opaque = local(&info.outer)
             || local(&info.within)
             || info
                 .shape
@@ -516,6 +516,7 @@ impl Ev<'_> {
         let n = cx.tree().decls.len();
         let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(vec![Slot::Todo; n]));
         ev.global_subtypes = vec![false; n];
+        ev.elaborate_inside(&shape);
         ev.replace_env(self.env.clone());
         let parent = ev.parent_scope(&info);
         let root = ev
@@ -690,6 +691,7 @@ fn instance_part(
     ev.global_subtypes = statics.global_subtypes.clone();
     ev.global_subtypes.resize(n, false);
     ev.inst.outside = keys.iter().map(Option::is_none).collect();
+    ev.elaborate_inside(shape);
     ev.replace_env(Some(Rc::new(Env::inside(env.clone()))));
     if let Some(h) = &half {
         for (k, p) in &h.parts {
@@ -784,6 +786,25 @@ impl<'a> Ev<'a> {
 }
 
 impl Ev<'_> {
+    /// Evaluate the declarations of the uninstantiated package of `shape`
+    /// also where they are in a generate statement or a subprogram: the
+    /// instance evaluated is elaborated in the block or call that declares
+    /// it (LRM 14.4.2.9).
+    pub(super) fn elaborate_inside(&mut self, shape: &Shape) {
+        if self.conditional.iter().all(Option::is_none) {
+            return;
+        }
+        for i in 0..self.conditional.len() {
+            if self
+                .root_cx
+                .table_key(DeclId(i as u32))
+                .is_some_and(|k| shape.inside(&k))
+            {
+                self.conditional[i] = None;
+            }
+        }
+    }
+
     /// The package declared as `site` in the arena being evaluated, as the
     /// current instance sees it.
     fn seen(&self, site: &Container) -> Container {

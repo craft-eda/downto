@@ -1920,9 +1920,9 @@ impl<'a> Ev<'a> {
                 Fault::new(
                     code::NOT_ELABORATED,
                     format!(
-                        "{} is read, but it belongs to a package instance declared in a \
-                         subprogram with an actual that depends on the call, which is not \
-                         elaborated, so the value is not known",
+                        "{} is read, but it depends on the call of the subprogram that declares \
+                         its package instance, which is not elaborated for each call, so the \
+                         value is not known (LRM 14.6)",
                         k.name
                     ),
                 ),

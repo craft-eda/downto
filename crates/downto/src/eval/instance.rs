@@ -229,6 +229,9 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(vec![Slot::Todo; n]));
     ev.global_subtypes = vec![false; n];
     ev.apart = apart(site);
+    if ev.apart.is_some() {
+        ev.elaborate_inside(&shape);
+    }
     let parent = ev.parent_scope(&provisional);
     let root = ev.inst.register(site.clone(), provisional, parent, None);
     ev.inst.root = root;
@@ -433,6 +436,7 @@ fn values_with(
     let n = cx.tree().decls.len();
     let mut slots = Vec::with_capacity(n);
     let mut todo = Vec::new();
+    let mut outside = vec![false; n];
     for i in 0..n {
         let d = DeclId(i as u32);
         let given = (arena == shape.spec)
@@ -458,6 +462,7 @@ fn values_with(
                 if inside {
                     todo.push(d);
                 }
+                outside[i] = !inside;
             }
         }
     }
@@ -468,6 +473,10 @@ fn values_with(
         .unwrap_or_default();
     ev.global_subtypes.resize(n, false);
     ev.apart = apart(&site);
+    ev.inst.outside = outside;
+    if ev.apart.is_some() {
+        ev.elaborate_inside(shape);
+    }
     let parent = ev.parent_scope(&info);
     ev.inst.elaborated = elaborated;
     let root = ev.inst.register(site, info.clone(), parent, None);
@@ -491,9 +500,10 @@ fn values_with(
         }
     }
     // Declarations outside the unit, evaluated because it read them, are
-    // reported where they are, by the evaluation of their arena; so are
-    // those of an instance of a subprogram, whose generics its
-    // instantiation reports and whose parameters have no value here.
+    // reported where they are, by the evaluation of their arena, as
+    // `outside` has it; so are those of an instance of a subprogram, whose
+    // generics its instantiation reports and whose parameters have no value
+    // here.
     let issues = if base.is_some() || shape.subprogram.is_none() {
         std::mem::take(&mut ev.issues)
     } else {
@@ -812,21 +822,21 @@ impl Ev<'_> {
         let Some(d) = table.find(k) else {
             return DeclVal::Deferred(Why::Typing);
         };
-        let v = self.instance_part_decl(s, &sc, k.arena, d);
-        if subprogram_site(&sc.site)
-            && sc.info.values.iter().any(|(_, v)| unknown(v))
-            && unknown(&v)
-        {
-            return DeclVal::Deferred(Why::Local);
-        }
+        let mut v = self.instance_part_decl(s, &sc, k.arena, d);
         // During elaboration a deferred constant of the instance has the
         // value of its full declaration in the body of the instance, which
         // is elaborated with it (LRM 4.8, 4.9, 14.4.2.9).
-        if matches!(v, DeclVal::Deferred(Why::DeferredConstant))
-            && self.env.is_some()
-            && let Some((body, full)) = super::deferred_full_query(self.db, self.project, k.clone())
-        {
-            return self.instance_part_decl(s, &sc, body, full);
+        if matches!(v, DeclVal::Deferred(Why::DeferredConstant)) {
+            if self.env.is_none() {
+                return v;
+            }
+            if let Some((body, full)) = super::deferred_full_query(self.db, self.project, k.clone())
+            {
+                v = self.instance_part_decl(s, &sc, body, full);
+            }
+        }
+        if subprogram_site(&sc.site) && unknown(&v) {
+            return DeclVal::Deferred(Why::Local);
         }
         v
     }
