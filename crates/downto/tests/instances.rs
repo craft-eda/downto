@@ -357,10 +357,12 @@ fn library_instances_have_the_least_solution_in_any_order() {
 }
 
 /// So have packages among the instances, though the scheduler of the
-/// library packages gives up a cycle of whole declarations and bodies.
+/// library packages gives up a cycle of whole declarations and bodies. In
+/// designs 249 and 265 a declaration that gave up a read reads an instance
+/// again that it read while it waited.
 #[test]
 fn library_packages_and_instances_agree_in_any_order() {
-    let (missing, _) = check(seeds(110), true);
+    let (missing, _) = check(seeds(110).chain([249, 265]), true);
     assert_eq!(missing, Vec::<u64>::new());
 }
 

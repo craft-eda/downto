@@ -212,6 +212,11 @@ impl Instances {
                     None if self.holds(&r, library.as_ref()) => {
                         let entries = self.entries.borrow();
                         let lasts = entries.get(&r).is_some_and(|e| e.until == Until::End);
+                        // What it takes from values that may change may
+                        // change with them. A read of a missing one has
+                        // met the part it waits for in every design tried,
+                        // which opens this one too; this does not rely on
+                        // that.
                         nodes[i].open |= !lasts;
                     }
                     None => {
