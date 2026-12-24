@@ -2561,7 +2561,7 @@ fn package_web(seed: u64) -> String {
         ));
     }
     for i in 0..k {
-        let mut other = |n: &mut dyn FnMut(u64) -> u64| {
+        let other = |n: &mut dyn FnMut(u64) -> u64| {
             let j = (i + 1 + n(k as u64 - 1) as usize) % k;
             if n(2) == 0 {
                 format!("work.p{j}.c{j}")
