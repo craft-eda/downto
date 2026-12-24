@@ -2321,22 +2321,7 @@ pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> A
         for x in &resolved.uses {
             match &x.res {
                 Res::Def(Def::Unit(u)) => add(*u),
-                Res::Def(Def::Decl(k)) => {
-                    add(k.arena.unit());
-                    let mut through = k.instance.as_ref();
-                    while let Some(i) = through {
-                        through = match &i.container {
-                            crate::resolve::Container::Unit(u) => {
-                                add(*u);
-                                None
-                            }
-                            crate::resolve::Container::Decl(d) => {
-                                add(d.arena.unit());
-                                d.instance.as_ref()
-                            }
-                        };
-                    }
-                }
+                Res::Def(Def::Decl(k)) => add(k.arena.unit()),
                 _ => {}
             }
         }

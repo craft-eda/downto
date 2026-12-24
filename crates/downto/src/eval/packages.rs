@@ -19,7 +19,7 @@
 //! instead ([`place`]).
 use super::direct::{Cx, Ev, Own, Slot};
 use super::env::{Env, needs_elaboration, waits_for_object};
-use super::instance::{InstanceInfo, closed, instance_info, instance_values};
+use super::instance::{InstanceInfo, closed, instance_info, instance_values, subprogram_site};
 use super::{ArenaValues, Const, DeclVal, Loc, Stop, Why};
 use crate::db::{Db, Project};
 use crate::hir::{Actual as HirActual, DeclData, DeclId, DeclKind, ExprId};
@@ -173,7 +173,10 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
     let at = out.len();
     let mut parts = Vec::with_capacity(p.parts.len());
     for (k, part) in &p.parts {
-        // An instance declared in this one is seen through it.
+        // An instance declared in this one is seen through it. `within` is
+        // the instance its uninstantiated package is seen through: a key
+        // does not hold it, so names seen through such an instance have no
+        // value yet (defect 4 of issue 223).
         let mut inner = (*part.info).clone();
         for o in [&mut inner.outer, &mut inner.within] {
             if o.as_ref() == old {
@@ -268,9 +271,11 @@ fn waits(v: &DeclVal) -> bool {
         || waits_for_object(v)
         || matches!(
             v,
-            DeclVal::Constant(Err(Stop::NotStatic(Why::Instance | Why::Generate)))
-                | DeclVal::Subtype(Err(Stop::NotStatic(Why::Instance | Why::Generate)))
-                | DeclVal::Object(Err(Stop::NotStatic(Why::Generate)))
+            DeclVal::Constant(Err(Stop::NotStatic(
+                Why::Instance | Why::Generate | Why::Subprogram
+            ))) | DeclVal::Subtype(Err(Stop::NotStatic(
+                Why::Instance | Why::Generate | Why::Subprogram
+            ))) | DeclVal::Object(Err(Stop::NotStatic(Why::Generate)))
         )
 }
 
@@ -409,6 +414,102 @@ impl Ev<'_> {
         }
     }
 
+    /// The package instance `site`, declared in a subprogram, elaborated in
+    /// the environment of the block, when that gives it values static
+    /// evaluation does not. Each call elaborates it (LRM 14.6); what depends
+    /// on the call has no value here. The instances of one subprogram are
+    /// elaborated together, in the order of the text. None while library
+    /// packages are elaborated: an instance that no name reads could make a
+    /// part wait for another.
+    pub(super) fn elaborated_in_subprogram(
+        &mut self,
+        site: &Container,
+    ) -> Option<Arc<ElabPackage>> {
+        let env = self.env.as_ref()?;
+        let Container::Decl(k) = site else {
+            return None;
+        };
+        if self.library.is_some()
+            || !subprogram_site(site)
+            || k.instance.is_some()
+            || env.package(site).is_some()
+        {
+            return None;
+        }
+        if !self.inst.called.contains_key(&k.arena) {
+            let found = self.subprogram_instances(k.arena, env.clone());
+            self.inst.called.insert(k.arena, found);
+        }
+        let called = self.inst.called.get(&k.arena)?;
+        called
+            .iter()
+            .find(|(c, _)| c == site)
+            .map(|(_, p)| p.clone())
+    }
+
+    fn subprogram_instances(
+        &mut self,
+        arena: Arena,
+        env: Rc<Env>,
+    ) -> Vec<(Container, Arc<ElabPackage>)> {
+        let mut at = Ev::lazy(self.db, self.project, arena);
+        let tree = at.root_cx.tree();
+        let sites: Vec<Container> = (0..tree.decls.len())
+            .map(|i| DeclId(i as u32))
+            .filter(|&d| tree.decl(d).kind == DeclKind::PackageInstance)
+            .filter_map(|d| at.root_cx.table_key(d).map(Container::Decl))
+            .collect();
+        // Its constants and subtypes that need no parameter or variable.
+        for (i, c) in at.conditional.iter_mut().enumerate() {
+            if matches!(
+                tree.decls[i].kind,
+                DeclKind::Constant { .. } | DeclKind::Subtype | DeclKind::Type(_)
+            ) {
+                *c = None;
+            }
+        }
+        let mut env = Env::inside(env);
+        env.decls.extend(self.evaluated());
+        // One that a call made here reaches again, before it is elaborated,
+        // has its static values.
+        for s in &sites {
+            env.packages
+                .insert(s.clone(), PackageActual::Named(s.clone()));
+        }
+        at.replace_env(Some(Rc::new(env)));
+        let mut out = Vec::new();
+        let mut issues = Vec::new();
+        for site in sites {
+            if let Some((p, found)) = at.elaborate_package(&site) {
+                issues.extend(found);
+                at.bind_package(&site, &PackageActual::Elaborated(p.clone()));
+                out.push((site, p));
+            }
+        }
+        issues.append(&mut at.issues);
+        // What needs the call is reported where the subprogram reads it.
+        issues.retain(|i| i.code != super::ops::code::NOT_ELABORATED);
+        self.call_issues(arena, issues);
+        out
+    }
+
+    /// Report the failures `found` in the arena of a subprogram at the call
+    /// under way, with a note at the place.
+    fn call_issues(&mut self, arena: Arena, found: Vec<super::Issue>) {
+        let Some(call) = &self.run.site else { return };
+        for i in found {
+            let i = super::Issue {
+                expr: call.expr,
+                message: format!("{}, in the call of {}", i.message, call.callee),
+                related: i.related.or(Some((arena, Loc::Expr(i.expr)))),
+                ..i
+            };
+            if !self.issues.contains(&i) {
+                self.issues.push(i);
+            }
+        }
+    }
+
     /// The package the name `c` of a package denotes, as a generic package
     /// of another block has it for its actual (LRM 14.3.3.5).
     pub(crate) fn package_actual(&self, c: &Container) -> PackageActual {
@@ -443,6 +544,7 @@ impl Ev<'_> {
             c.as_ref()
                 .is_some_and(|c| Some(c) != outer && !library_level(db, c))
         };
+        // `within`: see [`place`] and defect 4 of issue 223.
         let opaque = local(&info.outer)
             || local(&info.within)
             || info
@@ -830,20 +932,36 @@ impl Ev<'_> {
         if self.inst.root != 0 || self.library.is_some() || self.journal.is_empty() {
             return;
         }
-        let evaluated = std::mem::take(&mut self.journal);
-        let Own::Lazy(slots) = &self.own else { return };
+        let evaluated = self.evaluated();
+        self.journal.clear();
         let mut env = self.env.take().unwrap_or_default();
-        let of = Rc::make_mut(&mut env);
-        for i in evaluated {
-            if let (Some(Slot::Done(v)), Some(k)) =
-                (slots.get(i as usize), self.root_cx.table_key(DeclId(i)))
-                && !super::left_to_elaboration(v)
-                && !matches!(v, DeclVal::None | DeclVal::Deferred(_))
-            {
-                of.decls.insert(k.clone(), v.clone());
-            }
-        }
+        Rc::make_mut(&mut env).decls.extend(evaluated);
         self.replace_env(Some(env));
+    }
+
+    /// The declarations of the block evaluated since they were last bound
+    /// in the environment, with their values.
+    fn evaluated(&self) -> Vec<(DeclKey, DeclVal)> {
+        let Own::Lazy(slots) = &self.own else {
+            return Vec::new();
+        };
+        if self.inst.root != 0 {
+            return Vec::new();
+        }
+        self.journal
+            .iter()
+            .filter_map(
+                |&i| match (slots.get(i as usize), self.root_cx.table_key(DeclId(i))) {
+                    (Some(Slot::Done(v)), Some(k))
+                        if !super::left_to_elaboration(v)
+                            && !matches!(v, DeclVal::None | DeclVal::Deferred(_)) =>
+                    {
+                        Some((k.clone(), v.clone()))
+                    }
+                    _ => None,
+                },
+            )
+            .collect()
     }
 
     /// The values of the evaluator's own declarations evaluated so far.

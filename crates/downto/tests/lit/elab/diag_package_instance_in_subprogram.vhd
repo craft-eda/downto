@@ -18,13 +18,13 @@
 -- CHECK-NEXT:   constant c4 : natural = 10
 -- CHECK-NEXT:   constant c5 : natural = 50
 -- CHECK-NEXT:   constant c6 : ?
--- CHECK-NEXT: t.vhd:1599..1604: warning[DT0470]: k is read, but it depends on the call of the subprogram that declares its package instance, which is not elaborated for each call, so the value is not known (LRM 14.6), in the call of f1 (in instance :top)
+-- CHECK-NEXT: t.vhd:1599..1604: warning[DT0470]: k is read, but it is of a package instance declared in a subprogram, which each call elaborates (LRM 14.6): downto elaborates it once, without the parameters and variables of the call, and that gives it no value, in the call of f1 (in instance :top)
 -- CHECK-NEXT: t.vhd:705..708: note: reported here
--- CHECK-NEXT: t.vhd:1701..1706: warning[DT0470]: st is read, but it depends on the call of the subprogram that declares its package instance, which is not elaborated for each call, so the value is not known (LRM 14.6), in the call of f2 (in instance :top)
+-- CHECK-NEXT: t.vhd:1701..1706: warning[DT0470]: st is read, but it is of a package instance declared in a subprogram, which each call elaborates (LRM 14.6): downto elaborates it once, without the parameters and variables of the call, and that gives it no value, in the call of f2 (in instance :top)
 -- CHECK-NEXT: t.vhd:840..844: note: reported here
--- CHECK-NEXT: t.vhd:1735..1740: warning[DT0470]: k is read, but it depends on the call of the subprogram that declares its package instance, which is not elaborated for each call, so the value is not known (LRM 14.6), in the call of f3 (in instance :top)
+-- CHECK-NEXT: t.vhd:1735..1740: warning[DT0470]: k is read, but it is of a package instance declared in a subprogram, which each call elaborates (LRM 14.6): downto elaborates it once, without the parameters and variables of the call, and that gives it no value, in the call of f3 (in instance :top)
 -- CHECK-NEXT: t.vhd:248..249: note: reported here
--- CHECK-NEXT: t.vhd:1837..1842: warning[DT0470]: p is read, but it depends on the call of the subprogram that declares its package instance, which is not elaborated for each call, so the value is not known (LRM 14.6), in the call of f5 (in instance :top)
+-- CHECK-NEXT: t.vhd:1837..1842: warning[DT0470]: p is read, but it is of a package instance declared in a subprogram, which each call elaborates (LRM 14.6): downto elaborates it once, without the parameters and variables of the call, and that gives it no value, in the call of f5 (in instance :top)
 -- CHECK-NEXT: t.vhd:1511..1514: note: reported here
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd

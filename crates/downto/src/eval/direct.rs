@@ -1925,9 +1925,9 @@ impl<'a> Ev<'a> {
                 Fault::new(
                     code::NOT_ELABORATED,
                     format!(
-                        "{} is read, but it depends on the call of the subprogram that declares \
-                         its package instance, which is not elaborated for each call, so the \
-                         value is not known (LRM 14.6)",
+                        "{} is read, but it is of a package instance declared in a subprogram, \
+                         which each call elaborates (LRM 14.6): downto elaborates it once, without \
+                         the parameters and variables of the call, and that gives it no value",
                         k.name
                     ),
                 ),

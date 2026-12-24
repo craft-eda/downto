@@ -356,7 +356,7 @@ fn actuals_evaluator<'a>(
 }
 
 /// Whether the instantiation `site` is declared in a subprogram body.
-fn subprogram_site(site: &Container) -> bool {
+pub(super) fn subprogram_site(site: &Container) -> bool {
     matches!(site, Container::Decl(k)
         if matches!(k.arena, Arena::Body(hir::BodyId::Subprogram(..))))
 }
@@ -607,6 +607,9 @@ pub(crate) struct Scopes {
     /// the instance being elaborated: its failures are reported where it is
     /// elaborated.
     pub(super) outside: Vec<bool>,
+    /// The package instances of the subprograms called, by the arena of the
+    /// subprogram, as the environment has them.
+    pub(super) called: FastMap<Arena, Vec<(Container, Arc<super::packages::ElabPackage>)>>,
 }
 
 impl Scopes {
@@ -632,6 +635,7 @@ impl Scopes {
     /// evaluated, as the environment binds others. Their ids are not used
     /// again. Whether any was known.
     pub(super) fn rebind(&mut self) -> bool {
+        self.called.clear();
         if self.ids.is_empty() {
             return false;
         }
@@ -707,7 +711,10 @@ impl Ev<'_> {
         if let Some(&id) = self.inst.ids.get(site) {
             return Some(id);
         }
-        let elab = self.elaborated_package(site);
+        let elab = match self.elaborated_package(site) {
+            None => self.elaborated_in_subprogram(site),
+            found => found,
+        };
         if elab.is_none()
             && let Some(actual) = self.formal_package(site)
         {
