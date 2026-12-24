@@ -8,7 +8,7 @@
 -- CHECK-NEXT:   constant work.p.ok = 2147483647
 -- CHECK-NEXT:   constant work.p.deep : deferred (typing)
 -- CHECK-NEXT:   constant work.p.later : deferred (typing)
--- CHECK-NEXT: t.vhd:688..1310: warning[DT0418]: not evaluated: this expression nests too deeply for typing to follow, more than 512 levels, or in a chain of more than 121 'BASE, 'SUBTYPE or 'ELEMENT attributes
+-- CHECK-NEXT: t.vhd:688..1310: warning[DT0418]: not evaluated: this expression nests too deeply for typing to follow, more than 512 levels, in a chain of more than 120 indexed names, slices, calls or selected names, or in a chain of more than 121 'BASE, 'SUBTYPE or 'ELEMENT attributes
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is

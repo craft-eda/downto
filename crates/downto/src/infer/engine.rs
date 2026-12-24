@@ -57,6 +57,10 @@ pub(crate) const MAX_DEPTH: u32 = 512;
 /// How long a chain of attributes of prefixes typing follows before
 /// deferring.
 pub(crate) const MAX_PREFIX_DEPTH: u32 = 120;
+/// How long a chain of indexed names, slices, calls and selected names,
+/// which nest without parentheses, typing follows before deferring: each
+/// costs more native stack than a level of operators.
+pub(crate) const MAX_POSTFIX: u32 = 120;
 /// How many candidate checks one arena may spend before deferring the
 /// rest: a guard against pathological overload sets.
 const BUDGET: u64 = 20_000_000;
@@ -319,6 +323,9 @@ pub(super) struct Engine<'a> {
     sums: HashMap<(ExprId, Ty), Option<Sum>>,
     /// The conversions two sets of one expression have in common.
     met: chain::Met,
+    /// How many indexed names, slices, calls and selected names each
+    /// expression is the last of, by expression ([`Engine::postfix`]).
+    postfix: HashMap<ExprId, u32>,
     /// Each selected name of a protected method with the object it is
     /// selected from and the protected type of that object.
     pub prot_prefixes: HashMap<ExprId, (ExprId, Ty)>,
@@ -389,6 +396,7 @@ impl<'a> Engine<'a> {
             opaques: HashMap::new(),
             sums: HashMap::new(),
             met: HashMap::new(),
+            postfix: HashMap::new(),
             prot_prefixes: HashMap::new(),
             idx_local: HashMap::new(),
             universal_bounds: HashSet::new(),
@@ -1109,9 +1117,9 @@ impl<'a> Engine<'a> {
         if matches!(self.src.expr(e), Expr::Binary { .. }) {
             self.chain_cands(e);
         }
-        let s = if self.depth > MAX_DEPTH || self.work > BUDGET {
+        let s = if self.too_deep(e) || self.work > BUDGET {
             // Too deep or too costly: unknown, and deferred if committed.
-            let why = if self.depth > MAX_DEPTH {
+            let why = if self.too_deep(e) {
                 Deferral::Depth
             } else {
                 Deferral::Budget
@@ -1755,7 +1763,7 @@ impl<'a> Engine<'a> {
         if matches!(self.src.expr(e), Expr::Binary { .. }) {
             self.chain_opaque(e);
         }
-        let d = if self.depth > MAX_DEPTH {
+        let d = if self.too_deep(e) {
             Some(Deferral::Depth)
         } else {
             self.depth += 1;
@@ -1954,7 +1962,7 @@ impl<'a> Engine<'a> {
             self.chain_sums(e, t);
         }
         self.work += 1;
-        let s = if self.depth > MAX_DEPTH || self.work > BUDGET {
+        let s = if self.too_deep(e) || self.work > BUDGET {
             // Not reached for a context that was not deferred: its depth
             // is bounded, and the budget defers the rest of the arena.
             Some(Sum {
@@ -2456,7 +2464,7 @@ impl<'a> Engine<'a> {
         if self.chained(e) {
             return self.chain_check(e, want);
         }
-        if self.depth > MAX_DEPTH {
+        if self.too_deep(e) {
             self.defer_tree(e, Deferral::Depth);
             return None;
         }

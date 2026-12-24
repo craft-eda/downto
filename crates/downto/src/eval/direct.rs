@@ -347,6 +347,10 @@ pub(crate) struct Ev<'a> {
     /// arena evaluated since the last mark, so that an evaluation that
     /// waits for another part can be undone.
     journal: Vec<u32>,
+    /// Values of left operands of declared operators on a chain, computed
+    /// before the call that reads them (`direct/chain.rs`), by arena and
+    /// expression.
+    pub(super) given: Vec<(Arena, ExprId, R<Value>)>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -395,6 +399,7 @@ impl<'a> Ev<'a> {
             alias_reads: Vec::new(),
             library: None,
             journal: Vec::new(),
+            given: Vec::new(),
         }
     }
 
@@ -1543,6 +1548,11 @@ impl<'a> Ev<'a> {
     /// The value of an expression whose context requires `hint`, when the
     /// context gives a subtype.
     pub(crate) fn expr_in(&mut self, e: ExprId, hint: Option<&Sub>) -> R<Value> {
+        if !self.given.is_empty()
+            && let Some(v) = self.take_given(e)
+        {
+            return v;
+        }
         if self.chained(e) {
             return self.chain_value(e);
         }

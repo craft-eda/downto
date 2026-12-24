@@ -1,18 +1,29 @@
-//! Long chains of predefined operators. The left operand of `a + b + c` is
-//! the operator `a + b` (LRM 9.1), so a chain is a tree as deep as it has
+//! Long chains of operators. The left operand of `a + b + c` is the
+//! operator `a + b` (LRM 9.1), so a chain is a tree as deep as it has
 //! operators. The evaluator walks its left spine with a stack of its own:
 //! each operator waits there for the value of its left operand, then
 //! evaluates its right operand, unless the left one cuts a short-circuit
 //! operation short (LRM 9.2.1), exactly as [`Ev::expr_in`] does for one
-//! operator.
+//! operator. A declared operator, such as one of NUMERIC_STD, is called
+//! with its left operand evaluated already: the call reads that value
+//! instead of evaluating the operand, so each call returns before the
+//! next one starts and the native stack does not grow with the chain.
 use super::*;
 
-/// A predefined operator on the left spine, waiting for its left operand.
-struct Pending {
-    e: ExprId,
-    sig: Rc<OpSig>,
-    rhs: ExprId,
-    t: Box<Typed>,
+/// An operator on the left spine, waiting for its left operand.
+enum Pending {
+    Predefined {
+        e: ExprId,
+        sig: Rc<OpSig>,
+        rhs: ExprId,
+        t: Box<Typed>,
+    },
+    Declared {
+        e: ExprId,
+        lhs: ExprId,
+        key: DeclKey,
+        t: Box<Typed>,
+    },
 }
 
 impl Ev<'_> {
@@ -23,9 +34,24 @@ impl Ev<'_> {
             if matches!(self.cx.src.expr(*lhs), Expr::Binary { .. }))
     }
 
+    /// The value given for `e` of the arena being evaluated, if a chain
+    /// computed it before the call that reads it.
+    pub(super) fn take_given(&mut self, e: ExprId) -> Option<R<Value>> {
+        let arena = self.cx.arena;
+        let i = self
+            .given
+            .iter()
+            .rposition(|(a, x, _)| *a == arena && *x == e)?;
+        Some(self.given.remove(i).2)
+    }
+
     /// The value of the operator chain `e`, evaluated as [`Ev::expr_in`]
     /// evaluates each operator of it.
     pub(super) fn chain_value(&mut self, e: ExprId) -> R<Value> {
+        // What evaluating the left spine changes, so that a declared
+        // operator whose call never reads its left operand leaves no trace
+        // of it, as when the operand is evaluated by the call.
+        let (issues, effects, global) = (self.issues.len(), self.effects.len(), self.global);
         let mut stack: Vec<Pending> = Vec::new();
         let mut cur = e;
         let mut result = loop {
@@ -48,25 +74,51 @@ impl Ev<'_> {
                 unreachable!("a chained operator is binary");
             };
             if let Via::Overload(Overload::Decl(k)) = &t.via {
-                break self
-                    .call_decl(cur, k)
-                    .and_then(|v| self.converted(cur, t, v));
-            }
-            match self.implicit_op(cur, t) {
-                Ok(sig) => stack.push(Pending {
+                stack.push(Pending::Declared {
                     e: cur,
-                    sig,
-                    rhs,
+                    lhs,
+                    key: k.clone(),
                     t: t.clone(),
-                }),
-                Err(s) => break Err(s),
+                });
+            } else {
+                match self.implicit_op(cur, t) {
+                    Ok(sig) => stack.push(Pending::Predefined {
+                        e: cur,
+                        sig,
+                        rhs,
+                        t: t.clone(),
+                    }),
+                    Err(s) => break Err(s),
+                }
             }
             cur = lhs;
         };
-        while let Some(Pending { e, sig, rhs, t }) = stack.pop() {
-            result = self
-                .apply_left(e, &sig, result, rhs)
-                .and_then(|v| self.converted(e, &t, v));
+        while let Some(p) = stack.pop() {
+            result = match p {
+                Pending::Predefined { e, sig, rhs, t } => self
+                    .apply_left(e, &sig, result, rhs)
+                    .and_then(|v| self.converted(e, &t, v)),
+                Pending::Declared { e, lhs, key, t } => {
+                    let arena = self.cx.arena;
+                    self.given.push((arena, lhs, result));
+                    let (ib, eb, gb) = (self.issues.len(), self.effects.len(), self.global);
+                    let r = self
+                        .call_decl(e, &key)
+                        .and_then(|v| self.converted(e, &t, v));
+                    if let Some(i) = self
+                        .given
+                        .iter()
+                        .rposition(|(a, x, _)| *a == arena && *x == lhs)
+                    {
+                        // The call ended before it read its left operand.
+                        let _ = self.given.remove(i);
+                        self.issues.drain(issues..ib);
+                        self.effects.drain(effects..eb);
+                        self.global = global || (self.global && !gb);
+                    }
+                    r
+                }
+            };
         }
         result
     }

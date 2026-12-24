@@ -33,25 +33,43 @@ pub(super) fn typing_limits(db: &dyn Db, project: Project, arena: Arena) -> Vec<
             &body.exprs
         }
     };
-    let deferred: Vec<ExprId> = infer
-        .facts
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| at_limit(f))
-        .map(|(i, _)| ExprId(i as u32))
-        .collect();
-    let mut inner: FastSet<ExprId> = FastSet::default();
+    let deferred = |e: ExprId| infer.facts.get(e.0 as usize).is_some_and(at_limit);
+    // The expressions inside another: those with a parent.
     let mut kids = Vec::new();
-    for &e in &deferred {
+    let mut inner: FastSet<ExprId> = FastSet::default();
+    for x in exprs {
+        kids.clear();
+        crate::infer::expr_children(x, &mut kids);
+        inner.extend(kids.iter().copied());
+    }
+    // From each outermost expression down, with whether an enclosing
+    // expression is deferred at a limit already: a deferred expression
+    // that none encloses is reported, and nothing inside it, its ranges
+    // and their bounds included.
+    let mut outermost = Vec::new();
+    let mut stack: Vec<(ExprId, bool)> = (0..exprs.len() as u32)
+        .map(ExprId)
+        .filter(|e| !inner.contains(e))
+        .map(|e| (e, false))
+        .collect();
+    let mut seen: FastSet<ExprId> = FastSet::default();
+    while let Some((e, covered)) = stack.pop() {
+        if !seen.insert(e) {
+            continue;
+        }
+        let here = deferred(e);
+        if here && !covered {
+            outermost.push(e);
+        }
         kids.clear();
         if let Some(x) = exprs.get(e.0 as usize) {
             crate::infer::expr_children(x, &mut kids);
         }
-        inner.extend(kids.iter().copied());
+        stack.extend(kids.iter().map(|&k| (k, covered || here)));
     }
-    deferred
+    outermost.sort_unstable();
+    outermost
         .into_iter()
-        .filter(|e| !inner.contains(e))
         .map(|e| {
             let budget = matches!(
                 infer.facts.get(e.0 as usize),
@@ -66,8 +84,9 @@ pub(super) fn typing_limits(db: &dyn Db, project: Project, arena: Arena) -> Vec<
                         .to_owned()
                 } else {
                     format!(
-                        "not evaluated: this expression nests too deeply for typing to follow, more than {} levels, or in a chain of more than {} 'BASE, 'SUBTYPE or 'ELEMENT attributes",
+                        "not evaluated: this expression nests too deeply for typing to follow, more than {} levels, in a chain of more than {} indexed names, slices, calls or selected names, or in a chain of more than {} 'BASE, 'SUBTYPE or 'ELEMENT attributes",
                         crate::infer::MAX_DEPTH,
+                        crate::infer::MAX_POSTFIX,
                         crate::infer::MAX_PREFIX_DEPTH + 1
                     )
                 },

@@ -518,14 +518,13 @@ thread_local! {
         std::cell::RefCell::new((0, None, Default::default()));
 }
 
-type Done = (usize, Option<salsa::Revision>, [FastSet<DeclKey>; 4]);
+type Done = (u64, Option<salsa::Revision>, [FastSet<DeclKey>; 4]);
 
-/// The tag of the database and revision `DONE` holds entries for.
-fn done_tag(db: &dyn Db) -> (usize, Option<salsa::Revision>) {
-    (
-        db as *const dyn Db as *const () as usize,
-        Some(salsa::plumbing::current_revision(db)),
-    )
+/// The tag of the database and revision `DONE` holds entries for. The
+/// database is told by its identity, not its address, which a later
+/// database may reuse.
+fn done_tag(db: &dyn Db) -> (u64, Option<salsa::Revision>) {
+    (db.identity(), Some(salsa::plumbing::current_revision(db)))
 }
 
 fn mark_done(db: &dyn Db, key: &DeclKey, literal: Reading) {

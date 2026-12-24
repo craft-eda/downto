@@ -397,3 +397,44 @@ impl Engine<'_> {
         result
     }
 }
+
+impl Engine<'_> {
+    /// Whether typing defers `e` as too deep: nested more than
+    /// [`MAX_DEPTH`] levels, or the last of a chain of more than
+    /// [`MAX_POSTFIX`] indexed names, slices, calls and selected names.
+    pub(super) fn too_deep(&mut self, e: ExprId) -> bool {
+        self.depth > MAX_DEPTH || self.postfix(e) > MAX_POSTFIX
+    }
+
+    /// How many indexed names, slices, calls and selected names `e` is the
+    /// last of, counted with a memo along the chain of prefixes, so that a
+    /// chain of any length costs time linear in its length.
+    fn postfix(&mut self, e: ExprId) -> u32 {
+        let prefix = |s: &Self, x: ExprId| match s.src.expr(x) {
+            Expr::Apply { prefix, .. } | Expr::Selected { prefix, .. } => Some(*prefix),
+            _ => None,
+        };
+        if prefix(self, e).is_none() {
+            return 0;
+        }
+        let mut walk = Vec::new();
+        let mut x = e;
+        let mut n = loop {
+            if let Some(&n) = self.postfix.get(&x) {
+                break n;
+            }
+            match prefix(self, x) {
+                Some(p) => {
+                    walk.push(x);
+                    x = p;
+                }
+                None => break 0,
+            }
+        };
+        while let Some(x) = walk.pop() {
+            n = n.saturating_add(1);
+            self.postfix.insert(x, n);
+        }
+        n
+    }
+}

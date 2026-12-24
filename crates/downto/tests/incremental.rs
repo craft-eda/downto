@@ -944,3 +944,37 @@ fn cycle_fixtures_answer_alike_in_any_order() {
         }
     }
 }
+
+/// Two sessions with the same two files, made in one stack slot.
+#[inline(never)]
+fn statics_at_one_slot(p: &str, r: &str) -> (usize, String) {
+    let mut s = Session::default();
+    s.set_file(SourceId(0), "p.vhd", "work", p);
+    s.set_file(SourceId(1), "r.vhd", "work", r);
+    let at = &s as *const Session as usize;
+    (at, format!("{:?}", s.statics()))
+}
+
+/// A session's static classes do not depend on the sessions that came
+/// before it in the process, even one made at the same address that
+/// reached the same revision (issue 214): memos kept outside the database
+/// are told apart by the identity of the database.
+#[test]
+fn two_sessions_at_one_address_classify_alike() {
+    let mut p = String::from("package p is\n  constant c0 : integer := 0;\n");
+    for i in 1..300 {
+        p.push_str(&format!("  constant c{i} : integer := c{} + 1;\n", i - 1));
+    }
+    p.push_str("end package;\n");
+    let r = "package r is\n  constant x : integer := work.p.c299;\n  \
+             subtype s is integer range 0 to x;\nend package;\n"
+        .to_string();
+    let (a1, first) = statics_at_one_slot(&p, &r);
+    let (a2, second) = statics_at_one_slot(&p, &r);
+    assert_eq!(a1, a2, "the sessions are not at one address");
+    let fresh = std::thread::spawn(move || statics_at_one_slot(&p, &r).1)
+        .join()
+        .unwrap();
+    assert_eq!(first, fresh);
+    assert_eq!(second, fresh);
+}
