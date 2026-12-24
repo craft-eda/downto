@@ -1,8 +1,10 @@
 -- A dereference has the designated subtype of its access type, as the
 -- access type definition writes it: globally static for one that depends
 -- on a generic (dg) and locally static for one that does not (dl; LRM
--- 5.3.2.2, 5.4.1, 9.3.7). An external name has the subtype of its indication,
--- whose expressions typing does not visit: a call of a function that is
+-- 5.3.2.2, 5.4.1, 9.3.7); as a dereference is not a static name, each
+-- alias of one is also an error (DT0333; LRM 6.6.2 c, 8.1) and keeps its
+-- class. An external name has the subtype of its indication: a call of a
+-- function that is
 -- not one of LRM 9.4.2 e, a conversion of a generic or an element of a
 -- constant that depends on a generic is not locally static (x1 to x4; LRM
 -- 8.7, 9.4.2 e, 9.4.3). An element or slice of a record element of a port
@@ -89,6 +91,8 @@
 -- CHECK-NEXT:   type recm : subtype local
 -- CHECK-NEXT: work.rp5 package body t.vhd
 -- CHECK-NEXT:   283..284 x : none
+-- CHECK-NEXT: t.vhd:728..734: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:765..771: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
 -- CHECK-NEXT: t.vhd:1064..1073: error[DT0386]: this choice is only globally static, as the subtype of dg is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:1129..1143: error[DT0386]: this choice is only globally static, as the subtype of x1 is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:1164..1178: error[DT0386]: this choice is only globally static, as the subtype of x2 is not locally static: it must be locally static (LRM 9.4.2, 10.9)

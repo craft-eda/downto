@@ -2142,6 +2142,14 @@ impl Engine<'_> {
             );
             return;
         }
+        // An object alias, or one the type stage could not type, as an
+        // alias of a dereference without a subtype indication.
+        if matches!(
+            self.decl_ty_of(d),
+            Some(DeclTy::Alias(AliasTy::Object(_)) | DeclTy::Untyped(ty::Untyped::AliasTarget))
+        ) {
+            self.alias_static_name(target);
+        }
         let defs: Vec<Def> = match self.res.get(&target) {
             Some(Res::Def(def)) => vec![def.clone()],
             Some(Res::Overloaded(defs)) => defs.to_vec(),
@@ -2240,6 +2248,123 @@ impl Engine<'_> {
                 ),
             );
         }
+    }
+}
+
+impl Engine<'_> {
+    /// The type of declaration `d` of this arena.
+    fn decl_ty_of(&self, d: DeclId) -> Option<DeclTy> {
+        self.table
+            .key(d)
+            .map(|k| ty::decl_type(self.db, self.project, k))
+    }
+
+    /// The class of the type of the object or value name `e` denotes: as
+    /// typed, or for a name that typing left alone, as the name of an
+    /// object of the arena's declarations, its declared type.
+    fn typed_class(&mut self, e: ExprId) -> Option<Class> {
+        let t = match self.fact(e).clone() {
+            Fact::Typed(t) => t.ty,
+            Fact::None if matches!(self.expr(e), Expr::Name(_) | Expr::Selected { .. }) => {
+                let Some(Res::Def(Def::Decl(k))) = self.res.get(&e).cloned() else {
+                    return None;
+                };
+                match ty::decl_type(self.db, self.project, &k) {
+                    DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s)) => s.base,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        self.def(&t).map(|d| d.class())
+    }
+
+    /// Report the name `e` of an alias declaration without changing its
+    /// typing, so that the alias is classified as before and its uses
+    /// report nothing new.
+    fn alias_issue(&mut self, code: &'static str, e: ExprId, message: String) {
+        self.out.issues.push(super::model::Issue {
+            related: Vec::new(),
+            code,
+            expr: e,
+            message,
+        });
+    }
+
+    /// The name of an object alias must be a static name (LRM 6.6.2 c),
+    /// and a name is not one where it, or a prefix it takes an element or a
+    /// slice of, denotes an object of an access type, as a dereference does,
+    /// or where an index expression or a discrete range is not static (LRM
+    /// 8.1). Read literally, a simple or selected name that denotes an
+    /// object of an access or protected type is not static either: that is
+    /// the deviation DT0914.
+    fn alias_static_name(&mut self, target: ExprId) {
+        const MUST: &str = "the name of an object alias must be a static name";
+        let mut e = target;
+        for _ in 0..256 {
+            if matches!(self.fact(e), Fact::Error) {
+                return;
+            }
+            match self.expr(e) {
+                Expr::Selected { all: true, .. } => {
+                    self.alias_issue(
+                        code::ALIAS,
+                        target,
+                        format!("{MUST}, and a dereference is not one (LRM 6.6.2 c, 8.1)"),
+                    );
+                    return;
+                }
+                // An element or a slice, or, where typing left the alias
+                // alone, a name of that form.
+                Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. }
+                    if match self.fact(e) {
+                        Fact::Typed(t) => {
+                            matches!(t.via, Via::Index | Via::Slice | Via::Element(_))
+                        }
+                        f => matches!(f, Fact::None),
+                    } =>
+                {
+                    if self.typed_class(prefix) == Some(Class::Access) {
+                        self.alias_issue(
+                            code::ALIAS,
+                            target,
+                            format!(
+                                "{MUST}, and this one names part of the object an access value designates, as its prefix is of an access type (LRM 6.6.2 c, 8.1)"
+                            ),
+                        );
+                        return;
+                    }
+                    e = prefix;
+                }
+                _ => break,
+            }
+        }
+        if let Some(why) = self.not_static(target) {
+            self.alias_issue(
+                code::ALIAS,
+                target,
+                format!("{MUST}, and this one is not, as {why} (LRM 6.6.2 c, 8.1)"),
+            );
+            return;
+        }
+        if !matches!(
+            self.expr(target),
+            Expr::Name(_) | Expr::Selected { all: false, .. }
+        ) {
+            return;
+        }
+        let what = match self.typed_class(target) {
+            Some(Class::Access) => "an access type",
+            Some(Class::Protected) => "a protected type",
+            _ => return,
+        };
+        self.deviation(
+            strict::ALIAS_NONSTATIC_OBJECT,
+            target,
+            format!(
+                "this alias names an object of {what}, which downto accepts; read literally, LRM 8.1 makes such a name not static, and LRM 6.6.2 c requires the name of an object alias to be static"
+            ),
+        );
     }
 }
 
