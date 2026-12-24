@@ -17,6 +17,7 @@
 -- CHECK-NEXT: u7: work.oth(x) [component bar]
 -- CHECK-NEXT: v1: work.oth(x) [component bar]
 -- CHECK-NEXT: v2: work.oth(x) [component bar]
+-- CHECK-NEXT: v3: work.oth(x) [component bar]
 -- CHECK-NOT: error
 -- FILE: t.vhd
 entity bar is end entity;
@@ -33,7 +34,7 @@ package gi is
   generic (k : integer; package ip is new work.gp generic map (<>));
   alias n is ip.bar;
 end package;
-package named is new work.gi generic map (ip => work.i1, k => 1);
+package named is new work.gi generic map (k => 1, ip => work.i1);
 package positional is new work.gi generic map (1, work.i1);
 package other is new work.gi generic map (1, work.i2);
 -- The actual of the inner instance is the interface package of the outer.
@@ -49,8 +50,10 @@ package gh is
   package held is new work.gp generic map (k => k);
   package inner is new work.gi generic map (1, held);
   alias n is inner.n;
+  alias also_held is held;
 end package;
 package holder is new work.gh generic map (1);
+package by_alias is new work.gi generic map (1, work.holder.also_held);
 package mapped is
   generic (package ip is new work.gp generic map (<>));
   generic map (ip => work.i1);
@@ -65,7 +68,7 @@ architecture a of top is
   end package;
   for all : work.i1.bar use entity work.oth(x);
   for v1 : work.holder.n use entity work.oth(x);
-  for v2 : work.holder.held.bar use entity work.oth(x);
+  for v2, v3 : work.holder.held.bar use entity work.oth(x);
 begin
   u1 : work.i1.bar;
   u2 : work.named.n;
@@ -76,4 +79,5 @@ begin
   u7 : mapped_here.n;
   v1 : work.holder.held.bar;
   v2 : work.holder.n;
+  v3 : work.by_alias.n;
 end architecture;

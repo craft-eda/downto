@@ -12,6 +12,7 @@
 -- CHECK:   alias work.e(a).of_far_name : object work.p.open_mem(0 to 1)(_)
 -- CHECK:   alias work.e(a).of_whole : object work.p.open_mem(0 to 1)(_)
 -- CHECK:   alias work.e(a).of_words : object work.e(a).words'base(0 to 1)(_)
+-- CHECK:   alias work.e(a).of_fixeds : object work.e(a).fixeds'base(0 to 1)(_)
 -- CHECK:   alias work.e(a).of_pairs : object work.e(a).pairs'base(0 to 1)(w(_))
 -- CHECK:   alias work.e(a).of_like : object work.p.open_mem(0 to 1)(_)
 -- CHECK:   alias work.e(a).by_type : object work.p.open_mem(natural range 0 to 1)(_)
@@ -50,6 +51,8 @@ architecture a of e is
   end record;
   type matrix is array (natural range <>) of open_mem;
   type words is array (natural range <>) of word;
+  type fixed is array (0 to 1) of bit;
+  type fixeds is array (natural range <>) of fixed;
   type pair is record
     w : word;
     b : bit;
@@ -63,6 +66,7 @@ architecture a of e is
   signal r : rec(f(0 to 3)(1 downto 0));
   signal m : matrix(0 to 1)(0 to 3)(1 downto 0);
   signal w : words(0 to 3);
+  signal c : fixeds(0 to 3);
   signal q : pairs(0 to 3);
   signal b : bits(0 to 3);
   signal d : bit_pairs(0 to 3);
@@ -74,6 +78,7 @@ architecture a of e is
   alias of_far_name is work.p.far(0 to 1);
   alias of_whole is whole(0 to 1);
   alias of_words is w(0 to 1);
+  alias of_fixeds is c(0 to 1);
   alias of_pairs is q(0 to 1);
   alias of_like is like(0 to 1);
   alias by_type is r.f(natural range 0 to 1);
