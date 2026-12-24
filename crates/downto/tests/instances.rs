@@ -358,6 +358,11 @@ fn library_instances_have_the_least_solution_in_any_order() {
 
 /// So have packages among the instances, though the scheduler of the
 /// library packages gives up a cycle of whole declarations and bodies.
+/// With a larger `FUZZ_DESIGNS`, only the last assertion here fails, that no
+/// value is missing: at 4,000 designs for 44, in 37 of which no order of the
+/// declarations and bodies defines the value (LRM 14.2), while in the other 7
+/// an instance is elaborated as a whole though its declaration would do
+/// (issue 228).
 #[test]
 fn library_packages_and_instances_agree_in_any_order() {
     let (missing, _) = check(seeds(110), true);

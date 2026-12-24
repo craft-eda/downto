@@ -3595,6 +3595,94 @@ fn library_instances(n: usize, reads: impl Fn(usize) -> String) -> String {
     src
 }
 
+/// `n` generic packages, each but the last with an instance of the next,
+/// whose constant it reads, and an instance of the first: in the
+/// architecture, or a library unit when `library`. The constants are
+/// deferred when `deferred`.
+fn nested_instances(n: usize, library: bool, deferred: bool) -> String {
+    let mut src = String::new();
+    for i in (0..n).rev() {
+        let (held, value) = if i + 1 < n {
+            let next = i + 1;
+            (
+                format!("  package q is new work.g{next} generic map (w => w + 1);\n"),
+                "q.k",
+            )
+        } else {
+            (String::new(), "w")
+        };
+        let full = format!("{held}  constant k : natural := {value};\n");
+        let head = format!("package g{i} is\n  generic (w : natural);\n");
+        src.push_str(&if deferred {
+            format!(
+                "{head}  constant k : natural;\nend package;\npackage body g{i} is\n{full}end package body;\n"
+            )
+        } else {
+            format!("{head}{full}end package;\n")
+        });
+    }
+    let instance = "package i is new work.g0 generic map (w => 1);\n";
+    let (unit, local, name) = if library {
+        (instance, "", "work.i")
+    } else {
+        ("", instance, "i")
+    };
+    format!(
+        "{src}{unit}entity top is end entity;\narchitecture a of top is\n{local}  constant c : natural := {name}.k;\nbegin end architecture;\n"
+    )
+}
+
+/// Each instance of a chain of instances declared in each other is
+/// elaborated once, as part of the one that declares it and not by itself,
+/// and those static evaluation gives every value are not elaborated. The
+/// time limit fails a run in which naming an instance costs the square of
+/// its depth or more.
+#[test]
+fn nested_package_instances_are_elaborated_once() {
+    let sizes = if cfg!(debug_assertions) {
+        [20, 40]
+    } else {
+        [200, 400]
+    };
+    for n in sizes {
+        for (library, deferred) in [(false, true), (true, true), (false, false), (true, false)] {
+            // Static evaluation of the uninstantiated packages evaluates the
+            // part of the chain each one starts (issue 223).
+            let n = if deferred { n } else { n / 4 };
+            let (send, recv) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let src = nested_instances(n, library, deferred);
+                    let s = counting(&[("t.vhd", "work", &src)]);
+                    let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+                    let steps = s.take_steps();
+                    let elaborated = steps.get("elab package instance").copied().unwrap_or(0);
+                    let _ = send.send((
+                        diagnostics(&report),
+                        downto::dump::elab(&report),
+                        elaborated,
+                    ));
+                })
+                .expect("thread");
+            let (found, text, elaborated) = recv
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("elaboration ends within the time limit, without a panic");
+            assert!(found.is_empty(), "{found:?}");
+            assert!(
+                text.contains(&format!("  constant c : natural = {n}\n")),
+                "{text}"
+            );
+            // Static evaluation gives the last one every value.
+            assert_eq!(
+                elaborated,
+                if deferred { n - 1 } else { 0 },
+                "{n} {library} {deferred}"
+            );
+        }
+    }
+}
+
 /// Library package instances that read each other's deferred constants are
 /// elaborated once each (LRM 4.8, 14.2), however many paths lead to one:
 /// in a chain, where each reads the one before, where each reads the two
