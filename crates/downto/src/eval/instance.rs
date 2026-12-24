@@ -325,7 +325,7 @@ pub(super) const ENDLESS: &str = "so the instances have no end (LRM 4.9)";
 
 /// Why the instance `site` of `of` is one of instances without end, if it
 /// is: it is declared in an instance of a package that instances of `of`
-/// lead to again, or in such an instance. The text of a package that leads
+/// lead to again, or it is declared in or named through such an instance. The text of a package that leads
 /// to an instance of itself has no equivalent of finite size, whatever the
 /// actuals are (LRM 4.9). The outermost instance has values, those declared
 /// in it that lead back have none: following them to the first repetition
@@ -336,13 +336,27 @@ fn endless(
     site: &Container,
     of: &Uninstantiated,
 ) -> Option<Arc<str>> {
-    let Container::Decl(k) = site else {
+    // One named through such an instance has no values either.
+    let named = match of {
+        Uninstantiated::Subprogram(k) | Uninstantiated::Package(Container::Decl(k)) => {
+            k.instance.as_ref()
+        }
+        Uninstantiated::Package(Container::Unit(_)) => None,
+    };
+    let declared = match site {
+        Container::Decl(k) => k.instance.as_ref(),
+        Container::Unit(_) => None,
+    };
+    for j in declared.into_iter().chain(named) {
+        let info = instance_info(db, project, j.container.clone());
+        if info.endless.is_some() {
+            return info.endless.clone();
+        }
+    }
+    let (Container::Decl(k), Some(j)) = (site, declared) else {
         return None;
     };
-    let outer = &k.instance.as_ref()?.container;
-    if let Some(found) = &instance_info(db, project, outer.clone()).endless {
-        return Some(found.clone());
-    }
+    let outer = &j.container;
     // A generic package is an instance declared elsewhere.
     if matches!(decl_kind(db, k), Some(DeclKind::InterfacePackage { .. })) {
         return None;
@@ -422,8 +436,8 @@ pub(crate) fn leads_to_query(
 }
 
 /// The package instances an instance of the package `package` holds: those
-/// its declaration and its body declare, but not those of a generic package
-/// declared there, each with its uninstantiated package.
+/// its declaration and its body declare, those of a generic package
+/// declared there included, each with its uninstantiated package.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn held_instances_query(
     db: &dyn Db,
@@ -449,34 +463,13 @@ pub(crate) fn held_instances_query(
             continue;
         }
         let table = table_query(db, file, ast, key);
-        let bodies = crate::resolve::package_bodies_in_query(db, project, file, ast, key);
-        let inside = |i: usize| table.key(DeclId(i as u32)).filter(|k| shape.inside(k));
-        let generic: Vec<Vec<crate::resolve::RegionSeg>> = tree
-            .decls
-            .iter()
-            .enumerate()
-            .filter(|(i, d)| {
-                matches!(d.kind, DeclKind::Package { generic: true })
-                    || bodies.generic.contains(&DeclId(*i as u32))
-            })
-            .filter_map(|(i, _)| inside(i))
-            .map(|k| {
-                let mut p = k.region.to_vec();
-                p.push(crate::resolve::RegionSeg::Decl(
-                    k.name.clone(),
-                    k.which.clone(),
-                ));
-                p
-            })
-            .collect();
         for (i, d) in tree.decls.iter().enumerate() {
             if d.kind != DeclKind::PackageInstance {
                 continue;
             }
-            let Some(k) = inside(i) else { continue };
-            if generic.iter().any(|g| k.region.starts_with(g)) {
+            let Some(k) = table.key(DeclId(i as u32)).filter(|k| shape.inside(k)) else {
                 continue;
-            }
+            };
             let types = ty::instance_types(db, project, Container::Decl(k.clone()));
             if let Some(Uninstantiated::Package(p)) = &types.of {
                 out.push((k.name.clone(), uninstantiated(p)));
