@@ -4,7 +4,7 @@
 -- through one whose signature tells two subprograms apart, and through one
 -- visible beside the subprogram itself. The instances are called like any
 -- other.
--- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
+-- RUN: downto elab --top work.top g.vhd t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(a)
 -- CHECK-NEXT: signal a1 : bit_vector(1 to 6)
 -- CHECK-NEXT: signal a2 : bit_vector(1 to 7)
@@ -13,6 +13,18 @@
 -- CHECK-NEXT: signal a5 : bit_vector(1 to 9)
 -- CHECK-NEXT: signal a6 : bit_vector(1 to 10)
 -- CHECK-NOT: error
+-- FILE: g.vhd
+package g is
+  generic (k : integer);
+  function f generic (n : integer) parameter (x : integer) return integer;
+  alias held is f [integer return integer];
+end package;
+package body g is
+  function f generic (n : integer) parameter (x : integer) return integer is
+  begin
+    return x + n + k;
+  end function;
+end package body;
 -- FILE: t.vhd
 package u is
   function f generic (n : integer) parameter (x : integer) return integer;
@@ -35,17 +47,6 @@ package body u is
   function two generic (n : integer) parameter (x : boolean) return integer is
   begin
     return n + 2;
-  end function;
-end package body;
-package g is
-  generic (k : integer);
-  function f generic (n : integer) parameter (x : integer) return integer;
-  alias held is f [integer return integer];
-end package;
-package body g is
-  function f generic (n : integer) parameter (x : integer) return integer is
-  begin
-    return x + n + k;
   end function;
 end package body;
 package i is new work.g generic map (k => 5);
