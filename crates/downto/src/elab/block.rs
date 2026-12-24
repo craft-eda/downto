@@ -813,6 +813,7 @@ fn process<'a>(
                 let mut part = PackagePart {
                     tree: &body.locals,
                     table: &table,
+                    bodies: package_bodies(cx.db, cx.project, arena),
                     statics: &statics,
                     generated: anew,
                     deferred: &mut deferred,
@@ -1200,12 +1201,19 @@ fn package_instance(
 struct PackagePart<'p> {
     tree: &'p ItemTree,
     table: &'p resolve::Table,
+    bodies: Arc<resolve::PackageBodies>,
     statics: &'p crate::eval::ArenaValues,
     /// Whether every declaration is elaborated for this block anew.
     generated: bool,
     /// The deferred constants of the packages declared so far.
     deferred: &'p mut Vec<DeclKey>,
     added: &'p mut Added,
+}
+
+/// The package bodies declared in `arena`.
+fn package_bodies(db: &dyn Db, project: Project, arena: Arena) -> Arc<resolve::PackageBodies> {
+    let (file, ast, key) = crate::infer::split(arena);
+    resolve::package_bodies_in_query(db, project, file, ast, key)
 }
 
 impl PackagePart<'_> {
@@ -1215,13 +1223,7 @@ impl PackagePart<'_> {
         let (tree, table) = (self.tree, self.table);
         let body = tree.decl(d).kind == DeclKind::PackageBody;
         // The body of a generic package is elaborated with each instance.
-        if body
-            && tree.region(tree.region_of_decl(d)).entries.iter().any(|e| {
-                matches!(e.kind, EntryKind::Decl(p)
-                    if tree.decl(p).kind == (DeclKind::Package { generic: true })
-                        && tree.decl(p).name == tree.decl(d).name)
-            })
-        {
+        if body && self.bodies.generic.contains(&d) {
             return;
         }
         for e in &tree.region(region).entries {
@@ -1469,6 +1471,7 @@ fn declarations(
             let mut part = PackagePart {
                 tree: &tree,
                 table: &table,
+                bodies: package_bodies(db, project, arena),
                 statics: &statics,
                 generated,
                 deferred: &mut deferred,

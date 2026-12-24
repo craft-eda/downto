@@ -2289,7 +2289,8 @@ pub fn package_bodies_query(db: &dyn Db, project: Project) -> Arc<FastMap<UnitSo
 
 /// The packages that the names of unit `unit` denote declarations of or
 /// select from, in any of its bodies; for a package, also those of its
-/// package body, which is elaborated with it (LRM 14.2).
+/// package body, which is elaborated with it (LRM 14.2). A package instance
+/// is one of them, since its actuals may name others (4.9).
 #[salsa::tracked(returns(clone))]
 pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> Arc<[UnitSource]> {
     let mut arenas = crate::eval::unit_arenas(db, unit);
@@ -2308,7 +2309,7 @@ pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> A
         if u != unit
             && matches!(
                 crate::resolve::unit_id(db, u).map(|i| i.kind),
-                Some(crate::index::UnitKind::Package)
+                Some(crate::index::UnitKind::Package | crate::index::UnitKind::PackageInstance)
             )
             && seen.insert(u)
         {
@@ -2320,7 +2321,22 @@ pub fn unit_packages_query(db: &dyn Db, project: Project, unit: UnitSource) -> A
         for x in &resolved.uses {
             match &x.res {
                 Res::Def(Def::Unit(u)) => add(*u),
-                Res::Def(Def::Decl(k)) => add(k.arena.unit()),
+                Res::Def(Def::Decl(k)) => {
+                    add(k.arena.unit());
+                    let mut through = k.instance.as_ref();
+                    while let Some(i) = through {
+                        through = match &i.container {
+                            crate::resolve::Container::Unit(u) => {
+                                add(*u);
+                                None
+                            }
+                            crate::resolve::Container::Decl(d) => {
+                                add(d.arena.unit());
+                                d.instance.as_ref()
+                            }
+                        };
+                    }
+                }
                 _ => {}
             }
         }
