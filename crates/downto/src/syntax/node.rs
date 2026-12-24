@@ -268,6 +268,14 @@ impl SyntaxNode {
     pub fn first_token_of(&self, kind: Kind) -> Option<SyntaxToken> {
         self.child_tokens().find(|t| t.kind() == kind)
     }
+    /// Whether a token of `kind` is a direct child of the node.
+    pub fn has_token(&self, kind: Kind) -> bool {
+        self.0
+            .green
+            .children()
+            .iter()
+            .any(|c| matches!(c, GreenElement::Token(t) if t.kind() == kind))
+    }
     /// Whether this subtree contains an error node or a missing marker.
     pub fn has_errors(&self) -> bool {
         self.preorder().any(|e| match e {

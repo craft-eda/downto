@@ -7,7 +7,7 @@
 //! a protected type body or nested package body also sees its declaration;
 //! a block configuration sees the block it configures, then the
 //! configuration.
-use super::data::{Held, exprs, items, stub, unit_kind};
+use super::data::{Held, exprs, items, stub};
 use super::table::{ItemDef, table};
 use super::{Arena, Pos, ScopeId};
 use crate::base::Name;
@@ -380,7 +380,9 @@ pub(crate) fn extended_unit(
 }
 
 /// The region of the protected type or package declaration that a
-/// protected type body or package body declared by `body` completes.
+/// protected type body or package body declared by `body` completes: the
+/// one of its name before it in its own region `parent`, or in the region
+/// that `parent` continues, at any depth of nesting (LRM 4.8, 12.1).
 fn counterpart(
     db: &dyn Db,
     project: Project,
@@ -415,15 +417,27 @@ fn counterpart(
     if let Some(s) = find(arena, parent, Pos::at(decl.ordinal, 0)) {
         return Some(s);
     }
-    // A body in a package body completes a declaration in the package.
-    if parent == ItemTree::ROOT
-        && let Arena::Unit(u) = arena
-        && unit_kind(db, u) == Some(UnitKind::PackageBody)
-        && let Some(p) = extended_unit(db, project, u, UnitKind::PackageBody)
-    {
-        return find(Arena::Unit(p), ItemTree::ROOT, Pos::END);
+    let region = tree.region(parent);
+    match (&region.owner, region.parent) {
+        // A nested package body continues its package.
+        (Owner::Decl(outer), Some(p))
+            if matches!(tree.decl(*outer).kind, DeclKind::PackageBody) =>
+        {
+            let s = counterpart(db, project, arena, p, *outer)?;
+            find(s.arena, s.region, Pos::END)
+        }
+        // A package body continues its package, and an architecture its
+        // entity: one declarative region. The body of a protected type
+        // that the entity declares is misplaced in an architecture, which
+        // is reported once at the declaration (DT0220), not again at the
+        // names of the declaration used in the body.
+        (Owner::Unit(kind @ (UnitKind::PackageBody | UnitKind::Architecture)), None) => {
+            let Arena::Unit(u) = arena else { return None };
+            let p = extended_unit(db, project, u, *kind)?;
+            find(Arena::Unit(p), ItemTree::ROOT, Pos::END)
+        }
+        _ => None,
     }
-    None
 }
 
 /// The frame of the block a block configuration configures, with the

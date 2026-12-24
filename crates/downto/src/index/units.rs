@@ -66,6 +66,10 @@ pub struct UnitStub {
     pub refs: Vec<Option<UnitRef>>,
     /// The architecture of a configuration's block configuration.
     pub config_arch: Option<Name>,
+    /// The names of the constants the text of the unit declares without a
+    /// value, in nested declarative parts and bodies too: the deferred
+    /// constants (LRM 6.4.2.2), and those that are errors.
+    pub deferred: Vec<Name>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Hash)]
@@ -154,16 +158,44 @@ pub(crate) fn context_nodes(unit: &LibraryUnit) -> Vec<SyntaxNode> {
 
 /// Entity aspects and direct entity or configuration instantiations.
 pub(crate) fn ref_nodes(unit: &SyntaxNode) -> Vec<SyntaxNode> {
-    unit.descendants()
-        .filter(|n| {
-            matches!(
-                n.kind(),
-                SyntaxKind::EntityAspect | SyntaxKind::InstantiatedUnit
-            ) && n
-                .first_significant_token()
-                .is_some_and(|t| matches!(t.kind(), Kind::Entity | Kind::Configuration))
-        })
-        .collect()
+    refs_and_deferred(unit).0
+}
+
+/// The nodes of [`ref_nodes`] and the names of the constants declared
+/// without a value, in source order. One walk finds both, as every file is
+/// walked here; it leaves out sequences of sequential statements, which
+/// hold neither, and the inside of constant declarations.
+fn refs_and_deferred(unit: &SyntaxNode) -> (Vec<SyntaxNode>, Vec<Name>) {
+    let (mut refs, mut deferred) = (Vec::new(), Vec::new());
+    let mut stack = vec![unit.clone()];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            SyntaxKind::SequentialStatements => continue,
+            SyntaxKind::ConstantDeclaration => {
+                if !n.has_token(Kind::Assign)
+                    && let Some(names) = ast::ConstantDeclaration::cast(n).and_then(|c| c.names())
+                {
+                    deferred.extend(
+                        names
+                            .names()
+                            .filter_map(|d| Some(Name::new(d.token()?.text()))),
+                    );
+                }
+                continue;
+            }
+            SyntaxKind::EntityAspect | SyntaxKind::InstantiatedUnit
+                if n.first_significant_token()
+                    .is_some_and(|t| matches!(t.kind(), Kind::Entity | Kind::Configuration)) =>
+            {
+                refs.push(n.clone());
+            }
+            _ => {}
+        }
+        let first = stack.len();
+        stack.extend(n.children());
+        stack[first..].reverse();
+    }
+    (refs, deferred)
 }
 
 /// The name and optional architecture nodes of a reference.
@@ -269,7 +301,8 @@ fn stub(map: &AstIdMap, ordinal: u32, unit: &LibraryUnit) -> Option<UnitStub> {
             }
         })
         .collect();
-    let refs = ref_nodes(unit.syntax())
+    let (refs, deferred) = refs_and_deferred(unit.syntax());
+    let refs = refs
         .iter()
         .map(|node| {
             let configuration = node.first_significant_token()?.kind() == Kind::Configuration;
@@ -290,11 +323,13 @@ fn stub(map: &AstIdMap, ordinal: u32, unit: &LibraryUnit) -> Option<UnitStub> {
         context,
         refs,
         config_arch: config_arch_node(unit).as_ref().and_then(simple_token_name),
+        deferred,
     })
 }
 
 /// The design units of one file. Offset-free, so edits that keep every
-/// unit's name, target, context and unit references backdate.
+/// unit's name, target, context and unit references, and the names of its
+/// constants without a value, backdate.
 #[salsa::tracked(returns(clone))]
 pub fn file_units(db: &dyn Db, file: SourceFile) -> Arc<FileUnits> {
     db.note_execution("file_units");
