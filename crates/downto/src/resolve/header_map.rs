@@ -1,11 +1,11 @@
-//! Generic maps of package and subprogram headers whose actuals need a generic of the
-//! same header before it has a value (LRM 6.5.7.2, 14.3.3).
+//! Generic maps of package and subprogram headers whose actuals need a
+//! generic of the same header before it has a value (LRM 6.5.7.2, 14.3.3).
 //!
 //! The generics of a package or subprogram are in scope in the generic map
-//! of its own header (LRM 4.2.1, 4.7, 12.2), so an actual there can name one of them. The
-//! associations are elaborated in the order of the generic clause, whatever
-//! order the map gives them in, and each gives its generic a value (LRM
-//! 14.3.3.1, 14.3.3.2). So an actual can read a generic declared before the
+//! of its own header (LRM 4.2.1, 4.7, 12.2), so an actual there can name
+//! one of them. The associations are elaborated in the order of the generic
+//! clause, whatever order the map gives them in, and each gives its generic
+//! a value (LRM 14.3.3.1, 14.3.3.2). So an actual can read a generic declared before the
 //! one it is associated with; one that reads the generic itself, or a later
 //! one, reads an object without a value, which is an error (LRM 14.4.1).
 //!
