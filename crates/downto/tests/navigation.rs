@@ -232,12 +232,18 @@ fn check(name: &str, files: &[(String, String, String)]) -> Counts {
                         (t, _) => assert_eq!(*t, want, "{what}"),
                     }
                     // An instance of a component also names the entity of
-                    // its default binding, which has the component's name.
+                    // its default binding, which has the component's name;
+                    // so does one that names the component by an alias,
+                    // whatever the alias is called.
                     if let [_, entity] = found[0].targets.as_slice() {
                         counts.defaults += 1;
-                        assert!(u.text.ends_with("@component"), "{what}");
                         let text = session.describe_target(entity, "");
-                        assert!(text.ends_with(&format!(".{}@entity", u.name.as_str())), "{what}: {text}");
+                        if u.text.ends_with("@alias") {
+                            assert!(text.ends_with("@entity"), "{what}: {text}");
+                        } else {
+                            assert!(u.text.ends_with("@component"), "{what}");
+                            assert!(text.ends_with(&format!(".{}@entity", u.name.as_str())), "{what}: {text}");
+                        }
                     } else {
                         assert_eq!(found[0].targets.len(), 1, "{what}");
                     }

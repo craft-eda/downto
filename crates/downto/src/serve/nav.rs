@@ -341,6 +341,14 @@ impl Server {
             self.marks.insert(id, old.clone());
             return;
         }
+        // An edit that moves the names of a file, but changes none of what
+        // they denote, leaves the index as it is.
+        if let (Some(old), Some(new)) = (&old, &new)
+            && targets(old).eq(targets(new))
+        {
+            self.marks.insert(id, new.clone());
+            return;
+        }
         if let Some(old) = old {
             for t in targets(&old) {
                 if let Some(set) = self.refs.get_mut(t) {

@@ -1,9 +1,9 @@
--- An alias of a slice has the type of the sliced array; the bounds come
--- from the discrete range and are not evaluated.
+-- An alias of a slice has the type of the sliced array and the bounds of
+-- the discrete range (LRM 6.6.2 c, 8.5), shown as written.
 -- RUN: downto types t.vhd | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT: constant work.p.word : std.standard.bit_vector(15 downto 0)
--- CHECK-NEXT: alias work.p.lo : object std.standard.bit_vector
+-- CHECK-NEXT: alias work.p.lo : object std.standard.bit_vector(7 downto 0)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is
