@@ -400,7 +400,7 @@ impl<'a> Render<'a> {
                     }) = c
                         && element.is_none()
                     {
-                        element = Some(shape(&e));
+                        element = Some(shape(e));
                     }
                 },
             );
