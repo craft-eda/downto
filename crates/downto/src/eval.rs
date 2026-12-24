@@ -55,8 +55,8 @@ pub(crate) use env::{
     waits_for_object,
 };
 pub(crate) use instance::{
-    Nested, elaborated_instance, held_instances_query, instance_info_query, instance_issues,
-    instance_values_query, leads_to_query, same_ty,
+    Nested, elaborated_instance, generic_depths_query, held_instances_query, instance_info_query,
+    instance_issues, instance_values_query, leads_to_query, same_ty,
 };
 pub(crate) use instances::{library_instance_query, library_instances_query};
 pub(crate) use packages::PackageActual;

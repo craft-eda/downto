@@ -19,7 +19,9 @@
 //! instead ([`place`]).
 use super::direct::{Cx, Ev, Own, Slot};
 use super::env::{Env, needs_elaboration, waits_for_object};
-use super::instance::{InstanceInfo, closed, instance_info, instance_values, subprogram_site};
+use super::instance::{
+    InNested, InstanceInfo, closed, instance_info, instance_values, subprogram_site,
+};
 use super::{ArenaValues, Const, DeclVal, Loc, Stop, Why};
 use crate::db::{Db, Project};
 use crate::hir::{Actual as HirActual, DeclData, DeclId, DeclKind, ExprId};
@@ -465,9 +467,12 @@ impl Ev<'_> {
     ) -> Vec<(Container, Arc<ElabPackage>)> {
         let mut at = Ev::lazy(self.db, self.project, arena);
         let tree = at.root_cx.tree();
+        let nested = InNested::of(self.db, self.project, arena);
         let sites: Vec<Container> = (0..tree.decls.len())
             .map(|i| DeclId(i as u32))
-            .filter(|&d| tree.decl(d).kind == DeclKind::PackageInstance)
+            .filter(|&d| {
+                tree.decl(d).kind == DeclKind::PackageInstance && !nested.has(d.0 as usize)
+            })
             .filter_map(|d| at.root_cx.table_key(d).map(Container::Decl))
             .collect();
         // Its constants and subtypes that need no parameter or variable.
@@ -592,8 +597,10 @@ impl Ev<'_> {
                 let values = instance_values(self.db, self.project, site.clone(), a);
                 let (file, ast, key) = crate::infer::split(a);
                 let table = crate::resolve::table_query(self.db, file, ast, key);
+                let nested = InNested::new(self.db, self.project, a, shape);
                 values.decls.iter().enumerate().any(|(i, v)| {
                     waits(v)
+                        && !nested.has(i)
                         && !matches!(v, DeclVal::Deferred(_))
                         && table.key(DeclId(i as u32)).is_some_and(|k| shape.inside(k))
                 })
@@ -784,6 +791,7 @@ fn instance_part(
     let keys: Vec<Option<DeclKey>> = (0..n)
         .map(|i| cx.table_key(DeclId(i as u32)).filter(|k| shape.inside(k)))
         .collect();
+    let nested = InNested::new(db, project, arena, shape);
     let mut todo = vec![false; n];
     let slots = (0..n)
         .map(|i| {
@@ -795,8 +803,10 @@ fn instance_part(
             let v = statics.decls.get(i).cloned().unwrap_or_default();
             let inside = keys[i].is_some();
             // What lies outside the package is evaluated when it is read.
-            if waits(&v) || !inside && matches!(v, DeclVal::None) {
-                todo[i] = inside;
+            // So is a declaration of a generic package declared in it.
+            let apart = !inside || nested.has(i);
+            if waits(&v) || apart && matches!(v, DeclVal::None) {
+                todo[i] = !apart;
                 Slot::Todo
             } else {
                 Slot::Done(v)
@@ -824,6 +834,9 @@ fn instance_part(
     let mut parts = Vec::new();
     for i in 0..n {
         let Some(k) = &keys[i] else { continue };
+        if nested.has(i) {
+            continue;
+        }
         let d = DeclId(i as u32);
         if ev.root_cx.tree().decl(d).kind == DeclKind::PackageInstance {
             // Elaborated with it, where it is declared (LRM 14.4.2.9): its

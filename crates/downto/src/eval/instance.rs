@@ -41,7 +41,7 @@ use super::{ArenaValues, Const, DeclVal, Issue, Loc, Stop, Why, arena_values, ne
 use crate::base::FastMap;
 use crate::db::{Db, Project};
 use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, SubprogramForm};
-use crate::resolve::{Arena, Container, DeclKey, Def, Instance, Res, table_query};
+use crate::resolve::{Arena, Container, DeclKey, Def, Instance, RegionSeg, Res, table_query};
 use crate::ty::{
     self, Overload, Shape, Ty, Uninstantiated, association, decl_kind, generic_map, shape,
 };
@@ -437,8 +437,9 @@ pub(crate) fn leads_to_query(
 }
 
 /// The package instances an instance of the package `package` holds: those
-/// its declaration and its body declare, those of a generic package
-/// declared there included, each with its uninstantiated package.
+/// its declaration and its body declare, each with its uninstantiated
+/// package. Those of a generic package declared there are held by its
+/// instances only.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn held_instances_query(
     db: &dyn Db,
@@ -464,8 +465,9 @@ pub(crate) fn held_instances_query(
             continue;
         }
         let table = table_query(db, file, ast, key);
+        let nested = InNested::new(db, project, arena, &shape);
         for (i, d) in tree.decls.iter().enumerate() {
-            if d.kind != DeclKind::PackageInstance {
+            if d.kind != DeclKind::PackageInstance || nested.has(i) {
                 continue;
             }
             let Some(k) = table.key(DeclId(i as u32)).filter(|k| shape.inside(k)) else {
@@ -478,6 +480,88 @@ pub(crate) fn held_instances_query(
         }
     }
     Arc::from(out)
+}
+
+/// The declarations of an arena that belong to a generic package declared
+/// in the package of an instance. The elaboration of the instance only makes
+/// the name of that package available: its declarations are elaborated with
+/// its own instances (LRM 14.4.2.9).
+pub(super) struct InNested {
+    depths: Arc<[u32]>,
+    own: u32,
+}
+
+impl InNested {
+    pub(super) fn new(db: &dyn Db, project: Project, arena: Arena, shape: &Shape) -> Self {
+        // The body of a package of a declarative part has a region of its
+        // own, which may be in the arena of the declaration.
+        let own = shape.prefix.len();
+        let own = shape.below.as_ref().map_or(own, |b| own.max(b.len()));
+        Self {
+            own: own as u32,
+            ..Self::of(db, project, arena)
+        }
+    }
+
+    /// Those of any generic package declared in `arena`.
+    pub(super) fn of(db: &dyn Db, project: Project, arena: Arena) -> Self {
+        let (file, ast, key) = crate::infer::split(arena);
+        Self {
+            depths: generic_depths_query(db, project, file, ast, key),
+            own: 0,
+        }
+    }
+
+    pub(super) fn has(&self, i: usize) -> bool {
+        self.depths.get(i).is_some_and(|&d| d > self.own)
+    }
+}
+
+/// Per declaration of an arena, the length of the region path of the
+/// innermost generic package declared there whose declaration or body holds
+/// it, or 0; empty without such packages.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn generic_depths_query(
+    db: &dyn Db,
+    project: Project,
+    file: crate::db::SourceFile,
+    ast: crate::index::FileAstId,
+    key: Option<crate::hir::BodyKey>,
+) -> Arc<[u32]> {
+    let arena = crate::infer::join(file, ast, key);
+    let tree = match arena {
+        Arena::Unit(u) => hir::item_tree(db, u),
+        Arena::Body(b) => Arc::new(hir::body(db, b).locals.clone()),
+    };
+    // The body of one may be in the unit of the body around the package.
+    let bodies = crate::resolve::package_bodies_in_query(db, project, file, ast, key);
+    let generic = |i: usize| {
+        matches!(tree.decls[i].kind, DeclKind::Package { generic: true })
+            || bodies.generic.contains(&DeclId(i as u32))
+    };
+    if !(0..tree.decls.len()).any(generic) {
+        return Arc::from([]);
+    }
+    let table = table_query(db, file, ast, key);
+    let key = |i: usize| table.key(DeclId(i as u32));
+    let paths: crate::base::FastSet<Vec<RegionSeg>> = (0..tree.decls.len())
+        .filter(|&i| generic(i))
+        .filter_map(key)
+        .map(|k| {
+            let mut path = k.region.to_vec();
+            path.push(RegionSeg::Decl(k.name.clone(), k.which.clone()));
+            path
+        })
+        .collect();
+    (0..tree.decls.len())
+        .map(|i| {
+            let region = key(i).map_or(&[][..], |k| &k.region[..]);
+            (1..=region.len())
+                .rev()
+                .find(|&n| paths.contains(&region[..n]))
+                .unwrap_or(0) as u32
+        })
+        .collect()
 }
 
 /// The evaluator of the actuals of an instantiation written in `arena`.
@@ -609,6 +693,7 @@ fn values_with(
     let mut slots = Vec::with_capacity(n);
     let mut todo = Vec::new();
     let mut outside = vec![false; n];
+    let nested = InNested::new(db, project, arena, shape);
     for (i, outside) in outside.iter_mut().enumerate() {
         let d = DeclId(i as u32);
         let given = (arena == shape.spec)
@@ -624,14 +709,16 @@ fn values_with(
                 let v = b.decls.get(i).cloned().unwrap_or_default();
                 if inside && needs_instance(&v) {
                     slots.push(Slot::Todo);
-                    todo.push(d);
+                    if !nested.has(i) {
+                        todo.push(d);
+                    }
                 } else {
                     slots.push(Slot::Done(v));
                 }
             }
             None => {
                 slots.push(Slot::Todo);
-                if inside {
+                if inside && !nested.has(i) {
                     todo.push(d);
                 }
                 *outside = !inside;
@@ -662,7 +749,9 @@ fn values_with(
     if elaborated && arena == shape.spec {
         for i in 0..n {
             let d = DeclId(i as u32);
-            if ev.root_cx.tree().decl(d).kind != crate::hir::DeclKind::PackageInstance {
+            if nested.has(i)
+                || ev.root_cx.tree().decl(d).kind != crate::hir::DeclKind::PackageInstance
+            {
                 continue;
             }
             if let Some(k) = ev.root_cx.table_key(d) {
