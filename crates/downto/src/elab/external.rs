@@ -2681,7 +2681,11 @@ pub(super) fn library_blocks(
                     );
                 }
                 Some(crate::eval::Part::Running) if part != top.part.unit => {
-                    let now = progress(&library, done.len());
+                    // A need given up is progress before the read that
+                    // finds it so.
+                    let now = progress(&library, done.len())
+                        + stack.iter().map(|f| f.give_up.len()).sum::<usize>();
+                    let Some(top) = stack.last() else { break };
                     debug_assert!(
                         last_cycle.as_ref() != Some(&(top.part.unit, need.clone(), now)),
                         "library parts wait for each other without progress"

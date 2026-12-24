@@ -984,11 +984,20 @@ pub(crate) type LibMap = std::sync::Arc<LibElaborated>;
 pub(crate) struct LibElaborated {
     decls: FastMap<DeclKey, DeclVal>,
     pub(crate) instances: super::instances::LibraryInstances,
+    /// Another with the same values, as comparing the two found, so that
+    /// the headers of a walk after an edit are compared with those before it
+    /// at the cost of one comparison of the values.
+    same: std::sync::OnceLock<std::sync::Weak<LibElaborated>>,
 }
 
 impl LibElaborated {
     fn get(&self, key: &DeclKey) -> Option<&DeclVal> {
         self.decls.get(key)
+    }
+
+    fn same(&self, other: &LibMap) -> bool {
+        let other = std::sync::Arc::as_ptr(other);
+        self.same.get().is_some_and(|m| m.as_ptr() == other)
     }
 }
 
@@ -1029,9 +1038,16 @@ impl LibValues {
         });
         let instances = super::instances::library_instances(db, project, Some(values));
         Self {
-            map: std::sync::Arc::new(LibElaborated { decls, instances }),
+            hash: {
+                instances.hash_packages(&mut h);
+                h.finish()
+            },
+            map: std::sync::Arc::new(LibElaborated {
+                decls,
+                instances,
+                ..LibElaborated::default()
+            }),
             list: list.into(),
-            hash: h.finish(),
         }
     }
 
@@ -1059,8 +1075,20 @@ impl LibValues {
 
 impl PartialEq for LibValues {
     fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.list, &other.list)
-            || (self.hash == other.hash && self.list == other.list)
+        // The map holds the values of `list` and, computed from them and
+        // from the text, those of the library package instances, which an
+        // edit of an instance changes while `list` stays.
+        let (a, b) = (&self.map, &other.map);
+        if std::sync::Arc::ptr_eq(a, b) || a.same(b) || b.same(a) {
+            return true;
+        }
+        let equal = self.hash == other.hash
+            && self.list == other.list
+            && a.instances.packages == b.instances.packages;
+        if equal {
+            let _ = a.same.set(std::sync::Arc::downgrade(b));
+        }
+        equal
     }
 }
 

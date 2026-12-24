@@ -373,6 +373,16 @@ pub(crate) struct LibraryInstances {
     pub(crate) issues: Vec<(Arena, Issue)>,
 }
 
+impl LibraryInstances {
+    /// Hash the instances in `state`, whatever the order of the map.
+    pub(super) fn hash_packages(&self, state: &mut impl std::hash::Hasher) {
+        use std::hash::{BuildHasher, Hash};
+        let one = std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default();
+        let all = (self.packages.iter()).fold(0u64, |h, p| h.wrapping_add(one.hash_one(p)));
+        all.hash(state);
+    }
+}
+
 /// Every library package instance of the project outside the bundled
 /// libraries, elaborated with the values static evaluation gives library
 /// packages.
