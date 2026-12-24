@@ -23,10 +23,13 @@
 use super::direct::Ev;
 use super::env::{Contexts, Env, LibMap, Library};
 use super::packages::ElabPackage;
-use super::{Issue, instance::instance_info};
+use super::{
+    Issue,
+    instance::{InNested, instance_info},
+};
 use crate::base::{FastMap, FastSet};
 use crate::db::{Db, Project};
-use crate::hir::{DeclId, DeclKind, Owner};
+use crate::hir::{DeclId, DeclKind};
 use crate::index::{UnitKind, UnitSource};
 use crate::resolve::{Arena, Container, DeclKey};
 use std::cell::RefCell;
@@ -325,7 +328,11 @@ impl Instances {
                     }
                     let arena = arena_of(&s);
                     let info = instance_info(db, project, s.clone());
-                    todo.push(Step::Leave(s));
+                    // One declared in an uninstantiated package is
+                    // elaborated with the instances of that package.
+                    if !in_uninstantiated(db, project, &s) {
+                        todo.push(Step::Leave(s));
+                    }
                     todo.push(Step::Arena(arena));
                     if let Some(shape) = &info.shape {
                         todo.push(Step::Arena(shape.spec));
@@ -505,6 +512,20 @@ fn library_sites(db: &dyn Db, project: Project) -> Vec<Container> {
     out
 }
 
+/// Whether the instance `site` is declared in an uninstantiated package and
+/// seen through no instance of it.
+fn in_uninstantiated(db: &dyn Db, project: Project, site: &Container) -> bool {
+    let Container::Decl(k) = site else {
+        return false;
+    };
+    let (file, ast, key) = crate::infer::split(k.arena);
+    k.instance.is_none()
+        && (super::packages::generic_unit(db, project, k.arena.unit())
+            || crate::resolve::table_query(db, file, ast, key)
+                .find(k)
+                .is_some_and(|d| InNested::of(db, project, k.arena).has(d.0 as usize)))
+}
+
 /// The package instances declared in the package or package body `u`, but
 /// not in an uninstantiated package.
 fn declared_sites(db: &dyn Db, project: Project, u: UnitSource, out: &mut Vec<Container>) {
@@ -519,26 +540,12 @@ fn declared_sites(db: &dyn Db, project: Project, u: UnitSource, out: &mut Vec<Co
     }
     let (file, ast, key) = crate::infer::split(Arena::Unit(u));
     let table = crate::resolve::table_query(db, file, ast, key);
-    let local = crate::resolve::package_bodies_in_query(db, project, file, ast, key);
+    let nested = InNested::of(db, project, Arena::Unit(u));
     for (i, d) in tree.decls.iter().enumerate() {
-        if d.kind != DeclKind::PackageInstance {
+        if d.kind != DeclKind::PackageInstance || nested.has(i) {
             continue;
         }
-        let id = DeclId(i as u32);
-        let mut r = Some(tree.region_of_decl(id));
-        let mut generic = false;
-        while let Some(at) = r {
-            let region = tree.region(at);
-            if let Owner::Decl(o) = region.owner {
-                generic |= match tree.decl(o).kind {
-                    DeclKind::Package { generic } => generic,
-                    DeclKind::PackageBody => local.generic.contains(&o),
-                    _ => false,
-                };
-            }
-            r = region.parent;
-        }
-        if !generic && let Some(k) = table.key(id) {
+        if let Some(k) = table.key(DeclId(i as u32)) {
             out.push(Container::Decl(k.clone()));
         }
     }
