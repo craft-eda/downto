@@ -92,8 +92,18 @@ pub fn subprogram_body_query(db: &dyn Db, project: Project, key: DeclKey) -> Opt
     {
         arenas.push(Arena::Unit(body));
     }
+    // One declared in a package body of a declarative part alone is listed
+    // where the package declares its others.
+    let region = {
+        let (file, ast, k) = split(key.arena);
+        let table = crate::resolve::table_query(db, file, ast, k);
+        match table.find(&key) {
+            Some(d) => spec_region(&arena_tree(db, key.arena), &table, d, &key.region),
+            None => key.region.clone(),
+        }
+    };
     let wanted = (
-        key.region.clone(),
+        region,
         key.name.clone(),
         key.which.profile.clone(),
     );

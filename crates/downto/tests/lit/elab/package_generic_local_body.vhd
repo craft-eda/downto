@@ -1,7 +1,7 @@
 -- An instance of a generic package that is itself declared in a declarative
 -- part has a body, elaborated right after the declaration of the instance
 -- (LRM 4.8, 4.9, 14.4.2.9): with w = 4, k = 8, h = 8 + 9 = 17 and n = 9 * 3 =
--- 27. It reads the block, whose generic is v = 3, and is elaborated for each
+-- 27. A function declared only in the body gives m = 8 + 3 = 11. It reads the block, whose generic is v = 3, and is elaborated for each
 -- block of a generate statement and with a process.
 -- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(a)
@@ -9,6 +9,7 @@
 -- CHECK-NEXT:   constant c1 : natural = 8
 -- CHECK-NEXT:   constant c2 : natural = 17
 -- CHECK-NEXT:   constant c3 : natural = 27
+-- CHECK-NEXT:   constant c4 : natural = 11
 -- CHECK-NEXT:   constant d1 : natural = 6
 -- CHECK-NEXT:   constant d2 : natural = 13
 -- CHECK-NEXT:   constant d3 : natural = 21
@@ -31,6 +32,7 @@ architecture a of top is
   package g is
     generic (w : natural);
     constant k : natural;
+    constant m : natural;
     function h return natural;
     package nest is
       constant n : natural;
@@ -39,6 +41,11 @@ architecture a of top is
   package body g is
     constant k : natural := w * 2;
     constant i : natural := k + 1;
+    function plus(x : natural) return natural is
+    begin
+      return x + v;
+    end function;
+    constant m : natural := plus(k);
     function h return natural is
     begin
       return k + i;
@@ -52,6 +59,7 @@ architecture a of top is
   constant c1 : natural := q.k;
   constant c2 : natural := q.h;
   constant c3 : natural := q.nest.n;
+  constant c4 : natural := q.m;
   constant d1 : natural := r.k;
   constant d2 : natural := r.h;
   constant d3 : natural := r.nest.n;
