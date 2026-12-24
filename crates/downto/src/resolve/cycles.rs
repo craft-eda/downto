@@ -436,21 +436,43 @@ pub fn named_packages_query(
     let ex = exprs(db, Arena::Unit(unit));
     let mut todo: Vec<(ExprId, Option<Place>)> = Vec::new();
     let unit_exprs = crate::hir::decl_exprs(db, unit);
-    match unit_exprs.regions.first() {
-        Some(RegionData::Instance {
-            generic_map: Some(m),
-            ..
-        })
-        | Some(RegionData::GenericMap(m)) => {
-            let mut roots = Vec::new();
-            actuals(m, &mut roots);
-            todo.extend(roots.into_iter().map(|x| (x, None)));
-        }
-        _ => {}
+    if let Some(RegionData::Instance {
+        generic_map: Some(m),
+        ..
+    }) = unit_exprs.regions.first()
+    {
+        let mut roots = Vec::new();
+        actuals(m, &mut roots);
+        todo.extend(roots.into_iter().map(|x| (x, None)));
+    }
+    // The generic map of a package header is resolved in the package, just
+    // after its generic list (LRM 4.7, 12.2, 12.4): for the unit's own
+    // header here, for a nested package's below.
+    if let Some(RegionData::GenericMap(m)) = unit_exprs.regions.first() {
+        let at =
+            super::walk::generic_list_ordinal(tree, crate::hir::ItemTree::ROOT).map(|o| (0, o));
+        let mut roots = Vec::new();
+        actuals(m, &mut roots);
+        todo.extend(roots.into_iter().map(|x| (x, at)));
     }
     for (i, at) in place_of.iter().enumerate() {
+        let data = ex.decl(crate::hir::DeclId(i as u32));
+        if let DeclData::Package {
+            uninstantiated: None,
+            generic_map: Some(m),
+        } = data
+            && let Some(r) = tree.decls[i].region
+        {
+            let header = super::walk::generic_list_ordinal(tree, r)
+                .map(|o| (r.0 as usize, o))
+                .or(*at);
+            let mut roots = Vec::new();
+            actuals(m, &mut roots);
+            todo.extend(roots.into_iter().map(|x| (x, header)));
+            continue;
+        }
         let mut roots = Vec::new();
-        decl_roots(ex.decl(crate::hir::DeclId(i as u32)), &mut roots);
+        decl_roots(data, &mut roots);
         todo.extend(roots.into_iter().map(|x| (x, *at)));
     }
     while let Some((x, at)) = todo.pop() {
@@ -494,11 +516,11 @@ pub fn named_packages_query(
         _ => None,
     };
     // Whether a use clause at `from` is in effect at `to`. A path without
-    // a place is in the unit's header: the target and generic map of an
-    // instance, or the generic map of a package. Name resolution reads the
-    // use clauses of the root region there, those of a package's declarative
-    // part included, and none of a nested region; the relation reads the
-    // same, as it must see every unit resolution can look into.
+    // a place is in the header of a package instance unit: its target and
+    // generic map, where the use clauses of its context clause, all in the
+    // root region, are in effect. A package header's generic map has the
+    // place just after its generic list, where only the clauses before it
+    // are (LRM 12.4).
     let in_effect = |from: Option<Place>, to: Option<Place>| match (from, to) {
         (None, _) => true,
         (Some(from), None) => from.0 == 0,

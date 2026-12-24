@@ -504,8 +504,8 @@ impl Engine<'_> {
             return;
         }
         let (scope, pos) = self.place;
-        let defs =
-            crate::resolve::resolve_name_query(self.db, self.project, scope, pos, n).candidates();
+        let defs = crate::resolve::resolve_name_query(self.db, self.project, scope, pos, n.clone())
+            .candidates();
         let overloadable = |d: &Def, e: &mut Self| match d {
             Def::Implicit(_) => true,
             Def::Decl(k) => matches!(
@@ -535,6 +535,17 @@ impl Engine<'_> {
         };
         if let Res::Def(Def::Decl(k)) = &res {
             self.out.choices.push((x, k.clone()));
+            // A deferred constant named here before its full declaration
+            // (LRM 4.8), which name resolution left to typing.
+            if let Some((code, message)) =
+                crate::resolve::choice_issue(self.db, self.project, x, k, self.place, &n)
+            {
+                if strict::row(code).is_some() {
+                    self.deviation(code, x, message);
+                } else {
+                    self.issue_with(code, x, message, vec![(k.clone(), "deferred here")]);
+                }
+            }
         }
         self.res.insert(x, res);
     }
