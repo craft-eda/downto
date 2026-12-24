@@ -164,6 +164,8 @@ impl Default for Database {
                 .ingredient::<resolve::named_packages_query>()
                 .ingredient::<resolve::naming_cycles_query>()
                 .ingredient::<resolve::cycle_peers_query>()
+                .ingredient::<resolve::instantiated_packages_query>()
+                .ingredient::<resolve::instance_holds_query>()
                 .ingredient::<resolve::resolve_unit_query>()
                 .ingredient::<resolve::resolve_body_query>()
                 .ingredient::<resolve::alias_attribute_specs_query>()

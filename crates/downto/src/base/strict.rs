@@ -81,6 +81,9 @@ pub const ALIAS_NONSTATIC_OBJECT: &str = "DT0914";
 /// prefix of an attribute name or an entity designator of an attribute
 /// specification.
 pub const DEFERRED_EARLY_ACCEPTED: &str = "DT0915";
+/// A package instantiation inside an uninstantiated package or its body
+/// whose instance holds an instance of that package again.
+pub const MUTUAL_INSTANCES: &str = "DT0916";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -178,6 +181,12 @@ pub const TABLE: &[Deviation] = &[
         code: DEFERRED_EARLY_ACCEPTED,
         name: "deferred-constant-named-early",
         clause: "4.8, 7.2",
+        default: None,
+    },
+    Deviation {
+        code: MUTUAL_INSTANCES,
+        name: "packages-instantiating-each-other",
+        clause: "4.9",
         default: None,
     },
 ];
