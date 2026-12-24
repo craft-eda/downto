@@ -8,10 +8,10 @@
 -- diag_attribute_specification_alias_elsewhere.vhd has the objects.
 -- RUN: not downto types t.vhd 2>&1 | FileCheck %s
 -- CHECK: t.vhd:392..395: error[DT0331]: attribute att of type t, which alias at denotes, must be specified in the declarative part that declares it
--- CHECK: t.vhd:427..430: error[DT0331]: attribute att of subtype st, which alias ast denotes, must be specified in the declarative part that declares it
--- CHECK: t.vhd:466..469: error[DT0331]: attribute att of component c, which alias ac denotes, must be specified in the declarative part that declares it
--- CHECK: t.vhd:506..509: error[DT0331]: attribute att of procedure p, which alias ap denotes, must be specified in the declarative part that declares it
--- CHECK: t.vhd:546..549: error[DT0331]: attribute att of literal a, which alias al denotes, must be specified in the declarative part that declares it
+-- CHECK-NEXT: t.vhd:427..430: error[DT0331]: attribute att of subtype st, which alias ast denotes, must be specified in the declarative part that declares it
+-- CHECK-NEXT: t.vhd:466..469: error[DT0331]: attribute att of component c, which alias ac denotes, must be specified in the declarative part that declares it
+-- CHECK-NEXT: t.vhd:506..509: error[DT0331]: attribute att of procedure p, which alias ap denotes, must be specified in the declarative part that declares it
+-- CHECK-NEXT: t.vhd:546..549: error[DT0331]: attribute att of literal a, which alias al denotes, must be specified in the declarative part that declares it
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package pk is

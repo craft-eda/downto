@@ -5,10 +5,10 @@
 -- after it parses, and is checked.
 -- RUN: not downto bind t.vhd 2>&1 | FileCheck %s
 -- CHECK: t.vhd:36..36: error[DT0101]: expected ';'
--- CHECK: t.vhd:53..55: error[DT0220]: deferred constant p2 has no full declaration
--- CHECK: t.vhd:185..185: error[DT0101]: expected ';'
--- CHECK: t.vhd:202..203: error[DT0223]: constant r has no value; only a package declaration can declare a deferred constant (LRM 6.4.2.2)
--- CHECK: t.vhd:248..248: error[DT0101]: expected an expression
+-- CHECK-NEXT: t.vhd:53..55: error[DT0220]: deferred constant p2 has no full declaration
+-- CHECK-NEXT: t.vhd:185..185: error[DT0101]: expected ';'
+-- CHECK-NEXT: t.vhd:202..203: error[DT0223]: constant r has no value; only a package declaration can declare a deferred constant (LRM 6.4.2.2)
+-- CHECK-NEXT: t.vhd:248..248: error[DT0101]: expected an expression
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package p is

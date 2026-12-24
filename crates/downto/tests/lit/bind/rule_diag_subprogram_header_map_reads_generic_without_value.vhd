@@ -4,7 +4,9 @@
 -- a value (LRM 14.3.3.2, 14.4.1).
 -- RUN: not downto bind t.vhd 2>&1 | FileCheck %s
 -- CHECK: t.vhd:137..138: error[DT0224]: generic n is associated with a value read from n itself, which has none yet (LRM 14.3.3.2, 14.4.1)
--- CHECK: t.vhd:303..304: error[DT0224]: generic m is read here for the association of k, which is elaborated before that of m, so it has no value yet (LRM 14.3.3.1, 14.4.1)
+-- CHECK-NEXT: t.vhd:102..103: note: declared here
+-- CHECK-NEXT: t.vhd:303..304: error[DT0224]: generic m is read here for the association of k, which is elaborated before that of m, so it has no value yet (LRM 14.3.3.1, 14.4.1)
+-- CHECK-NEXT: t.vhd:268..269: note: declared here
 -- CHECK-NOT: error
 -- FILE: t.vhd
 entity e is

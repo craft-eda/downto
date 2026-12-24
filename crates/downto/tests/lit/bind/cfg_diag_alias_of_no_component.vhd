@@ -4,11 +4,11 @@
 -- an instance of the component the alias denotes (LRM 7.3.1).
 -- RUN: not downto bind t.vhd 2>&1 | FileCheck %s
 -- CHECK: t.vhd:346..353: error[DT0206]: missing is not declared
--- CHECK: t.vhd:361..363: error[DT0218]: u1 is an instance of component c1, not of component c2
--- CHECK: t.vhd:448..450: error[DT0218]: sa denotes alias sa, not a component
--- CHECK: t.vhd:513..515: error[DT0218]: sa denotes alias sa, not a component or a procedure
--- CHECK: t.vhd:534..536: error[DT0218]: se denotes alias se, not a component
--- CHECK: t.vhd:555..557: error[DT0218]: en denotes alias en, not a component
+-- CHECK-NEXT: t.vhd:361..363: error[DT0218]: u1 is an instance of component c1, not of component c2
+-- CHECK-NEXT: t.vhd:448..450: error[DT0218]: sa denotes alias sa, not a component
+-- CHECK-NEXT: t.vhd:513..515: error[DT0218]: sa denotes alias sa, not a component or a procedure
+-- CHECK-NEXT: t.vhd:534..536: error[DT0218]: se denotes alias se, not a component
+-- CHECK-NEXT: t.vhd:555..557: error[DT0218]: en denotes alias en, not a component
 -- CHECK-NOT: error
 -- FILE: t.vhd
 entity leaf is

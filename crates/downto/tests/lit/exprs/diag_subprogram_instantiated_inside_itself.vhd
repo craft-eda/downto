@@ -5,7 +5,7 @@
 -- twin.
 -- RUN: not downto exprs --unit work.u t.vhd 2>&1 | FileCheck %s
 -- CHECK: t.vhd:143..144: error[DT0354]: f is instantiated inside itself: in the instance its name denotes the instance, not an uninstantiated subprogram (LRM 4.4)
--- CHECK: t.vhd:295..296: error[DT0354]: p is instantiated inside itself: in the instance its name denotes the instance, not an uninstantiated subprogram (LRM 4.4)
+-- CHECK-NEXT: t.vhd:295..296: error[DT0354]: p is instantiated inside itself: in the instance its name denotes the instance, not an uninstantiated subprogram (LRM 4.4)
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package u is

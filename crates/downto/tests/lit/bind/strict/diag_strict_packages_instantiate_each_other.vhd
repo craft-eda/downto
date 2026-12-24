@@ -5,8 +5,8 @@
 -- one through an alias included; package d is on no cycle.
 -- RUN: not downto bind --strict t.vhd 2>&1 | FileCheck %s
 -- CHECK: t.vhd:195..196: error[DT0916]: package work.b is instantiated inside package work.a, and its instances hold instances of package work.a in turn, so no package is equivalent to this instance (LRM 4.9)
--- CHECK: t.vhd:298..299: error[DT0916]: package work.c is instantiated inside package work.b, and its instances hold instances of package work.b in turn, so no package is equivalent to this instance (LRM 4.9)
--- CHECK: t.vhd:423..424: error[DT0916]: package work.a is instantiated inside package work.c, and its instances hold instances of package work.c in turn, so no package is equivalent to this instance (LRM 4.9)
+-- CHECK-NEXT: t.vhd:298..299: error[DT0916]: package work.c is instantiated inside package work.b, and its instances hold instances of package work.b in turn, so no package is equivalent to this instance (LRM 4.9)
+-- CHECK-NEXT: t.vhd:423..424: error[DT0916]: package work.a is instantiated inside package work.c, and its instances hold instances of package work.c in turn, so no package is equivalent to this instance (LRM 4.9)
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package a is

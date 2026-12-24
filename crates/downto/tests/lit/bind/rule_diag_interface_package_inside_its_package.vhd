@@ -4,8 +4,8 @@
 -- an uninstantiated one (LRM 6.5.5).
 -- RUN: not downto bind t.vhd 2>&1 | FileCheck %s
 -- CHECK: t.vhd:140..141: error[DT0218]: an interface package inside package work.g names that package: in an instance its name denotes the instance, not an uninstantiated package (LRM 4.9, 6.5.5)
--- CHECK: t.vhd:218..219: error[DT0218]: an interface package inside package work.g, which alias h denotes, names that package: in an instance its name denotes the instance, not an uninstantiated package (LRM 4.9, 6.5.5)
--- CHECK: t.vhd:372..374: error[DT0218]: an interface package inside package work.g2 names that package: in an instance its name denotes the instance, not an uninstantiated package (LRM 4.9, 6.5.5)
+-- CHECK-NEXT: t.vhd:218..219: error[DT0218]: an interface package inside package work.g, which alias h denotes, names that package: in an instance its name denotes the instance, not an uninstantiated package (LRM 4.9, 6.5.5)
+-- CHECK-NEXT: t.vhd:372..374: error[DT0218]: an interface package inside package work.g2 names that package: in an instance its name denotes the instance, not an uninstantiated package (LRM 4.9, 6.5.5)
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package g is
