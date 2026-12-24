@@ -463,16 +463,18 @@ pub(crate) fn left_to_elaboration(v: &DeclVal) -> bool {
 /// Whether elaboration must compute a static value again: one that waits
 /// for what [`needs_instance`] names, or for a deferred constant, which
 /// has the value of its full declaration once its package body is
-/// elaborated (LRM 4.8, 14.2).
+/// elaborated (LRM 4.8, 14.2), or one that reads a package instance of a
+/// subprogram, which elaboration reports.
 pub(crate) fn needs_elaboration(v: &DeclVal) -> bool {
-    let deferred = |s: &Stop| matches!(s, Stop::NotStatic(Why::DeferredConstant));
+    let open = |w: &Why| matches!(w, Why::DeferredConstant | Why::Local);
+    let deferred = |s: &Stop| matches!(s, Stop::NotStatic(w) if open(w));
     needs_instance(v)
         || match v {
             DeclVal::Constant(Err(s))
             | DeclVal::Subtype(Err(s))
             | DeclVal::Object(Err(s))
             | DeclVal::Unit(Err(s)) => deferred(s),
-            DeclVal::Deferred(w) => *w == Why::DeferredConstant,
+            DeclVal::Deferred(w) => open(w),
             _ => false,
         }
 }

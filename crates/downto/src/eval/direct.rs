@@ -358,6 +358,10 @@ pub(crate) struct Ev<'a> {
     /// that waits for another part can be undone; in a block, since a
     /// package instance was last elaborated.
     pub(super) journal: Vec<u32>,
+    /// The design unit whose arenas the evaluator reads one declaration at
+    /// a time: that of an instantiation in a subprogram, which the
+    /// evaluation of the arena that declares the subprogram may call.
+    pub(super) apart: Option<crate::index::UnitSource>,
     /// Values of left operands of declared operators on a chain, computed
     /// before the call that reads them (`direct/chain.rs`), by arena and
     /// expression.
@@ -410,6 +414,7 @@ impl<'a> Ev<'a> {
             alias_reads: Vec::new(),
             library: None,
             journal: Vec::new(),
+            apart: None,
             given: Vec::new(),
         }
     }
@@ -692,6 +697,9 @@ impl<'a> Ev<'a> {
                 return self.own_decl(full);
             }
             return v;
+        }
+        if self.apart == Some(key.arena.unit()) {
+            return super::decl_alone_query(self.db, self.project, key.clone());
         }
         let values = super::arena_values(self.db, self.project, key.arena);
         let (file, ast, k) = crate::infer::split(key.arena);
@@ -1289,7 +1297,9 @@ impl<'a> Ev<'a> {
                 let Some(k) = self.decl_of(e) else {
                     return Err(Stop::NotStatic(Why::Typing));
                 };
-                match self.decl_val(&k) {
+                let v = self.decl_val(&k);
+                self.deferred_without_value(&k, &v, e);
+                match v {
                     DeclVal::Subtype(s) => s,
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
                     _ => match ty::decl_type(self.db, self.project, &k) {
@@ -1888,19 +1898,39 @@ impl<'a> Ev<'a> {
 
     /// Warn that name `e` reads the deferred constant `k` during the
     /// elaboration of a block, when its value `v` is not known because it
-    /// waits for a deferred constant all the same (LRM 4.8).
+    /// waits for a deferred constant all the same (LRM 4.8), or that it
+    /// reads `k` in a package instance of a subprogram with actuals that
+    /// depend on the call (14.6).
     fn deferred_without_value(&mut self, k: &DeclKey, v: &DeclVal, e: ExprId) {
-        let why = Why::DeferredConstant;
-        let waits = match v {
-            DeclVal::Deferred(w) => *w == why,
-            DeclVal::Constant(Err(Stop::NotStatic(w))) => *w == why,
-            _ => false,
+        let why = match v {
+            DeclVal::Deferred(w)
+            | DeclVal::Constant(Err(Stop::NotStatic(w)))
+            | DeclVal::Subtype(Err(Stop::NotStatic(w)))
+            | DeclVal::Object(Err(Stop::NotStatic(w))) => *w,
+            _ => return,
         };
-        if !waits
-            || self.env.is_none()
-            // The declaration is evaluated again once the part it waits for
-            // is elaborated.
-            || self.library.as_ref().is_some_and(|l| l.probing())
+        // While library packages are elaborated, a declaration that waits
+        // for a part is evaluated again once that is elaborated.
+        if self.env.is_none() || self.library.as_ref().is_some_and(|l| l.probing()) {
+            return;
+        }
+        if why == Why::Local && (k.instance.is_some() || self.inst.owner(k) != 0) {
+            self.report(
+                Some(super::Loc::Expr(e)),
+                Fault::new(
+                    code::NOT_ELABORATED,
+                    format!(
+                        "{} is read, but it belongs to a package instance declared in a \
+                         subprogram with an actual that depends on the call, which is not \
+                         elaborated, so the value is not known",
+                        k.name
+                    ),
+                ),
+                super::Severity::Warning,
+            );
+            return;
+        }
+        if why != Why::DeferredConstant
             || !matches!(
                 ty::decl_kind(self.db, k),
                 Some(DeclKind::Constant { deferred: true })
@@ -2874,7 +2904,9 @@ impl<'a> Ev<'a> {
                     return Err(Stop::NotStatic(Why::Attribute));
                 };
                 self.note_alias(&k, p);
-                match self.decl_val(&k) {
+                let v = self.decl_val(&k);
+                self.deferred_without_value(&k, &v, p);
+                match v {
                     DeclVal::Subtype(s) => s,
                     DeclVal::Constant(c) => c.map(|c| {
                         self.global |= c.global;

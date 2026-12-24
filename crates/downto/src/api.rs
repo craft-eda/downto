@@ -213,6 +213,7 @@ impl Default for Database {
                 .ingredient::<crate::eval::project_externals_query>()
                 .ingredient::<crate::eval::deferred_full_query>()
                 .ingredient::<crate::eval::library_instance_query>()
+                .ingredient::<crate::eval::decl_alone_query>()
                 .ingredient::<crate::eval::library_instances_query>()
                 .ingredient::<crate::elab::elab_block_query>()
                 .ingredient::<crate::elab::configuration_rejected_query>()

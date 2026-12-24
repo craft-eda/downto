@@ -198,6 +198,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     // such as an operator symbol, leaves unknown which formal its actual
     // is for, and whether the others take their defaults.
     let mut at = actuals_evaluator(db, project, arena, outer.as_ref());
+    at.apart = apart(site);
     if map.iter().any(|a| {
         a.formal
             .is_some_and(|f| !matches!(at.cx.res_of(f), Some(Res::Formal(Some(Def::Decl(_))))))
@@ -227,6 +228,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     let n = cx.tree().decls.len();
     let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(vec![Slot::Todo; n]));
     ev.global_subtypes = vec![false; n];
+    ev.apart = apart(site);
     let parent = ev.parent_scope(&provisional);
     let root = ev.inst.register(site.clone(), provisional, parent, None);
     ev.inst.root = root;
@@ -350,6 +352,32 @@ fn actuals_evaluator<'a>(
     at
 }
 
+/// Whether the instantiation `site` is declared in a subprogram body.
+fn subprogram_site(site: &Container) -> bool {
+    matches!(site, Container::Decl(k)
+        if matches!(k.arena, Arena::Body(hir::BodyId::Subprogram(..))))
+}
+
+/// The design unit whose arenas an evaluator of the instance `site` reads
+/// one declaration at a time (see [`Ev::apart`]).
+fn apart(site: &Container) -> Option<crate::index::UnitSource> {
+    match site {
+        Container::Decl(k) if subprogram_site(site) => Some(k.arena.unit()),
+        _ => None,
+    }
+}
+
+/// Whether evaluation left the value `v` out.
+fn unknown(v: &DeclVal) -> bool {
+    matches!(
+        v,
+        DeclVal::Deferred(_)
+            | DeclVal::Constant(Err(Stop::NotStatic(_)))
+            | DeclVal::Subtype(Err(Stop::NotStatic(_)))
+            | DeclVal::Object(Err(Stop::NotStatic(_)))
+    )
+}
+
 /// The evaluated declarations of `arena`, an arena of the uninstantiated
 /// package or subprogram of the instance `site`, in that instance.
 pub(crate) fn instance_values(
@@ -439,6 +467,7 @@ fn values_with(
         .map(|b| b.global_subtypes.clone())
         .unwrap_or_default();
     ev.global_subtypes.resize(n, false);
+    ev.apart = apart(&site);
     let parent = ev.parent_scope(&info);
     ev.inst.elaborated = elaborated;
     let root = ev.inst.register(site, info.clone(), parent, None);
@@ -754,6 +783,12 @@ impl Ev<'_> {
             return DeclVal::Deferred(Why::Typing);
         };
         let v = self.instance_part_decl(s, &sc, k.arena, d);
+        if subprogram_site(&sc.site)
+            && sc.info.values.iter().any(|(_, v)| unknown(v))
+            && unknown(&v)
+        {
+            return DeclVal::Deferred(Why::Local);
+        }
         // During elaboration a deferred constant of the instance has the
         // value of its full declaration in the body of the instance, which
         // is elaborated with it (LRM 4.8, 4.9, 14.4.2.9).

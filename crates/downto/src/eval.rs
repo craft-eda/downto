@@ -124,6 +124,10 @@ pub enum Why {
     /// An external name, whose object elaboration binds in the design
     /// hierarchy (LRM 8.7).
     External,
+    /// A declaration of a package instance declared in a subprogram with
+    /// actuals that depend on the call: the instance is elaborated by each
+    /// call (LRM 14.6), which evaluation does not do.
+    Local,
 }
 
 impl Why {
@@ -148,6 +152,7 @@ impl Why {
             Why::Overlap => "overlap",
             Why::File => "file",
             Why::Dangling => "dangling",
+            Why::Local => "local-instance",
             Why::External => "external",
         }
     }
@@ -282,6 +287,31 @@ pub fn arena_values_query(
         shapes,
         effects: std::mem::take(&mut ev.effects),
     })
+}
+
+/// The value of the declaration `d` of an arena by itself, for an evaluation
+/// that the evaluation of the whole arena may need.
+#[salsa::tracked(returns(clone), cycle_result = decl_alone_cycle)]
+pub(crate) fn decl_alone_query(
+    db: &dyn Db,
+    project: Project,
+    key: crate::resolve::DeclKey,
+) -> DeclVal {
+    let (file, ast, k) = crate::infer::split(key.arena);
+    let table = crate::resolve::table_query(db, file, ast, k);
+    match table.find(&key) {
+        Some(d) => Ev::lazy(db, project, key.arena).own_decl(d),
+        None => DeclVal::Deferred(Why::Typing),
+    }
+}
+
+fn decl_alone_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _key: crate::resolve::DeclKey,
+) -> DeclVal {
+    DeclVal::Deferred(Why::Cycle)
 }
 
 fn arena_values_cycle(
