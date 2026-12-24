@@ -6,21 +6,20 @@
 -- denotes (LRM 6.6.1), and a configuration specification that names the
 -- component either way applies to both instances (LRM 7.3.1): written with
 -- all, with labels, and with the package itself named through an alias.
--- RUN: downto bind t.vhd 2>&1 | FileCheck --check-prefix=BIND %s
--- RUN: downto elab --top work.all_of t.vhd 2>&1 | FileCheck --check-prefix=ALL %s
--- RUN: downto elab --top work.labels t.vhd 2>&1 | FileCheck --check-prefix=LABELS %s
--- BIND-NOT: error
--- ALL: all_of: work.all_of(a)
--- ALL-NEXT: u1: work.oth(x) [component bar]
--- ALL-NEXT: u2: work.oth(x) [component bar]
--- ALL-NEXT: u3: work.oth(x) [component bar]
--- ALL-NEXT: u4: work.oth(x) [component bar]
--- ALL-NEXT: u5: work.bar(x) [component bar]
--- LABELS: labels: work.labels(a)
--- LABELS-NEXT: u1: work.oth(x) [component bar]
--- LABELS-NEXT: u2: work.oth(x) [component bar]
--- LABELS-NEXT: u3: work.oth(x) [component bar]
--- LABELS-NEXT: u4: work.oth(x) [component bar]
+-- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
+-- CHECK: top: work.top(a)
+-- CHECK-NEXT:   a: work.all_of(a)
+-- CHECK-NEXT:     u1: work.oth(x) [component bar]
+-- CHECK-NEXT:     u2: work.oth(x) [component bar]
+-- CHECK-NEXT:     u3: work.oth(x) [component bar]
+-- CHECK-NEXT:     u4: work.oth(x) [component bar]
+-- CHECK-NEXT:     u5: work.bar(x) [component bar]
+-- CHECK-NEXT:   l: work.labels(a)
+-- CHECK-NEXT:     u1: work.oth(x) [component bar]
+-- CHECK-NEXT:     u2: work.oth(x) [component bar]
+-- CHECK-NEXT:     u3: work.oth(x) [component bar]
+-- CHECK-NEXT:     u4: work.oth(x) [component bar]
+-- CHECK-NOT: error
 -- FILE: t.vhd
 entity bar is end entity;
 architecture x of bar is begin end architecture;
@@ -60,4 +59,10 @@ begin
   u2 : work.q.n;
   u3 : work.q.jj.bar;
   u4 : work.q.m;
+end architecture;
+entity top is end entity;
+architecture a of top is
+begin
+  a : entity work.all_of;
+  l : entity work.labels;
 end architecture;

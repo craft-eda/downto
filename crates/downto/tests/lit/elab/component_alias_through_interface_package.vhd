@@ -6,9 +6,7 @@
 -- generic map is positional or named, the actual is itself an interface
 -- package or a package of an enclosing instance, or the header that
 -- declares the interface package holds its generic map (LRM 4.7).
--- RUN: downto bind t.vhd 2>&1 | FileCheck --check-prefix=BIND %s
 -- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
--- BIND-NOT: error
 -- CHECK: top: work.top(a)
 -- CHECK-NEXT: u1: work.oth(x) [component bar]
 -- CHECK-NEXT: u2: work.oth(x) [component bar]
@@ -19,6 +17,7 @@
 -- CHECK-NEXT: u7: work.oth(x) [component bar]
 -- CHECK-NEXT: v1: work.oth(x) [component bar]
 -- CHECK-NEXT: v2: work.oth(x) [component bar]
+-- CHECK-NOT: error
 -- FILE: t.vhd
 entity bar is end entity;
 architecture x of bar is begin end architecture;

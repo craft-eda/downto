@@ -13,14 +13,15 @@ Alternatives:
 
 Decision:
 
-- One function answers which component a declaration denotes, following aliases, also of a member of a package instance. Name resolution, typing, elaboration and navigation use it. The name itself denotes the alias, as `downto bind` shows. An alias that denotes no component is DT0218; one whose own name does not resolve is reported at the alias alone.
+- One function answers which component a declaration denotes, following aliases, also of a member of a package instance. The name of an alias resolves once, in the uninstantiated text, so each package on the way to the component is then taken as the instance has it: its own instance of a package it declares (LRM 4.9), and the actual of an interface package (LRM 6.5.5). The result is the key that a selected name through the instance gives, so the two compare equal. Name resolution, typing, elaboration and navigation use it. The name itself denotes the alias, as `downto bind` shows. An alias that denotes no component is DT0218; one whose own name does not resolve, or that lacks the signature an alias of a subprogram needs (LRM 6.6.3), is reported at the alias alone.
 - An instance named through an alias takes its default binding by the name of the component (LRM 7.3.3), and a configuration specification or component configuration covers the instances of the component by any of its names (LRM 3.4.3, 7.3.1). Definition at the instance answers the alias and the default entity.
-- A package instantiated, or named by an interface package, inside itself through an alias is DT0218 (LRM 4.9, 6.5.5, 6.6.1). A subprogram instantiated inside itself is DT0354 (LRM 4.4).
-- Library packages that instantiate each other so that an instance holds another of the same package are the deviation DT0916, accepted by default (LRM 4.9).
+- A package instantiated, or named by an interface package, inside itself through an alias is DT0218 (LRM 4.9, 6.5.5, 6.6.1). A subprogram instantiated inside itself is DT0354 (LRM 4.4), also through an alias: an alias with a signature can name the subprogram of any instantiation (LRM 4.4, 6.6.3).
+- Library packages that instantiate each other so that an instance holds another of the same package are the deviation DT0916, accepted by default (LRM 4.9). They are the cycles of one graph of the project's packages, computed once and only in strict mode ([0033](0033-strict-mode.md)).
 - The generic map of a subprogram header is resolved inside the subprogram, just after its generic list, and its actuals follow the rules of DT0224. The ranges and expressions among the choices of an aggregate are reads (LRM 9.3.3.3, 14.3.3.1, 14.3.3.2, 14.4.1).
 - An attribute specification through an alias of an entity of any class stands in the declarative part that declares the entity (LRM 6.6.1, 7.2, DT0331). For an overloaded designator it decorates the subprograms of its own part, so an alias of a foreign one beside a local one is no error.
 - A constant declaration that does not parse gives its syntax error alone, not DT0220 or DT0223.
-- `downto types` shows an alias of a slice with the slice's discrete range, and spells the base type of a type that declares a subtype of an anonymous type `T'base` everywhere (LRM 5.3.2.1, 8.5).
+- Elaboration collects the configuration specifications of a declarative region once, by label and by component, for all its instances.
+- `downto types` shows an alias of a slice with the slice's discrete range and what the object gives its elements, and spells the base type of a type that declares a subtype of an anonymous type `T'base` everywhere (LRM 5.3.2.1, 8.5).
 - A check notes the files it visits, and the next request for references reads them into the index.
 
 Consequences:
