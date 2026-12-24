@@ -35,6 +35,7 @@ pub use data::instantiated_query;
 mod bound;
 mod cycles;
 mod data;
+mod deferred;
 mod imports;
 mod report;
 mod scope;
@@ -49,6 +50,8 @@ pub use cycles::{
     site_depends_on_itself,
 };
 pub use data::{instance_target, unit_id};
+pub(crate) use deferred::choice_issue;
+pub use deferred::{deferred_names_query, unit_deferred_query};
 pub use imports::{
     Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,
     exported_query, exports_query, generic_unit_query, region_imports_query,
@@ -116,6 +119,9 @@ pub mod code {
     pub const MISSING_COMPLETION: &str = "DT0220";
     /// A completion does not conform to its declaration.
     pub const NONCONFORMING: &str = "DT0221";
+    /// A deferred constant named before the end of its full declaration
+    /// outside an interface default that LRM 4.8 admits.
+    pub const DEFERRED_EARLY: &str = "DT0222";
 }
 
 /// The holder of declarations: the item tree of a design unit, or the local

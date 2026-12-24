@@ -53,7 +53,39 @@ impl Engine<'_> {
         let mut seen = HashSet::new();
         let mut reported = HashSet::new();
         for u in uses {
-            let (Site::Expr(a, e), Res::Def(Def::Decl(k)), Some(at)) = (&u.site, &u.res, &u.at)
+            // An entity designator of an attribute specification names the
+            // type at the place of the specification (LRM 7.2), also when
+            // it is the name of an alias of the type (LRM 6.6.1).
+            if let (Site::Item(a, d, _), Res::Def(Def::Decl(named))) = (&u.site, &u.res)
+                && *a == self.arena
+                && matches!(tree.decl(*d).kind, hir::DeclKind::AttributeSpec { .. })
+                && let Some(k) = fulls
+                    .get_key_value(named)
+                    .map(|(k, _)| k)
+                    .or_else(|| self.inc_alias_of(named, &fulls))
+                && let Some(&(region, pos)) = fulls.get(k)
+                && let Some(&(r, p)) = self.table.at.get(d.0 as usize)
+                && r == region
+                && p < pos
+            {
+                // Read literally the designator is such a use, but common
+                // practice decorates the type as declared (decision 0054).
+                self.out.decl_issues.push(super::model::DeclIssue {
+                    code: strict::INCOMPLETE_ALIAS,
+                    decl: *d,
+                    message: format!(
+                        "type {} is incomplete here{}: before its full declaration it may only be the designated type of an access type, not an entity designator of an attribute specification (LRM 5.4.2)",
+                        k.name,
+                        if named == k {
+                            String::new()
+                        } else {
+                            format!(", named through alias {}", named.name)
+                        }
+                    ),
+                });
+                continue;
+            }
+            let (Site::Expr(a, e), Res::Def(Def::Decl(named)), Some(at)) = (&u.site, &u.res, &u.at)
             else {
                 continue;
             };
@@ -66,6 +98,15 @@ impl Engine<'_> {
             if *a != self.arena || skip.contains(e) {
                 continue;
             }
+            // A name of an alias of the type denotes the type too (LRM
+            // 6.6.1, 5.4.2).
+            let (k, through_alias) = match fulls.get_key_value(named) {
+                Some((k, _)) => (k, false),
+                None => match self.inc_alias_of(named, &fulls) {
+                    Some(k) => (k, true),
+                    None => continue,
+                },
+            };
             let Some(&(region, pos)) = fulls.get(k) else {
                 continue;
             };
@@ -94,10 +135,17 @@ impl Engine<'_> {
                     related: Vec::new(),
                     code: code::CIRCULAR,
                     expr: *e,
-                    message: format!(
-                        "type {} is incomplete here: before its full declaration it may only be the designated type of an access type",
-                        k.name
-                    ),
+                    message: if through_alias {
+                        format!(
+                            "type {} is incomplete here, named through alias {}: before its full declaration it may only be the designated type of an access type",
+                            k.name, named.name
+                        )
+                    } else {
+                        format!(
+                            "type {} is incomplete here: before its full declaration it may only be the designated type of an access type",
+                            k.name
+                        )
+                    },
                 });
             }
         }
@@ -163,6 +211,39 @@ impl Engine<'_> {
                 Expr::Attribute { prefix, .. } => *prefix,
                 _ => return,
             };
+        }
+    }
+}
+
+impl Engine<'_> {
+    /// The incomplete type of `fulls` that the declaration `named` denotes
+    /// when it is an alias of it, directly or through other aliases.
+    fn inc_alias_of<'k>(
+        &self,
+        named: &DeclKey,
+        fulls: &'k HashMap<DeclKey, (hir::RegionId, crate::resolve::Pos)>,
+    ) -> Option<&'k DeclKey> {
+        if named.instance.is_some() {
+            return None;
+        }
+        let (file, ast, key) = super::split(named.arena);
+        let d = table_query(self.db, file, ast, key).find(named)?;
+        let alias = |tree: &ItemTree| matches!(tree.decl(d).kind, hir::DeclKind::Alias { .. });
+        let is_alias = match named.arena {
+            Arena::Unit(u) => alias(&hir::item_tree(self.db, u)),
+            Arena::Body(b) => alias(&hir::body(self.db, b).locals),
+        };
+        if !is_alias {
+            return None;
+        }
+        match crate::ty::decl_type(self.db, self.project, named) {
+            crate::ty::DeclTy::Alias(crate::ty::AliasTy::Type { subtype, .. }) => {
+                match subtype.base {
+                    crate::ty::Ty::Decl(b) => fulls.get_key_value(&b).map(|(k, _)| k),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 }
