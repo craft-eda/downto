@@ -78,6 +78,19 @@ pub fn report(
     bundled: bool,
     probe: &[crate::base::Name],
 ) -> ExprsReport {
+    report_with(db, project, bundled, probe, true)
+}
+
+/// [`report`], with the line of each typed expression only when `lines`
+/// asks for them: a line holds the text of its expression, so the lines
+/// of nested expressions grow with the square of their depth.
+pub(crate) fn report_with(
+    db: &dyn Db,
+    project: Project,
+    bundled: bool,
+    probe: &[crate::base::Name],
+    want_lines: bool,
+) -> ExprsReport {
     let mut out = ExprsReport {
         types: ty::report(db, project, bundled, probe),
         ..ExprsReport::default()
@@ -192,7 +205,7 @@ pub fn report(
                         out.types.diagnostics.push((path.clone(), d));
                     }
                 }
-                if !is_bundled {
+                if want_lines && !is_bundled {
                     r.lines(&inferred, &map, &mut lines);
                 }
             }
