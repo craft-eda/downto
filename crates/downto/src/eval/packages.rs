@@ -317,6 +317,24 @@ impl Env {
     }
 }
 
+/// The actual of the generic package `c` of a package instance that `env`
+/// binds, seen through that instance.
+fn formal_actual(env: &Env, c: &Container) -> Option<Container> {
+    let Container::Decl(k) = c else {
+        return None;
+    };
+    let j = k.instance.as_ref()?;
+    let Some(PackageActual::Elaborated(p)) = env.package(&j.container) else {
+        return None;
+    };
+    let formal = k.uninstantiated();
+    p.info
+        .packages
+        .iter()
+        .find(|(f, _)| *f == formal)
+        .map(|(_, actual)| actual.clone())
+}
+
 impl Ev<'_> {
     /// The package `c` denotes where the code being evaluated is: that of
     /// a generic package, of the environment, is its actual (LRM 6.5.5).
@@ -347,7 +365,13 @@ impl Ev<'_> {
             };
             match env.package(&c) {
                 Some(PackageActual::Named(n)) => n.clone(),
-                _ => c,
+                Some(PackageActual::Elaborated(_)) => c,
+                // A generic package of an instance bound here is the actual
+                // it has there (LRM 6.5.5, 8.3).
+                None => match formal_actual(env, &c) {
+                    Some(actual) => walk(env, &actual),
+                    None => c,
+                },
             }
         }
         walk(env, c)

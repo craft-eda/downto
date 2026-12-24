@@ -698,6 +698,13 @@ impl Ev<'_> {
             return Some(id);
         }
         let elab = self.elaborated_package(site);
+        if elab.is_none()
+            && let Some(actual) = self.formal_package(site)
+        {
+            let id = self.scope_id(&actual)?;
+            self.inst.ids.insert(site.clone(), id);
+            return Some(id);
+        }
         let info = match &elab {
             Some(p) => p.info.clone(),
             None => instance_info(self.db, self.project, site.clone()),
@@ -705,6 +712,29 @@ impl Ev<'_> {
         info.shape.as_ref()?;
         let parent = self.parent_scope(&info);
         Some(self.inst.register(site.clone(), info, parent, elab))
+    }
+
+    /// The instance that `site`, a generic package of another instance seen
+    /// through that one, denotes there: its actual (LRM 6.5.5, 8.3).
+    fn formal_package(&mut self, site: &Container) -> Option<Container> {
+        let Container::Decl(k) = site else {
+            return None;
+        };
+        let j = k.instance.as_ref()?;
+        let formal = k.uninstantiated();
+        if !matches!(
+            decl_kind(self.db, &formal),
+            Some(DeclKind::InterfacePackage { .. })
+        ) {
+            return None;
+        }
+        let outer = self.scope_id(&j.container)?;
+        let sc = self.inst.get(outer)?;
+        sc.info
+            .packages
+            .iter()
+            .find(|(f, _)| *f == formal)
+            .map(|(_, c)| c.clone())
     }
 
     /// The id of the instance an instance is declared in and seen
