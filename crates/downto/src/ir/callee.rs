@@ -4,7 +4,7 @@ use crate::base::Name;
 use crate::db::{Db, Origin, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, DeclKind, ItemTree, Owner, SubprogramForm, TypeKind};
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup};
-use crate::resolve::{Arena, DeclKey, RegionSeg};
+use crate::resolve::{Arena, DeclKey, RegionSeg, spec_region};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -189,46 +189,6 @@ pub fn full_constants_query(
         }
     }
     Arc::new(out)
-}
-
-/// The region path of `d` with each package body that encloses it, inside
-/// the arena, replaced by the package it completes, so that a body in a
-/// package body declared in a declarative part matches the specification
-/// in the package (LRM 4.8).
-fn spec_region(
-    tree: &ItemTree,
-    table: &crate::resolve::Table,
-    d: hir::DeclId,
-    region: &Arc<[RegionSeg]>,
-) -> Arc<[RegionSeg]> {
-    let mut path = region.clone();
-    let mut r = Some(tree.region_of_decl(d));
-    let mut depth = 0;
-    while let Some(id) = r
-        && depth < 1024
-    {
-        let here = tree.region(id);
-        if let Owner::Decl(o) = here.owner
-            && matches!(tree.decl(o).kind, DeclKind::PackageBody)
-            && let Some(body) = table.key(o)
-            && let Some(package) = tree.decls.iter().enumerate().find_map(|(j, p)| {
-                let k = table.key(hir::DeclId(j as u32))?;
-                (matches!(p.kind, DeclKind::Package { .. })
-                    && k.name == body.name
-                    && k.region == body.region)
-                    .then_some(k)
-            })
-            && let Some(seg) = path.get(body.region.len())
-            && *seg == RegionSeg::Decl(body.name.clone(), body.which.clone())
-        {
-            let mut v = path.to_vec();
-            v[body.region.len()] = RegionSeg::Decl(package.name.clone(), package.which.clone());
-            path = Arc::from(v);
-        }
-        r = here.parent;
-        depth += 1;
-    }
-    path
 }
 
 /// The generics a subprogram body that completes the declaration `key`

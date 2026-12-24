@@ -223,6 +223,16 @@ impl ArenaNames {
     }
 }
 
+impl ArenaNames {
+    /// The design units the expressions of the arena name.
+    pub(super) fn units(&self) -> impl Iterator<Item = crate::index::UnitSource> {
+        self.res.values().filter_map(|r| match r {
+            Res::Def(Def::Unit(u)) => Some(*u),
+            _ => None,
+        })
+    }
+}
+
 impl Cx {
     pub(crate) fn new(db: &dyn Db, project: Project, arena: Arena) -> Self {
         let (file, ast, key) = crate::infer::split(arena);
@@ -343,10 +353,11 @@ pub(crate) struct Ev<'a> {
     /// While library packages are elaborated, the progress of their
     /// elaboration (LRM 14.2).
     pub(super) library: Option<Rc<super::env::Library>>,
-    /// While library packages are elaborated, the declarations of this
-    /// arena evaluated since the last mark, so that an evaluation that
-    /// waits for another part can be undone.
-    journal: Vec<u32>,
+    /// The declarations of this arena elaboration evaluated: while library
+    /// packages are elaborated, since the last mark, so that an evaluation
+    /// that waits for another part can be undone; in a block, since a
+    /// package instance was last elaborated.
+    pub(super) journal: Vec<u32>,
     /// Values of left operands of declared operators on a chain, computed
     /// before the call that reads them (`direct/chain.rs`), by arena and
     /// expression.
@@ -818,7 +829,7 @@ impl<'a> Ev<'a> {
         debug_assert!(!holds_object(&v), "a kept value holds an object: {v:?}");
         if let Own::Lazy(slots) = &mut self.own {
             slots[i] = Slot::Done(v.clone());
-            if self.library.is_some() {
+            if self.library.is_some() || self.env.is_some() && self.inst.root == 0 {
                 self.journal.push(d.0);
             }
         }
@@ -1887,7 +1898,9 @@ impl<'a> Ev<'a> {
         };
         if !waits
             || self.env.is_none()
-            || self.library.is_some()
+            // The declaration is evaluated again once the part it waits for
+            // is elaborated.
+            || self.library.as_ref().is_some_and(|l| l.probing())
             || !matches!(
                 ty::decl_kind(self.db, k),
                 Some(DeclKind::Constant { deferred: true })

@@ -376,7 +376,7 @@ impl Ev<'_> {
     fn elaborated(&mut self, at: ExprId, key: &DeclKey, found: R<Callee>) -> R<(BodyId, Link)> {
         if matches!(found, Err(Stop::NotStatic(Why::Instance)))
             && self.env.is_some()
-            && self.library.is_none()
+            && self.library.as_ref().is_none_or(|l| !l.probing())
         {
             self.report(
                 Some(Loc::Expr(at)),

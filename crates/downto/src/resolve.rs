@@ -32,6 +32,7 @@
 //! decide between them in the types stage. Positions become byte ranges only
 //! in [`report`].
 pub use data::instantiated_query;
+mod bodies;
 mod bound;
 mod cycles;
 mod data;
@@ -43,6 +44,8 @@ mod table;
 mod visible;
 mod walk;
 
+pub(crate) use bodies::spec_region;
+pub use bodies::{PackageBodies, package_bodies_in_query};
 pub(crate) use bound::{default_entity, generate_parameter};
 pub(crate) use cycles::components;
 pub use cycles::{

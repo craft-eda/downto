@@ -18,7 +18,7 @@
 //! instantiates itself, so its parts are named through the generic package
 //! instead ([`place`]).
 use super::direct::{Cx, Ev, Own, Slot};
-use super::env::{Contexts, Env, needs_elaboration, waits_for_object};
+use super::env::{Env, needs_elaboration, waits_for_object};
 use super::instance::{InstanceInfo, closed, instance_info, instance_values};
 use super::{ArenaValues, Const, DeclVal, Loc, Stop, Why};
 use crate::db::{Db, Project};
@@ -129,7 +129,14 @@ impl ElabPackage {
         }
     }
 
-    /// The values of `arena`, an arena of the instance.
+    /// How many declarations it has.
+    pub(super) fn size(&self) -> usize {
+        let of = |v: &ArenaValues| v.decls.len();
+        let parts: usize = self.parts.iter().map(|(_, p)| p.size()).sum();
+        of(&self.spec) + self.body.as_deref().map_or(0, of) + parts
+    }
+
+    /// The package that belongs to it as `k`.
     fn part(&self, k: &DeclKey) -> Option<&Arc<ElabPackage>> {
         self.parts.iter().find(|(p, _)| p == k).map(|(_, e)| e)
     }
@@ -209,7 +216,7 @@ fn through(k: &DeclKey, inst: &Arc<Instance>) -> Container {
 
 /// Whether the declarations of `arena` belong to a library package, so
 /// that their names mean the same in every block.
-fn library_arena(db: &dyn Db, arena: Arena) -> bool {
+pub(super) fn library_arena(db: &dyn Db, arena: Arena) -> bool {
     crate::resolve::unit_id(db, arena.unit()).is_some_and(|i| {
         matches!(
             i.kind,
@@ -226,10 +233,32 @@ fn library_key(db: &dyn Db, k: &DeclKey) -> bool {
 }
 
 /// Whether `c` is a library package or is declared in one.
-fn library_level(db: &dyn Db, c: &Container) -> bool {
+pub(super) fn library_level(db: &dyn Db, c: &Container) -> bool {
     match c {
         Container::Unit(_) => true,
         Container::Decl(k) => library_key(db, k),
+    }
+}
+
+/// Whether the package or package body `u` is uninstantiated.
+pub(super) fn generic_unit(db: &dyn Db, project: Project, u: crate::index::UnitSource) -> bool {
+    use crate::index::{Expect, UnitLookup, lookup_unit};
+    let Some(id) = crate::resolve::unit_id(db, u) else {
+        return false;
+    };
+    if id.kind != UnitKind::PackageBody {
+        return crate::resolve::uninstantiated_unit(db, u);
+    }
+    match lookup_unit(
+        db,
+        project,
+        id.library,
+        Expect::PackageLike,
+        id.primary,
+        None,
+    ) {
+        UnitLookup::Found(_, p) => crate::resolve::uninstantiated_unit(db, p),
+        _ => false,
     }
 }
 
@@ -286,89 +315,6 @@ impl Env {
             }
         }
     }
-
-    /// The library instances being elaborated.
-    fn elaborating(&self) -> &[Container] {
-        let mut env = self;
-        loop {
-            if !env.visiting.is_empty() {
-                return &env.visiting;
-            }
-            match env.parent.as_deref() {
-                Some(p) => env = p,
-                None => return &[],
-            }
-        }
-    }
-}
-
-/// A library package instance, or one declared in a library package,
-/// elaborated: its values that wait for a deferred constant (LRM 4.8,
-/// 14.2). None when static evaluation gave them all. `visiting` are the
-/// instances whose elaboration reads this one. With the failures found.
-#[salsa::tracked(returns(clone))]
-pub(crate) fn library_instance_query(
-    db: &dyn Db,
-    project: Project,
-    site: Container,
-    visiting: Vec<Container>,
-) -> Option<(Arc<ElabPackage>, Arc<[super::Issue]>)> {
-    db.note_execution("library_instance");
-    library_instance(db, project, &site, Env::default(), &visiting)
-}
-
-fn library_instance(
-    db: &dyn Db,
-    project: Project,
-    site: &Container,
-    mut env: Env,
-    visiting: &[Container],
-) -> Option<(Arc<ElabPackage>, Arc<[super::Issue]>)> {
-    let arena = match site {
-        Container::Unit(u) => Arena::Unit(*u),
-        Container::Decl(k) => k.arena,
-    };
-    env.visiting = visiting.to_vec();
-    env.visiting.push(site.clone());
-    let mut at = Ev::elaborating(db, project, arena, Rc::new(env), &mut Contexts::default());
-    at.elaborate_package(site).map(|(p, i)| (p, i.into()))
-}
-
-/// The failures of elaborating the package instances of the project that
-/// are library units, outside the bundled libraries, with the values `lib`
-/// of library packages: those static evaluation, which leaves their
-/// deferred constants without a value, does not find (LRM 4.8, 14.4.2.9).
-pub(crate) fn library_instance_issues(
-    db: &dyn Db,
-    project: Project,
-    lib: &super::LibValues,
-) -> Vec<(Arena, super::Issue)> {
-    let mut out = Vec::new();
-    for &file in project.files(db).iter() {
-        if matches!(file.origin(db), crate::db::Origin::Bundled(_)) {
-            continue;
-        }
-        for s in crate::index::file_units(db, file).units().iter() {
-            if s.kind != UnitKind::PackageInstance {
-                continue;
-            }
-            let u = crate::index::UnitSource { file, ast: s.ast };
-            let site = Container::Unit(u);
-            let found = if lib.is_empty() {
-                library_instance_query(db, project, site, Vec::new())
-            } else {
-                let env = Env {
-                    lib: Some(lib.map.clone()),
-                    ..Env::default()
-                };
-                library_instance(db, project, &site, env, &[])
-            };
-            if let Some((_, issues)) = found {
-                out.extend(issues.iter().map(|i| (Arena::Unit(u), i.clone())));
-            }
-        }
-    }
-    out
 }
 
 impl Ev<'_> {
@@ -415,9 +361,7 @@ impl Ev<'_> {
         if let Some(PackageActual::Elaborated(p)) = env.package(site) {
             return Some(p.clone());
         }
-        // While library packages are elaborated, what an instance waits for
-        // is not known to be elaborated.
-        if self.library.is_some() || !library_level(self.db, site) {
+        if !library_level(self.db, site) {
             return None;
         }
         if let Container::Decl(k) = site
@@ -426,21 +370,18 @@ impl Ev<'_> {
             let outer = self.elaborated_package(&j.container)?;
             return outer.part(&k.uninstantiated()).cloned();
         }
-        let visiting = env.elaborating();
-        if visiting.contains(site) {
-            return None;
+        if let Some(table) = env.instances() {
+            return table.read(site);
         }
-        let found = match env.lib_values() {
-            Some(lib) => {
-                let inner = Env {
-                    lib: Some(lib),
-                    ..Env::default()
-                };
-                library_instance(self.db, self.project, site, inner, visiting)
-            }
-            None => library_instance_query(self.db, self.project, site.clone(), visiting.to_vec()),
-        };
-        found.map(|(p, _)| p)
+        if let Some(library) = &self.library {
+            return library
+                .instances
+                .read_by_part(self.db, self.project, library, site);
+        }
+        match env.lib_values() {
+            Some(lib) => lib.instances.packages.get(site).cloned(),
+            None => super::library_instance_query(self.db, self.project, site.clone()),
+        }
     }
 
     /// The package the name `c` of a package denotes, as a generic package
@@ -539,6 +480,7 @@ impl Ev<'_> {
             return None;
         }
         db.note_steps("elab package instance", 1);
+        self.bind_own();
         let mut info = (*info).clone();
         for (_, c) in &mut info.packages {
             *c = self.denoted(c);
@@ -796,6 +738,31 @@ impl Ev<'_> {
             self.db.note_steps("elab environment copy", env.decls.len());
         }
         Rc::make_mut(&mut env).bind_package(site.clone(), actual);
+        self.replace_env(Some(env));
+    }
+
+    /// Bind the declarations of the block evaluated so far in the
+    /// environment, where the subprograms of the block that a package
+    /// instance calls read them (LRM 6.5.6.2, 14.3.3.4). Those of an
+    /// instance are read through it, those of a library part in the values
+    /// of the library.
+    fn bind_own(&mut self) {
+        if self.inst.root != 0 || self.library.is_some() || self.journal.is_empty() {
+            return;
+        }
+        let evaluated = std::mem::take(&mut self.journal);
+        let Own::Lazy(slots) = &self.own else { return };
+        let mut env = self.env.take().unwrap_or_default();
+        let of = Rc::make_mut(&mut env);
+        for i in evaluated {
+            if let (Some(Slot::Done(v)), Some(k)) =
+                (slots.get(i as usize), self.root_cx.table_key(DeclId(i)))
+                && !super::left_to_elaboration(v)
+                && !matches!(v, DeclVal::None | DeclVal::Deferred(_))
+            {
+                of.decls.insert(k.clone(), v.clone());
+            }
+        }
         self.replace_env(Some(env));
     }
 

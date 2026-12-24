@@ -2662,7 +2662,8 @@ fn declared_operator_chains_elaborate_as_nested_calls() {
             continue;
         }
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        designs.push((name, src.to_string()));
+        // Each package starts a line after another.
+        designs.push((name, format!("\n{src}")));
     }
     assert!(designs.len() >= 10, "{} fixtures", designs.len());
     let random = if cfg!(debug_assertions) { 6 } else { 60 };

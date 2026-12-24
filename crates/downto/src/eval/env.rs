@@ -53,8 +53,8 @@ pub(crate) struct Env {
     /// The package instances elaborated here, and what each generic package
     /// denotes (LRM 14.3.3.5, 14.4.2.9).
     pub(crate) packages: FastMap<crate::resolve::Container, super::packages::PackageActual>,
-    /// The library package instances being elaborated, outermost first.
-    pub(crate) visiting: Vec<crate::resolve::Container>,
+    /// While the instances of the libraries are elaborated, their table.
+    pub(crate) instances: Option<Rc<super::instances::Instances>>,
 }
 
 /// The progress of the elaboration of the library packages, shared by the
@@ -92,6 +92,10 @@ pub(crate) struct Library {
     pub(crate) accesses: std::cell::Cell<usize>,
     /// How many reads and calls that closed a cycle were given up.
     pub(crate) given: std::cell::Cell<usize>,
+    /// The library package instances the parts read (LRM 14.4.2.9).
+    pub(crate) instances: Rc<super::instances::Instances>,
+    /// How many reads and calls met something not elaborated yet.
+    pub(crate) unsettled: std::cell::Cell<usize>,
 }
 
 /// The state of a part of a library package.
@@ -187,6 +191,10 @@ impl Library {
     pub(crate) fn access(&self, of: UnitSource, kind: NeedKind, target: Target) -> Access {
         self.accesses.set(self.accesses.get() + 1);
         let need = Need { of, kind, target };
+        let settled = self.satisfied(&need);
+        if !settled {
+            self.unsettled.set(self.unsettled.get() + 1);
+        }
         {
             let mut give_up = self.give_up.borrow_mut();
             if let Some(i) = give_up.iter().position(|(t, _)| *t == need.target) {
@@ -199,7 +207,7 @@ impl Library {
                 return Access::Silent;
             }
         }
-        if self.satisfied(&need) || Some(self.part_for(&need)) == self.current.get() {
+        if settled || Some(self.part_for(&need)) == self.current.get() {
             return Access::Free;
         }
         if self.needed.borrow_mut().insert(need.target.clone()) {
@@ -316,6 +324,18 @@ impl Env {
         loop {
             if let Some(p) = &env.library {
                 return Some(p.clone());
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
+
+    /// The table of the library instances being elaborated, here or in an
+    /// enclosing environment.
+    pub(crate) fn instances(&self) -> Option<&Rc<super::instances::Instances>> {
+        let mut env = self;
+        loop {
+            if let Some(t) = &env.instances {
+                return Some(t);
             }
             env = env.parent.as_deref()?;
         }
@@ -954,7 +974,21 @@ impl Ev<'_> {
 
 /// The values of the declarations of library packages that elaboration
 /// computed, by declaration.
-pub(crate) type LibMap = std::sync::Arc<FastMap<DeclKey, DeclVal>>;
+pub(crate) type LibMap = std::sync::Arc<LibElaborated>;
+
+/// The values elaboration gave declarations of library packages, and the
+/// library package instances elaborated with them.
+#[derive(Debug, Default)]
+pub(crate) struct LibElaborated {
+    decls: FastMap<DeclKey, DeclVal>,
+    pub(crate) instances: super::instances::LibraryInstances,
+}
+
+impl LibElaborated {
+    fn get(&self, key: &DeclKey) -> Option<&DeclVal> {
+        self.decls.get(key)
+    }
+}
 
 /// The values elaboration gave the declarations of library packages, as
 /// every header of one walk shares them: hashed once, and equal at the
@@ -968,14 +1002,51 @@ pub(crate) struct LibValues {
 }
 
 impl LibValues {
-    pub(crate) fn new(list: Vec<(DeclKey, DeclVal)>) -> Self {
+    /// The values `list`, with the library package instances elaborated
+    /// with them; `last`, when it has the same values.
+    pub(crate) fn new(
+        db: &dyn Db,
+        project: Project,
+        list: Vec<(DeclKey, DeclVal)>,
+        last: &Self,
+    ) -> Self {
         use std::hash::{Hash, Hasher};
+        if list.is_empty() || *last.list == *list {
+            return if list.is_empty() {
+                Self::default()
+            } else {
+                last.clone()
+            };
+        }
         let mut h = std::hash::DefaultHasher::new();
         list.hash(&mut h);
+        let decls: FastMap<DeclKey, DeclVal> = list.iter().cloned().collect();
+        let values = std::sync::Arc::new(LibElaborated {
+            decls: decls.clone(),
+            ..LibElaborated::default()
+        });
+        let instances = super::instances::library_instances(db, project, Some(values));
         Self {
-            map: std::sync::Arc::new(list.iter().cloned().collect()),
+            map: std::sync::Arc::new(LibElaborated { decls, instances }),
             list: list.into(),
             hash: h.finish(),
+        }
+    }
+
+    /// The failures of elaborating the library package instances of the
+    /// project, which static evaluation, that leaves their deferred
+    /// constants without a value, does not find (LRM 4.8, 14.4.2.9).
+    pub(crate) fn instance_issues(
+        &self,
+        db: &dyn Db,
+        project: Project,
+    ) -> Vec<(Arena, super::Issue)> {
+        if self.is_empty() {
+            super::instances::library_instances_query(db, project)
+                .issues
+                .clone()
+        } else {
+            self.map.instances.issues.clone()
         }
     }
 

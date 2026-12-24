@@ -361,10 +361,7 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
         walk.lib_aliases = Arc::from(lib.aliases);
         let lib_issues = lib.issues;
         let lib_blocks = lib.blocks;
-        let lib_values = crate::eval::LibValues::new(lib.values);
-        if lib_values != last_lib {
-            last_lib = lib_values;
-        }
+        last_lib = crate::eval::LibValues::new(db, project, lib.values, &last_lib);
         walk.lib_values = last_lib.clone();
         match &root {
             Root::Entity(entity) => walk.root(*entity)?,
@@ -404,7 +401,8 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     let mut all = eval.exprs.types.diagnostics.clone();
     all.append(&mut out.diagnostics);
     all.extend(
-        eval::library_instance_issues(db, project, &last_lib)
+        last_lib
+            .instance_issues(db, project)
             .into_iter()
             .map(|(arena, i)| {
                 let path = external::library_path(db, arena.unit());

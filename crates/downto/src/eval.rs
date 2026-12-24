@@ -21,6 +21,7 @@ pub(crate) mod agree;
 mod direct;
 mod env;
 mod instance;
+mod instances;
 mod interp;
 mod intrinsic;
 #[cfg(test)]
@@ -30,8 +31,8 @@ pub(crate) use intrinsic::table::lookup as intrinsic_of;
 mod limits;
 mod literal;
 mod native;
-mod packages;
 mod order;
+mod packages;
 mod place;
 #[cfg(test)]
 pub(crate) use native::LONGEST as PADDED_LONGEST;
@@ -55,7 +56,8 @@ pub(crate) use instance::{
     Nested, elaborated_instance, instance_info_query, instance_issues, instance_values_query,
     same_ty,
 };
-pub(crate) use packages::{PackageActual, library_instance_issues, library_instance_query};
+pub(crate) use instances::{library_instance_query, library_instances_query};
+pub(crate) use packages::PackageActual;
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
 use crate::db::{Db, Project, SourceFile};
