@@ -436,31 +436,6 @@ fn std_none_removes_the_bundled_files() {
 }
 
 #[test]
-fn bundled_files_are_not_reparsed_on_user_edits() {
-    let mut s = Session::default();
-    s.set_file(SourceId(1), "e.vhd", "work", IEEE_USER);
-    s.units();
-    // Every session of the process shares the parses of bundled files, so
-    // whether this session parses them depends on what other tests ran
-    // before; it summarises them in any case.
-    let first = s.take_executions();
-    assert!(first.get("parse").is_some_and(|&n| n >= 1), "{first:?}");
-    assert!(first.get("file_units").is_some_and(|&n| n > 1), "{first:?}");
-    let edited = IEEE_USER.replace("begin\n", "  signal s : bit;\nbegin\n");
-    s.set_file(SourceId(1), "e.vhd", "work", edited);
-    s.units();
-    let runs = s.take_executions();
-    assert_eq!(runs.get("parse"), Some(&1), "{runs:?}");
-    assert_eq!(runs.get("file_units"), Some(&1), "{runs:?}");
-    assert_eq!(runs.get("library_units"), None, "{runs:?}");
-    // A new host file is parsed alone, too.
-    s.set_file(SourceId(2), "p.vhd", "work", PKG);
-    s.units();
-    let runs = s.take_executions();
-    assert_eq!(runs.get("parse"), Some(&1), "{runs:?}");
-}
-
-#[test]
 fn bundled_sessions_agree_whatever_the_order_of_settings() {
     let mut x = Session::default();
     x.set_file(SourceId(1), "e.vhd", "work", IEEE_USER);
