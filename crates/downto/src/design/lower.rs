@@ -225,7 +225,7 @@ impl Build<'_> {
                     Some(DeclKind::InterfaceType) => ("type", |u| GenericKind::Type {
                         ty: Known::Unknown(u),
                     }),
-                    Some(DeclKind::InterfacePackage) => ("package", |u| GenericKind::Package {
+                    Some(DeclKind::InterfacePackage { .. }) => ("package", |u| GenericKind::Package {
                         denotes: Known::Unknown(u),
                     }),
                     _ => ("subprogram", |u| GenericKind::Subprogram {
