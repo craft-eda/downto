@@ -6,7 +6,7 @@ use super::imports::{
 };
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, Table, table};
-use super::through::seen_with;
+use super::through::{component_of_actual, seen_with};
 use super::{Arena, DeclKey, Def, Pos, ScopeId};
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
@@ -1368,7 +1368,9 @@ pub(crate) fn denoted_component(db: &dyn Db, project: Project, def: &Def) -> Den
             return Denoted::Other;
         };
         let next = match decl_kind(db, &at) {
-            Some(DeclKind::Component) => return Denoted::Component(k.clone()),
+            Some(DeclKind::Component) => {
+                return Denoted::Component(component_of_actual(db, project, k.clone()));
+            }
             Some(DeclKind::Alias {
                 signature: false, ..
             }) => {

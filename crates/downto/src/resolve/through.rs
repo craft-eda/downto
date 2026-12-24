@@ -25,13 +25,32 @@ use std::sync::Arc;
 /// The definition `target` that the name in the declaration of the alias
 /// `alias` denotes, as the alias denotes it.
 pub(super) fn seen_with(db: &dyn Db, project: Project, target: Def, alias: &DeclKey) -> Def {
-    match target {
-        Def::Decl(mut k) => {
-            Seen { db, project }.key(&mut k, alias.instance.as_ref().map(|i| (i, alias)));
-            Def::Decl(k)
-        }
-        other => other,
+    let Def::Decl(mut k) = target else {
+        return target;
+    };
+    let seen = Seen { db, project };
+    let through = alias.instance.as_ref().map(|i| (i, alias));
+    // An alias of the interface package itself is one of its actual. Where
+    // a header associates it, names inside the package keep the interface
+    // package's own declarations, and so does the alias.
+    if let Some((i, _)) = through
+        && seen.is_interface_package(&k)
+        && let Some(actual) = seen.actual(&i.container, &k)
+    {
+        return match actual {
+            Container::Unit(u) => Def::Unit(u),
+            Container::Decl(k) => Def::Decl(k),
+        };
     }
+    seen.key(&mut k, through);
+    Def::Decl(k)
+}
+
+/// The component `k` as a component of the packages that the interface
+/// packages it is seen through are associated with.
+pub(super) fn component_of_actual(db: &dyn Db, project: Project, mut k: DeclKey) -> DeclKey {
+    Seen { db, project }.key(&mut k, None);
+    k
 }
 
 /// An instance, and a declaration seen through it: the arena and the region
@@ -44,6 +63,13 @@ struct Seen<'a> {
 }
 
 impl Seen<'_> {
+    fn is_interface_package(&self, k: &DeclKey) -> bool {
+        matches!(
+            decl_kind(self.db, &Def::Decl(k.clone())),
+            Some(DeclKind::InterfacePackage { .. })
+        )
+    }
+
     fn key(&self, k: &mut DeclKey, through: Through<'_>) {
         match &k.instance {
             None => {
@@ -66,22 +92,29 @@ impl Seen<'_> {
     }
 
     fn container(&self, c: &Container, through: Through<'_>) -> Container {
+        self.container_after(c, through, &mut FastSet::default())
+    }
+
+    /// `seen` holds the interface packages met so far: header maps that
+    /// associate them with each other, which is an error (DT0224 in one
+    /// header), stop at the first one met again.
+    fn container_after(
+        &self,
+        c: &Container,
+        through: Through<'_>,
+        seen: &mut FastSet<DeclKey>,
+    ) -> Container {
         let mut c = c.clone();
-        // A header map that associates interface packages with each other,
-        // which is an error (DT0224), stops at the first one met again.
-        let mut seen: FastSet<DeclKey> = FastSet::default();
         loop {
             let Container::Decl(k) = &c else {
                 return c;
             };
-            if k.instance.is_some()
-                || !matches!(
-                    decl_kind(self.db, &Def::Decl(k.clone())),
-                    Some(DeclKind::InterfacePackage { .. })
-                )
-                || !seen.insert(k.clone())
-            {
+            if !self.is_interface_package(k) || !seen.insert(k.clone()) {
                 break;
+            }
+            if let Some(i) = &k.instance {
+                let bare = Container::Decl(k.uninstantiated());
+                return self.container_after(&bare, Some((i, k)), seen);
             }
             // The generic map is that of the instance, or stands in the
             // header of the package itself (LRM 4.7).
