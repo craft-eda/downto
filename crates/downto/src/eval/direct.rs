@@ -638,12 +638,22 @@ impl<'a> Ev<'a> {
         // cycle of the units; the access fails when it closes a cycle.
         if super::left_to_elaboration(&v)
             && let Some(u) = library_unit(key)
-        {
-            library.access(
+            && library.access(
                 u,
                 super::env::NeedKind::Decl,
                 super::env::Target::Decl(key.clone()),
-            );
+            ) == super::env::Access::Need
+        {
+            // It lacks the value the part gives.
+            self.lack();
+            let need = Stop::NotStatic(Why::Need);
+            return match v {
+                DeclVal::Constant(_) => DeclVal::Constant(Err(need)),
+                DeclVal::Subtype(_) => DeclVal::Subtype(Err(need)),
+                DeclVal::Object(_) => DeclVal::Object(Err(need)),
+                DeclVal::Unit(_) => DeclVal::Unit(Err(need)),
+                _ => DeclVal::Deferred(Why::Need),
+            };
         }
         v
     }
@@ -717,8 +727,10 @@ impl<'a> Ev<'a> {
                 // During elaboration a deferred constant of a library
                 // package has the value of its full declaration, which the
                 // package body elaborated before any block that uses the
-                // package (LRM 4.8, 14.2).
-                if matches!(v, DeclVal::Deferred(Why::DeferredConstant))
+                // package (LRM 4.8, 14.2). That holds as well where typing
+                // gave the deferred constant no value, as when the units
+                // of the package depend on it through a package body.
+                if matches!(v, DeclVal::Deferred(Why::DeferredConstant | Why::Typing))
                     && self.env.is_some()
                     && let Some((body, full)) =
                         super::deferred_full_query(self.db, self.project, key.clone())
@@ -738,15 +750,23 @@ impl<'a> Ev<'a> {
     /// After `stop` ended the evaluation of an operand, the operands
     /// `rest` beside it, which would be evaluated whatever its value: while
     /// the declaration being elaborated waits for library parts, they are
-    /// evaluated too, to find every part it needs in one evaluation.
+    /// evaluated too, to find every part it needs in one evaluation. One
+    /// that stops for another reason than a need may decide what follows,
+    /// so the evaluation goes on past no further statement.
     pub(super) fn probe_rest(
         &mut self,
         stop: Stop,
         rest: impl IntoIterator<Item = ExprId>,
     ) -> Stop {
-        if self.library.as_ref().is_some_and(|l| l.probing()) {
+        if let Some(library) = self.library.clone()
+            && library.probing()
+        {
             for x in rest {
-                let _ = self.expr_in(x, None);
+                if let Err(s) = self.expr_in(x, None)
+                    && s != Stop::NotStatic(Why::Need)
+                {
+                    library.halted.set(true);
+                }
             }
         }
         stop
@@ -1776,10 +1796,11 @@ impl<'a> Ev<'a> {
     /// While library packages are elaborated, a read of deferred constant
     /// `key` whose value only the elaboration of the package body that
     /// holds its full declaration gives, before that body is elaborated:
-    /// None when the read may go on; otherwise it has no value, and when
-    /// it closes a cycle of parts that wait for each other it is reported,
-    /// as the result is not defined (LRM 4.8, 14.2).
-    fn early_deferred(&self, key: &DeclKey) -> Option<Option<Fault>> {
+    /// None when the read may go on; otherwise it has no value: it waits
+    /// for that body (a stop for [`Why::Need`]), or it closes a cycle of
+    /// parts that wait for each other, and is reported unless it reads a
+    /// declaration, as the result is not defined (LRM 4.8, 14.2).
+    fn early_deferred(&self, key: &DeclKey) -> Option<(Why, Option<Fault>)> {
         let library = self.library.as_ref()?;
         if key.instance.is_some() || library.live.borrow().contains_key(key) {
             return None;
@@ -1787,7 +1808,13 @@ impl<'a> Ev<'a> {
         let (body, full) = super::deferred_full_query(self.db, self.project, key.clone())?;
         let values = super::arena_values(self.db, self.project, body);
         let v = values.decls.get(full.0 as usize)?;
-        if !(super::waits_for_object(v) || super::needs_elaboration(v)) {
+        // Typing gives no value where the units of the package depend on
+        // each other through a package body; elaboration gives it.
+        let typing = matches!(
+            v,
+            DeclVal::Deferred(Why::Typing) | DeclVal::Constant(Err(Stop::NotStatic(Why::Typing)))
+        );
+        if !(typing || super::waits_for_object(v) || super::needs_elaboration(v)) {
             return None;
         }
         let (f, a, k) = crate::infer::split(body);
@@ -1800,22 +1827,29 @@ impl<'a> Ev<'a> {
             super::env::Target::Decl(full),
         ) {
             super::env::Access::Free => return None,
-            super::env::Access::Need | super::env::Access::Silent => return Some(None),
+            super::env::Access::Need => {
+                self.lack();
+                return Some((Why::Need, None));
+            }
+            super::env::Access::Silent => return Some((Why::Order, None)),
             super::env::Access::Report => {}
         }
         let package = crate::resolve::unit_id(self.db, key.arena.unit())
             .map_or_else(|| "?".to_string(), |id| id.primary.to_string());
-        Some(Some(Fault::new(
-            code::DEFERRED_EARLY,
-            format!(
-                "the deferred constant {} is read before its full declaration, in the body of \
+        Some((
+            Why::Order,
+            Some(Fault::new(
+                code::DEFERRED_EARLY,
+                format!(
+                    "the deferred constant {} is read before its full declaration, in the body of \
                  package {package}, is elaborated: the elaboration of that body waits, before \
                  it reaches the full declaration, for the part that reads it, so the parts wait \
                  for each other, the result is not defined and the read has no value (LRM 4.8, \
                  14.2)",
-                key.name
-            ),
-        )))
+                    key.name
+                ),
+            )),
+        ))
     }
 
     fn name(&mut self, e: ExprId, t: &Typed) -> R<Value> {
@@ -1873,13 +1907,13 @@ impl<'a> Ev<'a> {
         };
         self.note_alias(&k, e);
         if self.library.is_some()
-            && let Some(f) = self.early_deferred(&k)
+            && let Some((why, f)) = self.early_deferred(&k)
         {
             // The result is not defined (LRM 4.8): the read has no value.
             if let Some(f) = f {
                 self.report(Some(super::Loc::Expr(e)), f, super::Severity::Warning);
             }
-            return Err(Stop::NotStatic(Why::Order));
+            return Err(Stop::NotStatic(why));
         }
         let v = self.decl_val(&k);
         self.deferred_without_value(&k, &v, e);

@@ -2615,20 +2615,28 @@ pub(super) fn library_blocks(
     let mut done: Vec<(usize, UnitSource, Rc<crate::eval::Env>)> = Vec::new();
     let mut steps = 0usize;
     let mut turn = 0usize;
-    // The last cycle met without a part going on since, for a check that
-    // elaboration always makes progress.
+    // The last cycle met without a part going on since, and the guard
+    // that elaboration always makes progress.
     let mut last_cycle: Option<(UnitSource, crate::eval::Need, usize)> = None;
-    let progress = |library: &crate::eval::Library, done: usize| {
-        library.elaborated.borrow().len() + library.given.get() + done
+    let mut guard = Stall::new(starts.len());
+    // Progress: declarations elaborated, parts done, and what the
+    // scheduler consumed besides (`moved`): parts started, early parts
+    // taken up for a need not found ahead, and reads or calls given up
+    // that the declaration had not given up yet. Each counts distinct
+    // members of a finite set, so progress is bounded.
+    let mut moved = 0usize;
+    let progress = |library: &crate::eval::Library, done: usize, moved: usize| {
+        library.elaborated.borrow().len() + done + moved
     };
     loop {
         if stack.is_empty() {
             // Each part in turn, then those still set aside, in the same
-            // order.
+            // order. A part started only for needs found ahead and set
+            // aside is started in its turn.
             let next = loop {
                 if let Some(&u) = starts.get(turn) {
                     turn += 1;
-                    if library.state(u) == Some(crate::eval::Part::Waiting) {
+                    if fresh(&library, &paused, u) {
                         break Some(u);
                     }
                 } else {
@@ -2636,7 +2644,7 @@ pub(super) fn library_blocks(
                 }
             };
             let Some(u) = next else { break };
-            push_part(
+            moved += usize::from(push_part(
                 db,
                 project,
                 &library,
@@ -2645,7 +2653,8 @@ pub(super) fn library_blocks(
                 &mut stack,
                 &mut paused,
                 u,
-            );
+                false,
+            ));
             continue;
         }
         let Some(top) = stack.last_mut() else { break };
@@ -2654,7 +2663,8 @@ pub(super) fn library_blocks(
             let part = library.part_for(&need);
             match library.state(part) {
                 Some(crate::eval::Part::Waiting | crate::eval::Part::Paused) => {
-                    push_part(
+                    let ahead = need.ahead || top.ahead;
+                    moved += usize::from(push_part(
                         db,
                         project,
                         &library,
@@ -2663,20 +2673,41 @@ pub(super) fn library_blocks(
                         &mut stack,
                         &mut paused,
                         part,
-                    );
+                        ahead,
+                    ));
+                }
+                // A need found ahead does not close a cycle: the
+                // evaluation done again finds it again if it reaches it.
+                Some(crate::eval::Part::Running) if need.ahead => {
+                    top.pending.pop_front();
+                }
+                // A cycle met by parts on the stack for needs found ahead
+                // is not met by the evaluation done again if the statement
+                // before those needs fails: those parts are set aside, as
+                // if never needed, and the need that put the first of them
+                // on the stack is dropped. The evaluation done again finds
+                // it again if it reaches it.
+                Some(crate::eval::Part::Running) if part != top.part.unit && top.ahead => {
+                    // The parts on the stack for such needs are those above
+                    // the last one that is not.
+                    let k = stack.iter().rposition(|f| !f.ahead).map_or(0, |j| j + 1);
+                    set_aside(&library, &mut stack, &mut paused, k);
+                    if let Some(below) = stack.last_mut()
+                        && below.pending.front().is_some_and(|x| x.ahead)
+                    {
+                        below.pending.pop_front();
+                    }
                 }
                 Some(crate::eval::Part::Running) if part != top.part.unit => {
-                    // A need given up is progress before the read that
-                    // finds it so.
-                    let now = progress(&library, done.len())
-                        + stack.iter().map(|f| f.give_up.len()).sum::<usize>();
-                    let Some(top) = stack.last() else { break };
-                    debug_assert!(
-                        last_cycle.as_ref() != Some(&(top.part.unit, need.clone(), now)),
-                        "library parts wait for each other without progress"
-                    );
+                    let now = progress(&library, done.len(), moved);
+                    let again = last_cycle.as_ref() == Some(&(top.part.unit, need.clone(), now));
+                    if guard.stalled(now, again) {
+                        out.issues
+                            .push(stalled(&paths[top.part.package], &top.part));
+                        break;
+                    }
                     last_cycle = Some((top.part.unit, need, now));
-                    cycle(&library, &mut stack, &mut paused, part);
+                    moved += usize::from(cycle(&library, &mut stack, &mut paused, part));
                 }
                 _ => {
                     top.pending.pop_front();
@@ -2700,15 +2731,19 @@ pub(super) fn library_blocks(
         );
         top.give_up = std::mem::take(&mut *library.give_up.borrow_mut());
         library.current.set(None);
+        let path = paths[i].to_string();
+        out.issues
+            .extend(issues.into_iter().map(|x| (path.clone(), x)));
         match r {
             Some(needs) => {
                 // The declaration waits for what it needs; it waits again
                 // only after some part made progress.
-                let now = progress(&library, done.len());
-                debug_assert!(
-                    top.last.as_ref() != Some(&(now, needs.clone())),
-                    "a library part waits again for the same needs without progress"
-                );
+                let now = progress(&library, done.len(), moved);
+                let again = top.last.as_ref() == Some(&(now, needs.clone()));
+                if guard.stalled(now, again) {
+                    out.issues.push(stalled(&paths[i], &top.part));
+                    break;
+                }
                 top.last = Some((now, needs.clone()));
                 top.pending = needs.into();
             }
@@ -2722,9 +2757,6 @@ pub(super) fn library_blocks(
                 }
             }
         }
-        let path = paths[i].to_string();
-        out.issues
-            .extend(issues.into_iter().map(|x| (path.clone(), x)));
     }
     db.note_steps("elab library accesses", library.accesses.get());
     db.note_steps("elab library parts", steps);
@@ -2783,10 +2815,22 @@ struct LibraryFrame<'a> {
     give_up: Vec<(crate::eval::Target, bool)>,
     /// The progress of elaboration and the needs when it last waited.
     last: Option<(usize, Vec<crate::eval::Need>)>,
+    /// The needs given up for the declaration it waits at, and that
+    /// declaration.
+    gave: Vec<crate::eval::Target>,
+    gave_at: Option<crate::hir::DeclId>,
+    /// On the stack for a need found ahead, past a statement that lacked a
+    /// value, or for a need of a part that is.
+    ahead: bool,
+    /// Started for such a need, and not on the stack for another since:
+    /// set aside, it is as a part not started yet.
+    early: bool,
 }
 
-/// Put part `u` on top of `stack`: one set aside goes on, any other
-/// starts.
+/// Put part `u` on top of `stack`, `ahead` when it is for a need found
+/// ahead: one set aside goes on, any other starts. Whether it consumed
+/// something the scheduler has a bounded supply of: a part started, or an
+/// early part taken up for a need not found ahead.
 #[allow(clippy::too_many_arguments)]
 fn push_part<'a>(
     db: &'a dyn Db,
@@ -2797,14 +2841,19 @@ fn push_part<'a>(
     stack: &mut Vec<LibraryFrame<'a>>,
     paused: &mut FastMap<UnitSource, LibraryFrame<'a>>,
     u: UnitSource,
-) {
+    ahead: bool,
+) -> bool {
     library
         .parts
         .borrow_mut()
         .insert(u, crate::eval::Part::Running);
-    if let Some(f) = paused.remove(&u) {
+    if let Some(mut f) = paused.remove(&u) {
+        let early = f.early;
+        f.ahead = ahead;
+        f.early &= ahead;
+        let taken = early && !f.early;
         stack.push(f);
-        return;
+        return taken;
     }
     let i = package[&u];
     stack.push(LibraryFrame {
@@ -2812,55 +2861,102 @@ fn push_part<'a>(
         pending: std::collections::VecDeque::new(),
         give_up: Vec::new(),
         last: None,
+        gave: Vec::new(),
+        gave_at: None,
+        ahead,
+        early: ahead,
     });
+    true
 }
 
-/// The top of `stack` needs a declaration of part `target`, which is in
-/// progress below it, so the parts from `target` up wait for each other.
-/// The first of them whose needs are met, or that needs a part not started
-/// yet, goes on, and those above it are set aside. If none can, no order
-/// of elaboration resolves the cycle: the first of them that waits for a
-/// deferred constant or a subprogram body, or else the top, gives up that
-/// need: the read or call has no value when it is evaluated again, and is
-/// reported unless it reads a declaration (LRM 4.8, 14.4.2.1).
-fn cycle<'a>(
+/// The bound on the elaboration of library packages without progress: a
+/// part that waits again for what it waited for, the same cycle met twice
+/// with no step in between, or more waits and cycles than four per part,
+/// all at one value of the progress measure. That measure counts the
+/// declarations elaborated, the parts done, the parts started, the parts
+/// started early and taken up for a need not found ahead, and the reads
+/// and calls a declaration gives up for the first time; each is bounded,
+/// and each wait or cycle past the bound at one value stops elaboration,
+/// so elaboration always ends. At one value a part steps at most once: the
+/// first need it waits for is never found ahead, so only progress removes
+/// it. A part thus waits at most once, and a cycle either gives up a read
+/// or call for the first time, which is progress, or sets aside the parts
+/// above one that goes on, which then steps; correct elaboration stays
+/// within the bound, and past it elaboration stops with an internal error.
+struct Stall {
+    bound: usize,
+    seen: usize,
+    count: usize,
+}
+
+impl Stall {
+    fn new(parts: usize) -> Self {
+        Self {
+            bound: 4 * (parts + 1),
+            seen: usize::MAX,
+            count: 0,
+        }
+    }
+
+    /// After a wait or a cycle at progress `now`, `again` when it repeats
+    /// the last one without progress: whether elaboration stalls.
+    fn stalled(&mut self, now: usize, again: bool) -> bool {
+        if now != self.seen {
+            self.seen = now;
+            self.count = 0;
+        }
+        self.count += 1;
+        again || self.count > self.bound
+    }
+}
+
+/// The internal error that stops the elaboration of library packages
+/// without progress, at the declaration `part` waits at, in package
+/// `path`.
+fn stalled(path: &str, part: &LibraryPart<'_>) -> (String, ElabIssue) {
+    let at = part.at.map_or(
+        crate::eval::Loc::Region(hir::ItemTree::ROOT),
+        crate::eval::Loc::Decl,
+    );
+    (
+        path.to_string(),
+        ElabIssue {
+            arena: Arena::Unit(part.unit),
+            at,
+            code: code::LIBRARY_STALLED,
+            severity: Severity::Error,
+            message: "internal error: the elaboration of library packages makes no progress \
+                      at this declaration and stops; the declarations it did not elaborate \
+                      keep their static values"
+                .to_string(),
+            related: None,
+            more: Vec::new(),
+        },
+    )
+}
+
+/// Whether part `u` is as one not started yet: waiting, or set aside
+/// after it was started only for needs found ahead.
+fn fresh(
+    library: &crate::eval::Library,
+    paused: &FastMap<UnitSource, LibraryFrame<'_>>,
+    u: UnitSource,
+) -> bool {
+    match library.state(u) {
+        Some(crate::eval::Part::Waiting) => true,
+        Some(crate::eval::Part::Paused) => paused.get(&u).is_some_and(|f| f.early),
+        _ => false,
+    }
+}
+
+/// Set aside the parts of `stack` from `from` up.
+fn set_aside<'a>(
     library: &crate::eval::Library,
     stack: &mut Vec<LibraryFrame<'a>>,
     paused: &mut FastMap<UnitSource, LibraryFrame<'a>>,
-    target: UnitSource,
+    from: usize,
 ) {
-    let n = stack.len();
-    let from = stack
-        .iter()
-        .position(|f| f.part.unit == target)
-        .unwrap_or(n - 1);
-    let ready = (from..n - 1).find(|&j| {
-        let f = &mut stack[j];
-        drop_met(library, &mut f.pending);
-        f.pending
-            .front()
-            .is_none_or(|x| library.state(library.part_for(x)) == Some(crate::eval::Part::Waiting))
-    });
-    let keep = match ready {
-        Some(j) => j + 1,
-        None => {
-            let j = (from..n)
-                .find(|&j| {
-                    stack[j]
-                        .pending
-                        .front()
-                        .is_some_and(|x| x.kind != crate::eval::NeedKind::Decl)
-                })
-                .unwrap_or(n - 1);
-            let f = &mut stack[j];
-            if let Some(x) = f.pending.pop_front() {
-                let report = x.kind != crate::eval::NeedKind::Decl;
-                f.give_up.push((x.target, report));
-            }
-            j + 1
-        }
-    };
-    while stack.len() > keep {
+    while stack.len() > from {
         let Some(f) = stack.pop() else { break };
         library
             .parts
@@ -2868,6 +2964,157 @@ fn cycle<'a>(
             .insert(f.part.unit, crate::eval::Part::Paused);
         paused.insert(f.part.unit, f);
     }
+}
+
+/// The top of `stack` needs a declaration of part `target`, which is in
+/// progress below it, so the parts from `target` up wait for each other,
+/// with any part below that one of them waits for. The first of them whose
+/// needs are met, or that needs a part not started yet, goes on, and those
+/// above it are set aside. If none can, no order of elaboration resolves
+/// the cycle. The parts on it are found from the top, each part on the
+/// stack or set aside waiting for the part of its first need not met; a
+/// part that waits for one of them while none of them waits for it only
+/// leads into the cycle, and when the parts it waits for end at one that
+/// can go on, there is no cycle: the last part on the stack that waits
+/// for them goes on. The part on the cycle lowest on the stack, or else
+/// the first set aside, that waits for a deferred constant or a subprogram
+/// body gives up that need; on a cycle where each part waits for a
+/// declaration, the highest gives up its read. The read or call has no
+/// value when it is evaluated again, and is reported unless it reads a
+/// declaration (LRM 4.8, 14.4.1, 14.4.2.1).
+/// Whether a need was given up.
+fn cycle<'a>(
+    library: &crate::eval::Library,
+    stack: &mut Vec<LibraryFrame<'a>>,
+    paused: &mut FastMap<UnitSource, LibraryFrame<'a>>,
+    target: UnitSource,
+) -> bool {
+    let n = stack.len();
+    let from = stack
+        .iter()
+        .position(|f| f.part.unit == target)
+        .unwrap_or(n - 1);
+    // A part below `target` that one of them waits for waits with them;
+    // its needs may be met, as it waited for a declaration a part above it
+    // elaborated since.
+    let mut low = from;
+    while let Some(q) = (low..n).find_map(|j| {
+        let x = stack[j].pending.iter().find(|x| !library.satisfied(x))?;
+        let part = library.part_for(x);
+        stack[..low].iter().position(|f| f.part.unit == part)
+    }) {
+        low = q;
+    }
+    let ready = (low..n - 1).find(|&j| {
+        let f = &mut stack[j];
+        drop_met(library, &mut f.pending);
+        f.pending
+            .front()
+            .is_none_or(|x| fresh(library, paused, library.part_for(x)))
+    });
+    let mut given = false;
+    let keep = match ready {
+        Some(j) => j + 1,
+        None => {
+            // The parts that wait for each other: from the top, each part,
+            // on the stack or set aside, waits for the part of its first
+            // need not met, until a part is met again. A part that only
+            // leads into the cycle waits for it and is not on it.
+            let waits = |u: UnitSource| {
+                let f = match stack.iter().find(|f| f.part.unit == u) {
+                    Some(f) => f,
+                    None => paused.get(&u).filter(|f| !f.early)?,
+                };
+                let x = f.pending.iter().find(|x| !library.satisfied(x))?;
+                Some(library.part_for(x))
+            };
+            let at = |u: UnitSource| stack.iter().position(|f| f.part.unit == u);
+            let mut chain = vec![stack[n - 1].part.unit];
+            let start = loop {
+                let Some(&last) = chain.last() else {
+                    break None;
+                };
+                let Some(w) = waits(last) else { break None };
+                if let Some(k) = chain.iter().position(|&u| u == w) {
+                    break Some(k);
+                }
+                chain.push(w);
+            };
+            // The chain ends at a part that can go on: the last part of it
+            // on the stack goes on, and the parts it waits for set aside
+            // are taken up again.
+            let Some(start) = start else {
+                let k = chain
+                    .iter()
+                    .rev()
+                    .find_map(|&u| at(u))
+                    .expect("the chain starts at the top");
+                set_aside(library, stack, paused, k + 1);
+                return false;
+            };
+            // The part on the cycle lowest on the stack, or else the first
+            // set aside, that waits for a deferred constant or a subprogram
+            // body gives that need up. On a cycle where each part waits for a
+            // declaration, as a call in one declaration reads a declaration
+            // of a part that waits for it, the highest gives up its read: the
+            // part on the stack last, or else the last set aside.
+            let kind = |u: UnitSource| {
+                let f = match at(u) {
+                    Some(j) => &stack[j],
+                    None => &paused[&u],
+                };
+                f.pending
+                    .iter()
+                    .find(|x| !library.satisfied(x))
+                    .map(|x| x.kind)
+            };
+            let on = &chain[start..];
+            let body =
+                |u: &&UnitSource| kind(**u).is_some_and(|k| k != crate::eval::NeedKind::Decl);
+            let g = on
+                .iter()
+                .filter(body)
+                .min_by_key(|&&u| at(u).unwrap_or(usize::MAX))
+                .or_else(|| on.iter().max_by_key(|&&u| at(u).map_or(0, |j| j + 1)))
+                .copied()
+                .expect("a cycle has a part");
+            // The part that waits for it on the chain goes on.
+            let k = match at(g) {
+                Some(j) => j,
+                None => {
+                    let i = on.iter().position(|&u| u == g).map_or(0, |i| start + i);
+                    chain[..i]
+                        .iter()
+                        .rev()
+                        .find_map(|&u| at(u))
+                        .expect("the chain starts at the top")
+                }
+            };
+            let f = match at(g) {
+                Some(j) => &mut stack[j],
+                None => paused.get_mut(&g).expect("a part set aside"),
+            };
+            drop_met(library, &mut f.pending);
+            if let Some(x) = f.pending.pop_front() {
+                let report = x.kind != crate::eval::NeedKind::Decl;
+                if f.gave_at != f.part.at {
+                    f.gave.clear();
+                    f.gave_at = f.part.at;
+                }
+                let new = !f.gave.contains(&x.target);
+                if new {
+                    f.gave.push(x.target.clone());
+                }
+                if !f.give_up.iter().any(|(t, _)| *t == x.target) {
+                    f.give_up.push((x.target.clone(), report));
+                }
+                given = new;
+            }
+            k + 1
+        }
+    };
+    set_aside(library, stack, paused, keep);
+    given
 }
 
 struct LibraryPart<'a> {
@@ -2882,6 +3129,8 @@ struct LibraryPart<'a> {
     /// The declaration being elaborated, recorded as elaborated once the
     /// cursor moves on without waiting.
     current: Option<crate::hir::DeclId>,
+    /// The declaration at the cursor, when the part last waited there.
+    at: Option<crate::hir::DeclId>,
 }
 
 impl<'a> LibraryPart<'a> {
@@ -2908,6 +3157,7 @@ impl<'a> LibraryPart<'a> {
             regions: vec![(hir::ItemTree::ROOT, 0)],
             again: false,
             current: None,
+            at: None,
         }
     }
 
@@ -2989,6 +3239,7 @@ impl<'a> LibraryPart<'a> {
                 continue;
             }
             let mark = ev.checkpoint();
+            library.begin();
             let reports = library.reports.get();
             // Undo the evaluation of the entry when it needs another part
             // elaborated first.
@@ -2999,7 +3250,7 @@ impl<'a> LibraryPart<'a> {
                     if !needs.is_empty() {
                         ev.rollback(mark);
                         self.again = true;
-                        self.current = None;
+                        self.at = self.current.take();
                         return Some(needs);
                     }
                 };
@@ -3102,6 +3353,13 @@ impl<'a> LibraryPart<'a> {
             if stat == Some(&v) {
                 continue;
             }
+            // A deferred constant has no value of its own: its users read
+            // that of its full declaration (LRM 4.8).
+            if matches!(kind, DeclKind::Constant { deferred: true })
+                && v == crate::eval::DeclVal::Deferred(crate::eval::Why::DeferredConstant)
+            {
+                continue;
+            }
             // The full declaration of a deferred constant gives the value
             // of the constant users of the package see.
             let deferred = (u != unit && matches!(kind, DeclKind::Constant { deferred: false }))
@@ -3180,4 +3438,28 @@ pub(super) fn instance_exports(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stall;
+
+    /// The bound stops elaboration that repeats a wait, or waits and meets
+    /// cycles more than four times per part, without progress; progress
+    /// starts the count again.
+    #[test]
+    fn stall_bound() {
+        let mut g = Stall::new(2);
+        assert!(!g.stalled(7, false));
+        assert!(g.stalled(7, true));
+        let mut g = Stall::new(2);
+        for _ in 0..12 {
+            assert!(!g.stalled(7, false));
+        }
+        assert!(!g.stalled(8, false));
+        for _ in 0..11 {
+            assert!(!g.stalled(8, false));
+        }
+        assert!(g.stalled(8, false));
+    }
 }
