@@ -271,11 +271,9 @@ fn waits(v: &DeclVal) -> bool {
         || waits_for_object(v)
         || matches!(
             v,
-            DeclVal::Constant(Err(Stop::NotStatic(
-                Why::Instance | Why::Generate | Why::Subprogram
-            ))) | DeclVal::Subtype(Err(Stop::NotStatic(
-                Why::Instance | Why::Generate | Why::Subprogram
-            ))) | DeclVal::Object(Err(Stop::NotStatic(Why::Generate)))
+            DeclVal::Constant(Err(Stop::NotStatic(Why::Instance | Why::Generate)))
+                | DeclVal::Subtype(Err(Stop::NotStatic(Why::Instance | Why::Generate)))
+                | DeclVal::Object(Err(Stop::NotStatic(Why::Generate)))
         )
 }
 
