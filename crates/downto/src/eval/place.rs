@@ -66,11 +66,23 @@ impl Ev<'_> {
     }
 
     fn signal_place_of(&mut self, e: ExprId) -> Result<Option<SignalPlace>, Stop> {
+        let (root, links) = self.parts(e);
+        let mut p = self.signal_root(root)?;
+        for x in links {
+            let Some(whole) = p else {
+                return Ok(None);
+            };
+            p = self.signal_part(x, whole)?;
+        }
+        Ok(p)
+    }
+
+    /// The part the name `e` of a whole signal, port or alias denotes.
+    fn signal_root(&mut self, e: ExprId) -> Result<Option<SignalPlace>, Stop> {
         let Some(via) = self.fact(e).map(|t| t.via.clone()) else {
             return Ok(None);
         };
         match (self.expr(e), via) {
-            (Expr::Paren(x), _) => self.signal_place_of(x),
             (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {
                 let Some(key) = self.decl_of(e) else {
                     return Ok(None);
@@ -117,10 +129,18 @@ impl Ev<'_> {
                     ext: b.target,
                 }))
             }
-            (Expr::Selected { prefix, .. }, Via::Element(name)) => {
-                let Some(p) = self.signal_place_of(prefix)? else {
-                    return Ok(None);
-                };
+            _ => Ok(None),
+        }
+    }
+
+    /// The part that the element, slice or record element `e` of the part
+    /// `p` denotes.
+    fn signal_part(&mut self, e: ExprId, p: SignalPlace) -> Result<Option<SignalPlace>, Stop> {
+        let Some(via) = self.fact(e).map(|t| t.via.clone()) else {
+            return Ok(None);
+        };
+        match (self.expr(e), via) {
+            (Expr::Selected { .. }, Via::Element(name)) => {
                 let Sub::Record(r) = &p.sub else {
                     return Ok(None);
                 };
@@ -129,9 +149,9 @@ impl Ev<'_> {
                     let size = scalars(f).ok_or(Stop::Failed)?;
                     if *n == name {
                         return Ok(Some(SignalPlace {
-                            key: p.key.clone(),
-                            whole: p.whole.clone(),
-                            ext: p.ext.clone(),
+                            key: p.key,
+                            whole: p.whole,
+                            ext: p.ext,
                             lo,
                             hi: lo.checked_add(size).ok_or(Stop::Failed)?,
                             sub: f.clone(),
@@ -141,10 +161,7 @@ impl Ev<'_> {
                 }
                 Ok(None)
             }
-            (Expr::Apply { prefix, args }, Via::Index) => {
-                let Some(p) = self.signal_place_of(prefix)? else {
-                    return Ok(None);
-                };
+            (Expr::Apply { args, .. }, Via::Index) => {
                 let Sub::Array(a) = &p.sub else {
                     return Ok(None);
                 };
@@ -177,18 +194,15 @@ impl Ev<'_> {
                     .and_then(|o| p.lo.checked_add(o))
                     .ok_or(Stop::Failed)?;
                 Ok(Some(SignalPlace {
-                    key: p.key.clone(),
-                    whole: p.whole.clone(),
-                    ext: p.ext.clone(),
+                    key: p.key,
+                    whole: p.whole,
+                    ext: p.ext,
                     lo,
                     hi: lo.checked_add(size).ok_or(Stop::Failed)?,
                     sub: a.element.clone(),
                 }))
             }
-            (Expr::Apply { prefix, args }, Via::Slice) => {
-                let Some(p) = self.signal_place_of(prefix)? else {
-                    return Ok(None);
-                };
+            (Expr::Apply { args, .. }, Via::Slice) => {
                 let Sub::Array(a) = &p.sub else {
                     return Ok(None);
                 };
@@ -222,9 +236,9 @@ impl Ev<'_> {
                     .and_then(|o| p.lo.checked_add(o))
                     .ok_or(Stop::Failed)?;
                 Ok(Some(SignalPlace {
-                    key: p.key.clone(),
-                    whole: p.whole.clone(),
-                    ext: p.ext.clone(),
+                    key: p.key,
+                    whole: p.whole,
+                    ext: p.ext,
                     lo,
                     hi: len
                         .checked_mul(size)
@@ -254,58 +268,48 @@ impl Ev<'_> {
     /// subelement, which no interval of scalars can name.
     pub(crate) fn written_place(&mut self, e: ExprId) -> Option<(DeclKey, Vec<NameStep>)> {
         let before = self.issues.len();
-        let mut steps = Vec::new();
-        let key = self.written_place_of(e, &mut steps, 0);
+        let written = self.written_place_of(e);
         self.issues.truncate(before);
-        key.map(|k| (k, steps))
+        written
     }
 
-    fn written_place_of(
-        &mut self,
-        e: ExprId,
-        steps: &mut Vec<NameStep>,
-        depth: u32,
-    ) -> Option<DeclKey> {
-        if depth > 64 {
-            return None;
-        }
-        let via = self.fact(e).map(|t| t.via.clone())?;
-        match (self.expr(e), via) {
-            (Expr::Paren(x), _) => self.written_place_of(x, steps, depth + 1),
-            (Expr::Name(_) | Expr::Selected { .. }, Via::Value) | (Expr::External { .. }, _) => {
-                self.signal_place(e).map(|p| p.key)
-            }
-            (Expr::Selected { prefix, .. }, Via::Element(name)) => {
-                let key = self.written_place_of(prefix, steps, depth + 1)?;
-                steps.push(NameStep::Field(name));
-                Some(key)
-            }
-            (Expr::Apply { prefix, args }, Via::Index) => {
-                let key = self.written_place_of(prefix, steps, depth + 1)?;
-                let index = match self.signal_place(prefix).map(|p| p.sub) {
-                    Some(Sub::Array(a)) => a.index.clone(),
-                    _ => Vec::new(),
-                };
-                let mut values = Vec::new();
-                for (d, arg) in args.iter().enumerate() {
-                    let Actual::Expr(x) = arg.actual else {
+    fn written_place_of(&mut self, e: ExprId) -> Option<(DeclKey, Vec<NameStep>)> {
+        let (root, links) = self.parts(e);
+        let mut at = self.signal_root(root).ok().flatten();
+        let key = at.as_ref()?.key.clone();
+        let mut steps = Vec::new();
+        for x in links {
+            let via = self.fact(x).map(|t| t.via.clone())?;
+            let whole = at.take();
+            // The index subtypes of the prefix, for the values of its
+            // indices.
+            let index = match (&via, whole.as_ref().map(|p| &p.sub)) {
+                (Via::Index, Some(Sub::Array(a))) => a.index.clone(),
+                _ => Vec::new(),
+            };
+            at = whole.and_then(|p| self.signal_part(x, p).ok().flatten());
+            steps.push(match (self.expr(x), via) {
+                (_, Via::Element(name)) => NameStep::Field(name),
+                (Expr::Apply { args, .. }, Via::Index) => {
+                    let mut values = Vec::new();
+                    for (d, arg) in args.iter().enumerate() {
+                        let Actual::Expr(x) = arg.actual else {
+                            return None;
+                        };
+                        let v = self.expr_in(x, None).ok()?.int()?;
+                        values.push((v, index.get(d).cloned()));
+                    }
+                    NameStep::Index(values)
+                }
+                (_, Via::Slice) => {
+                    let Sub::Array(a) = &at.as_ref()?.sub else {
                         return None;
                     };
-                    let v = self.expr_in(x, None).ok()?.int()?;
-                    values.push((v, index.get(d).cloned()));
+                    NameStep::Slice(a.clone())
                 }
-                steps.push(NameStep::Index(values));
-                Some(key)
-            }
-            (Expr::Apply { prefix, .. }, Via::Slice) => {
-                let key = self.written_place_of(prefix, steps, depth + 1)?;
-                let Sub::Array(a) = self.signal_place(e)?.sub else {
-                    return None;
-                };
-                steps.push(NameStep::Slice(a));
-                Some(key)
-            }
-            _ => None,
+                _ => return None,
+            });
         }
+        Some((key, steps))
     }
 }

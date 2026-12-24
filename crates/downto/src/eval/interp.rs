@@ -1863,18 +1863,49 @@ impl Ev<'_> {
         Ok(())
     }
 
-    /// The variable, element, slice or record element a target names.
+    /// The variable, element, slice or record element a target names: the
+    /// place of its innermost prefix, then that of each part of it, so that
+    /// a chain of any length takes the stack of one link.
     pub(super) fn place(&mut self, e: ExprId) -> R<Place> {
         let cx = self.cx.clone();
+        let mut links = Vec::new();
+        let mut x = e;
+        loop {
+            x = match cx.expr_ref(x) {
+                Expr::Paren(y) => *y,
+                Expr::Apply { prefix, .. } => {
+                    links.push((x, *prefix));
+                    *prefix
+                }
+                Expr::Selected { prefix, .. }
+                    if matches!(self.fact(x).map(|t| &t.via), Some(Via::Element(_))) =>
+                {
+                    links.push((x, *prefix));
+                    *prefix
+                }
+                _ => break,
+            };
+        }
+        let mut place = self.place_root(&cx, x);
+        while let Some((e, prefix)) = links.pop() {
+            place = match self.prefix_place(prefix, place) {
+                Ok(p) => self.part_place(&cx, e, p),
+                Err(s) => Err(s),
+            };
+        }
+        place
+    }
+
+    /// The place of the indexed name, slice or record element `e` of the
+    /// object at `p`.
+    fn part_place(&mut self, cx: &Cx, e: ExprId, p: Place) -> R<Place> {
         match cx.expr_ref(e) {
-            Expr::Paren(x) => self.place(*x),
             Expr::Apply { prefix, args } => {
                 let via = match self.fact(e).map(|t| &t.via) {
                     Some(Via::Index) => Some(true),
                     Some(Via::Slice) => Some(false),
                     _ => None,
                 };
-                let p = self.prefix_place(*prefix)?;
                 let cur = self.read_known(&p)?;
                 let Value::Array(a) = cur else {
                     return Err(Stop::NotStatic(Why::Typing));
@@ -1894,7 +1925,7 @@ impl Ev<'_> {
                             idx.push((x, v));
                         }
                         let offset = self.offset(*prefix, &a, &idx)?;
-                        let mut path = p.path.clone();
+                        let mut path = p.path;
                         match path.last().copied() {
                             Some(Step::Slice { from, .. }) => {
                                 path.pop();
@@ -1924,7 +1955,7 @@ impl Ev<'_> {
                         let (range, _) = self.range(*r)?;
                         let s = range.bounds().ok_or(Stop::NotStatic(Why::Typing))?;
                         let (from, len) = self.slice_of(*r, &a, s)?;
-                        let mut path = p.path.clone();
+                        let mut path = p.path;
                         let base = match path.last().copied() {
                             Some(Step::Slice { from: f, .. }) => {
                                 path.pop();
@@ -1946,23 +1977,14 @@ impl Ev<'_> {
                     _ => Err(Stop::NotStatic(Why::Unsupported)),
                 }
             }
-            Expr::Selected { prefix, .. }
-                if matches!(self.fact(e).map(|t| &t.via), Some(Via::Dereference)) =>
-            {
-                let v = self.expr_in(*prefix, None)?;
-                self.heap_place(*prefix, &v)
-            }
-            Expr::Selected { prefix, suffix, .. }
-                if matches!(self.fact(e).map(|t| &t.via), Some(Via::Element(_))) =>
-            {
-                let p = self.prefix_place(*prefix)?;
+            Expr::Selected { suffix, .. } => {
                 let Sub::Record(r) = &p.sub else {
                     return Err(Stop::NotStatic(Why::Typing));
                 };
                 let name = suffix.as_ref().ok_or(Stop::NotStatic(Why::Typing))?;
                 let i = r.field(name).ok_or(Stop::NotStatic(Why::Typing))?;
                 let fsub = r.fields[i].1.clone();
-                let mut path = p.path.clone();
+                let mut path = p.path;
                 path.push(Step::Field(i));
                 let mut place = Place {
                     frame: p.frame,
@@ -1973,6 +1995,20 @@ impl Ev<'_> {
                 let cur = self.read_known(&place)?;
                 place.sub = self.part_sub(&fsub, &cur);
                 Ok(place)
+            }
+            _ => Err(Stop::NotStatic(Why::Unsupported)),
+        }
+    }
+
+    /// The place of a target that is no part of another: a variable, or
+    /// the object an access value designates.
+    fn place_root(&mut self, cx: &Cx, e: ExprId) -> R<Place> {
+        match cx.expr_ref(e) {
+            Expr::Selected { prefix, .. }
+                if matches!(self.fact(e).map(|t| &t.via), Some(Via::Dereference)) =>
+            {
+                let v = self.expr_in(*prefix, None)?;
+                self.heap_place(*prefix, &v)
             }
             Expr::Name(_) | Expr::Selected { .. } => {
                 let own = self.run.frames.last().and_then(|f| {
@@ -2018,9 +2054,10 @@ impl Ev<'_> {
     /// target denotes: a variable or part of one, or, for a prefix of an
     /// access type, the object its value designates (LRM 8.1). That
     /// object may be written through any access value, also one held by a
-    /// constant or a parameter of mode in.
-    fn prefix_place(&mut self, prefix: ExprId) -> R<Place> {
-        match self.place(prefix) {
+    /// constant or a parameter of mode in. `place` is the place of the
+    /// prefix as a target.
+    fn prefix_place(&mut self, prefix: ExprId, place: R<Place>) -> R<Place> {
+        match place {
             Ok(p) if matches!(p.sub, Sub::Other(_)) => {
                 let v = self.read_known(&p)?;
                 self.heap_place(prefix, &v)

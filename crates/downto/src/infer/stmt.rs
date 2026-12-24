@@ -471,7 +471,7 @@ fn alias_name(
     // The prefix chain of the aliased name down to its root.
     let mut e = target;
     let mut steps = Vec::new();
-    for _ in 0..64 {
+    loop {
         // The work of following the name: its own expressions, never the
         // whole arena.
         db.note_steps("infer alias name", 1);
@@ -711,7 +711,7 @@ impl Engine<'_> {
     /// The designator of the root name of a name, for messages.
     pub(super) fn root_name(&self, e: ExprId) -> String {
         let mut e = e;
-        for _ in 0..64 {
+        loop {
             match self.src.expr(e) {
                 Expr::Name(n) => return n.to_string(),
                 Expr::Selected {
@@ -749,31 +749,67 @@ impl Engine<'_> {
 
     /// What a name or expression of this arena denotes.
     pub(super) fn denotes(&mut self, e: ExprId) -> Denotes {
+        // An element or slice is of the class of the object its prefix
+        // denotes; of the object it designates when the prefix is an access
+        // value (LRM 8.3, 8.4, 8.5).
+        let mut whole = e;
+        while let Some(prefix) = self.whole_of(whole) {
+            if self.access_valued(prefix) {
+                return designated();
+            }
+            whole = prefix;
+        }
+        match self.root_denotes(whole) {
+            d if whole == e => d,
+            d @ (Denotes::Object(_) | Denotes::Value) => d,
+            _ => Denotes::Unknown,
+        }
+    }
+
+    /// The prefix of `e` when `e` is an element or slice of what the prefix
+    /// denotes.
+    fn whole_of(&self, e: ExprId) -> Option<ExprId> {
+        match self.src.expr(e) {
+            Expr::Selected {
+                prefix,
+                suffix: Some(_),
+                all: false,
+            } if matches!(self.res.get(&e), Some(Res::Deferred(Defer::Field))) => Some(*prefix),
+            Expr::Apply { prefix, .. }
+                if !self.signal_attribute(*prefix)
+                    && matches!(self.fact(e), Fact::Typed(t)
+                        if matches!(t.via, Via::Index | Via::Slice)) =>
+            {
+                Some(*prefix)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `e` is an attribute that names an implicit signal.
+    fn signal_attribute(&self, e: ExprId) -> bool {
+        matches!(self.src.expr(e), Expr::Attribute { designator: Some(n), .. }
+            if SIGNAL_ATTRIBUTES.contains(&n.as_str()))
+    }
+
+    /// What `e`, no element or slice, denotes.
+    fn root_denotes(&mut self, e: ExprId) -> Denotes {
         match self.src.expr(e).clone() {
             Expr::Name(_) => self.name_denotes(e),
             Expr::Selected { all: true, .. } => designated(),
             Expr::Selected {
-                prefix,
-                suffix: Some(_),
-                ..
+                suffix: Some(_), ..
             } => match self.res.get(&e) {
-                Some(Res::Deferred(Defer::Field)) => self.part_of(prefix),
                 Some(Res::Deferred(Defer::External)) => Denotes::Unknown,
                 Some(_) => self.name_denotes(e),
                 None => Denotes::Unknown,
             },
             // `s'DELAYED(T)`: the implicit signal the attribute names.
-            Expr::Apply { prefix, .. }
-                if matches!(self.src.expr(prefix), Expr::Attribute { designator: Some(n), .. }
-                    if SIGNAL_ATTRIBUTES.contains(&n.as_str())) =>
-            {
-                self.denotes(prefix)
+            Expr::Apply { prefix, .. } if self.signal_attribute(prefix) => {
+                self.root_denotes(prefix)
             }
-            Expr::Apply { prefix, .. } => match self.fact(e) {
-                Fact::Typed(t) => match t.via {
-                    Via::Index | Via::Slice => self.part_of(prefix),
-                    _ => Denotes::Value,
-                },
+            Expr::Apply { .. } => match self.fact(e) {
+                Fact::Typed(_) => Denotes::Value,
                 _ => Denotes::Unknown,
             },
             Expr::Attribute { designator, .. } => match designator {
@@ -810,19 +846,6 @@ impl Engine<'_> {
             Expr::Missing | Expr::Selected { .. } | Expr::Range { .. } | Expr::Subtype(_) => {
                 Denotes::Unknown
             }
-        }
-    }
-
-    /// An element or slice of the object `prefix` denotes; of the object
-    /// it designates when `prefix` is an access value (LRM 8.3, 8.4, 8.5).
-    fn part_of(&mut self, prefix: ExprId) -> Denotes {
-        if self.access_valued(prefix) {
-            return designated();
-        }
-        match self.denotes(prefix) {
-            Denotes::Object(o) => Denotes::Object(o),
-            Denotes::Value => Denotes::Value,
-            _ => Denotes::Unknown,
         }
     }
 
@@ -1874,13 +1897,8 @@ impl Engine<'_> {
     /// its index expressions; every name of an aggregate target.
     fn mark_name(&self, e: ExprId, skip: &mut [bool]) {
         let mut stack = vec![e];
-        let mut steps = 0;
         while let Some(mut e) = stack.pop() {
-            for _ in 0..64 {
-                steps += 1;
-                if steps > 4096 {
-                    return;
-                }
+            loop {
                 if let Some(slot) = skip.get_mut(e.0 as usize) {
                     *slot = true;
                 }
@@ -1923,10 +1941,10 @@ impl Engine<'_> {
                 // Every name along the prefix: an expanded name resolves at
                 // its last selected name, a simple name at itself.
                 let mut p = *prefix;
-                for _ in 0..64 {
-                    if let Some(slot) = attribute_prefix.get_mut(p.0 as usize) {
-                        *slot = true;
-                    }
+                while let Some(slot) = attribute_prefix.get_mut(p.0 as usize)
+                    && !*slot
+                {
+                    *slot = true;
                     match self.src.expr(p) {
                         Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } => p = *prefix,
                         _ => break,

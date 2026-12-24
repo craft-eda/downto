@@ -8,7 +8,7 @@ use crate::base::{Diagnostic, Span};
 use crate::db::{Db, Origin, Project};
 use crate::hir::{self, BodyId, ExprId, SourceMap};
 use crate::index::{UnitId, UnitKind, UnitSource, file_units};
-use crate::resolve::{self, Arena, DeclKey, Def};
+use crate::resolve::{self, Arena, Def};
 use crate::ty::{self, Overload, Ty, TypesReport};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -81,9 +81,8 @@ pub fn report(
     report_with(db, project, bundled, probe, true)
 }
 
-/// [`report`], with the line of each typed expression only when `lines`
-/// asks for them: a line holds the text of its expression, so the lines
-/// of nested expressions grow with the square of their depth.
+/// [`report`], with the line of each typed expression only when
+/// `want_lines` asks for them.
 pub(crate) fn report_with(
     db: &dyn Db,
     project: Project,
@@ -129,7 +128,7 @@ pub(crate) fn report_with(
                 names: HashMap::new(),
             };
             let mut metrics = ExprMetrics::default();
-            let mut lines: Vec<(usize, Reverse<usize>, usize, String)> = Vec::new();
+            let mut lines: Vec<Line> = Vec::new();
             for arena in arenas(db, unit) {
                 let inferred = infer_arena(db, project, arena);
                 let map = source_map(db, arena);
@@ -214,13 +213,12 @@ pub(crate) fn report_with(
             } else {
                 out.metrics.add(&metrics);
             }
-            lines.sort();
             keyed.push((
                 key,
                 ExprsUnit {
                     id,
                     path: path.clone(),
-                    lines: lines.into_iter().map(|(_, _, _, l)| l).collect(),
+                    lines: render(&r.text, lines),
                     metrics,
                 },
             ));
@@ -271,24 +269,6 @@ impl Render<'_> {
         }
     }
 
-    fn source(&self, start: usize, end: usize) -> String {
-        let raw = self.text.get(start..end).unwrap_or("");
-        let mut out = String::new();
-        for line in raw.lines() {
-            let line = match line.find("--") {
-                Some(i) if !line[..i].contains('"') => &line[..i],
-                _ => line,
-            };
-            for word in line.split_whitespace() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(word);
-            }
-        }
-        out
-    }
-
     fn ty(&mut self, t: &Ty) -> String {
         if let Some(n) = self.names.get(t) {
             return n.clone();
@@ -329,12 +309,7 @@ impl Render<'_> {
         }
     }
 
-    fn lines(
-        &mut self,
-        inferred: &Inferred,
-        map: &SourceMap,
-        out: &mut Vec<(usize, Reverse<usize>, usize, String)>,
-    ) {
+    fn lines(&mut self, inferred: &Inferred, map: &SourceMap, out: &mut Vec<Line>) {
         for (i, f) in inferred.facts.iter().enumerate() {
             let Some((start, end, _)) = map.expr_node(ExprId(i as u32)) else {
                 continue;
@@ -372,26 +347,28 @@ impl Render<'_> {
                 Fact::Deferred(d) => format!("deferred ({})", d.word()),
                 Fact::Error => "error".into(),
             };
-            let text = self.source(start, end);
-            out.push((
+            out.push(Line {
                 start,
-                Reverse(end),
-                out.len(),
-                format!("{start}..{end} {text} : {what}"),
-            ));
+                end,
+                outer: false,
+                order: out.len(),
+                source: Some(""),
+                what,
+            });
         }
         for (e, o) in &inferred.conditions {
             let Some((start, end, _)) = map.expr_node(*e) else {
                 continue;
             };
-            let text = self.source(start, end);
             let o = self.overload(o);
-            out.push((
+            out.push(Line {
                 start,
-                Reverse(end.saturating_add(1)),
-                out.len(),
-                format!("{start}..{end} ?? {text} : condition via {o}"),
-            ));
+                end,
+                outer: true,
+                order: out.len(),
+                source: Some("?? "),
+                what: format!("condition via {o}"),
+            });
         }
     }
 }
@@ -460,18 +437,108 @@ pub fn unit_diagnostics(
     out
 }
 
-/// The sites of the declarations an issue names as related, with their
+/// The sites of the definitions an issue names as related, with their
 /// notes, each site once: the types of two instances of one generic
-/// package share their declaration. A declaration without a span is left
-/// out.
-fn related_sites(db: &dyn Db, related: &[(DeclKey, &'static str)]) -> Vec<(Span, String)> {
+/// package share their declaration. An issue names a bounded number of
+/// definitions. A definition without a span is left out.
+fn related_sites(db: &dyn Db, related: &[(Def, &'static str)]) -> Vec<(Span, String)> {
     let mut sites: Vec<(Span, String)> = Vec::new();
-    for (k, note) in related {
-        if let Some(span) = resolve::decl_span(db, k)
+    for (d, note) in related {
+        if let Some(span) = resolve::def_span(db, d)
             && !sites.iter().any(|(s, _)| *s == span)
         {
             sites.push((span, (*note).to_owned()));
         }
     }
     sites
+}
+
+/// How many expressions around it the source text of an expression is
+/// printed whole for. An expression nested more deeply is printed with the
+/// start of its text, so that the lines of a chain of expressions grow with
+/// its length, not with the square of it.
+const WHOLE_TEXT_DEPTH: usize = 64;
+/// How many characters of the text of a more deeply nested expression are
+/// printed.
+const SHORT_TEXT: usize = 40;
+
+/// One line of a unit's report of expressions, before its text is made.
+pub(super) struct Line {
+    pub start: usize,
+    pub end: usize,
+    /// Whether the line belongs before that of an expression of its range.
+    pub outer: bool,
+    /// Orders lines of one range.
+    pub order: usize,
+    /// What precedes the source text of the range; None for a line that
+    /// shows no range and no source text.
+    pub source: Option<&'static str>,
+    pub what: String,
+}
+
+/// The lines in source order, outer expressions first, each with the
+/// source text of its expression: whole, or its start when more than
+/// [`WHOLE_TEXT_DEPTH`] of the expressions of `lines` enclose it.
+pub(super) fn render(text: &str, mut lines: Vec<Line>) -> Vec<String> {
+    lines.sort_by(|a, b| {
+        let key = |l: &Line| {
+            (
+                l.start,
+                Reverse(l.end.saturating_add(usize::from(l.outer))),
+                l.order,
+            )
+        };
+        (key(a), &a.what).cmp(&(key(b), &b.what))
+    });
+    let mut around: Vec<usize> = Vec::new();
+    lines
+        .into_iter()
+        .map(|l| {
+            let Some(head) = l.source else {
+                return l.what;
+            };
+            while around.last().is_some_and(|&end| end <= l.start) {
+                around.pop();
+            }
+            let raw = text.get(l.start..l.end).unwrap_or("");
+            let source = if around.len() < WHOLE_TEXT_DEPTH {
+                words(raw)
+            } else {
+                short(raw)
+            };
+            around.push(l.end);
+            format!("{}..{} {head}{source} : {}", l.start, l.end, l.what)
+        })
+        .collect()
+}
+
+/// The start of the source text `raw` on one line, followed by ` ...` when
+/// it leaves anything out.
+fn short(raw: &str) -> String {
+    // Enough of the source for the text unless a comment fills it.
+    let window = &raw[..raw.floor_char_boundary(16 * SHORT_TEXT)];
+    let text = words(window);
+    if window.len() == raw.len() && text.chars().count() <= SHORT_TEXT {
+        return text;
+    }
+    let start: String = text.chars().take(SHORT_TEXT).collect();
+    format!("{} ...", start.trim_end())
+}
+
+/// Source text on one line, comments dropped.
+fn words(raw: &str) -> String {
+    let mut out = String::new();
+    for line in raw.lines() {
+        let line = match line.find("--") {
+            Some(i) if !line[..i].contains('"') => &line[..i],
+            _ => line,
+        };
+        for word in line.split_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+    }
+    out
 }

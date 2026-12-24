@@ -296,7 +296,7 @@ impl<'a> Analyser<'a> {
     /// and the object.
     fn signal_root(&self, e: ExprId) -> Option<crate::infer::Denotes> {
         let mut e = e;
-        for _ in 0..4096 {
+        loop {
             match self.expr(e) {
                 Expr::Paren(x) => e = *x,
                 Expr::Apply { prefix, .. }
@@ -332,7 +332,6 @@ impl<'a> Analyser<'a> {
                 _ => return None,
             }
         }
-        None
     }
 
     /// The longest static prefix of `e`, a name whose root is a signal
@@ -505,23 +504,22 @@ impl<'a> Analyser<'a> {
     /// The rule applied to the index expressions and discrete ranges of a
     /// target, and of aggregate targets' names (LRM 11.3).
     fn target_rule(&mut self, e: ExprId, out: &mut Vec<Lsp>) {
-        match self.expr(e).clone() {
-            Expr::Aggregate(elements) => {
-                for el in elements {
-                    self.target_rule(el.value, out);
-                }
-            }
-            Expr::Paren(x) => self.target_rule(x, out),
-            Expr::Apply { prefix, args } => {
-                for a in args {
-                    if let Actual::Expr(x) = a.actual {
-                        self.rule(x, out);
+        let mut stack = vec![e];
+        while let Some(e) = stack.pop() {
+            match self.expr(e).clone() {
+                Expr::Aggregate(elements) => stack.extend(elements.iter().rev().map(|el| el.value)),
+                Expr::Paren(x) => stack.push(x),
+                Expr::Apply { prefix, args } => {
+                    for a in args {
+                        if let Actual::Expr(x) = a.actual {
+                            self.rule(x, out);
+                        }
                     }
+                    stack.push(prefix);
                 }
-                self.target_rule(prefix, out);
+                Expr::Selected { prefix, .. } => stack.push(prefix),
+                _ => {}
             }
-            Expr::Selected { prefix, .. } => self.target_rule(prefix, out),
-            _ => {}
         }
     }
 

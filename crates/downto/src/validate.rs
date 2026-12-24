@@ -499,10 +499,10 @@ impl Printer<'_> {
             .map_or(text.clone(), |(p, _)| p.to_owned())
     }
 
-    pub(crate) fn literals(&self, ty: &Ty) -> Vec<crate::base::Name> {
+    pub(crate) fn literals(&self, ty: &Ty) -> Arc<[crate::base::Name]> {
         match ty::type_def(self.db, self.project, ty).map(|d| d.kind) {
             Some(TypeKind::Enumeration { literals }) => literals,
-            _ => Vec::new(),
+            _ => Arc::default(),
         }
     }
 

@@ -48,7 +48,7 @@ pub use effects::{call_rules_query, effects_query, procedure_bodies_query, proce
 pub(crate) use engine::children as expr_children;
 #[cfg(test)]
 pub(crate) use engine::contagion;
-pub(crate) use engine::{MAX_DEPTH, MAX_POSTFIX, MAX_PREFIX_DEPTH};
+pub(crate) use engine::{MAX_DEPTH, MAX_PREFIX_DEPTH};
 pub use model::{Deferral, ExprMetrics, Fact, Inferred, Typed, Via};
 pub(crate) use report::arenas;
 pub(crate) use report::report_with;
