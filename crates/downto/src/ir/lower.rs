@@ -307,24 +307,138 @@ impl<'a> Lower<'a> {
         out
     }
 
-    /// Whether `e` contains a call of a declared subprogram.
+    /// Whether `e` contains a call of a declared subprogram. The tree is
+    /// walked with a stack of its own, so an operand nested at any depth,
+    /// as in a long chain of operators, costs no native stack.
     fn calls(&mut self, e: ExprId) -> bool {
-        let i = e.0 as usize;
-        if let Some(Some(b)) = self.has_call.get(i) {
-            return *b;
+        let known = |l: &Self, x: ExprId| l.has_call.get(x.0 as usize).copied().flatten();
+        if let Some(b) = known(self, e) {
+            return b;
         }
-        if let Some(slot) = self.has_call.get_mut(i) {
-            // Expressions form a tree; a marker stops any malformed loop.
-            *slot = Some(false);
+        let mut stack = vec![(e, false)];
+        let mut found = false;
+        while let Some((x, expanded)) = stack.pop() {
+            let i = x.0 as usize;
+            if !expanded {
+                if x != e && known(self, x).is_some() {
+                    continue;
+                }
+                if let Some(slot) = self.has_call.get_mut(i) {
+                    // Expressions form a tree; a marker stops any malformed
+                    // loop.
+                    *slot = Some(false);
+                }
+                stack.push((x, true));
+                for c in self.children(x).into_iter().rev() {
+                    if known(self, c).is_none() {
+                        stack.push((c, false));
+                    }
+                }
+                continue;
+            }
+            let mut b = self.callee(x).is_some() || self.conditions.contains_key(&x);
+            for c in self.children(x) {
+                b |= known(self, c).unwrap_or(false);
+            }
+            if let Some(slot) = self.has_call.get_mut(i) {
+                *slot = Some(b);
+            }
+            if x == e {
+                found = b;
+            }
         }
-        let mut b = self.callee(e).is_some() || self.conditions.contains_key(&e);
-        for c in self.children(e) {
-            b |= self.calls(c);
+        found
+    }
+
+    /// Emit the calls `e` contains, each before the expressions that use
+    /// its result. The tree is walked with a stack of what remains to
+    /// emit, in the order a walk of each operand in turn emits it.
+    fn hoist(&mut self, e: ExprId) {
+        /// What remains to emit.
+        enum Task {
+            Hoist(ExprId),
+            Emit(Op),
+            /// The jump of a short-circuit operator, patched by the next
+            /// `Patch` that is not one of an operand's.
+            Short {
+                lhs: ExprId,
+                on: i64,
+            },
+            Patch,
         }
-        if let Some(slot) = self.has_call.get_mut(i) {
-            *slot = Some(b);
+        let mut tasks = vec![Task::Hoist(e)];
+        let mut jumps: Vec<usize> = Vec::new();
+        while let Some(task) = tasks.pop() {
+            let e = match task {
+                Task::Hoist(e) => e,
+                Task::Emit(op) => {
+                    self.code.push(op);
+                    continue;
+                }
+                Task::Short { lhs, on } => {
+                    jumps.push(self.code.len());
+                    self.code.push(Op::Short { lhs, on, to: 0 });
+                    continue;
+                }
+                Task::Patch => {
+                    if let Some(jump) = jumps.pop() {
+                        let end = self.here();
+                        self.patch(jump, end);
+                    }
+                    continue;
+                }
+            };
+            if !self.granular && !self.calls(e) {
+                continue;
+            }
+            let x = self.expr(e).clone();
+            if let Expr::Binary { op, lhs, rhs } = x
+                && let Some(on) = self.short_circuit(e, op, lhs)
+                && (self.granular || self.calls(rhs))
+            {
+                tasks.extend([
+                    Task::Patch,
+                    Task::Emit(Op::Hole(rhs)),
+                    Task::Hoist(rhs),
+                    Task::Short { lhs, on },
+                    Task::Emit(Op::Hole(lhs)),
+                    Task::Hoist(lhs),
+                ]);
+                continue;
+            }
+            if let Some(callee) = self.callee(e) {
+                let actuals = match &x {
+                    Expr::Binary { lhs, rhs, .. } => {
+                        Ok(vec![Actual::Value(*lhs), Actual::Value(*rhs)])
+                    }
+                    Expr::Unary { operand, .. } => Ok(vec![Actual::Value(*operand)]),
+                    Expr::Apply { args, .. } => {
+                        actuals(self.db, self.project, &callee, args, &|f| self.formal(f))
+                    }
+                    _ => actuals(self.db, self.project, &callee, &[], &|f| self.formal(f)),
+                };
+                tasks.push(Task::Emit(Op::Call(Arc::new(Call {
+                    e,
+                    callee,
+                    actuals,
+                    dest: Dest::Hole,
+                }))));
+                for c in self.children(e).into_iter().rev() {
+                    if !matches!(self.expr(c), Expr::Name(_) | Expr::Selected { .. })
+                        || self.callee(c).is_some()
+                    {
+                        tasks.push(Task::Hoist(c));
+                    }
+                }
+                continue;
+            }
+            for c in self.children(e).into_iter().rev() {
+                if self.granular && self.operand(&x, c) {
+                    tasks.push(Task::Emit(Op::Hole(c)));
+                }
+                tasks.push(Task::Hoist(c));
+            }
         }
-        b
     }
 
     /// The position a short-circuit operator stops at, for the predefined
@@ -344,59 +458,6 @@ impl<'a> Lower<'a> {
             BinaryOp::And | BinaryOp::Nand => Some(0),
             BinaryOp::Or | BinaryOp::Nor => Some(1),
             _ => None,
-        }
-    }
-
-    /// Emit the calls `e` contains, each before the expressions that use
-    /// its result.
-    fn hoist(&mut self, e: ExprId) {
-        if !self.granular && !self.calls(e) {
-            return;
-        }
-        let x = self.expr(e).clone();
-        if let Expr::Binary { op, lhs, rhs } = x
-            && let Some(on) = self.short_circuit(e, op, lhs)
-            && (self.granular || self.calls(rhs))
-        {
-            self.hoist(lhs);
-            self.code.push(Op::Hole(lhs));
-            let jump = self.code.len();
-            self.code.push(Op::Short { lhs, on, to: 0 });
-            self.hoist(rhs);
-            self.code.push(Op::Hole(rhs));
-            let end = self.here();
-            self.patch(jump, end);
-            return;
-        }
-        if let Some(callee) = self.callee(e) {
-            let actuals = match &x {
-                Expr::Binary { lhs, rhs, .. } => Ok(vec![Actual::Value(*lhs), Actual::Value(*rhs)]),
-                Expr::Unary { operand, .. } => Ok(vec![Actual::Value(*operand)]),
-                Expr::Apply { args, .. } => {
-                    actuals(self.db, self.project, &callee, args, &|f| self.formal(f))
-                }
-                _ => actuals(self.db, self.project, &callee, &[], &|f| self.formal(f)),
-            };
-            for c in self.children(e) {
-                if !matches!(self.expr(c), Expr::Name(_) | Expr::Selected { .. })
-                    || self.callee(c).is_some()
-                {
-                    self.hoist(c);
-                }
-            }
-            self.code.push(Op::Call(Arc::new(Call {
-                e,
-                callee,
-                actuals,
-                dest: Dest::Hole,
-            })));
-            return;
-        }
-        for c in self.children(e) {
-            self.hoist(c);
-            if self.granular && self.operand(&x, c) {
-                self.code.push(Op::Hole(c));
-            }
         }
     }
 

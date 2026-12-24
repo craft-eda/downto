@@ -2277,6 +2277,13 @@ fn library_nesting(n: usize) -> String {
 /// needs the next ones elaborated first, so the parts are elaborated on
 /// demand through a dense graph of calls.
 fn library_dense(n: usize) -> String {
+    library_dense_reading(n, "1")
+}
+
+/// [`library_dense`] with `leaf` as the value each function returns and
+/// adds: `base`, a constant of the package body, makes every call read
+/// an object of the body of its package.
+fn library_dense_reading(n: usize, leaf: &str) -> String {
     let mut src = String::from(
         "entity leaf is\n  generic (g : integer);\nend entity;\n\
          architecture a of leaf is\n  constant c : integer := g;\nbegin\nend architecture;\n",
@@ -2303,7 +2310,7 @@ fn library_dense(n: usize) -> String {
                 calls.join(" + ")
             };
             src.push_str(&format!(
-                "  function f{j} (x : integer) return integer is\n  begin\n    if x <= 0 then\n      return 1;\n    end if;\n    return 1 + {rest};\n  end function;\n"
+                "  function f{j} (x : integer) return integer is\n  begin\n    if x <= 0 then\n      return {leaf};\n    end if;\n    return {leaf} + {rest};\n  end function;\n"
             ));
         }
         src.push_str("  constant d : integer := f0(1) + base;\nend package body;\n");
@@ -3084,4 +3091,338 @@ fn random_library_packages_take_the_values_of_dependency_order() {
     // Most designs are checked, and both kinds are common.
     assert!(checked * 10 >= count * 9, "{checked} of {count}");
     assert!(cycles * 5 >= checked && cycles * 5 <= checked * 4, "{cycles} of {checked}");
+}
+
+/// Static evaluation of [`library_dense_reading`], whose functions read an
+/// object of their own package body, needs the bodies of the next
+/// packages evaluated before each body: whatever the number of packages,
+/// they are evaluated on an explicit stack, not one nested in another on
+/// the stack of the thread, and the work is linear in the packages (issue
+/// 202). The full sizes run in the release scaling run; smaller ones keep
+/// the check under debug assertions.
+#[test]
+fn package_bodies_read_through_calls_evaluate_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let run = |n: usize| {
+                let s = counting(&[("t.vhd", "work", &library_dense_reading(n, "base"))]);
+                let eval = s.eval(false);
+                assert!(
+                    eval.exprs.types.diagnostics.is_empty(),
+                    "{n}: {:?}",
+                    eval.exprs.types.diagnostics
+                );
+                let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+                assert!(
+                    diagnostics(&report).is_empty(),
+                    "{n}: {:?}",
+                    diagnostics(&report)
+                );
+                let text = downto::dump::elab(&report);
+                assert!(text.contains("    constant r : integer = 5\n"), "{n}:\n{text}");
+                s.take_executions().values().sum::<usize>()
+            };
+            let sizes = if cfg!(debug_assertions) {
+                [100, 200, 400]
+            } else {
+                [1500, 3000, 6000]
+            };
+            let [a, b, c] = sizes.map(run);
+            assert!(c - b <= 2 * (b - a) + 400, "{a} {b} {c}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A read `work.P.X` of a name of a library package P that has a body,
+/// at byte `at` of a design, outside P's own units.
+struct ChainSite {
+    at: usize,
+    len: usize,
+    pkg: String,
+    name: String,
+}
+
+/// The identifier at the start of `s`.
+fn ident(s: &str) -> &str {
+    let n = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(s.len());
+    &s[..n]
+}
+
+/// The offset of the line that starts the design unit enclosing `at`, and
+/// the package it declares or completes, if it is one.
+fn unit_at(src: &str, at: usize) -> (usize, Option<&str>) {
+    let mut start = 0;
+    let mut pkg = None;
+    let mut line = 0;
+    for l in src.split_inclusive('\n') {
+        if line > at {
+            break;
+        }
+        for (head, is_pkg) in [
+            ("package body ", true),
+            ("package ", true),
+            ("architecture ", false),
+            ("entity ", false),
+        ] {
+            if let Some(rest) = l.strip_prefix(head) {
+                start = line;
+                pkg = is_pkg.then(|| ident(rest));
+                break;
+            }
+        }
+        line += l.len();
+    }
+    (start, pkg)
+}
+
+/// Every read `work.P.X` of `src` that [`chain_rewrite`] can rewrite.
+fn chain_sites(src: &str) -> Vec<ChainSite> {
+    let mut sites = Vec::new();
+    for (at, _) in src.match_indices("work.") {
+        let rest = &src[at + 5..];
+        let pkg = ident(rest);
+        let Some(after) = rest[pkg.len()..].strip_prefix('.') else {
+            continue;
+        };
+        let name = ident(after);
+        let len = 5 + pkg.len() + 1 + name.len();
+        let next = src[at + len..].chars().next();
+        if pkg.is_empty()
+            || name.is_empty()
+            || matches!(next, Some('(' | '\'' | '.'))
+            || !src.contains(&format!("\npackage body {pkg} is\n"))
+            || unit_at(src, at).1 == Some(pkg)
+        {
+            continue;
+        }
+        sites.push(ChainSite {
+            at,
+            len,
+            pkg: pkg.to_string(),
+            name: name.to_string(),
+        });
+    }
+    sites
+}
+
+/// `src` with the read at `site` replaced by a sum of `n` operands of a
+/// `"+"` declared in its package, whose body, at the end of the package
+/// body, reads the name too: a chain of operators if `chain`, else the
+/// same calls written as nested function calls.
+fn chain_rewrite(src: &str, site: &ChainSite, n: usize, chain: bool) -> String {
+    let p = format!("work.{}", site.pkg);
+    let first = format!("{p}.dt_t({p}.{})", site.name);
+    let sum = if chain {
+        let mut s = first;
+        for _ in 1..n {
+            s.push_str(&format!(" + {p}.dt_zero"));
+        }
+        s
+    } else {
+        (1..n).fold(first, |s, _| format!("{p}.\"+\"({s}, {p}.dt_zero)"))
+    };
+    let decl_at = src.find(&format!("\npackage {} is\n", site.pkg)).unwrap()
+        + format!("\npackage {} is\n", site.pkg).len();
+    let body = src.find(&format!("\npackage body {} is\n", site.pkg)).unwrap();
+    let end = body + 1 + src[body + 1..].find("\nend").unwrap() + 1;
+    let mut edits = vec![
+        (site.at, site.len, format!("integer({sum})")),
+        (
+            unit_at(src, site.at).0,
+            0,
+            format!("use {p}.\"+\";\n"),
+        ),
+        (
+            decl_at,
+            0,
+            "  type dt_t is range -1000000000 to 1000000000;\n  \
+             function \"+\" (l, r : dt_t) return dt_t;\n  \
+             constant dt_zero : dt_t := 0;\n"
+                .to_string(),
+        ),
+        (
+            end,
+            0,
+            format!(
+                "  function \"+\" (l, r : dt_t) return dt_t is\n  begin\n    \
+                 return dt_t(integer(l) + integer(r) + 0 * {});\n  end function;\n",
+                site.name
+            ),
+        ),
+    ];
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    let mut out = src.to_string();
+    for (at, len, text) in edits {
+        out.replace_range(at..at + len, &text);
+    }
+    out
+}
+
+/// A family of designs like the lit fixtures of library package bodies
+/// that read and call each other, waiting for an external name: `k`
+/// packages, each with a deferred constant and a function, in random
+/// orders and with random reads of the others.
+fn package_web(seed: u64) -> String {
+    let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    let mut next = |m: u64| {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) % m
+    };
+    let k = 2 + next(3) as usize;
+    let mut s = String::from(
+        "entity cell is\n  generic (g : integer := 1);\nend entity;\narchitecture a of cell is\n  \
+         constant c : integer := g;\nbegin\nend architecture;\n",
+    );
+    for i in 0..k {
+        s.push_str(&format!(
+            "package p{i} is\n  function f{i} return integer;\n  constant c{i} : integer;\nend package;\n"
+        ));
+    }
+    for i in 0..k {
+        let other = |n: &mut dyn FnMut(u64) -> u64| {
+            let j = (i + 1 + n(k as u64 - 1) as usize) % k;
+            if n(2) == 0 {
+                format!("work.p{j}.c{j}")
+            } else {
+                format!("work.p{j}.f{j}")
+            }
+        };
+        let base = if next(3) > 0 {
+            format!("<< constant .top.u.c : integer >> * {}", i + 1)
+        } else {
+            format!("{}", i + 1)
+        };
+        let c = format!("  constant c{i} : integer := {} + {i};\n", other(&mut next));
+        let read = if next(2) == 0 {
+            format!(" + {}", other(&mut next))
+        } else {
+            String::new()
+        };
+        let f = format!(
+            "  function f{i} return integer is\n  begin\n    return base{read};\n  end function;\n"
+        );
+        let (a, b) = if next(2) == 0 { (c, f) } else { (f, c) };
+        s.push_str(&format!(
+            "package body p{i} is\n  constant base : integer := {base};\n{a}{b}end package body;\n"
+        ));
+    }
+    s.push_str("entity reader is\nend entity;\narchitecture a of reader is\n");
+    for i in 0..k {
+        s.push_str(&format!("  constant r{i} : integer := work.p{i}.c{i};\n"));
+    }
+    s.push_str(
+        "begin\nend architecture;\nentity top is\nend entity;\narchitecture rtl of top is\nbegin\n  \
+         u : entity work.cell generic map (g => 4);\n  v : entity work.reader;\nend architecture;\n",
+    );
+    s
+}
+
+/// The output and exit status of `downto elab --top work.top` on `src`,
+/// with the spans of diagnostics left out; `None` when it does not finish
+/// within 20 seconds.
+fn elab_without_spans(src: &str, file: &std::path::Path) -> Option<(String, Option<i32>)> {
+    std::fs::write(file, src).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_downto"))
+        .args(["elab", "--top", "work.top"])
+        .arg(file)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > std::time::Duration::from_secs(20) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned()
+        + &String::from_utf8_lossy(&out.stderr);
+    let name = file.to_string_lossy().into_owned();
+    let text = text
+        .lines()
+        .map(|l| match l.strip_prefix(&format!("{name}:")) {
+            Some(rest) => rest.split_once(": ").map_or(rest, |(_, m)| m).to_string(),
+            None => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((text, out.status.code()))
+}
+
+/// A chain of declared operators reads and calls what nested calls do, in
+/// the same order and number, also while library package bodies wait for
+/// each other: in every lit fixture of library package bodies that read
+/// each other, and in a random family of such designs, a read of another
+/// package replaced by a chain of 2 to 6 operands of a `"+"` of that
+/// package, whose body reads it too, elaborates as the same calls written
+/// as nested function calls, in values, diagnostics and exit status, and
+/// finishes. Debug builds take a fixed sample.
+#[test]
+fn declared_operator_chains_elaborate_as_nested_calls() {
+    let lit = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit/elab");
+    let mut designs: Vec<(String, String)> = Vec::new();
+    let mut names: Vec<_> = std::fs::read_dir(&lit)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "vhd"))
+        .collect();
+    names.sort();
+    for path in names {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let Some((_, src)) = text.split_once("-- FILE: t.vhd\n") else {
+            continue;
+        };
+        if src.contains("-- FILE:") || src.matches("\npackage body ").count() < 2 {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        designs.push((name, src.to_string()));
+    }
+    assert!(designs.len() >= 10, "{} fixtures", designs.len());
+    let random = if cfg!(debug_assertions) { 6 } else { 60 };
+    for seed in 0..random {
+        designs.push((format!("package_web({seed})"), package_web(seed)));
+    }
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("chains_as_calls");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.vhd");
+    let (mut cases, mut sites_seen) = (0, 0);
+    for (name, src) in &designs {
+        for (i, site) in chain_sites(src).iter().enumerate() {
+            sites_seen += 1;
+            let lengths: Vec<usize> = if cfg!(debug_assertions) {
+                if sites_seen % 3 != 0 {
+                    continue;
+                }
+                vec![2 + (sites_seen / 3) % 5]
+            } else {
+                (2..=6).collect()
+            };
+            for n in lengths {
+                let chain = chain_rewrite(src, site, n, true);
+                let calls = chain_rewrite(src, site, n, false);
+                let a = elab_without_spans(&chain, &file);
+                let b = elab_without_spans(&calls, &file);
+                let what = format!("{name}, read {i} ({}.{}), {n} operands", site.pkg, site.name);
+                let Some(b) = b else {
+                    panic!("{what}: the nested calls do not finish:\n{calls}");
+                };
+                let Some(a) = a else {
+                    panic!("{what}: the chain does not finish:\n{chain}");
+                };
+                assert_eq!(a, b, "{what}:\n{chain}");
+                cases += 1;
+            }
+        }
+    }
+    assert!(cases >= if cfg!(debug_assertions) { 10 } else { 500 }, "{cases} cases");
 }

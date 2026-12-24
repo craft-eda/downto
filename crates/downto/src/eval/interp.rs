@@ -668,12 +668,73 @@ impl Ev<'_> {
         Ok(())
     }
 
+    /// What a call of the declared operator `key` at `e` in a chain of
+    /// operators finds before it evaluates its actuals, as
+    /// [`Self::call_decl`] finds it: the limit of nested calls, or the body
+    /// that runs, with what asking library elaboration for that body
+    /// gives. `None` when an intrinsic, the operation of a generic type or
+    /// a native subprogram answers the call, which happens after its
+    /// actuals are evaluated. Asked once per call, outermost call first, so
+    /// that a chain asks for the bodies of its operators in the order and
+    /// number that calls evaluating their left operands themselves do.
+    pub(super) fn chain_callee(&mut self, e: ExprId, key: &DeclKey) -> Option<R<(BodyId, Link)>> {
+        if self.run.host >= HOST {
+            return Some(self.host_limit(e));
+        }
+        if self.intrinsic_of(key).is_some() || self.implicit_actual(key).is_some() {
+            return None;
+        }
+        match self.callee_body(e, key) {
+            Err(Stop::NotStatic(Why::Call)) => None,
+            r => Some(r),
+        }
+    }
+
+    /// Start the run of a chain of declared operators at `e`, the outermost
+    /// of them that runs a body, `body`, or an intrinsic, as
+    /// [`Self::call_decl`] starts the run of that call: a failure in any
+    /// call of the chain is reported at `e`, and the calls share one budget
+    /// of steps and elements, as when each call evaluates the next as its
+    /// left operand. Whether the run was started here.
+    pub(super) fn chain_site(&mut self, e: ExprId, key: &DeclKey, body: Option<BodyId>) -> bool {
+        if self.run.site.is_some() {
+            return false;
+        }
+        let callee = match body {
+            Some(b) => self.ir(b).name.clone(),
+            None if self.intrinsic_of(key).is_some() => key.name.clone(),
+            None => return false,
+        };
+        self.run.site = Some(Site { expr: e, callee });
+        self.run.steps = 0;
+        self.run.elements = 0;
+        true
+    }
+
+    fn host_limit<T>(&mut self, e: ExprId) -> R<T> {
+        self.limit(
+            e,
+            format!("more than {HOST} calls nested through expressions evaluated outside the lowered body, such as parameter defaults"),
+        )
+    }
+
     /// A call of the declared subprogram `key` in expression `e`, from the
     /// direct evaluator: the actuals are evaluated here, then the body runs.
     /// The result is globally static (LRM 9.4.3 i), unless the function is
     /// an operation of one of the IEEE packages of LRM 9.4.2 e: then it is
     /// as static as its actuals, whatever the body reads.
     pub(super) fn call_decl(&mut self, e: ExprId, key: &DeclKey) -> R<Value> {
+        self.call_decl_found(e, key, None)
+    }
+
+    /// [`Self::call_decl`], given what [`Self::chain_callee`] found before
+    /// the actuals, when it found something.
+    pub(super) fn call_decl_found(
+        &mut self,
+        e: ExprId,
+        key: &DeclKey,
+        found: Option<R<(BodyId, Link)>>,
+    ) -> R<Value> {
         // A hoisted call whose hole lacks its value because of a need is
         // not run again: it would lack it again.
         if self.library.is_some() && self.lacking(e) {
@@ -683,12 +744,11 @@ impl Ev<'_> {
         if !listed {
             self.global = true;
         }
-        if self.run.host >= HOST {
-            return self.limit(
-                e,
-                format!("more than {HOST} calls nested through expressions evaluated outside the lowered body, such as parameter defaults"),
-            );
-        }
+        let found = match found {
+            Some(r) => Some(r?),
+            None if self.run.host >= HOST => return self.host_limit(e),
+            None => None,
+        };
         let actuals = match self.expr(e) {
             Expr::Binary { lhs, rhs, .. } => Ok(vec![Actual::Value(lhs), Actual::Value(rhs)]),
             Expr::Unary { operand, .. } => Ok(vec![Actual::Value(operand)]),
@@ -708,21 +768,26 @@ impl Ev<'_> {
             _ => ir::actuals(self.db, self.project, key, &[], &|_| None),
         };
         let actuals = actuals.map_err(|g| Stop::NotStatic(why(g)))?;
-        if let Some(v) = self.intrinsic_call(e, key, &actuals)? {
-            return Ok(v);
-        }
-        if let Some(v) = self.implicit_generic(e, key, &actuals)? {
-            return Ok(v);
-        }
-        let (body, link) = match self.callee_body(e, key) {
-            Ok(b) => b,
-            Err(Stop::NotStatic(Why::Call)) => {
-                return match self.native_site(e, key, &actuals)? {
-                    Some(Some(v)) => Ok(v),
-                    _ => Err(Stop::NotStatic(Why::Call)),
-                };
+        let (body, link) = match found {
+            Some(b) => b,
+            None => {
+                if let Some(v) = self.intrinsic_call(e, key, &actuals)? {
+                    return Ok(v);
+                }
+                if let Some(v) = self.implicit_generic(e, key, &actuals)? {
+                    return Ok(v);
+                }
+                match self.callee_body(e, key) {
+                    Ok(b) => b,
+                    Err(Stop::NotStatic(Why::Call)) => {
+                        return match self.native_site(e, key, &actuals)? {
+                            Some(Some(v)) => Ok(v),
+                            _ => Err(Stop::NotStatic(Why::Call)),
+                        };
+                    }
+                    Err(s) => return Err(s),
+                }
             }
-            Err(s) => return Err(s),
         };
         let top = self.run.site.is_none();
         if top {

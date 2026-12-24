@@ -88,8 +88,9 @@ pub struct EvalUnit {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EvalReport {
-    /// The expressions of the type stage; its diagnostics include those
-    /// of evaluation.
+    /// The expressions of the type stage, with their metrics but without
+    /// the per-expression lines, which [`crate::api::Session::exprs`]
+    /// gives; its diagnostics include those of evaluation.
     pub exprs: ExprsReport,
     /// Sorted like the units of the type stage.
     pub units: Vec<EvalUnit>,
@@ -164,7 +165,7 @@ fn obligations(
 /// the bundled units too.
 pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
     let mut out = EvalReport {
-        exprs: crate::infer::report(db, project, bundled, &[]),
+        exprs: crate::infer::report_with(db, project, bundled, &[], false),
         ..EvalReport::default()
     };
     let mut keyed = Vec::new();

@@ -48,8 +48,10 @@ pub use effects::{call_rules_query, effects_query, procedure_bodies_query, proce
 pub(crate) use engine::children as expr_children;
 #[cfg(test)]
 pub(crate) use engine::contagion;
-pub use model::{ExprMetrics, Fact, Inferred, Typed, Via};
+pub(crate) use engine::{MAX_DEPTH, MAX_POSTFIX, MAX_PREFIX_DEPTH};
+pub use model::{Deferral, ExprMetrics, Fact, Inferred, Typed, Via};
 pub(crate) use report::arenas;
+pub(crate) use report::report_with;
 pub use report::{ExprsReport, ExprsUnit, report, unit_diagnostics};
 pub(crate) use staticness::instance_static_query;
 pub(crate) use staticness::static_package;

@@ -210,6 +210,19 @@ impl ArrayData {
         }
     }
 
+    /// Append the elements of `other`, packed as these are. Returns false,
+    /// appending nothing, when the two are packed differently.
+    pub fn append(&mut self, other: &ArrayData) -> bool {
+        match (self, other) {
+            (Self::Bytes(a), Self::Bytes(b)) => a.extend_from_slice(b),
+            (Self::Ints(a), Self::Ints(b)) => a.extend_from_slice(b),
+            (Self::Reals(a), Self::Reals(b)) => a.extend_from_slice(b),
+            (Self::Boxed(a), Self::Boxed(b)) => a.extend_from_slice(b),
+            _ => return false,
+        }
+        true
+    }
+
     /// Pack `values`, which all fit `packing`.
     pub fn pack(packing: Packing, values: impl IntoIterator<Item = Value>) -> Self {
         let values = values.into_iter();

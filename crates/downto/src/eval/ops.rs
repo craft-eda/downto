@@ -68,6 +68,9 @@ pub mod code {
     pub const DIRECTION: &str = "DT0416";
     /// A null range choice beside another choice or association.
     pub const NULL_CHOICE: &str = "DT0417";
+    /// Warning: an expression typing deferred at its nesting limit or the
+    /// candidate budget of its arena, which is therefore not evaluated.
+    pub const TYPING_LIMIT: &str = "DT0418";
     /// A null access value as the prefix of a name (LRM 8.1).
     pub const NULL_ACCESS: &str = "DT0450";
     /// A file operation the text makes an error: one on a file that is
@@ -662,6 +665,24 @@ pub fn positional(s_left: i64, dir: Dir, len: usize, base: (i64, i64)) -> Out<Bo
 pub fn concat(l: &ArrayVal, r: &ArrayVal, bounds: Bounds, packing: Packing) -> ArrayVal {
     let items = l.data.iter().chain(r.data.iter());
     ArrayVal::one(bounds, ArrayData::pack(packing, items))
+}
+
+/// [`concat`] of a left operand that is no longer needed: its elements are
+/// kept in place and those of `r` appended, so a chain of concatenations
+/// copies each element once. Returns the number of elements copied.
+pub fn concat_owned(
+    l: ArrayVal,
+    r: &ArrayVal,
+    bounds: Bounds,
+    packing: Packing,
+) -> (ArrayVal, usize) {
+    let mut data = l.data;
+    if data.packing() == packing && data.append(&r.data) {
+        return (ArrayVal::one(bounds, data), r.len());
+    }
+    let l = ArrayVal { dims: l.dims, data };
+    let n = l.len() + r.len();
+    (concat(&l, r, bounds, packing), n)
 }
 
 /// The value as a one-element array, for concatenation with an element.
