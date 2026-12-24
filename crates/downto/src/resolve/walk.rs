@@ -7,7 +7,7 @@ use super::scope::{
 use super::table::{ItemDef, Table, join, overloadable, table};
 use super::visible::{
     Denoted, Selected, Visible, alias_target, component_of, decl_kind, decl_of, denoted_component,
-    item_def, resolve_name, resolve_path, select, what,
+    item_def, needs_signature, resolve_name, resolve_path, select, what,
 };
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -1232,17 +1232,7 @@ impl<'a> Walker<'a> {
                     && subtype.is_none()
                     && let Den::Defs(defs) = &den
                     && !defs.is_empty()
-                    && defs.iter().all(|def| {
-                        matches!(def, Def::Implicit(_))
-                            || matches!(
-                                self.kind_of(def),
-                                Some(
-                                    DeclKind::Subprogram { .. }
-                                        | DeclKind::InterfaceSubprogram { .. }
-                                        | DeclKind::EnumLiteral
-                                )
-                            )
-                    })
+                    && defs.iter().all(|def| needs_signature(self.db, def))
                 {
                     let name = self
                         .items
@@ -3542,7 +3532,12 @@ pub(crate) fn generic_list_ordinal(tree: &ItemTree, region: RegionId) -> Option<
 }
 
 /// The interface elements of the `list` interface list of a region.
-fn interface_of(db: &dyn Db, arena: Arena, region: RegionId, list: ListKind) -> Vec<(Name, Def)> {
+pub(super) fn interface_of(
+    db: &dyn Db,
+    arena: Arena,
+    region: RegionId,
+    list: ListKind,
+) -> Vec<(Name, Def)> {
     let it = items(db, arena);
     let tree = it.tree();
     let t = table(db, arena);

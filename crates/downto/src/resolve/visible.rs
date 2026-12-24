@@ -6,6 +6,7 @@ use super::imports::{
 };
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, Table, table};
+use super::through::seen_with;
 use super::{Arena, DeclKey, Def, Pos, ScopeId};
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
@@ -1323,7 +1324,7 @@ fn container_depth(db: &dyn Db, project: Project, def: &Def, depth: u32) -> Opti
             DeclKind::Alias {
                 signature: false, ..
             } => {
-                let target = alias_target(db, project, k)?;
+                let target = seen_with(db, project, alias_target(db, project, k)?, k);
                 container_depth(db, project, &target, depth + 1)
             }
             _ => None,
@@ -1348,7 +1349,8 @@ pub(crate) enum Denoted {
     Component(DeclKey),
     /// Something else, reported where the name is.
     Other,
-    /// An alias whose own name does not resolve, which is reported there.
+    /// An alias in error, which is reported where it is declared: its name
+    /// does not resolve, or denotes subprograms and it has no signature.
     Unknown,
 }
 
@@ -1374,15 +1376,14 @@ pub(crate) fn denoted_component(db: &dyn Db, project: Project, def: &Def) -> Den
                     return Denoted::Unknown;
                 }
                 match alias_target(db, project, k) {
-                    Some(Def::Decl(t)) => seen_with(t, k),
-                    Some(_) => return Denoted::Other,
-                    None if alias_unresolved(db, project, k) => return Denoted::Unknown,
-                    None => return Denoted::Other,
+                    Some(t) if !needs_signature(db, &t) => seen_with(db, project, t, k),
+                    _ if alias_reported(db, project, k) => return Denoted::Unknown,
+                    _ => return Denoted::Other,
                 }
             }
             _ => return Denoted::Other,
         };
-        at = Def::Decl(next);
+        at = next;
     }
 }
 
@@ -1394,26 +1395,24 @@ pub(crate) fn component_of(db: &dyn Db, project: Project, def: &Def) -> Option<D
     }
 }
 
-/// The declaration `target` that the alias `alias` names, seen through the
-/// package instance the alias is seen through when the uninstantiated
-/// package declares both.
-fn seen_with(mut target: DeclKey, alias: &DeclKey) -> DeclKey {
-    if let Some(i) = &alias.instance
-        && target.instance.is_none()
-        && target.arena == alias.arena
-        && target
-            .region
-            .starts_with(&alias.region[..(i.depth as usize).min(alias.region.len())])
-    {
-        target.instance = Some(i.clone());
-    }
-    target
+/// Whether an alias of `def` needs a signature: of a subprogram, a
+/// predefined operation or an enumeration literal (LRM 6.6.3 b).
+pub(super) fn needs_signature(db: &dyn Db, def: &Def) -> bool {
+    matches!(def, Def::Implicit(_))
+        || matches!(
+            decl_kind(db, def),
+            Some(
+                DeclKind::Subprogram { .. }
+                    | DeclKind::InterfaceSubprogram { .. }
+                    | DeclKind::EnumLiteral
+            )
+        )
 }
 
-/// Whether the name in the declaration of the alias `key` does not resolve,
-/// as opposed to one that denotes part of an object or several
-/// subprograms.
-fn alias_unresolved(db: &dyn Db, project: Project, key: &DeclKey) -> bool {
+/// Whether the alias `key`, which has no signature, is in error where it is
+/// declared: its name does not resolve, as opposed to one that denotes part
+/// of an object, or denotes only what needs a signature.
+fn alias_reported(db: &dyn Db, project: Project, key: &DeclKey) -> bool {
     let Some((_, d)) = decl_of(db, key) else {
         return true;
     };
@@ -1440,7 +1439,7 @@ fn alias_unresolved(db: &dyn Db, project: Project, key: &DeclKey) -> bool {
             _ => return true,
         }
     }
-    false
+    defs.iter().all(|d| needs_signature(db, d))
 }
 
 /// Resolve a name path such as `lib.pkg` at a place to a single definition.
@@ -1730,6 +1729,7 @@ fn select_depth(
                         signature: false, ..
                     } => match alias_target(db, project, k) {
                         Some(target) => {
+                            let target = seen_with(db, project, target, k);
                             select_depth(db, project, frames, &[target], suffix, depth + 1)
                         }
                         None => Selected::Deferred,

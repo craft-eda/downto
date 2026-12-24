@@ -42,6 +42,7 @@ mod instances;
 mod report;
 mod scope;
 mod table;
+mod through;
 mod visible;
 mod walk;
 

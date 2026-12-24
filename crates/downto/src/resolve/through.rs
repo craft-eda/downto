@@ -1,0 +1,220 @@
+//! What an alias seen through a package instance denotes.
+//!
+//! The name in an alias declaration of an uninstantiated package resolves
+//! once, in the text of that package. An instance of the package is
+//! equivalent to a package with declarations of its own (LRM 4.9), so the
+//! alias seen through the instance denotes the declaration of the instance:
+//! every package on the way to it that the uninstantiated package declares
+//! is the instance's too, and an interface package is its actual (LRM
+//! 6.5.5). The key found is the one a name through the instance gives.
+use super::data::{Exprs, exprs, items, name_path, unit_kind};
+use super::imports::{Container, ExportSource, export_source_query};
+use super::scope::Frame;
+use super::table::{RegionSeg, table};
+use super::visible::{container_of, decl_kind, resolve_path};
+use super::walk::{generic_list_ordinal, interface_of};
+use super::{Arena, DeclKey, Def, Instance, Pos};
+use crate::base::Name;
+use crate::db::{Db, Project};
+use crate::hir::{
+    Actual, Assoc, DeclData, DeclKind, Expr, ItemTree, ListKind, RegionData, RegionId,
+};
+use crate::index::UnitKind;
+use std::sync::Arc;
+
+/// The definition `target` that the name in the declaration of the alias
+/// `alias` denotes, as the alias denotes it.
+pub(super) fn seen_with(db: &dyn Db, project: Project, target: Def, alias: &DeclKey) -> Def {
+    match target {
+        Def::Decl(mut k) => {
+            Seen { db, project }.key(&mut k, alias.instance.as_ref().map(|i| (i, alias)));
+            Def::Decl(k)
+        }
+        other => other,
+    }
+}
+
+/// An instance, and a declaration seen through it: the arena and the region
+/// path of the uninstantiated package are the declaration's.
+type Through<'k> = Option<(&'k Arc<Instance>, &'k DeclKey)>;
+
+struct Seen<'a> {
+    db: &'a dyn Db,
+    project: Project,
+}
+
+impl Seen<'_> {
+    fn key(&self, k: &mut DeclKey, through: Through<'_>) {
+        match &k.instance {
+            None => {
+                if let Some((i, at)) = through
+                    && inside(k, i, at)
+                {
+                    k.instance = Some(i.clone());
+                }
+            }
+            Some(j) => {
+                let container = self.container(&j.container, through);
+                if container != j.container {
+                    k.instance = Some(Arc::new(Instance {
+                        container,
+                        depth: j.depth,
+                    }));
+                }
+            }
+        }
+    }
+
+    fn container(&self, c: &Container, through: Through<'_>) -> Container {
+        let Container::Decl(k) = c else {
+            return c.clone();
+        };
+        if k.instance.is_none()
+            && matches!(
+                decl_kind(self.db, &Def::Decl(k.clone())),
+                Some(DeclKind::InterfacePackage { .. })
+            )
+        {
+            // The generic map is that of the instance, or stands in the
+            // header of the package itself (LRM 4.7).
+            let actual = match through {
+                Some((i, at)) if inside(k, i, at) => self.actual(&i.container, k),
+                _ => None,
+            };
+            if let Some(p) = actual {
+                return p;
+            }
+            if let Some(p) = self.header_actual(k) {
+                return self.container(&p, through);
+            }
+        }
+        let mut k = k.clone();
+        self.key(&mut k, through);
+        Container::Decl(k)
+    }
+
+    /// The actual package that the generic map of the instance `site`
+    /// associates with the interface package `formal`.
+    fn actual(&self, site: &Container, formal: &DeclKey) -> Option<Container> {
+        // An instance that another instance holds: the generic map stands in
+        // the uninstantiated package, and names what is declared there.
+        if let Container::Decl(k) = site
+            && let Some(i) = &k.instance
+        {
+            let p = self.actual(&Container::Decl(k.uninstantiated()), formal)?;
+            return Some(self.container(&p, Some((i, k))));
+        }
+        let (at, map, exprs) = self.generic_map(site)?;
+        let formals = match export_source_query(self.db, self.project, site.clone()) {
+            ExportSource::Through(Container::Unit(u), _) => {
+                interface_of(self.db, Arena::Unit(u), ItemTree::ROOT, ListKind::Generic)
+            }
+            ExportSource::Through(Container::Decl(p), _) => {
+                let d = table(self.db, p.arena).find(&p)?;
+                let region = items(self.db, p.arena).tree().decl(d).region?;
+                interface_of(self.db, p.arena, region, ListKind::Generic)
+            }
+            _ => return None,
+        };
+        self.associated(&map, &exprs, at, &formals, formal)
+    }
+
+    /// The actual package of the interface package `formal` in the generic
+    /// map of the header that declares it.
+    fn header_actual(&self, formal: &DeclKey) -> Option<Container> {
+        let t = table(self.db, formal.arena);
+        let region = t.at.get(t.find(formal)?.0 as usize)?.0;
+        let held = items(self.db, formal.arena);
+        let tree = held.tree();
+        if !tree.has_generic_map(region) {
+            return None;
+        }
+        let exprs = exprs(self.db, formal.arena);
+        let map = match exprs.region(region) {
+            RegionData::GenericMap(map) => map.clone(),
+            _ => tree
+                .decls
+                .iter()
+                .position(|d| d.region == Some(region))
+                .and_then(|d| match exprs.decl(crate::hir::DeclId(d as u32)) {
+                    DeclData::Package {
+                        generic_map: Some(map),
+                        ..
+                    } => Some(map.clone()),
+                    _ => None,
+                })?,
+        };
+        let formals = interface_of(self.db, formal.arena, region, ListKind::Generic);
+        // In scope are the generics, not the declarative part (LRM 12.1).
+        let after = generic_list_ordinal(tree, region).map_or(Pos::END, Pos::through);
+        let at = Frame::new(formal.arena, region, after);
+        self.associated(&map, &exprs, at, &formals, formal)
+    }
+
+    /// The generic map of a package instantiation, and where it stands.
+    fn generic_map(&self, site: &Container) -> Option<(Frame, Vec<Assoc>, Exprs)> {
+        match site {
+            Container::Unit(u) => {
+                if unit_kind(self.db, *u) != Some(UnitKind::PackageInstance) {
+                    return None;
+                }
+                let arena = Arena::Unit(*u);
+                let exprs = exprs(self.db, arena);
+                let RegionData::Instance {
+                    generic_map: Some(map),
+                    ..
+                } = exprs.region(ItemTree::ROOT)
+                else {
+                    return None;
+                };
+                let map = map.clone();
+                Some((Frame::new(arena, ItemTree::ROOT, Pos::END), map, exprs))
+            }
+            Container::Decl(k) => {
+                let t = table(self.db, k.arena);
+                let d = t.find(k)?;
+                let (region, pos): (RegionId, Pos) = t.at.get(d.0 as usize).copied()?;
+                let exprs = exprs(self.db, k.arena);
+                let DeclData::Package {
+                    uninstantiated: Some(_),
+                    generic_map: Some(map),
+                } = exprs.decl(d)
+                else {
+                    return None;
+                };
+                let map = map.clone();
+                Some((Frame::new(k.arena, region, pos), map, exprs))
+            }
+        }
+    }
+
+    /// The package that the element of `map` for `formal` names.
+    fn associated(
+        &self,
+        map: &[Assoc],
+        exprs: &Exprs,
+        at: Frame,
+        formals: &[(Name, Def)],
+        formal: &DeclKey,
+    ) -> Option<Container> {
+        let position = formals
+            .iter()
+            .position(|(_, d)| matches!(d, Def::Decl(k) if k == formal))?;
+        let element = map.iter().enumerate().find(|(i, a)| match a.formal {
+            Some(f) => matches!(exprs.expr(f), Expr::Name(n) if *n == formals[position].0),
+            None => *i == position,
+        });
+        let Actual::Expr(x) = element?.1.actual else {
+            return None;
+        };
+        let def = resolve_path(self.db, self.project, at, &name_path(exprs, x)?)?;
+        container_of(self.db, self.project, &def)
+    }
+}
+
+/// Whether the unmarked key `k` is a declaration of the uninstantiated
+/// package that `at` is seen through the instance `i` of.
+fn inside(k: &DeclKey, i: &Instance, at: &DeclKey) -> bool {
+    let prefix: &[RegionSeg] = &at.region[..(i.depth as usize).min(at.region.len())];
+    k.instance.is_none() && k.arena == at.arena && k.region.starts_with(prefix)
+}
