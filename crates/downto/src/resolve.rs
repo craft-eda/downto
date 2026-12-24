@@ -58,7 +58,7 @@ pub use imports::{
     exported_query, exports_query, generic_unit_query, region_imports_query,
 };
 pub(crate) use imports::{imports_before, uninstantiated_unit};
-pub use instances::{instance_holds_query, instantiated_packages_query};
+pub use instances::{instance_cycles_query, instantiated_packages_query};
 pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, cycle_ids, decl_span, dependencies,
     describe, is_primary, report, report_with, resolved, shortest_cycles, unit_report,

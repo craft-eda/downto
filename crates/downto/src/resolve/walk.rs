@@ -1139,50 +1139,6 @@ impl<'a> Walker<'a> {
                 )
             };
             self.issue(code::WRONG_KIND, site, message);
-        } else if matches!(kind, DeclKind::PackageInstance)
-            && let Def::Unit(u) = def
-        {
-            self.instances_without_end(target, u);
-        }
-    }
-
-    /// Report a package instantiation in a library package or its body, of
-    /// the package `other`, whose instances hold instances of the library
-    /// package in turn (LRM 4.9): the deviation DT0916.
-    fn instances_without_end(&mut self, target: ExprId, other: UnitSource) {
-        let own = self.arena.unit();
-        let package = match unit_kind(self.db, own) {
-            Some(UnitKind::Package) => Some(own),
-            Some(kind @ UnitKind::PackageBody) => extended_unit(self.db, self.project, own, kind),
-            _ => None,
-        };
-        let Some(p) = package else { return };
-        // Declarations that name each other are DT0211 already.
-        if uninstantiated_unit(self.db, p)
-            && uninstantiated_unit(self.db, other)
-            && !super::cycles::mutual(self.db, self.project, p, other)
-            && super::instances::instance_holds_query(
-                self.db,
-                self.project,
-                other.file,
-                other.ast,
-                p.file,
-                p.ast,
-            )
-        {
-            let (outer, inner) = (
-                what(self.db, &Def::Unit(p)),
-                what(self.db, &Def::Unit(other)),
-            );
-            let site = self.expr_site(target);
-            self.issue(
-                crate::base::strict::MUTUAL_INSTANCES,
-                site,
-                format!(
-                    "{inner} is instantiated inside {outer}, and its instances hold instances of \
-                     {outer} in turn, so no package is equivalent to this instance (LRM 4.9)"
-                ),
-            );
         }
     }
 

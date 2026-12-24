@@ -306,6 +306,9 @@ pub(super) struct Elab<'a> {
     /// the declarations of the blocks the enclosing block configurations
     /// configure are not visible there (3.4.2).
     pub(super) outside: bool,
+    /// The configuration specifications of each region that holds an
+    /// instance of a component.
+    pub(super) specs: FastMap<RegionId, Rc<super::component::Specs>>,
     pub(super) conf_units: FastMap<UnitSource, Rc<super::config::ConfUnit>>,
     pub(super) conf_items: FastMap<super::config::Conf, Rc<super::config::Items>>,
     pub(super) conf_evs: FastMap<UnitSource, Ev<'a>>,
@@ -643,6 +646,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         conf: h.config,
         scope: h.config.or(h.place),
         outside: h.config.is_none() && h.place.is_some(),
+        specs: FastMap::default(),
         conf_units: FastMap::default(),
         conf_items: FastMap::default(),
         conf_evs: FastMap::default(),

@@ -5,22 +5,22 @@
 -- 6.6.2), and elements whose subtype is a named one, of an array of
 -- arrays or of a record type. An element without a constraint shows none.
 -- RUN: downto types t.vhd 2>&1 | FileCheck %s
--- CHECK:   alias work.e(a).of_record : object work.p.open_mem(0 to 1)(_)
--- CHECK:   alias work.e(a).of_element : object work.p.open_mem(0 to 1)(_)
--- CHECK:   alias work.e(a).of_matrix : object work.e(a).matrix(0 to 0)(_)(_)
--- CHECK:   alias work.e(a).of_far : object work.p.open_mem(0 to 1)(_)
--- CHECK:   alias work.e(a).of_far_name : object work.p.open_mem(0 to 1)(_)
--- CHECK:   alias work.e(a).of_whole : object work.p.open_mem(0 to 1)(_)
--- CHECK:   alias work.e(a).of_words : object work.e(a).words'base(0 to 1)(_)
--- CHECK:   alias work.e(a).of_pairs : object work.e(a).pairs'base(0 to 1)(w(_))
--- CHECK:   alias work.e(a).of_like : object work.p.open_mem(0 to 1)(_)
--- CHECK:   alias work.e(a).by_type : object work.p.open_mem(natural range 0 to 1)(_)
--- CHECK:   alias work.e(a).of_bits : object work.e(a).bits(0 to 1)
--- CHECK:   alias work.e(a).of_bit_pairs : object work.e(a).bit_pairs(0 to 1)
--- CHECK:   alias work.e(a).of_instance : object work.i.arr'base(0 to 1)(_)
--- CHECK:   alias work.g.far : object work.g.arr(0 to 2)
--- CHECK:   alias work.p.far : object work.p.open_mem(0 to 2)(_)
--- CHECK:   alias work.p.whole : object work.p.open_mem(_)(_)
+-- CHECK:   alias work.e(a).of_record : object work.p.open_mem(0 to 1)(_){{$}}
+-- CHECK:   alias work.e(a).of_element : object work.p.open_mem(0 to 1)(_){{$}}
+-- CHECK:   alias work.e(a).of_matrix : object work.e(a).matrix(0 to 0)(_)(_){{$}}
+-- CHECK:   alias work.e(a).of_far : object work.p.open_mem(0 to 1)(_){{$}}
+-- CHECK:   alias work.e(a).of_far_name : object work.p.open_mem(0 to 1)(_){{$}}
+-- CHECK:   alias work.e(a).of_whole : object work.p.open_mem(0 to 1)(_){{$}}
+-- CHECK:   alias work.e(a).of_words : object work.e(a).words'base(0 to 1)(_){{$}}
+-- CHECK:   alias work.e(a).of_pairs : object work.e(a).pairs'base(0 to 1)(w(_)){{$}}
+-- CHECK:   alias work.e(a).of_like : object work.p.open_mem(0 to 1)(_){{$}}
+-- CHECK:   alias work.e(a).by_type : object work.p.open_mem(natural range 0 to 1)(_){{$}}
+-- CHECK:   alias work.e(a).of_bits : object work.e(a).bits(0 to 1){{$}}
+-- CHECK:   alias work.e(a).of_bit_pairs : object work.e(a).bit_pairs(0 to 1){{$}}
+-- CHECK:   alias work.e(a).of_instance : object work.i.arr'base(0 to 1)(_){{$}}
+-- CHECK:   alias work.g.far : object work.g.arr(0 to 2){{$}}
+-- CHECK:   alias work.p.far : object work.p.open_mem(0 to 2)(_){{$}}
+-- CHECK:   alias work.p.whole : object work.p.open_mem(_)(_){{$}}
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package p is

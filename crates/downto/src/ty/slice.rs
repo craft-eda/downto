@@ -35,6 +35,7 @@ fn object(t: &mut Typer<'_>, e: ExprId, depth: u32) -> Option<Subtype> {
     if depth > NAMES {
         return None;
     }
+    t.db().note_steps("sliced object", 1);
     match t.expr(e) {
         Expr::Paren(x) => object(t, x, depth + 1),
         Expr::Name(_) | Expr::Selected { .. }
