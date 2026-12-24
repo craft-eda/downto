@@ -1854,6 +1854,8 @@ impl Engine<'_> {
             // object, and the alias denotes all of it (LRM 7.2).
             let mut objects = Vec::new();
             let mut aliased = false;
+            // The entities declared elsewhere that aliases denote.
+            let mut elsewhere: Vec<Entity> = Vec::new();
             for def in decorated {
                 match self.alias_object(&def) {
                     AliasOf::Part => {
@@ -1868,25 +1870,49 @@ impl Engine<'_> {
                     // The named entity is the object, so the specification
                     // stands where the object is declared (LRM 7.2).
                     AliasOf::Whole(o) if self.declared_elsewhere(d, &o) => {
-                        let what = format!("{} {}", kind_word(self.db, &o), defs_name(&o));
-                        self.decl_issue(
-                            code::SPECIFICATION,
-                            d,
-                            format!(
-                                "attribute {attr_name} of {what}, which alias {designator} denotes, must be specified in the declarative part that declares it"
-                            ),
-                        );
+                        elsewhere.push(Entity::Def(o));
                     }
                     AliasOf::Whole(o) => objects.push(Entity::Def(o)),
                     // An alias of a type, subprogram or other named entity
                     // denotes that entity (LRM 6.6.1), so a specification
                     // through it is the one the entity can have (LRM 7.2).
                     AliasOf::Nonobject => {
-                        aliased = true;
-                        objects.push(self.aliased_entity(&def));
+                        let entity = self.aliased_entity(&def);
+                        let foreign = match &entity {
+                            Entity::Def(o) => self.declared_elsewhere(d, o),
+                            // Declared with its type (LRM 5.1).
+                            Entity::Operation(Ty::Decl(t), _) => {
+                                self.declared_elsewhere(d, &Def::Decl(t.clone()))
+                            }
+                            Entity::Operation(..) => false,
+                        };
+                        if foreign {
+                            elsewhere.push(entity);
+                        } else {
+                            aliased = true;
+                            objects.push(entity);
+                        }
                     }
                     AliasOf::NotAlias | AliasOf::Unknown => objects.push(Entity::Def(def)),
                 }
+            }
+            // An overloaded designator without a signature decorates the
+            // entities it denotes that this declarative part declares, and
+            // no others (LRM 7.2), so one of them is enough.
+            if objects.is_empty()
+                && let Some(entity) = elsewhere.first()
+            {
+                let what = match entity {
+                    Entity::Def(o) => format!("{} {}", kind_word(self.db, o), defs_name(o)),
+                    Entity::Operation(..) => "a predefined operation".to_owned(),
+                };
+                self.decl_issue(
+                    code::SPECIFICATION,
+                    d,
+                    format!(
+                        "attribute {attr_name} of {what}, which alias {designator} denotes, must be specified in the declarative part that declares it"
+                    ),
+                );
             }
             // An overloaded designator can denote one entity both by its
             // own name and by an alias of the same name.
@@ -1969,13 +1995,19 @@ impl Engine<'_> {
             )
     }
 
-    /// Whether the object `o` is declared outside the declarative part of
+    /// Whether the named entity `o` is declared outside the declarative part of
     /// the attribute specification `d`: in another design unit, or in
     /// another declarative part of this one, nested ones included; an
     /// interface object belongs to the declarative part of its owner (LRM
     /// 7.1, 7.2).
     fn declared_elsewhere(&self, d: DeclId, o: &Def) -> bool {
-        let Def::Decl(k) = o else { return false };
+        let k = match o {
+            Def::Decl(k) => k,
+            // An entity, architecture, configuration or package holds the
+            // specifications of its own attributes.
+            Def::Unit(u) => return *u != self.arena.unit(),
+            _ => return false,
+        };
         if k.arena.unit() != self.arena.unit() {
             return true;
         }
