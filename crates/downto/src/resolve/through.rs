@@ -14,7 +14,7 @@ use super::table::{RegionSeg, table};
 use super::visible::{container_of, decl_kind, resolve_path};
 use super::walk::{generic_list_ordinal, interface_of};
 use super::{Arena, DeclKey, Def, Instance, Pos};
-use crate::base::Name;
+use crate::base::{FastSet, Name};
 use crate::db::{Db, Project};
 use crate::hir::{
     Actual, Assoc, DeclData, DeclKind, Expr, ItemTree, ListKind, RegionData, RegionId,
@@ -66,31 +66,40 @@ impl Seen<'_> {
     }
 
     fn container(&self, c: &Container, through: Through<'_>) -> Container {
-        let Container::Decl(k) = c else {
-            return c.clone();
-        };
-        if k.instance.is_none()
-            && matches!(
-                decl_kind(self.db, &Def::Decl(k.clone())),
-                Some(DeclKind::InterfacePackage { .. })
-            )
-        {
+        let mut c = c.clone();
+        // A header map that associates interface packages with each other,
+        // which is an error (DT0224), stops at the first one met again.
+        let mut seen: FastSet<DeclKey> = FastSet::default();
+        loop {
+            let Container::Decl(k) = &c else {
+                return c;
+            };
+            if k.instance.is_some()
+                || !matches!(
+                    decl_kind(self.db, &Def::Decl(k.clone())),
+                    Some(DeclKind::InterfacePackage { .. })
+                )
+                || !seen.insert(k.clone())
+            {
+                break;
+            }
             // The generic map is that of the instance, or stands in the
             // header of the package itself (LRM 4.7).
-            let actual = match through {
-                Some((i, at)) if inside(k, i, at) => self.actual(&i.container, k),
-                _ => None,
-            };
-            if let Some(p) = actual {
+            if let Some((i, at)) = through
+                && inside(k, i, at)
+                && let Some(p) = self.actual(&i.container, k)
+            {
                 return p;
             }
-            if let Some(p) = self.header_actual(k) {
-                return self.container(&p, through);
+            match self.header_actual(k) {
+                Some(p) => c = p,
+                None => break,
             }
         }
-        let mut k = k.clone();
-        self.key(&mut k, through);
-        Container::Decl(k)
+        if let Container::Decl(k) = &mut c {
+            self.key(k, through);
+        }
+        c
     }
 
     /// The actual package that the generic map of the instance `site`

@@ -203,6 +203,8 @@ struct Render<'a> {
     unit: UnitSource,
     text: Arc<str>,
     names: FastMap<DeclKey, (String, String)>,
+    /// The base type of each type printed, in words.
+    bases: FastMap<DeclKey, String>,
     metrics: TypeMetrics,
 }
 
@@ -221,6 +223,7 @@ impl<'a> Render<'a> {
             unit,
             text: unit.file.text(db),
             names: FastMap::default(),
+            bases: FastMap::default(),
             metrics: TypeMetrics::default(),
         }
     }
@@ -314,17 +317,22 @@ impl<'a> Render<'a> {
     /// anonymous type, the name denotes that subtype, so the base type is
     /// `T'base` (LRM 5.3.2.1, 5.3.3).
     fn base(&mut self, t: &Ty) -> String {
-        let mut out = self.ty(t);
-        if let Ty::Decl(k) = t {
-            let (db, project) = (self.db, self.project);
-            let named = Subtype {
-                mark: Some(k.clone()),
-                ..Subtype::of(t.clone())
-            };
-            if !super::unconstrained(&named, &mut |k| super::decl_type(db, project, k)) {
-                out.push_str("'base");
-            }
+        let Ty::Decl(k) = t else {
+            return self.ty(t);
+        };
+        if let Some(x) = self.bases.get(k) {
+            return x.clone();
         }
+        let mut out = self.path(k);
+        let (db, project) = (self.db, self.project);
+        let named = Subtype {
+            mark: Some(k.clone()),
+            ..Subtype::of(t.clone())
+        };
+        if !super::unconstrained(&named, &mut |k| super::decl_type(db, project, k)) {
+            out.push_str("'base");
+        }
+        self.bases.insert(k.clone(), out.clone());
         out
     }
 
