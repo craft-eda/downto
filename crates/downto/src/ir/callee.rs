@@ -92,23 +92,25 @@ pub fn subprogram_body_query(db: &dyn Db, project: Project, key: DeclKey) -> Opt
     {
         arenas.push(Arena::Unit(body));
     }
+    let find = |region: Arc<[RegionSeg]>| {
+        let wanted = (region, key.name.clone(), key.which.profile.clone());
+        arenas.iter().find_map(|&arena| {
+            let (file, ast, k) = split(arena);
+            subprogram_bodies_query(db, file, ast, k)
+                .get(&wanted)
+                .copied()
+        })
+    };
+    if let Some(b) = find(key.region.clone()) {
+        return Some(b);
+    }
     // One declared in a package body of a declarative part alone is listed
     // where the package declares its others.
-    let region = {
-        let (file, ast, k) = split(key.arena);
-        let table = crate::resolve::table_query(db, file, ast, k);
-        match table.find(&key) {
-            Some(d) => spec_region(&arena_tree(db, key.arena), &table, d, &key.region),
-            None => key.region.clone(),
-        }
-    };
-    let wanted = (region, key.name.clone(), key.which.profile.clone());
-    arenas.into_iter().find_map(|arena| {
-        let (file, ast, k) = split(arena);
-        subprogram_bodies_query(db, file, ast, k)
-            .get(&wanted)
-            .copied()
-    })
+    let (file, ast, k) = split(key.arena);
+    let table = crate::resolve::table_query(db, file, ast, k);
+    let d = table.find(&key)?;
+    let region = spec_region(&arena_tree(db, key.arena), &table, d, &key.region);
+    (region != key.region).then(|| find(region)).flatten()
 }
 
 fn body_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> Option<BodyId> {
