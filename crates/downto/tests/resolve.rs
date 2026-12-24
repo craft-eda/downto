@@ -979,3 +979,52 @@ fn incremental_binding_after_declaration_edits_matches_fresh_sessions() {
         assert_eq!(incremental, fresh, "after replacing {from:?} by {to:?}");
     }
 }
+
+/// Edits that close and open a cycle of packages instantiating each other,
+/// one of them through an alias, and that change what an alias of a
+/// component denotes, leave a strict session with the diagnostics and
+/// bindings of a fresh one.
+#[test]
+fn edits_of_instantiations_and_aliases_match_fresh_sessions() {
+    let package = |name: &str, body: &str| {
+        format!(
+            "package {name} is\n  generic (k : integer);\nend package;\npackage body {name} is\n{body}end package body;\n"
+        )
+    };
+    let mut texts = [
+        package("a", "  package i is new work.b generic map (k => 1);\n"),
+        package("b", "  alias h is work.c;\n  package i is new h generic map (k => 1);\n"),
+        package("c", ""),
+        "package p is\n  component x is end component;\n  component y is end component;\n  signal s : bit;\n  alias n is x;\nend package;\n".to_owned(),
+        "entity e is end entity;\narchitecture r of e is\n  for u : work.p.x use open;\nbegin\n  u : work.p.n;\nend architecture;\n".to_owned(),
+    ];
+    // The file, the replacement, and the errors after it: the packages on a
+    // cycle, and the names that denote no component or another one.
+    let steps = [
+        (2, "body c is\n", "body c is\n  package i is new work.a generic map (k => 1);\n", 3),
+        (1, "alias h is work.c", "alias h is work.a", 2),
+        (0, "  package i is new work.b generic map (k => 1);\n", "", 0),
+        (3, "alias n is x", "alias n is y", 1),
+        (3, "alias n is y", "alias n is s", 1),
+        (3, "alias n is s", "alias n is x", 0),
+    ];
+    let load = |texts: &[String]| {
+        let mut s = Session::default();
+        s.set_strict(true);
+        for (i, t) in texts.iter().enumerate() {
+            s.set_file(SourceId(i as u32), &format!("f{i}.vhd"), "work", t.clone());
+        }
+        s
+    };
+    let mut s = load(&texts);
+    assert_eq!(s.resolve(false).diagnostics.len(), 0);
+    for (file, from, to, errors) in steps {
+        assert!(texts[file].contains(from), "{from:?} not in file {file}");
+        texts[file] = texts[file].replacen(from, to, 1);
+        s.set_file(SourceId(file as u32), &format!("f{file}.vhd"), "work", texts[file].clone());
+        let (got, want) = (s.resolve(false), load(&texts).resolve(false));
+        assert_eq!(got.diagnostics.len(), errors, "{to:?}: {:?}", got.diagnostics);
+        assert_eq!(got.diagnostics, want.diagnostics, "after replacing {from:?} by {to:?}");
+        assert_eq!(text(&got), text(&want), "after replacing {from:?} by {to:?}");
+    }
+}

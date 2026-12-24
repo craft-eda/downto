@@ -388,8 +388,8 @@ fn edits_agree_with_batch(input: &Input, seed: u64, steps: usize) {
 
 /// Once a references request has built the index, an edit that adds a use
 /// of a declaration in another file, then one that removes a use, leave
-/// references equal to those of a fresh server: the index follows each
-/// checked file.
+/// references equal to those of a fresh server: the index follows every
+/// file checked since the last request.
 #[test]
 fn references_follow_edits_after_the_index_is_built() {
     let p = "package p is\n  constant k : integer := 1;\nend package;\n";
@@ -410,6 +410,17 @@ fn references_follow_edits_after_the_index_is_built() {
         live.step();
         live.check_navigation(what);
     }
+    // Several checks between two requests: each file they changed counts.
+    live.client.open("p.vhd", p);
+    for (file, text) in [
+        ("u.vhd", two),
+        ("p.vhd", "-- moved\npackage p is\n  constant k : integer := 1;\nend package;\n"),
+        ("u.vhd", "\npackage u is\n  constant d : integer := work.p.k;\nend package;\n"),
+    ] {
+        live.client.replace(file, text);
+        live.step();
+    }
+    live.check_navigation("three checks");
 }
 
 /// After any sequence of edits, split into random ranged changes, the
@@ -663,7 +674,7 @@ fn work_of_requests(count: usize) -> (BTreeMap<&'static str, usize>, Vec<Value>)
     client.initialize(json!({}));
     client.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":last,"languageId":"vhdl","version":1,"text":packages(count)[count - 1].text}}}));
     // A first request for references builds the index over the project,
-    // once; the edit after it keeps the index current.
+    // once; the request after the edit reads the edited file anew.
     client.send(json!({"id":"index","method":"textDocument/references","params":{"textDocument":{"uri":last},"position":{"line":7,"character":15},"context":{"includeDeclaration":true}}}));
     let mut out = Vec::new();
     for msg in lsp::frames(&std::mem::take(&mut client.input)) {
@@ -671,7 +682,7 @@ fn work_of_requests(count: usize) -> (BTreeMap<&'static str, usize>, Vec<Value>)
     }
     server.publish(&mut out).unwrap();
     server.session().take_executions();
-    // The edit, with the index kept current, then the requests.
+    // The edit, then the requests.
     client.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":last,"version":2},"contentChanges":[{"range":{"start":{"line":7,"character":13},"end":{"line":7,"character":14}},"text":"-"}]}}));
     for msg in lsp::frames(&client.input) {
         server.handle(Ok(msg), &mut out).unwrap();
@@ -701,9 +712,8 @@ fn work_of_requests(count: usize) -> (BTreeMap<&'static str, usize>, Vec<Value>)
 
 /// A navigation request costs the same however large the project: with 32,
 /// 256 and 1024 unrelated packages, definition, references, highlights,
-/// hover and document symbols, and the edit before them that keeps the
-/// index of references current, execute the same queries, counted rather
-/// than timed, and find the same locations.
+/// hover and document symbols, and the edit before them, execute the same
+/// queries, counted rather than timed, and find the same locations.
 #[test]
 fn a_navigation_request_reads_only_its_own_units() {
     let (small, small_replies) = work_of_requests(32);

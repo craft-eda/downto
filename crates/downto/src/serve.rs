@@ -243,13 +243,17 @@ pub struct Server {
     /// The open buffers.
     open: BTreeSet<FileId>,
     work: Work,
-    /// The name occurrences of each file as its last check found them.
+    /// The name occurrences of each file as the index of references read
+    /// them.
     marks: HashMap<FileId, Arc<api::Marks>>,
     /// The files with an occurrence of each target.
     refs: HashMap<api::Target, BTreeSet<FileId>>,
-    /// Whether `marks` and `refs` hold every file: from the first
-    /// request for references on.
+    /// Whether `marks` and `refs` hold every file but the `stale` ones: from
+    /// the first request for references on.
     indexed: bool,
+    /// The files checked, or gone from the project, since the last request
+    /// for references.
+    stale: BTreeSet<FileId>,
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -313,6 +317,7 @@ impl Server {
             marks: HashMap::new(),
             refs: HashMap::new(),
             indexed: false,
+            stale: BTreeSet::new(),
         };
         for f in config.files {
             let Some(id) = server.fresh_id() else {
@@ -856,15 +861,9 @@ impl Server {
                     self.forget(id);
                 }
                 // And the occurrences of files that left it.
-                let gone: Vec<FileId> = self
-                    .marks
-                    .keys()
-                    .filter(|id| !self.files.contains_key(id))
-                    .copied()
-                    .collect();
-                for id in gone {
-                    self.index(id);
-                }
+                let files = &self.files;
+                self.stale
+                    .extend(self.marks.keys().filter(|id| !files.contains_key(id)));
                 // Every file is rendered again: one that left the project or
                 // changed its URI may be named by any.
                 let render = all.iter().copied().collect();
@@ -875,7 +874,7 @@ impl Server {
             // What a checked file's names denote may have changed with it;
             // no other file's can have.
             if self.indexed {
-                self.index(id);
+                self.stale.insert(id);
             }
             let diagnostics = self.session.file_diagnostics(id);
             self.work.checked += 1;

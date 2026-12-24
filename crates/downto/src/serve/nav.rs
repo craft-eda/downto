@@ -44,11 +44,16 @@ pub(super) fn capabilities(caps: &mut Value) {
 impl Server {
     /// Answer a request of [`METHODS`]; `None` for bad parameters.
     pub(super) fn navigate(&mut self, method: &str, p: &Value) -> Option<Value> {
-        if method == "textDocument/references" && !self.indexed {
-            // The index is built at the first request that needs it, and
-            // kept current from then on by each check.
+        if method == "textDocument/references" {
+            // The index is built at the first request that needs it. From
+            // then on each check names the files whose occurrences may have
+            // changed, and the next such request reads those alone.
+            let ids: Vec<FileId> = if self.indexed {
+                std::mem::take(&mut self.stale).into_iter().collect()
+            } else {
+                self.files.keys().copied().collect()
+            };
             self.indexed = true;
-            let ids: Vec<FileId> = self.files.keys().copied().collect();
             for id in ids {
                 self.index(id);
             }
@@ -339,14 +344,6 @@ impl Server {
             && (Arc::ptr_eq(old, new) || old == new)
         {
             self.marks.insert(id, old.clone());
-            return;
-        }
-        // An edit that moves the names of a file, but changes none of what
-        // they denote, leaves the index as it is.
-        if let (Some(old), Some(new)) = (&old, &new)
-            && targets(old).eq(targets(new))
-        {
-            self.marks.insert(id, new.clone());
             return;
         }
         if let Some(old) = old {
