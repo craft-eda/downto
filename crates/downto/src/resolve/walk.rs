@@ -3412,10 +3412,15 @@ impl<'a> Walker<'a> {
     /// The generic or port list of an instantiated unit, component,
     /// package or subprogram.
     fn formals_of(&self, defs: &[Def], list: ListKind) -> Formals {
-        self.formals_at(defs, list, 0)
-    }
-
-    fn formals_at(&self, defs: &[Def], list: ListKind, depth: u32) -> Formals {
+        let mut through;
+        let mut defs = defs;
+        if defs.iter().any(|d| self.names_subprogram(d)) {
+            through = defs.iter().map(|d| self.unaliased(d)).collect::<Vec<_>>();
+            // One subprogram named by an alias and by itself is one.
+            let mut met: FastSet<Def> = FastSet::default();
+            through.retain(|d| met.insert(d.clone()));
+            defs = &through;
+        }
         let [def] = defs else {
             return Formals::Unknown;
         };
@@ -3470,26 +3475,38 @@ impl<'a> Walker<'a> {
                         | DeclKind::Subprogram { .. },
                         Some(r),
                     ) => Formals::Known(interface_of(self.db, k.arena, r, list), what),
-                    // An alias of a subprogram, where no overload resolution
-                    // is needed to tell which (LRM 6.6.3).
-                    (
-                        DeclKind::Alias {
-                            signature: true, ..
-                        },
-                        _,
-                    ) if depth < 16 => match alias_target(self.db, self.project, k) {
-                        Some(t) => self.formals_at(
-                            &[seen_with(self.db, self.project, t, k)],
-                            list,
-                            depth + 1,
-                        ),
-                        None => Formals::Unknown,
-                    },
                     _ => Formals::Unknown,
                 }
             }
             _ => Formals::Unknown,
         }
+    }
+
+    /// Whether `def` is an alias with a signature.
+    fn names_subprogram(&self, def: &Def) -> bool {
+        matches!(
+            self.kind_of(def),
+            Some(DeclKind::Alias {
+                signature: true,
+                ..
+            })
+        )
+    }
+
+    /// The subprogram that an alias with a signature denotes, through other
+    /// aliases or not, where no overload resolution is needed to tell which
+    /// (LRM 6.6.3); any other definition itself.
+    fn unaliased(&self, def: &Def) -> Def {
+        let mut seen: FastSet<super::DeclKey> = FastSet::default();
+        let mut at = def.clone();
+        while let Def::Decl(k) = &at
+            && self.names_subprogram(&at)
+            && seen.insert(k.clone())
+            && let Some(t) = alias_target(self.db, self.project, k)
+        {
+            at = seen_with(self.db, self.project, t, k);
+        }
+        at
     }
 }
 
