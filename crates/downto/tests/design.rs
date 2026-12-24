@@ -4,7 +4,7 @@
 //! that only move text.
 use downto::SourceId;
 use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
-use downto::design::{GenericKind, Known, Part, Reason, Value, code};
+use downto::design::{DesignUnit, GenericKind, Known, Part, Reason, TypeKind, Value, code};
 use downto::dump;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -154,7 +154,53 @@ fn reserialised(text: &str) -> String {
     out
 }
 
-/// Every top of the corpus gives one unit with the diagnostics of `elab`
+/// The root as the dump of `elab` shows it: the names of the unit, then the
+/// generic constants, each with its value where that is an integer, and the
+/// ports with their modes.
+fn header(dump: &str) -> Vec<String> {
+    let mut lines = dump.lines();
+    let first = lines.next().unwrap();
+    let unit = first.split(' ').nth(1).unwrap();
+    let mut out = vec![unit.to_owned()];
+    for line in lines {
+        // A name can be an extended identifier with spaces.
+        let Some((declared, rest)) = line.split_once(" : ") else {
+            continue;
+        };
+        if let Some(name) = declared.strip_prefix("  generic ") {
+            let value = rest.split_once(" = ").and_then(|(_, v)| v.parse::<i64>().ok());
+            out.push(format!("{name} {value:?}"));
+        } else if let Some(name) = declared.strip_prefix("  port ") {
+            let mode = rest.split(' ').next().unwrap();
+            out.push(format!("{name} {mode}"));
+        }
+    }
+    out
+}
+
+/// The same of a unit.
+fn header_of(unit: &DesignUnit) -> Vec<String> {
+    let u = &unit.unit;
+    let mut out = vec![format!("{}.{}({})", u.library, u.entity, u.architecture)];
+    for g in &u.generics {
+        let value = match &g.kind {
+            GenericKind::Constant {
+                ty: Known::Known(t),
+                value: Known::Known(Value::Integer(v)),
+            } if matches!(u.types[t.index()].kind, TypeKind::Integer { .. }) => Some(*v),
+            _ => None,
+        };
+        out.push(format!("{} {value:?}", g.name));
+    }
+    for p in &u.ports {
+        let mode = format!("{:?}", p.mode).to_lowercase();
+        out.push(format!("{} {mode}", u.objects[p.object.index()].name));
+    }
+    out
+}
+
+/// Every top of the corpus gives one unit, the root `elab` shows with its
+/// generics and ports, with the diagnostics of `elab`
 /// and no more than warnings of this stage beside them, the parts this
 /// version leaves out listed, and JSON that is canonical.
 #[test]
@@ -191,6 +237,10 @@ fn corpus_tops_have_designs() {
                 problems.push(format!("{name}: {} units", report.design.units.len()));
                 continue;
             };
+            let (seen, shown) = (header(&dump::elab(&elab)), header_of(unit));
+            if seen != shown {
+                problems.push(format!("{name}: elab {seen:?}, design {shown:?}"));
+            }
             assert_eq!(unit.spans.len(), unit.unit.ports.len() + unit.unit.generics.len() + 2);
             for (u, e) in unit.unit.unknowns.iter().zip(&unit.explanations) {
                 println!("{name}: {}: {}", u.reason.word(), e.message);

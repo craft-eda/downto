@@ -436,7 +436,7 @@ impl<'a> Walk<'a> {
                 e.lib = self.lib_values.clone();
                 header.ext = Some(Arc::new(e));
             }
-            if v.key.is_empty() {
+            if v.level == 0 {
                 self.root_header = Some(header.clone());
             }
             let b: Arc<Block> = elab_block_query(
