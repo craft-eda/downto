@@ -102,11 +102,7 @@ pub fn subprogram_body_query(db: &dyn Db, project: Project, key: DeclKey) -> Opt
             None => key.region.clone(),
         }
     };
-    let wanted = (
-        region,
-        key.name.clone(),
-        key.which.profile.clone(),
-    );
+    let wanted = (region, key.name.clone(), key.which.profile.clone());
     arenas.into_iter().find_map(|arena| {
         let (file, ast, k) = split(arena);
         subprogram_bodies_query(db, file, ast, k)

@@ -2828,3 +2828,128 @@ fn package_instance_work_is_linear() {
     let (a, b, c) = (run(20), run(40), run(80));
     assert!(c - b <= 2 * (b - a) + 100, "{a} {b} {c}");
 }
+
+/// `n` library instances of a generic package, each reading what `reads`
+/// gives of those before it, by its number, and a design entity that reads
+/// the last.
+fn library_instances(n: usize, reads: impl Fn(usize) -> String) -> String {
+    let mut src = String::from(
+        "package g is\n  generic (w : natural);\n  constant k : natural;\nend package;\npackage body g is\n  constant k : natural := (w + 1) mod 1000;\nend package body;\n",
+    );
+    for i in 0..n {
+        src.push_str(&format!(
+            "package i{i} is new work.g generic map (w => {});\n",
+            reads(i)
+        ));
+    }
+    src.push_str(&format!(
+        "entity top is end entity;\narchitecture a of top is\n  constant c : natural := work.i{}.k;\nbegin end architecture;\n",
+        n - 1
+    ));
+    src
+}
+
+/// Library package instances that read each other's deferred constants are
+/// elaborated once each (LRM 4.8, 14.2), however many paths lead to one:
+/// in a chain, where each reads the one before, where each reads the two
+/// before, and in both shapes with the units in the reverse order. An
+/// instance on a cycle is elaborated a bounded number of times. The full
+/// sizes run in the release scaling run; smaller ones keep the check under
+/// debug assertions. In the reverse order static evaluation of an instance
+/// nests that of the instance its actual names, one level for each, so the
+/// check has a stack that holds them.
+#[test]
+fn library_instance_work_is_linear() {
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(library_instance_work)
+        .expect("thread")
+        .join()
+        .expect("linear");
+}
+
+fn library_instance_work() {
+    let run = |src: &str, value: Option<usize>| {
+        let s = counting(&[("t.vhd", "work", src)]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert_eq!(
+            diagnostics(&report).is_empty(),
+            value.is_some(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let text = downto::dump::elab(&report);
+        let line = match value {
+            Some(v) => format!("  constant c : natural = {v}\n"),
+            None => "  constant c : ?\n".to_owned(),
+        };
+        assert!(text.contains(&line), "{line}{text}");
+        let instances = s
+            .take_executions()
+            .get("library_instance")
+            .copied()
+            .unwrap_or(0);
+        let steps: usize = s
+            .take_steps()
+            .iter()
+            .filter(|(k, _)| k.starts_with("elab"))
+            .map(|(_, v)| v)
+            .sum();
+        (instances, steps)
+    };
+    let last = |n: usize, back: usize| {
+        let mut k = Vec::with_capacity(n);
+        for i in 0..n {
+            let w = if i < back {
+                1
+            } else {
+                k[i - back..].iter().sum()
+            };
+            k.push((w + 1) % 1000);
+        }
+        k[n - 1]
+    };
+    let before = |i: usize, back: usize| {
+        if i < back {
+            return "1".to_owned();
+        }
+        let reads: Vec<String> = (1..=back).map(|b| format!("work.i{}.k", i - b)).collect();
+        reads.join(" + ")
+    };
+    // The packages in the reverse order of the text.
+    let reversed = |src: &str| {
+        let (mut packages, mut rest) = (Vec::new(), String::new());
+        for l in src.split_inclusive('\n') {
+            if l.starts_with("package i") {
+                packages.push(l);
+            } else {
+                rest.push_str(l);
+            }
+        }
+        packages.reverse();
+        packages.concat() + &rest
+    };
+    let sizes = if cfg!(debug_assertions) {
+        [50, 100, 200]
+    } else {
+        [800, 1600, 3200]
+    };
+    for back in [1, 2] {
+        for reverse in [false, true] {
+            let work = sizes.map(|n| {
+                let src = library_instances(n, |i| before(i, back));
+                let src = if reverse { reversed(&src) } else { src };
+                let (instances, steps) = run(&src, Some(last(n, back)));
+                assert_eq!(instances, n, "back {back}, reverse {reverse}");
+                steps
+            });
+            let [a, b, c] = work;
+            assert!(c - b <= 2 * (b - a) + 100, "{back} {reverse}: {work:?}");
+        }
+    }
+    for n in sizes {
+        let src = library_instances(n, |i| format!("work.i{}.k", (i + n - 1) % n));
+        let (instances, _) = run(&src, None);
+        assert!(instances <= 2 * n + 2, "{instances} of {n}");
+    }
+}

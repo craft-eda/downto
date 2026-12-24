@@ -140,21 +140,27 @@ impl Instances {
         let mut found = roots;
         loop {
             // New instances, those their names lead to on top.
-            for site in std::mem::take(&mut found).into_iter().rev() {
-                let mut order = self.order(db, project, site);
-                while let Some(s) = order.pop() {
-                    if ids.contains_key(&s) || self.holds(&s, library.as_ref()) {
-                        continue;
+            let mut order = Vec::new();
+            let mut listed: FastSet<Container> = FastSet::default();
+            for site in std::mem::take(&mut found) {
+                for s in self.order(db, project, site) {
+                    if !ids.contains_key(&s)
+                        && !self.holds(&s, library.as_ref())
+                        && listed.insert(s.clone())
+                    {
+                        order.push(s);
                     }
-                    self.entries.borrow_mut().remove(&s);
-                    ids.insert(s.clone(), sites.len());
-                    todo.push(sites.len());
-                    sites.push(s);
-                    nodes.push(Node {
-                        queued: true,
-                        ..Node::default()
-                    });
                 }
+            }
+            while let Some(s) = order.pop() {
+                self.entries.borrow_mut().remove(&s);
+                ids.insert(s.clone(), sites.len());
+                todo.push(sites.len());
+                sites.push(s);
+                nodes.push(Node {
+                    queued: true,
+                    ..Node::default()
+                });
             }
             let Some(i) = todo.pop() else { break };
             nodes[i].queued = false;
