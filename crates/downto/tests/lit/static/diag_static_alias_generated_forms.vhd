@@ -23,7 +23,9 @@
 -- x6, x7, x42, x43 are aliases of a locally static object. An alias of a
 -- dereference without a subtype indication (x54 to x70 and x108 to x118,
 -- even numbers) is not classified as an attribute prefix and its choices
--- are not reported (#163).
+-- are not reported (#163). Every alias of a dereference, x54 to x71 and
+-- x108 to x119, is an error at its name (DT0333), as a dereference is not
+-- a static name (LRM 6.6.2 c, 8.1); each keeps its class.
 -- RUN: not downto static t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.gen entity t.vhd
 -- CHECK-NEXT:   generic g : global subtype local
@@ -1806,6 +1808,36 @@
 -- CHECK-NEXT:   type recb : subtype none
 -- CHECK-NEXT: work.gp package body t.vhd
 -- CHECK-NEXT:   286..287 x : none
+-- CHECK-NEXT: t.vhd:2725..2731: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:2755..2761: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:2780..2794: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:2818..2832: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:2851..2865: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:2889..2903: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:2922..2928: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:2952..2958: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:2977..2991: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:3015..3029: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:3048..3062: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:3086..3100: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:3119..3125: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:3149..3155: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:3174..3188: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:3212..3226: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:3245..3259: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:3283..3297: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4603..4612: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4645..4654: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4674..4691: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4724..4741: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4761..4770: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4803..4812: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4832..4849: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4882..4899: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4919..4928: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4961..4970: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:4990..5007: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
+-- CHECK-NEXT: t.vhd:5040..5057: error[DT0333]: the name of an object alias must be a static name, and a dereference is not one (LRM 6.6.2 c, 8.1)
 -- CHECK-NEXT: t.vhd:5960..5973: error[DT0386]: this choice is only globally static, as the subtype of x0 is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:5994..6015: error[DT0386]: this choice is only globally static, as the subtype x0'subtype denotes is not locally static: it must be locally static (LRM 9.4.2, 10.9)
 -- CHECK-NEXT: t.vhd:6078..6091: error[DT0386]: this choice is only globally static, as the subtype of x1 is not locally static: it must be locally static (LRM 9.4.2, 10.9)

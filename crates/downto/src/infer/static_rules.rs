@@ -89,6 +89,7 @@ impl Engine<'_> {
                 self.arena,
                 &self.src,
                 &self.out.facts,
+                &self.out.external_facts,
                 &self.res,
             );
             for (n, &range) in needs.iter().zip(&ranges) {

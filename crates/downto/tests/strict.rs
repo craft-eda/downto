@@ -184,14 +184,13 @@ impl Worker {
     }
 }
 
-/// Run `work` on every item, on as many threads as the machine has, each
+/// Run `work` on every item, on as many threads as the test pool allows
+/// (the available parallelism, at most `RUST_TEST_THREADS`), each
 /// with the stack of a main thread and its own [`Worker`]; the tallies are
 /// merged, with the problems sorted.
 fn in_parallel<T: Sync>(items: &[T], work: impl Fn(&mut Worker, &T, &mut Tally) + Sync) -> Tally {
     let next = AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, items.len().max(1));
+    let threads = downto_testdata::pool::workers().clamp(1, items.len().max(1));
     let tallies: Vec<Tally> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
             .map(|_| {

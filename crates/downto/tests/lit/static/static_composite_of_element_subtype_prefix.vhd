@@ -1,7 +1,8 @@
 -- The 'LENGTH of an array type whose element is a subtype declared by
 -- 'ELEMENT is classified globally static, not of unknown class (LRM 9.4.3);
--- an element of a signal of a record type with such an element is not a
--- static prefix and stays of unknown class.
+-- an element of a signal is a signal (LRM 6.4.1), so as an attribute
+-- prefix it may carry a globally static attribute (LRM 9.4.3), and the
+-- 'LENGTH of an element of such a subtype is globally static (LRM 9.4.3).
 -- RUN: downto static t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.co entity t.vhd
 -- CHECK-NEXT:   generic w : global subtype local
@@ -22,8 +23,8 @@
 -- CHECK-NEXT:   type rec : subtype global
 -- CHECK-NEXT:   constant c_arr : global subtype local
 -- CHECK-NEXT:   308..318 arr'length : global
--- CHECK-NEXT:   constant c_rec : unknown subtype local
--- CHECK-NEXT:   368..378 r.f'length : unknown
+-- CHECK-NEXT:   constant c_rec : global subtype local
+-- CHECK-NEXT:   368..378 r.f'length : global
 -- CHECK-NEXT:   368..371 r.f : none
 -- CHECK-NEXT:   368..369 r : none
 -- CHECK-NOT: {{[a-z]}}

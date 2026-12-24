@@ -1241,8 +1241,16 @@ impl<'a> Typer<'a> {
                     .unwrap_or(ResolutionInd::Unknown),
             );
         }
+        // A mark written as an attribute carries the constraints of the
+        // subtype it denotes, as `ul'element` those of the element subtype
+        // of `ul`; the constraint is imposed on them, and `(open)` keeps
+        // their index ranges (LRM 5.3.2.2, 6.3, 16.2.3).
         if let Some(c) = &si.constraint {
-            s.constraint = Some(self.constraint(s, c, si.mark));
+            let new = self.constraint(s, c, si.mark);
+            s.constraint = Some(match s.constraint.take() {
+                Some(old) => super::element::merge(old, new),
+                None => new,
+            });
         }
     }
 

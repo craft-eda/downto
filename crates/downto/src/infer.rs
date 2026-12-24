@@ -101,8 +101,9 @@ pub mod code {
     pub const GROUP: &str = "DT0332";
     /// An alias of a label, loop or generate parameter, a character
     /// literal alias of no enumeration literal, an operator alias of no
-    /// function, or an alias of an external name with a subtype indication
-    /// (LRM 6.6.1, 6.6.2).
+    /// function, an alias of an external name with a subtype indication,
+    /// or an object alias whose name is not a static name (LRM 6.6.1,
+    /// 6.6.2, 8.1).
     pub const ALIAS: &str = "DT0333";
     /// An actual of a generic map that does not fit its formal: a type
     /// formal given no type or subtype, a subprogram formal given, or

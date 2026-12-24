@@ -72,6 +72,9 @@ pub const EXTERNAL_STATIC: &str = "DT0912";
 /// already constrained, counted as forming a static subtype where a static
 /// expression, range or subtype is required.
 pub const SECOND_STEP_STATIC: &str = "DT0913";
+/// The name of an object alias that is a simple or selected name denoting
+/// an object of an access type or of a protected type.
+pub const ALIAS_NONSTATIC_OBJECT: &str = "DT0914";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -157,6 +160,12 @@ pub const TABLE: &[Deviation] = &[
         code: SECOND_STEP_STATIC,
         name: "constraint-on-constrained-mark-static",
         clause: "5.1, 9.4.2, 9.4.3",
+        default: None,
+    },
+    Deviation {
+        code: ALIAS_NONSTATIC_OBJECT,
+        name: "alias-of-access-or-protected-object",
+        clause: "6.6.2, 8.1",
         default: None,
     },
 ];
