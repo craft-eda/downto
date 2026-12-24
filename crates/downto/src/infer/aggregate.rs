@@ -35,7 +35,7 @@
 //! default is the actual, as 9.3.4 and 10.7 say it is, so the text is open.
 use super::code;
 use super::engine::{Engine, Want};
-use super::model::{Deferral, Fact, Via};
+use super::model::{Deferral, Fact, Issue, Via};
 use crate::base::Name;
 use crate::base::strict;
 use crate::hir::{
@@ -540,11 +540,14 @@ impl Engine<'_> {
             if let Some((code, message)) =
                 crate::resolve::choice_issue(self.db, self.project, x, k, self.place, &n)
             {
-                if strict::row(code).is_some() {
-                    self.deviation(code, x, message);
-                } else {
-                    self.issue_with(code, x, message, vec![(k.clone(), "deferred here")]);
-                }
+                // The choice keeps its type: it is typed next, and the code
+                // may be a deviation, which changes no fact.
+                self.out.issues.push(Issue {
+                    related: vec![(k.clone(), "deferred here")],
+                    code,
+                    expr: x,
+                    message,
+                });
             }
         }
         self.res.insert(x, res);
