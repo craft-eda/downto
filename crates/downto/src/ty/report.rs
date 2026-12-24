@@ -293,23 +293,8 @@ impl<'a> Render<'a> {
         }
         match &s.mark {
             Some(m) => out.push_str(&self.path(m)),
-            None => {
-                out.push_str(&self.ty(&s.base));
-                // A subtype without a mark is the base type. Where the type
-                // declaration declares a subtype of an anonymous type, its
-                // name denotes that subtype, so the base type is `T'base`
-                // (LRM 5.3.2.1, 5.3.3).
-                if let Ty::Decl(k) = &s.base {
-                    let (db, project) = (self.db, self.project);
-                    let named = Subtype {
-                        mark: Some(k.clone()),
-                        ..Subtype::of(s.base.clone())
-                    };
-                    if !super::unconstrained(&named, &mut |k| super::decl_type(db, project, k)) {
-                        out.push_str("'base");
-                    }
-                }
-            }
+            // A subtype without a mark is the base type.
+            None => out.push_str(&self.base(&s.base)),
         }
         out.push_str(constraint);
         let base_is_mark = match (&s.mark, &s.base) {
@@ -319,8 +304,107 @@ impl<'a> Render<'a> {
         };
         if !base_is_mark {
             out.push_str(" (base ");
-            out.push_str(&self.ty(&s.base));
+            out.push_str(&self.base(&s.base));
             out.push(')');
+        }
+        out
+    }
+
+    /// A base type. Where its type declaration declares a subtype of an
+    /// anonymous type, the name denotes that subtype, so the base type is
+    /// `T'base` (LRM 5.3.2.1, 5.3.3).
+    fn base(&mut self, t: &Ty) -> String {
+        let mut out = self.ty(t);
+        if let Ty::Decl(k) = t {
+            let (db, project) = (self.db, self.project);
+            let named = Subtype {
+                mark: Some(k.clone()),
+                ..Subtype::of(t.clone())
+            };
+            if !super::unconstrained(&named, &mut |k| super::decl_type(db, project, k)) {
+                out.push_str("'base");
+            }
+        }
+        out
+    }
+
+    /// The constraint of the subtype `s` of an alias of a slice, whose name
+    /// is `target`: the discrete range as written, and `_` for the
+    /// constraint the object gives the elements beyond that of the type
+    /// (LRM 6.6.2 c). Empty for another object.
+    fn slice(&self, parts: &Parts, arena: Arena, target: ExprId, s: &Subtype) -> String {
+        let expr = |e: ExprId| parts.exprs.get(e.0 as usize);
+        let Some(Expr::Apply { prefix, args }) = expr(target) else {
+            return String::new();
+        };
+        let [
+            hir::Assoc {
+                actual: hir::Actual::Expr(range),
+                ..
+            },
+        ] = args.as_slice()
+        else {
+            return String::new();
+        };
+        // An attribute of a signal is no slice; the subtype of an element
+        // has a mark, which an indexed name shows.
+        if s.mark.is_some()
+            || s.constraint.is_some()
+            || matches!(expr(*prefix), Some(Expr::Attribute { .. }))
+        {
+            return String::new();
+        }
+        let mut out = format!("({})", self.source(&parts.map, *range));
+        // The object, through aliases of this arena that are slices too.
+        let resolved = resolve::resolved(self.db, self.project, arena);
+        let mut object = *prefix;
+        let mut seen = crate::base::FastSet::default();
+        let mut of = None;
+        while seen.insert(object) {
+            if let Some(Expr::Apply { prefix, .. }) = expr(object) {
+                object = *prefix;
+                continue;
+            }
+            of = resolved.uses.iter().find_map(|u| match (&u.site, &u.res) {
+                (resolve::Site::Expr(a, e), resolve::Res::Def(Def::Decl(k)))
+                    if *a == arena && *e == object =>
+                {
+                    Some(k.clone())
+                }
+                _ => None,
+            });
+            if let Some(k) = &of
+                && k.arena == arena
+                && let Some(d) = super::arena::table(self.db, arena).find(k)
+                && let Some(DeclData::Alias {
+                    subtype: None,
+                    target,
+                    ..
+                }) = parts.data.get(d.0 as usize)
+            {
+                object = *target;
+            }
+        }
+        if let Some(k) = of
+            && let DeclTy::Object(o) | DeclTy::Alias(AliasTy::Object(o)) =
+                super::decl_type(self.db, self.project, &k)
+            && o.base == s.base
+        {
+            let mut element = None;
+            super::element::walk(
+                &o,
+                &mut |k| super::decl_type(self.db, self.project, k),
+                |c| {
+                    if let Some(ConstraintShape::Array {
+                        element: Some(e), ..
+                    }) = c
+                        && element.is_none()
+                    {
+                        element = Some(shape(&e));
+                    }
+                },
+            );
+            out.push_str(&element.unwrap_or_default());
         }
         out
     }
@@ -468,7 +552,6 @@ impl<'a> Render<'a> {
     }
 
     fn decl(&mut self, parts: &Parts, data: &DeclData, t: &DeclTy, key: &DeclKey) -> String {
-        let _ = key;
         match t {
             DeclTy::Type(td) => self.type_def(parts, data, td),
             DeclTy::Subtype(s) => {
@@ -496,6 +579,9 @@ impl<'a> Render<'a> {
                         DeclData::Alias {
                             subtype: Some(e), ..
                         } => self.constraint_of(parts, *e),
+                        DeclData::Alias { target, .. } if s.constraint.is_none() => {
+                            self.slice(parts, key.arena, *target, s)
+                        }
                         _ => s.constraint.as_ref().map(shape).unwrap_or_default(),
                     };
                     format!("object {}", self.subtype(s, &c))

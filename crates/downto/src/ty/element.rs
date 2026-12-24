@@ -189,7 +189,7 @@ fn fully_constrained_at(
 /// Walk `s` and the marks it names to the type definition, noting each
 /// constraint on the way, outermost first. A subtype without a mark is the
 /// base type itself, whose definition is [`base_kind`] of the declared one.
-fn walk(
+pub(super) fn walk(
     s: &Subtype,
     of_key: &mut dyn FnMut(&DeclKey) -> DeclTy,
     mut note: impl FnMut(&Option<ConstraintShape>),
