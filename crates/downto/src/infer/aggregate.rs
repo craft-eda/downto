@@ -1165,79 +1165,31 @@ impl Engine<'_> {
         }
     }
 
-    /// The constraints a subtype has, itself or through the marks it
-    /// names: an index constraint or a constrained array type, an element
-    /// constraint and a record constraint. None when a constraint is given
-    /// by an attribute, which this stage does not see.
-    fn constraints_along(&mut self, s: &Subtype) -> Option<(bool, bool, bool)> {
-        let (mut index, mut element, mut record) = (false, false, false);
-        let mut constraint = s.constraint.clone();
-        let mut mark = s.mark.clone();
-        for _ in 0..32 {
-            match &constraint {
-                Some(ConstraintShape::Array {
-                    indices,
-                    element: e,
-                }) => {
-                    index |= indices.is_some();
-                    element |= e.is_some();
-                }
-                Some(ConstraintShape::Record(_)) => record = true,
-                Some(ConstraintShape::Attribute) => return None,
-                Some(ConstraintShape::Range) | None => {}
-            }
-            let Some(k) = mark.take() else { break };
-            match ty::decl_type(self.db, self.project, &k) {
-                DeclTy::Type(TypeDef {
-                    kind: TypeKind::Array { constrained, .. },
-                    ..
-                }) => {
-                    index |= constrained;
-                    break;
-                }
-                DeclTy::Subtype(sub) | DeclTy::Alias(AliasTy::Type { subtype: sub, .. }) => {
-                    constraint = sub.constraint;
-                    mark = sub.mark;
-                }
-                _ => break,
-            }
-        }
-        if s.mark.is_none()
-            && let Some(TypeDef {
-                kind: TypeKind::Array { constrained, .. },
-                ..
-            }) = self.def(&s.base)
-        {
-            index |= constrained;
-        }
-        Some((index, element, record))
-    }
-
-    /// Whether a subtype is fully constrained (LRM 5.1): None when this
-    /// stage cannot tell, as for a record constraint or a constraint given
+    /// Whether a subtype is fully constrained (LRM 5.1): an array subtype
+    /// with an index constraint, itself or through the marks it names,
+    /// whose element subtype, with the element constraints the subtype
+    /// imposes on it, is fully constrained; a record subtype each of whose
+    /// elements, with the record constraints imposed, is (LRM 5.3.2.2,
+    /// 5.3.3). None when this stage cannot tell, as for a constraint given
     /// by an attribute.
     pub(super) fn fully_constrained(&mut self, s: &Subtype, depth: u32) -> Option<bool> {
         if depth > 16 {
             return None;
         }
-        let (index, element, record) = self.constraints_along(s)?;
+        let (db, project) = (self.db, self.project);
         match self.def(&s.base)?.kind {
-            TypeKind::Array { element: el, .. } => {
-                if !index {
-                    Some(false)
-                } else if element {
-                    None
-                } else {
-                    self.fully_constrained(&el, depth + 1)
+            TypeKind::Array { .. } => {
+                if !self.index_constrained(s)? {
+                    return Some(false);
                 }
+                let el = ty::element_subtype(s, &mut |k| ty::decl_type(db, project, k))?;
+                self.fully_constrained(&el, depth + 1)
             }
             TypeKind::Record { fields } => {
-                if record {
-                    return None;
-                }
                 let mut all = Some(true);
-                for (_, f) in &fields {
-                    match self.fully_constrained(f, depth + 1) {
+                for (n, _) in &fields {
+                    let f = ty::field_subtype(s, n, &mut |k| ty::decl_type(db, project, k));
+                    match f.and_then(|f| self.fully_constrained(&f, depth + 1)) {
                         Some(false) => return Some(false),
                         None => all = None,
                         Some(true) => {}
@@ -1586,7 +1538,7 @@ enum Form {
 }
 
 /// The shape of a constraint written in a subtype indication.
-fn shape(c: &Constraint) -> ConstraintShape {
+pub(super) fn shape(c: &Constraint) -> ConstraintShape {
     match c {
         Constraint::Range(_) => ConstraintShape::Range,
         Constraint::Array { index, element } => ConstraintShape::Array {
