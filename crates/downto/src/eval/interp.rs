@@ -189,6 +189,10 @@ pub(crate) struct Run {
     pub(super) site: Option<Site>,
     pub(super) steps: u64,
     pub(super) elements: u64,
+    /// While library packages are elaborated, how many reads and calls
+    /// lacked a value because of a need; debug builds check that no
+    /// operation completes after one.
+    pub(super) lacks: std::cell::Cell<u32>,
     host: u32,
     /// The declarations of the root arena being evaluated, innermost last.
     pub(super) decls: Vec<DeclId>,
@@ -348,10 +352,13 @@ impl Ev<'_> {
     /// A read of what a statement that lacked a value left unknown.
     #[cold]
     fn lacked(&self) -> DeclVal {
-        if let Some(l) = &self.library {
-            l.lack();
-        }
+        self.lack();
         DeclVal::Deferred(Why::Need)
+    }
+
+    /// Count a read or call that lacks a value because of a need.
+    pub(super) fn lack(&self) {
+        self.run.lacks.set(self.run.lacks.get().wrapping_add(1));
     }
 
     /// Whether the hole of `e` in the innermost frame lacks its value
@@ -468,7 +475,10 @@ impl Ev<'_> {
                 super::env::Target::Body(b),
             ) {
                 super::env::Access::Free => {}
-                super::env::Access::Need => return Err(Stop::NotStatic(Why::Need)),
+                super::env::Access::Need => {
+                    self.lack();
+                    return Err(Stop::NotStatic(Why::Need));
+                }
                 super::env::Access::Silent => return Err(Stop::NotStatic(Why::Order)),
                 super::env::Access::Report => {
                     let package = crate::resolve::unit_id(self.db, b.unit())
@@ -664,6 +674,11 @@ impl Ev<'_> {
     /// an operation of one of the IEEE packages of LRM 9.4.2 e: then it is
     /// as static as its actuals, whatever the body reads.
     pub(super) fn call_decl(&mut self, e: ExprId, key: &DeclKey) -> R<Value> {
+        // A hoisted call whose hole lacks its value because of a need is
+        // not run again: it would lack it again.
+        if self.library.is_some() && self.lacking(e) {
+            return Err(Stop::NotStatic(Why::Need));
+        }
         let listed = crate::infer::static_package(self.db, key);
         if !listed {
             self.global = true;
@@ -1023,18 +1038,22 @@ impl Ev<'_> {
                 return Err(Stop::NotStatic(Why::Unsupported));
             };
             self.run.frames[fi].pc = pc + 1;
-            let lacks = self.library.as_ref().map(|l| l.lacks.get());
+            #[cfg(debug_assertions)]
+            let lacks = self.run.lacks.get();
             match self.op(base, fi, &ir, op) {
                 Ok(done) => {
-                    // An operation that read a value lacking because of a
-                    // need and still completed, as one that fell back on
-                    // another reading, may have decided on that value.
-                    if let Some(l) = &self.library
-                        && lacks != Some(l.lacks.get())
-                    {
-                        l.halted.set(true);
-                        return Err(Stop::NotStatic(Why::Need));
-                    }
+                    // A read that lacks a value because of a need ends its
+                    // operation with that stop: no operation falls back on
+                    // another reading and completes. Where an operation
+                    // catches a stop, it is in a mode library elaboration
+                    // does not use, of a stop a need cannot give, or the
+                    // same name is read again and lacks again.
+                    #[cfg(debug_assertions)]
+                    debug_assert_eq!(
+                        lacks,
+                        self.run.lacks.get(),
+                        "an operation completed after a read lacked a value"
+                    );
                     if let Some(v) = done {
                         return Ok(v);
                     }

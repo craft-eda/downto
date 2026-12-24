@@ -608,6 +608,7 @@ impl<'a> Ev<'a> {
             ) == super::env::Access::Need
         {
             // It lacks the value the part gives.
+            self.lack();
             let need = Stop::NotStatic(Why::Need);
             return match v {
                 DeclVal::Constant(_) => DeclVal::Constant(Err(need)),
@@ -674,8 +675,10 @@ impl<'a> Ev<'a> {
                 // During elaboration a deferred constant of a library
                 // package has the value of its full declaration, which the
                 // package body elaborated before any block that uses the
-                // package (LRM 4.8, 14.2).
-                if matches!(v, DeclVal::Deferred(Why::DeferredConstant))
+                // package (LRM 4.8, 14.2). That holds as well where typing
+                // gave the deferred constant no value, as when the units
+                // of the package depend on it through a package body.
+                if matches!(v, DeclVal::Deferred(Why::DeferredConstant | Why::Typing))
                     && self.env.is_some()
                     && let Some((body, full)) =
                         super::deferred_full_query(self.db, self.project, key.clone())
@@ -1549,13 +1552,10 @@ impl<'a> Ev<'a> {
     /// context gives a subtype.
     pub(crate) fn expr_in(&mut self, e: ExprId, hint: Option<&Sub>) -> R<Value> {
         self.rejected(e)?;
-        if !self.run.frames.is_empty() {
-            if let Some(v) = self.ready(e) {
-                return Ok(v);
-            }
-            if self.lacking(e) {
-                return Err(Stop::NotStatic(Why::Need));
-            }
+        if !self.run.frames.is_empty()
+            && let Some(v) = self.ready(e)
+        {
+            return Ok(v);
         }
         // The typing and the expression are read through a handle of the
         // context, so neither is copied.
@@ -1737,7 +1737,13 @@ impl<'a> Ev<'a> {
         let (body, full) = super::deferred_full_query(self.db, self.project, key.clone())?;
         let values = super::arena_values(self.db, self.project, body);
         let v = values.decls.get(full.0 as usize)?;
-        if !(super::waits_for_object(v) || super::needs_elaboration(v)) {
+        // Typing gives no value where the units of the package depend on
+        // each other through a package body; elaboration gives it.
+        let typing = matches!(
+            v,
+            DeclVal::Deferred(Why::Typing) | DeclVal::Constant(Err(Stop::NotStatic(Why::Typing)))
+        );
+        if !(typing || super::waits_for_object(v) || super::needs_elaboration(v)) {
             return None;
         }
         let (f, a, k) = crate::infer::split(body);
@@ -1750,7 +1756,10 @@ impl<'a> Ev<'a> {
             super::env::Target::Decl(full),
         ) {
             super::env::Access::Free => return None,
-            super::env::Access::Need => return Some((Why::Need, None)),
+            super::env::Access::Need => {
+                self.lack();
+                return Some((Why::Need, None));
+            }
             super::env::Access::Silent => return Some((Why::Order, None)),
             super::env::Access::Report => {}
         }

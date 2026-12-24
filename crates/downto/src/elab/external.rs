@@ -2591,8 +2591,14 @@ pub(super) fn library_blocks(
     // that elaboration always makes progress.
     let mut last_cycle: Option<(UnitSource, crate::eval::Need, usize)> = None;
     let mut guard = Stall::new(starts.len());
-    let progress = |library: &crate::eval::Library, done: usize| {
-        library.elaborated.borrow().len() + library.given.get() + done
+    // Progress: declarations elaborated, parts done, and what the
+    // scheduler consumed besides (`moved`): parts started, early parts
+    // taken up for a need not found ahead, and reads or calls given up
+    // that the declaration had not given up yet. Each counts distinct
+    // members of a finite set, so progress is bounded.
+    let mut moved = 0usize;
+    let progress = |library: &crate::eval::Library, done: usize, moved: usize| {
+        library.elaborated.borrow().len() + done + moved
     };
     loop {
         if stack.is_empty() {
@@ -2610,7 +2616,7 @@ pub(super) fn library_blocks(
                 }
             };
             let Some(u) = next else { break };
-            push_part(
+            moved += usize::from(push_part(
                 db,
                 project,
                 &library,
@@ -2620,7 +2626,7 @@ pub(super) fn library_blocks(
                 &mut paused,
                 u,
                 false,
-            );
+            ));
             continue;
         }
         let Some(top) = stack.last_mut() else { break };
@@ -2630,7 +2636,7 @@ pub(super) fn library_blocks(
             match library.state(part) {
                 Some(crate::eval::Part::Waiting | crate::eval::Part::Paused) => {
                     let ahead = need.ahead || top.ahead;
-                    push_part(
+                    moved += usize::from(push_part(
                         db,
                         project,
                         &library,
@@ -2640,7 +2646,7 @@ pub(super) fn library_blocks(
                         &mut paused,
                         part,
                         ahead,
-                    );
+                    ));
                 }
                 // A need found ahead does not close a cycle: the
                 // evaluation done again finds it again if it reaches it.
@@ -2665,7 +2671,7 @@ pub(super) fn library_blocks(
                     }
                 }
                 Some(crate::eval::Part::Running) if part != top.part.unit => {
-                    let now = progress(&library, done.len());
+                    let now = progress(&library, done.len(), moved);
                     let again = last_cycle.as_ref() == Some(&(top.part.unit, need.clone(), now));
                     if guard.stalled(now, again) {
                         out.issues
@@ -2673,7 +2679,7 @@ pub(super) fn library_blocks(
                         break;
                     }
                     last_cycle = Some((top.part.unit, need, now));
-                    cycle(&library, &mut stack, &mut paused, part);
+                    moved += usize::from(cycle(&library, &mut stack, &mut paused, part));
                 }
                 _ => {
                     top.pending.pop_front();
@@ -2704,7 +2710,7 @@ pub(super) fn library_blocks(
             Some(needs) => {
                 // The declaration waits for what it needs; it waits again
                 // only after some part made progress.
-                let now = progress(&library, done.len());
+                let now = progress(&library, done.len(), moved);
                 let again = top.last.as_ref() == Some(&(now, needs.clone()));
                 if guard.stalled(now, again) {
                     out.issues.push(stalled(&paths[i], &top.part));
@@ -2781,6 +2787,10 @@ struct LibraryFrame<'a> {
     give_up: Vec<(crate::eval::Target, bool)>,
     /// The progress of elaboration and the needs when it last waited.
     last: Option<(usize, Vec<crate::eval::Need>)>,
+    /// The needs given up for the declaration it waits at, and that
+    /// declaration.
+    gave: Vec<crate::eval::Target>,
+    gave_at: Option<crate::hir::DeclId>,
     /// On the stack for a need found ahead, past a statement that lacked a
     /// value, or for a need of a part that is.
     ahead: bool,
@@ -2790,7 +2800,9 @@ struct LibraryFrame<'a> {
 }
 
 /// Put part `u` on top of `stack`, `ahead` when it is for a need found
-/// ahead: one set aside goes on, any other starts.
+/// ahead: one set aside goes on, any other starts. Whether it consumed
+/// something the scheduler has a bounded supply of: a part started, or an
+/// early part taken up for a need not found ahead.
 #[allow(clippy::too_many_arguments)]
 fn push_part<'a>(
     db: &'a dyn Db,
@@ -2802,16 +2814,18 @@ fn push_part<'a>(
     paused: &mut FastMap<UnitSource, LibraryFrame<'a>>,
     u: UnitSource,
     ahead: bool,
-) {
+) -> bool {
     library
         .parts
         .borrow_mut()
         .insert(u, crate::eval::Part::Running);
     if let Some(mut f) = paused.remove(&u) {
+        let early = f.early;
         f.ahead = ahead;
         f.early &= ahead;
+        let taken = early && !f.early;
         stack.push(f);
-        return;
+        return taken;
     }
     let i = package[&u];
     stack.push(LibraryFrame {
@@ -2819,18 +2833,28 @@ fn push_part<'a>(
         pending: std::collections::VecDeque::new(),
         give_up: Vec::new(),
         last: None,
+        gave: Vec::new(),
+        gave_at: None,
         ahead,
         early: ahead,
     });
+    true
 }
 
 /// The bound on the elaboration of library packages without progress: a
-/// part that waits again for what it waited for, the same cycle met again,
-/// or more waits and cycles than four per part, all with no declaration
-/// elaborated, no read or call given up and no part done in between. Each
-/// part waits once and each cycle sets aside parts until one goes on, so
-/// correct elaboration stays well within it; past it, elaboration stops
-/// with an internal error instead of going on without end.
+/// part that waits again for what it waited for, the same cycle met twice
+/// with no step in between, or more waits and cycles than four per part,
+/// all at one value of the progress measure. That measure counts the
+/// declarations elaborated, the parts done, the parts started, the parts
+/// started early and taken up for a need not found ahead, and the reads
+/// and calls a declaration gives up for the first time; each is bounded,
+/// and each wait or cycle past the bound at one value stops elaboration,
+/// so elaboration always ends. At one value a part steps at most once: the
+/// first need it waits for is never found ahead, so only progress removes
+/// it. A part thus waits at most once, and a cycle either gives up a read
+/// or call for the first time, which is progress, or sets aside the parts
+/// above one that goes on, which then steps; correct elaboration stays
+/// within the bound, and past it elaboration stops with an internal error.
 struct Stall {
     bound: usize,
     seen: usize,
@@ -2922,12 +2946,13 @@ fn set_aside<'a>(
 /// deferred constant or a subprogram body, or else the top, gives up that
 /// need: the read or call has no value when it is evaluated again, and is
 /// reported unless it reads a declaration (LRM 4.8, 14.4.2.1).
+/// Whether a need was given up.
 fn cycle<'a>(
     library: &crate::eval::Library,
     stack: &mut Vec<LibraryFrame<'a>>,
     paused: &mut FastMap<UnitSource, LibraryFrame<'a>>,
     target: UnitSource,
-) {
+) -> bool {
     let n = stack.len();
     let from = stack
         .iter()
@@ -2940,6 +2965,7 @@ fn cycle<'a>(
             .front()
             .is_none_or(|x| fresh(library, paused, library.part_for(x)))
     });
+    let mut given = false;
     let keep = match ready {
         Some(j) => j + 1,
         None => {
@@ -2954,12 +2980,24 @@ fn cycle<'a>(
             let f = &mut stack[j];
             if let Some(x) = f.pending.pop_front() {
                 let report = x.kind != crate::eval::NeedKind::Decl;
-                f.give_up.push((x.target, report));
+                if f.gave_at != f.part.at {
+                    f.gave.clear();
+                    f.gave_at = f.part.at;
+                }
+                let new = !f.gave.contains(&x.target);
+                if new {
+                    f.gave.push(x.target.clone());
+                }
+                if !f.give_up.iter().any(|(t, _)| *t == x.target) {
+                    f.give_up.push((x.target.clone(), report));
+                }
+                given = new;
             }
             j + 1
         }
     };
     set_aside(library, stack, paused, keep);
+    given
 }
 
 struct LibraryPart<'a> {
@@ -3187,6 +3225,13 @@ impl<'a> LibraryPart<'a> {
                     .map(|i| ElabIssue::of(arena, i)),
             );
             if stat == Some(&v) {
+                continue;
+            }
+            // A deferred constant has no value of its own: its users read
+            // that of its full declaration (LRM 4.8).
+            if matches!(kind, DeclKind::Constant { deferred: true })
+                && v == crate::eval::DeclVal::Deferred(crate::eval::Why::DeferredConstant)
+            {
                 continue;
             }
             // The full declaration of a deferred constant gives the value

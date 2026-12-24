@@ -87,10 +87,6 @@ pub(crate) struct Library {
     pub(crate) accesses: std::cell::Cell<usize>,
     /// How many reads and calls that closed a cycle were given up.
     pub(crate) given: std::cell::Cell<usize>,
-    /// How many reads and calls of the declaration being elaborated lacked
-    /// a value because of a need: those that met one, and those of a
-    /// value an earlier statement left unknown.
-    pub(crate) lacks: std::cell::Cell<usize>,
     /// Whether an interpreted call of the declaration being elaborated
     /// went on past a statement that lacked a value, so that the needs
     /// met since are found ahead of the statement that lacked one.
@@ -231,13 +227,7 @@ impl Library {
         if self.needed.borrow_mut().insert(need.target.clone()) {
             self.needs.borrow_mut().push(need);
         }
-        self.lack();
         Access::Need
-    }
-
-    /// Count a read or call that lacks a value because of a need.
-    pub(crate) fn lack(&self) {
-        self.lacks.set(self.lacks.get() + 1);
     }
 
     /// Start the evaluation of the next declaration: it has met no need

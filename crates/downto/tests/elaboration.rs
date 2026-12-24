@@ -2345,13 +2345,14 @@ fn library_probe(body: &str) -> String {
 /// with the statements after it only while nothing decides on that value:
 /// a read under a condition, a loop range, a case selector, a
 /// short-circuit operand or a return value that lacks one, or after an
-/// assertion that checks one, or after an operand that fails, is not
-/// reached ahead. Such a read of `t`,
+/// assertion that checks one, after an operand that fails, after a call
+/// of an impure function, which may write what follows reads, or after a
+/// write through an access value, is not reached ahead. Such a read of `t`,
 /// which waits for the body of `p`, would start `t` while `p` waits, and
 /// set it aside; the parts elaborate as often as with the read left out.
 #[test]
 fn library_needs_ahead_stop_where_a_lacking_value_decides() {
-    let cases: [(&str, &str); 8] = [
+    let cases: [(&str, &str); 10] = [
         (
             "    variable v : integer := 0;\n  begin\n    v := work.q.b;\n    if v > 100 then\n      TRAP\n    end if;\n    return v;\n",
             "constant r1 : integer = 5",
@@ -2383,6 +2384,14 @@ fn library_needs_ahead_stop_where_a_lacking_value_decides() {
         (
             "    variable v : integer := 0;\n  begin\n    v := work.q.b + 100 / v;\n    TRAP\n    return v;\n",
             "constant r1 : ?",
+        ),
+        (
+            "    variable v : integer := 200;\n    impure function h (x : integer) return integer is\n    begin\n      v := 0;\n      return x;\n    end function;\n    variable w : integer;\n  begin\n    w := h(work.q.b);\n    if v > 100 then\n      TRAP\n    end if;\n    return w;\n",
+            "constant r1 : integer = 5",
+        ),
+        (
+            "    type ip is access integer;\n    variable p : ip := new integer'(200);\n    variable v : integer := 0;\n  begin\n    p.all := work.q.b;\n    if p.all > 100 then\n      TRAP\n    end if;\n    return p.all;\n",
+            "constant r1 : integer = 5",
         ),
     ];
     let run = |src: &str| {
@@ -2517,4 +2526,526 @@ fn library_body_cycle_work_is_linear() {
     };
     let (a, b, c) = (run(50), run(100), run(200));
     assert!(c - b <= 2 * (b - a) + 200, "{a} {b} {c}");
+}
+
+/// A random design of library packages with external names, for
+/// `random_library_packages_take_the_values_of_dependency_order`: package
+/// declarations in file order, each with an external constant `ext`,
+/// constants (some deferred) and parameterless functions; then the bodies,
+/// with the full declarations of the deferred constants, the function
+/// bodies and constants of their own, in random order; then a reader of
+/// every constant and function. Each constant is a literal plus up to two
+/// reads of constants or calls; each function sums its reads, in a
+/// statement per read or in a local constant per read.
+struct LibraryDesign {
+    /// Per package: constants (name, deferred, literal, refs), the first
+    /// being `ext`, functions (literal, reads, locals), and the body order.
+    packages: Vec<GenPackage>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum GenRef {
+    /// Constant `i` of package `p`.
+    Const(usize, usize),
+    /// Function `f` of package `p`.
+    Call(usize, usize),
+}
+
+struct GenConst {
+    deferred: bool,
+    lit: i64,
+    refs: Vec<GenRef>,
+}
+
+struct GenFunc {
+    lit: i64,
+    reads: Vec<(usize, usize)>,
+    locals: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum GenEntry {
+    /// A constant of the declaration, or the full declaration of a
+    /// deferred one in the body.
+    Const(usize),
+    /// A function declaration, or its body in the body.
+    Func(usize),
+    /// A constant of the body alone.
+    Own(usize),
+}
+
+struct GenPackage {
+    consts: Vec<GenConst>,
+    funcs: Vec<GenFunc>,
+    /// The constants of the body alone.
+    own: Vec<GenConst>,
+    /// The declaration's entries after `ext`, in order.
+    decl: Vec<GenEntry>,
+    /// The body's entries, in order.
+    body: Vec<GenEntry>,
+}
+
+fn library_design(rng: &mut common::mutate::Rng) -> LibraryDesign {
+    let n = 2 + rng.below(3);
+    let mut packages: Vec<GenPackage> = Vec::new();
+    for _ in 0..n {
+        let nc = 1 + rng.below(4);
+        let nf = rng.below(3);
+        let mut consts = vec![GenConst {
+            deferred: false,
+            lit: 0,
+            refs: Vec::new(),
+        }];
+        for _ in 0..nc {
+            consts.push(GenConst {
+                deferred: rng.below(2) == 0,
+                lit: rng.below(10) as i64,
+                refs: Vec::new(),
+            });
+        }
+        let funcs: Vec<GenFunc> = (0..nf)
+            .map(|_| GenFunc {
+                lit: rng.below(10) as i64,
+                reads: Vec::new(),
+                locals: rng.below(2) == 0,
+            })
+            .collect();
+        let own: Vec<GenConst> = (0..rng.below(3))
+            .map(|_| GenConst {
+                deferred: false,
+                lit: rng.below(10) as i64,
+                refs: Vec::new(),
+            })
+            .collect();
+        let mut decl: Vec<GenEntry> = (1..consts.len())
+            .map(GenEntry::Const)
+            .chain((0..funcs.len()).map(GenEntry::Func))
+            .collect();
+        shuffle(&mut decl, rng);
+        let mut body: Vec<GenEntry> = (1..consts.len())
+            .filter(|&i| consts[i].deferred)
+            .map(GenEntry::Const)
+            .chain((0..funcs.len()).map(GenEntry::Func))
+            .chain((0..own.len()).map(GenEntry::Own))
+            .collect();
+        shuffle(&mut body, rng);
+        packages.push(GenPackage {
+            consts,
+            funcs,
+            own,
+            decl,
+            body,
+        });
+    }
+    // The reads: a declaration reads constants and functions of earlier
+    // packages, and constants of its own declared before it that are not
+    // deferred; a body and a function read any constant or function.
+    let mut any: Vec<GenRef> = Vec::new();
+    for (p, k) in packages.iter().enumerate() {
+        any.extend((0..k.consts.len()).map(|i| GenRef::Const(p, i)));
+        any.extend((0..k.funcs.len()).map(|f| GenRef::Call(p, f)));
+    }
+    for (p, pkg) in packages.iter_mut().enumerate() {
+        let decl = pkg.decl.clone();
+        for (at, e) in decl.iter().enumerate() {
+            let GenEntry::Const(i) = *e else { continue };
+            if pkg.consts[i].deferred {
+                continue;
+            }
+            let mut own: Vec<GenRef> = vec![GenRef::Const(p, 0)];
+            own.extend(decl[..at].iter().filter_map(|x| match *x {
+                GenEntry::Const(j) if !pkg.consts[j].deferred => Some(GenRef::Const(p, j)),
+                _ => None,
+            }));
+            let earlier: Vec<GenRef> = any
+                .iter()
+                .copied()
+                .filter(|r| match *r {
+                    GenRef::Const(q, _) | GenRef::Call(q, _) => q < p,
+                })
+                .chain(own)
+                .collect();
+            let refs = (0..rng.below(3))
+                .map(|_| earlier[rng.below(earlier.len())])
+                .collect();
+            pkg.consts[i].refs = refs;
+        }
+        for i in 1..pkg.consts.len() {
+            if pkg.consts[i].deferred {
+                let refs = (0..rng.below(3)).map(|_| any[rng.below(any.len())]).collect();
+                pkg.consts[i].refs = refs;
+            }
+        }
+        for o in 0..pkg.own.len() {
+            let refs = (0..rng.below(3)).map(|_| any[rng.below(any.len())]).collect();
+            pkg.own[o].refs = refs;
+        }
+        let consts: Vec<(usize, usize)> = any
+            .iter()
+            .filter_map(|r| match *r {
+                GenRef::Const(q, i) => Some((q, i)),
+                GenRef::Call(..) => None,
+            })
+            .collect();
+        for f in 0..pkg.funcs.len() {
+            let reads = (0..1 + rng.below(3))
+                .map(|_| consts[rng.below(consts.len())])
+                .collect();
+            pkg.funcs[f].reads = reads;
+        }
+    }
+    LibraryDesign { packages }
+}
+
+fn shuffle<T>(v: &mut [T], rng: &mut common::mutate::Rng) {
+    for i in (1..v.len()).rev() {
+        v.swap(i, rng.below(i + 1));
+    }
+}
+
+/// The expression `lit` plus `refs`, written in package `at`: a package
+/// names its own declarations by their simple names.
+fn gen_expr(at: usize, lit: i64, refs: &[GenRef]) -> String {
+    let mut s = lit.to_string();
+    for r in refs {
+        let name = match *r {
+            GenRef::Const(p, i) => gen_read(at, p, i),
+            GenRef::Call(p, f) if p == at => format!("f{f}"),
+            GenRef::Call(p, f) => format!("work.pk{p}.f{f}"),
+        };
+        s.push_str(" + ");
+        s.push_str(&name);
+    }
+    s
+}
+
+fn gen_read(at: usize, p: usize, i: usize) -> String {
+    let name = if i == 0 { "ext".to_string() } else { format!("c{i}") };
+    if p == at { name } else { format!("work.pk{p}.{name}") }
+}
+
+fn library_design_source(d: &LibraryDesign) -> String {
+    let mut src = String::from(
+        "entity cell is\n  generic (g : integer := 1);\nend entity;\n\
+         architecture a of cell is\n  constant c : integer := g;\nbegin\nend architecture;\n",
+    );
+    for (p, k) in d.packages.iter().enumerate() {
+        src.push_str(&format!(
+            "package pk{p} is\n  constant ext : integer := << constant .top.u.c : integer >>;\n"
+        ));
+        for e in &k.decl {
+            match *e {
+                GenEntry::Const(i) if k.consts[i].deferred => {
+                    src.push_str(&format!("  constant c{i} : integer;\n"));
+                }
+                GenEntry::Const(i) => src.push_str(&format!(
+                    "  constant c{i} : integer := {};\n",
+                    gen_expr(p, k.consts[i].lit, &k.consts[i].refs)
+                )),
+                GenEntry::Func(f) => src.push_str(&format!("  function f{f} return integer;\n")),
+                GenEntry::Own(_) => {}
+            }
+        }
+        src.push_str("end package;\n");
+    }
+    for (p, k) in d.packages.iter().enumerate() {
+        src.push_str(&format!("package body pk{p} is\n"));
+        for e in &k.body {
+            match *e {
+                GenEntry::Const(i) => src.push_str(&format!(
+                    "  constant c{i} : integer := {};\n",
+                    gen_expr(p, k.consts[i].lit, &k.consts[i].refs)
+                )),
+                GenEntry::Own(o) => src.push_str(&format!(
+                    "  constant o{o} : integer := {};\n",
+                    gen_expr(p, k.own[o].lit, &k.own[o].refs)
+                )),
+                GenEntry::Func(f) => {
+                    let g = &k.funcs[f];
+                    src.push_str(&format!("  function f{f} return integer is\n"));
+                    if g.locals {
+                        for (j, &(q, i)) in g.reads.iter().enumerate() {
+                            src.push_str(&format!(
+                                "    constant l{j} : integer := {};\n",
+                                gen_read(p, q, i)
+                            ));
+                        }
+                        src.push_str(&format!("  begin\n    return {}", g.lit));
+                        for j in 0..g.reads.len() {
+                            src.push_str(&format!(" + l{j}"));
+                        }
+                        src.push_str(";\n");
+                    } else {
+                        src.push_str(&format!(
+                            "    variable s : integer := {};\n  begin\n",
+                            g.lit
+                        ));
+                        for &(q, i) in &g.reads {
+                            src.push_str(&format!("    s := s + {};\n", gen_read(p, q, i)));
+                        }
+                        src.push_str("    return s;\n");
+                    }
+                    src.push_str("  end function;\n");
+                }
+            }
+        }
+        src.push_str("end package body;\n");
+    }
+    src.push_str("entity reader is\nend entity;\narchitecture a of reader is\n");
+    for (p, k) in d.packages.iter().enumerate() {
+        for i in 1..k.consts.len() {
+            src.push_str(&format!(
+                "  constant r{p}_c{i} : integer := work.pk{p}.c{i};\n"
+            ));
+        }
+        for f in 0..k.funcs.len() {
+            src.push_str(&format!(
+                "  constant r{p}_f{f} : integer := work.pk{p}.f{f};\n"
+            ));
+        }
+    }
+    src.push_str(
+        "begin\nend architecture;\n\
+         entity top is\nend entity;\narchitecture rtl of top is\nbegin\n\
+         \x20 u : entity work.cell generic map (g => 4);\n  v : entity work.reader;\nend architecture;\n",
+    );
+    src
+}
+
+/// A node of the dependencies of a random design: an entry of a
+/// declaration or body.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum GenNode {
+    Decl(usize, usize),
+    Body(usize, usize),
+}
+
+/// The values a dependency-order evaluation gives the reader's constants
+/// of a random design, by name, for those that need no read on a cycle;
+/// and whether any read is on a cycle. A part elaborates its entries in
+/// order, a body after its declaration (LRM 14.2); a read of a constant
+/// needs its declaration, or for a deferred one its full declaration
+/// (4.8); a call needs the body of the function and the values it reads
+/// (14.4.2.1). A read on a cycle of these needs has no value; any other
+/// has the value the order gives.
+fn library_design_values(d: &LibraryDesign) -> (Vec<(String, i64)>, bool) {
+    use std::collections::HashMap;
+    let mut order: HashMap<GenNode, GenNode> = HashMap::new();
+    let mut entry_of: HashMap<(usize, GenEntry, bool), GenNode> = HashMap::new();
+    for (p, k) in d.packages.iter().enumerate() {
+        let mut prev = GenNode::Decl(p, 0);
+        for (at, e) in k.decl.iter().enumerate() {
+            let n = GenNode::Decl(p, at + 1);
+            order.insert(n, prev);
+            entry_of.insert((p, *e, false), n);
+            prev = n;
+        }
+        for (at, e) in k.body.iter().enumerate() {
+            let n = GenNode::Body(p, at);
+            order.insert(n, prev);
+            entry_of.insert((p, *e, true), n);
+            prev = n;
+        }
+    }
+    // The node a read of constant (p, i) needs, and its expression.
+    let const_node = |p: usize, i: usize| -> GenNode {
+        if i == 0 {
+            GenNode::Decl(p, 0)
+        } else {
+            let deferred = d.packages[p].consts[i].deferred;
+            entry_of[&(p, GenEntry::Const(i), deferred)]
+        }
+    };
+    let func_node = |p: usize, f: usize| entry_of[&(p, GenEntry::Func(f), true)];
+    // The value needs of each node: the nodes it needs at its elaboration.
+    let expr_of = |n: GenNode| -> Option<(i64, Vec<GenRef>)> {
+        let (p, e) = match n {
+            GenNode::Decl(_, 0) => return Some((4, Vec::new())),
+            GenNode::Decl(p, at) => (p, d.packages[p].decl[at - 1]),
+            GenNode::Body(p, at) => (p, d.packages[p].body[at]),
+        };
+        let k = &d.packages[p];
+        match (n, e) {
+            (GenNode::Decl(..), GenEntry::Const(i)) if !k.consts[i].deferred => {
+                Some((k.consts[i].lit, k.consts[i].refs.clone()))
+            }
+            (GenNode::Body(..), GenEntry::Const(i)) => {
+                Some((k.consts[i].lit, k.consts[i].refs.clone()))
+            }
+            (GenNode::Body(..), GenEntry::Own(o)) => Some((k.own[o].lit, k.own[o].refs.clone())),
+            _ => None,
+        }
+    };
+    // The edges: order, and each read's needs, a call needing the body of
+    // the function and what the function reads.
+    let needs_of = |refs: &[GenRef]| -> Vec<GenNode> {
+        let mut v = Vec::new();
+        for r in refs {
+            match *r {
+                GenRef::Const(p, i) => v.push(const_node(p, i)),
+                GenRef::Call(p, f) => {
+                    v.push(func_node(p, f));
+                    for &(q, i) in &d.packages[p].funcs[f].reads {
+                        v.push(const_node(q, i));
+                    }
+                }
+            }
+        }
+        v
+    };
+    let mut nodes: Vec<GenNode> = order.keys().copied().collect();
+    for p in 0..d.packages.len() {
+        nodes.push(GenNode::Decl(p, 0));
+    }
+    nodes.sort_by_key(|n| format!("{n:?}"));
+    nodes.dedup();
+    let edges = |n: GenNode| -> Vec<GenNode> {
+        let mut v: Vec<GenNode> = order.get(&n).copied().into_iter().collect();
+        if let Some((_, refs)) = expr_of(n) {
+            v.extend(needs_of(&refs));
+        }
+        v
+    };
+    // Strongly connected components (Tarjan, iterative over small graphs).
+    let index: HashMap<GenNode, usize> = nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    let adj: Vec<Vec<usize>> = nodes.iter().map(|&n| edges(n).iter().map(|m| index[m]).collect()).collect();
+    let reach = |from: usize| -> Vec<bool> {
+        let mut seen = vec![false; nodes.len()];
+        let mut stack = vec![from];
+        while let Some(x) = stack.pop() {
+            for &y in &adj[x] {
+                if !seen[y] {
+                    seen[y] = true;
+                    stack.push(y);
+                }
+            }
+        }
+        seen
+    };
+    let reaches: Vec<Vec<bool>> = (0..nodes.len()).map(reach).collect();
+    let cyclic = |a: usize, b: usize| reaches[a][b] && reaches[b][a];
+    // A node reads on a cycle when a read need of it is on a cycle with it.
+    let risky: Vec<bool> = (0..nodes.len())
+        .map(|i| match expr_of(nodes[i]) {
+            Some((_, refs)) => needs_of(&refs).iter().any(|m| cyclic(i, index[m])),
+            None => false,
+        })
+        .collect();
+    let any_cycle = (0..nodes.len()).any(|i| reaches[i][i]);
+    // Values by the read needs alone, None when one reads on a cycle.
+    fn value(
+        i: usize,
+        nodes: &[GenNode],
+        memo: &mut Vec<Option<Option<i64>>>,
+        risky: &[bool],
+        expr: &dyn Fn(GenNode) -> Option<(i64, Vec<GenRef>)>,
+        call: &dyn Fn(usize, usize) -> (i64, Vec<(usize, usize)>),
+        index: &dyn Fn(usize, usize) -> usize,
+    ) -> Option<i64> {
+        if let Some(v) = memo[i] {
+            return v;
+        }
+        memo[i] = Some(None);
+        let v = if risky[i] {
+            None
+        } else {
+            expr(nodes[i]).and_then(|(lit, refs)| {
+                let mut s = lit;
+                for r in refs {
+                    s += match r {
+                        GenRef::Const(p, c) => {
+                            value(index(p, c), nodes, memo, risky, expr, call, index)?
+                        }
+                        GenRef::Call(p, f) => {
+                            let (lit, reads) = call(p, f);
+                            let mut t = lit;
+                            for (q, c) in reads {
+                                t += value(index(q, c), nodes, memo, risky, expr, call, index)?;
+                            }
+                            t
+                        }
+                    };
+                }
+                Some(s)
+            })
+        };
+        memo[i] = Some(v);
+        v
+    }
+    let mut memo = vec![None; nodes.len()];
+    let call = |p: usize, f: usize| {
+        let g = &d.packages[p].funcs[f];
+        (g.lit, g.reads.clone())
+    };
+    let idx = |p: usize, c: usize| index[&const_node(p, c)];
+    let mut out = Vec::new();
+    for (p, k) in d.packages.iter().enumerate() {
+        for c in 1..k.consts.len() {
+            if let Some(v) = value(idx(p, c), &nodes, &mut memo, &risky, &expr_of, &call, &idx) {
+                out.push((format!("r{p}_c{c}"), v));
+            }
+        }
+        for f in 0..k.funcs.len() {
+            let fi = index[&func_node(p, f)];
+            // A reader's call needs no read on a cycle of its own: the
+            // body and every value it reads have values.
+            let (lit, reads) = call(p, f);
+            let mut t = Some(lit);
+            for (q, c) in reads {
+                t = t.and_then(|t| {
+                    value(idx(q, c), &nodes, &mut memo, &risky, &expr_of, &call, &idx)
+                        .map(|v| t + v)
+                });
+            }
+            let _ = fi;
+            if let Some(v) = t {
+                out.push((format!("r{p}_f{f}"), v));
+            }
+        }
+    }
+    (out, any_cycle)
+}
+
+/// Random designs of library packages with external names, deferred
+/// constants and functions that read other packages, in statements or in
+/// local constants, on cycles of their parts or not: every constant whose
+/// reads need no read on a cycle has the value of a dependency-order
+/// evaluation (LRM 4.8, 14.2, 14.4.2.1), a design without such a cycle
+/// has no diagnostic, and the elaboration of library packages never stops
+/// for want of progress (DT0469). A small sample runs in debug builds and
+/// the full run in release builds.
+#[test]
+fn random_library_packages_take_the_values_of_dependency_order() {
+    let count = if cfg!(debug_assertions) { 60 } else { 6000 };
+    let (mut checked, mut cycles) = (0, 0);
+    for seed in 1..=count as u64 {
+        let mut rng = common::mutate::Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let design = library_design(&mut rng);
+        let (values, any_cycle) = library_design_values(&design);
+        if values.iter().any(|(_, v)| v.abs() > 1_000_000_000) {
+            continue;
+        }
+        checked += 1;
+        cycles += usize::from(any_cycle);
+        let src = library_design_source(&design);
+        let s = session(&[("t.vhd", "work", &src)]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        let diags = diagnostics(&report);
+        let at = format!("seed {seed}:\n{src}");
+        assert!(
+            diags.iter().all(|d| !d.contains("DT0469")),
+            "{at}\n{diags:?}"
+        );
+        if !any_cycle {
+            assert!(diags.is_empty(), "{at}\n{diags:?}");
+        }
+        let text = downto::dump::elab(&report);
+        for (name, v) in &values {
+            let want = format!("constant {name} : integer = {v}\n");
+            assert!(text.contains(&want), "{at}\nwant {want}{text}\n{diags:?}");
+        }
+    }
+    // Most designs are checked, and both kinds are common.
+    assert!(checked * 10 >= count * 9, "{checked} of {count}");
+    assert!(cycles * 5 >= checked && cycles * 5 <= checked * 4, "{cycles} of {checked}");
 }
