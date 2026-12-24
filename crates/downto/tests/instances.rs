@@ -419,3 +419,76 @@ fn an_edit_of_an_instance_alone_reaches_the_design_entity() {
         assert_eq!(constants(&dump)["c"], Some(c), "{w}, {k}");
     }
 }
+
+/// `n` generic packages whose bodies each declare an instance of each of
+/// the others and read all of them, by a deferred constant and by a
+/// function, with an instance of the first; declared in the architecture
+/// when `local`.
+fn mutual(n: usize, local: bool) -> String {
+    let mut packages = String::new();
+    for i in 0..n {
+        writeln!(
+            packages,
+            "package p{i} is\n  generic (w : natural);\n  constant j : natural := w;\n  constant k : \
+             natural;\n  function f return natural;\nend package;"
+        )
+        .unwrap();
+    }
+    let of = if local { "" } else { "work." };
+    for i in 0..n {
+        let others = || (0..n).filter(move |x| *x != i);
+        let sum = |of: &str| {
+            let reads: Vec<String> = others().map(|x| format!("q{x}.{of}")).collect();
+            reads.join(" + ")
+        };
+        writeln!(packages, "package body p{i} is").unwrap();
+        for x in others() {
+            writeln!(packages, "  package q{x} is new {of}p{x} generic map (w => w + 1);").unwrap();
+        }
+        writeln!(
+            packages,
+            "  constant k : natural := {};\n  function f return natural is begin return {}; end \
+             function;\nend package body;",
+            sum("k"),
+            sum("f")
+        )
+        .unwrap();
+    }
+    let (outside, inside) = if local {
+        ("", packages.as_str())
+    } else {
+        (packages.as_str(), "")
+    };
+    format!(
+        "{outside}entity top is\n  generic (n : natural := 4);\nend entity;\narchitecture t of top \
+         is\n{inside}  package i is new {of}p0 generic map (w => n);\n  constant c : natural := \
+         i.k;\n  constant d : natural := i.f;\n  constant e : natural := i.j;\nbegin\nend \
+         architecture;\n"
+    )
+}
+
+/// Instances without end (LRM 4.9): elaboration ends, and not after every
+/// way through the packages, of which there are more than 10 million here.
+/// On a thread with a time limit, so that a search without a bound fails
+/// the test instead of hanging it.
+#[test]
+fn elaboration_of_packages_that_instantiate_each_other_ends() {
+    for (n, local) in [(2, false), (3, false), (12, false), (2, true), (12, true)] {
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = Session::default();
+            set(&mut s, 0, &mutual(n, local));
+            let _ = send.send(elaborate(&s));
+        });
+        let (dump, found) = recv
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("elaboration ends within the time limit, without a panic");
+        let values = constants(&dump);
+        let of = |name: &str| *values.get(name).expect("a constant of the entity");
+        assert_eq!((of("c"), of("d"), of("e")), (None, None, Some(4)), "{dump}");
+        assert!(
+            found.len() == 2 && found.iter().all(|d| d.contains("the instances have no end")),
+            "{n} {local}: {found:?}"
+        );
+    }
+}
