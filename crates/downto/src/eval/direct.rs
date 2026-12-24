@@ -1901,22 +1901,30 @@ impl<'a> Ev<'a> {
         }
     }
 
+    /// Warn that name `e` reads a declaration `k` that elaboration should
+    /// give a value but does not ([`Ev::without_value`]).
+    #[inline]
+    fn deferred_without_value(&mut self, k: &DeclKey, v: &DeclVal, e: ExprId) {
+        if let DeclVal::Deferred(w)
+        | DeclVal::Constant(Err(Stop::NotStatic(w)))
+        | DeclVal::Subtype(Err(Stop::NotStatic(w)))
+        | DeclVal::Object(Err(Stop::NotStatic(w))) = v
+            && self.env.is_some()
+        {
+            self.without_value(k, *w, e);
+        }
+    }
+
     /// Warn that name `e` reads the deferred constant `k` during the
     /// elaboration of a block, when elaboration gave its full declaration no
-    /// value, so that `v` is not known (LRM 4.8), or that it
-    /// reads `k` in a package instance of a subprogram with actuals that
-    /// depend on the call (14.6).
-    fn deferred_without_value(&mut self, k: &DeclKey, v: &DeclVal, e: ExprId) {
-        let why = match v {
-            DeclVal::Deferred(w)
-            | DeclVal::Constant(Err(Stop::NotStatic(w)))
-            | DeclVal::Subtype(Err(Stop::NotStatic(w)))
-            | DeclVal::Object(Err(Stop::NotStatic(w))) => *w,
-            _ => return,
-        };
+    /// value, for the reason `why` (LRM 4.8), or that it reads `k` in a
+    /// package instance of a subprogram, which has no value without the
+    /// parameters and variables of the call (14.6).
+    #[cold]
+    fn without_value(&mut self, k: &DeclKey, why: Why, e: ExprId) {
         // While library packages are elaborated, a declaration that waits
         // for a part is evaluated again once that is elaborated.
-        if self.env.is_none() || self.library.as_ref().is_some_and(|l| l.probing()) {
+        if self.library.as_ref().is_some_and(|l| l.probing()) {
             return;
         }
         if why == Why::Local && (k.instance.is_some() || self.inst.owner(k) != 0) {

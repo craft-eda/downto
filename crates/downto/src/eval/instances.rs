@@ -358,6 +358,10 @@ impl Instances {
                             }
                         }
                         let base = k.uninstantiated();
+                        // A bundled library names no instance of the project.
+                        if bundled(db, base.arena) {
+                            continue;
+                        }
                         let p = &base.which.profile;
                         if (p.starts_with("function(") || p.starts_with("procedure("))
                             && let Some(b) =
