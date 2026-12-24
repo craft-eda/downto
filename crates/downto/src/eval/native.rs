@@ -488,7 +488,7 @@ impl Ev<'_> {
                 let p = self.place(x)?;
                 Arg {
                     at: x,
-                    value: self.read(&p),
+                    value: self.read_known(&p)?,
                     place: Some(p),
                 }
             }

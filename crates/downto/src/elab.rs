@@ -193,6 +193,9 @@ pub mod code {
     /// bound, for any of the reasons above: a warning, as the fault occurs
     /// only if the name is evaluated (LRM 8.7).
     pub const EXTERNAL_AT_RUNTIME: &str = "DT0467";
+    /// An internal error: the elaboration of library packages made no
+    /// progress, at the declaration being elaborated; it stops there.
+    pub const LIBRARY_STALLED: &str = "DT0469";
 }
 
 /// How an architecture is chosen for an entity named without one, where
@@ -462,6 +465,7 @@ impl ElabIssue {
             eval::Loc::Expr(x) => map.expr_node(x),
             eval::Loc::Stmt(s) => map.stmt_node(s),
             eval::Loc::Region(r) => region_node(db, unit, r),
+            eval::Loc::Decl(d) => decl_node(db, unit, d),
         };
         let range = node.map_or(0..0, |(s, e, _)| s..e);
         let mut d = Diagnostic::error(
@@ -484,6 +488,7 @@ impl ElabIssue {
                 eval::Loc::Expr(x) => m.expr_node(x),
                 eval::Loc::Stmt(s) => m.stmt_node(s),
                 eval::Loc::Region(r) => region_node(db, at.unit(), r),
+                eval::Loc::Decl(d) => decl_node(db, at.unit(), d),
             };
             if let Some((s, e, _)) = node {
                 d.related.push((
@@ -535,6 +540,24 @@ fn region_node(
         .unwrap_or_else(|| node.clone());
     let range = spec.text_range();
     Some((range.start, range.end, spec.kind()))
+}
+
+/// The declaration `d` of `unit`.
+fn decl_node(
+    db: &dyn Db,
+    unit: index::UnitSource,
+    d: crate::hir::DeclId,
+) -> Option<(usize, usize, crate::syntax::SyntaxKind)> {
+    let tree = crate::hir::item_tree(db, unit);
+    let crate::hir::Src::Ast(ast) = tree.decl(d).src else {
+        return None;
+    };
+    let parsed = crate::db::parse(db, unit.file);
+    let node = index::ast_id_map(db, unit.file)
+        .ptr(ast)?
+        .to_node(&parsed.tree)?;
+    let range = node.text_range();
+    Some((range.start, range.end, node.kind()))
 }
 
 fn source_map(db: &dyn Db, arena: Arena) -> Arc<crate::hir::SourceMap> {
