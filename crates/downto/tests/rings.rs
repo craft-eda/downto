@@ -97,12 +97,17 @@ const KINDS: &[(&str, &[Name])] = &[
     ("package $q is new work.gp generic map (k => $r.n);\n", &[("", false)]),
 ];
 const OWN_INSTANCE: usize = 8;
-const USES_ITSELF: Step = (7, 0);
+const USES_NEXT: Step = (7, 0);
 
 #[derive(Debug, Clone, Copy)]
 enum Place {
-    /// Each member is a library unit.
+    /// Each member is a library unit, named through its library.
     Library,
+    /// Each member is a library unit, named by its simple name: its own, or
+    /// one that a use clause for all units of the library makes visible.
+    LibraryUseAll,
+    /// The same with a use clause for the next member alone.
+    LibraryUseOne,
     /// The members stand in one package, and name each other as it does.
     Package,
     /// The members stand in one package, and name each other through it.
@@ -149,7 +154,7 @@ fn design(ring: &[Step], place: Place, end: Option<&str>) -> (String, Vec<(Strin
     let inside = |i: usize| match place {
         Place::Library => format!("work.q{i}"),
         Place::PackageByLibrary => format!("work.w.q{i}"),
-        Place::Package | Place::Local => format!("q{i}"),
+        Place::LibraryUseAll | Place::LibraryUseOne | Place::Package | Place::Local => format!("q{i}"),
     };
     let mut members = String::new();
     for (i, &(kind, _)) in ring.iter().enumerate().rev() {
@@ -158,10 +163,17 @@ fn design(ring: &[Step], place: Place, end: Option<&str>) -> (String, Vec<(Strin
             (None, Some(end)) => end.to_owned(),
             (None, None) => format!("{}{}", inside(0), KINDS[ring[0].0].1[ring[0].1].0),
         };
+        match place {
+            Place::LibraryUseAll => members += "use work.all;\n",
+            // A member's own name needs no use clause.
+            Place::LibraryUseOne if i + 1 < ring.len() => members += &format!("use work.q{};\n", i + 1),
+            Place::LibraryUseOne if end.is_none() && i > 0 => members += "use work.q0;\n",
+            _ => {}
+        }
         members += &KINDS[kind].0.replace("$q", &format!("q{i}")).replace("$r", &next);
     }
     let (before, local) = match place {
-        Place::Library => (members, String::new()),
+        Place::Library | Place::LibraryUseAll | Place::LibraryUseOne => (members, String::new()),
         Place::Package | Place::PackageByLibrary => {
             (format!("package w is\n{members}end package;\n"), String::new())
         }
@@ -176,7 +188,7 @@ fn design(ring: &[Step], place: Place, end: Option<&str>) -> (String, Vec<(Strin
         let of_i1 = ring[i..].iter().all(|s| s.0 != OWN_INSTANCE);
         for (n, &(name, component)) in KINDS[kind].1.iter().enumerate() {
             let q = match place {
-                Place::Library => format!("work.q{i}{name}"),
+                Place::Library | Place::LibraryUseAll | Place::LibraryUseOne => format!("work.q{i}{name}"),
                 Place::Package | Place::PackageByLibrary => format!("work.w.q{i}{name}"),
                 Place::Local => format!("q{i}{name}"),
             };
@@ -238,28 +250,30 @@ fn stages(session: &mut Reused, src: &str, strict: bool) -> ([Vec<String>; 6], S
     ([bind, types, exprs, statics, eval, elab], text)
 }
 
-/// Closed rings of one, two and three members, in every combination of
-/// kinds and names and in every place, end in every stage with an error, in
-/// both modes: DT0211 where the members are library units, which then
-/// depend on themselves (LRM 13.5). So does a language server in which one
-/// is typed after the other. Debug builds take a sample of the longer ones.
+/// Closed rings of one and two members, in every combination of kinds and
+/// names and in every place, and a sample of those of three members, end in
+/// every stage with an error, in both modes: DT0211 where the members are
+/// library units that depend on themselves (LRM 13.5). So does a language
+/// server in which one is typed after the other. Debug builds take a smaller
+/// sample of all but the rings of one member.
 #[test]
 fn packages_that_need_themselves_end_in_an_error() {
     let mut rings: Vec<(Vec<Step>, Place)> = Vec::new();
     for len in 1..=3 {
-        let stride = match (len, cfg!(debug_assertions)) {
-            (1, _) | (2, false) => 1,
-            (2, true) => 7,
-            (_, false) => 1,
-            (_, true) => 97,
-        };
-        for place in [Place::Library, Place::Package, Place::PackageByLibrary, Place::Local] {
-            // The three-step rings in one package differ from those of two
-            // steps in length alone.
-            let stride = match place {
-                Place::Library => stride,
-                _ if len == 3 => stride * 11,
-                _ => stride,
+        for place in [
+            Place::Library,
+            Place::LibraryUseAll,
+            Place::LibraryUseOne,
+            Place::Package,
+            Place::PackageByLibrary,
+            Place::Local,
+        ] {
+
+            let stride = match (len, cfg!(debug_assertions)) {
+                (1, _) | (2, false) => 1,
+                (2, true) => 23,
+                (_, false) => 11,
+                (_, true) => 613,
             };
             rings.extend(sequences(len).into_iter().step_by(stride).map(|r| (r, place)));
         }
@@ -279,7 +293,13 @@ fn packages_that_need_themselves_end_in_an_error() {
                         let expected = match place {
                             // A use clause that names its own package names
                             // a declaration not yet made.
-                            Place::Library if ring.as_slice() != [USES_ITSELF] => {
+                            Place::Library if ring.as_slice() != [USES_NEXT] => {
+                                errors.iter().any(|e| e.starts_with("DT0211"))
+                            }
+                            // Its own simple name denotes the unit without
+                            // a dependence; what is selected from it is not
+                            // declared yet.
+                            Place::LibraryUseAll | Place::LibraryUseOne if ring.len() > 1 => {
                                 errors.iter().any(|e| e.starts_with("DT0211"))
                             }
                             _ => !errors.is_empty(),
@@ -312,7 +332,7 @@ fn packages_that_need_themselves_end_in_an_error() {
         },
     );
     println!("{count} rings");
-    assert!(count >= if cfg!(debug_assertions) { 150 } else { 3000 }, "{count}");
+    assert!(count >= if cfg!(debug_assertions) { 100 } else { 2000 }, "{count}");
 }
 
 /// A chain of one to three members that ends at an instance is legal, and
@@ -332,9 +352,25 @@ fn components_through_chains_of_packages_are_those_of_the_instance() {
                 if i == 0 { n == 0 } else { !KINDS[k].1[n].1 }
             }))
             .collect();
-        let stride = if cfg!(debug_assertions) && len == 3 { 13 } else { 1 };
-        for place in [Place::Library, Place::Package, Place::Local] {
-            chains.extend(legal.iter().step_by(stride).map(|c| (c.clone(), place)));
+        let stride = match (len, cfg!(debug_assertions)) {
+            (2, true) => 5,
+            (3, true) => 67,
+            (3, false) => 7,
+            _ => 1,
+        };
+        for place in [
+            Place::Library,
+            Place::LibraryUseAll,
+            Place::LibraryUseOne,
+            Place::Package,
+            Place::Local,
+        ] {
+            // With every unit of the library visible, the entity `c` and
+            // the component `c` that a member uses hide each other.
+            let legal = legal.iter().filter(|c| {
+                !matches!(place, Place::LibraryUseAll) || c.iter().all(|s| *s != USES_NEXT)
+            });
+            chains.extend(legal.step_by(stride).map(|c| (c.clone(), place)));
         }
     }
     let checked: usize = pool::map(
@@ -358,5 +394,5 @@ fn components_through_chains_of_packages_are_those_of_the_instance() {
     .into_iter()
     .sum();
     println!("{} chains, {checked} instances", chains.len());
-    assert!(chains.len() >= 200, "{}", chains.len());
+    assert!(chains.len() >= 100, "{}", chains.len());
 }

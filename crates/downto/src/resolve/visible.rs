@@ -1657,6 +1657,16 @@ fn select_depth(
                     {
                         return found(own, what(db, def));
                     }
+                    // The name of an instance is visible in its own generic
+                    // map, but its declarations stand in the uninstantiated
+                    // package and not in the instantiation (LRM 4.9), so
+                    // none of them can be selected there (LRM 12.3).
+                    if frames
+                        .first()
+                        .is_some_and(|f| f.scope.arena == Arena::Unit(*u))
+                    {
+                        return Selected::Missing(what(db, def));
+                    }
                     // A package on a naming cycle with this unit: the cycle
                     // is reported once (DT0211) and nothing is selected.
                     if let Some(f) = frames.first()

@@ -7,7 +7,6 @@
 //! every package on the way to it that the uninstantiated package declares
 //! is the instance's too, and an interface package is its actual (LRM
 //! 6.5.5). The key found is the one a name through the instance gives.
-use super::cycles::site_depends_on_itself;
 use super::data::{Exprs, exprs, items, name_path, unit_kind};
 use super::imports::{Container, ExportSource, export_source_query};
 use super::scope::Frame;
@@ -128,10 +127,11 @@ impl Seen<'_> {
     }
 
     /// The actual package that the generic map of the instance `site`
-    /// associates with the interface package `formal`. None in a unit that
-    /// depends on itself (LRM 13.5, reported as DT0211): the search for the
-    /// actual could need its own result. Elsewhere it ends: a generic map
-    /// names what is declared before it, or units that do not depend on it.
+    /// associates with the interface package `formal`. The search ends: a
+    /// name in one unit selects nothing from another on the same cycle of
+    /// units (LRM 13.5, DT0211), nothing can be selected from an instance in
+    /// its own generic map (LRM 12.3), and within a unit a generic map names
+    /// what is declared before it.
     fn actual(&self, site: &Container, formal: &DeclKey) -> Option<Container> {
         // An instance that another instance holds: the generic map stands in
         // the uninstantiated package, and names what is declared there.
@@ -140,9 +140,6 @@ impl Seen<'_> {
         {
             let p = self.actual(&Container::Decl(k.uninstantiated()), formal)?;
             return Some(self.container(&p, Some((i, k))));
-        }
-        if site_depends_on_itself(self.db, self.project, site) {
-            return None;
         }
         let (at, map, exprs) = self.generic_map(site)?;
         let formals = match export_source_query(self.db, self.project, site.clone()) {
