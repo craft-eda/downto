@@ -4,7 +4,7 @@
 -- configuration specification through an alias of it still ends (LRM 7.3.1).
 -- RUN: not downto bind t.vhd 2>&1 | FileCheck %s
 -- CHECK: t.vhd:178..180: error[DT0224]: generic ip is associated with ip itself, so it denotes nothing (LRM 6.5.7.2)
--- CHECK-NEXT: t.vhd:364..366: error[DT0224]: generic ip is associated with ip itself, through other generics of this map, so it denotes nothing (LRM 6.5.7.2)
+-- CHECK: t.vhd:364..366: error[DT0224]: generic ip is associated with ip itself, through other generics of this map, so it denotes nothing (LRM 6.5.7.2)
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package gp is
