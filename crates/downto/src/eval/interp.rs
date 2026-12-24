@@ -372,6 +372,29 @@ impl Ev<'_> {
         self.elaborated(at, key, found)
     }
 
+    /// Whether what is evaluated is the interface of a component, which is
+    /// elaborated with each instance of it and not with its declaration
+    /// (LRM 14.4.2.8, 14.5.4): every body of the package or declarative
+    /// part that declares the component is elaborated then. The header of
+    /// an instance evaluates defaults outside any declaration.
+    fn in_component(&self) -> bool {
+        let Some(&d) = self.run.decls.last() else {
+            return self.env.is_some() && self.library.is_none();
+        };
+        let tree = self.root_cx.tree();
+        tree.regions.iter().any(|list| {
+            matches!(list.owner, hir::Owner::Interface(_))
+                && list.parent.is_some_and(|r| {
+                    matches!(tree.region(r).owner, hir::Owner::Decl(o)
+                        if tree.decl(o).kind == hir::DeclKind::Component)
+                })
+                && list
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e.kind, hir::EntryKind::Decl(x) if x == d))
+        })
+    }
+
     /// The body `found` if it is elaborated when the call at `at` runs.
     fn elaborated(&mut self, at: ExprId, key: &DeclKey, found: R<Callee>) -> R<(BodyId, Link)> {
         if matches!(found, Err(Stop::NotStatic(Why::Instance)))
@@ -428,6 +451,9 @@ impl Ev<'_> {
                     );
                 }
             }
+        }
+        if (in_own_body || later || in_instance) && self.in_component() {
+            return Ok((b, link));
         }
         if in_own_body || later {
             let what = if in_own_body {

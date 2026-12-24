@@ -724,6 +724,41 @@ fn instance_part(
     (values, parts, std::mem::take(&mut ev.issues))
 }
 
+impl<'a> Ev<'a> {
+    /// An evaluator of the interface of a component declared in the
+    /// package instance `site`, in `arena` of the uninstantiated package,
+    /// whose generics and ports are `formals`: they are evaluated with the
+    /// values of that instance (LRM 4.9), as the environment `env` has it.
+    /// None when evaluation does not follow the instance.
+    pub(crate) fn in_instance(
+        db: &'a dyn Db,
+        project: Project,
+        site: &Container,
+        arena: Arena,
+        formals: &[DeclId],
+        env: Rc<Env>,
+        contexts: &mut super::env::Contexts,
+    ) -> Option<Self> {
+        let cx = contexts.get(db, project, arena);
+        let n = cx.tree().decls.len();
+        let mut ev = Self::with_cx(db, project, cx, Own::Lazy(vec![Slot::Shared; n]));
+        ev.replace_env(Some(env));
+        let s = ev.scope_id(site)?;
+        let scope = ev.inst.get(s)?;
+        let values = match scope.elab.as_ref().and_then(|p| p.values(arena)) {
+            Some(v) => v.clone(),
+            None => instance_values(db, project, scope.site.clone(), arena),
+        };
+        ev.global_subtypes = values.global_subtypes.clone();
+        ev.global_subtypes.resize(n, false);
+        ev.shared = Some(values);
+        ev.inst.root = s;
+        ev.inst.cur = s;
+        ev.forget(formals);
+        Some(ev)
+    }
+}
+
 impl Ev<'_> {
     /// The package declared as `site` in the arena being evaluated, as the
     /// current instance sees it.

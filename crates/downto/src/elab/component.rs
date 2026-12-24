@@ -270,7 +270,42 @@ impl<'a> Elab<'a> {
         // The defaults of the locals of a component declared in the
         // architecture see the environment of the instance's block.
         let own = unit == self.arch;
-        let elaborated = if own {
+        // Those of one declared in a package instance are evaluated in that
+        // instance (LRM 4.9), as this block has it.
+        let mut inside = match &comp.instance {
+            Some(i) => {
+                let env = Rc::new(self.copy_env());
+                Ev::in_instance(
+                    self.db,
+                    self.project,
+                    &i.container,
+                    comp.arena,
+                    &decls,
+                    env,
+                    &mut self.cxs,
+                )
+            }
+            None => None,
+        };
+        let elaborated = if let Some(ev) = &mut inside {
+            header::elaborate(
+                self.db,
+                self.project,
+                ev,
+                unit,
+                region,
+                Actuals::Map {
+                    ev: &mut self.cev,
+                    arena: carena,
+                    exprs: &body.exprs,
+                    res: &self.res,
+                    types: &self.sigs.types,
+                    generic_map,
+                    port_map,
+                },
+                issues,
+            )
+        } else if own {
             self.uev.forget(&decls);
             let copy = self.copy_env();
             self.uev.set_env(Rc::new(copy));
@@ -1117,9 +1152,15 @@ impl<'a> Elab<'a> {
                 if !fconst {
                     continue;
                 }
+                // The type of a local of a component declared in a package
+                // instance is that of the instance (LRM 4.9).
+                let local = DeclKey {
+                    instance: comp.instance.clone(),
+                    ..l.key.clone()
+                };
                 if let (Some(ft), Some(lt)) = (
                     base_type(self.db, self.project, k),
-                    base_type(self.db, self.project, &l.key),
+                    base_type(self.db, self.project, &local),
                 ) && ft != lt
                 {
                     report(

@@ -491,7 +491,7 @@ pub(crate) struct Contexts {
 }
 
 impl Contexts {
-    fn get(&mut self, db: &dyn Db, project: Project, arena: Arena) -> Rc<Cx> {
+    pub(super) fn get(&mut self, db: &dyn Db, project: Project, arena: Arena) -> Rc<Cx> {
         self.cxs
             .entry(arena)
             .or_insert_with(|| Rc::new(Cx::new(db, project, arena)))
