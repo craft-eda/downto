@@ -36,6 +36,7 @@ mod bound;
 mod cycles;
 mod data;
 mod deferred;
+mod header_map;
 mod imports;
 mod report;
 mod scope;
@@ -50,7 +51,6 @@ pub use cycles::{
 };
 pub use data::{instance_target, unit_id};
 pub(crate) use deferred::choice_issue;
-pub use deferred::{deferred_names_query, unit_deferred_query};
 pub use imports::{
     Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,
     exported_query, exports_query, generic_unit_query, region_imports_query,
@@ -121,6 +121,11 @@ pub mod code {
     /// A deferred constant named before the end of its full declaration
     /// outside an interface default that LRM 4.8 admits.
     pub const DEFERRED_EARLY: &str = "DT0222";
+    /// A constant declared without a value outside a package declaration.
+    pub const NO_VALUE: &str = "DT0223";
+    /// An actual of the generic map of a package header reads a generic of
+    /// that header that has no value yet, or makes one denote itself.
+    pub const GENERIC_BEFORE_VALUE: &str = "DT0224";
 }
 
 /// The holder of declarations: the item tree of a design unit, or the local
