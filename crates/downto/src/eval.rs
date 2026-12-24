@@ -436,11 +436,47 @@ pub fn arena_externals_query(
     }
 }
 
-/// The full declaration of the deferred constant `key` of a library
-/// package: the constant of the same simple name declared immediately in
-/// the package body (LRM 4.8). Elaboration of the body elaborates it, so
-/// a read during the elaboration of the hierarchy has its value (LRM 14.2,
-/// 14.4.2.9).
+/// Whether static evaluation left a declaration of package declaration or
+/// body `unit`, or a generic of a package instance it declares, without a
+/// value because it reads a deferred constant (LRM 4.8).
+pub(crate) fn waits_for_deferred(
+    db: &dyn Db,
+    project: Project,
+    unit: crate::index::UnitSource,
+) -> bool {
+    let waits = |v: &DeclVal| {
+        matches!(
+            v,
+            DeclVal::Constant(Err(Stop::NotStatic(Why::DeferredConstant)))
+                | DeclVal::Subtype(Err(Stop::NotStatic(Why::DeferredConstant)))
+                | DeclVal::Object(Err(Stop::NotStatic(Why::DeferredConstant)))
+        )
+    };
+    let arena = Arena::Unit(unit);
+    if arena_values(db, project, arena).decls.iter().any(waits) {
+        return true;
+    }
+    let tree = crate::hir::item_tree(db, unit);
+    let (file, ast, body) = crate::infer::split(arena);
+    let table = crate::resolve::table_query(db, file, ast, body);
+    tree.decls.iter().enumerate().any(|(i, d)| {
+        d.kind == crate::hir::DeclKind::PackageInstance
+            && table.key(DeclId(i as u32)).is_some_and(|k| {
+                let site = crate::resolve::Container::Decl(k.clone());
+                instance::instance_info(db, project, site)
+                    .values
+                    .iter()
+                    .any(|(_, v)| waits(v))
+            })
+    })
+}
+
+/// The full declaration of the deferred constant `key` of a package: the
+/// constant of the same simple name declared immediately in the body of
+/// that package (LRM 4.8), which is a package body unit, or declared in
+/// the declarative region of the package or in the body of the package
+/// that declares it. Elaboration of the body elaborates it, so a read
+/// after that has its value (LRM 14.2, 14.4.2.9).
 #[salsa::tracked(returns(clone))]
 pub fn deferred_full_query(
     db: &dyn Db,
@@ -451,6 +487,15 @@ pub fn deferred_full_query(
     if key.instance.is_some() {
         return None;
     }
+    let find = |arena: Arena| {
+        let (file, ast, body) = crate::infer::split(arena);
+        crate::ir::full_constants_query(db, file, ast, body)
+            .get(&(key.region.clone(), key.name.clone()))
+            .map(|d| (arena, *d))
+    };
+    if let Some(found) = find(key.arena) {
+        return Some(found);
+    }
     let Arena::Unit(u) = key.arena else {
         return None;
     };
@@ -458,29 +503,15 @@ pub fn deferred_full_query(
     if id.kind != UnitKind::Package {
         return None;
     }
-    let UnitLookup::Found(_, body) = crate::index::lookup_unit(
+    match crate::index::lookup_unit(
         db,
         project,
         id.library,
         Expect::PackageBody,
         id.primary,
         None,
-    ) else {
-        return None;
-    };
-    let tree = crate::hir::item_tree(db, body);
-    tree.region(crate::hir::ItemTree::ROOT)
-        .entries
-        .iter()
-        .find_map(|e| match e.kind {
-            crate::hir::EntryKind::Decl(d)
-                if matches!(
-                    tree.decl(d).kind,
-                    crate::hir::DeclKind::Constant { deferred: false }
-                ) && tree.decl(d).name.as_ref() == Some(&key.name) =>
-            {
-                Some((Arena::Unit(body), d))
-            }
-            _ => None,
-        })
+    ) {
+        UnitLookup::Found(_, body) => find(Arena::Unit(body)),
+        _ => None,
+    }
 }

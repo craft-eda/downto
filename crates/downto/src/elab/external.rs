@@ -2199,11 +2199,15 @@ fn view_mismatch(db: &dyn Db, project: Project, view: &Sub, object: &Sub) -> Opt
 // uses it (LRM 14.2).
 
 /// The packages of the project, outside the bundled libraries, whose
-/// declarations or bodies hold an external name.
+/// elaboration gives values static evaluation does not: those whose
+/// declarations or bodies hold an external name (LRM 8.7), and those with
+/// a declaration that reads a deferred constant (4.8).
 #[salsa::tracked(returns(clone))]
 pub fn external_packages_query(db: &dyn Db, project: Project) -> Arc<[UnitSource]> {
     let mut out = Vec::new();
-    if !*crate::eval::project_externals_query(db, project) {
+    let externals = *crate::eval::project_externals_query(db, project);
+    let deferred = *deferred_constants_query(db, project);
+    if !externals && !deferred {
         return Arc::from(out);
     }
     for &file in project.files(db).iter() {
@@ -2212,17 +2216,40 @@ pub fn external_packages_query(db: &dyn Db, project: Project) -> Arc<[UnitSource
         }
         for s in crate::index::file_units(db, file).units().iter() {
             let u = UnitSource { file, ast: s.ast };
-            if s.kind == crate::index::UnitKind::Package
-                && std::iter::once(u)
-                    .chain(package_bodies_query(db, project).get(&u).copied())
+            if s.kind != crate::index::UnitKind::Package {
+                continue;
+            }
+            let units =
+                || std::iter::once(u).chain(package_bodies_query(db, project).get(&u).copied());
+            if externals
+                && units()
                     .flat_map(|x| crate::eval::unit_arenas(db, x))
                     .any(|a| crate::eval::arena_externals(db, a))
+                || deferred
+                    && !crate::resolve::uninstantiated_unit(db, u)
+                    && units().any(|x| crate::eval::waits_for_deferred(db, project, x))
             {
                 out.push(u);
             }
         }
     }
     Arc::from(out)
+}
+
+/// Whether a package of the project outside the bundled libraries
+/// declares a deferred constant (LRM 4.8).
+#[salsa::tracked]
+pub fn deferred_constants_query(db: &dyn Db, project: Project) -> bool {
+    project.files(db).iter().any(|&file| {
+        !matches!(file.origin(db), crate::db::Origin::Bundled(_))
+            && crate::index::file_units(db, file).units().iter().any(|s| {
+                s.kind == crate::index::UnitKind::Package
+                    && hir::item_tree(db, UnitSource { file, ast: s.ast })
+                        .decls
+                        .iter()
+                        .any(|d| matches!(d.kind, hir::DeclKind::Constant { deferred: true }))
+            })
+    })
 }
 
 /// The package body of each package of the project outside the bundled

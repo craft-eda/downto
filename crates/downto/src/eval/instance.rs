@@ -729,15 +729,28 @@ impl Ev<'_> {
         if let Some(v) = self.nested_decl(&sc, d) {
             return v;
         }
-        let values = instance_values(self.db, self.project, sc.site.clone(), k.arena);
-        if values.global_subtypes.get(d.0 as usize) == Some(&true) {
-            self.global = true;
+        let mut read = |arena: Arena, d: DeclId| {
+            let values = instance_values(self.db, self.project, sc.site.clone(), arena);
+            if values.global_subtypes.get(d.0 as usize) == Some(&true) {
+                self.global = true;
+            }
+            values
+                .decls
+                .get(d.0 as usize)
+                .cloned()
+                .unwrap_or(DeclVal::Deferred(Why::Generic))
+        };
+        let v = read(k.arena, d);
+        // During elaboration a deferred constant of the instance has the
+        // value of its full declaration in the body of the instance, which
+        // is elaborated with it (LRM 4.8, 4.9, 14.4.2.9).
+        if matches!(v, DeclVal::Deferred(Why::DeferredConstant))
+            && self.env.is_some()
+            && let Some((body, full)) = super::deferred_full_query(self.db, self.project, k.clone())
+        {
+            return read(body, full);
         }
-        values
-            .decls
-            .get(d.0 as usize)
-            .cloned()
-            .unwrap_or(DeclVal::Deferred(Why::Generic))
+        v
     }
 
     /// The declaration `d` of the specification of the instance of scope

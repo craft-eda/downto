@@ -154,6 +154,39 @@ pub fn subprogram_bodies_query(
     Arc::new(out)
 }
 
+/// The full constant declarations of the package bodies in an arena, by
+/// the region and name of the deferred constant each completes (LRM 4.8).
+#[salsa::tracked(returns(clone))]
+pub fn full_constants_query(
+    db: &dyn Db,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> Arc<HashMap<(Arc<[RegionSeg]>, Name), hir::DeclId>> {
+    let arena = join(file, unit_ast, key);
+    let tree = arena_tree(db, arena);
+    let table = crate::resolve::table_query(db, file, unit_ast, key);
+    let unit_body = matches!(arena, Arena::Unit(u)
+        if crate::resolve::unit_id(db, u).is_some_and(|i| i.kind == UnitKind::PackageBody));
+    let mut out = HashMap::new();
+    for (i, decl) in tree.decls.iter().enumerate() {
+        let d = hir::DeclId(i as u32);
+        if !matches!(decl.kind, DeclKind::Constant { deferred: false }) {
+            continue;
+        }
+        let r = tree.region_of_decl(d);
+        let in_body = match tree.region(r).owner {
+            Owner::Decl(o) => matches!(tree.decl(o).kind, DeclKind::PackageBody),
+            _ => unit_body && r == ItemTree::ROOT,
+        };
+        if in_body && let Some(k) = table.key(d) {
+            out.entry((spec_region(&tree, &table, d, &k.region), k.name.clone()))
+                .or_insert(d);
+        }
+    }
+    Arc::new(out)
+}
+
 /// The region path of `d` with each package body that encloses it, inside
 /// the arena, replaced by the package it completes, so that a body in a
 /// package body declared in a declarative part matches the specification
