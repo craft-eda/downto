@@ -154,6 +154,10 @@ pub fn subprogram_bodies_query(
     Arc::new(out)
 }
 
+/// Full constant declarations by the region and name of the constant each
+/// completes.
+type FullConstants = HashMap<(Arc<[RegionSeg]>, Name), hir::DeclId>;
+
 /// The full constant declarations of the package bodies in an arena, by
 /// the region and name of the deferred constant each completes (LRM 4.8).
 #[salsa::tracked(returns(clone))]
@@ -162,7 +166,7 @@ pub fn full_constants_query(
     file: SourceFile,
     unit_ast: FileAstId,
     key: Option<BodyKey>,
-) -> Arc<HashMap<(Arc<[RegionSeg]>, Name), hir::DeclId>> {
+) -> Arc<FullConstants> {
     let arena = join(file, unit_ast, key);
     let tree = arena_tree(db, arena);
     let table = crate::resolve::table_query(db, file, unit_ast, key);
