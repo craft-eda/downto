@@ -2744,7 +2744,10 @@ fn gen_read(at: usize, p: usize, i: usize) -> String {
     if p == at { name } else { format!("work.pk{p}.{name}") }
 }
 
-fn library_design_source(d: &LibraryDesign) -> String {
+/// The source of a random design, with the reader's constants in the order
+/// of the packages for `order` 0, in the reverse order for 1, and else
+/// shuffled by `rng`.
+fn library_design_source(d: &LibraryDesign, order: usize, rng: &mut common::mutate::Rng) -> String {
     let mut src = String::from(
         "entity cell is\n  generic (g : integer := 1);\nend entity;\n\
          architecture a of cell is\n  constant c : integer := g;\nbegin\nend architecture;\n",
@@ -2812,18 +2815,25 @@ fn library_design_source(d: &LibraryDesign) -> String {
         src.push_str("end package body;\n");
     }
     src.push_str("entity reader is\nend entity;\narchitecture a of reader is\n");
+    let mut reads = Vec::new();
     for (p, k) in d.packages.iter().enumerate() {
         for i in 1..k.consts.len() {
-            src.push_str(&format!(
-                "  constant r{p}_c{i} : integer := work.pk{p}.c{i};\n"
-            ));
+            reads.push(format!("  constant r{p}_c{i} : integer := work.pk{p}.c{i};\n"));
         }
         for f in 0..k.funcs.len() {
-            src.push_str(&format!(
-                "  constant r{p}_f{f} : integer := work.pk{p}.f{f};\n"
-            ));
+            reads.push(format!("  constant r{p}_f{f} : integer := work.pk{p}.f{f};\n"));
         }
     }
+    match order {
+        0 => {}
+        1 => reads.reverse(),
+        _ => {
+            for i in (1..reads.len()).rev() {
+                reads.swap(i, rng.below(i + 1));
+            }
+        }
+    }
+    src.extend(reads);
     src.push_str(
         "begin\nend architecture;\n\
          entity top is\nend entity;\narchitecture rtl of top is\nbegin\n\
@@ -3039,7 +3049,10 @@ fn library_design_values(d: &LibraryDesign) -> (Vec<(String, i64)>, Vec<(String,
 /// has no diagnostic, and the elaboration of library packages never stops
 /// for want of progress (DT0469). No design names a deferred constant of
 /// its own package before its full declaration (DT0222) or uses a name
-/// before its declaration (DT0213). A small sample runs in debug builds
+/// before its declaration (DT0213), and none trips the checks of names
+/// and constants DT0218, DT0223 and DT0224. Each design is elaborated with
+/// the reader's constants in the order of the packages, in the reverse
+/// order and in two shuffled orders. A small sample runs in debug builds
 /// and the full run in release builds.
 #[test]
 fn random_library_packages_take_the_values_of_dependency_order() {
@@ -3054,38 +3067,48 @@ fn random_library_packages_take_the_values_of_dependency_order() {
         }
         checked += 1;
         cycles += usize::from(any_cycle);
-        let src = library_design_source(&design);
-        let s = session(&[("t.vhd", "work", &src)]);
-        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
-        let diags = diagnostics(&report);
-        let at = format!("seed {seed}:\n{src}");
-        assert!(
-            diags.iter().all(|d| ["DT0469", "DT0222", "DT0213"].iter().all(|c| !d.contains(c))),
-            "{at}\n{diags:?}"
-        );
-        if !any_cycle {
-            assert!(diags.is_empty(), "{at}\n{diags:?}");
-        }
-        let text = downto::dump::elab(&report);
-        for (name, v) in &values {
-            let want = format!("constant {name} : integer = {v}\n");
-            assert!(text.contains(&want), "{at}\nwant {want}{text}\n{diags:?}");
-        }
-        // A constant whose value is not predicted has none, or the one its
-        // reads give.
-        for line in text.lines() {
-            let Some((name, v)) = line
-                .trim()
-                .strip_prefix("constant ")
-                .and_then(|l| l.split_once(" : integer = "))
-            else {
-                continue;
-            };
-            if !name.starts_with('r') || values.iter().any(|(n, _)| n == name) {
-                continue;
+        // The reader's constants in the order of the packages, in the
+        // reverse order and in two shuffled orders: the part the hierarchy
+        // uses first decides no predicted value.
+        let mut order = common::mutate::Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
+        for reads in 0..4 {
+            let src = library_design_source(&design, reads, &mut order);
+            let s = session(&[("t.vhd", "work", &src)]);
+            let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+            let diags = diagnostics(&report);
+            let at = format!("seed {seed}:\n{src}");
+            assert!(
+                diags.iter().all(|d| {
+                    ["DT0469", "DT0222", "DT0213", "DT0218", "DT0223", "DT0224"]
+                        .iter()
+                        .all(|c| !d.contains(c))
+                }),
+                "{at}\n{diags:?}"
+            );
+            if !any_cycle {
+                assert!(diags.is_empty(), "{at}\n{diags:?}");
             }
-            let want = by_reads.iter().find(|(n, _)| n == name).map(|(_, w)| w.to_string());
-            assert_eq!(want.as_deref(), Some(v), "{at}\n{name}\n{text}\n{diags:?}");
+            let text = downto::dump::elab(&report);
+            for (name, v) in &values {
+                let want = format!("constant {name} : integer = {v}\n");
+                assert!(text.contains(&want), "{at}\nwant {want}{text}\n{diags:?}");
+            }
+            // A constant whose value is not predicted has none, or the one its
+            // reads give.
+            for line in text.lines() {
+                let Some((name, v)) = line
+                    .trim()
+                    .strip_prefix("constant ")
+                    .and_then(|l| l.split_once(" : integer = "))
+                else {
+                    continue;
+                };
+                if !name.starts_with('r') || values.iter().any(|(n, _)| n == name) {
+                    continue;
+                }
+                let want = by_reads.iter().find(|(n, _)| n == name).map(|(_, w)| w.to_string());
+                assert_eq!(want.as_deref(), Some(v), "{at}\n{name}\n{text}\n{diags:?}");
+            }
         }
     }
     // Most designs are checked, and both kinds are common.
