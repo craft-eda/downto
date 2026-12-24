@@ -70,7 +70,9 @@ enum Until {
     End,
     /// While the library parts make no progress: it read a declaration of a
     /// part not elaborated yet. When that part must be elaborated first,
-    /// only for the declaration being elaborated, which waits for it.
+    /// only for the declaration being elaborated, which waits for it: once
+    /// that read is given up, the instance is elaborated again, to report
+    /// it.
     Progress { at: Progress, waits: bool },
 }
 
@@ -213,10 +215,7 @@ impl Instances {
                         let entries = self.entries.borrow();
                         let lasts = entries.get(&r).is_some_and(|e| e.until == Until::End);
                         // What it takes from values that may change may
-                        // change with them. A read of a missing one has
-                        // met the part it waits for in every design tried,
-                        // which opens this one too; this does not rely on
-                        // that.
+                        // change with them.
                         nodes[i].open |= !lasts;
                     }
                     None => {
