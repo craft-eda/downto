@@ -9,14 +9,16 @@
 -- CHECK-NEXT:   constant bad : ?
 -- CHECK-NEXT:   constant late : ?
 -- CHECK-NEXT:   constant m : ?
+-- CHECK-NEXT:   constant bad2 : ?
 -- CHECK-NEXT:   constant c : natural = 6
 -- CHECK-NEXT:   b: block
 -- CHECK-NEXT: t.vhd:109..114: error[DT0400]: value -1 is outside the range 0 to 2147483647 of natural
 -- CHECK-NEXT: t.vhd:146..151: error[DT0400]: value 0 is outside the range 1 to 2147483647 of positive (in instance :top)
 -- CHECK-NEXT: t.vhd:268..275: error[DT0402]: division by zero, in the call of boom
 -- CHECK-NEXT: t.vhd:219..224: note: evaluation stopped here
--- CHECK-NEXT: t.vhd:574..575: error[DT0400]: value -3 is outside the range 1 to 2147483647 of positive (in instance :top)
--- CHECK-NEXT: t.vhd:528..533: note: evaluation stopped here
+-- CHECK-NEXT: t.vhd:306..311: error[DT0400]: value -2 is outside the range 0 to 2147483647 of natural
+-- CHECK-NEXT: t.vhd:793..794: error[DT0400]: value -3 is outside the range 1 to 2147483647 of positive (in instance :top)
+-- CHECK-NEXT: t.vhd:747..752: note: evaluation stopped here
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity top is
@@ -30,6 +32,7 @@ architecture a of top is
     return 7 / x;
   end function;
   constant m : natural := boom(0);
+  constant bad2 : natural := 0 - 2;
   package g is
     generic (w : natural);
     constant k : natural := w * 2;
@@ -38,6 +41,14 @@ architecture a of top is
     constant o : natural := m + w;
   end package;
   package body g is
+    function sel(x : natural) return natural is
+    begin
+      if x > 2 then
+        return bad2;
+      end if;
+      return 0;
+    end function;
+    constant s : natural := sel(w);
     constant y : positive := w - 6;
   end package body;
   package q is new g generic map (w => n);
