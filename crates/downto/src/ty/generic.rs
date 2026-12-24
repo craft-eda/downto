@@ -326,6 +326,9 @@ fn uninstantiated_subprogram(
         .filter(|k| is_uninstantiated_subprogram(t.db(), k))
         .cloned()
         .collect();
+    // The same one named by several aliases is one subprogram.
+    let mut met: FastSet<DeclKey> = FastSet::default();
+    found.retain(|k| met.insert(k.clone()));
     // A name of ordinary subprograms only: the instantiation is checked
     // against the first, which has no generics to instantiate (LRM 4.4).
     if found.is_empty() {
