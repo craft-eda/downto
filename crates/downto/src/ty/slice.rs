@@ -6,6 +6,7 @@
 //! object: a record element, an array element, a slice or an alias of one,
 //! in whatever arena it is declared.
 use super::arena::Typer;
+use super::decl_type;
 use super::element::{element_subtype, field_subtype, given};
 use super::model::{AliasTy, ConstraintShape, DeclTy, Subtype};
 use crate::db::{Db, Project};
@@ -24,9 +25,8 @@ pub(super) fn element_constraint(
     prefix: ExprId,
 ) -> Option<ConstraintShape> {
     let object = object(&mut Typer::open(db, project, arena), prefix, 0)?;
-    let mut t = Typer::open(db, project, arena);
-    let element = element_subtype(&object, &mut |k| t.type_of(k))?;
-    given(&element, &mut |k| t.type_of(k))
+    let element = element_subtype(&object, &mut |k| decl_type(db, project, k))?;
+    given(&element, &mut |k| decl_type(db, project, k))
 }
 
 /// The subtype of the object named by `e`, a slice with the subtype of its
@@ -35,7 +35,8 @@ fn object(t: &mut Typer<'_>, e: ExprId, depth: u32) -> Option<Subtype> {
     if depth > NAMES {
         return None;
     }
-    t.db().note_steps("sliced object", 1);
+    let (db, project) = (t.db(), t.project());
+    db.note_steps("sliced object", 1);
     match t.expr(e) {
         Expr::Paren(x) => object(t, x, depth + 1),
         Expr::Name(_) | Expr::Selected { .. }
@@ -44,13 +45,20 @@ fn object(t: &mut Typer<'_>, e: ExprId, depth: u32) -> Option<Subtype> {
             let Some(Res::Def(Def::Decl(k))) = t.res_of(e).cloned() else {
                 return None;
             };
-            let (DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s))) = t.type_of(&k) else {
+            let (DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s))) =
+                decl_type(db, project, &k)
+            else {
                 return None;
             };
             // An alias without a subtype indication: the object it names,
             // where it is declared.
-            let (db, project) = (t.db(), t.project());
-            let mut there = Typer::open(db, project, k.arena);
+            let mut there;
+            let there = if k.arena == t.arena() {
+                &mut *t
+            } else {
+                there = Typer::open(db, project, k.arena);
+                &mut there
+            };
             if let Some(d) = there.table().find(&k)
                 && let DeclData::Alias {
                     subtype: None,
@@ -58,7 +66,7 @@ fn object(t: &mut Typer<'_>, e: ExprId, depth: u32) -> Option<Subtype> {
                     ..
                 } = there.decl_data(d)
             {
-                let mut seen = DeclTy::Object(object(&mut there, target, depth + 1)?);
+                let mut seen = DeclTy::Object(object(there, target, depth + 1)?);
                 super::generic::seen_through(db, project, &mut seen, &k);
                 let DeclTy::Object(s) = seen else {
                     return None;
@@ -73,14 +81,14 @@ fn object(t: &mut Typer<'_>, e: ExprId, depth: u32) -> Option<Subtype> {
             all: false,
         } => {
             let of = object(t, prefix, depth + 1)?;
-            field_subtype(&of, &n, &mut |k| t.type_of(k))
+            field_subtype(&of, &n, &mut |k| decl_type(db, project, k))
         }
         Expr::Apply { prefix, args } if !matches!(t.expr(prefix), Expr::Attribute { .. }) => {
             let of = object(t, prefix, depth + 1)?;
             if t.is_slice(&args) {
                 return Some(of);
             }
-            element_subtype(&of, &mut |k| t.type_of(k))
+            element_subtype(&of, &mut |k| decl_type(db, project, k))
         }
         _ => t.object_subtype(e, 0),
     }

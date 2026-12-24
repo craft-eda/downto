@@ -302,6 +302,9 @@ impl<'a> Typer<'a> {
             current: None,
         }
     }
+    pub(super) fn arena(&self) -> Arena {
+        self.arena
+    }
     pub(super) fn db(&self) -> &'a dyn Db {
         self.db
     }
