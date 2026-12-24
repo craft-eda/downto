@@ -2362,3 +2362,127 @@ fn library_body_cycle_work_is_linear() {
     let (a, b, c) = (run(50), run(100), run(200));
     assert!(c - b <= 2 * (b - a) + 200, "{a} {b} {c}");
 }
+
+/// A generic package, an instance of it in a block, one in a library, and
+/// a design entity that takes one as its generic package.
+const PACKAGE_G: &str = "package g is
+  generic (w : natural);
+  constant k : natural;
+  function f return natural;
+end package;
+package body g is
+  constant k : natural := w + 1;
+  constant m : natural := k + 1;
+  function f return natural is begin return k + m; end function;
+end package body;
+package gi is new work.g generic map (w => 10);
+";
+const PACKAGE_LEAF: &str = "entity leaf is
+  generic (package p is new work.g generic map (<>));
+end entity;
+architecture a of leaf is
+  constant c : natural := p.k;
+  constant d : natural := p.f;
+begin
+end architecture;
+";
+const PACKAGE_TOP: &str = "entity top is
+  generic (w : natural := 4);
+end entity;
+architecture a of top is
+  package q is new work.g generic map (w => w);
+  constant c : natural := work.gi.f;
+begin
+  u : entity work.leaf generic map (p => q);
+  v : entity work.leaf generic map (p => work.gi);
+end architecture;
+";
+
+/// An edit of the body of a generic package gives the deferred constants
+/// and functions of its instances, and the design entities that take one
+/// as a generic package, the values a fresh session gives (LRM 4.8, 6.5.5,
+/// 14.4.2.9), and so does the edit back.
+#[test]
+fn edits_of_a_generic_package_body_match_a_fresh_elaboration() {
+    let texts = [
+        PACKAGE_G.to_owned(),
+        PACKAGE_G.replace("w + 1", "w * 3"),
+        PACKAGE_G.replace("k + 1", "k - 20"),
+        PACKAGE_G.replace("constant k : natural := w + 1;\n", ""),
+        PACKAGE_G.replace("is begin return k + m;", "is begin return m;"),
+        PACKAGE_G.to_owned(),
+    ];
+    let files = |g: &str| {
+        [
+            ("top.vhd", "work", PACKAGE_TOP.to_owned()),
+            ("leaf.vhd", "work", PACKAGE_LEAF.to_owned()),
+            ("g.vhd", "work", g.to_owned()),
+        ]
+    };
+    let fresh = |g: &str| {
+        let f = files(g);
+        let f: Vec<_> = f.iter().map(|(p, l, t)| (*p, *l, t.as_str())).collect();
+        let report = session(&f)
+            .elab(&ElabRequest::new("work", "top"))
+            .expect("root");
+        (downto::dump::elab(&report), diagnostics(&report))
+    };
+    let first = fresh(PACKAGE_G);
+    assert!(first.1.is_empty(), "{:?}", first.1);
+    for line in [
+        "  constant c : natural = 23\n",
+        "    constant c : natural = 5\n    constant d : natural = 11\n",
+        "    constant c : natural = 11\n    constant d : natural = 23\n",
+    ] {
+        assert!(first.0.contains(line), "{line}: {}", first.0);
+    }
+    let f = files(PACKAGE_G);
+    let f: Vec<_> = f.iter().map(|(p, l, t)| (*p, *l, t.as_str())).collect();
+    let mut s = session(&f);
+    for g in &texts {
+        s.set_file(SourceId(2), "g.vhd", "work", g.clone());
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        let got = (downto::dump::elab(&report), diagnostics(&report));
+        assert_eq!(got, fresh(g), "{g}");
+    }
+}
+
+/// The work of the package instances of a block, each passed to a design
+/// entity of its own header, is linear in their number.
+#[test]
+fn package_instance_work_is_linear() {
+    let run = |n: usize| {
+        let mut src = format!("{PACKAGE_G}{PACKAGE_LEAF}");
+        src.push_str(
+            "entity top is\n  generic (w : natural := 4);\nend entity;\narchitecture a of top is\n",
+        );
+        for i in 0..n {
+            src.push_str(&format!(
+                "  package q{i} is new work.g generic map (w => w + {i});\n"
+            ));
+        }
+        src.push_str("begin\n");
+        for i in 0..n {
+            src.push_str(&format!(
+                "  u{i} : entity work.leaf generic map (p => q{i});\n"
+            ));
+        }
+        src.push_str("end architecture;\n");
+        let s = counting(&[("t.vhd", "work", &src)]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let last = format!("    constant c : natural = {}\n", 4 + n);
+        assert!(downto::dump::elab(&report).contains(&last), "{last}");
+        s.take_steps()
+            .iter()
+            .filter(|(k, _)| k.starts_with("elab"))
+            .map(|(_, v)| v)
+            .sum::<usize>()
+    };
+    let (a, b, c) = (run(20), run(40), run(80));
+    assert!(c - b <= 2 * (b - a) + 100, "{a} {b} {c}");
+}
