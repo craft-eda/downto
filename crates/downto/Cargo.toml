@@ -39,3 +39,10 @@ path = "tests/index.rs"
 [[test]]
 name = "bundled"
 path = "tests/bundled.rs"
+
+# Shows that an edit of a user file parses no bundled file again. Only a
+# session that starts from a cold store parses bundled files itself, so
+# this one runs in a process of its own.
+[[test]]
+name = "bundled_reparse"
+path = "tests/bundled_reparse.rs"

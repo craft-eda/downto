@@ -208,7 +208,17 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn finish(self) -> Resolved {
+    fn finish(mut self) -> Resolved {
+        let issues = super::deferred::deferred_issues(
+            self.db,
+            self.project,
+            self.arena,
+            &self.items,
+            &self.exprs,
+            &self.out.uses,
+            |d| self.kind_of(d),
+        );
+        self.out.issues.extend(issues);
         self.out
     }
 
@@ -1100,7 +1110,15 @@ impl<'a> Walker<'a> {
                         Some(_) => Formals::Unknown,
                         None => self.own_formals(own, ListKind::Generic),
                     };
-                    self.assocs(map, f, &formals);
+                    // The map of a nested package's own header is resolved
+                    // in the package, just after its generic list, as a
+                    // library package's is (LRM 4.7, 12.2, 12.4).
+                    let at = match (target, own) {
+                        (None, Some(r)) => generic_list_ordinal(self.items.tree(), r)
+                            .map_or(inner, |o| Frame::new(self.arena, r, Pos::through(o))),
+                        _ => f,
+                    };
+                    self.assocs(map, at, &formals);
                 }
             }
             DeclData::Group {
@@ -1290,7 +1308,11 @@ impl<'a> Walker<'a> {
                     {
                         continue;
                     }
-                    out.push(def);
+                    // An incomplete type and its full declaration are one
+                    // named entity (LRM 5.4.2).
+                    if !out.contains(&def) {
+                        out.push(def);
+                    }
                 }
             }
         }
@@ -1434,7 +1456,14 @@ impl<'a> Walker<'a> {
                         interface_of(self.db, self.arena, r, ListKind::Generic),
                         "this package".to_owned(),
                     );
-                    self.assocs(&map, f, &formals);
+                    // The generic map of a package header follows its
+                    // generic clause and precedes the package's declarative
+                    // part (LRM 4.7), so neither the declarations nor the use
+                    // clauses of that part are in scope there (LRM 12.2,
+                    // 12.4): the map is resolved just after the generic list.
+                    let at = generic_list_ordinal(tree, r)
+                        .map_or(f, |o| Frame::new(self.arena, r, Pos::through(o)));
+                    self.assocs(&map, at, &formals);
                 }
                 (
                     Owner::BlockConfiguration { name, .. },
@@ -3246,6 +3275,20 @@ impl<'a> Walker<'a> {
             _ => Formals::Unknown,
         }
     }
+}
+
+/// The ordinal of the generic list entry of `region`, the place of a
+/// package header's generic map.
+pub(crate) fn generic_list_ordinal(tree: &ItemTree, region: RegionId) -> Option<u32> {
+    tree.regions
+        .get(region.0 as usize)?
+        .entries
+        .iter()
+        .find(|e| {
+            matches!(e.kind, EntryKind::Interface(l)
+                if tree.region(l).owner == Owner::Interface(ListKind::Generic))
+        })
+        .map(|e| e.ordinal)
 }
 
 /// The interface elements of the `list` interface list of a region.

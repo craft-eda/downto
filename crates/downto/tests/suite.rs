@@ -58,7 +58,7 @@ modules!(
 
 /// Test files that the package declares as binaries of their own, with the
 /// reason in its manifest.
-const OWN_BINARIES: &[&str] = &["bundled.rs", "index.rs"];
+const OWN_BINARIES: &[&str] = &["bundled.rs", "bundled_reparse.rs", "index.rs"];
 
 /// Every Rust file beside this one is a module of the suite or a binary of
 /// its own: the package declares its test binaries explicitly, so a test
