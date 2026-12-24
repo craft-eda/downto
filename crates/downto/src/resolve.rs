@@ -49,6 +49,7 @@ pub use cycles::{
     site_depends_on_itself,
 };
 pub use data::{instance_target, unit_id};
+pub(crate) use deferred::choice_issue;
 pub use imports::{
     Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,
     exported_query, exports_query, generic_unit_query, region_imports_query,

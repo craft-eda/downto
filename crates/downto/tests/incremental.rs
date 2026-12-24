@@ -61,8 +61,9 @@ enum Decl {
     Alias(String, String),
     /// A use clause of a declarative part (second generator).
     Use(String),
-    /// A nested package (second generator).
-    Nested(String, Vec<Decl>),
+    /// A nested package (second generator), with the actual of its generic
+    /// `k` in a generic map of its header, if it has one.
+    Nested(String, Vec<Decl>, Option<String>),
     /// A package instantiation with an optional actual for its generic
     /// `k` (second generator).
     Inst(String, String, Option<String>),
@@ -207,16 +208,24 @@ fn naming_decl(r: &mut Rng) -> Decl {
             format!("{prefix}.{}", ["t", "u", "color", "t2"][r.below(4)]),
         ),
         3 => Decl::Alias(q, prefix),
-        4 => Decl::Nested(
-            q,
-            (0..r.below(3))
+        4 => {
+            let decls = (0..r.below(3))
                 .map(|_| match rand_decl(r) {
                     Decl::Func(n, t) => Decl::Const(n, t, "0".into()),
-                    Decl::Nested(n, _) => Decl::Const(n, "integer".into(), "0".into()),
+                    Decl::Nested(n, ..) => Decl::Const(n, "integer".into(), "0".into()),
                     d => d,
                 })
-                .collect(),
-        ),
+                .collect();
+            // A header generic map whose actual is the generic itself, a
+            // name an outer declaration or a later one of the nested
+            // package may give, or a name selected from a package.
+            let map = r.chance(3).then(|| match r.below(3) {
+                0 => "k".to_owned(),
+                1 => rand_name(r),
+                _ => format!("{}.{}", naming_prefix(r), rand_name(r)),
+            });
+            Decl::Nested(q, decls, map)
+        }
         _ => {
             let actual = r
                 .chance(2)
@@ -275,8 +284,12 @@ fn render_decl(d: &Decl, body: bool, out: &mut String) {
         )),
         Decl::Alias(n, o) => out.push_str(&format!("  alias {n} is {o};\n")),
         Decl::Use(u) => out.push_str(&format!("  use {u};\n")),
-        Decl::Nested(n, ds) => {
+        Decl::Nested(n, ds, map) => {
             out.push_str(&format!("  package {n} is\n"));
+            if let Some(a) = map {
+                out.push_str("  generic (k : integer := 0);\n");
+                out.push_str(&format!("  generic map (k => {a});\n"));
+            }
             for d in ds {
                 render_decl(d, false, out);
             }
@@ -495,7 +508,7 @@ fn edit(r: &mut Rng, m: &mut Model) -> String {
                 | Decl::Sub(n, _)
                 | Decl::Alias(n, _)
                 | Decl::Incomplete(n)
-                | Decl::Nested(n, _)
+                | Decl::Nested(n, ..)
                 | Decl::Inst(n, ..) => {
                     *n = nn.clone()
                 }

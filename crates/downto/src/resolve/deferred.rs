@@ -9,16 +9,20 @@
 //! strict mode table: such a name in the default of a formal generic, as
 //! the prefix of an attribute name or in an attribute specification.
 //!
-//! The check runs once per arena over the name uses resolution recorded,
-//! and only does work for a name that denotes a deferred constant.
-use super::data::{Exprs, Items, items};
-use super::scope::{Frame, chain};
+//! The check runs once per arena over the name uses resolution recorded.
+//! It does no work unless the arena or an arena around it declares a
+//! deferred constant, and then only for names that denote one of those.
+//! A simple name as a choice of an array aggregate is resolved by typing,
+//! which asks [`choice_issue`].
+use super::data::{Exprs, Items, exprs, items, unit_kind};
+use super::scope::{Frame, body_parent, chain, extended_unit};
 use super::table::{ItemDef, table};
-use super::{Arena, DeclKey, Def, Issue, NameUse, Res, Site};
+use super::{Arena, DeclKey, Def, Issue, NameUse, Res, ScopeId, Site};
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
 use crate::hir::{
-    Choice, Constraint, DeclData, DeclKind, EntryKind, Expr, ExprId, ListKind, Owner, Resolution,
+    Choice, Constraint, DeclData, DeclKind, EntryKind, Expr, ExprId, ItemTree, ListKind, Owner,
+    RegionId, Resolution,
 };
 use crate::index::UnitKind;
 
@@ -43,6 +47,10 @@ pub(super) fn deferred_issues(
     uses: &[NameUse],
     kind: impl Fn(&Def) -> Option<DeclKind>,
 ) -> Vec<Issue> {
+    let homes = homes(db, project, arena, held);
+    if homes.is_empty() {
+        return Vec::new();
+    }
     let t = table(db, arena);
     let tree = held.tree();
     let mut found: Vec<(&Site, Option<ExprId>, &DeclKey, Frame, &Name)> = Vec::new();
@@ -50,6 +58,11 @@ pub(super) fn deferred_issues(
         let Res::Def(def @ Def::Decl(k)) = &u.res else {
             continue;
         };
+        // A key of an instance denotes a declaration of the instance, which
+        // no place of the uninstantiated package's own text names.
+        if k.instance.is_some() || !homes.contains(&k.arena) {
+            continue;
+        }
         // An entity designator of an attribute specification names the
         // constant at the place of the specification (LRM 7.2).
         let (e, at) = match (&u.site, u.at) {
@@ -64,103 +77,203 @@ pub(super) fn deferred_issues(
             }
             _ => continue,
         };
-        if k.instance.is_none() && matches!(kind(def), Some(DeclKind::Constant { deferred: true }))
-        {
+        if matches!(kind(def), Some(DeclKind::Constant { deferred: true })) {
             found.push((&u.site, e, k, at, &u.name));
         }
     }
     if found.is_empty() {
         return Vec::new();
     }
-    // The defaults of interface objects, with what they allow, and the
-    // prefixes of attribute names.
-    let mut defaults: FastMap<ExprId, Default> = FastMap::default();
-    for region in &tree.regions {
-        let Owner::Interface(list) = region.owner else {
-            continue;
-        };
-        let allowed = match region.parent.map(|p| &tree.region(p).owner) {
-            Some(Owner::Decl(o)) => match tree.decl(*o).kind {
-                DeclKind::Component => Default::Allowed,
-                _ if list == ListKind::Parameter => Default::Allowed,
-                _ => Default::FormalGeneric,
-            },
-            _ if list == ListKind::Parameter => Default::Allowed,
-            _ => Default::FormalGeneric,
-        };
-        for e in &region.entries {
-            if let EntryKind::Decl(d) = e.kind
-                && matches!(tree.decl(d).kind, DeclKind::InterfaceObject { .. })
-                && let DeclData::Object { init: Some(x), .. } = exprs.decl(d)
-            {
-                for y in descendants(exprs, *x) {
-                    defaults.insert(y, allowed);
-                }
-            }
-        }
-    }
-    let mut prefixes: FastSet<ExprId> = FastSet::default();
-    for x in all_exprs(exprs) {
-        if let Expr::Attribute { prefix, .. } = exprs.expr(x) {
-            prefixes.insert(*prefix);
-        }
-    }
+    let places = Places::new(tree, exprs);
     let mut out = Vec::new();
     for (site, e, k, at, name) in found {
-        let default = e.and_then(|e| defaults.get(&e).copied());
-        if default == Some(Default::Allowed) || !restricted(db, project, k, at) {
-            continue;
+        if let Some((code, message)) = judge(db, project, &places, e, k, at, name) {
+            out.push(Issue {
+                code,
+                site: site.clone(),
+                message,
+                related: vec![(Site::Decl(k.clone()), "deferred here".to_owned())],
+            });
         }
-        let (code, message) = if default == Some(Default::FormalGeneric) {
-            (
-                crate::base::strict::DEFERRED_EARLY_ACCEPTED,
-                format!(
-                    "deferred constant {name} is named in the default of a formal generic \
-                     before its full declaration; LRM 4.8 admits there only the defaults of \
-                     component generics and ports and of subprogram parameters"
-                ),
-            )
-        } else if e.is_none() {
-            (
-                crate::base::strict::DEFERRED_EARLY_ACCEPTED,
-                format!(
-                    "deferred constant {name} is named by an attribute specification before \
-                     its full declaration, which LRM 4.8 does not admit"
-                ),
-            )
-        } else if e.is_some_and(|e| prefixes.contains(&e)) {
-            (
-                crate::base::strict::DEFERRED_EARLY_ACCEPTED,
-                format!(
-                    "deferred constant {name} is the prefix of an attribute name before its \
-                     full declaration, which LRM 4.8 does not admit"
-                ),
-            )
-        } else {
-            (
-                super::code::DEFERRED_EARLY,
-                format!(
-                    "deferred constant {name} is named before the end of its full \
-                     declaration, other than in a default of a component generic or port or \
-                     of a subprogram parameter (LRM 4.8)"
-                ),
-            )
-        };
-        out.push(Issue {
-            code,
-            site: site.clone(),
-            message,
-            related: vec![(Site::Decl(k.clone()), "deferred here".to_owned())],
-        });
     }
     out
 }
 
+/// The code and message for a simple name `x` of `arena` at `place`, a
+/// choice of an array aggregate that typing resolved to the declaration
+/// `k`, if that is a deferred constant named where LRM 4.8 does not allow
+/// it.
+pub(crate) fn choice_issue(
+    db: &dyn Db,
+    project: Project,
+    x: ExprId,
+    k: &DeclKey,
+    place: (ScopeId, super::Pos),
+    name: &Name,
+) -> Option<(&'static str, String)> {
+    let arena = place.0.arena;
+    if k.instance.is_some() {
+        return None;
+    }
+    let held = items(db, arena);
+    if !homes(db, project, arena, &held).contains(&k.arena)
+        || !matches!(
+            super::visible::decl_kind(db, &Def::Decl(k.clone())),
+            Some(DeclKind::Constant { deferred: true })
+        )
+    {
+        return None;
+    }
+    let exprs = exprs(db, arena);
+    let places = Places::new(held.tree(), &exprs);
+    let at = Frame {
+        scope: place.0,
+        pos: place.1,
+    };
+    judge(db, project, &places, Some(x), k, at, name)
+}
+
+/// The arenas whose deferred constants a place in `arena` may name before
+/// their full declarations: the arena, the arenas around it in its design
+/// unit and, for a package body, its package, those of them that declare a
+/// deferred constant.
+fn homes(db: &dyn Db, project: Project, arena: Arena, held: &Items) -> Vec<Arena> {
+    let declares = |tree: &ItemTree| {
+        tree.decls
+            .iter()
+            .any(|d| matches!(d.kind, DeclKind::Constant { deferred: true }))
+    };
+    let mut out = Vec::new();
+    if declares(held.tree()) {
+        out.push(arena);
+    }
+    let mut cur = arena;
+    let unit = Arena::Unit(arena.unit());
+    while cur != unit {
+        cur = body_parent(db, cur).map_or(unit, |(p, _)| p);
+        if declares(items(db, cur).tree()) {
+            out.push(cur);
+        }
+    }
+    let u = arena.unit();
+    if unit_kind(db, u) == Some(UnitKind::PackageBody)
+        && let Some(p) = extended_unit(db, project, u, UnitKind::PackageBody)
+        && declares(items(db, Arena::Unit(p)).tree())
+    {
+        out.push(Arena::Unit(p));
+    }
+    out
+}
+
+/// The defaults of interface objects of an arena, with what they allow,
+/// and the prefixes of its attribute names.
+struct Places {
+    defaults: FastMap<ExprId, Default>,
+    prefixes: FastSet<ExprId>,
+}
+
+impl Places {
+    fn new(tree: &ItemTree, exprs: &Exprs) -> Self {
+        let mut defaults: FastMap<ExprId, Default> = FastMap::default();
+        for region in &tree.regions {
+            let Owner::Interface(list) = region.owner else {
+                continue;
+            };
+            let allowed = match region.parent.map(|p| &tree.region(p).owner) {
+                Some(Owner::Decl(o)) => match tree.decl(*o).kind {
+                    DeclKind::Component => Default::Allowed,
+                    _ if list == ListKind::Parameter => Default::Allowed,
+                    _ => Default::FormalGeneric,
+                },
+                _ if list == ListKind::Parameter => Default::Allowed,
+                _ => Default::FormalGeneric,
+            };
+            for e in &region.entries {
+                if let EntryKind::Decl(d) = e.kind
+                    && matches!(tree.decl(d).kind, DeclKind::InterfaceObject { .. })
+                    && let DeclData::Object { init: Some(x), .. } = exprs.decl(d)
+                {
+                    for y in descendants(exprs, *x) {
+                        defaults.insert(y, allowed);
+                    }
+                }
+            }
+        }
+        let mut prefixes: FastSet<ExprId> = FastSet::default();
+        for x in all_exprs(exprs) {
+            if let Expr::Attribute { prefix, .. } = exprs.expr(x) {
+                prefixes.insert(*prefix);
+            }
+        }
+        Self { defaults, prefixes }
+    }
+}
+
+/// The code and message for a name of the deferred constant `k` at `at`,
+/// the expression `e` or, without one, an entity designator of an
+/// attribute specification, if LRM 4.8 does not allow it there.
+fn judge(
+    db: &dyn Db,
+    project: Project,
+    places: &Places,
+    e: Option<ExprId>,
+    k: &DeclKey,
+    at: Frame,
+    name: &Name,
+) -> Option<(&'static str, String)> {
+    let default = e.and_then(|e| places.defaults.get(&e).copied());
+    if default == Some(Default::Allowed) || !restricted(db, project, k, at) {
+        return None;
+    }
+    Some(if default == Some(Default::FormalGeneric) {
+        (
+            crate::base::strict::DEFERRED_EARLY_ACCEPTED,
+            format!(
+                "deferred constant {name} is named in the default of a formal generic \
+                 before its full declaration; LRM 4.8 admits there only the defaults of \
+                 component generics and ports and of subprogram parameters"
+            ),
+        )
+    } else if e.is_none() {
+        (
+            crate::base::strict::DEFERRED_EARLY_ACCEPTED,
+            format!(
+                "deferred constant {name} is named by an attribute specification before \
+                 its full declaration, which LRM 4.8 does not admit"
+            ),
+        )
+    } else if e.is_some_and(|e| places.prefixes.contains(&e)) {
+        (
+            crate::base::strict::DEFERRED_EARLY_ACCEPTED,
+            format!(
+                "deferred constant {name} is the prefix of an attribute name before its \
+                 full declaration, which LRM 4.8 does not admit"
+            ),
+        )
+    } else {
+        (
+            super::code::DEFERRED_EARLY,
+            format!(
+                "deferred constant {name} is named before the end of its full \
+                 declaration, other than in a default of a component generic or port or \
+                 of a subprogram parameter (LRM 4.8)"
+            ),
+        )
+    })
+}
+
 /// Whether a place lies in the package declaration that declares the
-/// deferred constant `k`, or in its package body before the end of
-/// the constant's full declaration. A place in a package body without a
-/// full declaration of the constant is not: the missing completion is
-/// reported already (DT0220), and its uses would repeat that.
+/// deferred constant `k`, or in its package body before the end of the
+/// constant's full declaration.
+///
+/// The scope chain of a place in the package body reaches the package
+/// right after the body, so the frame before the package's tells where
+/// the place is: in the body, at that frame's position, or else in the
+/// package declaration. Only that body holds the full declaration; a
+/// constant of the same name in a region inside it, a nested package or a
+/// subprogram, is another constant. A place in a package body without a
+/// full declaration is not restricted: the missing completion is reported
+/// already (DT0220), and its uses would repeat that.
 fn restricted(db: &dyn Db, project: Project, k: &DeclKey, at: Frame) -> bool {
     let t = table(db, k.arena);
     let Some(d) = t.find(k) else { return false };
@@ -168,56 +281,61 @@ fn restricted(db: &dyn Db, project: Project, k: &DeclKey, at: Frame) -> bool {
         return false;
     };
     // Only a package declaration declares deferred constants (LRM 4.7,
-    // 6.4.2.2); a constant without a value elsewhere is reported apart.
+    // 6.4.2.2); a constant without a value elsewhere is another error.
     let held = items(db, k.arena);
-    let package = match held.tree().regions.get(holder.0 as usize).map(|r| &r.owner) {
-        Some(Owner::Unit(UnitKind::Package)) => true,
-        Some(Owner::Decl(x)) => matches!(held.tree().decl(*x).kind, DeclKind::Package { .. }),
-        _ => false,
-    };
-    if !package {
+    if !is_region(held.tree(), holder, UnitKind::Package) {
         return false;
     }
-    let mut in_body_without_full = false;
+    let mut inside: Option<Frame> = None;
     for f in chain(db, project, at) {
         let ft = table(db, f.scope.arena);
-        let region = ft
-            .lookup
-            .get(f.scope.region.0 as usize)
-            .copied()
-            .unwrap_or(f.scope.region);
+        let region = lookup(&ft, f.scope.region);
         if f.scope.arena == k.arena && region == holder {
-            return !in_body_without_full;
+            let Some(inner) = inside else {
+                return true;
+            };
+            let it = table(db, inner.scope.arena);
+            let region = lookup(&it, inner.scope.region);
+            let ii = items(db, inner.scope.arena);
+            let tree = ii.tree();
+            if !is_region(tree, region, UnitKind::PackageBody) {
+                return true;
+            }
+            let mut fulls = it
+                .region(region)
+                .names
+                .get(&k.name)
+                .into_iter()
+                .flatten()
+                .filter(|i| {
+                    matches!(i.def, ItemDef::Decl(x)
+                        if matches!(tree.decl(x).kind, DeclKind::Constant { deferred: false }))
+                })
+                .peekable();
+            return fulls.peek().is_some() && !fulls.any(|i| i.pos < inner.pos);
         }
-        let fi = items(db, f.scope.arena);
-        let tree = fi.tree();
-        let body = match tree.regions.get(region.0 as usize).map(|r| &r.owner) {
-            Some(Owner::Unit(UnitKind::PackageBody)) => true,
-            Some(Owner::Decl(x)) => matches!(tree.decl(*x).kind, DeclKind::PackageBody),
-            _ => false,
-        };
-        // The full declarations of the constant in this region: one that
-        // ends before the place puts the place in the package body after
-        // it.
-        let mut full = ft
-            .region(region)
-            .names
-            .get(&k.name)
-            .into_iter()
-            .flatten()
-            .filter(|i| {
-                matches!(i.def, ItemDef::Decl(x)
-                    if matches!(tree.decl(x).kind, DeclKind::Constant { deferred: false }))
-            })
-            .peekable();
-        if body && full.peek().is_none() {
-            in_body_without_full = true;
-        }
-        if full.any(|i| i.pos < f.pos) {
-            return false;
-        }
+        inside = Some(f);
     }
     false
+}
+
+/// The region whose table holds the entries of `region`.
+fn lookup(t: &super::Table, region: RegionId) -> RegionId {
+    t.lookup.get(region.0 as usize).copied().unwrap_or(region)
+}
+
+/// Whether `region` is the region of a package declaration (`Package`)
+/// or of a package body (`PackageBody`), as a library unit or nested.
+fn is_region(tree: &ItemTree, region: RegionId, kind: UnitKind) -> bool {
+    match tree.regions.get(region.0 as usize).map(|r| &r.owner) {
+        Some(Owner::Unit(u)) => *u == kind,
+        Some(Owner::Decl(x)) => match kind {
+            UnitKind::Package => matches!(tree.decl(*x).kind, DeclKind::Package { .. }),
+            UnitKind::PackageBody => matches!(tree.decl(*x).kind, DeclKind::PackageBody),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Every expression of an arena.

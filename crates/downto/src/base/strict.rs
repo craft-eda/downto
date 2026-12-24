@@ -59,8 +59,9 @@ pub const OUTER_BLOCK_NAME: &str = "DT0908";
 /// A subaggregate of a multidimensional aggregate, or a string or bit string
 /// literal in its place, enclosed in parentheses.
 pub const PAREN_SUBAGGREGATE: &str = "DT0909";
-/// An alias of an incomplete type, before
-/// the end of its full declaration.
+/// An alias of an incomplete type, or an attribute specification whose
+/// entity designator names one, itself or through an alias, before the end
+/// of its full declaration.
 pub const INCOMPLETE_ALIAS: &str = "DT0910";
 /// An external name, or an alias of one, read in the declarative part of
 /// a process before its object is elaborated.
@@ -146,7 +147,7 @@ pub const TABLE: &[Deviation] = &[
     Deviation {
         code: INCOMPLETE_ALIAS,
         name: "alias-of-incomplete-type",
-        clause: "5.4.2, 6.6.3, 7.2",
+        clause: "5.4.2, 6.6.1, 6.6.3, 7.2",
         default: None,
     },
     Deviation {

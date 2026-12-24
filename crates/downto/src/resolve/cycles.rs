@@ -445,20 +445,34 @@ pub fn named_packages_query(
         actuals(m, &mut roots);
         todo.extend(roots.into_iter().map(|x| (x, None)));
     }
-    // The generic map of a package header, of the unit or of a nested
-    // package, is resolved just after its generic list (LRM 4.7, 12.4).
-    for (ri, data) in unit_exprs.regions.iter().enumerate() {
-        if let RegionData::GenericMap(m) = data {
-            let at = super::walk::generic_list_ordinal(tree, crate::hir::RegionId(ri as u32))
-                .map(|o| (ri, o));
-            let mut roots = Vec::new();
-            actuals(m, &mut roots);
-            todo.extend(roots.into_iter().map(|x| (x, at)));
-        }
+    // The generic map of a package header is resolved in the package, just
+    // after its generic list (LRM 4.7, 12.2, 12.4): for the unit's own
+    // header here, for a nested package's below.
+    if let Some(RegionData::GenericMap(m)) = unit_exprs.regions.first() {
+        let at =
+            super::walk::generic_list_ordinal(tree, crate::hir::ItemTree::ROOT).map(|o| (0, o));
+        let mut roots = Vec::new();
+        actuals(m, &mut roots);
+        todo.extend(roots.into_iter().map(|x| (x, at)));
     }
     for (i, at) in place_of.iter().enumerate() {
+        let data = ex.decl(crate::hir::DeclId(i as u32));
+        if let DeclData::Package {
+            uninstantiated: None,
+            generic_map: Some(m),
+        } = data
+            && let Some(r) = tree.decls[i].region
+        {
+            let header = super::walk::generic_list_ordinal(tree, r)
+                .map(|o| (r.0 as usize, o))
+                .or(*at);
+            let mut roots = Vec::new();
+            actuals(m, &mut roots);
+            todo.extend(roots.into_iter().map(|x| (x, header)));
+            continue;
+        }
         let mut roots = Vec::new();
-        decl_roots(ex.decl(crate::hir::DeclId(i as u32)), &mut roots);
+        decl_roots(data, &mut roots);
         todo.extend(roots.into_iter().map(|x| (x, *at)));
     }
     while let Some((x, at)) = todo.pop() {

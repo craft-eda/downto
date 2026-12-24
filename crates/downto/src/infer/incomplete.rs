@@ -54,10 +54,15 @@ impl Engine<'_> {
         let mut reported = HashSet::new();
         for u in uses {
             // An entity designator of an attribute specification names the
-            // type at the place of the specification (LRM 7.2).
-            if let (Site::Item(a, d, _), Res::Def(Def::Decl(k))) = (&u.site, &u.res)
+            // type at the place of the specification (LRM 7.2), also when
+            // it is the name of an alias of the type (LRM 6.6.1).
+            if let (Site::Item(a, d, _), Res::Def(Def::Decl(named))) = (&u.site, &u.res)
                 && *a == self.arena
                 && matches!(tree.decl(*d).kind, hir::DeclKind::AttributeSpec { .. })
+                && let Some(k) = fulls
+                    .get_key_value(named)
+                    .map(|(k, _)| k)
+                    .or_else(|| self.inc_alias_of(named, &fulls))
                 && let Some(&(region, pos)) = fulls.get(k)
                 && let Some(&(r, p)) = self.table.at.get(d.0 as usize)
                 && r == region
@@ -69,8 +74,13 @@ impl Engine<'_> {
                     code: strict::INCOMPLETE_ALIAS,
                     decl: *d,
                     message: format!(
-                        "type {} is incomplete here: before its full declaration it may only be the designated type of an access type, not an entity designator of an attribute specification (LRM 5.4.2)",
-                        k.name
+                        "type {} is incomplete here{}: before its full declaration it may only be the designated type of an access type, not an entity designator of an attribute specification (LRM 5.4.2)",
+                        k.name,
+                        if named == k {
+                            String::new()
+                        } else {
+                            format!(", named through alias {}", named.name)
+                        }
                     ),
                 });
                 continue;

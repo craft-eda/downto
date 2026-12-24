@@ -1110,7 +1110,15 @@ impl<'a> Walker<'a> {
                         Some(_) => Formals::Unknown,
                         None => self.own_formals(own, ListKind::Generic),
                     };
-                    self.assocs(map, f, &formals);
+                    // The map of a nested package's own header is resolved
+                    // in the package, just after its generic list, as a
+                    // library package's is (LRM 4.7, 12.2, 12.4).
+                    let at = match (target, own) {
+                        (None, Some(r)) => generic_list_ordinal(self.items.tree(), r)
+                            .map_or(inner, |o| Frame::new(self.arena, r, Pos::through(o))),
+                        _ => f,
+                    };
+                    self.assocs(map, at, &formals);
                 }
             }
             DeclData::Group {
