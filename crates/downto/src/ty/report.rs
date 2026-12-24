@@ -390,21 +390,14 @@ impl<'a> Render<'a> {
                 super::decl_type(self.db, self.project, &k)
             && o.base == s.base
         {
-            let mut element = None;
-            super::element::walk(
-                &o,
-                &mut |k| super::decl_type(self.db, self.project, k),
-                |c| {
-                    if let Some(ConstraintShape::Array {
-                        element: Some(e), ..
-                    }) = c
-                        && element.is_none()
-                    {
-                        element = Some(shape(e));
-                    }
-                },
-            );
-            out.push_str(&element.unwrap_or_default());
+            let element = |s: &Subtype| {
+                let mut of_key = |k: &DeclKey| super::decl_type(self.db, self.project, k);
+                super::element::element_subtype(s, &mut of_key).and_then(|e| e.constraint)
+            };
+            let imposed = element(&o);
+            if imposed != element(s) {
+                out.push_str(&imposed.as_ref().map(shape).unwrap_or_default());
+            }
         }
         out
     }
