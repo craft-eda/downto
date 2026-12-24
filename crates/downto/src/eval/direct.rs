@@ -394,6 +394,10 @@ impl<'a> Ev<'a> {
     /// learnt of types under the previous one is forgotten.
     pub(super) fn replace_env(&mut self, env: Option<Rc<super::env::Env>>) {
         self.library = env.as_ref().and_then(|e| e.library());
+        // What a call runs may belong to an instance the environment binds.
+        if self.inst.rebind() {
+            self.run.rebind();
+        }
         self.env = env;
         self.types.clear();
         self.recent.clear();
@@ -647,6 +651,18 @@ impl<'a> Ev<'a> {
             if global == Some(&true) {
                 self.global = true;
             }
+            // A deferred constant of a package declared in this arena, or
+            // read in the package body that completes it, during the
+            // elaboration of a block (LRM 4.8).
+            if matches!(v, DeclVal::Deferred(Why::DeferredConstant))
+                && self.env.is_some()
+                && self.library.is_none()
+                && let Some((body, full)) =
+                    super::deferred_full_query(self.db, self.project, key.clone())
+                && body == self.root
+            {
+                return self.own_decl(full);
+            }
             return v;
         }
         let values = super::arena_values(self.db, self.project, key.arena);
@@ -762,7 +778,11 @@ impl<'a> Ev<'a> {
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
         let scope = std::mem::replace(&mut self.inst.cur, self.inst.root);
         let run = self.run.enter_decl(d);
+        let failures = self.issues.len();
         let v = kept(self.compute_decl(d));
+        if self.inst.outside.get(i) == Some(&true) {
+            self.issues.truncate(failures);
+        }
         // What a declaration left unevaluated has no effect.
         let effects = std::mem::take(&mut self.run.store.io.effects);
         if !effects.is_empty() && !super::deferred(&v) {

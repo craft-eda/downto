@@ -29,6 +29,7 @@ pub(crate) use intrinsic::in_own_package;
 pub(crate) use intrinsic::table::lookup as intrinsic_of;
 mod literal;
 mod native;
+mod packages;
 mod place;
 #[cfg(test)]
 pub(crate) use native::LONGEST as PADDED_LONGEST;
@@ -52,6 +53,7 @@ pub(crate) use instance::{
     Nested, elaborated_instance, instance_info_query, instance_issues, instance_values_query,
     same_ty,
 };
+pub(crate) use packages::{PackageActual, library_instance_query};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
 use crate::db::{Db, Project, SourceFile};

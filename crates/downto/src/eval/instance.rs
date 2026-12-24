@@ -228,7 +228,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(vec![Slot::Todo; n]));
     ev.global_subtypes = vec![false; n];
     let parent = ev.parent_scope(&provisional);
-    let root = ev.inst.register(site.clone(), provisional, parent);
+    let root = ev.inst.register(site.clone(), provisional, parent, None);
     ev.inst.root = root;
     ev.inst.cur = root;
     let at_cx = at.cx.clone();
@@ -344,7 +344,7 @@ fn actuals_evaluator<'a>(
     let mut at = Ev::with_cx(db, project, cx, Own::Lazy(slots));
     at.global_subtypes = vec![false; n];
     let parent = at.parent_scope(&info);
-    let root = at.inst.register(o.clone(), info.clone(), parent);
+    let root = at.inst.register(o.clone(), info.clone(), parent, None);
     at.inst.root = root;
     at.inst.cur = root;
     at
@@ -441,7 +441,7 @@ fn values_with(
     ev.global_subtypes.resize(n, false);
     let parent = ev.parent_scope(&info);
     ev.inst.elaborated = elaborated;
-    let root = ev.inst.register(site, info.clone(), parent);
+    let root = ev.inst.register(site, info.clone(), parent, None);
     ev.inst.root = root;
     ev.inst.cur = root;
     for &d in &todo {
@@ -520,10 +520,13 @@ pub(crate) struct Scope {
     /// The instance this one is declared in and seen through, or 0: the
     /// code of this instance sees the declarations of that one too.
     pub parent: u32,
+    /// The instance as elaboration gives it, where that is more than static
+    /// evaluation does.
+    pub(super) elab: Option<Arc<super::packages::ElabPackage>>,
 }
 
 impl Scope {
-    fn shape(&self) -> Option<&Shape> {
+    pub(super) fn shape(&self) -> Option<&Shape> {
         self.info.shape.as_ref()
     }
 
@@ -561,6 +564,10 @@ pub(crate) struct Scopes {
     /// the package instances declared in it, elaborated with its own.
     pub(super) elaborated: bool,
     pub(super) nested: FastMap<Container, Option<(Arena, Arc<ArenaValues>)>>,
+    /// Per declaration of the evaluator's own arena, whether it lies outside
+    /// the instance being elaborated: its failures are reported where it is
+    /// elaborated.
+    pub(super) outside: Vec<bool>,
 }
 
 impl Scopes {
@@ -569,15 +576,30 @@ impl Scopes {
         site: Container,
         info: Arc<InstanceInfo>,
         parent: u32,
+        elab: Option<Arc<super::packages::ElabPackage>>,
     ) -> u32 {
         self.list.push(Rc::new(Scope {
             site: site.clone(),
             info,
             parent,
+            elab,
         }));
         let id = self.list.len() as u32;
         self.ids.insert(site, id);
         id
+    }
+
+    /// Forget which instance each name denotes, but the one being
+    /// evaluated, as the environment binds others. Their ids are not used
+    /// again. Whether any was known.
+    pub(super) fn rebind(&mut self) -> bool {
+        if self.ids.is_empty() {
+            return false;
+        }
+        let root = self.root;
+        self.ids.retain(|_, id| *id == root);
+        self.types.clear();
+        true
     }
 
     pub(crate) fn get(&self, id: u32) -> Option<Rc<Scope>> {
@@ -642,10 +664,18 @@ impl Ev<'_> {
         if let Some(&id) = self.inst.ids.get(site) {
             return Some(id);
         }
-        let info = instance_info(self.db, self.project, site.clone());
+        let site = &self.denoted(site);
+        if let Some(&id) = self.inst.ids.get(site) {
+            return Some(id);
+        }
+        let elab = self.elaborated_package(site);
+        let info = match &elab {
+            Some(p) => p.info.clone(),
+            None => instance_info(self.db, self.project, site.clone()),
+        };
         info.shape.as_ref()?;
         let parent = self.parent_scope(&info);
-        Some(self.inst.register(site.clone(), info, parent))
+        Some(self.inst.register(site.clone(), info, parent, elab))
     }
 
     /// The id of the instance an instance is declared in and seen
@@ -661,7 +691,7 @@ impl Ev<'_> {
     /// instance denotes its actual (LRM 6.5.5), and a package instance
     /// declared in the uninstantiated package is seen through the
     /// instance.
-    fn map_container(&self, c: &Container) -> Container {
+    pub(super) fn map_container(&self, c: &Container) -> Container {
         let Container::Decl(ck) = c else {
             return c.clone();
         };
@@ -723,24 +753,7 @@ impl Ev<'_> {
         let Some(d) = table.find(k) else {
             return DeclVal::Deferred(Why::Typing);
         };
-        if s == self.inst.root && k.arena == self.root_arena() {
-            return self.own_decl(d);
-        }
-        if let Some(v) = self.nested_decl(&sc, d) {
-            return v;
-        }
-        let mut read = |arena: Arena, d: DeclId| {
-            let values = instance_values(self.db, self.project, sc.site.clone(), arena);
-            if values.global_subtypes.get(d.0 as usize) == Some(&true) {
-                self.global = true;
-            }
-            values
-                .decls
-                .get(d.0 as usize)
-                .cloned()
-                .unwrap_or(DeclVal::Deferred(Why::Generic))
-        };
-        let v = read(k.arena, d);
+        let v = self.instance_part_decl(s, &sc, k.arena, d);
         // During elaboration a deferred constant of the instance has the
         // value of its full declaration in the body of the instance, which
         // is elaborated with it (LRM 4.8, 4.9, 14.4.2.9).
@@ -748,9 +761,34 @@ impl Ev<'_> {
             && self.env.is_some()
             && let Some((body, full)) = super::deferred_full_query(self.db, self.project, k.clone())
         {
-            return read(body, full);
+            return self.instance_part_decl(s, &sc, body, full);
         }
         v
+    }
+
+    /// The declaration `d` of `arena`, the arena of the declaration or the
+    /// body of the instance `sc` with id `s`.
+    fn instance_part_decl(&mut self, s: u32, sc: &Scope, arena: Arena, d: DeclId) -> DeclVal {
+        if s == self.inst.root && arena == self.root_arena() {
+            return self.own_decl(d);
+        }
+        let values = match sc.elab.as_ref().and_then(|p| p.values(arena)) {
+            Some(values) => values.clone(),
+            None => {
+                if let Some(v) = self.nested_decl(sc, arena, d) {
+                    return v;
+                }
+                instance_values(self.db, self.project, sc.site.clone(), arena)
+            }
+        };
+        if values.global_subtypes.get(d.0 as usize) == Some(&true) {
+            self.global = true;
+        }
+        values
+            .decls
+            .get(d.0 as usize)
+            .cloned()
+            .unwrap_or(DeclVal::Deferred(Why::Generic))
     }
 
     /// The declaration `d` of the specification of the instance of scope
@@ -758,11 +796,13 @@ impl Ev<'_> {
     /// instance, when
     /// the root is elaborated with the values of its actuals: the nested
     /// instance is elaborated with them too (LRM 14.4.2.9), once.
-    fn nested_decl(&mut self, sc: &Scope, d: DeclId) -> Option<DeclVal> {
-        if !self.inst.elaborated || sc.parent != self.inst.root {
+    fn nested_decl(&mut self, sc: &Scope, arena: Arena, d: DeclId) -> Option<DeclVal> {
+        if !self.inst.elaborated
+            || sc.parent != self.inst.root
+            || sc.shape().is_none_or(|x| x.spec != arena)
+        {
             return None;
         }
-
         let (_, values) = self.nested_values(&sc.site)?;
         values.decls.get(d.0 as usize).cloned()
     }
@@ -860,7 +900,17 @@ impl Ev<'_> {
                     self.inst.cur = saved;
                     r
                 }
-                _ => Err(Stop::NotStatic(Why::Generic)),
+                // The generic type of a generic package, whose actual
+                // elaboration knows (LRM 6.5.5, 14.3.3.3).
+                _ => match self.formal_type(&sc, k) {
+                    Some(base) => {
+                        let saved = std::mem::replace(&mut self.inst.cur, 0);
+                        let r = self.info(&base);
+                        self.inst.cur = saved;
+                        r
+                    }
+                    None => Err(Stop::NotStatic(Why::Generic)),
+                },
             }
         } else {
             match sc.shape() {
@@ -876,6 +926,17 @@ impl Ev<'_> {
         };
         self.inst.types.insert((s, ty.clone()), r.clone());
         r
+    }
+
+    /// The type of the subtype the generic type `k` of instance `sc`
+    /// denotes, as its values give it.
+    fn formal_type(&self, sc: &Scope, k: &DeclKey) -> Option<Ty> {
+        let (file, ast, key) = crate::infer::split(k.arena);
+        let d = table_query(self.db, file, ast, key).find(k)?;
+        match sc.info.values.iter().find(|(x, _)| *x == d)? {
+            (_, DeclVal::Subtype(Ok(s))) => Some(s.ty().clone()),
+            _ => None,
+        }
     }
 
     /// A generic type seen through an instance: the subtype of its actual.
@@ -938,6 +999,9 @@ impl Ev<'_> {
             return Ok(plain(key, s));
         };
         let sc = self.inst.get(s).ok_or(Stop::NotStatic(Why::Instance))?;
+        if sc.elab.as_ref().is_some_and(|p| p.opaque) {
+            return Err(Stop::NotStatic(Why::Instance));
+        }
         // A generic subprogram denotes the subprogram associated with it,
         // named where the instantiation is; the defaults of its parameters
         // are those of the generic (LRM 6.5.6.2).
@@ -1063,7 +1127,7 @@ pub(crate) fn is_package_instance(db: &dyn Db, u: crate::index::UnitSource) -> b
 }
 
 /// Whether `sub` is fully constrained (LRM 5.1).
-fn closed(sub: &super::subtype::Sub) -> bool {
+pub(super) fn closed(sub: &super::subtype::Sub) -> bool {
     use super::subtype::Sub;
     match sub {
         Sub::Array(a) => a.bounds.is_some() && closed(&a.element),
@@ -1271,7 +1335,7 @@ pub(crate) fn elaborated_instance(
     let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(vec![Slot::Todo; n]));
     ev.global_subtypes = vec![false; n];
     let parent = ev.parent_scope(&info);
-    let root = ev.inst.register(site.clone(), info.clone(), parent);
+    let root = ev.inst.register(site.clone(), info.clone(), parent, None);
     ev.inst.root = root;
     ev.inst.cur = root;
     for (d, v) in &info.values {

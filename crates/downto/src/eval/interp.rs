@@ -202,6 +202,15 @@ impl Run {
         self.designated.clear();
     }
 
+    /// Forget what the calls of subprograms of instances run, as the
+    /// instances their names denote change.
+    pub(super) fn rebind(&mut self) {
+        self.callees.clear();
+        self.scoped_callees.clear();
+        self.sites.clear();
+        self.forget();
+    }
+
     /// Start evaluating root declaration `d`, apart from any call that
     /// asked for its value.
     pub(super) fn enter_decl(&mut self, d: DeclId) -> Saved {

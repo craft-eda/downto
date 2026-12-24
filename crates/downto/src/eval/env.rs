@@ -50,6 +50,11 @@ pub(crate) struct Env {
     /// While library packages are elaborated, the progress of their
     /// elaboration (LRM 14.2).
     pub(crate) library: Option<Rc<Library>>,
+    /// The package instances elaborated here, and what each generic package
+    /// denotes (LRM 14.3.3.5, 14.4.2.9).
+    pub(crate) packages: FastMap<crate::resolve::Container, super::packages::PackageActual>,
+    /// The library package instances being elaborated, outermost first.
+    pub(crate) visiting: Vec<crate::resolve::Container>,
 }
 
 /// The progress of the elaboration of the library packages, shared by the
