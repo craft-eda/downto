@@ -481,7 +481,7 @@ The `design` stage hands the elaborated design to a consumer as typed data. Sili
 
 `downto design` prints the same data as text for people and as JSON for tests and for consumers that link nothing. Both begin with the name of the format and its version, `downto-design 1`. A change of a member, of its order, spelling or meaning, in the data or in the JSON, raises the version and names the change in a decision record. Two changes do not raise it: a part that a unit lists as not yet emitted (DS-12) becomes emitted in the form this specification gives it, and something that was unknown becomes known.
 
-`downto design [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|json] [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...` takes the options of `downto elab` with the same meaning. The design goes to stdout and the diagnostics to stderr; both, and the exit status, are those of `elab`, with the warnings of this stage added:
+`downto design [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|json] [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...` takes the options of `downto elab` with the same meaning. The design goes to stdout and the diagnostics to stderr. The diagnostics are those of `elab` with the warnings of this stage added, and the exit status is the same:
 
 | Code | Meaning |
 |---|---|
@@ -565,7 +565,7 @@ A user's function named like one of a standard package is a callee, never one of
 
 Nothing is left out in silence. Where something is not known, the design has an entry for it in place of the value, subtype or statement, with one of three reasons: an error in the design, an index range no actual gives, or a legal construct the tool does not evaluate. Each entry carries the code, message and place of a diagnostic of the same report: the error that is the cause, or otherwise a DT0600 warning. An unknown is never replaced by a default, a guess or a syntactic copy.
 
-A part of the format that this version of the tool does not emit is listed by each unit as pending, with the requirement that describes it. It is listed whether or not the design entity has such a part, so an empty table never means "none" while its part is pending. The text prints `not yet emitted: PART (DS-n)`; the JSON gives `null` for the table and lists the part under `pending`. A unit without pending parts is complete.
+A part of the format that this version of the tool does not emit is listed by each unit as pending, with the requirement that describes it. It is listed whether or not the design entity has such a part, so an empty table never means "none" while its part is pending. The text prints `not yet emitted: PART (DS-n)`; the JSON lists the part under `pending` and gives `null` for a table that holds nothing else. Until their parts arrive, the objects are the ports alone, the blocks the one of the design entity, and no port shows a default. A unit without pending parts is complete.
 
 ## DS-13 • Determinism and reuse
 
