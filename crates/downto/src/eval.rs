@@ -27,8 +27,10 @@ mod intrinsic;
 pub(crate) use intrinsic::in_own_package;
 #[cfg(test)]
 pub(crate) use intrinsic::table::lookup as intrinsic_of;
+mod limits;
 mod literal;
 mod native;
+mod order;
 mod place;
 #[cfg(test)]
 pub(crate) use native::LONGEST as PADDED_LONGEST;
@@ -230,6 +232,7 @@ pub struct ArenaValues {
 
 /// Evaluate the declarations of an arena.
 pub fn arena_values(db: &dyn Db, project: Project, arena: Arena) -> Arc<ArenaValues> {
+    order::before(db, project, arena);
     let (file, ast, key) = crate::infer::split(arena);
     arena_values_query(db, project, file, ast, key)
 }
@@ -244,6 +247,7 @@ pub fn arena_values_query(
 ) -> Arc<ArenaValues> {
     db.note_execution("arena_values");
     let arena = join(file, unit_ast, key);
+    let _active = order::Active::enter(arena);
     let mut ev = Ev::lazy(db, project, arena);
     let decls: Vec<DeclVal> = (0..ev.decl_count())
         .map(|i| ev.own_decl(DeclId(i as u32)))
@@ -264,10 +268,13 @@ pub fn arena_values_query(
             shapes.push((d, a));
         }
     }
+    let mut issues = std::mem::take(&mut ev.issues);
+    issues.extend(limits::typing_limits(db, project, arena));
+    order::evaluated(db, arena);
     Arc::new(ArenaValues {
         decls,
         global_subtypes: std::mem::take(&mut ev.global_subtypes),
-        issues: std::mem::take(&mut ev.issues),
+        issues,
         shapes,
         effects: std::mem::take(&mut ev.effects),
     })

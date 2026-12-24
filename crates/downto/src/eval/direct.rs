@@ -29,6 +29,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod chain;
+
 type R<T> = Result<T, Stop>;
 
 /// An arithmetic operator, the kinds of its parameter types and the range
@@ -211,6 +213,16 @@ pub(crate) struct ArenaNames {
     pub(super) bad_constraints: crate::base::FastSet<ExprId>,
 }
 
+impl ArenaNames {
+    /// The declarations the expressions of the arena name.
+    pub(super) fn decls(&self) -> impl Iterator<Item = &DeclKey> {
+        self.res.values().filter_map(|r| match r {
+            Res::Def(Def::Decl(k)) => Some(k),
+            _ => None,
+        })
+    }
+}
+
 impl Cx {
     pub(crate) fn new(db: &dyn Db, project: Project, arena: Arena) -> Self {
         let (file, ast, key) = crate::infer::split(arena);
@@ -335,6 +347,10 @@ pub(crate) struct Ev<'a> {
     /// arena evaluated since the last mark, so that an evaluation that
     /// waits for another part can be undone.
     journal: Vec<u32>,
+    /// Values of left operands of declared operators on a chain, computed
+    /// before the call that reads them (`direct/chain.rs`), by arena and
+    /// expression.
+    pub(super) given: Vec<(Arena, ExprId, R<Value>)>,
 }
 
 fn arena_parts(db: &dyn Db, arena: Arena) -> Src {
@@ -383,6 +399,7 @@ impl<'a> Ev<'a> {
             alias_reads: Vec::new(),
             library: None,
             journal: Vec::new(),
+            given: Vec::new(),
         }
     }
 
@@ -1531,6 +1548,14 @@ impl<'a> Ev<'a> {
     /// The value of an expression whose context requires `hint`, when the
     /// context gives a subtype.
     pub(crate) fn expr_in(&mut self, e: ExprId, hint: Option<&Sub>) -> R<Value> {
+        if !self.given.is_empty()
+            && let Some(v) = self.take_given(e)
+        {
+            return v;
+        }
+        if self.chained(e) {
+            return self.chain_value(e);
+        }
         self.rejected(e)?;
         if !self.run.frames.is_empty()
             && let Some(v) = self.ready(e)
@@ -2308,7 +2333,14 @@ impl<'a> Ev<'a> {
             );
             return self.fail(e, Fault::new(code::RANGE, msg));
         }
-        Ok(ops::array(ops::concat(&x, &y, bounds, packing)))
+        // A left operand held nowhere else, as the result of the operator
+        // before it in a chain, is extended in place.
+        let (v, copied) = match Arc::try_unwrap(x) {
+            Ok(owned) => ops::concat_owned(owned, &y, bounds, packing),
+            Err(shared) => (ops::concat(&shared, &y, bounds, packing), n),
+        };
+        self.db.note_steps("eval concatenation element", copied);
+        Ok(ops::array(v))
     }
 
     // ---------------------------------------------------------------
