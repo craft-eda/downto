@@ -209,10 +209,11 @@ fn reads(exprs: &Exprs, root: ExprId) -> Vec<ExprId> {
             Expr::Aggregate(list) => {
                 for el in list.iter().rev() {
                     todo.push(el.value);
-                    // A choice that is no simple name belongs to an array
-                    // aggregate, which evaluates it (LRM 9.3.3.1, 9.3.3.3).
+                    // An array aggregate evaluates its choices (LRM 9.3.3.3).
+                    // A simple name, which a record aggregate can hold too
+                    // (LRM 9.3.3.1), is left to typing, so it is no read.
                     todo.extend(el.choices.iter().flatten().rev().filter_map(|c| match c {
-                        Choice::Expr(x) if !matches!(exprs.expr(*x), Expr::Name(_)) => Some(*x),
+                        Choice::Expr(x) => Some(*x),
                         _ => None,
                     }));
                 }

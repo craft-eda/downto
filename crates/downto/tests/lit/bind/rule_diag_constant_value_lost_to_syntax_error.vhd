@@ -4,6 +4,7 @@
 -- without a full declaration (LRM 4.8) is applied to it. The declaration
 -- after it parses, and is checked.
 -- RUN: not downto bind t.vhd 2>&1 | FileCheck %s
+-- CHECK-NOT: error
 -- CHECK: t.vhd:36..36: error[DT0101]: expected ';'
 -- CHECK-NEXT: t.vhd:53..55: error[DT0220]: deferred constant p2 has no full declaration
 -- CHECK-NEXT: t.vhd:185..185: error[DT0101]: expected ';'

@@ -1903,6 +1903,15 @@ impl Engine<'_> {
                 && let Some(entity) = elsewhere.first()
             {
                 let what = match entity {
+                    Entity::Def(Def::Unit(u)) => {
+                        let id = crate::resolve::unit_id(self.db, *u);
+                        let name = id.map(|i| i.secondary.unwrap_or(i.primary));
+                        format!(
+                            "{} {}",
+                            kind_word(self.db, &Def::Unit(*u)),
+                            name.as_ref().map_or("?", |n| n.as_str())
+                        )
+                    }
                     Entity::Def(o) => format!("{} {}", kind_word(self.db, o), defs_name(o)),
                     Entity::Operation(..) => "a predefined operation".to_owned(),
                 };
