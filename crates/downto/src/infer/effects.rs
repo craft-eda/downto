@@ -4,13 +4,18 @@
 //! references a pure function's procedures may not contain (LRM 4.3).
 //!
 //! Each procedure body has a summary computed from its own statements and
-//! expressions and from the summaries of the procedures it calls. Calls
-//! that recur, directly or through other procedures, form a cycle that
-//! salsa iterates to a fixed point from an empty summary; summaries only
-//! grow, so the iteration ends. A summary depends on the typing of its own
-//! body and on the summaries of its callees only, so an edit to one body
-//! recomputes the summaries of that body and of its callers, and a summary
-//! that comes out equal stops the recomputation there.
+//! expressions and from the summaries of the procedures it calls. Both list
+//! what a walk of the calls meets, depth first in the order of the call
+//! statements, each body once, from the procedure itself: a rule names the
+//! first body found, so the message does not depend on which summary is
+//! asked first. Procedures that call each other, directly or through others,
+//! would need each other's summaries. They are found from the calls alone
+//! ([`recursions_query`]), and the summary of each walks the bodies of its
+//! recursion itself, so no summary waits for itself. A summary depends on
+//! the typing of its own body, or of the bodies of its recursion, and on the
+//! summaries of the procedures these call, so an edit to one body recomputes
+//! the summaries of that body and of its callers, and a summary that comes
+//! out equal stops the recomputation there.
 //!
 //! The rules that read the summaries run per body in a query of their own,
 //! after the body is typed, so that typing a body never waits on the
@@ -21,10 +26,10 @@ use std::sync::Arc;
 use super::code;
 use super::model::{Fact, StmtIssue, Via};
 use super::stmt::{self, Denotes, ObjClass, Origin};
-use crate::base::Name;
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, DeclKind, Expr, ExprId, Purity, StmtKind, SubprogramForm};
-use crate::index::{Expect, FileAstId, UnitKind, UnitLookup};
+use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource};
 use crate::resolve::{Arena, DeclKey, Def, RegionSeg, Res, Site};
 use crate::ty::Overload;
 
@@ -185,7 +190,7 @@ fn uninstantiated_procedure(db: &dyn Db, project: Project, key: &DeclKey) -> Opt
 }
 
 /// The summary of a procedure body (see [`Effects`]).
-#[salsa::tracked(returns(ref), cycle_initial = effects_initial)]
+#[salsa::tracked(returns(ref))]
 pub fn effects_query(
     db: &dyn Db,
     project: Project,
@@ -194,10 +199,204 @@ pub fn effects_query(
     key: BodyKey,
 ) -> Effects {
     db.note_execution("effects");
-    let arena = super::join(file, unit_ast, Some(key));
-    let Arena::Body(id) = arena else {
+    let Arena::Body(id) = super::join(file, unit_ast, Some(key)) else {
         return Effects::default();
     };
+    let recursions = recursions_query(db, project, file, unit_ast);
+    let Some(peers) = recursions.get(&id) else {
+        let mut out = own_effects(db, project, id);
+        for &callee in calls(db, project, id).iter() {
+            out.append(summary(db, project, callee));
+        }
+        return out;
+    };
+    // The bodies of the recursion, depth first from this one.
+    let mut out = Effects::default();
+    let mut seen: FastSet<BodyId> = FastSet::default();
+    let mut todo = vec![id];
+    while let Some(b) = todo.pop() {
+        if !peers.contains(&b) {
+            out.append(summary(db, project, b));
+            continue;
+        }
+        if !seen.insert(b) {
+            continue;
+        }
+        let (file, ast, key) = super::split(Arena::Body(b));
+        if let Some(key) = key {
+            out.append(own_effects_query(db, project, file, ast, key));
+        }
+        todo.extend(calls(db, project, b).iter().rev().copied());
+    }
+    out
+}
+
+impl Effects {
+    /// Add what a body met later in the walk of the calls does.
+    fn append(&mut self, sub: &Effects) {
+        if self.waits.is_none() {
+            self.waits.clone_from(&sub.waits);
+        }
+        if self.assigns.is_none() {
+            self.assigns.clone_from(&sub.assigns);
+        }
+        for r in &sub.references {
+            if !self.references.contains(r) {
+                self.references.push(r.clone());
+            }
+        }
+    }
+}
+
+/// The summary of the procedure body `id`.
+fn summary(db: &dyn Db, project: Project, id: BodyId) -> &Effects {
+    static NONE: Effects = Effects {
+        waits: None,
+        assigns: None,
+        references: Vec::new(),
+    };
+    match super::split(Arena::Body(id)) {
+        (file, ast, Some(key)) => effects_query(db, project, file, ast, key),
+        _ => &NONE,
+    }
+}
+
+/// The bodies of the procedures that the call statements of procedure body
+/// `id` call, each once, in the order of the statements.
+fn calls(db: &dyn Db, project: Project, id: BodyId) -> Arc<[BodyId]> {
+    match super::split(Arena::Body(id)) {
+        (file, ast, Some(key)) => calls_query(db, project, file, ast, key),
+        _ => Arc::from([]),
+    }
+}
+
+/// See [`calls`].
+#[salsa::tracked(returns(clone))]
+pub fn calls_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: BodyKey,
+) -> Arc<[BodyId]> {
+    let arena = super::join(file, unit_ast, Some(key));
+    let Arena::Body(id) = arena else {
+        return Arc::from([]);
+    };
+    let body = hir::body(db, id);
+    let called: Vec<ExprId> = body
+        .stmts
+        .iter()
+        .filter_map(|s| match &s.kind {
+            StmtKind::Call(e) | StmtKind::InstanceOrCall(e) => Some(*e),
+            _ => None,
+        })
+        .collect();
+    if called.is_empty() {
+        return Arc::from([]);
+    }
+    let inferred = super::infer_arena(db, project, arena);
+    let res = resolution(db, project, arena);
+    let mut seen: FastSet<BodyId> = FastSet::default();
+    called
+        .into_iter()
+        .filter_map(|e| callee(db, inferred.facts.get(e.0 as usize), &res, &body, e))
+        .filter_map(|k| procedure_body_query(db, project, k))
+        .filter(|b| seen.insert(*b))
+        .collect()
+}
+
+/// The procedure bodies of a design unit that call themselves, directly or
+/// through others, each with the bodies of its recursion, itself included:
+/// its strongly connected component in the graph of the calls. It is a
+/// property of the calls, whichever body is asked for first.
+#[salsa::tracked(returns(ref))]
+pub fn recursions_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+) -> FastMap<BodyId, Arc<FastSet<BodyId>>> {
+    let unit = UnitSource {
+        file,
+        ast: unit_ast,
+    };
+    let mut nodes: Vec<BodyId> = Vec::new();
+    let mut ids: FastMap<BodyId, usize> = FastMap::default();
+    let mut todo: Vec<BodyId> = hir::bodies(db, unit).iter().rev().copied().collect();
+    // The procedure bodies declared in the unit, at any depth.
+    while let Some(b) = todo.pop() {
+        let body = hir::body(db, b);
+        todo.extend(hir::nested_bodies(&body, unit));
+        if is_procedure(db, b) {
+            ids.insert(b, nodes.len());
+            nodes.push(b);
+        }
+    }
+    // Those they reach.
+    let own = nodes.len();
+    let mut edges: Vec<Vec<usize>> = Vec::new();
+    while let Some(&b) = nodes.get(edges.len()) {
+        let mut out = Vec::new();
+        for &c in calls(db, project, b).iter() {
+            out.push(*ids.entry(c).or_insert_with(|| {
+                nodes.push(c);
+                nodes.len() - 1
+            }));
+        }
+        edges.push(out);
+    }
+    let mut out = FastMap::default();
+    for component in crate::resolve::components(&edges) {
+        if let [one] = component.as_slice()
+            && !edges[*one].contains(one)
+        {
+            continue;
+        }
+        let members: Arc<FastSet<BodyId>> = Arc::new(component.iter().map(|&i| nodes[i]).collect());
+        for i in component {
+            if i < own {
+                out.insert(nodes[i], members.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Whether `id` is the body of a procedure.
+fn is_procedure(db: &dyn Db, id: BodyId) -> bool {
+    let scope = hir::body_scope(db, id);
+    let parent = scope.parent.map_or(Arena::Unit(id.unit()), Arena::Body);
+    scope.decl.is_some_and(|d| {
+        matches!(
+            stmt::arena_tree(db, parent).decl(d).kind,
+            DeclKind::Subprogram {
+                function: false,
+                ..
+            }
+        )
+    })
+}
+
+/// What the statements and expressions of a procedure body do themselves,
+/// for a body whose recursion several summaries walk.
+#[salsa::tracked(returns(ref))]
+pub fn own_effects_query(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: BodyKey,
+) -> Effects {
+    match super::join(file, unit_ast, Some(key)) {
+        Arena::Body(id) => own_effects(db, project, id),
+        Arena::Unit(_) => Effects::default(),
+    }
+}
+
+/// See [`own_effects_query`].
+fn own_effects(db: &dyn Db, project: Project, id: BodyId) -> Effects {
+    let arena = Arena::Body(id);
     let body = hir::body(db, id);
     let owner = stmt::owner_of(db, id, &body);
     let name = procedure_name(db, id);
@@ -287,44 +486,7 @@ pub fn effects_query(
         };
         push(&mut out, effect, k.clone(), stmt::what(&o), &name);
     }
-    for s in &body.stmts {
-        let (StmtKind::Call(e) | StmtKind::InstanceOrCall(e)) = &s.kind else {
-            continue;
-        };
-        let Some(callee) = callee(db, fact(*e), &res, &body, *e)
-            .and_then(|k| procedure_body_query(db, project, k))
-        else {
-            continue;
-        };
-        let (file, ast, Some(key)) = super::split(Arena::Body(callee)) else {
-            continue;
-        };
-        let sub = effects_query(db, project, file, ast, key);
-        if out.waits.is_none() {
-            out.waits.clone_from(&sub.waits);
-        }
-        if out.assigns.is_none() {
-            out.assigns.clone_from(&sub.assigns);
-        }
-        for r in &sub.references {
-            if !out.references.contains(r) {
-                out.references.push(r.clone());
-            }
-        }
-    }
     out
-}
-
-fn effects_initial(
-    _db: &dyn Db,
-    _id: salsa::Id,
-    _last: Option<&Effects>,
-    _project: Project,
-    _file: SourceFile,
-    _unit_ast: FileAstId,
-    _key: BodyKey,
-) -> Effects {
-    Effects::default()
 }
 
 fn push(out: &mut Effects, effect: Effect, target: DeclKey, what: &'static str, by: &Name) {
@@ -443,10 +605,7 @@ pub fn call_rules_query(
         let Some(callee) = procedure_body_query(db, project, k.clone()) else {
             continue;
         };
-        let (file, ast, Some(key)) = super::split(Arena::Body(callee)) else {
-            continue;
-        };
-        let sub = effects_query(db, project, file, ast, key);
+        let sub = summary(db, project, callee);
         let at = hir::StmtId(i as u32);
         let through = |by: &Name| {
             if *by == k.name {
