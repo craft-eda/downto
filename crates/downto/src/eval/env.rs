@@ -507,9 +507,9 @@ pub(crate) fn left_to_elaboration(v: &DeclVal) -> bool {
 /// for what [`needs_instance`] names, or for a deferred constant, which
 /// has the value of its full declaration once its package body is
 /// elaborated (LRM 4.8, 14.2), or one that reads a package instance of a
-/// subprogram, which elaboration reports.
+/// subprogram or one without end, which elaboration reports.
 pub(crate) fn needs_elaboration(v: &DeclVal) -> bool {
-    let open = |w: &Why| matches!(w, Why::DeferredConstant | Why::Local);
+    let open = |w: &Why| matches!(w, Why::DeferredConstant | Why::Local | Why::Endless);
     let deferred = |s: &Stop| matches!(s, Stop::NotStatic(w) if open(w));
     needs_instance(v)
         || match v {

@@ -271,9 +271,14 @@ fn waits(v: &DeclVal) -> bool {
         || waits_for_object(v)
         || matches!(
             v,
-            DeclVal::Constant(Err(Stop::NotStatic(Why::Instance | Why::Generate)))
-                | DeclVal::Subtype(Err(Stop::NotStatic(Why::Instance | Why::Generate)))
-                | DeclVal::Object(Err(Stop::NotStatic(Why::Generate)))
+            // A package that declares only subprograms may have nothing else
+            // that waits for a constant of the subprogram that declares the
+            // instance.
+            DeclVal::Constant(Err(Stop::NotStatic(
+                Why::Instance | Why::Generate | Why::Subprogram
+            ))) | DeclVal::Subtype(Err(Stop::NotStatic(
+                Why::Instance | Why::Generate | Why::Subprogram
+            ))) | DeclVal::Object(Err(Stop::NotStatic(Why::Generate)))
         )
 }
 
@@ -427,11 +432,15 @@ impl Ev<'_> {
         let Container::Decl(k) = site else {
             return None;
         };
-        if self.library.is_some()
-            || !subprogram_site(site)
-            || k.instance.is_some()
-            || env.package(site).is_some()
-        {
+        if self.library.is_some() || env.package(site).is_some() {
+            return None;
+        }
+        // One declared in such an instance is elaborated with it.
+        if let Some(j) = &k.instance {
+            let outer = self.elaborated_in_subprogram(&j.container)?;
+            return outer.part(&k.uninstantiated()).cloned();
+        }
+        if !subprogram_site(site) {
             return None;
         }
         if !self.inst.called.contains_key(&k.arena) {
@@ -486,7 +495,10 @@ impl Ev<'_> {
         }
         issues.append(&mut at.issues);
         // What needs the call is reported where the subprogram reads it.
-        issues.retain(|i| i.code != super::ops::code::NOT_ELABORATED);
+        issues.retain(|i| {
+            i.code != super::ops::code::NOT_ELABORATED
+                || i.message.contains(super::instance::ENDLESS)
+        });
         self.call_issues(arena, issues);
         out
     }

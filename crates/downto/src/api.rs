@@ -204,6 +204,8 @@ impl Default for Database {
                 .ingredient::<crate::eval::arena_values_query>()
                 .ingredient::<crate::eval::real_literals_query>()
                 .ingredient::<crate::eval::instance_info_query>()
+                .ingredient::<crate::eval::held_instances_query>()
+                .ingredient::<crate::eval::leads_to_query>()
                 .ingredient::<crate::eval::instance_values_query>()
                 .ingredient::<crate::eval::generated_processes_query>()
                 .ingredient::<crate::eval::arena_names_query>()

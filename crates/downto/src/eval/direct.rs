@@ -674,7 +674,7 @@ impl<'a> Ev<'a> {
                 return self.instance_decl(s, &k);
             }
             if key.instance.is_some() {
-                return DeclVal::Deferred(Why::Instance);
+                return DeclVal::Deferred(self.unfollowed(key));
             }
         }
         if !self.run.frames.is_empty()
@@ -1961,6 +1961,10 @@ impl<'a> Ev<'a> {
         if self.library.as_ref().is_some_and(|l| l.probing()) {
             return;
         }
+        if why == Why::Endless {
+            self.without_end(k, e);
+            return;
+        }
         if why == Why::Local && (k.instance.is_some() || self.inst.owner(k) != 0) {
             self.report(
                 Some(super::Loc::Expr(e)),
@@ -1995,6 +1999,26 @@ impl<'a> Ev<'a> {
                     "the deferred constant {} is read, but elaboration gives its full declaration \
                      no value, so what depends on it is not known (LRM 4.8)",
                     k.name
+                ),
+            ),
+            super::Severity::Warning,
+        );
+    }
+
+    /// Warn that name `e` denotes `k` of one of instances without end. What depends on `k` is not reported again.
+    #[cold]
+    pub(super) fn without_end(&mut self, k: &DeclKey, e: ExprId) {
+        let Some(why) = self.endless(k) else {
+            return;
+        };
+        self.report(
+            Some(super::Loc::Expr(e)),
+            Fault::new(
+                code::NOT_ELABORATED,
+                format!(
+                    "{} is not known: {why}, {}",
+                    k.name,
+                    super::instance::ENDLESS
                 ),
             ),
             super::Severity::Warning,

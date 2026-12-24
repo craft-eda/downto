@@ -55,8 +55,8 @@ pub(crate) use env::{
     waits_for_object,
 };
 pub(crate) use instance::{
-    Nested, elaborated_instance, instance_info_query, instance_issues, instance_values_query,
-    same_ty,
+    Nested, elaborated_instance, held_instances_query, instance_info_query, instance_issues,
+    instance_values_query, leads_to_query, same_ty,
 };
 pub(crate) use instances::{library_instance_query, library_instances_query};
 pub(crate) use packages::PackageActual;
@@ -130,6 +130,9 @@ pub enum Why {
     /// actuals that depend on the call: the instance is elaborated by each
     /// call (LRM 14.6), which evaluation does not do.
     Local,
+    /// A declaration of a package instance that leads to an instance of the
+    /// package it is declared in: the instances have no end (LRM 4.9).
+    Endless,
     /// While library packages are elaborated, a read or call that needs a
     /// part not elaborated yet, or a value an earlier statement left
     /// unknown for that reason: the declaration being elaborated is
@@ -160,6 +163,7 @@ impl Why {
             Why::File => "file",
             Why::Dangling => "dangling",
             Why::Local => "local-instance",
+            Why::Endless => "endless-instance",
             Why::External => "external",
             Why::Need => "need",
         }

@@ -80,6 +80,9 @@ pub(crate) struct InstanceInfo {
     /// declaration, each generic the body declares again with the generic
     /// of the declaration it stands for (LRM 4.10).
     pub renamed: Vec<(DeclKey, DeclKey)>,
+    /// Why the instances it is one of have no end, when they have none: it
+    /// has no shape then.
+    pub endless: Option<Arc<str>>,
 }
 
 pub(crate) fn instance_info(db: &dyn Db, project: Project, site: Container) -> Arc<InstanceInfo> {
@@ -115,6 +118,14 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     let types = ty::instance_types(db, project, site.clone());
     let of = types.of.clone()?;
     let shape = shape(db, project, site, &of)?;
+    // Instances without end have no values either.
+    let without_end = endless(db, project, site, &of);
+    if without_end.is_some() {
+        return Some(InstanceInfo {
+            endless: without_end,
+            ..InstanceInfo::default()
+        });
+    }
     let outer = match site {
         Container::Decl(k) => k.instance.as_ref().map(|i| i.container.clone()),
         Container::Unit(_) => None,
@@ -174,6 +185,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
             .as_ref()
             .map(|k| crate::ir::body_generics(db, project, k))
             .unwrap_or_default(),
+        endless: None,
     };
     // The generics of an interface package, or of an instantiation that
     // evaluation does not follow, are unknown.
@@ -306,6 +318,172 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
         });
     }
     Some(out)
+}
+
+/// What a report of [`Why::Endless`] says of the instances.
+pub(super) const ENDLESS: &str = "so the instances have no end (LRM 4.9)";
+
+/// Why the instance `site` of `of` is one of instances without end, if it
+/// is: it is declared in an instance of a package that instances of `of`
+/// lead to again, or in such an instance. The text of a package that leads
+/// to an instance of itself has no equivalent of finite size, whatever the
+/// actuals are (LRM 4.9). The outermost instance has values, those declared
+/// in it that lead back have none: following them to the first repetition
+/// would take a time exponential in the number of packages.
+fn endless(
+    db: &dyn Db,
+    project: Project,
+    site: &Container,
+    of: &Uninstantiated,
+) -> Option<Arc<str>> {
+    let Container::Decl(k) = site else {
+        return None;
+    };
+    let outer = &k.instance.as_ref()?.container;
+    if let Some(found) = &instance_info(db, project, outer.clone()).endless {
+        return Some(found.clone());
+    }
+    // A generic package is an instance declared elsewhere.
+    if matches!(decl_kind(db, k), Some(DeclKind::InterfacePackage { .. })) {
+        return None;
+    }
+    let Uninstantiated::Package(p) = of else {
+        return None;
+    };
+    let types = ty::instance_types(db, project, outer.clone());
+    let Some(Uninstantiated::Package(around)) = &types.of else {
+        return None;
+    };
+    leads_to_query(db, project, uninstantiated(p), uninstantiated(around)).map(|way| {
+        let around = package_name(db, around);
+        let ib = &k.name;
+        if way.is_empty() {
+            format!("{ib} is an instance of {around} declared in an instance of {around}").into()
+        } else {
+            format!(
+                "{ib} is declared in an instance of {around} and leads to another one by way of \
+                 {way}"
+            )
+            .into()
+        }
+    })
+}
+
+fn uninstantiated(c: &Container) -> Container {
+    match c {
+        Container::Decl(k) => Container::Decl(k.uninstantiated()),
+        Container::Unit(_) => c.clone(),
+    }
+}
+
+fn package_name(db: &dyn Db, c: &Container) -> String {
+    match c {
+        Container::Decl(k) => k.name.to_string(),
+        Container::Unit(u) => crate::resolve::unit_id(db, *u)
+            .map(|i| i.primary.to_string())
+            .unwrap_or_default(),
+    }
+}
+
+/// The names of the instances by way of which an instance of the package
+/// `from` holds one of the package `to`, the fewest; none when they are the
+/// same package.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn leads_to_query(
+    db: &dyn Db,
+    project: Project,
+    from: Container,
+    to: Container,
+) -> Option<Arc<str>> {
+    // Each package reached, with the instance that led to it and the
+    // package that declares that one.
+    let mut met: Vec<(Container, Option<(crate::base::Name, usize)>)> = vec![(from.clone(), None)];
+    let mut seen: crate::base::FastSet<Container> = std::iter::once(from).collect();
+    let mut at = 0;
+    while at < met.len() {
+        if met[at].0 == to {
+            let mut way = Vec::new();
+            let mut i = at;
+            while let Some((name, before)) = &met[i].1 {
+                way.push(name.to_string());
+                i = *before;
+            }
+            way.reverse();
+            return Some(way.join(", ").into());
+        }
+        for (name, p) in held_instances_query(db, project, met[at].0.clone()).iter() {
+            if seen.insert(p.clone()) {
+                met.push((p.clone(), Some((name.clone(), at))));
+            }
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The package instances an instance of the package `package` holds: those
+/// its declaration and its body declare, but not those of a generic package
+/// declared there, each with its uninstantiated package.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn held_instances_query(
+    db: &dyn Db,
+    project: Project,
+    package: Container,
+) -> Arc<[(crate::base::Name, Container)]> {
+    let of = Uninstantiated::Package(package.clone());
+    let Some(shape) = shape(db, project, &package, &of) else {
+        return Arc::from([]);
+    };
+    let mut out = Vec::new();
+    for arena in std::iter::once(shape.spec).chain(shape.body) {
+        let (file, ast, key) = crate::infer::split(arena);
+        let tree = match arena {
+            Arena::Unit(u) => hir::item_tree(db, u),
+            Arena::Body(b) => Arc::new(hir::body(db, b).locals.clone()),
+        };
+        if !tree
+            .decls
+            .iter()
+            .any(|d| d.kind == DeclKind::PackageInstance)
+        {
+            continue;
+        }
+        let table = table_query(db, file, ast, key);
+        let bodies = crate::resolve::package_bodies_in_query(db, project, file, ast, key);
+        let inside = |i: usize| table.key(DeclId(i as u32)).filter(|k| shape.inside(k));
+        let generic: Vec<Vec<crate::resolve::RegionSeg>> = tree
+            .decls
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| {
+                matches!(d.kind, DeclKind::Package { generic: true })
+                    || bodies.generic.contains(&DeclId(*i as u32))
+            })
+            .filter_map(|(i, _)| inside(i))
+            .map(|k| {
+                let mut p = k.region.to_vec();
+                p.push(crate::resolve::RegionSeg::Decl(
+                    k.name.clone(),
+                    k.which.clone(),
+                ));
+                p
+            })
+            .collect();
+        for (i, d) in tree.decls.iter().enumerate() {
+            if d.kind != DeclKind::PackageInstance {
+                continue;
+            }
+            let Some(k) = inside(i) else { continue };
+            if generic.iter().any(|g| k.region.starts_with(g)) {
+                continue;
+            }
+            let types = ty::instance_types(db, project, Container::Decl(k.clone()));
+            if let Some(Uninstantiated::Package(p)) = &types.of {
+                out.push((k.name.clone(), uninstantiated(p)));
+            }
+        }
+    }
+    Arc::from(out)
 }
 
 /// The evaluator of the actuals of an instantiation written in `arena`.
@@ -801,6 +979,23 @@ impl Ev<'_> {
         })
     }
 
+    /// Why the instance `key` is declared in, as the code being evaluated
+    /// names it, is one of instances without end, if it is.
+    #[cold]
+    pub(super) fn endless(&self, key: &DeclKey) -> Option<Arc<str>> {
+        let site = self.denoted(&self.map_container(&key.instance.as_ref()?.container));
+        instance_info(self.db, self.project, site).endless.clone()
+    }
+
+    /// Why the instance `key` is declared in is not followed.
+    #[cold]
+    pub(super) fn unfollowed(&self, key: &DeclKey) -> Why {
+        match self.endless(key) {
+            Some(_) => Why::Endless,
+            None => Why::Instance,
+        }
+    }
+
     /// The instance a declaration belongs to as the code being evaluated
     /// names it, with the declaration in the uninstantiated unit; None for
     /// a declaration of no instance.
@@ -842,7 +1037,16 @@ impl Ev<'_> {
                 v = self.instance_part_decl(s, &sc, body, full);
             }
         }
-        if subprogram_site(&sc.site) && unknown(&v) {
+        if subprogram_site(&sc.site)
+            && unknown(&v)
+            && !matches!(
+                v,
+                DeclVal::Deferred(Why::Endless)
+                    | DeclVal::Constant(Err(Stop::NotStatic(Why::Endless)))
+                    | DeclVal::Subtype(Err(Stop::NotStatic(Why::Endless)))
+                    | DeclVal::Object(Err(Stop::NotStatic(Why::Endless)))
+            )
+        {
             return DeclVal::Deferred(Why::Local);
         }
         v
@@ -1045,6 +1249,9 @@ impl Ev<'_> {
             fscope: s,
         };
         let Some((s, k)) = self.scoped(key) else {
+            if key.instance.is_some() && self.unfollowed(key) == Why::Endless {
+                return Err(Stop::NotStatic(Why::Endless));
+            }
             match decl_kind(self.db, key) {
                 // An instance of a subprogram runs the body of its
                 // uninstantiated subprogram, with the parameters and

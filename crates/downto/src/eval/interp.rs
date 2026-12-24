@@ -491,6 +491,12 @@ impl Ev<'_> {
 
     /// The body `found` if it is elaborated when the call at `at` runs.
     fn elaborated(&mut self, at: ExprId, key: &DeclKey, found: R<Callee>) -> R<(BodyId, Link)> {
+        if matches!(found, Err(Stop::NotStatic(Why::Endless)))
+            && self.env.is_some()
+            && self.library.as_ref().is_none_or(|l| !l.probing())
+        {
+            self.without_end(key, at);
+        }
         if matches!(found, Err(Stop::NotStatic(Why::Instance)))
             && self.env.is_some()
             && self.library.as_ref().is_none_or(|l| !l.probing())
