@@ -352,6 +352,10 @@ impl Ev<'_> {
             return c.clone();
         };
         fn walk(env: &Env, c: &Container) -> Container {
+            // An instance bound with its parts is named by its own name.
+            if matches!(env.package(c), Some(PackageActual::Elaborated(_))) {
+                return c.clone();
+            }
             let c = match c {
                 Container::Decl(k) => match &k.instance {
                     Some(j) => {
