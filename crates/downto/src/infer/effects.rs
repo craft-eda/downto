@@ -202,10 +202,18 @@ pub fn effects_query(
     let Arena::Body(id) = super::join(file, unit_ast, Some(key)) else {
         return Effects::default();
     };
-    let recursions = recursions_query(db, project, file, unit_ast);
-    let Some(peers) = recursions.get(&id) else {
+    let callees = calls(db, project, id);
+    // Where no body called calls another, there is no recursion to look for
+    // in the bodies of the unit.
+    let recurs = callees.iter().any(|&c| !calls(db, project, c).is_empty());
+    let peers = if recurs {
+        recursions_query(db, project, file, unit_ast).get(&id)
+    } else {
+        None
+    };
+    let Some(peers) = peers else {
         let mut out = own_effects(db, project, id);
-        for &callee in calls(db, project, id).iter() {
+        for &callee in callees.iter() {
             out.append(summary(db, project, callee));
         }
         return out;
