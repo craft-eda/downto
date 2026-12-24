@@ -325,11 +325,12 @@ pub(super) const ENDLESS: &str = "so the instances have no end (LRM 4.9)";
 
 /// Why the instance `site` of `of` is one of instances without end, if it
 /// is: it is declared in an instance of a package that instances of `of`
-/// lead to again, or it is declared in or named through such an instance. The text of a package that leads
-/// to an instance of itself has no equivalent of finite size, whatever the
-/// actuals are (LRM 4.9). The outermost instance has values, those declared
-/// in it that lead back have none: following them to the first repetition
-/// would take a time exponential in the number of packages.
+/// lead to again, or it is declared in or named through such an instance.
+/// The text of a package that leads to an instance of itself has no
+/// equivalent of finite size, whatever the actuals are (LRM 4.9). The
+/// outermost instance has values, those declared in it that lead back have
+/// none: following them to the first repetition would take a time
+/// exponential in the number of packages.
 fn endless(
     db: &dyn Db,
     project: Project,
@@ -400,8 +401,8 @@ fn package_name(db: &dyn Db, c: &Container) -> String {
 }
 
 /// The names of the instances by way of which an instance of the package
-/// `from` holds one of the package `to`, the fewest; none when they are the
-/// same package.
+/// `from` holds one of the package `to`, the fewest: an empty text when they
+/// are the same package, None when it holds none.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn leads_to_query(
     db: &dyn Db,

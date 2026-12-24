@@ -2005,7 +2005,8 @@ impl<'a> Ev<'a> {
         );
     }
 
-    /// Warn that name `e` denotes `k` of one of instances without end. What depends on `k` is not reported again.
+    /// Warn that name `e` denotes `k` of one of instances without end. What
+    /// depends on `k` is not reported again.
     #[cold]
     pub(super) fn without_end(&mut self, k: &DeclKey, e: ExprId) {
         let Some(why) = self.endless(k) else {
