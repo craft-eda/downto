@@ -15,7 +15,7 @@
 //! A simple name as a choice of an array aggregate is resolved by typing,
 //! which asks [`choice_issue`].
 use super::data::{Exprs, Items, exprs, items, unit_kind};
-use super::scope::{Frame, body_parent, chain, extended_unit};
+use super::scope::{Frame, chain, extended_unit};
 use super::table::{ItemDef, table};
 use super::{Arena, DeclKey, Def, Issue, NameUse, Res, ScopeId, Site};
 use crate::base::{FastMap, FastSet, Name};
@@ -25,6 +25,7 @@ use crate::hir::{
     RegionId, Resolution,
 };
 use crate::index::UnitKind;
+use std::sync::Arc;
 
 /// The default expression an expression lies in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +48,7 @@ pub(super) fn deferred_issues(
     uses: &[NameUse],
     kind: impl Fn(&Def) -> Option<DeclKind>,
 ) -> Vec<Issue> {
-    let homes = homes(db, project, arena, held);
+    let homes = Homes::of(db, project, arena, held);
     if homes.is_empty() {
         return Vec::new();
     }
@@ -60,7 +61,7 @@ pub(super) fn deferred_issues(
         };
         // A key of an instance denotes a declaration of the instance, which
         // no place of the uninstantiated package's own text names.
-        if k.instance.is_some() || !homes.contains(&k.arena) {
+        if k.instance.is_some() || !homes.may_hold(k) {
             continue;
         }
         // An entity designator of an attribute specification names the
@@ -116,7 +117,7 @@ pub(crate) fn choice_issue(
         return None;
     }
     let held = items(db, arena);
-    if !homes(db, project, arena, &held).contains(&k.arena)
+    if !Homes::of(db, project, arena, &held).may_hold(k)
         || !matches!(
             super::visible::decl_kind(db, &Def::Decl(k.clone())),
             Some(DeclKind::Constant { deferred: true })
@@ -134,31 +135,63 @@ pub(crate) fn choice_issue(
 }
 
 /// The arenas whose deferred constants a place in `arena` may name before
-/// their full declarations: the arena, the arenas around it in its design
-/// unit and, for a package body, its package, those of them that declare a
-/// deferred constant.
-fn homes(db: &dyn Db, project: Project, arena: Arena, held: &Items) -> Vec<Arena> {
-    let declares = |a: Arena| declares_deferred_query(db, a.unit().file, a);
-    let mut out = Vec::new();
-    if declares_deferred(held.tree()) {
-        out.push(arena);
-    }
-    let mut cur = arena;
-    let unit = Arena::Unit(arena.unit());
-    while cur != unit {
-        cur = body_parent(db, cur).map_or(unit, |(p, _)| p);
-        if declares(cur) {
-            out.push(cur);
+/// their full declarations, with the names of those constants: the arena,
+/// the arenas around it in its design unit and, for a package body, its
+/// package, those of them that declare a deferred constant.
+struct Homes(Vec<(Arena, Arc<[Name]>)>);
+
+impl Homes {
+    fn of(db: &dyn Db, project: Project, arena: Arena, held: &Items) -> Self {
+        let u = arena.unit();
+        let mut out: Vec<(Arena, Arc<[Name]>)> = Vec::new();
+        let mut push = |a: Arena, names: Arc<[Name]>| {
+            if !names.is_empty() {
+                out.push((a, names));
+            }
+        };
+        match arena {
+            Arena::Unit(_) => push(arena, deferred_names(held.tree())),
+            Arena::Body(b) => {
+                push(arena, deferred_names(held.tree()));
+                // The bodies around a nested subprogram body.
+                let mut parent = crate::hir::body_scope(db, b).parent;
+                while let Some(p) = parent {
+                    push(
+                        Arena::Body(p),
+                        deferred_names_query(db, u.file, Arena::Body(p)),
+                    );
+                    parent = crate::hir::body_scope(db, p).parent;
+                }
+                out.extend(
+                    unit_deferred_query(db, project, u.file, u.ast)
+                        .iter()
+                        .cloned(),
+                );
+                return Self(out);
+            }
         }
+        // A unit's own names are read above; its package's, if it is a
+        // package body, from the query.
+        out.extend(
+            unit_deferred_query(db, project, u.file, u.ast)
+                .iter()
+                .filter(|(a, _)| *a != arena)
+                .cloned(),
+        );
+        Self(out)
     }
-    let u = arena.unit();
-    if unit_kind(db, u) == Some(UnitKind::PackageBody)
-        && let Some(p) = extended_unit(db, project, u, UnitKind::PackageBody)
-        && declares(Arena::Unit(p))
-    {
-        out.push(Arena::Unit(p));
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
-    out
+
+    /// Whether `k` may denote one of those constants: it is declared in
+    /// one of the arenas and has the name of one of its constants.
+    fn may_hold(&self, k: &DeclKey) -> bool {
+        self.0
+            .iter()
+            .any(|(a, names)| *a == k.arena && names.contains(&k.name))
+    }
 }
 
 /// The defaults of interface objects of an arena, with what they allow,
@@ -396,18 +429,53 @@ fn descendants(exprs: &Exprs, root: ExprId) -> Vec<ExprId> {
     out
 }
 
-/// Whether the declarations of an item tree include a deferred constant.
-fn declares_deferred(tree: &ItemTree) -> bool {
+/// The names of the deferred constants an item tree declares.
+fn deferred_names(tree: &ItemTree) -> Arc<[Name]> {
     tree.decls
         .iter()
-        .any(|d| matches!(d.kind, DeclKind::Constant { deferred: true }))
+        .filter(|d| matches!(d.kind, DeclKind::Constant { deferred: true }))
+        .filter_map(|d| d.name.clone())
+        .collect()
 }
 
-/// Whether an arena declares a deferred constant. A query of its own, so
-/// that the check of another arena depends on this alone, not on every
-/// declaration of the arena.
-#[salsa::tracked(returns(copy))]
-pub fn declares_deferred_query(db: &dyn Db, _file: crate::db::SourceFile, arena: Arena) -> bool {
-    db.note_execution("declares_deferred");
-    declares_deferred(items(db, arena).tree())
+/// The names of the deferred constants an arena declares. A query of its
+/// own, so that the check of another arena depends on these alone, not on
+/// every declaration of the arena.
+#[salsa::tracked(returns(clone))]
+pub fn deferred_names_query(
+    db: &dyn Db,
+    _file: crate::db::SourceFile,
+    arena: Arena,
+) -> Arc<[Name]> {
+    db.note_execution("deferred_names");
+    deferred_names(items(db, arena).tree())
+}
+
+/// The deferred constants of a design unit, by the names they have, and,
+/// for a package body, those of its package, each with the arena that
+/// declares them. A query of its own, so that the check of each body of
+/// the unit reads one result, which changes only with these names.
+#[salsa::tracked(returns(clone))]
+pub fn unit_deferred_query(
+    db: &dyn Db,
+    project: Project,
+    file: crate::db::SourceFile,
+    ast: crate::index::FileAstId,
+) -> Arc<[(Arena, Arc<[Name]>)]> {
+    db.note_execution("unit_deferred");
+    let u = crate::index::UnitSource { file, ast };
+    let mut out = Vec::new();
+    let own = deferred_names_query(db, file, Arena::Unit(u));
+    if !own.is_empty() {
+        out.push((Arena::Unit(u), own));
+    }
+    if unit_kind(db, u) == Some(UnitKind::PackageBody)
+        && let Some(p) = extended_unit(db, project, u, UnitKind::PackageBody)
+    {
+        let names = deferred_names_query(db, p.file, Arena::Unit(p));
+        if !names.is_empty() {
+            out.push((Arena::Unit(p), names));
+        }
+    }
+    Arc::from(out)
 }
