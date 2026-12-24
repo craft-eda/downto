@@ -5,7 +5,7 @@
 -- and no part on the cycle waits for p3: the read of p2.d is on no cycle
 -- and keeps its value, so r3 is 9 (4.8, 14.2).
 -- The reader reads only p3.
--- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
+-- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(rtl)
 -- CHECK-NEXT:   u: work.cell(a)
 -- CHECK-NEXT:     generic g : integer = 4
