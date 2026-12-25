@@ -772,14 +772,13 @@ fn attribute_chain(head: &str, word: &str, k: usize) -> String {
 /// A chain of `'BASE`, `'SUBTYPE` or `'ELEMENT` attributes of any length,
 /// legal or not, is typed, classified and evaluated on a small stack:
 /// beyond the nesting limit of expressions typing defers it as `depth`
-/// and reports nothing for it. A debug build takes shorter chains, still far
-/// beyond that limit; the time grows with the square of their length.
+/// and reports nothing for it.
 #[test]
 fn long_attribute_chains_analyse_on_a_small_stack() {
     std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn(|| {
-            let deep = if cfg!(debug_assertions) { 7_000 } else { 20_000 };
+            let deep = 20_000;
             for (head, word) in [
                 ("s'subtype", "base"),
                 ("s", "subtype"),
