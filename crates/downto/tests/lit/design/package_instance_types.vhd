@@ -2,7 +2,7 @@
 -- equal generic maps, and so are the types of a package nested in them (DS-3,
 -- LRM 4.9, 6.2). Each is named through its instance, also where only the
 -- definition of another type of the instance names it, as an index or an
--- element.
+-- element, or as the type of a range whose bound only evaluation types (q_t).
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unit 0: work.top(rtl)
 -- CHECK:   type [[E1:[0-9]+]]: e_t = work.i1.e_t enumeration (a, b) range a to b
@@ -32,7 +32,7 @@ package gp is
   generic (size : positive);
   type e_t is (a, b);
   type a_t is array (e_t) of bit_vector(size - 1 downto 0);
-  type q_t is array (a to b) of bit;
+  type q_t is array (e_t'value("a") to b) of bit;
   type r_t is record
     kind : e_t;
     data : a_t;
