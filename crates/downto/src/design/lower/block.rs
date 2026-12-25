@@ -195,7 +195,8 @@ impl<'a> Build<'a> {
                     let found = source.table.find_at(around, name, which);
                     match found.and_then(|d| source.tree.decl(d).region) {
                         Some(r) => r,
-                        None => return broken(format!("the package {name} has no declarations")),
+                        // `new` names a package instance, which is an error.
+                        None => return Ok(Vec::new()),
                     }
                 }
                 Some(_) => return broken(format!("the package of {} has no name", key.name)),
