@@ -24,8 +24,8 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 /// What a stage does with one input set; it returns the number of
-/// diagnostics, which is 0 on both sets but for the design stage, so that a stage that silently does
-/// no work is visible.
+/// diagnostics, which is 0 on both sets but for the design stage, so that a
+/// stage that silently does no work is visible.
 #[derive(Clone, Copy)]
 enum Work {
     /// Applied to each file on its own.

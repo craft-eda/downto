@@ -2508,6 +2508,9 @@ impl<'a> Engine<'a> {
         r
     }
 
+    /// The step of [`Self::check`] by the form of `e`. It recurses once per
+    /// level of an expression, so what only one form needs is in functions
+    /// that are not inlined: each level would pay for it in its frame.
     fn check_inner(&mut self, e: ExprId, want: &Want) -> Option<Ty> {
         match self.expr(e) {
             Expr::Missing => {
@@ -2572,17 +2575,7 @@ impl<'a> Engine<'a> {
             Expr::Paren(x) => {
                 let r = self.check(x, want);
                 self.paren_others_check(x);
-                let f = self
-                    .out
-                    .facts
-                    .get(x.0 as usize)
-                    .cloned()
-                    .unwrap_or_default();
-                let f = match f {
-                    Fact::Typed(t) => Fact::typed(t.ty, t.universal, Via::Value),
-                    other => other,
-                };
-                self.set_fact(e, f);
+                self.paren_fact(e, x);
                 r
             }
             Expr::Unary { op, operand } => {
@@ -2598,6 +2591,19 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Give `e` the fact of the operand `x` it has in parentheses. A frame of
+    /// its own: a fact is large, and `check_inner` recurses once per level of
+    /// an expression.
+    #[inline(never)]
+    fn paren_fact(&mut self, e: ExprId, x: ExprId) {
+        let f = self.out.facts.get(x.0 as usize).cloned();
+        let f = match f.unwrap_or_default() {
+            Fact::Typed(t) => Fact::typed(t.ty, t.universal, Via::Value),
+            other => other,
+        };
+        self.set_fact(e, f);
+    }
+
     /// A value of a single known type.
     fn leaf(&mut self, e: ExprId, t: Ty, want: &Want) -> Option<Ty> {
         if self.fits(&t, want) {
@@ -2609,6 +2615,7 @@ impl<'a> Engine<'a> {
         }
     }
 
+    #[inline(never)]
     fn literal(&mut self, e: ExprId, l: &Literal, want: &Want) -> Option<Ty> {
         match l {
             Literal::Integer(_) => self.leaf(e, Ty::UniversalInteger, want),
@@ -2802,6 +2809,7 @@ impl<'a> Engine<'a> {
         }
     }
 
+    #[inline(never)]
     fn allocator(&mut self, e: ExprId, x: ExprId, want: &Want) -> Option<Ty> {
         let designated = match self.expr(x) {
             Expr::Qualified { mark, .. } => {
@@ -3479,6 +3487,7 @@ pub(crate) fn constraint_exprs(c: &crate::hir::Constraint, out: &mut Vec<ExprId>
 impl Engine<'_> {
     /// Move the typing of the indices and the constraint of external name
     /// `e` to [`Inferred::external_facts`].
+    #[inline(never)]
     fn keep_external_facts(&mut self, e: ExprId) {
         let Expr::External { subtype, path, .. } = self.expr(e) else {
             return;
