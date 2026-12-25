@@ -84,6 +84,16 @@ enum Until {
     Progress { at: Progress, waits: bool },
 }
 
+/// Whether `issue` says why a read or call while library packages are
+/// elaborated has no value.
+pub(crate) fn left_unknown(issue: &Issue) -> bool {
+    use super::ops::code;
+    matches!(
+        issue.code,
+        code::DEFERRED_EARLY | code::EARLY | code::NOT_ELABORATED | strict::EARLY_READ
+    )
+}
+
 /// How far the elaboration of the library parts is.
 type Progress = (usize, usize, Option<UnitSource>);
 
@@ -109,9 +119,7 @@ impl Instances {
         let cycle = |i: &Issue| {
             matches!(
                 i.code,
-                super::ops::code::DEFERRED_EARLY
-                    | super::ops::code::EARLY
-                    | strict::EARLY_READ
+                super::ops::code::DEFERRED_EARLY | super::ops::code::EARLY | strict::EARLY_READ
             )
         };
         if found.iter().any(|(_, i)| cycle(i)) {
@@ -209,16 +217,8 @@ impl Instances {
                 let arena = arena_of(&sites[i]);
                 let mut unknown = self.unknown.borrow_mut();
                 for x in issues.iter() {
-                    use super::ops::code;
                     let x = (arena, x.clone());
-                    if matches!(
-                        x.1.code,
-                        code::DEFERRED_EARLY
-                            | code::EARLY
-                            | code::NOT_ELABORATED
-                            | strict::EARLY_READ
-                    ) && !unknown.contains(&x)
-                    {
+                    if left_unknown(&x.1) && !unknown.contains(&x) {
                         unknown.push(x);
                     }
                 }

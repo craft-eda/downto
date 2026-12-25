@@ -711,6 +711,12 @@ impl<'a> Ev<'a> {
 
     #[cold]
     fn early_declaration(&mut self, k: &DeclKey, e: ExprId) {
+        // The text leaves the result of an early read of a deferred constant
+        // undefined and asks for the value of any other object (LRM 4.8).
+        let deferred = matches!(
+            ty::decl_kind(self.db, k),
+            Some(DeclKind::Constant { deferred: true })
+        );
         let instance = k.instance.as_ref().and_then(|i| instance_name(self.db, i));
         let message = if let Some(instance) = instance {
             format!(
@@ -735,10 +741,15 @@ impl<'a> Ev<'a> {
                 k.name
             )
         };
+        let (code, severity) = if deferred {
+            (code::DEFERRED_EARLY, super::Severity::Warning)
+        } else {
+            (crate::base::strict::EARLY_READ, super::Severity::Error)
+        };
         self.report(
             Some(super::Loc::Expr(e)),
-            Fault::new(crate::base::strict::EARLY_READ, message),
-            super::Severity::Error,
+            Fault::new(code, message),
+            severity,
         );
     }
 
@@ -1059,6 +1070,11 @@ impl<'a> Ev<'a> {
                 if object {
                     // An alias of a signal or variable is no constant.
                     match self.alias_value(*subtype, *target) {
+                        // The generic map of an instance gives an alias of a
+                        // constant its value.
+                        Err(Stop::NotStatic(Why::Generic)) if self.constant_root(*target) => {
+                            DeclVal::Constant(Err(Stop::NotStatic(Why::Generic)))
+                        }
                         Err(Stop::NotStatic(Why::Object | Why::Generic | Why::Subprogram)) => {
                             DeclVal::None
                         }
@@ -1953,12 +1969,6 @@ impl<'a> Ev<'a> {
             super::env::NeedKind::Deferred,
             super::env::Target::Decl(full.clone()),
         ) {
-            // An instance elaborated for a declaration of the body reads it.
-            super::env::Access::Free
-                if self.root_arena().unit() != part && library.unfinished(part, &full) =>
-            {
-                library.reports.set(library.reports.get() + 1);
-            }
             super::env::Access::Free => return None,
             super::env::Access::Need => {
                 self.lack();
@@ -3098,7 +3108,6 @@ impl<'a> Ev<'a> {
             self.fact(p).map(|t| &t.via),
             Some(Via::Element(_) | Via::Index | Via::Slice)
         ) {
-            self.constant_class(p);
             return self
                 .object_sub(p, true)?
                 .ok_or(Stop::NotStatic(Why::Attribute));
@@ -3129,23 +3138,6 @@ impl<'a> Ev<'a> {
                 .object_sub(p, true)?
                 .ok_or(Stop::NotStatic(Why::Attribute)),
             _ => Err(Stop::NotStatic(Why::Attribute)),
-        }
-    }
-
-    /// Note the class of the constant that `p` is a part of: what depends on
-    /// a globally static one is globally static (LRM 9.4.3).
-    fn constant_class(&mut self, p: ExprId) {
-        let mut at = p;
-        while let Some(Via::Element(_) | Via::Index | Via::Slice) = self.fact(at).map(|t| &t.via) {
-            at = match self.expr(at) {
-                Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } => prefix,
-                _ => return,
-            };
-        }
-        if let Some(k) = self.decl_of(at)
-            && let DeclVal::Constant(Ok(c)) = self.decl_val(&k)
-        {
-            self.global |= c.global;
         }
     }
 

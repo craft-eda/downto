@@ -150,7 +150,7 @@ impl ElabPackage {
     /// Whether a declaration of it, or of a package that belongs to it, has no
     /// value.
     pub(super) fn lacks_values(&self) -> bool {
-        let of = |v: &ArenaValues| v.decls.iter().any(super::deferred);
+        let of = |v: &ArenaValues| v.decls.iter().any(super::instance::lacking);
         of(&self.spec)
             || self.body.as_deref().is_some_and(of)
             || self.parts.iter().any(|(_, p)| p.lacks_values())
@@ -631,8 +631,7 @@ impl Ev<'_> {
         }) {
             return info.shape.is_some();
         }
-        let left = super::held::instance_left(self.db, self.project, site);
-        left.values || left.packages && env.is_some_and(|e| e.has_packages())
+        super::held::instance_left(self.db, self.project, site).values
     }
 
     /// The package instance declared as `site` in the arena being

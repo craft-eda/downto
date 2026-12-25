@@ -54,6 +54,8 @@ mod header;
 mod process;
 mod show;
 
+#[cfg(test)]
+pub(crate) use block::ChildKind;
 pub use block::elab_block_query;
 pub(crate) use block::{Generic, Header};
 pub use config::configuration_rejected_query;

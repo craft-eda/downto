@@ -11,8 +11,11 @@
 -- CHECK-NEXT:   constant sc : ?
 -- CHECK-NEXT: t.vhd:258..264: warning[DT0917]: a is read before its declaration, in package p1, is elaborated: the elaboration of that package waits, before it reaches the declaration, for the part that reads it, so the parts wait for each other and the read has no value (LRM 14.2, 14.4.1, 14.4.2.1) (in package @work.p1)
 -- CHECK-NEXT: t.vhd:184..193: note: reported here
--- CHECK-NEXT: t.vhd:560..566: warning[DT0468]: the deferred constant d is read before its full declaration, in the body of package p2, is elaborated: the elaboration of that body waits, before it reaches the full declaration, for the part that reads it, so the parts wait for each other, the result is not defined and the read has no value (LRM 4.8, 14.2) (in package @work.p2)
+-- CHECK-NEXT: t.vhd:560..566: warning[DT0470]: the deferred constant d is read, but elaboration gives its full declaration no value, so what depends on it is not known (LRM 4.8) (in package @work.j)
 -- CHECK-NEXT: t.vhd:515..524: note: reported here
+-- CHECK-NEXT: t.vhd:560..566: warning[DT0470]: the deferred constant d is read, but elaboration gives its full declaration no value, so what depends on it is not known (LRM 4.8) (in package @work.p2)
+-- CHECK-NEXT: t.vhd:515..524: note: reported here
+-- CHECK-NEXT: t.vhd:852..861: warning[DT0470]: the deferred constant d is read, but elaboration gives its full declaration no value, so what depends on it is not known (LRM 4.8) (in instance :top)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p0 is

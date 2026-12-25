@@ -35,9 +35,6 @@ pub(crate) const MAX_ELABORATED: usize = 1 << 16;
 pub(crate) struct Left {
     /// Whether a generic or a declaration waits for a value.
     pub(super) values: bool,
-    /// Whether one it holds has a generic package, whose actual the
-    /// environment may elaborate.
-    pub(super) packages: bool,
     /// Whether it holds more instances than elaboration follows: only its own
     /// declarations are elaborated then.
     pub(super) many: bool,
@@ -148,7 +145,6 @@ fn walk(db: &dyn Db, project: Project, root: &Container) -> Held {
             let info = instance_info(db, project, site.clone());
             out.issues
                 .extend(info.issues.iter().map(|i| (arena, i.clone())));
-            out.nodes[at].left.packages |= !info.packages.is_empty();
             let new = out.nodes.len();
             let node = match &info.shape {
                 Some(s) => *known.entry(identity(&info, s, &sites)).or_insert(new),
@@ -190,7 +186,6 @@ fn walk(db: &dyn Db, project: Project, root: &Container) -> Held {
         for &h in &holders[i] {
             let n = &mut out.nodes[h];
             n.left.values |= left.values;
-            n.left.packages |= left.packages;
             n.count = n.count.saturating_add(count);
             open[h] -= 1;
             if open[h] == 0 {
@@ -279,7 +274,6 @@ fn own_left(db: &dyn Db, project: Project, site: &Container, info: &InstanceInfo
         });
     Left {
         values,
-        packages: false,
         many: false,
     }
 }

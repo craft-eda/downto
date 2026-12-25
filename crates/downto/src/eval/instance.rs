@@ -115,9 +115,16 @@ fn info_cycle(
     db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
-    _site: Container,
+    site: Container,
 ) -> Arc<InstanceInfo> {
-    db.note_execution("instance info cycle");
+    // Packages can wait for each other through the bodies of functions, and
+    // the elaboration of the libraries then gives the values. No other
+    // instance leads back to itself.
+    db.note_execution(if super::packages::library_level(db, &site) {
+        "library instance on a cycle"
+    } else {
+        "instance info cycle"
+    });
     Arc::new(InstanceInfo {
         recursive: true,
         ..InstanceInfo::default()
@@ -155,8 +162,8 @@ fn unknown_generics(
         .iter()
         .filter_map(|f| {
             let v = match f.kind {
-                DeclKind::InterfaceType => DeclVal::Subtype(Err(unknown.clone())),
-                _ => DeclVal::Constant(Err(unknown.clone())),
+                DeclKind::InterfaceType => DeclVal::Subtype(Err(unknown)),
+                _ => DeclVal::Constant(Err(unknown)),
             };
             Some((table.find(&f.key)?, v))
         })
@@ -745,6 +752,12 @@ fn unknown(v: &DeclVal) -> bool {
     )
 }
 
+/// Whether the value `v` of a declaration is missing, other than that of a
+/// deferred constant, which its full declaration gives (LRM 4.8).
+pub(super) fn lacking(v: &DeclVal) -> bool {
+    unknown(v) && !matches!(v, DeclVal::Deferred(Why::DeferredConstant))
+}
+
 /// The evaluated declarations of `arena`, an arena of the uninstantiated
 /// package or subprogram of the instance `site`, in that instance.
 pub(crate) fn instance_values(
@@ -1286,6 +1299,10 @@ impl Ev<'_> {
             if let Some((body, full)) = super::deferred_full_query(self.db, self.project, k.clone())
             {
                 v = self.instance_part_decl(s, &sc, body, full);
+                // Reported as a deferred constant without a value.
+                if self.early.take().is_some() {
+                    v = DeclVal::Deferred(Why::Parts);
+                }
             }
         }
         if subprogram_site(&sc.site)
@@ -1312,8 +1329,11 @@ impl Ev<'_> {
         let values = match sc.elab.as_ref().and_then(|p| p.values(arena)) {
             Some(values) => {
                 // One of the instances that wait for each other, or the one
-                // being elaborated, read by an actual of its own.
-                if values.decls.get(d.0 as usize).is_some_and(unknown)
+                // being elaborated, read by an actual of its own. What its
+                // own declarations read of it lacks a value for a reason
+                // reported where that is lost.
+                if (self.inst.root != s || self.inst.cur != s)
+                    && values.decls.get(d.0 as usize).is_some_and(lacking)
                     && let Some(table) = self.env.as_ref().and_then(|e| e.instances())
                     && (table.waits_with(&sc.site) || table.elaborates(&sc.site))
                 {
@@ -1342,8 +1362,9 @@ impl Ev<'_> {
                 // The body of the instance being elaborated comes after its
                 // declaration (LRM 14.4.2.9).
                 if s == self.inst.root
+                    && sc.shape().is_none_or(|x| x.spec != arena)
                     && self.env.is_some()
-                    && values.decls.get(d.0 as usize).is_none_or(unknown)
+                    && values.decls.get(d.0 as usize).is_none_or(lacking)
                 {
                     return self.early_part(sc, arena, d);
                 }

@@ -159,9 +159,13 @@ impl Seen<'_> {
             if !self.is_interface_package(k) || !seen.insert(k.clone()) {
                 break;
             }
-            if let Some(i) = &k.instance {
+            if k.instance.is_some() {
+                // The instance it is selected from is seen through the same
+                // one, and can be the actual of an interface package.
+                let mut k = k.clone();
+                self.key(&mut k, through);
                 let bare = Container::Decl(k.uninstantiated());
-                return self.container(&bare, Some((i, k)));
+                return self.container(&bare, k.instance.as_ref().map(|i| (i, &k)));
             }
             // The generic map is that of the instance, or stands in the
             // header of the package itself (LRM 4.7).

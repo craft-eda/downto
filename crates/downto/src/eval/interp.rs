@@ -1782,7 +1782,7 @@ impl Ev<'_> {
 
     /// Whether the object a name denotes is a constant: a constant, a
     /// constant parameter or a loop parameter, of this body or outside.
-    fn constant_root(&mut self, mut e: ExprId) -> bool {
+    pub(super) fn constant_root(&mut self, mut e: ExprId) -> bool {
         loop {
             match self.expr(e) {
                 Expr::Apply { prefix, .. } => e = prefix,
@@ -1805,7 +1805,14 @@ impl Ev<'_> {
                             }
                         ) && self.slot_is_constant(p);
                     }
-                    return matches!(self.decl_val(&k), DeclVal::Constant(_));
+                    return matches!(self.decl_val(&k), DeclVal::Constant(_))
+                        || matches!(
+                            crate::ty::decl_kind(self.db, &k),
+                            Some(DeclKind::InterfaceObject {
+                                class: hir::ObjectClass::Constant,
+                                ..
+                            })
+                        );
                 }
                 _ => return false,
             }

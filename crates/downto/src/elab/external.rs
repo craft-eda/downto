@@ -3353,6 +3353,12 @@ impl<'a> LibraryPart<'a> {
                 found
                     .into_iter()
                     .filter(|i| !statics.issues.contains(i))
+                    // Nothing elaborates a generic package itself: what it reads
+                    // too early is reported for its instances.
+                    .filter(|i| {
+                        !crate::eval::left_unknown(i)
+                            || !crate::resolve::uninstantiated_unit(db, unit)
+                    })
                     .map(|i| ElabIssue::of(arena, i)),
             );
             // An instance has the values of a generic package, not the package.
