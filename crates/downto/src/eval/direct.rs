@@ -214,6 +214,14 @@ pub(crate) struct ArenaNames {
 }
 
 impl ArenaNames {
+    /// The declaration the name `e` denotes.
+    pub(super) fn decl(&self, e: ExprId) -> Option<&DeclKey> {
+        match self.res.get(&e)? {
+            Res::Def(Def::Decl(k)) => Some(k),
+            _ => None,
+        }
+    }
+
     /// The declarations the expressions of the arena name.
     pub(super) fn decls(&self) -> impl Iterator<Item = &DeclKey> {
         self.res.values().filter_map(|r| match r {

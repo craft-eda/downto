@@ -23,16 +23,25 @@ use crate::index::{Expect, FileAstId, UnitKind, UnitLookup, UnitSource, file_uni
 use std::sync::Arc;
 
 /// A package instantiation in a library package or its body: where its
-/// declaration stands and the uninstantiated library package it names,
-/// itself or through aliases.
+/// declaration stands and the package it names, itself or through aliases.
 struct Instantiation {
     arena: Arena,
     decl: DeclId,
-    of: UnitSource,
+    of: Container,
+}
+
+impl Instantiation {
+    /// The uninstantiated library package it names, if it names one.
+    fn library(&self, db: &dyn Db) -> Option<UnitSource> {
+        match self.of {
+            Container::Unit(u) if uninstantiated_unit(db, u) => Some(u),
+            _ => None,
+        }
+    }
 }
 
 /// The package instantiations in `unit` and its bodies, nested ones
-/// included, that name an uninstantiated library package.
+/// included.
 fn instantiations(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<Instantiation> {
     let mut out = Vec::new();
     let arenas =
@@ -51,9 +60,8 @@ fn instantiations(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<Instan
                 continue;
             };
             let at = Frame::new(arena, region, pos);
-            if let Some(Container::Unit(of)) =
+            if let Some(of) =
                 resolve_path(db, project, at, &path).and_then(|def| container_of(db, project, &def))
-                && uninstantiated_unit(db, of)
             {
                 out.push(Instantiation { arena, decl: d, of });
             }
@@ -90,11 +98,76 @@ pub fn instantiated_packages_query(
     let mut out: Vec<UnitSource> = std::iter::once(unit)
         .chain(body)
         .flat_map(|u| instantiations(db, project, u))
-        .map(|i| i.of)
+        .filter_map(|i| i.library(db))
         .collect();
     out.sort_by_key(|u| (u.file.id(db), u.ast));
     out.dedup();
     Arc::from(out)
+}
+
+/// The library packages of the host that hold instances of packages
+/// declared in each other, each with the number of its cycle. Two that are
+/// not on one cycle never lead from an instance of a package of the one
+/// back to it by way of the other, whatever packages are declared in them.
+/// Asked for once an instance is seen through another.
+#[salsa::tracked(returns(clone))]
+pub fn holding_cycles_query(db: &dyn Db, project: Project) -> Arc<FastMap<UnitSource, u32>> {
+    db.note_execution("holding cycles");
+    let mut at: FastMap<(crate::base::Name, crate::base::Name), usize> = FastMap::default();
+    let mut nodes: Vec<Vec<UnitSource>> = Vec::new();
+    for &file in project.files(db).iter() {
+        if matches!(file.origin(db), Origin::Bundled(_)) {
+            continue;
+        }
+        for s in file_units(db, file).units() {
+            if !matches!(s.kind, UnitKind::Package | UnitKind::PackageBody) {
+                continue;
+            }
+            let unit = UnitSource { file, ast: s.ast };
+            let Some(id) = unit_id(db, unit) else {
+                continue;
+            };
+            // A package and its body are one node.
+            let n = *at.entry((id.library, id.primary)).or_insert_with(|| {
+                nodes.push(Vec::new());
+                nodes.len() - 1
+            });
+            nodes[n].push(unit);
+        }
+    }
+    let node_of: FastMap<UnitSource, usize> = nodes
+        .iter()
+        .enumerate()
+        .flat_map(|(n, us)| us.iter().map(move |&u| (u, n)))
+        .collect();
+    let edges: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|us| {
+            let mut out: Vec<usize> = us
+                .iter()
+                .flat_map(|&u| instantiations(db, project, u))
+                .filter_map(|i| {
+                    let u = match &i.of {
+                        Container::Unit(u) => *u,
+                        Container::Decl(k) => k.arena.unit(),
+                    };
+                    node_of.get(&u).copied()
+                })
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        })
+        .collect();
+    let mut out = FastMap::default();
+    for (i, cycle) in components(&edges).into_iter().enumerate() {
+        if cycle.len() > 1 {
+            for n in cycle {
+                out.extend(nodes[n].iter().map(|&u| (u, i as u32)));
+            }
+        }
+    }
+    Arc::new(out)
 }
 
 /// The uninstantiated library packages of the host whose instances hold
@@ -156,10 +229,8 @@ pub(super) fn endless_instances(db: &dyn Db, project: Project, unit: UnitSource)
     for i in instantiations(db, project, unit) {
         // A package inside itself is reported in both modes, and
         // declarations that name each other are DT0211 already.
-        if i.of == p
-            || cycles.get(&i.of) != Some(cycle)
-            || super::cycles::mutual(db, project, p, i.of)
-        {
+        let Some(of) = i.library(db) else { continue };
+        if of == p || cycles.get(&of) != Some(cycle) || super::cycles::mutual(db, project, p, of) {
             continue;
         }
         let held = exprs(db, i.arena);
@@ -170,7 +241,7 @@ pub(super) fn endless_instances(db: &dyn Db, project: Project, unit: UnitSource)
         else {
             continue;
         };
-        let (outer, inner) = (what(db, &Def::Unit(p)), what(db, &Def::Unit(i.of)));
+        let (outer, inner) = (what(db, &Def::Unit(p)), what(db, &Def::Unit(of)));
         out.push(Issue {
             code: crate::base::strict::MUTUAL_INSTANCES,
             site: Site::Expr(i.arena, *name),

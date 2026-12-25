@@ -260,7 +260,7 @@ pub struct ArenaValues {
 
 /// Evaluate the declarations of an arena.
 pub fn arena_values(db: &dyn Db, project: Project, arena: Arena) -> Arc<ArenaValues> {
-    order::before(db, project, arena);
+    order::before(db, project, || order::Step::Arena(arena));
     let (file, ast, key) = crate::infer::split(arena);
     arena_values_query(db, project, file, ast, key)
 }
@@ -275,7 +275,7 @@ pub fn arena_values_query(
 ) -> Arc<ArenaValues> {
     db.note_execution("arena_values");
     let arena = join(file, unit_ast, key);
-    let _active = order::Active::enter(arena);
+    let _active = order::Active::enter(order::Step::Arena(arena));
     let mut ev = Ev::lazy(db, project, arena);
     let decls: Vec<DeclVal> = (0..ev.decl_count())
         .map(|i| ev.own_decl(DeclId(i as u32)))
@@ -301,7 +301,7 @@ pub fn arena_values_query(
         issues = of_generic_packages(db, project, arena, issues);
     }
     issues.extend(limits::typing_limits(db, project, arena));
-    order::evaluated(db, arena);
+    order::evaluated(db, order::Step::Arena(arena));
     Arc::new(ArenaValues {
         decls,
         global_subtypes: std::mem::take(&mut ev.global_subtypes),

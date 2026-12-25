@@ -1,4 +1,5 @@
-//! The order in which arenas are evaluated when their evaluations nest.
+//! The order in which arenas and package instances are evaluated when their
+//! evaluations nest.
 //!
 //! Evaluating the declarations of an arena reads the values of other
 //! arenas, and a function call it interprets may read those of the arena
@@ -12,15 +13,33 @@
 //! Arenas on a cycle of such reads, or that can reach an arena being
 //! evaluated or the arena prepared, keep the order of the reads, so that
 //! what they read on the cycle is what it was.
+//!
+//! The evaluation of an instance of a generic package counts as one too: that
+//! of its generics, whose actuals may name constants of other instances, and
+//! that of its declarations, which may read the instances declared in its
+//! package, each seen through it (LRM 4.9).
 
 use std::cell::RefCell;
 
 use crate::base::{FastMap, FastSet};
 use crate::db::{Db, Project};
-use crate::hir::BodyId;
-use crate::resolve::Arena;
+use crate::hir::{self, Actual as HirActual, BodyId, DeclData, DeclId, DeclKind, ExprId};
+use crate::resolve::{Arena, Container, DeclKey, Instance};
+use crate::ty::{self, Uninstantiated};
+use std::sync::Arc;
 
-/// How many arena evaluations deep the next one is prepared first.
+/// What is evaluated as a whole.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Step {
+    /// The declarations of an arena.
+    Arena(Arena),
+    /// The generics of an instance.
+    Info(Container),
+    /// The declarations of an instance in an arena of its package.
+    Values(Container, Arena),
+}
+
+/// How many evaluations deep the next one is prepared first.
 const DEEP: usize = 8;
 
 thread_local! {
@@ -29,19 +48,19 @@ thread_local! {
 
 #[derive(Default)]
 struct State {
-    /// The database and revision `seen` holds arenas for.
+    /// The database and revision `seen` holds steps for.
     tag: (u64, Option<salsa::Revision>),
-    /// Arenas evaluated, or walked by a preparation, in that revision.
-    seen: FastSet<Arena>,
-    /// The arenas being evaluated on this thread, outermost first.
-    active: Vec<Arena>,
+    /// The steps evaluated, or walked by a preparation, in that revision.
+    seen: FastSet<Step>,
+    /// The steps being evaluated on this thread, outermost first.
+    active: Vec<Step>,
 }
 
 fn tag(db: &dyn Db) -> (u64, Option<salsa::Revision>) {
     (db.identity(), Some(salsa::plumbing::current_revision(db)))
 }
 
-fn with<T>(db: &dyn Db, f: impl FnOnce(&mut FastSet<Arena>, &[Arena]) -> T) -> T {
+fn with<T>(db: &dyn Db, f: impl FnOnce(&mut FastSet<Step>, &[Step]) -> T) -> T {
     let t = tag(db);
     STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -54,12 +73,12 @@ fn with<T>(db: &dyn Db, f: impl FnOnce(&mut FastSet<Arena>, &[Arena]) -> T) -> T
     })
 }
 
-/// Marks an arena as being evaluated until dropped.
+/// Marks a step as being evaluated until dropped.
 pub(super) struct Active;
 
 impl Active {
-    pub(super) fn enter(arena: Arena) -> Self {
-        STATE.with(|s| s.borrow_mut().active.push(arena));
+    pub(super) fn enter(step: Step) -> Self {
+        STATE.with(|s| s.borrow_mut().active.push(step));
         Active
     }
 }
@@ -72,26 +91,29 @@ impl Drop for Active {
     }
 }
 
-/// Note that `arena` is evaluated in this revision.
-pub(super) fn evaluated(db: &dyn Db, arena: Arena) {
+/// Note that `step` is evaluated in this revision.
+pub(super) fn evaluated(db: &dyn Db, step: Step) {
     with(db, |seen, _| {
-        seen.insert(arena);
+        seen.insert(step);
     });
 }
 
-/// Before `arena` is evaluated: when evaluations nest deep already and the
-/// arena is not evaluated yet, evaluate first the arenas it can read.
-pub(super) fn before(db: &dyn Db, project: Project, arena: Arena) {
-    let deep = STATE.with(|s| s.borrow().active.len() >= DEEP);
-    if deep && !with(db, |seen, _| seen.contains(&arena)) {
-        prepare(db, project, arena);
+/// Before `step` is evaluated: when evaluations nest deep already and it is
+/// not evaluated yet, evaluate first what it can read.
+pub(super) fn before(db: &dyn Db, project: Project, step: impl FnOnce() -> Step) {
+    if STATE.with(|s| s.borrow().active.len() < DEEP) {
+        return;
+    }
+    let step = step();
+    if !with(db, |seen, _| seen.contains(&step)) {
+        prepare(db, project, step);
     }
 }
 
 /// Whether an arena is evaluated as a whole: a subprogram body is only
 /// interpreted, by calls.
-fn evaluated_whole(arena: Arena) -> bool {
-    !matches!(arena, Arena::Body(BodyId::Subprogram(..)))
+fn evaluated_whole(step: &Step) -> bool {
+    !matches!(step, Step::Arena(Arena::Body(BodyId::Subprogram(..))))
 }
 
 fn bundled(db: &dyn Db, arena: Arena) -> bool {
@@ -99,48 +121,326 @@ fn bundled(db: &dyn Db, arena: Arena) -> bool {
     matches!(file.origin(db), crate::db::Origin::Bundled(_))
 }
 
-/// The arenas evaluating `arena`, or interpreting a call of a subprogram
-/// whose body it is, can read: those of the declarations its names denote,
-/// the package bodies with the full declarations of deferred constants it
-/// names (LRM 4.8), and the bodies of the subprograms it names.
-fn reads(db: &dyn Db, project: Project, arena: Arena) -> Vec<Arena> {
+/// What evaluating `step` can read.
+fn reads(db: &dyn Db, project: Project, step: &Step) -> Vec<Step> {
     db.note_steps("eval arena order read", 1);
-    let (file, ast, key) = crate::infer::split(arena);
-    let names = super::arena_names_query(db, project, file, ast, key);
-    let mut out: Vec<Arena> = Vec::new();
-    let mut keys: FastSet<&crate::resolve::DeclKey> = FastSet::default();
-    for k in names.decls() {
-        if k.instance.is_some() || !keys.insert(k) {
-            continue;
+    let mut r = Reads {
+        db,
+        project,
+        out: Vec::new(),
+        keys: FastSet::default(),
+    };
+    match step {
+        Step::Arena(a) => r.arena(*a),
+        Step::Info(c) => {
+            r.info(c);
         }
-        let p = &k.which.profile;
-        if p.starts_with("function(") || p.starts_with("procedure(") {
-            if let Some(b) = crate::ir::subprogram_body_query(db, project, k.clone()) {
-                out.push(Arena::Body(b));
-            }
-            continue;
-        }
-        if k.arena == arena {
-            continue;
-        }
-        out.push(k.arena);
-        if let Some((body, _)) = super::deferred_full_query(db, project, k.clone()) {
-            out.push(body);
+        Step::Values(c, a) => {
+            r.values(c, *a);
         }
     }
     let mut once = FastSet::default();
-    out.retain(|&a| a != arena && once.insert(a) && !bundled(db, a));
-    out
+    r.out.retain(|x| {
+        let arena = match x {
+            Step::Arena(a) | Step::Values(_, a) => Some(*a),
+            Step::Info(_) => None,
+        };
+        x != step && once.insert(x.clone()) && arena.is_none_or(|a| !bundled(db, a))
+    });
+    r.out
 }
 
-/// Evaluate the arenas `root` can read, transitively, that are not on a
-/// cycle with `root` or an arena being evaluated, deepest first. The
+struct Reads<'a> {
+    db: &'a dyn Db,
+    project: Project,
+    out: Vec<Step>,
+    keys: FastSet<DeclKey>,
+}
+
+impl Reads<'_> {
+    /// The arenas of the declarations the names of `arena` denote, the
+    /// package bodies with the full declarations of deferred constants it
+    /// names (LRM 4.8), the bodies of the subprograms it names, and the
+    /// instances whose declarations it names. What an uninstantiated
+    /// package reads of an instance declared in it waits for its generics.
+    fn arena(&mut self, arena: Arena) {
+        let (file, ast, key) = crate::infer::split(arena);
+        let names = super::arena_names_query(self.db, self.project, file, ast, key);
+        let uninstantiated = matches!(arena, Arena::Unit(u)
+            if super::packages::generic_unit(self.db, self.project, u));
+        for k in names.decls() {
+            let Some(i) = &k.instance else {
+                self.plain(k, arena);
+                continue;
+            };
+            let waits = uninstantiated
+                && matches!(&i.container, Container::Decl(q)
+                    if q.instance.is_none() && q.arena == arena);
+            if !waits {
+                self.instance(&i.container);
+            }
+        }
+    }
+
+    /// What naming `k`, seen through no instance, in `arena` reads.
+    fn plain(&mut self, k: &DeclKey, arena: Arena) {
+        if !self.keys.insert(k.clone()) {
+            return;
+        }
+        let p = &k.which.profile;
+        if p.starts_with("function(") || p.starts_with("procedure(") {
+            if let Some(b) = crate::ir::subprogram_body_query(self.db, self.project, k.clone()) {
+                self.out.push(Step::Arena(Arena::Body(b)));
+            }
+            return;
+        }
+        if k.arena == arena {
+            return;
+        }
+        self.out.push(Step::Arena(k.arena));
+        if let Some((body, _)) = super::deferred_full_query(self.db, self.project, k.clone()) {
+            self.out.push(Step::Arena(body));
+        }
+    }
+
+    /// The declarations of the instance `c`, where it is known.
+    fn instance(&mut self, c: &Container) {
+        if let Container::Decl(k) = c
+            && !matches!(ty::decl_kind(self.db, k), Some(DeclKind::PackageInstance))
+        {
+            return;
+        }
+        if let Some(s) = self.shape(c) {
+            self.out.push(Step::Values(c.clone(), s.spec));
+        }
+    }
+
+    fn shape(&self, c: &Container) -> Option<ty::Shape> {
+        let types = ty::instance_types(self.db, self.project, c.clone());
+        ty::shape(self.db, self.project, c, types.of.as_ref()?)
+    }
+
+    /// The generics of the instance `c`: the names in its generic map, and
+    /// in the declarations of its arena they read, which are evaluated
+    /// with them.
+    fn info(&mut self, c: &Container) -> Option<()> {
+        let types = ty::instance_types(self.db, self.project, c.clone());
+        if let Some(Uninstantiated::Package(Container::Decl(p)) | Uninstantiated::Subprogram(p)) =
+            &types.of
+            && let Some(i) = &p.instance
+        {
+            self.out.push(Step::Info(i.container.clone()));
+        }
+        let outer = match c {
+            Container::Decl(k) => k.instance.as_ref().map(|i| i.container.clone()),
+            Container::Unit(_) => None,
+        };
+        if let Some(o) = &outer {
+            self.out.push(Step::Info(o.clone()));
+        }
+        let (arena, _, map) = ty::generic_map(self.db, c)?;
+        let roots = map
+            .iter()
+            .filter_map(|a| match a.actual {
+                HirActual::Expr(x) => Some(x),
+                _ => None,
+            })
+            .collect();
+        self.trees(arena, roots, outer.as_ref(), true)
+    }
+
+    /// The declarations of `arena`, the declaration or the body of the
+    /// package of the instance `c`.
+    fn values(&mut self, c: &Container, arena: Arena) -> Option<()> {
+        self.out.push(Step::Info(c.clone()));
+        let shape = self.shape(c)?;
+        let library = shape.prefix.is_empty() && shape.subprogram.is_none();
+        if library {
+            // Its declarations that wait for no generic keep the values the
+            // arena has.
+            self.out.push(Step::Arena(arena));
+        }
+        let (file, ast, key) = crate::infer::split(arena);
+        let table = crate::resolve::table_query(self.db, file, ast, key);
+        let nested = super::instance::InNested::new(self.db, self.project, arena, &shape);
+        let data = Data::of(self.db, arena);
+        let mut roots = Vec::new();
+        for i in 0..data.len() {
+            let d = DeclId(i as u32);
+            if !nested.has(i) && table.key(d).is_some_and(|k| shape.inside(k)) {
+                data.roots(d, &mut roots);
+            }
+        }
+        self.trees(arena, roots, Some(c), false)
+    }
+
+    /// The names in the expressions `roots` of `arena`, seen through the
+    /// instance `c`; with `follow`, also in the declarations of the arena
+    /// they name.
+    fn trees(
+        &mut self,
+        arena: Arena,
+        mut roots: Vec<ExprId>,
+        c: Option<&Container>,
+        follow: bool,
+    ) -> Option<()> {
+        let (file, ast, key) = crate::infer::split(arena);
+        let names = super::arena_names_query(self.db, self.project, file, ast, key);
+        let table = crate::resolve::table_query(self.db, file, ast, key);
+        let data = Data::of(self.db, arena);
+        let mut followed: FastSet<DeclId> = FastSet::default();
+        while !roots.is_empty() {
+            let tree = hir::expr_trees(|e| data.expr(e), std::mem::take(&mut roots));
+            for e in tree {
+                let Some(k) = names.decl(e) else { continue };
+                if let Some(i) = &k.instance {
+                    let seen = match c {
+                        Some(c) => self.view(&i.container, c),
+                        None => Some(i.container.clone()),
+                    };
+                    if let Some(x) = seen {
+                        self.instance(&x);
+                    }
+                    continue;
+                }
+                self.plain(k, arena);
+                if follow
+                    && k.arena == arena
+                    && let Some(d) = table.find(k)
+                    && followed.insert(d)
+                {
+                    data.roots(d, &mut roots);
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// The package `x`, named in the package of the instance `c`, as that
+    /// instance sees it: an instance the package declares is seen through
+    /// `c`, and a generic package is its actual (LRM 4.9, 6.5.5). None for an
+    /// instance that leads back to the package it is declared in, which has
+    /// no values.
+    fn view(&self, x: &Container, c: &Container) -> Option<Container> {
+        let Container::Decl(k) = x else {
+            return Some(x.clone());
+        };
+        if let Some(j) = &k.instance {
+            let outer = self.view(&j.container, c)?;
+            return Some(if outer == j.container {
+                x.clone()
+            } else {
+                Container::Decl(DeclKey {
+                    instance: Some(Arc::new(Instance::new(outer, j.depth))),
+                    ..k.clone()
+                })
+            });
+        }
+        let mut at = Some(c);
+        while let Some(s) = at {
+            let types = ty::instance_types(self.db, self.project, s.clone());
+            let of = types.of.as_ref()?;
+            let shape = ty::shape(self.db, self.project, s, of)?;
+            if shape.inside(k) {
+                if let Some(ty::Actual::Package(p)) = types.actual(k) {
+                    return Some(p.clone());
+                }
+                let of_x = ty::instance_types(self.db, self.project, x.clone());
+                if let (Uninstantiated::Package(around), Some(Uninstantiated::Package(p))) =
+                    (of, &of_x.of)
+                    && super::instance::leads_to(self.db, self.project, p, around).is_some()
+                {
+                    return None;
+                }
+                return Some(Container::Decl(DeclKey {
+                    instance: Some(shape.inst.clone()),
+                    ..k.clone()
+                }));
+            }
+            at = match s {
+                Container::Decl(k) => k.instance.as_ref().map(|i| &i.container),
+                Container::Unit(_) => None,
+            };
+        }
+        Some(x.clone())
+    }
+}
+
+/// The expressions and declarations of an arena.
+enum Data {
+    Unit(Arc<hir::DeclExprs>),
+    Body(Arc<hir::Body>),
+}
+
+impl Data {
+    fn of(db: &dyn Db, arena: Arena) -> Self {
+        match arena {
+            Arena::Unit(u) => Data::Unit(hir::decl_exprs(db, u)),
+            Arena::Body(b) => Data::Body(hir::body(db, b)),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Data::Unit(x) => x.decls.len(),
+            Data::Body(b) => b.decl_data.len(),
+        }
+    }
+
+    fn expr(&self, e: ExprId) -> hir::Expr {
+        let list = match self {
+            Data::Unit(x) => &x.exprs,
+            Data::Body(b) => &b.exprs,
+        };
+        list.get(e.0 as usize)
+            .cloned()
+            .unwrap_or(hir::Expr::Missing)
+    }
+
+    /// The expressions the value or subtype of the declaration `d` is
+    /// computed from.
+    fn roots(&self, d: DeclId, out: &mut Vec<ExprId>) {
+        let list = match self {
+            Data::Unit(x) => &x.decls,
+            Data::Body(b) => &b.decl_data,
+        };
+        match list.get(d.0 as usize) {
+            Some(DeclData::Object { subtype, init }) => {
+                out.push(*subtype);
+                out.extend(*init);
+            }
+            Some(DeclData::Subtype(e) | DeclData::Unit(e)) => out.push(*e),
+            Some(DeclData::Alias {
+                subtype, target, ..
+            }) => {
+                out.extend(*subtype);
+                out.push(*target);
+            }
+            Some(DeclData::Type(def)) => match def {
+                hir::TypeDef::Range(e) | hir::TypeDef::Physical(e) | hir::TypeDef::Access(e) => {
+                    out.push(*e);
+                }
+                hir::TypeDef::Array { indices, element } => {
+                    out.extend(indices.iter().map(|i| match i {
+                        hir::Index::Unbounded(e) | hir::Index::Constrained(e) => *e,
+                    }));
+                    out.push(*element);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+/// Evaluate what `root` can read, transitively, that is not on a cycle with
+/// `root` or a step being evaluated, deepest first. The
 /// strongly connected components of the reads are found with an explicit
 /// stack (Tarjan), each after those it reads.
-fn prepare(db: &dyn Db, project: Project, root: Arena) {
+fn prepare(db: &dyn Db, project: Project, root: Step) {
     const NEW: usize = usize::MAX;
     struct Node {
-        arena: Arena,
+        step: Step,
         edges: Vec<usize>,
         next: usize,
         index: usize,
@@ -149,9 +449,9 @@ fn prepare(db: &dyn Db, project: Project, root: Arena) {
         /// The component, once it is complete.
         comp: Option<usize>,
     }
-    let active: FastSet<Arena> = STATE.with(|s| s.borrow().active.iter().copied().collect());
+    let active: FastSet<Step> = STATE.with(|s| s.borrow().active.iter().cloned().collect());
     let mut nodes: Vec<Node> = vec![Node {
-        arena: root,
+        step: root.clone(),
         edges: Vec::new(),
         next: 0,
         index: NEW,
@@ -159,8 +459,8 @@ fn prepare(db: &dyn Db, project: Project, root: Arena) {
         on_stack: false,
         comp: None,
     }];
-    let mut at: FastMap<Arena, usize> = FastMap::default();
-    at.insert(root, 0);
+    let mut at: FastMap<Step, usize> = FastMap::default();
+    at.insert(root.clone(), 0);
     // Whether each complete component keeps the order of the reads.
     let mut tainted: Vec<bool> = Vec::new();
     let mut order: Vec<usize> = Vec::new();
@@ -176,13 +476,13 @@ fn prepare(db: &dyn Db, project: Project, root: Arena) {
         order.push(v);
         call.push(v);
         let mut edges = Vec::new();
-        for a in reads(db, project, nodes[v].arena) {
+        for a in reads(db, project, &nodes[v].step) {
             if let Some(&w) = at.get(&a) {
                 edges.push(w);
             } else if !with(db, |seen, _| seen.contains(&a)) {
                 let w = nodes.len();
                 nodes.push(Node {
-                    arena: a,
+                    step: a.clone(),
                     edges: Vec::new(),
                     next: 0,
                     index: NEW,
@@ -228,13 +528,13 @@ fn prepare(db: &dyn Db, project: Project, root: Arena) {
             }
             let whole = members
                 .iter()
-                .filter(|&&w| evaluated_whole(nodes[w].arena))
+                .filter(|&&w| evaluated_whole(&nodes[w].step))
                 .count();
             let bad = whole > 1
                 || members.iter().any(|&w| {
-                    let a = nodes[w].arena;
-                    a == root
-                        || active.contains(&a)
+                    let a = &nodes[w].step;
+                    *a == root
+                        || active.contains(a)
                         || nodes[w]
                             .edges
                             .iter()
@@ -243,7 +543,7 @@ fn prepare(db: &dyn Db, project: Project, root: Arena) {
             tainted.push(bad);
             with(db, |seen, _| {
                 for &w in &members {
-                    seen.insert(nodes[w].arena);
+                    seen.insert(nodes[w].step.clone());
                 }
             });
             if bad {
@@ -251,10 +551,21 @@ fn prepare(db: &dyn Db, project: Project, root: Arena) {
             }
             // Evaluate the component now, after those it reads.
             for &w in &members {
-                let a = nodes[w].arena;
-                if evaluated_whole(a) {
-                    let (file, ast, key) = crate::infer::split(a);
-                    let _ = super::arena_values_query(db, project, file, ast, key);
+                let step = nodes[w].step.clone();
+                if !evaluated_whole(&step) {
+                    continue;
+                }
+                match step {
+                    Step::Arena(a) => {
+                        let (file, ast, key) = crate::infer::split(a);
+                        let _ = super::arena_values_query(db, project, file, ast, key);
+                    }
+                    Step::Info(c) => {
+                        let _ = super::instance_info_query(db, project, c);
+                    }
+                    Step::Values(c, a) => {
+                        let _ = super::instance_values_query(db, project, c, a);
+                    }
                 }
             }
         }

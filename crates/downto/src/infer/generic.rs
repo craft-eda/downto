@@ -408,43 +408,7 @@ impl Engine<'_> {
     /// their constraints included. Each expression is visited once, so the
     /// work is linear in the size of the tree.
     fn tree_of(&self, x: ExprId) -> FastSet<ExprId> {
-        use crate::hir::Constraint;
-        let mut seen = FastSet::default();
-        let mut stack = vec![x];
-        let mut constraints: Vec<Constraint> = Vec::new();
-        while let Some(e) = stack.pop() {
-            if !seen.insert(e) {
-                continue;
-            }
-            match self.expr(e) {
-                Expr::Subtype(si) => {
-                    stack.push(si.mark);
-                    constraints.extend(si.constraint);
-                }
-                Expr::Apply { prefix, args } => {
-                    stack.push(prefix);
-                    for a in args.iter() {
-                        stack.extend(a.formal);
-                        if let Actual::Expr(v) | Actual::Inertial(v) = a.actual {
-                            stack.push(v);
-                        }
-                    }
-                }
-                ref other => super::engine::children(other, &mut stack),
-            }
-            while let Some(c) = constraints.pop() {
-                match c {
-                    Constraint::Range(r) => stack.push(r),
-                    Constraint::Array { index, element } => {
-                        stack.extend(index.into_iter().flatten());
-                        constraints.extend(element.map(|b| *b));
-                    }
-                    Constraint::Record(list) => {
-                        constraints.extend(list.into_iter().filter_map(|(_, c)| c));
-                    }
-                }
-            }
-        }
+        let seen = crate::hir::expr_trees(|e| self.expr(e), vec![x]);
         self.db.note_steps("generic type actual tree", seen.len());
         seen
     }

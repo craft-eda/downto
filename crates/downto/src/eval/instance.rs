@@ -37,6 +37,7 @@
 //! associated actual (LRM 6.5.7.2), so it is globally static even when its
 //! default is locally static.
 use super::direct::{Cx, Ev, Own, Slot};
+use super::order::{self, Step};
 use super::{ArenaValues, Const, DeclVal, Issue, Loc, Stop, Why, arena_values, needs_instance};
 use crate::base::FastMap;
 use crate::db::{Db, Project};
@@ -83,9 +84,13 @@ pub(crate) struct InstanceInfo {
     /// Why the instances it is one of have no end, when they have none: it
     /// has no shape then.
     pub endless: Option<Arc<str>>,
+    /// Whether it, or an instance it is seen through, lies in a unit that
+    /// depends on itself (LRM 13.5): it has no shape then.
+    pub cyclic: bool,
 }
 
 pub(crate) fn instance_info(db: &dyn Db, project: Project, site: Container) -> Arc<InstanceInfo> {
+    order::before(db, project, || Step::Info(site.clone()));
     instance_info_query(db, project, site)
 }
 
@@ -96,7 +101,10 @@ pub(crate) fn instance_info_query(
     site: Container,
 ) -> Arc<InstanceInfo> {
     db.note_execution("instance_info");
-    Arc::new(info(db, project, &site).unwrap_or_default())
+    let _active = order::Active::enter(Step::Info(site.clone()));
+    let out = Arc::new(info(db, project, &site).unwrap_or_default());
+    order::evaluated(db, Step::Info(site));
+    out
 }
 
 fn info_cycle(
@@ -112,8 +120,22 @@ fn info_cycle(
 fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo> {
     // A unit that depends on itself (LRM 13.5, reported as DT0211) gives
     // its instances no values: evaluating them would need themselves.
-    if crate::resolve::site_depends_on_itself(db, project, site) {
-        return None;
+    let (unit, outer) = match site {
+        Container::Decl(k) => (
+            k.arena.unit(),
+            k.instance.as_ref().map(|i| i.container.clone()),
+        ),
+        Container::Unit(u) => (*u, None),
+    };
+    if crate::resolve::depends_on_itself(db, project, unit)
+        || outer
+            .as_ref()
+            .is_some_and(|o| instance_info(db, project, o.clone()).cyclic)
+    {
+        return Some(InstanceInfo {
+            cyclic: true,
+            ..InstanceInfo::default()
+        });
     }
     let types = ty::instance_types(db, project, site.clone());
     let of = types.of.clone()?;
@@ -126,10 +148,6 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
             ..InstanceInfo::default()
         });
     }
-    let outer = match site {
-        Container::Decl(k) => k.instance.as_ref().map(|i| i.container.clone()),
-        Container::Unit(_) => None,
-    };
     // The instance the uninstantiated unit is seen through, when it is
     // named through one: its code sees the declarations of that instance.
     let within = match &of {
@@ -186,6 +204,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
             .map(|k| crate::ir::body_generics(db, project, k))
             .unwrap_or_default(),
         endless: None,
+        cyclic: false,
     };
     // The generics of an interface package, or of an instantiation that
     // evaluation does not follow, are unknown.
@@ -370,7 +389,7 @@ fn endless(
     let Some(Uninstantiated::Package(around)) = &types.of else {
         return None;
     };
-    leads_to_query(db, project, uninstantiated(p), uninstantiated(around)).map(|way| {
+    leads_to(db, project, p, around).map(|way| {
         let around = package_name(db, around);
         let ib = &k.name;
         if way.is_empty() {
@@ -383,6 +402,29 @@ fn endless(
             .into()
         }
     })
+}
+
+/// [`leads_to_query`] of the packages `p` and `around`, of which an instance
+/// of `around` holds one of `p`. Packages of two library units that are on no
+/// common cycle of units that hold instances of each other need no search.
+pub(super) fn leads_to(
+    db: &dyn Db,
+    project: Project,
+    p: &Container,
+    around: &Container,
+) -> Option<Arc<str>> {
+    let unit = |c: &Container| match c {
+        Container::Unit(u) => *u,
+        Container::Decl(k) => k.arena.unit(),
+    };
+    let (a, b) = (unit(p), unit(around));
+    if a != b {
+        let cycles = crate::resolve::holding_cycles_query(db, project);
+        if !cycles.get(&a).is_some_and(|i| cycles.get(&b) == Some(i)) {
+            return None;
+        }
+    }
+    leads_to_query(db, project, uninstantiated(p), uninstantiated(around))
 }
 
 fn uninstantiated(c: &Container) -> Container {
@@ -658,6 +700,7 @@ pub(crate) fn instance_values(
     site: Container,
     arena: Arena,
 ) -> Arc<ArenaValues> {
+    order::before(db, project, || Step::Values(site.clone(), arena));
     instance_values_query(db, project, site, arena)
 }
 
@@ -669,8 +712,12 @@ pub(crate) fn instance_values_query(
     arena: Arena,
 ) -> Arc<ArenaValues> {
     db.note_execution("instance_values");
+    let step = Step::Values(site.clone(), arena);
+    let _active = order::Active::enter(step.clone());
     let info = instance_info(db, project, site.clone());
-    Arc::new(values_with(db, project, site, arena, info, false).0)
+    let out = Arc::new(values_with(db, project, site, arena, info, false).0);
+    order::evaluated(db, step);
+    out
 }
 
 /// The evaluated declarations of `arena` in the instance `site` whose
@@ -831,8 +878,8 @@ fn values_cycle(
 pub(crate) struct Scope {
     pub site: Container,
     pub info: Arc<InstanceInfo>,
-    /// The instance this one is declared in and seen through, or 0: the
-    /// code of this instance sees the declarations of that one too.
+    /// The instance whose declarations the code of this instance sees around
+    /// its own, or 0.
     pub parent: u32,
     /// The instance as elaboration gives it, where that is more than static
     /// evaluation does.
@@ -849,6 +896,21 @@ impl Scope {
     /// body declares again.
     fn inside(&self, k: &DeclKey) -> bool {
         self.shape().is_some_and(|s| s.inside(k)) || self.info.renamed.iter().any(|(b, _)| b == k)
+    }
+
+    /// Whether every generic is a constant whose actual waits for a generic
+    /// of the uninstantiated package that declares the instance, so that the
+    /// declarations of the library package it is an instance of have the
+    /// values they have there: those that read a generic wait for it.
+    fn waits(&self) -> bool {
+        let generic =
+            |v: &DeclVal| matches!(v, DeclVal::Constant(Err(Stop::NotStatic(Why::Generic))));
+        self.shape()
+            .is_some_and(|s| s.prefix.is_empty() && s.subprogram.is_none())
+            && self.info.packages.is_empty()
+            && self.info.subprograms.is_empty()
+            && !self.info.values.is_empty()
+            && self.info.values.iter().all(|(_, v)| generic(v))
     }
 
     /// The declaration `k` stands for: the generic of the uninstantiated
@@ -1044,10 +1106,20 @@ impl Ev<'_> {
             .map(|(_, c)| c.clone())
     }
 
-    /// The id of the instance an instance is declared in and seen
-    /// through, registered first; 0 for none.
+    /// The id of the instance whose declarations the code of an instance
+    /// sees around its own, registered first; 0 for none, as for an instance
+    /// of a library package, whose code sees no declaration of the package
+    /// the instance is declared in.
     pub(crate) fn parent_scope(&mut self, info: &InstanceInfo) -> u32 {
-        match info.within.as_ref().or(info.outer.as_ref()) {
+        let library = info
+            .shape
+            .as_ref()
+            .is_some_and(|s| s.prefix.is_empty() && s.subprogram.is_none());
+        match info
+            .within
+            .as_ref()
+            .or(info.outer.as_ref().filter(|_| !library))
+        {
             Some(o) => self.scope_id(o).unwrap_or(0),
             None => 0,
         }
@@ -1179,6 +1251,13 @@ impl Ev<'_> {
                 if arena == self.root_arena() && self.inst.around_root(s) {
                     return self.own_decl(d);
                 }
+                if self.env.is_none() && sc.waits() {
+                    return arena_values(self.db, self.project, arena)
+                        .decls
+                        .get(d.0 as usize)
+                        .cloned()
+                        .unwrap_or(DeclVal::Deferred(Why::Generic));
+                }
                 instance_values(self.db, self.project, sc.site.clone(), arena)
             }
         };
@@ -1199,7 +1278,10 @@ impl Ev<'_> {
     /// instance is elaborated with them too (LRM 14.4.2.9), once.
     fn nested_decl(&mut self, sc: &Scope, arena: Arena, d: DeclId) -> Option<DeclVal> {
         if !self.inst.elaborated
-            || sc.parent != self.inst.root
+            || self
+                .inst
+                .get(self.inst.root)
+                .is_none_or(|r| sc.info.outer.as_ref() != Some(&r.site))
             || sc.shape().is_none_or(|x| x.spec != arena)
         {
             return None;
