@@ -523,7 +523,7 @@ impl<'a> Analyser<'a> {
                     }
                 }
                 Expr::Qualified { operand, .. } => stack.push((*operand, None)),
-                Expr::Paren(x) => stack.push((*x, root)),
+                Expr::Paren(x) => stack.push((*x, None)),
                 Expr::Unary { operand, .. } => stack.push((*operand, None)),
                 Expr::Binary { lhs, rhs, .. } => {
                     stack.push((*rhs, None));

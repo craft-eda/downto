@@ -1263,6 +1263,29 @@ fn sensitivity_is_linear_in_the_links_of_a_name() {
     }
 }
 
+/// So are those of a name that selects elements of nested records.
+#[test]
+fn sensitivity_is_linear_in_the_selected_elements_of_a_name() {
+    assert_linear("nested records", 100, |n| {
+        let types: String = (1..=n)
+            .map(|i| format!("  type r{i} is record\n    e : r{};\n  end record;\n", i - 1))
+            .collect();
+        let source = format!(
+            "entity top is end entity;\narchitecture a of top is\n  subtype r0 is bit;\n{types}  \
+             signal y : bit;\nbegin\n  process (all)\n    variable v : r{n};\n  begin\n    \
+             y <= v{};\n  end process;\nend architecture;\n",
+            ".e".repeat(n)
+        );
+        let s = session(&[("top.vhd", "work", &source)]);
+        let elab = s
+            .elab(&downto::api::ElabRequest::new("work", "top"))
+            .expect("root");
+        assert!(elab.diagnostics.is_empty(), "{}", elab.diagnostics.len());
+        let steps = s.take_steps();
+        steps["signal root"] + steps["sensitivity rule"]
+    });
+}
+
 /// A chain of names in an illegal expression is typed and reported once, on
 /// a small stack.
 #[test]
