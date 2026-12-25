@@ -218,6 +218,8 @@ The `downto-stdlib` crate supplies VHDL-2008 standard library source text. It do
 
 `downto_stdlib::ieee_2008()` returns the IEEE packages, such as std_logic_1164, numeric_std, math_real and the fixed and float packages, in analysis order with library `ieee`. They are vendored unmodified in [crates/downto-stdlib/vendor/ieee](crates/downto-stdlib/vendor/ieee) under the Apache License 2.0. That directory holds the upstream LICENSE, a [NOTICE](crates/downto-stdlib/vendor/ieee/NOTICE) and a [PROVENANCE](crates/downto-stdlib/vendor/ieee/PROVENANCE.md) table with per-file SHA-256. They are the upstream 1076-2019 tag of https://opensource.ieee.org/vasg/Packages, used with the 2008 profile because upstream publishes no 2008 edition. `cargo test` lexes and parses every vendored file and checks its bytes against [ieee-2008.sha256](crates/downto-stdlib/ieee-2008.sha256). `downto_stdlib::load_ieee_2008(dir)` reads a host-supplied copy with the same order and decoding.
 
+`downto_stdlib::ieee_contexts_2008()` returns the context declarations `ieee.ieee_bit_context` and `ieee.ieee_std_context`, which the project wrote from clause 16.9.
+
 To verify the vendored copy against upstream, or to fetch a copy elsewhere:
 
 ```sh

@@ -60,6 +60,7 @@ fn bundled_files() -> &'static [BundledFile] {
         downto_stdlib::std_2008()
             .iter()
             .chain(downto_stdlib::ieee_2008())
+            .chain(downto_stdlib::ieee_contexts_2008())
             .map(|source| {
                 let name = source.path.rsplit('/').next().unwrap_or(source.path);
                 BundledFile {

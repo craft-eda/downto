@@ -383,10 +383,10 @@ fn bundled_files_have_reserved_ids_and_virtual_paths() {
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     assert!(report.bundled.is_empty());
     let bundled: Vec<_> = report.units.iter().filter(|u| u.bundled).collect();
-    // 25 files: three STD packages, two STD bodies, 22 IEEE design units
-    // and their bodies.
+    // 27 files: three of library STD with two bodies among their units, 22 of
+    // IEEE packages, instances and bodies, and two of IEEE contexts.
     assert_eq!(bundled.len(), report.units.len());
-    assert!(bundled.len() >= 25, "{}", bundled.len());
+    assert!(bundled.len() >= 27, "{}", bundled.len());
     for unit in &bundled {
         assert!(unit.file.0 >= FIRST_BUNDLED_FILE.0, "{}", unit.id);
         let prefix = format!("<{}>/", unit.id.library);

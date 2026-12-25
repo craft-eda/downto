@@ -1,6 +1,6 @@
 # Provenance
 
-## STD sources
+## STD sources and IEEE contexts
 
 The files under `std/2008/` were written for the downto project. They follow the declarations that IEEE Std 1076-2008 specifies for the predefined packages. No text was copied from another tool's library sources. They are covered by the licence of the downto repository.
 
@@ -9,6 +9,13 @@ The files under `std/2008/` were written for the downto project. They follow the
 | `std/2008/standard.vhd` | STD.STANDARD | 16.3 |
 | `std/2008/textio.vhd` | STD.TEXTIO | 16.4 |
 | `std/2008/env.vhd` | STD.ENV | 16.5 |
+
+The context declarations of library IEEE are written for the project too, because the upstream of the IEEE packages publishes none.
+
+| File | Context declaration | LRM clause |
+|---|---|---|
+| `ieee/2008/ieee_bit_context.vhd` | IEEE.IEEE_BIT_CONTEXT | 16.9 |
+| `ieee/2008/ieee_std_context.vhd` | IEEE.IEEE_STD_CONTEXT | 16.9 |
 
 The files are UTF-8. Each scalar denotes the ISO 8859-1 character with the same code, which is how the downto lexer reads them. The CHARACTER enumeration in `standard.vhd` therefore uses U+00A0 to U+00FF for positions 160 to 255.
 

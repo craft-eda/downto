@@ -1,7 +1,7 @@
 //! Standard library sources lex and parse without diagnostics and reprint
 //! exactly, for the authored STD packages and the vendored IEEE packages.
 use downto::{Kind, Source, SourceId, UnitKind, lex, parse};
-use downto_stdlib::{IEEE_2008_FILES, content_hash, ieee_2008, std_2008};
+use downto_stdlib::{IEEE_2008_FILES, content_hash, ieee_2008, ieee_contexts_2008, std_2008};
 
 /// Parses `text` and panics with every diagnostic and its line if any is found.
 fn assert_clean(label: &str, text: &str) -> Vec<(UnitKind, String)> {
@@ -169,7 +169,11 @@ fn every_std_subprogram_is_marked_foreign() {
 
 #[test]
 fn std_and_ieee_content_hashes_are_distinct() {
-    let all: Vec<_> = std_2008().iter().chain(ieee_2008()).collect();
+    let all: Vec<_> = std_2008()
+        .iter()
+        .chain(ieee_2008())
+        .chain(ieee_contexts_2008())
+        .collect();
     let mut hashes: Vec<_> = all.iter().map(|s| content_hash(s.text)).collect();
     hashes.sort();
     hashes.dedup();
@@ -190,5 +194,13 @@ fn vendored_ieee_sources_parse_cleanly_and_reprint() {
             None => (UnitKind::Package, s.name.to_string()),
         };
         assert_eq!(units, [expected], "{}", s.path);
+    }
+}
+
+#[test]
+fn ieee_contexts_parse_cleanly_and_reprint() {
+    for s in ieee_contexts_2008() {
+        let units = assert_clean(s.path, s.text);
+        assert_eq!(units, [(UnitKind::Context, s.name.to_string())]);
     }
 }
