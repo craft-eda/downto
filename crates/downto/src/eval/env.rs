@@ -808,12 +808,22 @@ impl<'a> Ev<'a> {
 
     /// [`Ev::actual_sub`], or [`Ev::name_sub`] with `constants`.
     pub(super) fn object_sub(&mut self, e: ExprId, constants: bool) -> R<Option<Sub>> {
+        let (root, links) = self.parts(e);
+        let mut sub = self.part_sub_of(root, constants, None)?;
+        for x in links {
+            sub = self.part_sub_of(x, constants, sub)?;
+        }
+        Ok(sub)
+    }
+
+    /// The subtype of the object the name `e` denotes, given the subtype
+    /// `whole` of the object its prefix denotes.
+    fn part_sub_of(&mut self, e: ExprId, constants: bool, whole: Option<Sub>) -> R<Option<Sub>> {
         let via = match self.fact(e) {
             Some(t) => t.via.clone(),
             None => return Err(self.untyped(e)),
         };
         match (self.expr(e), via) {
-            (Expr::Paren(x), _) => self.object_sub(x, constants),
             // The object an external name denotes, viewed with the name's
             // subtype (LRM 8.7).
             (Expr::External { subtype, .. }, _) => match self.external_bind(e).map(|b| b.what) {
@@ -849,45 +859,40 @@ impl<'a> Ev<'a> {
                     _ => Ok(None),
                 }
             }
-            (Expr::Selected { prefix, suffix, .. }, Via::Element(name)) => {
-                let _ = suffix;
-                match self.object_sub(prefix, constants)? {
-                    Some(Sub::Record(r)) => Ok(r.field(&name).map(|i| r.fields[i].1.clone())),
-                    _ => Ok(None),
-                }
-            }
+            (Expr::Selected { .. }, Via::Element(name)) => match whole {
+                Some(Sub::Record(r)) => Ok(r.field(&name).map(|i| r.fields[i].1.clone())),
+                _ => Ok(None),
+            },
             // Each index value must belong to the prefix's index range
             // (LRM 8.4).
-            (Expr::Apply { prefix, args }, Via::Index) => {
-                match self.object_sub(prefix, constants)? {
-                    Some(Sub::Array(a)) if args.len() == a.index.len() => {
-                        if let Some(dims) = &a.bounds {
-                            for (i, (arg, b)) in args.iter().zip(dims.clone()).enumerate() {
-                                let crate::hir::Actual::Expr(x) = arg.actual else {
-                                    continue;
-                                };
-                                let v = match self.expr_in(x, None) {
-                                    Ok(v) => v.int(),
-                                    Err(Stop::Failed) => return Err(Stop::Failed),
-                                    Err(_) => None,
-                                };
-                                if let Some(v) = v
-                                    && !b.contains(v)
-                                {
-                                    return self.index_fault(prefix, x, i, v, b);
-                                }
+            (Expr::Apply { prefix, args }, Via::Index) => match whole {
+                Some(Sub::Array(a)) if args.len() == a.index.len() => {
+                    if let Some(dims) = &a.bounds {
+                        for (i, (arg, b)) in args.iter().zip(dims.clone()).enumerate() {
+                            let crate::hir::Actual::Expr(x) = arg.actual else {
+                                continue;
+                            };
+                            let v = match self.expr_in(x, None) {
+                                Ok(v) => v.int(),
+                                Err(Stop::Failed) => return Err(Stop::Failed),
+                                Err(_) => None,
+                            };
+                            if let Some(v) = v
+                                && !b.contains(v)
+                            {
+                                return self.index_fault(prefix, x, i, v, b);
                             }
                         }
-                        Ok(Some(a.element.clone()))
                     }
-                    _ => Ok(None),
+                    Ok(Some(a.element.clone()))
                 }
-            }
+                _ => Ok(None),
+            },
             // A slice has the bounds of its discrete range, which must
             // have the prefix's direction and, unless null, lie in its
             // index range (LRM 8.5).
-            (Expr::Apply { prefix, args }, Via::Slice) => {
-                let Some(Sub::Array(a)) = self.object_sub(prefix, constants)? else {
+            (Expr::Apply { args, .. }, Via::Slice) => {
+                let Some(Sub::Array(a)) = whole else {
                     return Ok(None);
                 };
                 let [arg] = args.as_slice() else {

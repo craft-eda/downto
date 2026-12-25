@@ -30,6 +30,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod chain;
+mod names;
 
 type R<T> = Result<T, Stop>;
 
@@ -88,7 +89,7 @@ pub(crate) struct TypeInfo {
     /// The first subtype: the range of a scalar type, the index subtypes
     /// and element subtype of an array type.
     pub first: Option<Sub>,
-    pub literals: Vec<Name>,
+    pub literals: Arc<[Name]>,
     positions: HashMap<Name, u32>,
 }
 
@@ -1272,7 +1273,7 @@ impl<'a> Ev<'a> {
             kind: Some(kind),
             base,
             first,
-            literals: Vec::new(),
+            literals: Arc::default(),
             positions: HashMap::new(),
         };
         match ty {
@@ -1332,7 +1333,7 @@ impl<'a> Ev<'a> {
                 };
                 let literals = match &def.kind {
                     TypeKind::Enumeration { literals } => literals.clone(),
-                    _ => Vec::new(),
+                    _ => Arc::default(),
                 };
                 let positions = literals
                     .iter()
@@ -1751,6 +1752,15 @@ impl<'a> Ev<'a> {
             Expr::Paren(x) => self.expr_in(*x, hint),
             Expr::Literal(l) => self.literal(e, l, t, hint),
             Expr::Physical { value, unit } => self.physical(e, value, *unit, &t.ty),
+            Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. }
+                if matches!(
+                    t.via,
+                    Via::Index | Via::Slice | Via::Element(_) | Via::Dereference
+                ) =>
+            {
+                let p = self.prefix_value(*prefix)?;
+                self.part_of(cx, e, *prefix, t, p)
+            }
             Expr::Name(_) | Expr::Selected { .. } => self.name(e, t),
             Expr::Unary { op, operand } => self.unary(e, *op, *operand, t),
             Expr::Binary { op, lhs, rhs } => self.binary(e, *op, *lhs, *rhs, t),
@@ -1961,33 +1971,6 @@ impl<'a> Ev<'a> {
                 Overload::Implicit(..) => Err(Stop::NotStatic(Why::Call)),
             };
         }
-        if let Via::Element(name) = &t.via {
-            // A selected name that denotes an element of a record (LRM
-            // 8.3).
-            let Expr::Selected { prefix, .. } = self.expr(e) else {
-                return Err(Stop::NotStatic(Why::Typing));
-            };
-            let v = self.expr_in(prefix, None)?;
-            // A prefix of an access type denotes the record its value
-            // designates (LRM 8.1, 8.3).
-            let (v, sub) = match self.through(prefix, v)? {
-                (v, Some(Sub::Record(r))) => (v, r),
-                (v, _) => (v, self.record_sub(prefix)?),
-            };
-            let i = sub.field(name).ok_or(Stop::NotStatic(Why::Typing))?;
-            return match v {
-                Value::Record(r) => r.get(i).cloned().ok_or(Stop::NotStatic(Why::Typing)),
-                _ => Err(Stop::NotStatic(Why::Typing)),
-            };
-        }
-        if let Via::Dereference = &t.via {
-            // `.all`: the object the prefix designates (LRM 8.3).
-            let Expr::Selected { prefix, .. } = self.expr(e) else {
-                return Err(Stop::NotStatic(Why::Typing));
-            };
-            let v = self.expr_in(prefix, None)?;
-            return Ok(self.designated(prefix, &v)?.0);
-        }
         if !self.run.frames.is_empty()
             && let Some(v) = self.local(e)
         {
@@ -2023,6 +2006,21 @@ impl<'a> Ev<'a> {
             DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
             DeclVal::Object(_) => Err(Stop::NotStatic(self.object_why(&k))),
             _ => Err(Stop::NotStatic(self.object_why(&k))),
+        }
+    }
+
+    /// Element `name` of the record that value `v` of `prefix` is, or
+    /// designates: a prefix of an access type denotes the object its value
+    /// designates (LRM 8.1, 8.3).
+    fn record_element(&mut self, prefix: ExprId, name: &Name, v: Value) -> R<Value> {
+        let (v, sub) = match self.through(prefix, v)? {
+            (v, Some(Sub::Record(r))) => (v, r),
+            (v, _) => (v, self.record_sub(prefix)?),
+        };
+        let i = sub.field(name).ok_or(Stop::NotStatic(Why::Typing))?;
+        match v {
+            Value::Record(r) => r.get(i).cloned().ok_or(Stop::NotStatic(Why::Typing)),
+            _ => Err(Stop::NotStatic(Why::Typing)),
         }
     }
 
@@ -2639,8 +2637,6 @@ impl<'a> Ev<'a> {
                 let v = self.expr_in(*x, None)?;
                 self.conversion(e, v, &from, &sub)
             }
-            Via::Index => self.index(prefix, args),
-            Via::Slice => self.slice(e, prefix, args),
             Via::Attribute(_) => self.attribute(e, prefix, args, t),
             Via::Overload(Overload::Implicit(..)) => {
                 let sig = self.implicit_op(e, t)?;
@@ -2679,8 +2675,9 @@ impl<'a> Ev<'a> {
         }
     }
 
-    fn index(&mut self, prefix: ExprId, args: &[Assoc]) -> R<Value> {
-        let p = self.expr_in(prefix, None)?;
+    /// The element of the array that value `p` of `prefix` is or
+    /// designates (LRM 8.4).
+    fn index(&mut self, prefix: ExprId, args: &[Assoc], p: Value) -> R<Value> {
         let (p, _) = self.through(prefix, p)?;
         let Value::Array(a) = p else {
             return Err(Stop::NotStatic(Why::Typing));
@@ -2738,9 +2735,9 @@ impl<'a> Ev<'a> {
         }
     }
 
-    fn slice(&mut self, e: ExprId, prefix: ExprId, args: &[Assoc]) -> R<Value> {
-        let _ = e;
-        let p = self.expr_in(prefix, None)?;
+    /// The slice `e` of the array that value `p` of `prefix` is or
+    /// designates (LRM 8.5).
+    fn slice(&mut self, e: ExprId, prefix: ExprId, args: &[Assoc], p: Value) -> R<Value> {
         let (p, _) = self.through(prefix, p)?;
         let Value::Array(a) = p else {
             return Err(Stop::NotStatic(Why::Typing));

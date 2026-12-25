@@ -1363,6 +1363,11 @@ fn defining_names(node: &SyntaxNode) -> Vec<SyntaxNode> {
     out
 }
 
+/// The defining name of a declaration or design unit.
+pub(crate) fn def_span(db: &dyn Db, def: &Def) -> Option<Span> {
+    def_span_in(db, &Nodes::default(), def)
+}
+
 /// The defining name a definition navigates to.
 fn def_span_in(db: &dyn Db, nodes: &Nodes, def: &Def) -> Option<Span> {
     match def {

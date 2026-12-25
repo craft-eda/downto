@@ -238,6 +238,7 @@ impl Default for Database {
                 .ingredient::<crate::elab::deferred_constants_query>()
                 .ingredient::<crate::elab::unit_packages_query>()
                 .ingredient::<crate::elab::package_bodies_query>()
+                .ingredient::<crate::design::design_unit_query>()
                 .ingredient::<crate::nav::unit_marks_query>()
                 .ingredient::<crate::nav::file_marks_query>()
                 .ingredient::<crate::nav::file_symbols_query>()
@@ -820,11 +821,12 @@ impl Session {
     /// [`Session::eval`] without the bundled units lists with the file's
     /// path, in the same order and mode; none for an unknown file. A range
     /// can lie in another file, as for a subprogram declaration of a
-    /// package whose body, in this file, lacks its body; the span names it. Each unit's diagnostics and each file's are
-    /// memoised, so a file whose units an edit left unchanged costs a cache
-    /// hit. Other files are read only along the dependencies of the
-    /// file's units, unless a unit of the file lies on a circular dependency
-    /// or concerns STD.STANDARD, which are found over the whole project.
+    /// package whose body, in this file, lacks its body; the span names it.
+    /// Each unit's diagnostics and each file's are memoised, so a file whose
+    /// units an edit left unchanged costs a cache hit. Other files are read
+    /// only along the dependencies of the file's units, unless a unit of the
+    /// file lies on a circular dependency or concerns STD.STANDARD, which
+    /// are found over the whole project.
     pub fn file_diagnostics(&self, id: FileId) -> Arc<Vec<crate::base::Diagnostic>> {
         match self.files.get(&id) {
             Some(&file) => crate::validate::file_diagnostics_query(&self.db, self.project, file),
@@ -864,6 +866,26 @@ impl Session {
         self.mode_types(&mut r.eval.exprs.types);
         self.mode(&mut [&mut r.diagnostics]);
         Ok(r)
+    }
+}
+
+pub use crate::design::DesignReport;
+
+impl Session {
+    /// Elaborate the design hierarchy under the root `req` names, as
+    /// [`Session::elab`] does, and hand it over as typed data: see
+    /// [`crate::design`]. The diagnostics are those of [`Session::elab`]
+    /// and one warning (DT0600) for each thing the design does not know
+    /// that none of them explains. An error is a usage error.
+    ///
+    /// Two calls give equal designs unless an edit between them changed the
+    /// design or the places it names. After an edit that only moves text, a
+    /// unit is the same [`Arc`] as before. After any other edit an equal
+    /// unit can be another `Arc`, because lowering is repeated when anything
+    /// in the elaborated header changed, such as a value the unit does not
+    /// name: compare units, not pointers.
+    pub fn design(&self, req: &ElabRequest) -> Result<DesignReport, String> {
+        crate::design::report(&self.db, self.project, req)
     }
 }
 

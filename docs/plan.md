@@ -13,10 +13,26 @@ Downto grows as a pipeline of stages. Each stage has a printer, a CLI action and
 | types | `downto types`, `downto exprs`, `downto static`, `downto check` | Nominal types, subtypes and constraints, overload resolution in both directions, aggregates, attributes, conversions, staticness, implicit operators, STD and IEEE packages compiled from source | The corpus checks cleanly. Each rejection class has a negative fixture with both sites |
 | eval | `downto eval` | Static and elaboration-time evaluation: expressions, constrained subtypes, sequential IR, interpreter for functions and procedures, access values, protected objects, TEXTIO and files the host supplies with collected effects, instances of generic packages and subprograms with FIXED_PKG and FLOAT_PKG, intrinsics for the IEEE packages, limits | A loop-based clog2 computes a 10-bit address for depth 1024. Limits and failures have source-linked diagnostics. Every fixture and corpus design evaluates identically with and without intrinsics |
 | elab | `downto elab` | Binding, generics, port associations, hierarchy, generates, configurations, blocks, processes and drivers | Every corpus top elaborates. Two identical children have separate identities. Fresh and incremental dumps agree. Initial values in generated blocks, subprograms and protected objects, and the defaults of unassociated generics, ports and parameters, are checked where they are elaborated or used |
+| design | `downto design` | The elaborated design as typed, versioned data for a consumer: one unit per specialisation with its types, generics, ports, objects, blocks, instances, processes, statements and subprograms, unknowns with their diagnostics, a text and a canonical JSON dump ([0059](decisions/0059-typed-design-for-consumers.md)) | Every corpus top gives complete units with no pending part. Dumps are byte-identical across file orders and edits, and the JSON is canonical. Identical instances share a unit |
 | conform | `cargo xtask conform` | Differential conformance and performance: the elaboration dump in the fact form of [0030](decisions/0030-tool-hierarchy-facts.md), compared with the facts extracted from pinned NVC and GHDL | Hierarchy, bindings, generate expansion, generic values, port modes and bounds for every corpus top agree with pinned NVC and GHDL, where they report them. Disagreements are recorded for standards review with the clause. Benchmarks report throughput and memory |
 | serve | `downto lsp` | Language server over the same queries: the JSON-RPC core, ranged document sync and the diagnostics of batch `eval` (SV-1), then definition, declaration, references, highlights, hover and document and workspace symbols from the per-unit queries (SV-2) | Diagnostics agree with batch `eval` and definition with batch `bind` and typing after every edit; references are its exact inverse; a request costs the same with 32, 256 and 1024 packages |
 
 Stages land in order. Later stages may start on the subset earlier stages already support. A stage keeps an explicit unsupported diagnostic for anything it does not yet handle. A silent acceptance is a defect.
+
+### Slices of the design stage
+
+Each slice delivers the requirements below for the constructs it names, and removes the matching pending marker (DS-12) from every unit. A requirement with a slice still to come has no indexed example for that part. DS-1, DS-3, DS-12 and DS-13 hold for whatever is emitted, so every later slice extends their fixtures.
+
+| Slice | Requirements | Deliverable |
+|---|---|---|
+| D1 | DS-1, DS-3, DS-12, DS-13; DS-2 and DS-4 for the root | The data model, the query, `downto design` in text and JSON, and the root with its generics and ports |
+| D2 | DS-2, DS-4, DS-5, DS-6, DS-7 | One unit per specialisation, port defaults, declared objects with their values and attributes, blocks, instances with bindings and connections, black boxes for components bound to no design entity |
+| D3 | DS-8, DS-9 | Processes, concurrent statements, sequential statements and expressions |
+| D4 | DS-10 | Subprograms, one per call shape |
+| D5 | DS-11 | Identity of predefined operations and of the functions of the IEEE packages |
+| D6 | DS-14 | Limits of the stage and cancellation from another thread |
+| D7 | DS-7 | Formals associated by part or through a conversion (#119, #120, #121, #122) |
+| D8 | DS-1 to DS-14 | Acceptance: complete units for every corpus top and for large designs, with their time and memory recorded |
 
 Standard library selection: by default, analysis uses the `downto-stdlib` STD sources and the vendored IEEE packages, and `--std=none` leaves them out ([0011](decisions/0011-bundled-standard-libraries.md)). A project parses only the bundled files it reaches; the others are indexed from their manifests ([0017](decisions/0017-bundled-unit-manifest.md)). The sessions of a process share the parse and the lowering of each bundled unit and body, computed by the first session that reaches it ([0050](decisions/0050-bundled-library-reuse.md)). A host-selected IEEE source directory will be able to replace the vendored packages. Analysis will not access the network.
 

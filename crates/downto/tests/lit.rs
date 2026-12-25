@@ -83,7 +83,7 @@ macro_rules! stages {
 }
 
 stages!(
-    lex, parse, tree, check, units, hir, bind, types, exprs, eval, elab
+    lex, parse, tree, check, units, hir, bind, types, exprs, eval, elab, design
 );
 
 // `static` is a keyword, so its stage is spelled out.

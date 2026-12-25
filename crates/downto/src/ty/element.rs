@@ -117,7 +117,7 @@ pub fn field_subtype(
         _ => {}
     })
     .and_then(|kind| match kind {
-        TypeKind::Record { fields } => fields.into_iter().find(|(n, _)| n == name),
+        TypeKind::Record { fields } => fields.iter().find(|(n, _)| n == name).cloned(),
         _ => None,
     })?;
     Some(impose(field.1, imposed, full))
@@ -172,7 +172,7 @@ fn fully_constrained_at(
         }
         TypeKind::Record { fields } => {
             let mut all = Some(true);
-            for (n, _) in &fields {
+            for (n, _) in fields.iter() {
                 let f = field_subtype(s, n, of_key);
                 match f.and_then(|f| fully_constrained_at(&f, of_key, depth + 1)) {
                     Some(false) => return Some(false),
@@ -236,10 +236,10 @@ fn given_at(
         }
         TypeKind::Record { fields } => {
             let given: Vec<_> = fields
-                .into_iter()
+                .iter()
                 .filter_map(|(n, _)| {
-                    let f = field_subtype(s, &n, of_key)?;
-                    Some((n, given_at(&f, of_key, read)?))
+                    let f = field_subtype(s, n, of_key)?;
+                    Some((n.clone(), given_at(&f, of_key, read)?))
                 })
                 .collect();
             (!given.is_empty()).then_some(ConstraintShape::Record(given))
@@ -318,7 +318,10 @@ fn base_kind(kind: TypeKind, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) -> Type
             constrained: false,
         },
         TypeKind::Record { fields } => TypeKind::Record {
-            fields: fields.into_iter().map(|(n, s)| (n, base_of(s))).collect(),
+            fields: fields
+                .iter()
+                .map(|(n, s)| (n.clone(), base_of(s.clone())))
+                .collect(),
         },
         k => k,
     }
@@ -385,9 +388,9 @@ pub fn unconstrained(s: &Subtype, of_key: &mut dyn FnMut(&DeclKey) -> DeclTy) ->
                 }
             }
             Some(TypeKind::Record { fields }) => {
-                for (_, f) in fields {
+                for (_, f) in fields.iter() {
                     if seen.insert(f.clone()) {
-                        todo.push(f);
+                        todo.push(f.clone());
                     }
                 }
             }

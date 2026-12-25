@@ -432,7 +432,7 @@ pub(super) fn actual_resolution(
         _ => (x, None),
     };
     // A constraint written as indexing names the mark in its prefix.
-    for _ in 0..64 {
+    loop {
         match exprs.get(mark.0 as usize) {
             Some(Expr::Apply { prefix, .. }) => mark = *prefix,
             Some(Expr::Paren(p)) => mark = *p,

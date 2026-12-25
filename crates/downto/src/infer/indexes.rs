@@ -70,9 +70,10 @@ impl Engine<'_> {
             return;
         }
         let mut options: Vec<Ty> = Vec::new();
-        for t in l.tys.iter().chain(&r.tys).cloned().collect::<Vec<_>>() {
-            if !options.contains(&t) && self.accepts(&l, &t) && self.accepts(&r, &t) {
-                options.push(t);
+        let types: super::engine::Tys = l.tys.iter().chain(r.tys.iter()).cloned().collect();
+        for t in types.iter() {
+            if self.accepts(&l, t) && self.accepts(&r, t) {
+                options.push(t.clone());
             }
         }
         if options.len() < 2 {

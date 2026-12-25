@@ -155,6 +155,24 @@ impl ElabPackage {
         of(&self.spec) + self.body.as_deref().map_or(0, of) + parts
     }
 
+    /// The value of its generic constant, or the subtype of its generic
+    /// type, `k`, a key of the uninstantiated package.
+    pub(crate) fn generic(&self, db: &dyn Db, k: &DeclKey) -> Option<&DeclVal> {
+        let (file, ast, body) = crate::infer::split(k.arena);
+        let d = crate::resolve::table_query(db, file, ast, body).find(k)?;
+        let found = self.info.values.iter().find(|(x, _)| *x == d);
+        found.map(|(_, v)| v)
+    }
+
+    /// The package its generic package `k` denotes.
+    pub(crate) fn generic_package(&self, k: &DeclKey) -> Option<PackageActual> {
+        if let Some(p) = self.part(k) {
+            return Some(PackageActual::Elaborated(p.clone()));
+        }
+        let found = self.info.packages.iter().find(|(x, _)| x == k);
+        found.map(|(_, c)| PackageActual::Named(c.clone()))
+    }
+
     /// The package that belongs to it as `k`.
     fn part(&self, k: &DeclKey) -> Option<&Arc<ElabPackage>> {
         self.parts.iter().find(|(p, _)| p == k).map(|(_, e)| e)

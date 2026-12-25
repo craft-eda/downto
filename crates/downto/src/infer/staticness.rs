@@ -697,6 +697,10 @@ const STATIC_PACKAGES: &[&str] = &[
     "numeric_std_unsigned",
 ];
 
+/// How deeply the classifier follows operands and prefixes by nested calls
+/// before it classifies the rest of a chain deepest first.
+const NATIVE_DEPTH: u32 = 64;
+
 /// The classifier of one arena. Expression typing hands it its facts and
 /// resolution; for another arena they are read only once a rule needs
 /// them.
@@ -726,6 +730,11 @@ pub(super) struct Stat<'a> {
     /// The base types as subtypes, each classified once; a base type
     /// being classified is of unknown class to itself.
     base_shapes: FastMap<Ty, Shape>,
+    /// The subtypes of the objects names denote, each classified once, so
+    /// that a chain of elements of elements is walked once.
+    object_shapes: FastMap<ExprId, (Static, Elements)>,
+    /// How deeply [`Self::object_shape`] nests.
+    shape_depth: u32,
     /// Whether the arena is elaborated dynamically: a subprogram body,
     /// whose declarations are elaborated at each call (LRM 14.6).
     dynamic: bool,
@@ -774,6 +783,8 @@ impl<'a> Stat<'a> {
             exprs: FastMap::default(),
             attribute_shapes: FastMap::default(),
             base_shapes: FastMap::default(),
+            object_shapes: FastMap::default(),
+            shape_depth: 0,
             decls: FastMap::default(),
             dynamic: dynamic(db, arena),
             depth: 0,
@@ -869,10 +880,55 @@ impl<'a> Stat<'a> {
             return Static::Unknown;
         }
         self.depth += 1;
+        if self.depth > NATIVE_DEPTH {
+            self.prepare_chain(e);
+        }
         let s = self.compute(e);
         self.depth -= 1;
         self.exprs.insert(e, s);
         s
+    }
+
+    /// Classify the expressions below `e` that a chain of operators or
+    /// names nests in one another, deepest first, so that each finds the
+    /// one below it classified and a chain of any length takes the stack
+    /// of one link. Chains shorter than [`NATIVE_DEPTH`] are classified
+    /// without this walk.
+    #[inline(never)]
+    fn prepare_chain(&mut self, e: ExprId) {
+        let mut links = Vec::new();
+        let mut x = e;
+        while let Some(y) = self.first_operand(x)
+            && !self.exprs.contains_key(&y)
+        {
+            links.push(y);
+            x = y;
+        }
+        self.db.note_steps("static class", links.len());
+        for x in links.into_iter().rev() {
+            let s = self.compute(x);
+            self.exprs.insert(x, s);
+        }
+    }
+
+    /// The operand whose class [`Self::compute`] reads first for `e`, where
+    /// that operand can be another link of a chain.
+    fn first_operand(&self, e: ExprId) -> Option<ExprId> {
+        match self.src.expr(e) {
+            Expr::Binary { lhs: x, .. } | Expr::Unary { operand: x, .. } | Expr::Paren(x) => {
+                Some(*x)
+            }
+            Expr::Selected {
+                prefix, all: false, ..
+            }
+            | Expr::Apply { prefix, .. }
+                if matches!(self.fact(e), Fact::Typed(t)
+                    if matches!(t.via, Via::Element(_) | Via::Index | Via::Slice)) =>
+            {
+                Some(*prefix)
+            }
+            _ => None,
+        }
     }
 
     fn all(&mut self, list: impl IntoIterator<Item = ExprId>, start: Static) -> Static {
@@ -887,6 +943,7 @@ impl<'a> Stat<'a> {
     }
 
     fn compute(&mut self, e: ExprId) -> Static {
+        self.db.note_steps("static class", 1);
         let expr = self.src.expr(e).clone();
         // Another arena's facts are read only for the kinds of expression
         // whose class depends on how typing resolved them, so classifying
@@ -1214,7 +1271,7 @@ impl<'a> Stat<'a> {
     }
 
     /// Whether `e` is a selected name of a record element.
-    fn record_element(&mut self, e: ExprId) -> bool {
+    fn record_element(&self, e: ExprId) -> bool {
         matches!(self.src.expr(e), Expr::Selected { all: false, .. })
             && matches!(self.fact(e), Fact::Typed(t) if matches!(t.via, Via::Element(_)))
     }
@@ -1281,6 +1338,50 @@ impl<'a> Stat<'a> {
     ///   that is fully constrained (LRM 5.3.2.2, 9.3.7);
     /// - another name: not followed.
     fn object_shape(&mut self, e: ExprId) -> (Static, Elements) {
+        if let Some(s) = self.object_shapes.get(&e) {
+            return s.clone();
+        }
+        self.shape_depth += 1;
+        if self.shape_depth > NATIVE_DEPTH {
+            // The parts of the object that `e` is a part of, outermost
+            // part first.
+            let mut links = Vec::new();
+            let mut x = e;
+            while let Some(y) = self.whole(x)
+                && !self.object_shapes.contains_key(&y)
+            {
+                links.push(y);
+                x = y;
+            }
+            for x in links.into_iter().rev() {
+                let s = self.object_shape_new(x);
+                self.object_shapes.insert(x, s);
+            }
+        }
+        let s = self.object_shape_new(e);
+        self.shape_depth -= 1;
+        self.object_shapes.insert(e, s.clone());
+        s
+    }
+
+    /// The prefix of `e` where `e` is an element, a slice or a record
+    /// element of the object the prefix denotes.
+    fn whole(&self, e: ExprId) -> Option<ExprId> {
+        let (Expr::Selected {
+            prefix, all: false, ..
+        }
+        | Expr::Apply { prefix, .. }) = self.src.expr(e)
+        else {
+            return None;
+        };
+        matches!(self.fact(e), Fact::Typed(t)
+            if matches!(t.via, Via::Element(_) | Via::Index | Via::Slice))
+        .then_some(*prefix)
+    }
+
+    /// [`Self::object_shape`] of a name not classified yet.
+    fn object_shape_new(&mut self, e: ExprId) -> (Static, Elements) {
+        self.db.note_steps("static class", 1);
         let unknown = (Static::Unknown, Elements::default());
         if self.record_element(e) {
             return self.field_shape(e);
@@ -1452,59 +1553,54 @@ impl<'a> Stat<'a> {
     }
 
     fn bound(&mut self, e: ExprId) -> Static {
-        match self.src.expr(e).clone() {
-            Expr::Subtype(si) => {
-                let m = self.mark_shape(si.mark).class;
-                match &si.constraint {
-                    Some(c) => self.constraint_bound(c, m),
-                    None => m,
+        // The least class of the parts, in any order.
+        let mut least = Static::Local;
+        let mut stack = vec![e];
+        while let Some(e) = stack.pop() {
+            let s = match self.src.expr(e).clone() {
+                Expr::Subtype(si) => {
+                    if let Some(c) = &si.constraint {
+                        constraint_exprs(c, &mut stack);
+                    }
+                    self.mark_shape(si.mark).class
                 }
-            }
-            Expr::Range { left, right, .. } => self.bound(left).min(self.bound(right)),
-            Expr::Binary { lhs, rhs, .. } => self.bound(lhs).min(self.bound(rhs)),
-            Expr::Unary { operand, .. } | Expr::Paren(operand) => self.bound(operand),
-            Expr::Apply { prefix, args } => {
-                let mut s = match self.res_decl(prefix) {
-                    Some(k) => match ty::decl_type(self.db, self.project, &k) {
-                        DeclTy::Type(_) | DeclTy::Subtype(_) => Static::Local,
-                        _ => self.decl(&k).value,
-                    },
-                    None => self.bound(prefix),
-                };
-                for a in args.iter().filter_map(|a| actual(&a.actual)) {
-                    s = s.min(self.bound(a));
+                Expr::Range { left, right, .. } => {
+                    stack.extend([left, right]);
+                    continue;
                 }
-                s
-            }
-            Expr::Selected { prefix, .. } => match self.res_decl(e) {
-                Some(k) => self.decl(&k).value,
-                None => self.bound(prefix),
-            },
-            _ => self.expr(e),
+                Expr::Binary { lhs, rhs, .. } => {
+                    stack.extend([lhs, rhs]);
+                    continue;
+                }
+                Expr::Unary { operand, .. } | Expr::Paren(operand) => {
+                    stack.push(operand);
+                    continue;
+                }
+                Expr::Apply { prefix, args } => {
+                    stack.extend(args.iter().filter_map(|a| actual(&a.actual)));
+                    match self.res_decl(prefix) {
+                        Some(k) => match ty::decl_type(self.db, self.project, &k) {
+                            DeclTy::Type(_) | DeclTy::Subtype(_) => Static::Local,
+                            _ => self.decl(&k).value,
+                        },
+                        None => {
+                            stack.push(prefix);
+                            continue;
+                        }
+                    }
+                }
+                Expr::Selected { prefix, .. } => match self.res_decl(e) {
+                    Some(k) => self.decl(&k).value,
+                    None => {
+                        stack.push(prefix);
+                        continue;
+                    }
+                },
+                _ => self.expr(e),
+            };
+            least = least.min(s);
         }
-    }
-
-    fn constraint_bound(&mut self, c: &Constraint, start: Static) -> Static {
-        match c {
-            Constraint::Range(r) => start.min(self.bound(*r)),
-            Constraint::Array { index, element } => {
-                let mut s = start;
-                for r in index.iter().flatten() {
-                    s = s.min(self.bound(*r));
-                }
-                match element {
-                    Some(c) => self.constraint_bound(c, s),
-                    None => s,
-                }
-            }
-            Constraint::Record(list) => {
-                let mut s = start;
-                for c in list.iter().filter_map(|(_, c)| c.as_ref()) {
-                    s = self.constraint_bound(c, s);
-                }
-                s
-            }
-        }
+        least
     }
 
     /// The element constraint that the record constraint in the subtype
@@ -1974,6 +2070,31 @@ impl<'a> Stat<'a> {
     /// The prefix of a predefined attribute, as [`DeclStatic::prefix`]
     /// says.
     fn prefix(&mut self, p: ExprId) -> Static {
+        // An element, a slice or a record element of an object is an
+        // object name of the element subtype or of the slice's subtype
+        // (LRM 8.3 to 8.5, 9.4.2 f, g), and is appropriate for a globally
+        // static attribute where the object it is part of is (LRM 9.4.3).
+        let mut parts = Vec::new();
+        let mut root = p;
+        while let Some(x) = self.whole(root) {
+            parts.push(root);
+            root = x;
+        }
+        let mut s = self.prefix_root(root);
+        for p in parts.into_iter().rev() {
+            if s == Static::Unknown {
+                break;
+            }
+            s = match self.object_shape(p).0 {
+                s @ (Static::Unknown | Static::Local) => s,
+                _ => Static::Global,
+            };
+        }
+        s
+    }
+
+    /// [`Self::prefix`] of a name that is no part of an object.
+    fn prefix_root(&mut self, p: ExprId) -> Static {
         if let Some(s) = self.attribute_shape(p) {
             return s.prefix();
         }
@@ -1999,25 +2120,7 @@ impl<'a> Stat<'a> {
                 }
                 _ => Static::Unknown,
             },
-            // An element or a slice of an object is an object name of the
-            // element subtype or of the slice's subtype (LRM 8.3 to 8.5,
-            // 9.4.2 f, g), and is appropriate for a globally static
-            // attribute where the object it is part of is (LRM 9.4.3).
-            (Expr::Selected { prefix, .. }, _) if self.record_element(p) => {
-                match (self.prefix(prefix), self.object_shape(p).0) {
-                    (Static::Unknown, _) | (_, Static::Unknown) => Static::Unknown,
-                    (_, Static::Local) => Static::Local,
-                    _ => Static::Global,
-                }
-            }
             (Expr::Name(_) | Expr::Selected { .. }, Some(k)) => self.decl(&k).prefix,
-            (Expr::Apply { prefix, .. }, _) if matches!(self.fact(p), Fact::Typed(t) if matches!(t.via, Via::Index | Via::Slice)) => {
-                match (self.prefix(prefix), self.object_shape(p).0) {
-                    (Static::Unknown, _) | (_, Static::Unknown) => Static::Unknown,
-                    (_, Static::Local) => Static::Local,
-                    _ => Static::Global,
-                }
-            }
             _ => Static::Unknown,
         }
     }
@@ -2708,7 +2811,7 @@ impl<'a> Stat<'a> {
     /// variable"`.
     pub(super) fn why(&mut self, e: ExprId, want: Static) -> Option<String> {
         let mut at = e;
-        for _ in 0..200 {
+        loop {
             // A call of a function that lowers the class by itself, as an
             // impure method, is the reason, not its prefix.
             let via = match self.fact(at) {
@@ -2828,14 +2931,12 @@ impl<'a> Stat<'a> {
                     (Expr::Apply { .. } | Expr::Selected { .. }, _) => {
                         let prefix = *prefix;
                         let mut root = prefix;
-                        for _ in 0..64 {
-                            match self.src.expr(root).clone() {
-                                Expr::Apply { prefix: p, .. } => root = p,
-                                Expr::Selected { prefix: p, .. } if self.record_element(root) => {
-                                    root = p
-                                }
+                        loop {
+                            root = match self.src.expr(root) {
+                                Expr::Apply { prefix: p, .. } => *p,
+                                Expr::Selected { prefix: p, .. } if self.record_element(root) => *p,
                                 _ => break,
-                            }
+                            };
                         }
                         match self.src.expr(root) {
                             Expr::Name(n) if root != prefix => Some(format!(
@@ -2989,10 +3090,10 @@ pub(crate) fn static_package(db: &dyn Db, k: &DeclKey) -> bool {
 /// generic and object alias, and `KIND NAME : subtype CLASS` for every
 /// type and subtype, in source order.
 pub fn report(db: &dyn Db, project: Project) -> super::ExprsReport {
+    use super::report::{Line, render};
     use crate::db::Origin;
     use crate::index::{UnitSource, file_units};
-    use std::cmp::Reverse;
-    let mut out = super::report(db, project, false, &[]);
+    let mut out = super::report_with(db, project, false, &[], false);
     let mut lines_of: HashMap<(crate::index::UnitId, Arc<str>), Vec<String>> = HashMap::new();
     for &file in project.files(db).iter() {
         if matches!(file.origin(db), Origin::Bundled(_)) {
@@ -3004,7 +3105,7 @@ pub fn report(db: &dyn Db, project: Project) -> super::ExprsReport {
             let Some(id) = crate::resolve::unit_id(db, unit) else {
                 continue;
             };
-            let mut lines: Vec<(usize, Reverse<usize>, String)> = Vec::new();
+            let mut lines: Vec<Line> = Vec::new();
             for arena in super::arenas(db, unit) {
                 let classes = arena_static(db, project, arena);
                 let inferred = super::infer_arena(db, project, arena);
@@ -3020,12 +3121,14 @@ pub fn report(db: &dyn Db, project: Project) -> super::ExprsReport {
                         continue;
                     };
                     let class = classes.exprs.get(i).copied().unwrap_or_default();
-                    let src = words(text.get(start..end).unwrap_or(""));
-                    lines.push((
+                    lines.push(Line {
                         start,
-                        Reverse(end),
-                        format!("{start}..{end} {src} : {}", class.word()),
-                    ));
+                        end,
+                        outer: false,
+                        order: 0,
+                        source: Some(""),
+                        what: class.word().to_owned(),
+                    });
                 }
                 let tree = arena_tree(db, arena);
                 let (file, ast, key) = super::split(arena);
@@ -3068,18 +3171,20 @@ pub fn report(db: &dyn Db, project: Project) -> super::ExprsReport {
                     } else {
                         format!("{} subtype {}", c.value.word(), c.subtype.word())
                     };
-                    lines.push((
-                        span.range.start,
-                        Reverse(span.range.end),
-                        format!("{what} {} : {class}", k.name),
-                    ));
+                    lines.push(Line {
+                        start: span.range.start,
+                        end: span.range.end,
+                        outer: false,
+                        order: 1,
+                        source: None,
+                        what: format!("{what} {} : {class}", k.name),
+                    });
                 }
             }
-            lines.sort();
             lines_of
                 .entry((id, file.path(db)))
                 .or_default()
-                .extend(lines.into_iter().map(|(_, _, l)| l));
+                .extend(render(&text, lines));
         }
     }
     for u in &mut out.units {
@@ -3090,43 +3195,27 @@ pub fn report(db: &dyn Db, project: Project) -> super::ExprsReport {
     out
 }
 
-/// Source text on one line, comments dropped.
-fn words(raw: &str) -> String {
-    let mut out = String::new();
-    for line in raw.lines() {
-        let line = match line.find("--") {
-            Some(i) if !line[..i].contains('"') => &line[..i],
-            _ => line,
-        };
-        for word in line.split_whitespace() {
-            if !out.is_empty() {
-                out.push(' ');
+/// Push the expressions of constraint `c` onto `out`.
+fn constraint_exprs(c: &Constraint, out: &mut Vec<ExprId>) {
+    match c {
+        Constraint::Range(x) => out.push(*x),
+        Constraint::Array { index, element } => {
+            out.extend(index.iter().flatten().copied());
+            if let Some(c) = element {
+                constraint_exprs(c, out);
             }
-            out.push_str(word);
+        }
+        Constraint::Record(fields) => {
+            for c in fields.iter().filter_map(|(_, c)| c.as_ref()) {
+                constraint_exprs(c, out);
+            }
         }
     }
-    out
 }
 
 /// Push every expression directly below `e` onto `out`, the type marks and
 /// constraints of subtype indications included.
 fn stat_all_children(src: &Src, e: ExprId, out: &mut Vec<ExprId>) {
-    fn constraint(c: &Constraint, out: &mut Vec<ExprId>) {
-        match c {
-            Constraint::Range(x) => out.push(*x),
-            Constraint::Array { index, element } => {
-                out.extend(index.iter().flatten().copied());
-                if let Some(c) = element {
-                    constraint(c, out);
-                }
-            }
-            Constraint::Record(fields) => {
-                for c in fields.iter().filter_map(|(_, c)| c.as_ref()) {
-                    constraint(c, out);
-                }
-            }
-        }
-    }
     match src.expr(e) {
         Expr::Attribute { prefix, .. } => out.push(*prefix),
         Expr::Physical { unit, .. } => out.push(*unit),
@@ -3135,7 +3224,7 @@ fn stat_all_children(src: &Src, e: ExprId, out: &mut Vec<ExprId>) {
         Expr::Subtype(si) => {
             out.push(si.mark);
             if let Some(c) = &si.constraint {
-                constraint(c, out);
+                constraint_exprs(c, out);
             }
         }
         _ => out.extend(stat_children(src, e)),
