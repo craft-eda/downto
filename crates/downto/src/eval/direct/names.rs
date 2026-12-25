@@ -46,7 +46,8 @@ impl Ev<'_> {
     /// The value of the prefix `p` of a name, evaluated as [`Ev::expr_in`]
     /// evaluates it, with a stack of the names that wait for their
     /// prefixes. A prefix is no operand of an operator, whose value a chain
-    /// of operators could have given, and of no universal type.
+    /// of operators could have given, of no universal type, and no
+    /// expression whose place requires a static one.
     pub(super) fn prefix_value(&mut self, p: ExprId) -> R<Value> {
         let mut stack = Vec::new();
         let mut cur = p;
@@ -54,7 +55,6 @@ impl Ev<'_> {
             let Some(prefix) = self.link(cur) else {
                 break self.expr_in(cur, None)?;
             };
-            self.rejected(cur)?;
             if !self.run.frames.is_empty()
                 && let Some(v) = self.ready(cur)
             {

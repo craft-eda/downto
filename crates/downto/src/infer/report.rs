@@ -453,8 +453,8 @@ fn related_sites(db: &dyn Db, related: &[(Def, &'static str)]) -> Vec<(Span, Str
     sites
 }
 
-/// How many expressions around it the source text of an expression is
-/// printed whole for. An expression nested more deeply is printed with the
+/// From how many expressions around it on the source text of an
+/// expression is cut. An expression nested so deeply is printed with the
 /// start of its text, so that the lines of a chain of expressions grow with
 /// its length, not with the square of it.
 const WHOLE_TEXT_DEPTH: usize = 64;
@@ -477,8 +477,8 @@ pub(super) struct Line {
 }
 
 /// The lines in source order, outer expressions first, each with the
-/// source text of its expression: whole, or its start when more than
-/// [`WHOLE_TEXT_DEPTH`] of the expressions of `lines` enclose it.
+/// source text of its expression: whole, or its start when
+/// [`WHOLE_TEXT_DEPTH`] or more of the expressions of `lines` enclose it.
 pub(super) fn render(text: &str, mut lines: Vec<Line>) -> Vec<String> {
     lines.sort_by(|a, b| {
         let key = |l: &Line| {
@@ -506,7 +506,10 @@ pub(super) fn render(text: &str, mut lines: Vec<Line>) -> Vec<String> {
             } else {
                 short(raw)
             };
-            around.push(l.end);
+            // The line of a converted condition shows no expression of its own.
+            if !l.outer {
+                around.push(l.end);
+            }
             format!("{}..{} {head}{source} : {}", l.start, l.end, l.what)
         })
         .collect()

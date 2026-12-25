@@ -1099,6 +1099,9 @@ fn postfix_chains_run_on_a_small_stack() {
                 .expect("root");
             let text = downto::dump::elab(&elab);
             assert!(text.contains("constant e : string(1 to 6) = \"abcdef\""), "{text}");
+            // The interpreter, where each prefix is an operation of its own.
+            let lowered = s.eval_lowered(false);
+            assert!(lowered.compared > 1 && lowered.mismatches.is_empty());
             s.take_steps().values().sum()
         });
     });
