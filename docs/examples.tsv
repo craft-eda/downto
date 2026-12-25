@@ -339,3 +339,12 @@ DS-13	corpus_tops_have_designs
 DS-13	designs_do_not_depend_on_file_order
 DS-13	moving_text_keeps_the_unit
 DS-2	design_usage_errors_print_no_design
+DS-1	declarations_and_types_have_a_json_form
+DS-1	expressions_have_a_json_form
+DS-1	objects_and_values_have_a_json_form
+DS-1	processes_and_subprograms_have_a_json_form
+DS-1	statements_have_a_json_form
+DS-1	the_structure_has_a_json_form
+DS-12	a_table_is_null_while_its_part_is_pending
+DS-12	errors_explain_the_unknowns_of_rejected_designs
+DS-13	files_are_listed_by_path

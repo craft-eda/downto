@@ -26,12 +26,12 @@ Each slice delivers the requirements below for the constructs it names, and remo
 | Slice | Requirements | Deliverable |
 |---|---|---|
 | D1 | DS-1, DS-3, DS-12, DS-13; DS-2 and DS-4 for the root | The data model, the query, `downto design` in text and JSON, and the root with its generics and ports |
-| D2 | DS-2, DS-4, DS-5, DS-6, DS-7 | One unit per specialisation, port defaults, declared objects with their values and attributes, blocks, instances with bindings and connections |
+| D2 | DS-2, DS-4, DS-5, DS-6, DS-7 | One unit per specialisation, port defaults, declared objects with their values and attributes, blocks, instances with bindings and connections, black boxes for components bound to no design entity |
 | D3 | DS-8, DS-9 | Processes, concurrent statements, sequential statements and expressions |
 | D4 | DS-10 | Subprograms, one per call shape |
 | D5 | DS-11 | Identity of predefined operations and of the functions of the IEEE packages |
 | D6 | DS-14 | Limits of the stage and cancellation from another thread |
-| D7 | DS-7 | Black boxes for components bound to no design entity |
+| D7 | DS-7 | Formals associated by part or through a conversion (#119, #120, #121, #122) |
 | D8 | DS-1 to DS-14 | Acceptance: complete units for every corpus top and for large designs, with their time and memory recorded |
 
 Standard library selection: by default, analysis uses the `downto-stdlib` STD sources and the vendored IEEE packages, and `--std=none` leaves them out ([0011](decisions/0011-bundled-standard-libraries.md)). A project parses only the bundled files it reaches; the others are indexed from their manifests ([0017](decisions/0017-bundled-unit-manifest.md)). The sessions of a process share the parse and the lowering of each bundled unit and body, computed by the first session that reaches it ([0050](decisions/0050-bundled-library-reuse.md)). A host-selected IEEE source directory will be able to replace the vendored packages. Analysis will not access the network.

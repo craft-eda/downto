@@ -477,15 +477,26 @@ The IEEE packages are vendored unmodified under the Apache License 2.0 in `crate
 
 The `design` stage hands the elaborated design to a consumer as typed data. SiliconCraft links downto as a library at a pinned revision and reads this data in process; its adapter owns the lowering to Word IR (DT-01, DT-05, [decision](decisions/0059-typed-design-for-consumers.md)). The stage states what the design is, not what hardware it describes: it infers no registers, latches or memories, flattens nothing and chooses no bit encoding.
 
-`Session::design` takes the request of `Session::elab` and returns the `Design` with the diagnostics of every stage up to this one. The data types are the public module `downto::design`. They name no Salsa type, no syntax node and no id that lives longer than the report, and their enumerations are exhaustive, so a consumer that matches one learns of a new form when it compiles.
+`Session::design` takes the request of `Session::elab` and returns the `Design` with the diagnostics of every stage up to this one. The data types are the public module `downto::design`. They name no Salsa type, no syntax node and no id that lives longer than the report. Their enumerations, such as those of modes and operators, are their own, so a change inside the tool does not change the format, and they are exhaustive, so a consumer that matches one learns of a new form when it compiles.
 
-`downto design` prints the same data as text for people and as JSON for tests and for consumers that link nothing. Both begin with the name of the format and its version, `downto-design 1`. A change of a member, of its order, spelling or meaning, in the data or in the JSON, raises the version and names the change in a decision record. Two changes do not raise it: a part that a unit lists as not yet emitted (DS-12) becomes emitted in the form this specification gives it, and something that was unknown becomes known.
+`downto design` prints the same data as text for people and as JSON for tests and for consumers that link nothing. Both begin with the name of the format and its version, `downto-design 1`. Any change of the data or of the JSON raises the version and is named in a decision record: a member or variant that is added, removed or renamed, and a change of order, spelling or meaning. Two changes do not raise it: a part that a unit lists as not yet emitted (DS-12) becomes emitted in the form version 1 already defines for it, and something that was unknown becomes known. The layout of the text is for people and can change at any time.
+
+The JSON follows from the data types by one rule. It covers the tables of pending parts too, and tests fix it for every type and variant (`design_json`):
+
+- A structure is an object with every member present, in the order and under the names of the fields. A member that gives a subtype is called `type`.
+- A variant without data is a string with its name, words separated by underscores (`"for_generate"`). A variant with data is an object with that name as its one member (`{"expr":7}`).
+- An id is the index into its table, which the member's type decides. A place is `[file,start,end]`, with byte offsets of the UTF-8 text.
+- What can be absent is itself or `null`. What can be unknown is itself or `{"unknown":N}`, with the index of the entry in `unknowns`.
+- A range with static bounds is `[left,"to",right]` or `[left,"downto",right]`.
+- An integer is a number of up to 64 bits, also as a value. A floating-point number is a string with the shortest decimal that reads back as the same binary64 number: `["0.0","to","1.5"]` as bounds, `{"real":"0.1"}` as a value. An array value is `{"array":{"ranges":[...],"elements":[...]}}`, a record value `{"record":[...]}`, a null access value `"null"`.
+- An entry of `unknowns` holds the diagnostic that explains it as `explanation`. A unit lists the units it instantiates as `children`.
 
 `downto design [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|json] [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...` takes the options of `downto elab` with the same meaning. The design goes to stdout and the diagnostics to stderr. The diagnostics are those of `elab` with the warnings of this stage added, and the exit status is the same:
 
 | Code | Meaning |
 |---|---|
 | DT0600 | Warning: a value, subtype or part of the design that is not known, with the reason, where no error of an earlier stage gives one (DS-12) |
+| DT0601 | Internal error: the results of earlier stages contradict each other, and there is no design. This is a fault of the tool |
 
 ## DS-2 • Units and the root
 
@@ -493,14 +504,14 @@ A unit is one specialisation of a design entity: the entity and architecture, th
 
 The units of a design stand after the units they instantiate, and `top` names the unit of the root (LRM 14.2). A root that is a configuration declaration (LRM 3.4) gives the unit of the entity it configures and its own name. A root that an error of an earlier stage rejects is not elaborated: the design has no unit and no top, and the diagnostics say why. A request that names no unit of the project, no architecture that exists or a generic value that does not fit is a usage error, as for `elab`, and prints no design.
 
-Each unit names its library, entity and architecture, and the places of both declarations in the sources.
+Each unit names its library, entity and architecture, and the places of both declarations in the sources. It refers to the units it instantiates through its list of `children`, which stands beside the unit: two units that differ in their bindings alone can be equal, so a consumer that keeps what it derived from a unit and the units below it uses `children` as part of the key.
 
 ## DS-3 • Types and values
 
 A unit has a table of the subtypes it uses, each after the subtypes it is made of, and equal subtypes are one entry. An entry gives:
 
-- **Base type:** the expanded name of its declaration. Two types are the same type when their declarations are (LRM 6.2).
-- **Mark:** the name of the subtype, where a type mark denotes it (LRM 6.3).
+- **Base type:** its declaration. Two types are the same type when their declarations are (LRM 6.2).
+- **Mark:** the declaration of the type or subtype, where a type mark alone denotes the subtype (LRM 6.3).
 - **Constraint, evaluated:**
   - an enumeration type its literals by position number (LRM 5.2.2), with the range of position numbers;
   - an integer or floating-point subtype its range (LRM 5.2.3, 5.2.5);
@@ -509,33 +520,35 @@ A unit has a table of the subtypes it uses, each after the subtypes it is made o
   - a record its elements in order with their subtypes (LRM 5.3.3);
   - an access or file type the subtype it designates or holds (LRM 5.4, 5.5).
 
-Bounds keep the direction and values the source gives them. A null range stays as written.
+A unit has a table of the declarations it names outside its own tables: types, subtypes, subprograms, packages, components and attributes. Such a declaration is identified by its library and the path to it: the design unit, then each region around it, then its name, with a number that tells overloaded declarations of one region apart (LRM 4.5, 12.3). A declaration of a package instance has the path through that instance, because an instance is equivalent to a package of its own (LRM 4.9): the types of two instances are distinct types, also when their generic maps agree. The entry then names the declaration of the uninstantiated package too. Equal library and path mean the same declaration, in any unit and any design of the same sources. The text prints the path as an expanded name, the second declaration of a name as `f[2]`.
 
-A value is an integer, the position number of an enumeration or physical value, a binary64 number, an array with its index ranges and its elements from the left bounds on, or a record with the values of its elements in order. Integers have 64 bits. In JSON a floating-point value is a string holding the shortest decimal number that reads back as the same value.
+Bounds keep the direction and values the source gives them. A null range stays as written. A bound that is not known before the design runs, as in a subprogram whose local range reads a variable, is an expression, and a range can be the attribute RANGE of a prefix (LRM 16.2). An index range is static, dynamic in this sense, unknown, or open. Only a subtype that is not the subtype of an object is open, such as the one an access type designates (LRM 5.3.2.2, 5.4.1).
+
+A value is an integer, the position number of an enumeration or physical value, a binary64 number, an array with its index ranges and its elements from the left bounds on, a record with the values of its elements in order, or the null access value (LRM 5.4.1). Integers have 64 bits. The JSON forms are those of DS-1.
 
 ## DS-4 • Generics and ports
 
-A unit lists its generics in the order of the generic clause (LRM 6.5.6.2). A generic constant has its subtype and value, whether that comes from the request, the generic map or the default. A generic type has the subtype of its actual, and a generic subprogram or package the declaration it denotes.
+A unit lists its generics in the order of the generic clause (LRM 6.5.6.2). A generic constant is an object of the unit with its subtype and value, whether that comes from the request, the generic map or the default. A generic type has the subtype of its actual, a generic subprogram its callee (DS-11), and a generic package the declaration of the instance it denotes.
 
-It lists its ports in the order of the port clause (LRM 6.5.6.3), each with its mode, its evaluated subtype, the value of its default expression (LRM 14.3.5) and how it is resolved: not at all, as a whole by a named function, or by its elements, following the resolution indications of its subtype and of the subtypes within it (LRM 4.6, 6.3).
+It lists its ports in the order of the port clause (LRM 6.5.6.3), each with its mode and its object, which has the evaluated subtype, the value of the default expression as its initial value (LRM 14.3.5) and how the port is resolved: not at all, as a whole by a named function, or by its elements, following the resolution indications of its subtype and of the subtypes within it (LRM 4.6, 6.3).
 
 A port whose subtype leaves an index range open takes it from its actual (LRM 5.3.2.2, 6.5.6.3). The ports of the root have no actual, as how they are associated is left to the implementation (LRM 14.2). An index range that is still open there is unknown with the reason `unconstrained`; the port keeps its array type, index subtype and element subtype, and a consumer that needs the range sets it with a generic or a wrapping entity.
 
 ## DS-5 • Declared objects and attributes
 
-A unit lists the signals, constants, variables and files that its design entity, blocks, processes and subprograms declare, each with its subtype, its block, the resolution of a signal and the value its declaration gives (LRM 6.4.2, 14.4.2.5). An object without an explicit initial value says so, and the implicit one follows from its subtype (LRM 6.4.2.3, 6.4.2.4). The parameter of a generate or loop statement is an object as well. A signal or shared variable of a package, and the object an external name denotes (LRM 8.7), are objects outside the unit, named by their expanded name or by their path from the root.
+A unit lists the signals, constants, variables and files that its design entity, blocks, processes and subprograms declare, each with its subtype, its block, the resolution of a signal and the initial value its declaration gives (LRM 6.4.2, 14.4.2.5). That is a value where elaboration of the design evaluates it once. For an object of a subprogram whose initial value reads a parameter or a variable it is an expression, which each call evaluates in the order of the declarations (LRM 14.6). An object without an explicit initial value says so, and the implicit one follows from its subtype (LRM 6.4.2.3, 6.4.2.4). The parameter of a generate or loop statement is an object as well. A constant, signal or shared variable of a package, and the object an external name denotes (LRM 8.7), are objects outside the unit. Each has one entry with its declaration or its path from the root, its class, subtype, resolution, initial value and place.
 
-The user-defined attributes of the named entities of the unit (LRM 7.2) are listed with the entity, the subtype and the value.
+The user-defined attributes of what the unit declares, and of the declarations it names, such as a type or component of a package (LRM 7.2), are listed with the declaration of the attribute, what it belongs to, the subtype and the value.
 
 ## DS-6 • Blocks and generate statements
 
-A unit lists its blocks as a tree: the block of the design entity, each block statement (LRM 11.2), and each block a generate statement represents (LRM 11.9, 14.5.3). A for generate statement gives one block per value of its parameter, with that value. An if or case generate statement gives the block of the chosen alternative, named by its label or position, or none. Each declared object, instance and process names its block. A block statement carries its guard condition and its header: its generics are constants of the block, and its ports signals of the block with their associations.
+A unit lists its blocks as a tree: the block of the design entity, each block statement (LRM 11.2), and each block a generate statement represents (LRM 11.8, 14.5.3). A for generate statement gives one block per value of its parameter, with that value. An if or case generate statement gives the block of the chosen alternative, named by its label or position, or none. Each declared object, instance and process names its block. A block statement carries its guard condition and its header: its generics are constants of the block, and its ports have mode and object as those of the unit, with their associations in the form of DS-7.
 
 ## DS-7 • Instances, bindings and connections
 
-Each component instantiation statement (LRM 11.7) is an instance with its label, its block and its binding: a unit, with the component and the configuration declaration the binding goes through where there are any (LRM 7.3, 11.7.1 to 11.7.3), or none. An instance whose component is bound to no design entity (LRM 7.3.3, 14.5.4) is a black box with the values of the generics and the modes and subtypes of the ports of the component declaration, which a consumer maps to a cell of its own.
+Each component instantiation statement (LRM 11.7) is an instance with its label, its block and its binding: a unit, with the component and the configuration declaration the binding goes through where there are any (LRM 7.3, 11.7.1 to 11.7.3), or none. An instance whose component is bound to no design entity (LRM 7.3.3, 14.5.4) is a black box with the values of the generics and the modes, subtypes and default values of the ports of the component declaration, which a consumer maps to a cell of its own.
 
-Connections are given port by port in the order of the port clause of the unit, or of the component of a black box. Individual association gives one connection per part of the port. The actual is an expression; a conversion on the formal or actual side stays visible (LRM 6.5.7.1); an open port, or one left unassociated, has no actual (LRM 6.5.6.3).
+Connections are given port by port in the order of the port clause of the unit, or of the component of a black box. Individual association gives one connection per part of the port. The actual is an expression; conversions stay visible (LRM 6.5.7.1). Those of the actual part are expressions around the actual. Those of the formal part are a list in the order they apply to the value of the port, as the port map of a binding indication and that of the instance can each have one (LRM 7.3.2.3). An open port, or one left unassociated, has no actual (LRM 6.5.6.3); where it is a port of the component that has a default, the actual of the port bound to it is that value.
 
 ## DS-8 • Processes and concurrent statements
 
@@ -545,33 +558,35 @@ Each process statement (LRM 11.3) is given with its label, its block, whether it
 
 Sequential statements (LRM 10) are structured: branches, alternatives and loop bodies hold their statements, and `next` and `exit` name the loop they leave. Conditional and selected assignments are the if and case statements they are equivalent to (LRM 10.5.3, 10.5.4, 10.6.3, 10.6.4). A matching case statement is marked (LRM 10.9). Choices are evaluated (LRM 9.4).
 
-An expression refers to objects by their entries, never by name. Every expression has its subtype. An expression whose value elaboration knows is that value. The implicit conversions of the language are written out: the subtype conversion of an array assignment (LRM 9.3.6, 10.5.2.1, 10.6.2.1) and the condition operator (LRM 9.2.9). An index or slice bound that is not static is an expression. Every statement and expression has its place in the sources.
+An expression refers to objects by their entries, never by name. Every expression has its subtype. An expression whose value elaboration knows is that value, with one exception: the name of a whole constant of a composite type stays a reference to the constant, whose entry has the value. A ROM table is then given once, however often it is read. The implicit conversions of the language are written out: the subtype conversion of an array assignment (LRM 9.3.6, 10.5.2.1, 10.6.2.1) and the condition operator (LRM 9.2.9). An index or slice bound that is not static is an expression. Every statement and expression has its place in the sources.
 
 ## DS-10 • Subprograms
 
-A call names a callee, and a unit lists each callee once per call shape: the declaration with the subtypes its parameters take from the call, in particular the index ranges of unconstrained parameters (LRM 4.2.2, 5.3.2.2), and the generic values of its instance. A callee has its parameters with class and mode, its local objects and its statements. A recursive callee names itself. The arguments of a call are in the order of the parameters, with the defaults filled in (LRM 9.3.4). A subprogram decorated with FOREIGN (LRM 20.1) has no statements.
+A call names a callee, and a unit lists each callee once per call shape: the declaration, with the subtypes its parameters take from the call, in particular the index ranges of unconstrained parameters (LRM 4.2.2, 5.3.2.2), and the generic values of its instance. The value of an argument belongs to the call shape only where elaboration knows it and a subtype or a loop range of the callee depends on it, as for the size in `to_unsigned(x, 8)`; the parameter then has that value. Any other static argument is an argument like one that is not static, so calls that differ in it share a callee.
+
+A callee has its parameters with class and mode, none for a file (LRM 4.2.2.1), its local objects and its statements. One declared in the unit names the block, process or callee that declares it, whose objects its body can name. A call of a method names the protected object (LRM 5.6.2). A recursive callee names itself. The arguments of a call are in the order of the parameters, with the defaults filled in (LRM 9.3.4). A subprogram decorated with FOREIGN (LRM 20.1) has the value of that attribute in place of statements.
 
 ## DS-11 • Identity of operations
 
-Overload resolution decides which operation an operator or call denotes, and the design names it by that decision:
+Overload resolution decides which operation an operator or call denotes, and the design names it by that decision. Operators, function calls and procedure calls have one form, a callee with its arguments:
 
-- a predefined operation of a type, such as an operator (LRM 9.2) or `minimum` (LRM 5.2.6, 5.3.2.4);
-- a function of a bundled IEEE package (LRM 16.7, 16.8), by package, designator and the types of its parameters and result, which tell its overloads apart;
+- a predefined operation of a type, such as an operator (LRM 9.2) `minimum` (LRM 5.2.6, 5.3.2.4), `deallocate` (LRM 5.4.3) or `file_open` (LRM 5.5.2);
+- a subprogram of a bundled IEEE package (LRM 16.7, 16.8), by its declaration and the type marks of its parameters and result, which tell its overloads apart;
 - any other subprogram, by its callee.
 
 A user's function named like one of a standard package is a callee, never one of its operations (DT-05). A consumer can therefore map `ieee.numeric_std."+"` to an adder without reading a body, and trust that it is that function.
 
 ## DS-12 • Unknowns and pending parts
 
-Nothing is left out in silence. Where something is not known, the design has an entry for it in place of the value, subtype or statement, with one of three reasons: an error in the design, an index range no actual gives, or a legal construct the tool does not evaluate. Each entry carries the code, message and place of a diagnostic of the same report: the error that is the cause, or otherwise a DT0600 warning. An unknown is never replaced by a default, a guess or a syntactic copy.
+Nothing is left out in silence. Where something is not known, the design has an entry for it in place of the value, subtype or statement, with one of three reasons: an error in the design, an index range no actual gives, or a legal construct the tool does not evaluate. Each entry says what is not known and carries the code, message and place of a diagnostic of the same report. What an error causes has the reason `error` and cites that error: the nearest one in the declaration itself, in the declarations it depends on, or in the context clause that should make a name visible. No warning is added to it. Anything else has a DT0600 warning, also where the design has errors elsewhere. A port that leaves several index ranges open has one entry. An unknown is never replaced by a default, a guess or a syntactic copy.
 
-A part of the format that this version of the tool does not emit is listed by each unit as pending, with the requirement that describes it. It is listed whether or not the design entity has such a part, so an empty table never means "none" while its part is pending. The text prints `not yet emitted: PART (DS-n)`; the JSON lists the part under `pending` and gives `null` for a table that holds nothing else. Until their parts arrive, the objects are the ports alone, the blocks the one of the design entity, and no port shows a default. A unit without pending parts is complete.
+A part of the format that this version of the tool does not emit is listed by each unit as pending, with the requirement that describes it. It is listed whether or not the design entity has such a part, so an empty table never means "none" while its part is pending. The text prints `not yet emitted: PART (DS-n)`; the JSON lists the part under `pending` and gives `null` for an empty table of a pending part: `globals`, `instances`, `children`, `processes`, `subprograms`, `exprs`, `stmts` and `attributes`. Until their parts arrive, the objects are the generic constants and ports alone, the blocks the one of the design entity, and no port shows a default. A unit without pending parts is complete.
 
 ## DS-13 • Determinism and reuse
 
 The same sources, libraries and request give byte-identical dumps, whatever the order of the files, the edits before and the machine, as far as the request does not itself refer to the order (`--arch=last`). Tables are in the order of the source or of first use. Files are numbered by path, and no dump shows an id the host chose. The JSON has one canonical form: one line, no white space, every member present in a fixed order.
 
-A unit holds no byte offset. It names places by index, and the table of places stands beside it. An edit that only moves text leaves the unit equal, and in one session it is the same allocation, so a consumer can keep what it derived from it and read the new places apart. The stage elaborates nothing again: it reads the results of `elab`, and a session that never asks for a design does no work for it.
+A unit holds no byte offset. It names places by index, and the table of places stands beside it. An edit that only moves text leaves the unit equal, and in one session it is the same allocation, so a consumer can keep what it derived from it and read the new places apart. After any other edit a unit that did not change is equal, but need not be the same allocation. The stage elaborates nothing again: it reads the results of `elab`, and a session that never asks for a design does no work for it.
 
 ## DS-14 • Limits and cancellation
 
