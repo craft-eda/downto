@@ -75,6 +75,36 @@ impl Engine<'_> {
         )
     }
 
+    /// Whether this arena is the body of the subprogram `u`, or of a
+    /// subprogram or process inside it. A subprogram's generic list and
+    /// parameters declare nothing that instantiates.
+    fn inside_subprogram(&self, u: &DeclKey) -> bool {
+        let mut arena = self.arena;
+        while let Arena::Body(b) = arena {
+            let parent = match crate::hir::body_scope(self.db, b).parent {
+                Some(p) => Arena::Body(p),
+                None => Arena::Unit(b.unit()),
+            };
+            if let Some(d) = crate::hir::body_scope(self.db, b).decl
+                && matches!(b, crate::hir::BodyId::Subprogram(..))
+            {
+                let (file, ast, key) = super::split(parent);
+                let table = crate::resolve::table_query(self.db, file, ast, key);
+                if let Some(k) = table.key(d)
+                    && (k == u
+                        || crate::resolve::resolved(self.db, self.project, parent)
+                            .specs
+                            .iter()
+                            .any(|(body, spec)| body == k && spec == u))
+                {
+                    return true;
+                }
+            }
+            arena = parent;
+        }
+        false
+    }
+
     /// Check the generic map of the instantiation `site` whose
     /// uninstantiated unit is named by `name`.
     pub(super) fn instantiation(&mut self, site: Site, name: ExprId, map: &[Assoc]) {
@@ -94,6 +124,20 @@ impl Engine<'_> {
             // subprogram: name resolution reported it.
             return defer_map(self, map);
         };
+        if let Uninstantiated::Subprogram(u) = &of
+            && self.inside_subprogram(u)
+        {
+            let n = self.name_words(name);
+            self.issue(
+                code::NOT_UNINSTANTIATED,
+                name,
+                format!(
+                    "{n} is instantiated inside itself: in the instance its name denotes the \
+                     instance, not an uninstantiated subprogram (LRM 4.4)"
+                ),
+            );
+            return defer_map(self, map);
+        }
         let formals = &types.formals;
         if formals.is_empty() {
             let what = match of {

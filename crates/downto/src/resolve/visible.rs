@@ -6,6 +6,7 @@ use super::imports::{
 };
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, Table, table};
+use super::through::{component_of_actual, seen_with};
 use super::{Arena, DeclKey, Def, Pos, ScopeId};
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
@@ -1323,7 +1324,7 @@ fn container_depth(db: &dyn Db, project: Project, def: &Def, depth: u32) -> Opti
             DeclKind::Alias {
                 signature: false, ..
             } => {
-                let target = alias_target(db, project, k)?;
+                let target = seen_with(db, project, alias_target(db, project, k)?, k);
                 container_depth(db, project, &target, depth + 1)
             }
             _ => None,
@@ -1340,6 +1341,107 @@ pub(crate) fn alias_target(db: &dyn Db, project: Project, key: &DeclKey) -> Opti
     let t = table(db, key.arena);
     let (region, pos) = t.at.get(d.0 as usize).copied()?;
     resolve_path(db, project, Frame::new(key.arena, region, pos), &path)
+}
+
+/// What a name that must denote a component denotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Denoted {
+    Component(DeclKey),
+    /// Something else, reported where the name is.
+    Other,
+    /// An alias in error, which is reported where it is declared: its name
+    /// does not resolve, or denotes subprograms and it has no signature.
+    Unknown,
+}
+
+/// The component declaration that `def` denotes: itself, or through a
+/// nonobject alias, of an alias or not (LRM 6.6.1, 6.6.3). An alias seen
+/// through a package instance whose component the uninstantiated package
+/// declares denotes the component of that instance (LRM 4.9).
+pub(crate) fn denoted_component(db: &dyn Db, project: Project, def: &Def) -> Denoted {
+    // No bound on the length of the chain; a cycle, reported where the
+    // aliases are, stops it.
+    let mut seen: FastSet<DeclKey> = FastSet::default();
+    let mut at = def.clone();
+    loop {
+        let Def::Decl(k) = &at else {
+            return Denoted::Other;
+        };
+        let next = match decl_kind(db, &at) {
+            Some(DeclKind::Component) => {
+                return Denoted::Component(component_of_actual(db, project, k.clone()));
+            }
+            Some(DeclKind::Alias {
+                signature: false, ..
+            }) => {
+                if !seen.insert(k.clone()) {
+                    return Denoted::Unknown;
+                }
+                match alias_target(db, project, k) {
+                    Some(t) if !needs_signature(db, &t) => seen_with(db, project, t, k),
+                    _ if alias_reported(db, project, k) => return Denoted::Unknown,
+                    _ => return Denoted::Other,
+                }
+            }
+            _ => return Denoted::Other,
+        };
+        at = next;
+    }
+}
+
+/// The component declaration `def` denotes, through aliases or not.
+pub(crate) fn component_of(db: &dyn Db, project: Project, def: &Def) -> Option<DeclKey> {
+    match denoted_component(db, project, def) {
+        Denoted::Component(k) => Some(k),
+        _ => None,
+    }
+}
+
+/// Whether an alias of `def` needs a signature: of a subprogram, a
+/// predefined operation or an enumeration literal (LRM 6.6.3 b).
+pub(super) fn needs_signature(db: &dyn Db, def: &Def) -> bool {
+    matches!(def, Def::Implicit(_))
+        || matches!(
+            decl_kind(db, def),
+            Some(
+                DeclKind::Subprogram { .. }
+                    | DeclKind::InterfaceSubprogram { .. }
+                    | DeclKind::EnumLiteral
+            )
+        )
+}
+
+/// Whether the alias `key`, which has no signature, is in error where it is
+/// declared: its name does not resolve, as opposed to one that denotes part
+/// of an object, or denotes only what needs a signature.
+fn alias_reported(db: &dyn Db, project: Project, key: &DeclKey) -> bool {
+    let Some((_, d)) = decl_of(db, key) else {
+        return true;
+    };
+    let Some(path) = decl_target(db, key.arena, d) else {
+        return false;
+    };
+    let Some((region, pos)) = table(db, key.arena).at.get(d.0 as usize).copied() else {
+        return true;
+    };
+    let f = Frame::new(key.arena, region, pos);
+    let Some((first, rest)) = path.split_first() else {
+        return true;
+    };
+    let v = resolve_name(db, project, f, first);
+    let mut defs = v.candidates();
+    if v.conflict || defs.is_empty() {
+        return true;
+    }
+    let frames = name_chain(db, project, f, first);
+    for seg in rest {
+        match select(db, project, &frames, &defs, seg) {
+            Selected::Defs(d) => defs = d,
+            Selected::Deferred => return false,
+            _ => return true,
+        }
+    }
+    defs.iter().all(|d| needs_signature(db, d))
 }
 
 /// Resolve a name path such as `lib.pkg` at a place to a single definition.
@@ -1555,6 +1657,16 @@ fn select_depth(
                     {
                         return found(own, what(db, def));
                     }
+                    // The name of an instance is visible in its own generic
+                    // map, but its declarations stand in the uninstantiated
+                    // package and not in the instantiation (LRM 4.9), so
+                    // none of them can be selected there (LRM 12.3).
+                    if frames
+                        .first()
+                        .is_some_and(|f| f.scope.arena == Arena::Unit(*u))
+                    {
+                        return Selected::Missing(what(db, def));
+                    }
                     // A package on a naming cycle with this unit: the cycle
                     // is reported once (DT0211) and nothing is selected.
                     if let Some(f) = frames.first()
@@ -1629,6 +1741,7 @@ fn select_depth(
                         signature: false, ..
                     } => match alias_target(db, project, k) {
                         Some(target) => {
+                            let target = seen_with(db, project, target, k);
                             select_depth(db, project, frames, &[target], suffix, depth + 1)
                         }
                         None => Selected::Deferred,

@@ -551,7 +551,8 @@ impl Collect<'_> {
 
     /// An instance that a configuration specification binds has no default
     /// binding (LRM 7.3.1, 7.3.3): its component name keeps the component
-    /// alone where the specification names the same component declaration.
+    /// alone where the specification names the same component declaration,
+    /// either through an alias or not (LRM 6.6.1).
     fn unbind(&mut self) {
         let at: FastMap<(usize, usize), usize> = self
             .occurrences
@@ -567,9 +568,15 @@ impl Collect<'_> {
             ) else {
                 continue;
             };
-            if self.occurrences[i].targets.len() > 1
-                && self.occurrences[i].targets.first() == self.occurrences[s].targets.first()
-            {
+            if self.occurrences[i].targets.len() < 2 {
+                continue;
+            }
+            let component = |o: &Occurrence| match o.targets.first()? {
+                Target::Def(d) => resolve::component_of(self.db, self.project, d),
+                _ => None,
+            };
+            let of_instance = component(&self.occurrences[i]);
+            if of_instance.is_some() && of_instance == component(&self.occurrences[s]) {
                 self.occurrences[i].targets.truncate(1);
             }
         }
@@ -665,12 +672,12 @@ impl Collect<'_> {
                     // component, the entity of its default binding (LRM
                     // 7.3.3), unless a configuration specification binds
                     // it: see `unbind`.
-                    if let (Def::Decl(k), Site::Expr(a, e), Some(at)) = (d, &u.site, u.at)
+                    if let (Site::Expr(a, e), Some(at)) = (&u.site, u.at)
                         && *a == arena
                         && instances.contains(e)
-                        && matches!(ty::decl_kind(db, k), Some(DeclKind::Component))
+                        && let Some(k) = resolve::component_of(db, self.project, d)
                         && let Some(entity) =
-                            resolve::default_entity(db, self.project, &[at], false, k)
+                            resolve::default_entity(db, self.project, &[at], false, &k)
                     {
                         v.push(Target::Def(Def::Unit(entity)));
                     }

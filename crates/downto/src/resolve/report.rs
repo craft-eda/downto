@@ -395,12 +395,15 @@ pub fn unit_report_query(
 ) -> Arc<UnitReport> {
     db.note_execution("unit report");
     let unit = UnitSource { file, ast };
-    Arc::new(unit_report_with(db, unit, &|a| resolved(db, project, a)))
+    Arc::new(unit_report_with(db, project, unit, &|a| {
+        resolved(db, project, a)
+    }))
 }
 
 /// [`unit_report`] with the resolution of each arena taken from `results`.
 pub fn unit_report_with(
     db: &dyn Db,
+    project: Project,
     unit: UnitSource,
     results: &dyn Fn(Arena) -> Arc<Resolved>,
 ) -> UnitReport {
@@ -439,6 +442,13 @@ pub fn unit_report_with(
         for issue in &r.issues {
             out.resolution
                 .push(diagnostic(db, &nodes, file.id(db), issue));
+        }
+    }
+    // Searched for in strict mode alone, which reports it (decision 0033).
+    if project.strict(db) {
+        for issue in super::instances::endless_instances(db, project, unit) {
+            out.resolution
+                .push(diagnostic(db, &nodes, file.id(db), &issue));
         }
     }
     out.uses.sort_by(|a, b| {

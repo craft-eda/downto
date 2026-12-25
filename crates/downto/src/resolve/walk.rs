@@ -5,8 +5,10 @@ use super::scope::{
     Frame, alternatives_of, chain, configured, extended_unit, label_decl, label_region,
 };
 use super::table::{ItemDef, Table, join, overloadable, table};
+use super::through::seen_with;
 use super::visible::{
-    Selected, Visible, decl_kind, decl_of, item_def, resolve_name, resolve_path, select, what,
+    Denoted, Selected, Visible, alias_target, component_of, decl_kind, decl_of, denoted_component,
+    item_def, needs_signature, resolve_name, resolve_path, select, what,
 };
 use super::{Arena, Def, Defer, Issue, NameUse, Pos, Res, Resolved, ScopeId, Site, code};
 use crate::base::{FastMap, FastSet, Name};
@@ -642,6 +644,12 @@ impl<'a> Walker<'a> {
                         matches!(tree.decl(b).kind, DeclKind::Constant { deferred: false })
                     });
                     match full {
+                        // One whose value a syntax error lost is reported
+                        // as that.
+                        None if matches!(
+                            exprs(self.db, arena).decl(s),
+                            DeclData::Object { init: Some(_), .. }
+                        ) => {}
                         None => self.missing(
                             spec_key,
                             format!("deferred constant {name} has no full declaration"),
@@ -976,7 +984,9 @@ impl<'a> Walker<'a> {
             let data = self.exprs.decl(d).clone();
             let first = self.out.uses.len();
             self.declaration(d, &decl.kind, decl.region, &data, f);
-            if matches!(decl.kind, DeclKind::Constant { deferred: true }) {
+            if matches!(decl.kind, DeclKind::Constant { deferred: true })
+                && matches!(data, DeclData::Object { init: None, .. })
+            {
                 self.constant_without_value(tree, d, first);
             }
         }
@@ -985,7 +995,8 @@ impl<'a> Walker<'a> {
     /// A constant declaration without a value declares a deferred constant,
     /// which only a package declaration may hold (LRM 6.4.2.2). A second
     /// declaration of the name is reported as that alone (DT0208), and a
-    /// constant of a type that no constant can have by typing (DT0311).
+    /// constant of a type that no constant can have by typing (DT0311). One
+    /// whose value a syntax error lost is reported as that (DT0101).
     /// `first` is where the name uses of the declaration start.
     fn constant_without_value(&mut self, tree: &ItemTree, d: DeclId, first: usize) {
         let region = self.frame_of(d).scope.region;
@@ -1020,8 +1031,23 @@ impl<'a> Walker<'a> {
         );
     }
 
+    /// Resolve the generic map `map` of the header of a nested package or a
+    /// subprogram declared at `f` whose region is `own`: in that region, just
+    /// after its generic list, as a library package's is (LRM 4.2.1, 4.7,
+    /// 12.1, 12.2, 12.4).
+    fn own_header_map(&mut self, map: &[Assoc], own: Option<RegionId>, f: Frame) {
+        let formals = self.own_formals(own, ListKind::Generic);
+        match own {
+            Some(r) => {
+                let pos = generic_list_ordinal(self.items.tree(), r).map_or(Pos::END, Pos::through);
+                self.header_map(map, Frame::new(self.arena, r, pos), &formals);
+            }
+            None => self.assocs(map, f, &formals),
+        }
+    }
+
     /// Resolve the generic map `map` of a package header at `at`, just
-    /// after the package's generic list, and check that no actual needs a
+    /// after the generic list, and check that no actual needs a
     /// generic of the header before it has a value.
     fn header_map(&mut self, map: &[Assoc], at: Frame, formals: &Formals) {
         let first = self.out.uses.len();
@@ -1039,24 +1065,44 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Report a package instantiation at `f`, whose uninstantiated package
-    /// `target` names, inside that package or its body. The instance is
-    /// equivalent to a generic-mapped package with the same text, in which
-    /// the name of the uninstantiated package denotes the generic-mapped
-    /// one (LRM 4.9): there the declaration would instantiate a package
-    /// that is not uninstantiated.
-    fn instantiates_enclosing(&mut self, target: ExprId, den: &Den, f: Frame) {
+    /// Report a package instantiation or interface package at `f` of the
+    /// kind `kind`, whose uninstantiated package `target` names, itself or
+    /// through aliases (LRM 6.6.1), inside that package or its body. An
+    /// instance of the package is equivalent to a generic-mapped package
+    /// with the same text, in which the name of the uninstantiated package
+    /// denotes the generic-mapped one (LRM 4.9): there the declaration
+    /// would name a package that is not uninstantiated, which LRM 4.9 and
+    /// 6.5.5 require.
+    fn instantiates_enclosing(&mut self, target: ExprId, den: &Den, kind: &DeclKind, f: Frame) {
         let Den::Defs(defs) = den else { return };
-        let [def] = defs.as_slice() else { return };
-        let (arena, region) = match def {
+        let [named] = defs.as_slice() else { return };
+        let mut def = named.clone();
+        // Whether a name in this unit names the unit through its library.
+        let mut expanded = matches!(self.exprs.expr(target), Expr::Selected { .. });
+        let mut seen: FastSet<super::DeclKey> = FastSet::default();
+        while let Def::Decl(k) = &def
+            && matches!(
+                self.kind_of(&def),
+                Some(DeclKind::Alias {
+                    signature: false,
+                    ..
+                })
+            )
+            && seen.insert(k.clone())
+        {
+            let Some(next) = alias_target(self.db, self.project, k) else {
+                return;
+            };
+            expanded = k.arena.unit() == self.arena.unit()
+                && decl_of(self.db, k)
+                    .and_then(|(_, d)| super::data::decl_target(self.db, k.arena, d))
+                    .is_some_and(|p| p.len() > 1);
+            def = next;
+        }
+        let (arena, region) = match &def {
             // Named through its library inside its own declaration, the
             // package is reported as depending on itself (DT0211).
-            Def::Unit(u)
-                if *u == self.arena.unit()
-                    && matches!(self.exprs.expr(target), Expr::Selected { .. }) =>
-            {
-                return;
-            }
+            Def::Unit(u) if *u == self.arena.unit() && expanded => return,
             Def::Unit(u) => (Arena::Unit(*u), ItemTree::ROOT),
             Def::Decl(k) if k.instance.is_none() => {
                 let Some((it, d)) = decl_of(self.db, k) else {
@@ -1074,16 +1120,25 @@ impl<'a> Walker<'a> {
             .iter()
             .any(|x| x.scope.arena == arena && x.scope.region == region)
         {
-            let what = what(self.db, def);
+            let mut what = what(self.db, &def);
+            if *named != def
+                && let Def::Decl(k) = named
+            {
+                what = format!("{what}, which alias {} denotes,", k.name);
+            }
             let site = self.expr_site(target);
-            self.issue(
-                code::WRONG_KIND,
-                site,
+            let message = if matches!(kind, DeclKind::InterfacePackage { .. }) {
+                format!(
+                    "an interface package inside {what} names that package: in an instance its \
+                     name denotes the instance, not an uninstantiated package (LRM 4.9, 6.5.5)"
+                )
+            } else {
                 format!(
                     "{what} is instantiated inside itself: in the instance its name denotes the \
                      instance, not an uninstantiated package (LRM 4.9)"
-                ),
-            );
+                )
+            };
+            self.issue(code::WRONG_KIND, site, message);
         }
     }
 
@@ -1134,17 +1189,7 @@ impl<'a> Walker<'a> {
                     && subtype.is_none()
                     && let Den::Defs(defs) = &den
                     && !defs.is_empty()
-                    && defs.iter().all(|def| {
-                        matches!(def, Def::Implicit(_))
-                            || matches!(
-                                self.kind_of(def),
-                                Some(
-                                    DeclKind::Subprogram { .. }
-                                        | DeclKind::InterfaceSubprogram { .. }
-                                        | DeclKind::EnumLiteral
-                                )
-                            )
-                    })
+                    && defs.iter().all(|def| needs_signature(self.db, def))
                 {
                     let name = self
                         .items
@@ -1191,13 +1236,15 @@ impl<'a> Walker<'a> {
                     self.signature(sig, f);
                 }
                 if let Some(map) = generic_map {
-                    let formals = match &target {
-                        Some(Den::Defs(defs)) => self.formals_of(defs, ListKind::Generic),
-                        Some(_) => Formals::Unknown,
+                    match &target {
+                        Some(Den::Defs(defs)) => {
+                            let formals = self.formals_of(defs, ListKind::Generic);
+                            self.assocs(map, f, &formals);
+                        }
+                        Some(_) => self.assocs(map, f, &Formals::Unknown),
                         // A generic-mapped subprogram: its own generics.
-                        None => self.own_formals(own, ListKind::Generic),
-                    };
-                    self.assocs(map, f, &formals);
+                        None => self.own_header_map(map, own, f),
+                    }
                 }
             }
             DeclData::InterfaceSubprogram { result, default } => {
@@ -1213,27 +1260,22 @@ impl<'a> Walker<'a> {
                 generic_map,
             } => {
                 let target = uninstantiated.map(|u| self.name(u, f, Want::Unit));
-                if let (Some(u), Some(den), DeclKind::PackageInstance) =
-                    (uninstantiated, &target, kind)
+                if let (
+                    Some(u),
+                    Some(den),
+                    DeclKind::PackageInstance | DeclKind::InterfacePackage { .. },
+                ) = (uninstantiated, &target, kind)
                 {
-                    self.instantiates_enclosing(*u, den, f);
+                    self.instantiates_enclosing(*u, den, kind, f);
                 }
                 if let Some(map) = generic_map {
-                    let formals = match &target {
-                        Some(Den::Defs(defs)) => self.formals_of(defs, ListKind::Generic),
-                        Some(_) => Formals::Unknown,
-                        None => self.own_formals(own, ListKind::Generic),
-                    };
-                    // The map of a nested package's own header is resolved
-                    // in the package, just after its generic list, as a
-                    // library package's is (LRM 4.7, 12.2, 12.4).
-                    match (target, own) {
-                        (None, Some(r)) => {
-                            let at = generic_list_ordinal(self.items.tree(), r)
-                                .map_or(inner, |o| Frame::new(self.arena, r, Pos::through(o)));
-                            self.header_map(map, at, &formals);
+                    match &target {
+                        Some(Den::Defs(defs)) => {
+                            let formals = self.formals_of(defs, ListKind::Generic);
+                            self.assocs(map, f, &formals);
                         }
-                        _ => self.assocs(map, f, &formals),
+                        Some(_) => self.assocs(map, f, &Formals::Unknown),
+                        None => self.own_header_map(map, own, f),
                     }
                 }
             }
@@ -1260,7 +1302,7 @@ impl<'a> Walker<'a> {
                 self.expr(*after, f);
             }
             DeclData::ConfigurationSpec { component, binding } => {
-                let comp = self.name(*component, f, Want::Component);
+                let comp = self.component(*component, f);
                 if let DeclKind::ConfigurationSpec {
                     instances: Instances::List(labels),
                 } = kind
@@ -1613,7 +1655,7 @@ impl<'a> Walker<'a> {
                     // Inside a block configuration of a missing block,
                     // which is reported already, nothing more is.
                     self.quiet = block.is_none();
-                    let comp = self.name(component, f, Want::Component);
+                    let comp = self.component(component, f);
                     if let Instances::List(labels) = instances {
                         for (k, label) in labels.iter().enumerate() {
                             let Some(label) = label else { continue };
@@ -1842,8 +1884,9 @@ impl<'a> Walker<'a> {
             super::data::Instantiated::Component(Some(path)) => {
                 let at = Frame::new(k.arena, region, Pos::END);
                 if let Some(other) = resolve_path(self.db, self.project, at, &path)
+                    .and_then(|d| component_of(self.db, self.project, &d))
+                    .map(Def::Decl)
                     && other != *comp
-                    && matches!(self.kind_of(&other), Some(DeclKind::Component))
                 {
                     self.issue(
                         code::WRONG_KIND,
@@ -2170,9 +2213,7 @@ impl<'a> Walker<'a> {
                 port_map,
             } => {
                 let target = match what {
-                    InstantiatedUnit::Component { name, .. } => {
-                        self.name(*name, f, Want::Component)
-                    }
+                    InstantiatedUnit::Component { name, .. } => self.component(*name, f),
                     InstantiatedUnit::Entity { name, architecture } => {
                         let d = self.name(*name, f, Want::Unit);
                         if let (Some(arch), Den::Defs(defs)) = (architecture, &d) {
@@ -2671,6 +2712,36 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Resolve the name `e` of a component: what it denotes, through
+    /// aliases (LRM 6.6.1, 7.3.1, 11.7.1). The use recorded is that of the
+    /// alias.
+    fn component(&mut self, e: ExprId, f: Frame) -> Den {
+        match self.name(e, f, Want::Component) {
+            Den::Defs(defs) => match defs.as_slice() {
+                [one] => match denoted_component(self.db, self.project, one) {
+                    Denoted::Component(k) => Den::Defs(vec![Def::Decl(k)]),
+                    Denoted::Other => Den::Defs(defs),
+                    Denoted::Unknown => Den::Silent,
+                },
+                _ => Den::Defs(defs),
+            },
+            den => den,
+        }
+    }
+
+    /// Whether `def`, a declaration of kind `kind`, denotes a component,
+    /// itself or through aliases; an alias whose own name is reported
+    /// counts as one, so that its uses are not reported again.
+    fn is_component(&self, def: &Def, kind: Option<&DeclKind>) -> bool {
+        match kind {
+            Some(DeclKind::Component) => true,
+            Some(DeclKind::Alias { .. }) => {
+                denoted_component(self.db, self.project, def) != Denoted::Other
+            }
+            _ => false,
+        }
+    }
+
     /// Report a definition of the wrong kind for its place.
     fn check(&mut self, site: &Site, n: &Name, def: &Def, want: Want) {
         let ok = self.fits(def, want);
@@ -2690,7 +2761,7 @@ impl<'a> Walker<'a> {
                         | DeclKind::Alias { .. }
                 )
             ),
-            Want::Component => matches!(kind, Some(DeclKind::Component)),
+            Want::Component => self.is_component(def, kind.as_ref()),
             Want::Function => {
                 matches!(def, Def::Implicit(_))
                     || matches!(
@@ -2733,7 +2804,14 @@ impl<'a> Walker<'a> {
                         )
             }
             Want::ComponentOrProcedure => {
-                matches!(kind, Some(DeclKind::Component)) || self.fits(def, Want::Procedure)
+                self.is_component(def, kind.as_ref())
+                    || !matches!(
+                        kind,
+                        Some(DeclKind::Alias {
+                            signature: false,
+                            ..
+                        })
+                    ) && self.fits(def, Want::Procedure)
             }
             Want::Expression | Want::Callee => {
                 let not_value = match def {
@@ -2840,7 +2918,15 @@ impl<'a> Walker<'a> {
                     Selected::Missing(container) => {
                         self.record(site.clone(), s, Res::Unresolved);
                         let library = matches!(defs.as_slice(), [Def::Library(_)]);
-                        if !(library && want == Want::Unit) {
+                        // Nothing can be selected from a package instance in
+                        // itself. Where it is named through its library,
+                        // that is reported (DT0211).
+                        let itself = matches!(defs.as_slice(), [Def::Unit(u)] if *u == self.arena.unit()
+                                && super::data::unit_kind(self.db, *u)
+                                    == Some(crate::index::UnitKind::PackageInstance))
+                            && matches!(self.exprs.expr(e), Expr::Selected { prefix, .. }
+                                if matches!(self.exprs.expr(*prefix), Expr::Selected { .. }));
+                        if !(itself || library && want == Want::Unit) {
                             let code = if library {
                                 crate::index::code::MISSING_UNIT
                             } else {
@@ -3334,6 +3420,15 @@ impl<'a> Walker<'a> {
     /// The generic or port list of an instantiated unit, component,
     /// package or subprogram.
     fn formals_of(&self, defs: &[Def], list: ListKind) -> Formals {
+        let mut through;
+        let mut defs = defs;
+        if defs.iter().any(|d| self.names_subprogram(d)) {
+            through = defs.iter().map(|d| self.unaliased(d)).collect::<Vec<_>>();
+            // One subprogram named by an alias and by itself is one.
+            let mut met: FastSet<Def> = FastSet::default();
+            through.retain(|d| met.insert(d.clone()));
+            defs = &through;
+        }
         let [def] = defs else {
             return Formals::Unknown;
         };
@@ -3394,6 +3489,33 @@ impl<'a> Walker<'a> {
             _ => Formals::Unknown,
         }
     }
+
+    /// Whether `def` is an alias with a signature.
+    fn names_subprogram(&self, def: &Def) -> bool {
+        matches!(
+            self.kind_of(def),
+            Some(DeclKind::Alias {
+                signature: true,
+                ..
+            })
+        )
+    }
+
+    /// The subprogram that an alias with a signature denotes, through other
+    /// aliases or not, where no overload resolution is needed to tell which
+    /// (LRM 6.6.3); any other definition itself.
+    fn unaliased(&self, def: &Def) -> Def {
+        let mut seen: FastSet<super::DeclKey> = FastSet::default();
+        let mut at = def.clone();
+        while let Def::Decl(k) = &at
+            && self.names_subprogram(&at)
+            && seen.insert(k.clone())
+            && let Some(t) = alias_target(self.db, self.project, k)
+        {
+            at = seen_with(self.db, self.project, t, k);
+        }
+        at
+    }
 }
 
 /// The ordinal of the generic list entry of `region`, the place of a
@@ -3411,7 +3533,12 @@ pub(crate) fn generic_list_ordinal(tree: &ItemTree, region: RegionId) -> Option<
 }
 
 /// The interface elements of the `list` interface list of a region.
-fn interface_of(db: &dyn Db, arena: Arena, region: RegionId, list: ListKind) -> Vec<(Name, Def)> {
+pub(super) fn interface_of(
+    db: &dyn Db,
+    arena: Arena,
+    region: RegionId,
+    list: ListKind,
+) -> Vec<(Name, Def)> {
     let it = items(db, arena);
     let tree = it.tree();
     let t = table(db, arena);

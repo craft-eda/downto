@@ -449,7 +449,8 @@ impl Engine<'_> {
             }
             // The types of the formals of a component seen through a package
             // instance are those of the instance (LRM 4.9).
-            Res::Def(Def::Decl(k)) => {
+            Res::Def(d @ Def::Decl(_)) => {
+                let k = crate::resolve::component_of(self.db, self.project, d)?;
                 let through = k.instance.clone();
                 let k = k.uninstantiated();
                 let (file, ast, key) = super::split(k.arena);
