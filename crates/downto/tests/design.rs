@@ -5,7 +5,9 @@
 use downto::{SourceId, base::Severity};
 use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
 use downto::design::{
-    DesignUnit, GenericKind, Init, Known, Object, ObjectKind, Part, Reason, Resolution, TypeKind, Value, code,
+    BaseType, Binding, BlackBoxGenericKind, Bounds, Design, DesignUnit, ExprId, ExprKind, Generic,
+    GenericKind, IndexRange, Init, Known, Object, ObjectKind, PackageActual, Part, Reason,
+    RegionKind, Resolution, SpanId, SubprogramActual, TypeId, TypeKind, Unit, UnitId, Value, code,
 };
 use downto::dump;
 use std::collections::HashSet;
@@ -36,6 +38,7 @@ fn request(top: &downto_testdata::Top, arch_default: ArchDefault) -> ElabRequest
 /// which is all the canonical form fixes.
 enum Json {
     Null,
+    Bool(bool),
     Number(String),
     String(String),
     List(Vec<Json>),
@@ -104,6 +107,12 @@ impl Parser<'_> {
         } else if rest.starts_with("null") {
             self.at += 4;
             Json::Null
+        } else if rest.starts_with("true") {
+            self.at += 4;
+            Json::Bool(true)
+        } else if rest.starts_with("false") {
+            self.at += 5;
+            Json::Bool(false)
         } else {
             let len = rest
                 .find(|c: char| !c.is_ascii_digit() && c != '-')
@@ -119,6 +128,7 @@ impl Parser<'_> {
 fn write(json: &Json, out: &mut String) {
     match json {
         Json::Null => out.push_str("null"),
+        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Json::Number(n) => out.push_str(n),
         Json::String(s) => out.push_str(&serde_json::to_string(s).unwrap()),
         Json::List(items) => {
@@ -206,8 +216,311 @@ fn header_of(unit: &DesignUnit) -> Vec<String> {
     out
 }
 
-/// Every top of the corpus gives one unit, the root `elab` shows with its
-/// generics and ports, with the diagnostics of `elab`
+/// The hierarchy of a design as `elab` prints it as facts: its blocks,
+/// instances, generics, ports and signals with their index ranges, each with
+/// the path of its block. The instances of a unit are written out.
+fn facts(design: &Design) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(top) = design.top else {
+        return out;
+    };
+    let name = &design.units[top.index()].unit.entity;
+    let mut stack = vec![(top, format!(":{name}"))];
+    while let Some((id, path)) = stack.pop() {
+        let DesignUnit { unit: u, children, .. } = &design.units[id.index()];
+        out.push(format!("instance {path} {}({})", u.entity, u.architecture));
+        let mut paths = vec![path.clone()];
+        for r in &u.regions[1..] {
+            let parent = &paths[r.parent.unwrap().index()];
+            let label = r.label.as_ref().unwrap();
+            let index = match r.kind {
+                RegionKind::ForGenerate { parameter } => {
+                    let o = &u.objects[parameter.index()];
+                    let Some(Init::Value(Known::Known(Value::Integer(v)))) = o.init else {
+                        panic!("{o:?}");
+                    };
+                    format!("({})", position(u, o.ty.known(), v))
+                }
+                _ => String::new(),
+            };
+            let path = format!("{parent}:{label}{index}");
+            if let RegionKind::Alternative { label: Some(l), .. } = &r.kind {
+                out.push(format!("alternative {path} {l}"));
+            }
+            paths.push(path);
+        }
+        for (r, path) in u.regions.iter().zip(&paths) {
+            if !matches!(r.kind, RegionKind::Unknown(_)) {
+                out.push(format!("scope {path}"));
+            }
+            // `elab` gives no facts of the header of a block statement.
+            if r.kind != RegionKind::DesignEntity {
+                continue;
+            }
+            for g in &u.generics {
+                if let GenericKind::Constant(o) = g.kind
+                    && let Some(v) = integer(u, &u.objects[o.index()])
+                {
+                    out.push(format!("generic {path} {} {v}", g.name));
+                }
+            }
+            for p in &u.ports {
+                let o = &u.objects[p.object.index()];
+                let mode = format!("{:?}", p.mode).to_lowercase();
+                out.push(format!("port {path} {} {mode}", o.name));
+                out.push(format!("bounds {path} {} {}", o.name, ranges(u, &o.ty)));
+            }
+        }
+        for o in &u.objects {
+            if let ObjectKind::Signal { .. } = o.kind
+                && o.package.is_none()
+                && o.name.as_str() != "guard"
+            {
+                let path = &paths[o.region.index()];
+                out.push(format!("signal {path} {}", o.name));
+                out.push(format!("bounds {path} {} {}", o.name, ranges(u, &o.ty)));
+            }
+        }
+        for i in &u.instances {
+            let path = format!("{}:{}", paths[i.region.index()], i.label);
+            match &i.binding {
+                Binding::Unit { unit, .. } => stack.push((children[unit.index()], path)),
+                Binding::BlackBox { .. } => out.push(format!("instance {path} unbound")),
+                Binding::Unknown(_) => {}
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Whether a fact of `elab` is among those of [`facts`].
+fn compared(fact: &str) -> bool {
+    let mut words = fact.split(' ');
+    match words.next() {
+        Some("instance" | "scope" | "alternative" | "signal" | "port" | "bounds") => true,
+        // The value is compared where it is an integer.
+        Some("generic") => words.next_back().is_some_and(|v| v.parse::<i64>().is_ok()),
+        _ => false,
+    }
+}
+
+/// The value of an object of an integer type.
+fn integer(u: &Unit, o: &Object) -> Option<i64> {
+    let kind = &u.types[o.ty.known()?.index()].kind;
+    match (kind, &o.init) {
+        (TypeKind::Integer { .. }, Some(Init::Value(Known::Known(Value::Integer(v))))) => Some(*v),
+        _ => None,
+    }
+}
+
+/// The value `v` of a discrete type, or its literal.
+fn position(u: &Unit, t: Option<&TypeId>, v: i64) -> String {
+    match t.map(|t| &u.types[t.index()].kind) {
+        Some(TypeKind::Enumeration { literals, .. }) => literals[v as usize].to_string(),
+        _ => v.to_string(),
+    }
+}
+
+/// The index ranges of an array subtype and those of its elements.
+fn ranges(u: &Unit, t: &Known<TypeId>) -> String {
+    let mut out = String::new();
+    let Known::Known(mut t) = *t else {
+        return "?".to_owned();
+    };
+    while let Some(TypeKind::Array { indexes, element }) = u.types.get(t.index()).map(|t| &t.kind) {
+        let one = |i: &downto::design::Index| match i.range {
+            IndexRange::Static(r) => {
+                let at = |v| position(u, Some(&i.ty), v);
+                let word = format!("{:?}", r.direction).to_lowercase();
+                format!("{} {word} {}", at(r.left), at(r.right))
+            }
+            _ => "?".to_owned(),
+        };
+        let list: Vec<String> = indexes.iter().map(one).collect();
+        let _ = write!(out, "({})", list.join(", "));
+        t = *element;
+    }
+    if let Some(TypeKind::Record { .. }) = u.types.get(t.index()).map(|t| &t.kind) {
+        out.push_str("record");
+    }
+    if out.is_empty() { "-".to_owned() } else { out }
+}
+
+/// What holds of the tables of every design: each reference is to an entry
+/// that is there, and before the entry that names it where the model says
+/// so; each place is named; a declaration, subtype and unit is listed once.
+fn check_tables(design: &Design) {
+    let units: HashSet<_> = design.units.iter().map(|u| (&u.unit, &u.children)).collect();
+    assert_eq!(units.len(), design.units.len(), "a unit is listed twice");
+    let mut named = vec![false; design.units.len()];
+    named[design.top.map_or(0, UnitId::index)] = true;
+    for (i, d) in design.units.iter().enumerate() {
+        for c in &d.children {
+            assert!(c.index() < i, "unit {i} instantiates {c:?}");
+            named[c.index()] = true;
+        }
+        check_unit(d);
+    }
+    assert!(named.iter().all(|n| *n), "a unit has no instance");
+}
+
+fn check_unit(d: &DesignUnit) {
+    let u = &*d.unit;
+    let mut placed = vec![false; d.spans.len()];
+    let mut at = |s: SpanId| placed[s.index()] = true;
+    let known = |t: &Known<TypeId>| match t {
+        Known::Known(t) => assert!(t.index() < u.types.len()),
+        Known::Unknown(x) => assert!(x.index() < u.unknowns.len()),
+    };
+    at(u.entity_span);
+    at(u.architecture_span);
+    let paths: HashSet<_> = u.declarations.iter().map(|d| (&d.library, &d.path)).collect();
+    assert_eq!(paths.len(), u.declarations.len(), "a declaration is listed twice");
+    u.declarations.iter().for_each(|d| at(d.span));
+    u.unknowns.iter().for_each(|x| at(x.span));
+    assert_eq!(d.explanations.len(), u.unknowns.len());
+    let types: HashSet<_> = u.types.iter().collect();
+    assert_eq!(types.len(), u.types.len(), "a subtype is listed twice");
+    for (i, t) in u.types.iter().enumerate() {
+        if let BaseType::Declared(d) = t.base {
+            assert!(d.index() < u.declarations.len());
+        }
+        match &t.kind {
+            TypeKind::Array { indexes, element } => {
+                assert!(element.index() < i && indexes.iter().all(|x| x.ty.index() < i));
+            }
+            TypeKind::Record { fields } => assert!(fields.iter().all(|f| f.ty.index() < i)),
+            _ => {}
+        }
+    }
+    let mut lists: Vec<&[Generic]> = vec![&u.generics];
+    let mut ports = vec![(&u.ports, 0)];
+    let mut used = vec![0; u.exprs.len()];
+    for (i, r) in u.regions.iter().enumerate() {
+        at(r.span);
+        assert_eq!(r.parent.is_none(), i == 0);
+        assert!(r.parent.is_none_or(|p| p.index() < i));
+        match &r.kind {
+            RegionKind::Block { guard, generics, ports: list, connections } => {
+                lists.push(generics);
+                ports.push((list, i));
+                assert_eq!(connections.len(), list.len());
+                connections.iter().filter_map(|c| c.actual).for_each(|x| used[x.index()] += 1);
+                if let Some(g) = guard {
+                    used[g.condition.index()] += 1;
+                    assert_eq!(u.objects[g.signal.index()].region.index(), i);
+                }
+            }
+            RegionKind::ForGenerate { parameter } => {
+                let o = &u.objects[parameter.index()];
+                assert!(o.kind == ObjectKind::Constant && o.region.index() == i);
+            }
+            RegionKind::DesignEntity => assert_eq!(i, 0),
+            RegionKind::Alternative { .. } | RegionKind::Unknown(_) => {}
+        }
+    }
+    while let Some(list) = lists.pop() {
+        for g in list {
+            at(g.span);
+            match &g.kind {
+                GenericKind::Constant(o) => {
+                    assert_eq!(u.objects[o.index()].kind, ObjectKind::Constant);
+                }
+                GenericKind::Type(t) => known(t),
+                GenericKind::Package(Known::Known(PackageActual::Local { generics, .. })) => {
+                    lists.push(generics);
+                }
+                GenericKind::Subprogram(Known::Known(SubprogramActual::Declared(d))) => {
+                    assert!(u.declarations[d.index()].path.len() > 1);
+                }
+                GenericKind::Package(_) | GenericKind::Subprogram(_) => {}
+            }
+        }
+    }
+    for (list, region) in ports {
+        for p in list {
+            let o = &u.objects[p.object.index()];
+            assert!(matches!(o.kind, ObjectKind::Port { .. }) && o.region.index() == region);
+        }
+    }
+    let object = |ty: &Known<TypeId>, kind: &ObjectKind, init: &Option<Init>| {
+        known(ty);
+        if let ObjectKind::File { open: Some(o) } = kind {
+            return [Some(o.logical_name), o.kind];
+        }
+        assert!(!matches!(init, Some(Init::Expr(_))));
+        // The value of a constant is there, or the reason it is not.
+        assert!(*kind != ObjectKind::Constant || init.is_some());
+        [None, None]
+    };
+    for o in &u.objects {
+        at(o.span);
+        assert!(o.region.index() < u.regions.len());
+        for x in object(&o.ty, &o.kind, &o.init).into_iter().flatten() {
+            used[x.index()] += 1;
+        }
+    }
+    for g in &u.globals {
+        at(g.span);
+        object(&g.ty, &g.kind, &g.init);
+    }
+    let mut child = 0;
+    for i in &u.instances {
+        at(i.span);
+        assert!(i.region.index() < u.regions.len());
+        i.connections.iter().filter_map(|c| c.actual).for_each(|x| used[x.index()] += 1);
+        match &i.binding {
+            Binding::Unit { unit, .. } => {
+                assert_eq!(unit.index(), child);
+                child += 1;
+            }
+            Binding::BlackBox { generics, ports, .. } => {
+                for g in generics {
+                    at(g.span);
+                    if let BlackBoxGenericKind::Constant { ty, .. } = &g.kind {
+                        known(ty);
+                    }
+                }
+                for p in ports {
+                    at(p.span);
+                    known(&p.ty);
+                }
+                assert_eq!(i.connections.len(), ports.len());
+            }
+            Binding::Unknown(_) => assert!(i.connections.is_empty()),
+        }
+    }
+    assert_eq!(child, d.children.len());
+    for (i, x) in u.exprs.iter().enumerate() {
+        at(x.span);
+        known(&x.ty);
+        let mut operand = |e: &ExprId| {
+            assert!(e.index() < i, "an operand after its expression");
+            used[e.index()] += 1;
+        };
+        match &x.kind {
+            ExprKind::Value(_) | ExprKind::Unknown(_) => {}
+            ExprKind::Object(o) => assert!(o.index() < u.objects.len()),
+            ExprKind::Global(g) => assert!(g.index() < u.globals.len()),
+            ExprKind::Index { prefix, indexes } => {
+                operand(prefix);
+                indexes.iter().for_each(&mut operand);
+            }
+            ExprKind::Slice { prefix, range } => {
+                assert!(matches!(range, Bounds::Static(_)));
+                operand(prefix);
+            }
+            ExprKind::Field { prefix, .. } | ExprKind::Convert(prefix) => operand(prefix),
+            other => panic!("{other:?} is not lowered yet"),
+        }
+    }
+    assert!(used.iter().all(|n| *n == 1), "each expression has one user: {used:?}");
+    assert!(placed.iter().all(|p| *p), "a place is of nothing");
+}
+
+/// Every top of the corpus gives the hierarchy of `elab` with the root it
+/// shows, with the diagnostics of `elab`
 /// and no more than warnings of this stage beside them, the parts this
 /// version leaves out listed, and JSON that is canonical.
 #[test]
@@ -235,37 +548,44 @@ fn corpus_tops_have_designs() {
                 problems.push(format!("{name}: the JSON is not canonical"));
             }
             let text = dump::design(&report);
-            if !text.starts_with("downto-design 1\ntop: ")
-                || text.matches("not yet emitted: ").count() != 7
+            if !text.starts_with("downto-design 2\ntop: ")
+                || text.matches("not yet emitted: ").count() != 3 * report.design.units.len()
             {
                 problems.push(format!("{name}: {text}"));
             }
-            let [unit] = report.design.units.as_slice() else {
-                problems.push(format!("{name}: {} units", report.design.units.len()));
-                continue;
-            };
+            check_tables(&report.design);
+            let shown: HashSet<String> = facts(&report.design).into_iter().collect();
+            let seen: HashSet<String> = dump::elab_facts(&elab)
+                .lines()
+                .filter(|f| compared(f))
+                .map(str::to_owned)
+                .collect();
+            for f in seen.difference(&shown) {
+                problems.push(format!("{name}: only elab has {f}"));
+            }
+            for f in shown.difference(&seen) {
+                problems.push(format!("{name}: only the design has {f}"));
+            }
+            let unit = &report.design.units[report.design.top.unwrap().index()];
             let (seen, shown) = (header(&dump::elab(&elab)), header_of(unit));
             if seen != shown {
                 problems.push(format!("{name}: elab {seen:?}, design {shown:?}"));
             }
-            let u = &unit.unit;
-            let entries = u.ports.len() + u.generics.len() + u.declarations.len() + 2;
-            assert_eq!(unit.spans.len(), entries);
-            let paths: HashSet<_> = u.declarations.iter().map(|d| (&d.library, &d.path)).collect();
-            assert_eq!(paths.len(), u.declarations.len(), "{name}: a declaration is listed twice");
-            for (u, e) in unit.unit.unknowns.iter().zip(&unit.explanations) {
-                println!("{name}: {}: {}: {}", u.what, e.reason.word(), e.message);
-            }
-            let explained = unit.explanations.len() == unit.unit.unknowns.len()
-                && own.len() <= unit.explanations.len();
-            if !explained {
-                problems.push(format!("{name}: an unknown has no diagnostic"));
-            }
+            let mut explained = 0;
             counts[0] += 1;
-            counts[1] += unit.unit.generics.len();
-            counts[2] += unit.unit.ports.len();
-            counts[3] += unit.unit.types.len();
-            counts[4] += unit.unit.unknowns.len();
+            for unit in &report.design.units {
+                for (u, e) in unit.unit.unknowns.iter().zip(&unit.explanations) {
+                    println!("{name}: {}: {}: {}", u.what, e.reason.word(), e.message);
+                }
+                explained += unit.explanations.len();
+                counts[1] += unit.unit.generics.len();
+                counts[2] += unit.unit.ports.len();
+                counts[3] += unit.unit.types.len();
+                counts[4] += unit.unit.unknowns.len();
+            }
+            if own.len() > explained {
+                problems.push(format!("{name}: a warning is of no unknown"));
+            }
         }
         (problems, counts)
     });
@@ -390,15 +710,16 @@ fn errors_explain_the_unknowns_of_rejected_designs() {
                     count += usize::from(e.reason == Reason::Error);
                     let path = &report.design.files[e.span.file as usize].path;
                     let cited = (path, e.code, &e.message, e.span.start, e.span.end);
-                    // A port left open, and what a generic type, subprogram
-                    // or package of the root denotes, is unknown whatever
-                    // else the design has.
+                    // A port left open, what a generic type, subprogram or
+                    // package of the root denotes, and an expression that is
+                    // not lowered is unknown whatever else the design has.
                     let explained = match e.reason {
                         Reason::Error => errors.contains(&cited),
                         Reason::Unconstrained => true,
                         Reason::Unsupported => {
                             e.message.contains(" denotes is not elaborated")
                                 || e.message.contains(" is not evaluated (generic)")
+                                || e.message.contains(" not lowered")
                         }
                     };
                     if !explained {

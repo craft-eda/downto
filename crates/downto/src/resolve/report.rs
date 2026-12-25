@@ -1305,6 +1305,20 @@ fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
     Some(span(db, unit, token.text_range()))
 }
 
+/// The label of the statement `s` of a body, or the whole statement when it
+/// has none.
+pub(crate) fn label_span(
+    db: &dyn Db,
+    nodes: &Nodes,
+    arena: Arena,
+    s: crate::hir::StmtId,
+) -> Option<std::ops::Range<usize>> {
+    let key = map_of(db, arena).stmt_node(s)?;
+    let node = node_at(db, nodes, arena.unit(), key)?;
+    let label = crate::syntax::ast::statement_label(&node).and_then(|l| l.name());
+    Some(label.map_or_else(|| node.text_range(), |t| t.text_range()))
+}
+
 /// The label token of the statement labelled `name` directly within the
 /// statement part of `root`, not inside nested blocks, generates, processes
 /// or subprograms.

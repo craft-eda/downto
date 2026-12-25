@@ -192,6 +192,13 @@ pub struct Inferred {
         crate::resolve::DeclKey,
         crate::ty::Overload,
     )>,
+    /// The same for the generic maps of the component instantiation and
+    /// block statements of the arena: by the name of the instantiated unit,
+    /// none for a block statement, whose formals are its own, and formal.
+    pub map_subprograms: Vec<(Option<ExprId>, crate::resolve::DeclKey, crate::ty::Overload)>,
+    /// The subprogram each generic subprogram the arena declares with a
+    /// default subprogram name denotes by default (LRM 6.5.4).
+    pub default_subprograms: Vec<(crate::resolve::DeclKey, crate::ty::Overload)>,
 }
 
 impl Inferred {

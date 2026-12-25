@@ -131,6 +131,12 @@ impl ElabPackage {
         }
     }
 
+    /// The instance as the block that declares it names it, or as the
+    /// generic package it is bound to is named.
+    pub(crate) fn site(&self) -> Option<&Container> {
+        self.info.shape.as_ref().map(|s| &s.inst.container)
+    }
+
     /// How many declarations it has.
     pub(super) fn size(&self) -> usize {
         let of = |v: &ArenaValues| v.decls.len();
@@ -245,7 +251,8 @@ pub(super) fn library_arena(db: &dyn Db, arena: Arena) -> bool {
     })
 }
 
-fn library_key(db: &dyn Db, k: &DeclKey) -> bool {
+/// Whether `k` is declared in a library package or an instance of one.
+pub(crate) fn library_key(db: &dyn Db, k: &DeclKey) -> bool {
     library_arena(db, k.arena)
         && k.instance
             .as_ref()

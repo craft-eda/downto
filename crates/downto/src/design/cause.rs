@@ -7,18 +7,20 @@
 //! error leads to that clause, and one that denotes nothing because packages
 //! depend on each other to the error that says so.
 use super::Files;
-use super::lower::Gap;
+use super::lower::{Gap, Given, Lack, Origin};
 use crate::base::{Diagnostic, FastMap, FastSet, FileId, Severity, Span};
 use crate::db::{Db, Project, SourceFile};
 use crate::eval::ops::code::NOT_ELABORATED;
-use crate::eval::{Stop, Why};
-use crate::hir::{BodyId, DeclData, DeclKind, Src};
+use crate::eval::{Loc, Stop, Why};
+use crate::hir::{BodyId, DeclData, DeclKind, ItemTree, Src, StmtId};
 use crate::index::code::DEPENDENCY_CYCLE;
 use crate::index::{UnitKind, UnitSource};
 use crate::nav::Target;
 use crate::resolve::{Arena, Container, DeclKey, Def, Res, Site, Table};
+use crate::ty::{self, DeclTy};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The diagnostics of a report that can explain why something is not known.
@@ -29,12 +31,20 @@ pub struct Causes<'a> {
     errors: Sorted<'a>,
     /// The warnings that elaboration gives something no value (DT0470).
     stops: Sorted<'a>,
+    /// Why the generics and ports the unit in question is not given are not:
+    /// the reason lies in the units that instantiate it.
+    given: Rc<GivenCauses<'a>>,
 }
+
+/// The errors behind the generics and ports of a unit that the instance of
+/// it does not give.
+pub type GivenCauses<'a> = FastMap<DeclKey, Found<'a>>;
 
 /// Diagnostics sorted by place.
 struct Sorted<'a>(Vec<Found<'a>>);
 
-type Found<'a> = (SourceFile, &'a Diagnostic);
+/// A diagnostic and its file.
+pub type Found<'a> = (SourceFile, &'a Diagnostic);
 
 impl<'a> Sorted<'a> {
     fn new(mut list: Vec<Found<'a>>) -> Self {
@@ -44,13 +54,23 @@ impl<'a> Sorted<'a> {
 
     /// The first one within a place.
     fn within(&self, file: FileId, range: &Range<usize>) -> Option<Found<'a>> {
+        self.find(file, range, |_| true)
+    }
+
+    /// The first one within a place that is `such`.
+    fn find(
+        &self,
+        file: FileId,
+        range: &Range<usize>,
+        such: impl Fn(&Diagnostic) -> bool,
+    ) -> Option<Found<'a>> {
         let from = self
             .0
             .partition_point(|(_, d)| (d.span.source, d.span.range.start) < (file, range.start));
         self.0[from..]
             .iter()
             .take_while(|(_, d)| d.span.source == file && d.span.range.start <= range.end)
-            .find(|(_, d)| d.span.range.end <= range.end)
+            .find(|(_, d)| d.span.range.end <= range.end && such(d))
             .copied()
     }
 }
@@ -74,42 +94,214 @@ impl<'a> Causes<'a> {
                 d.severity == Severity::Error && crate::base::strict::row(d.code).is_none()
             }),
             stops: those(|d| d.code == NOT_ELABORATED),
+            given: Rc::default(),
         }
+    }
+
+    /// Take what the instance of the unit in question does not give it for
+    /// what follows. An instance gives something to most units whose gaps
+    /// have the same reason wherever the unit is instantiated.
+    pub fn enter(&mut self, given: Rc<GivenCauses<'a>>) {
+        self.given = given;
+    }
+
+    /// Enter a unit its instance does not give `given`, and return this with
+    /// what the maps of the `blocks` of the unit do not give these.
+    pub fn enter_blocks(
+        &mut self,
+        given: GivenCauses<'a>,
+        blocks: &[Given],
+    ) -> Rc<GivenCauses<'a>> {
+        self.given = Rc::new(given);
+        // A block comes after the one around it, which gives it its actuals.
+        for b in blocks {
+            let more = self.given(b);
+            if !more.is_empty() {
+                Rc::make_mut(&mut self.given).extend(more);
+            }
+        }
+        self.given.clone()
+    }
+
+    /// Whether the reasons depend on the instance of the unit.
+    pub fn depend_on_instance(&self) -> bool {
+        !self.given.is_empty()
+    }
+
+    /// The errors behind what the statement `g` of the unit in question does
+    /// not give its unit or block.
+    pub fn given(&self, g: &Given) -> GivenCauses<'a> {
+        if self.errors.0.is_empty() {
+            return FastMap::default();
+        }
+        let of = |l: &Lack| Some((l.key.clone(), self.lack(g.arena, g.stmt, l)?));
+        g.lacks.iter().filter_map(of).collect()
+    }
+
+    fn lack(&self, arena: Arena, stmt: StmtId, l: &Lack) -> Option<Found<'a>> {
+        let file = arena.unit().file;
+        let found = match &l.from {
+            None => None,
+            Some(Origin::Actual(x)) => self.stopped(l.stop, |search| {
+                if let Some(r) = crate::elab::place(self.db, arena, Loc::Expr(*x)) {
+                    search.text(file, r);
+                }
+            }),
+            Some(Origin::Local(k)) => self.stopped(l.stop, |s| s.declaration(k, None)),
+        };
+        if found.is_some() {
+            return found;
+        }
+        // An error in the map itself: the association is not what it says.
+        let places = l.map.iter();
+        let places = places.filter_map(|x| crate::elab::place(self.db, arena, Loc::Expr(*x)));
+        let map = places.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
+        let id = file.id(self.db);
+        let map = map.and_then(|r| self.errors.within(id, &r));
+        let bound = || {
+            l.bindings.iter().find_map(|(arena, at)| {
+                let r = crate::elab::place(self.db, *arena, *at)?;
+                self.errors.within(arena.unit().file.id(self.db), &r)
+            })
+        };
+        map.or_else(bound).or_else(|| {
+            if own_limit(l.stop) {
+                return None;
+            }
+            let r = crate::elab::place(self.db, arena, Loc::Stmt(stmt))?;
+            self.errors.within(id, &r)
+        })
     }
 
     /// The error that is the reason of `gap`, if one is.
     pub fn of(&self, gap: &Gap) -> Option<(SourceFile, &'a Diagnostic)> {
-        let Gap::Stopped { key, stop, subtype } = gap else {
-            return None;
-        };
-        // What the tool does not do stops evaluation without any error.
-        let own_limit = matches!(
-            stop,
-            Stop::NotStatic(Why::Generic | Why::Limit | Why::Unsupported)
-        );
-        if own_limit || self.errors.0.is_empty() {
+        if self.errors.0.is_empty() {
             return None;
         }
-        let own = if *subtype {
-            subtype_range(self.db, key)
-        } else {
-            None
+        match gap {
+            Gap::Open | Gap::Unsupported(_) => None,
+            Gap::Denoted(key) => self.given.get(key).copied(),
+            Gap::Stopped {
+                key,
+                stop,
+                subtype,
+                instance,
+            } => {
+                let part = match subtype {
+                    true => subtype_range(self.db, key),
+                    false => None,
+                };
+                let found = self.stopped(*stop, |search| {
+                    if let Some((arena, _, Some(x))) = instance
+                        && let Some(r) = crate::elab::place(self.db, *arena, Loc::Expr(*x))
+                    {
+                        search.text(arena.unit().file, r);
+                    }
+                    search.declaration(key, part.clone());
+                    // What it is seen through gives it the generics.
+                    if let Some(i) = &key.instance {
+                        search.container(&i.container);
+                    }
+                });
+                let found = found.or_else(|| self.type_mark(key, *stop).filter(|_| *subtype));
+                found.or_else(|| {
+                    let (arena, stmt, _) = instance.filter(|_| !own_limit(*stop))?;
+                    let range = crate::elab::place(self.db, arena, Loc::Stmt(stmt))?;
+                    self.errors.within(arena.unit().file.id(self.db), &range)
+                })
+            }
+            Gap::Read { at, within, stop } => {
+                let found = self.stopped(*stop, |search| {
+                    for (arena, at) in at {
+                        // One of several architectures of the same name.
+                        if *at == Loc::Region(ItemTree::ROOT) {
+                            search.unit(arena.unit());
+                        }
+                        if let Some(r) = crate::elab::place(self.db, *arena, *at) {
+                            search.text(arena.unit().file, r);
+                        }
+                    }
+                });
+                found.or_else(|| {
+                    let (arena, _) = at.first()?;
+                    let stmt = (*within).filter(|_| !own_limit(*stop))?;
+                    let range = crate::elab::place(self.db, *arena, Loc::Stmt(stmt))?;
+                    self.errors.within(arena.unit().file.id(self.db), &range)
+                })
+            }
+            Gap::Binding { arena, at } => {
+                let range = crate::elab::place(self.db, *arena, *at)?;
+                self.errors.within(arena.unit().file.id(self.db), &range)
+            }
+            Gap::Reported { arena, at, code } => {
+                let range = crate::elab::place(self.db, *arena, *at)?;
+                let file = arena.unit().file.id(self.db);
+                self.errors.find(file, &range, |d| d.code == *code)
+            }
+            Gap::Limit { deep, arena, at } => {
+                use crate::elab::code::{DEPTH, INSTANCES, WITHHELD};
+                let code = if *deep { DEPTH } else { INSTANCES };
+                let range = crate::elab::place(self.db, *arena, *at)?;
+                let file = arena.unit().file.id(self.db);
+                let here = self.errors.find(file, &range, |d| d.code == code);
+                // Only so many of the instances beyond the depth have a
+                // report of their own, and only the first one beyond the
+                // number of instances has.
+                let any = |code: &str| self.errors.0.iter().find(|(_, d)| d.code == code).copied();
+                here.or_else(|| any(WITHHELD).filter(|_| *deep))
+                    .or_else(|| any(code))
+            }
+        }
+    }
+
+    /// An error in the declaration of the type mark of the object `key`: it
+    /// has no subtype then, whatever else its constraint lacks.
+    fn type_mark(&self, key: &DeclKey, stop: Stop) -> Option<Found<'a>> {
+        if own_limit(stop) {
+            return None;
+        }
+        let DeclTy::Object(s) = ty::decl_type(self.db, self.project, key) else {
+            return None;
         };
+        let mark = s.mark?;
+        let range = declaration_range(self.db, &mark)?;
+        self.errors
+            .within(mark.arena.unit().file.id(self.db), &range)
+    }
+
+    /// The error that is the reason evaluation stopped, from the places
+    /// `start` adds to a search on.
+    fn stopped(&self, stop: Stop, start: impl Fn(&mut Search<'a>)) -> Option<Found<'a>> {
+        // What the tool does not do stops evaluation without any error, but
+        // for one behind what the unit is not given.
+        if own_limit(stop) {
+            if self.given.is_empty() {
+                return None;
+            }
+            let mut search = self.search();
+            start(&mut search);
+            return nearest(&mut search, |p| match p {
+                Place::Given(k) => self.given.get(k).copied(),
+                _ => None,
+            });
+        }
         // What gives something no value has a warning where it is read. An
         // error on the way there did not stop the evaluation.
         let warned = matches!(
             stop,
-            Stop::NotStatic(Why::DeferredConstant | Why::Cycle | Why::Local | Why::Endless)
+            Stop::NotStatic(
+                Why::DeferredConstant | Why::Cycle | Why::Local | Why::Endless | Why::Instance
+            )
         );
         if warned && !self.stops.0.is_empty() {
-            let mut search = Search::new(self.db, self.project);
-            search.declaration(key, own.clone());
+            let mut search = self.search();
+            start(&mut search);
             if let Some(d) = nearest(&mut search, |p| self.at(&self.stops, p)) {
                 return self.behind(d);
             }
         }
-        let mut search = Search::new(self.db, self.project);
-        search.declaration(key, own);
+        let mut search = self.search();
+        start(&mut search);
         if let Some(d) = nearest(&mut search, |p| self.error(p)) {
             return Some(d);
         }
@@ -129,7 +321,7 @@ impl<'a> Causes<'a> {
     /// has no value there, as a constant without a full declaration or an
     /// instance of the package around it, or behind another such warning.
     fn behind(&self, mut stop: Found<'a>) -> Option<Found<'a>> {
-        let mut search = Search::new(self.db, self.project);
+        let mut search = self.search();
         loop {
             let (file, read) = self.read(stop)?;
             if let Some(d) = self.errors.within(file.id(self.db), &read) {
@@ -154,10 +346,15 @@ impl<'a> Causes<'a> {
         }
     }
 
+    fn search(&self) -> Search<'a> {
+        Search::new(self.db, self.project, self.given.clone())
+    }
+
     /// The error of a place.
     fn error(&self, place: &Place) -> Option<Found<'a>> {
         match place {
             Place::Text(..) => self.at(&self.errors, place),
+            Place::Given(k) => self.given.get(k).copied(),
             Place::Cycle(unit) => {
                 let peers =
                     crate::resolve::cycle_peers_query(self.db, self.project, unit.file, unit.ast);
@@ -182,9 +379,17 @@ impl<'a> Causes<'a> {
     fn at(&self, list: &Sorted<'a>, place: &Place) -> Option<Found<'a>> {
         match place {
             Place::Text(file, range) => list.within(file.id(self.db), range),
-            Place::Cycle(_) => None,
+            Place::Cycle(_) | Place::Given(_) => None,
         }
     }
+}
+
+/// Whether evaluation stopped at what the tool does not do.
+fn own_limit(stop: Stop) -> bool {
+    matches!(
+        stop,
+        Stop::NotStatic(Why::Generic | Why::Limit | Why::Unsupported)
+    )
 }
 
 /// What `look` finds in the places of the search, nearest place first.
@@ -210,11 +415,14 @@ enum Place {
     Text(SourceFile, Range<usize>),
     /// The report that a unit depends on itself through others.
     Cycle(UnitSource),
+    /// The instance of the unit in question, which does not give it this.
+    Given(DeclKey),
 }
 
 struct Search<'a> {
     db: &'a dyn Db,
     project: Project,
+    given: Rc<GivenCauses<'a>>,
     queue: VecDeque<Place>,
     seen: FastSet<Place>,
     /// The design units with a name met that denotes nothing, in that order:
@@ -225,10 +433,11 @@ struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    fn new(db: &'a dyn Db, project: Project) -> Self {
+    fn new(db: &'a dyn Db, project: Project, given: Rc<GivenCauses<'a>>) -> Self {
         Self {
             db,
             project,
+            given,
             queue: VecDeque::new(),
             seen: FastSet::default(),
             units: Vec::new(),
@@ -267,6 +476,9 @@ impl<'a> Search<'a> {
     /// Look at a declaration, or at `part` of it, and at the body of a subprogram or the full
     /// declaration of a deferred constant (LRM 4.8).
     fn declaration(&mut self, key: &DeclKey, part: Option<Range<usize>>) {
+        if self.given.contains_key(key) {
+            self.push(Place::Given(key.clone()));
+        }
         let unit = key.arena.unit();
         if let Some(r) = part.or_else(|| declaration_range(self.db, key)) {
             self.text(unit.file, r);
@@ -349,14 +561,17 @@ impl<'a> Search<'a> {
                     search.declaration(k, None);
                 }
             }
-            // The generic map of a package instance, and the context a
-            // context reference names.
+            // The generic map of a package instance, the context a context
+            // reference names, and the configuration an instance is bound to.
             Target::Def(Def::Unit(u)) => {
                 if search.on_cycle(file, range.start, *u) {
                     search.push(Place::Cycle(*u));
                 }
                 let kind = crate::resolve::unit_id(search.db, *u).map(|i| i.kind);
-                if matches!(kind, Some(UnitKind::PackageInstance | UnitKind::Context)) {
+                if matches!(
+                    kind,
+                    Some(UnitKind::PackageInstance | UnitKind::Context | UnitKind::Configuration)
+                ) {
                     search.unit(*u);
                 }
             }

@@ -3,30 +3,29 @@
 //! Evaluation gives each subtype its bounds, and typing says which
 //! declarations it is made of: an evaluated subtype does not tell the types
 //! of two instances of a package apart (LRM 4.9, 6.2). Both are walked
-//! together.
-use super::model::*;
-use crate::base::{FastMap, Name};
+//! together. The blocks of the unit are walked as elaboration walked them,
+//! with what it kept of each (`crate::elab::Typed`).
+mod actual;
+mod block;
+
+use super::model::{self, *};
+use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
-use crate::elab::{self, Header, OpenPorts};
+use crate::elab::{
+    self, ArchDefault, Cut, Header, Maps, OpenPorts, Replay, SubActual, TypeActual, TypeScope,
+};
 use crate::eval::subtype::{ArraySub, Scalar};
 use crate::eval::value::{ArrayData, Dir};
-use crate::eval::{self, DeclVal, Kind, Num, Stop, Sub};
-use crate::hir::{DeclId, DeclKind};
+use crate::eval::{self, DeclVal, Kind, Loc, Num, Stop, Sub, Why};
+use crate::hir::{self, DeclData, DeclId, DeclKind};
 use crate::index::{UnitKind, UnitSource};
 use crate::resolve::{self, Arena, Container, DeclKey, Instance, RegionSeg, Table};
 use crate::ty::{self, AliasTy, DeclTy, ResolutionInd, Subtype, Ty, Uninstantiated};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// What this version leaves out of every unit.
-const PENDING: &[Part] = &[
-    Part::PortDefaults,
-    Part::DeclaredObjects,
-    Part::Regions,
-    Part::Instances,
-    Part::Processes,
-    Part::Subprograms,
-    Part::Attributes,
-];
+const PENDING: &[Part] = &[Part::Processes, Part::Subprograms, Part::Attributes];
 
 /// Where an entry of a unit is in the sources, free of byte offsets.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -35,10 +34,13 @@ pub enum Place {
     Unit(UnitSource),
     /// The defining name of a declaration.
     Decl(DeclKey),
+    /// The label of a statement.
+    Label(Arena, hir::StmtId),
+    Expr(Arena, hir::ExprId),
 }
 
 /// Why something is not known, as far as lowering can tell.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Gap {
     /// An index range that no actual gives.
     Open,
@@ -48,18 +50,78 @@ pub enum Gap {
         key: DeclKey,
         stop: Stop,
         subtype: bool,
+        /// For a generic or port of a component: the statement part, the
+        /// instance in it, and the actual if there is one.
+        instance: Option<(Arena, hir::StmtId, Option<hir::ExprId>)>,
     },
+    /// The unit is not given what this generic of its denotes.
+    Denoted(DeclKey),
+    /// Evaluation stopped in one of these places, which `within` this
+    /// statement an error elsewhere in it can be the reason of.
+    Read {
+        at: Vec<(Arena, Loc)>,
+        within: Option<hir::StmtId>,
+        stop: Stop,
+    },
+    /// A binding indication associates a port with this expression.
+    Binding { arena: Arena, at: Loc },
+    /// Elaboration reported this error for it.
+    Reported {
+        arena: Arena,
+        at: Loc,
+        code: &'static str,
+    },
+    /// The statement is beyond the limit on depth, or the one on instances.
+    Limit { deep: bool, arena: Arena, at: Loc },
     /// A legal construct that is not lowered, in words.
     Unsupported(&'static str),
 }
 
 /// A unit with the place of each [`SpanId`] and the gap behind each
 /// [`UnknownId`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Lowered {
     pub unit: Arc<Unit>,
     pub places: Vec<Place>,
     pub gaps: Vec<Gap>,
+    /// The instance of each [`ChildId`] among the kids of the
+    /// [`elab::Node`].
+    pub kids: Vec<u32>,
+    /// What each [`ChildId`] is not given.
+    pub given: Vec<Given>,
+    /// What the block statements are not given.
+    pub blocks: Vec<Given>,
+}
+
+/// What an instance does not give its unit, or the maps of a block statement
+/// the block, because of a fault in the unit that holds the statement.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Given {
+    /// The statement part that holds the statement.
+    pub arena: Arena,
+    pub stmt: hir::StmtId,
+    pub lacks: Vec<Lack>,
+}
+
+/// A generic or port of a unit that an instance gives no value or subtype.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Lack {
+    pub key: DeclKey,
+    pub stop: Stop,
+    pub from: Option<Origin>,
+    /// The formal parts and actuals of the map it is associated in.
+    pub map: Vec<hir::ExprId>,
+    /// The places of the bindings of the instance.
+    pub bindings: Vec<(Arena, Loc)>,
+}
+
+/// Where a generic or port of a unit comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// The actual, an expression of the statement part.
+    Actual(hir::ExprId),
+    /// The generic or port of the component.
+    Local(DeclKey),
 }
 
 /// A fact of an earlier stage that lowering relies on does not hold: a
@@ -73,34 +135,60 @@ fn broken<T>(what: impl Into<String>) -> R<T> {
     Err(Broken(what.into()))
 }
 
+/// How the hierarchy was elaborated: what the block of a header depends on
+/// beside the header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Limits {
+    pub policy: ArchDefault,
+    pub instances: usize,
+}
+
 /// The unit of the design entity elaborated with `header`, whose ports in
-/// `open` leave an index range open.
+/// `open` leave an index range open, and of whose statements the walk of the
+/// hierarchy elaborated what `cut` says.
 #[salsa::tracked(returns(clone))]
 pub fn design_unit_query(
     db: &dyn Db,
     project: Project,
     header: Header,
     open: OpenPorts,
+    cut: Cut,
+    limits: Limits,
 ) -> Result<Arc<Lowered>, Broken> {
     db.note_execution("design_unit");
-    unit(db, project, &header, &open).map(Arc::new)
+    unit(db, project, &header, &open, cut, limits).map(Arc::new)
 }
 
-fn unit(db: &dyn Db, project: Project, h: &Header, open: &OpenPorts) -> R<Lowered> {
+fn unit(
+    db: &dyn Db,
+    project: Project,
+    h: &Header,
+    open: &OpenPorts,
+    cut: Cut,
+    limits: Limits,
+) -> R<Lowered> {
     let (Some(id), Some(architecture)) = (
         resolve::unit_id(db, h.entity),
         resolve::unit_id(db, h.arch).and_then(|i| i.secondary),
     ) else {
         return broken("the design entity has no name");
     };
-    let mut b = Build::new(db, project, h.entity);
+    let elaborated =
+        elab::elab_block_query(db, project, h.clone(), limits.policy, limits.instances);
+    let top = &elaborated.region;
+    let mut b = Build::new(db, project, h.arch);
+    b.cut = cut;
+    b.scope = h.types.clone();
+    b.replay = Some(Replay::new(db, project, h, &top.typed));
     b.places = vec![Place::Unit(h.entity), Place::Unit(h.arch)];
     let (entity_span, architecture_span) = (SpanId(0), SpanId(1));
-    let generics = h
-        .generics
-        .iter()
-        .map(|(k, g)| b.generic(k, g))
-        .collect::<R<_>>()?;
+    b.regions.push(Region {
+        parent: None,
+        label: None,
+        kind: RegionKind::DesignEntity,
+        span: architecture_span,
+    });
+    let generics = b.generics(&h.generics)?;
     let ports = h
         .ports
         .iter()
@@ -109,6 +197,10 @@ fn unit(db: &dyn Db, project: Project, h: &Header, open: &OpenPorts) -> R<Lowere
             b.port(k, open.map_or(s.as_ref(), Ok).map_err(|e| *e))
         })
         .collect::<R<_>>()?;
+    for t in &top.typed {
+        b.declared(t)?;
+    }
+    b.statements(top, dead(&b, &generics))?;
     let unit = Unit {
         library: id.library,
         entity: id.primary,
@@ -121,17 +213,12 @@ fn unit(db: &dyn Db, project: Project, h: &Header, open: &OpenPorts) -> R<Lowere
         generics,
         ports,
         objects: b.objects,
-        globals: Vec::new(),
-        regions: vec![Region {
-            parent: None,
-            label: None,
-            kind: RegionKind::DesignEntity,
-            span: architecture_span,
-        }],
-        instances: Vec::new(),
+        globals: b.globals,
+        regions: b.regions,
+        instances: b.instances,
         processes: Vec::new(),
         subprograms: Vec::new(),
-        exprs: Vec::new(),
+        exprs: b.exprs,
         stmts: Vec::new(),
         attributes: Vec::new(),
         pending: PENDING.to_vec(),
@@ -140,6 +227,30 @@ fn unit(db: &dyn Db, project: Project, h: &Header, open: &OpenPorts) -> R<Lowere
         unit: Arc::new(unit),
         places: b.places,
         gaps: b.gaps,
+        kids: b.kids,
+        given: b.given,
+        blocks: b.blocks,
+    })
+}
+
+/// The generic that has no value because of an error: the statements of the
+/// design entity are then not elaborated.
+fn dead(b: &Build<'_>, generics: &[Generic]) -> Option<UnknownId> {
+    generics.iter().find_map(|g| {
+        let GenericKind::Constant(o) = &g.kind else {
+            return None;
+        };
+        let Some(Init::Value(Known::Unknown(u))) = &b.objects[o.index()].init else {
+            return None;
+        };
+        let failed = matches!(
+            b.gaps[u.index()],
+            Gap::Stopped {
+                stop: Stop::Failed,
+                ..
+            }
+        );
+        failed.then_some(*u)
     })
 }
 
@@ -169,63 +280,177 @@ fn table(db: &dyn Db, arena: Arena) -> Arc<Table> {
     resolve::table_query(db, file, ast, key)
 }
 
-/// The declaration a subtype is lowered for: what an index range left open
-/// is reported at, once for the declaration.
+/// What a subtype is lowered for: an index range left open is reported at
+/// it, once.
 struct Holder {
     what: String,
     span: SpanId,
     open: Option<UnknownId>,
+    /// Whether an index range left open is part of the subtype, as in the
+    /// type of the values of a file (LRM 5.5.1).
+    free: bool,
+    /// Why an index range is left open.
+    gap: Gap,
+}
+
+/// The reason an index range of a constant is open though its value is
+/// known.
+const NO_ELEMENT: &str = "is open, and the value has no element that gives it (LRM 5.3.2.2)";
+
+impl Holder {
+    fn new(what: &str, span: SpanId) -> Self {
+        Self {
+            what: what.to_owned(),
+            span,
+            open: None,
+            free: false,
+            gap: Gap::Open,
+        }
+    }
 }
 
 /// What elaboration gives a generic.
 enum Actual<'a> {
     Value(&'a Result<eval::Const, Stop>),
     Package(&'a eval::PackageActual),
+    Type(&'a Sub, TypeActual),
+    Subprogram(&'a SubActual),
     NotElaborated,
 }
+
+/// The declarations of a design unit with their expressions.
+struct Source {
+    arena: Arena,
+    tree: Arc<hir::ItemTree>,
+    table: Arc<Table>,
+    data: Arc<hir::DeclExprs>,
+}
+
+/// The key of a composite subtype lowered before: the evaluated subtype and
+/// the generic types visible by address, which `Build::subtypes` keeps
+/// alive, and the subtype as typing has it.
+type SubKey = (usize, usize, Subtype);
 
 /// The tables of a unit while it is lowered.
 struct Build<'a> {
     db: &'a dyn Db,
     project: Project,
-    /// The declarations of the entity with their static subtypes.
-    tree: Arc<crate::hir::ItemTree>,
-    table: Arc<Table>,
-    statics: Arc<eval::ArenaValues>,
+    arch: UnitSource,
+    sources: FastMap<UnitSource, Rc<Source>>,
     declared: FastMap<Container, DeclarationId>,
     declarations: Vec<Declaration>,
     interned: FastMap<Type, TypeId>,
     types: Vec<Type>,
+    subtypes: FastMap<SubKey, (Sub, Option<Arc<TypeScope>>, TypeId)>,
     unknowns: Vec<Unknown>,
     objects: Vec<Object>,
+    /// The object of each declaration, in the block being lowered and those
+    /// around it.
+    named: FastMap<DeclKey, ObjectId>,
+    globals: Vec<Global>,
+    global: FastMap<DeclKey, GlobalId>,
+    regions: Vec<Region>,
+    instances: Vec<model::Instance>,
+    exprs: Vec<Expr>,
     places: Vec<Place>,
     gaps: Vec<Gap>,
+    kids: Vec<u32>,
+    given: Vec<Given>,
+    blocks: Vec<Given>,
+    /// The instance whose associations are being lowered.
+    statement: Option<hir::StmtId>,
+    /// What the generic types visible in the block being lowered denote.
+    scope: Option<Arc<TypeScope>>,
+    /// While a component of a package instance is lowered: that instance,
+    /// whose actuals the types of its generics and ports are made of, and
+    /// the arena that declares the component.
+    seen: Option<(Arena, Arc<Instance>)>,
+    /// The actuals of the component being lowered.
+    actuals: Option<FastMap<DeclKey, hir::ExprId>>,
+    /// The package instance each generic package denotes.
+    packages: FastMap<DeclKey, Container>,
+    /// The block being lowered.
+    region: RegionId,
+    /// The evaluators of the block being lowered.
+    replay: Option<Replay<'a>>,
+    maps: Option<Rc<Maps>>,
+    cut: Cut,
+    /// The instances and blocks admitted so far, counted as the walk of the
+    /// hierarchy counts them.
+    admitted: u32,
+    /// The instances met so far.
+    met: u32,
 }
 
 impl<'a> Build<'a> {
-    /// Empty tables for a unit of the design entity `entity`.
-    fn new(db: &'a dyn Db, project: Project, entity: UnitSource) -> Self {
-        let arena = Arena::Unit(entity);
+    /// Empty tables for a unit of a design entity with this architecture.
+    fn new(db: &'a dyn Db, project: Project, arch: UnitSource) -> Self {
         Self {
             db,
             project,
-            tree: crate::hir::item_tree(db, entity),
-            table: table(db, arena),
-            statics: eval::arena_values(db, project, arena),
+            arch,
+            sources: FastMap::default(),
             declared: FastMap::default(),
             declarations: Vec::new(),
             interned: FastMap::default(),
             types: Vec::new(),
+            subtypes: FastMap::default(),
             unknowns: Vec::new(),
             objects: Vec::new(),
+            named: FastMap::default(),
+            globals: Vec::new(),
+            global: FastMap::default(),
+            regions: Vec::new(),
+            instances: Vec::new(),
+            exprs: Vec::new(),
             places: Vec::new(),
             gaps: Vec::new(),
+            kids: Vec::new(),
+            given: Vec::new(),
+            blocks: Vec::new(),
+            statement: None,
+            scope: None,
+            seen: None,
+            actuals: None,
+            packages: FastMap::default(),
+            region: RegionId(0),
+            replay: None,
+            maps: None,
+            cut: Cut::default(),
+            admitted: 0,
+            met: 0,
         }
     }
 
-    fn span(&mut self, key: &DeclKey) -> SpanId {
-        self.places.push(Place::Decl(key.clone()));
+    fn source(&mut self, unit: UnitSource) -> Rc<Source> {
+        let db = self.db;
+        let new = || {
+            let arena = Arena::Unit(unit);
+            Rc::new(Source {
+                arena,
+                tree: hir::item_tree(db, unit),
+                table: table(db, arena),
+                data: hir::decl_exprs(db, unit),
+            })
+        };
+        self.sources.entry(unit).or_insert_with(new).clone()
+    }
+
+    /// The evaluators of the block being lowered.
+    fn replay(&mut self) -> R<&mut Replay<'a>> {
+        match &mut self.replay {
+            Some(r) => Ok(r),
+            None => broken("a value is needed outside of any block"),
+        }
+    }
+
+    fn at(&mut self, place: Place) -> SpanId {
+        self.places.push(place);
         SpanId((self.places.len() - 1) as u32)
+    }
+
+    fn span(&mut self, key: &DeclKey) -> SpanId {
+        self.at(Place::Decl(key.clone()))
     }
 
     fn unknown(&mut self, gap: Gap, what: String, span: SpanId) -> UnknownId {
@@ -234,68 +459,162 @@ impl<'a> Build<'a> {
         UnknownId((self.unknowns.len() - 1) as u32)
     }
 
-    fn object(&mut self, object: Object) -> ObjectId {
-        self.objects.push(object);
-        ObjectId((self.objects.len() - 1) as u32)
+    /// Add an object of the block being lowered, which `key` names there.
+    /// The gap where evaluation stopped at the declaration `key`.
+    fn stopped(&self, key: &DeclKey, stop: Stop, subtype: bool) -> Gap {
+        Gap::Stopped {
+            key: key.clone(),
+            stop,
+            subtype,
+            instance: self.actuals.as_ref().zip(self.statement).map(|(a, s)| {
+                let actual = a.get(&key.uninstantiated()).copied();
+                (self.statement_arena(), s, actual)
+            }),
+        }
     }
 
-    fn declaration_of(&self, key: &DeclKey) -> R<DeclId> {
-        match self.table.find(key) {
-            Some(d) => Ok(d),
-            None => broken(format!("{} is not declared by the entity", key.name)),
+    fn object(&mut self, key: &DeclKey, object: Object) -> ObjectId {
+        let id = ObjectId(self.objects.len() as u32);
+        self.objects.push(object);
+        self.named.insert(key.clone(), id);
+        id
+    }
+
+    /// The declaration `key` of a design unit and its place there.
+    fn declaration_of(&mut self, key: &DeclKey) -> R<(Rc<Source>, DeclId)> {
+        let source = self.source(key.arena.unit());
+        match source.table.find(key) {
+            Some(d) if key.arena == source.arena => Ok((source, d)),
+            _ => broken(format!("{} is not declared by a design unit", key.name)),
         }
     }
 
     /// The subtype indication of an object, as typing sees it.
     fn indication(&self, key: &DeclKey) -> Option<Subtype> {
-        match ty::decl_type(self.db, self.project, key) {
+        let seen = match &self.seen {
+            Some((arena, i)) if key.instance.is_none() && *arena == key.arena => Some(DeclKey {
+                instance: Some(i.clone()),
+                ..key.clone()
+            }),
+            _ => None,
+        };
+        match ty::decl_type(self.db, self.project, seen.as_ref().unwrap_or(key)) {
             DeclTy::Object(s) => Some(s),
             _ => None,
         }
     }
 
+    /// The generics of a design entity or block with their actuals.
+    fn generics(&mut self, list: &[(DeclKey, elab::Generic)]) -> R<Vec<Generic>> {
+        // The types of the generic packages can be those of the constants
+        // before them.
+        for (k, g) in list {
+            if let elab::Generic::Package(p) = g {
+                self.name_package(k, p);
+            }
+        }
+        list.iter().map(|(k, g)| self.generic(k, g)).collect()
+    }
+
+    /// Take note of the package instance the generic package `k` denotes.
+    fn name_package(&mut self, k: &DeclKey, p: &eval::PackageActual) {
+        let site = match p {
+            eval::PackageActual::Named(c) => Some(c),
+            eval::PackageActual::Elaborated(p) => p.site(),
+        };
+        if let Some(c) = site {
+            self.packages.insert(k.clone(), c.clone());
+        }
+    }
+
     fn generic(&mut self, key: &DeclKey, g: &elab::Generic) -> R<Generic> {
-        let d = self.declaration_of(key)?;
-        let kind = self.tree.decl(d).kind.clone();
-        let actual = match g {
+        let (source, d) = self.declaration_of(key)?;
+        let kind = source.tree.decl(d).kind.clone();
+        let actual = self.actual_of(key, g)?;
+        self.generic_as(key, &kind, actual)
+    }
+
+    fn actual_of<'g>(&self, key: &DeclKey, g: &'g elab::Generic) -> R<Actual<'g>> {
+        Ok(match g {
             elab::Generic::Value(v) => Actual::Value(v),
             elab::Generic::Package(p) => Actual::Package(p),
-            elab::Generic::Other => Actual::NotElaborated,
-            // Only an instantiation gives a generic type an actual.
-            elab::Generic::Type { .. } => {
-                return broken(format!(
-                    "generic type {} of the root has an actual",
-                    key.name
-                ));
+            elab::Generic::Type { sub, .. } => {
+                let Some(a) = self.scope.as_ref().and_then(|s| s.get(key)) else {
+                    return broken(format!(
+                        "the actual of generic type {} is no type",
+                        key.name
+                    ));
+                };
+                Actual::Type(sub, a.clone())
             }
-        };
-        self.generic_as(key, &kind, actual)
+            elab::Generic::Subprogram(s) => Actual::Subprogram(s),
+            elab::Generic::Other => Actual::NotElaborated,
+        })
     }
 
     /// The generic `key`, declared as `kind`, with its actual.
     fn generic_as(&mut self, key: &DeclKey, kind: &DeclKind, actual: Actual<'_>) -> R<Generic> {
         let span = self.span(key);
         let name = &key.name;
-        let mut missing = |class| {
-            let what = format!("what generic {class} {name} denotes");
-            self.unknown(Gap::Unsupported("is not elaborated"), what, span)
-        };
         let kind = match (kind, actual) {
             (_, Actual::Value(v)) => GenericKind::Constant(self.constant(key, v, span)?),
             (_, Actual::Package(p)) => GenericKind::Package(Known::Known(self.package(key, p)?)),
-            (DeclKind::InterfaceType, _) => GenericKind::Type(Known::Unknown(missing("type"))),
-            (DeclKind::InterfacePackage { .. }, _) => {
-                GenericKind::Package(Known::Unknown(missing("package")))
+            (_, Actual::Type(s, a)) => GenericKind::Type(self.actual_type(key, s, a, span)?),
+            (_, Actual::Subprogram(s)) => {
+                GenericKind::Subprogram(Known::Known(self.subprogram_actual(s)?))
             }
-            (DeclKind::InterfaceSubprogram { .. }, _) => {
-                GenericKind::Subprogram(Callee::Unknown(missing("subprogram")))
+            (kind, Actual::NotElaborated) => {
+                let Some(class) = class_word(kind) else {
+                    return broken(format!("generic {name} has no value"));
+                };
+                let u = self.not_elaborated(class, key, span);
+                match kind {
+                    DeclKind::InterfaceType => GenericKind::Type(Known::Unknown(u)),
+                    DeclKind::InterfacePackage { .. } => GenericKind::Package(Known::Unknown(u)),
+                    _ => GenericKind::Subprogram(Known::Unknown(u)),
+                }
             }
-            _ => return broken(format!("generic {name} has no value")),
         };
         Ok(Generic {
             name: name.clone(),
             kind,
             span,
+        })
+    }
+
+    fn not_elaborated(&mut self, class: &str, key: &DeclKey, span: SpanId) -> UnknownId {
+        let what = format!("what generic {class} {} denotes", key.name);
+        self.unknown(Gap::Denoted(key.clone()), what, span)
+    }
+
+    /// The subtype a generic type denotes (LRM 6.5.3).
+    fn actual_type(
+        &mut self,
+        key: &DeclKey,
+        s: &Sub,
+        a: TypeActual,
+        span: SpanId,
+    ) -> R<Known<TypeId>> {
+        let mut holder = Holder::new(&format!("generic type {}", key.name), span);
+        holder.free = true;
+        self.within(a.scope, |b| b.subtype(s, &a.subtype, &mut holder))
+    }
+
+    /// Lower something where the generic types denote what `scope` says.
+    fn within<T>(&mut self, scope: Option<Arc<TypeScope>>, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.scope, scope);
+        let out = f(self);
+        self.scope = outer;
+        out
+    }
+
+    fn subprogram_actual(&mut self, s: &SubActual) -> R<SubprogramActual> {
+        Ok(match s {
+            SubActual::Declared(k) => SubprogramActual::Declared(self.declaration(k)?),
+            SubActual::Predefined { of, name, params } => SubprogramActual::Predefined {
+                of: self.base(of)?,
+                operation: operation(name, *params),
+            },
         })
     }
 
@@ -320,19 +639,26 @@ impl<'a> Build<'a> {
         };
         let package = self.container(package)?;
         let instance = Arc::new(Instance::new(site, shape.inst.depth));
+        let seen = |f: &DeclKey| DeclKey {
+            instance: Some(instance.clone()),
+            ..f.clone()
+        };
+        for f in &types.formals {
+            if let Some(p) = p.generic_package(&f.key) {
+                self.name_package(&seen(&f.key), &p);
+            }
+        }
         let mut generics = Vec::with_capacity(types.formals.len());
         for f in &types.formals {
-            let seen = DeclKey {
-                instance: Some(instance.clone()),
-                ..f.key.clone()
-            };
             let nested = p.generic_package(&f.key);
-            let actual = match (p.generic(self.db, &f.key), &nested) {
-                (Some(DeclVal::Constant(v)), _) => Actual::Value(v),
-                (_, Some(p)) => Actual::Package(p),
+            let typed = self.scope.as_ref().and_then(|s| s.get(&seen(&f.key)));
+            let actual = match (p.generic(self.db, &f.key), &nested, typed) {
+                (Some(DeclVal::Constant(v)), ..) => Actual::Value(v),
+                (_, Some(p), _) => Actual::Package(p),
+                (Some(DeclVal::Subtype(Ok(s))), _, Some(t)) => Actual::Type(s, t.clone()),
                 _ => Actual::NotElaborated,
             };
-            generics.push(self.generic_as(&seen, &f.kind, actual)?);
+            generics.push(self.generic_as(&seen(&f.key), &f.kind, actual)?);
         }
         Ok(PackageActual::Local { package, generics })
     }
@@ -343,87 +669,130 @@ impl<'a> Build<'a> {
         v: &Result<eval::Const, Stop>,
         span: SpanId,
     ) -> R<ObjectId> {
-        let name = &key.name;
-        let mut holder = Holder {
-            what: format!("generic {name}"),
+        let (ty, value) = self.value_of(key, &format!("generic {}", key.name), v, span)?;
+        let object = Object {
+            name: key.name.clone(),
+            kind: ObjectKind::Constant,
+            ty,
+            init: Some(Init::Value(value)),
+            region: self.region,
+            package: None,
             span,
-            open: None,
         };
-        let indication = self.indication(key);
+        Ok(self.object(key, object))
+    }
+
+    /// The subtype and the value of the constant `key`.
+    fn value_of(
+        &mut self,
+        key: &DeclKey,
+        what: &str,
+        v: &Result<eval::Const, Stop>,
+        span: SpanId,
+    ) -> R<(Known<TypeId>, Known<Value>)> {
+        let mut holder = Holder::new(what, span);
+        // A generate parameter whose range typing knows no type of has that
+        // of its value.
+        let indication = self.indication(key).or_else(|| match v {
+            Ok(c) if matches!(c.sub, Sub::Scalar(_)) => Some(Subtype::of(c.sub.ty().clone())),
+            _ => None,
+        });
         // No generic constant is of an access type (LRM 6.5.2): its value is
         // that of a declaration with an error.
         let known = match v {
             Ok(c) => value(&c.value).map(|v| (c, v)).ok_or(Stop::Failed),
             Err(stop) => Err(*stop),
         };
-        let (ty, value) = match known {
+        match known {
             Ok((c, v)) => {
                 let Some(d) = &indication else {
-                    return broken(format!("generic {name} has a value and no type"));
+                    return broken(format!("{what} has a value and no type"));
                 };
-                (self.subtype(&c.sub, d, &mut holder)?, Known::Known(v))
+                holder.gap = Gap::Unsupported(NO_ELEMENT);
+                let sub = constrained(&c.sub, &c.value);
+                Ok((self.subtype(&sub, d, &mut holder)?, Known::Known(v)))
             }
             Err(stop) => {
                 let value = self.unknown(
-                    Gap::Stopped {
-                        key: key.clone(),
-                        stop,
-                        subtype: false,
-                    },
-                    format!("the value of generic {name}"),
+                    self.stopped(key, stop, false),
+                    format!("the value of {what}"),
                     span,
                 );
                 // An open index range is as unknown as the value that would
                 // give it.
                 holder.open = Some(value);
-                // The entity's own generics keep their static subtype.
-                let fixed = self
-                    .table
-                    .find(key)
-                    .and_then(|d| self.statics.decls.get(d.0 as usize).cloned());
+                // The subtype can be known without the value.
+                let (source, d) = self.declaration_of(&key.uninstantiated())?;
+                let fixed = match source.data.decls.get(d.0 as usize) {
+                    Some(DeclData::Object { subtype, .. }) => {
+                        self.evaluate(key, |ev| ev.indication(*subtype))?
+                    }
+                    _ => None,
+                };
                 let ty = match (&indication, fixed) {
-                    (Some(d), Some(DeclVal::Object(Ok(s)))) => self.subtype(&s, d, &mut holder)?,
+                    (Some(d), Some(Ok(s))) => self.subtype(&s, d, &mut holder)?,
                     _ => Known::Unknown(value),
                 };
-                (ty, Known::Unknown(value))
+                Ok((ty, Known::Unknown(value)))
             }
-        };
-        Ok(self.object(Object {
-            name: name.clone(),
-            kind: ObjectKind::Constant,
-            ty,
-            init: Some(Init::Value(value)),
-            region: RegionId(0),
-            span,
-        }))
+        }
     }
 
     fn port(&mut self, key: &DeclKey, sub: Result<&Sub, Stop>) -> R<Port> {
         let span = self.span(key);
         let name = &key.name;
-        let DeclKind::InterfaceObject { mode, .. } = self.tree.decl(self.declaration_of(key)?).kind
-        else {
+        let (source, d) = self.declaration_of(key)?;
+        let DeclKind::InterfaceObject { mode, .. } = source.tree.decl(d).kind else {
             return broken(format!("{name} is no port"));
         };
-        let mut holder = Holder {
-            what: format!("port {name}"),
+        let what = format!("port {name}");
+        let (ty, resolution) = self.signal(key, &what, sub, span)?;
+        // A default of a port of mode linkage is an error (LRM 6.5.2).
+        let init = match source.data.decls.get(d.0 as usize) {
+            Some(DeclData::Object { init: Some(x), .. }) if mode != hir::Mode::Linkage => {
+                let value = self.default(key, &what, *x, sub, &ty, span)?;
+                Some(Init::Value(value))
+            }
+            _ => None,
+        };
+        let object = Object {
+            name: name.clone(),
+            kind: ObjectKind::Port { resolution },
+            ty,
+            init,
+            region: self.region,
+            package: None,
             span,
-            open: None,
         };
-        let stopped = |stop| Gap::Stopped {
-            key: key.clone(),
-            stop,
-            subtype: true,
-        };
+        Ok(Port {
+            object: self.object(key, object),
+            mode: mode.into(),
+        })
+    }
+
+    /// The subtype and resolution of the signal `key`.
+    fn signal(
+        &mut self,
+        key: &DeclKey,
+        what: &str,
+        sub: Result<&Sub, Stop>,
+        span: SpanId,
+    ) -> R<(Known<TypeId>, Resolution)> {
+        let mut holder = Holder::new(what, span);
         let indication = self.indication(key);
+        // No signal is of an access, file or protected type (LRM 6.4.2.3,
+        // 6.5.2): typing reports it.
+        let sub = match sub {
+            Ok(Sub::Other(_)) => Err(Stop::Failed),
+            sub => sub,
+        };
         let ty = match (sub, &indication) {
             (Ok(s), Some(d)) => self.subtype(s, d, &mut holder)?,
-            (Ok(_), None) => return broken(format!("port {name} has a subtype and no type")),
-            (Err(stop), _) => Known::Unknown(self.unknown(
-                stopped(stop),
-                format!("the subtype of port {name}"),
-                span,
-            )),
+            (Ok(_), None) => return broken(format!("{what} has a subtype and no type")),
+            (Err(stop), _) => Known::Unknown({
+                let gap = self.stopped(key, stop, true);
+                self.unknown(gap, format!("the subtype of {what}"), span)
+            }),
         };
         let resolution = match &indication {
             Some(s) => self.resolution(s, 0)?,
@@ -434,24 +803,13 @@ impl<'a> Build<'a> {
             // One entry is enough where the subtype is not known either.
             (None, Known::Unknown(u)) => Resolution::Unknown(*u),
             // An indication with an error, or parts nested past the limit.
-            (None, Known::Known(_)) => Resolution::Unknown(self.unknown(
-                stopped(Stop::NotStatic(eval::Why::Typing)),
-                format!("how port {name} is resolved"),
-                span,
-            )),
+            (None, Known::Known(_)) => {
+                let gap = self.stopped(key, Stop::NotStatic(Why::Typing), true);
+                let what = format!("how {what} is resolved");
+                Resolution::Unknown(self.unknown(gap, what, span))
+            }
         };
-        let object = self.object(Object {
-            name: name.clone(),
-            kind: ObjectKind::Port { resolution },
-            ty,
-            init: None,
-            region: RegionId(0),
-            span,
-        });
-        Ok(Port {
-            object,
-            mode: mode.into(),
-        })
+        Ok((ty, resolution))
     }
 
     fn intern(&mut self, t: Type) -> TypeId {
@@ -467,13 +825,39 @@ impl<'a> Build<'a> {
     /// The entry of the evaluated subtype `s` that `d` indicates, after
     /// those it is made of.
     fn subtype(&mut self, s: &Sub, d: &Subtype, holder: &mut Holder) -> R<Known<TypeId>> {
-        if let Ty::Decl(k) = &d.base
-            && matches!(ty::decl_kind(self.db, k), Some(DeclKind::InterfaceType))
-        {
-            let what = format!("the subtype of {}", holder.what);
-            let gap = Gap::Unsupported("is of a generic type, which is not elaborated");
-            return Ok(Known::Unknown(self.unknown(gap, what, holder.span)));
+        if let Some(k) = self.generic_type(&d.base) {
+            let Some((d, scope)) = self.denoted(&k, d) else {
+                let what = format!("the subtype of {}", holder.what);
+                let gap = Gap::Unsupported("is of a generic type, which is not elaborated");
+                return Ok(Known::Unknown(self.unknown(gap, what, holder.span)));
+            };
+            return self.within(scope, |b| b.subtype(s, &d, holder));
         }
+        // An evaluated composite subtype has one entry however often it is
+        // used, and is walked once.
+        let address = match s {
+            Sub::Array(a) => Arc::as_ptr(a) as usize,
+            Sub::Record(r) => Arc::as_ptr(r) as usize,
+            Sub::Scalar(_) | Sub::Other(_) => return self.new_subtype(s, d, holder),
+        };
+        let scope = self.scope.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize);
+        let key = (address, scope, d.clone());
+        if let Some((_, _, t)) = self.subtypes.get(&key) {
+            return Ok(Known::Known(*t));
+        }
+        let known = self.unknowns.len();
+        let t = self.new_subtype(s, d, holder)?;
+        if let Known::Known(t) = t
+            && self.unknowns.len() == known
+            && closed(s)
+        {
+            let kept = (s.clone(), self.scope.clone(), t);
+            self.subtypes.insert(key, kept);
+        }
+        Ok(t)
+    }
+
+    fn new_subtype(&mut self, s: &Sub, d: &Subtype, holder: &mut Holder) -> R<Known<TypeId>> {
         let kind = match s {
             Sub::Scalar(s) => {
                 let mark = d.mark.as_ref().filter(|_| d.constraint.is_none());
@@ -503,22 +887,23 @@ impl<'a> Build<'a> {
                 }
                 TypeKind::Record { fields }
             }
-            // An access, file or protected type, which no generic constant
-            // and no port has (LRM 6.5.2): an error typing reports.
-            Sub::Other(_) => {
-                let Place::Decl(key) = self.places[holder.span.index()].clone() else {
-                    return broken(format!("{} has no declaration", holder.what));
-                };
-                return Ok(Known::Unknown(self.unknown(
-                    Gap::Stopped {
-                        key,
-                        stop: Stop::Failed,
-                        subtype: true,
-                    },
-                    format!("the subtype of {}", holder.what),
-                    holder.span,
-                )));
-            }
+            Sub::Other(_) => match self.definition(&d.base) {
+                Some(ty::TypeKind::File { of, .. }) => TypeKind::File {
+                    of: self.file_values(&of, holder)?,
+                },
+                Some(ty::TypeKind::Protected) => TypeKind::Protected,
+                // An access type, which no signal and no constant of a
+                // declarative part has (LRM 6.4.2.2, 6.4.2.3, 6.5.2): an
+                // error typing reports.
+                _ => {
+                    let gap = match self.places[holder.span.index()].clone() {
+                        Place::Decl(key) => self.stopped(&key, Stop::Failed, true),
+                        _ => Gap::Unsupported("is of an access type"),
+                    };
+                    let what = format!("the subtype of {}", holder.what);
+                    return Ok(Known::Unknown(self.unknown(gap, what, holder.span)));
+                }
+            },
         };
         // The mark names the subtype unless a constraint follows it, or a
         // value or actual gave it an index range.
@@ -531,17 +916,82 @@ impl<'a> Build<'a> {
         Ok(Known::Known(self.entry(&d.base, mark, kind)?))
     }
 
+    /// The subtype of the values of a file type (LRM 5.5.1).
+    fn file_values(&mut self, of: &Subtype, holder: &Holder) -> R<Known<TypeId>> {
+        let mut values = Holder::new(&format!("the values of {}", holder.what), holder.span);
+        values.free = true;
+        let sub = match &of.mark {
+            Some(k) => {
+                let arena = Arena::Unit(self.arch);
+                match self.replay()?.ev(arena).decl_value(k) {
+                    DeclVal::Subtype(s) => s,
+                    _ => Err(Stop::NotStatic(Why::Typing)),
+                }
+            }
+            None => Err(Stop::NotStatic(Why::Typing)),
+        };
+        match (sub, &of.mark) {
+            (Ok(s), _) => self.subtype(&s, of, &mut values),
+            (Err(stop), Some(key)) => {
+                let gap = self.stopped(key, stop, false);
+                let what = format!("the subtype of {}", values.what);
+                Ok(Known::Unknown(self.unknown(gap, what, holder.span)))
+            }
+            (Err(_), None) => broken(format!("{} is of no type", values.what)),
+        }
+    }
+
+    /// The generic type `t` is, if it is one.
+    fn generic_type(&self, t: &Ty) -> Option<DeclKey> {
+        match t {
+            Ty::Decl(k) if matches!(ty::decl_kind(self.db, k), Some(DeclKind::InterfaceType)) => {
+                Some(k.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The subtype `d` of the generic type `k` as a subtype of the actual of
+    /// `k` (LRM 6.5.3), and what the generic types it is made of denote.
+    fn denoted(&self, k: &DeclKey, d: &Subtype) -> Option<(Subtype, Option<Arc<TypeScope>>)> {
+        // The scope names the generics of a component without the package
+        // instance that declares it.
+        let own = match (&self.seen, &k.instance) {
+            (Some((arena, i)), Some(j)) if *arena == k.arena && i == j => Some(k.uninstantiated()),
+            _ => None,
+        };
+        let scope = self.scope.as_ref()?;
+        let a = (scope.get(k))
+            .or_else(|| scope.get(own.as_ref()?))
+            .cloned()?;
+        let itself = d.mark.as_ref().is_none_or(|m| m == k)
+            && d.constraint.is_none()
+            && d.resolution.is_none();
+        let subtype = match itself {
+            true => a.subtype,
+            false => Subtype {
+                base: a.subtype.base,
+                ..d.clone()
+            },
+        };
+        Some((subtype, a.scope))
+    }
+
     fn definition(&self, t: &Ty) -> Option<ty::TypeKind> {
         ty::type_def(self.db, self.project, t).map(|d| d.kind)
     }
 
-    fn entry(&mut self, base: &Ty, mark: Option<&DeclKey>, kind: TypeKind) -> R<TypeId> {
-        let base = match base {
+    fn base(&mut self, t: &Ty) -> R<BaseType> {
+        Ok(match t {
             Ty::Decl(k) => BaseType::Declared(self.declaration(k)?),
             Ty::UniversalInteger => BaseType::UniversalInteger,
             Ty::UniversalReal => BaseType::UniversalReal,
             Ty::Error => return broken("a subtype of an erroneous type was evaluated"),
-        };
+        })
+    }
+
+    fn entry(&mut self, base: &Ty, mark: Option<&DeclKey>, kind: TypeKind) -> R<TypeId> {
+        let base = self.base(base)?;
         let mark = mark.map(|k| self.declaration(k)).transpose()?;
         Ok(self.intern(Type { base, mark, kind }))
     }
@@ -609,11 +1059,7 @@ impl<'a> Build<'a> {
             let position = match found {
                 Some((_, Ok(p))) => Known::Known(p),
                 Some((key, Err(stop))) => Known::Unknown(self.unknown(
-                    Gap::Stopped {
-                        key,
-                        stop,
-                        subtype: false,
-                    },
+                    self.stopped(&key, stop, false),
                     format!("the position of physical unit {name}"),
                     holder.span,
                 )),
@@ -653,6 +1099,7 @@ impl<'a> Build<'a> {
             };
             let range = match a.bounds.as_ref().and_then(|b| b.get(i)) {
                 Some(b) => IndexRange::Static(range(b)),
+                None if holder.free => IndexRange::Open,
                 None => IndexRange::Unknown(self.open(holder)),
             };
             indexes.push(Index { ty, range });
@@ -668,7 +1115,7 @@ impl<'a> Build<'a> {
             return u;
         }
         let u = self.unknown(
-            Gap::Open,
+            holder.gap.clone(),
             format!("an index range of {}", holder.what),
             holder.span,
         );
@@ -727,19 +1174,87 @@ impl<'a> Build<'a> {
         // The regions around the declaration, then the declaration, each as
         // the uninstantiated package declares it.
         for (i, seg) in k.region.iter().enumerate().skip(from) {
-            let RegionSeg::Decl(name, which) = seg else {
-                return broken(format!("{} is local to a statement", k.name));
-            };
-            path.push(self.segment(&DeclKey {
-                arena: k.arena,
-                region: k.region[..i].into(),
-                name: name.clone(),
-                which: which.clone(),
-                instance: None,
-            })?);
+            match seg {
+                RegionSeg::Decl(name, which) => self.step(
+                    &DeclKey {
+                        arena: k.arena,
+                        region: k.region[..i].into(),
+                        name: name.clone(),
+                        which: which.clone(),
+                        instance: None,
+                    },
+                    &mut path,
+                )?,
+                RegionSeg::Ast(ast) => self.block_step(k.arena, *ast, &mut path)?,
+                _ => return broken(format!("{} is local to a statement", k.name)),
+            }
         }
-        path.push(self.segment(&k.uninstantiated())?);
+        self.step(&k.uninstantiated(), &mut path)?;
         Ok((library, path))
+    }
+
+    /// The step into the block statement or generate alternative at `ast`,
+    /// from the region around it.
+    fn block_step(
+        &mut self,
+        arena: Arena,
+        ast: crate::index::FileAstId,
+        path: &mut Vec<Segment>,
+    ) -> R<()> {
+        let source = self.source(arena.unit());
+        let label = |name: &Name| Segment::Name {
+            name: name.clone(),
+            signature: None,
+            homograph: 0,
+        };
+        let alternative = source
+            .tree
+            .region_of_ast(ast)
+            .and_then(|r| Some((r, source.tree.alternative(r)?)));
+        if let Some((r, a)) = alternative {
+            let Some(name) = &a.label else {
+                return broken("a generate statement has no label");
+            };
+            let own = match &source.tree.region(r).owner {
+                hir::Owner::Alternative { label, .. } => label.clone(),
+                _ => None,
+            };
+            path.push(label(name));
+            path.push(Segment::Alternative {
+                label: own,
+                position: a.position,
+            });
+            return Ok(());
+        }
+        let found = source
+            .tree
+            .decls_of_ast(ast)
+            .map(|d| source.tree.decl(d))
+            .find(|d| matches!(d.kind, DeclKind::Label(_)));
+        match found.and_then(|d| d.name.as_ref()) {
+            Some(name) => path.push(label(name)),
+            // No slice yet names a declaration of a process.
+            None => return broken("a declaration is local to a statement without a label"),
+        }
+        Ok(())
+    }
+
+    /// The step to the declaration `k`, of no instance, from the region that
+    /// declares it: to the body of a package, that to the package and then
+    /// to its body.
+    fn step(&mut self, k: &DeclKey, path: &mut Vec<Segment>) -> R<()> {
+        if is_body(ty::decl_kind(self.db, k)) {
+            path.push(Segment::Name {
+                name: k.name.clone(),
+                signature: None,
+                homograph: 0,
+            });
+            path.push(Segment::Body);
+        } else {
+            let segment = self.segment(k)?;
+            path.push(segment);
+        }
+        Ok(())
     }
 
     /// The step to the declaration `k`, of no instance, from the region
@@ -757,6 +1272,7 @@ impl<'a> Build<'a> {
             let of = table.keys.iter().flatten();
             of.filter(|o| o.name == k.name && o.region == k.region)
                 .take_while(|o| *o != k)
+                .filter(|o| !is_body(ty::decl_kind(self.db, o)))
                 .filter(|o| self.profile(o) == profile)
                 .count() as u32
         };
@@ -880,6 +1396,15 @@ impl<'a> Build<'a> {
                 }
                 Ok(Some(fields(out)))
             }
+            Some(ty::TypeKind::Interface) => {
+                let Some(k) = self.generic_type(t) else {
+                    return Ok(None);
+                };
+                match self.denoted(&k, &Subtype::of(t.clone())) {
+                    Some((d, scope)) => self.within(scope, |b| b.resolution(&d, depth + 1)),
+                    None => Ok(None),
+                }
+            }
             _ => Ok(None),
         }
     }
@@ -912,6 +1437,93 @@ impl<'a> Build<'a> {
             _ => Ok(None),
         }
     }
+}
+
+/// Whether a declaration is the body of a package or protected type, which
+/// has the name of what it completes.
+fn is_body(kind: Option<DeclKind>) -> bool {
+    matches!(
+        kind,
+        Some(DeclKind::PackageBody | DeclKind::Type(hir::TypeKind::ProtectedBody))
+    )
+}
+
+/// The word for the class of a generic that is no constant.
+fn class_word(kind: &DeclKind) -> Option<&'static str> {
+    match kind {
+        DeclKind::InterfaceType => Some("type"),
+        DeclKind::InterfacePackage { .. } => Some("package"),
+        DeclKind::InterfaceSubprogram { .. } => Some("subprogram"),
+        _ => None,
+    }
+}
+
+/// The predefined operation of this designator and number of parameters
+/// (LRM 9.2, 5.2.6, 5.3.2.4).
+fn operation(name: &Name, params: u32) -> Operation {
+    let symbol = name.as_str().trim_matches('"');
+    let quoted = symbol.len() < name.as_str().len();
+    let unary = || {
+        use UnaryOp as U;
+        Some(match symbol {
+            "??" => U::Condition,
+            "+" => U::Plus,
+            "-" => U::Minus,
+            "abs" => U::Abs,
+            "not" => U::Not,
+            "and" => U::And,
+            "or" => U::Or,
+            "nand" => U::Nand,
+            "nor" => U::Nor,
+            "xor" => U::Xor,
+            "xnor" => U::Xnor,
+            _ => return None,
+        })
+    };
+    let binary = || {
+        use BinaryOp as B;
+        Some(match symbol {
+            "and" => B::And,
+            "or" => B::Or,
+            "nand" => B::Nand,
+            "nor" => B::Nor,
+            "xor" => B::Xor,
+            "xnor" => B::Xnor,
+            "=" => B::Eq,
+            "/=" => B::Ne,
+            "<" => B::Lt,
+            "<=" => B::Le,
+            ">" => B::Gt,
+            ">=" => B::Ge,
+            "?=" => B::MatchEq,
+            "?/=" => B::MatchNe,
+            "?<" => B::MatchLt,
+            "?<=" => B::MatchLe,
+            "?>" => B::MatchGt,
+            "?>=" => B::MatchGe,
+            "sll" => B::Sll,
+            "srl" => B::Srl,
+            "sla" => B::Sla,
+            "sra" => B::Sra,
+            "rol" => B::Rol,
+            "ror" => B::Ror,
+            "+" => B::Add,
+            "-" => B::Sub,
+            "&" => B::Concat,
+            "*" => B::Mul,
+            "/" => B::Div,
+            "mod" => B::Mod,
+            "rem" => B::Rem,
+            "**" => B::Pow,
+            _ => return None,
+        })
+    };
+    let operator = match (quoted, params) {
+        (true, 1) => unary().map(Operation::Unary),
+        (true, 2) => binary().map(Operation::Binary),
+        _ => None,
+    };
+    operator.unwrap_or_else(|| Operation::Predefined(name.clone()))
 }
 
 /// The parameter types and the result type of a [`Signature`].
@@ -995,6 +1607,38 @@ fn beside(t: &Ty, of: &Ty) -> Ty {
         });
     }
     t.clone()
+}
+
+/// The subtype `s` of an object with the value `v`, which gives it the index
+/// ranges its declaration leaves open (LRM 5.3.2.2).
+fn constrained(s: &Sub, v: &eval::Value) -> Sub {
+    if closed(s) {
+        return s.clone();
+    }
+    match (s, v) {
+        (Sub::Array(a), eval::Value::Array(v)) => {
+            let element = match &v.data {
+                // Every element has the same subtype.
+                ArrayData::Boxed(list) => list.first().map(|x| constrained(&a.element, x)),
+                _ => None,
+            };
+            Sub::Array(Arc::new(ArraySub {
+                bounds: a.bounds.clone().or_else(|| Some(v.dims.to_vec())),
+                element: element.unwrap_or_else(|| a.element.clone()),
+                ..(**a).clone()
+            }))
+        }
+        (Sub::Record(r), eval::Value::Record(v)) => {
+            let fields = r.fields.iter().zip(v.iter());
+            Sub::Record(Arc::new(eval::subtype::RecordSub {
+                fields: fields
+                    .map(|((n, s), v)| (n.clone(), constrained(s, v)))
+                    .collect(),
+                ..(**r).clone()
+            }))
+        }
+        _ => s.clone(),
+    }
 }
 
 /// Whether a subtype leaves no index range open.
