@@ -161,10 +161,12 @@ pub(super) fn header_map_issues(
 
 /// The generic a formal names, and whether it names all of it.
 fn root_name(exprs: &Exprs, formal: ExprId) -> (Option<&Name>, bool) {
-    let root = root_expr(exprs, formal);
+    let mut root = root_expr(exprs, formal);
+    while let Expr::Selected { prefix, .. } = exprs.expr(root) {
+        root = root_expr(exprs, *prefix);
+    }
     let name = match exprs.expr(root) {
         Expr::Name(n) => Some(n),
-        Expr::Selected { prefix, .. } => return (root_name(exprs, *prefix).0, false),
         _ => None,
     };
     (name, root == formal)

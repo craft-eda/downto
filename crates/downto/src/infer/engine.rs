@@ -31,12 +31,12 @@
 //! starts. Nothing in it is typed or diagnosed.
 use super::code;
 use super::model::*;
-use crate::base::Name;
+use crate::base::{FastMap, Name};
 use crate::db::{Db, Project};
 use crate::hir::{
     Actual, Assoc, Body, Constraint, DeclData, DeclExprs, DeclKind, Expr, ExprId, ItemTree, Literal,
 };
-use crate::resolve::{Arena, DeclKey, Def, Defer, Pos, Res, ScopeId, Table};
+use crate::resolve::{Arena, Container, DeclKey, Def, Defer, Pos, Res, ScopeId, Table};
 use crate::ty::{
     self, AliasTy, Class, DeclTy, Lang, LangItems, Overload, Overloads, Ty, TypeDef, TypeKind,
 };
@@ -47,7 +47,12 @@ use std::sync::Arc;
 mod chain;
 #[cfg(test)]
 pub(crate) mod contagion;
+mod names;
+mod tys;
 use chain::{ConvSet, Convs, conv_len};
+use names::{Step, What};
+use tys::INDEXED;
+pub(super) use tys::Tys;
 
 /// How deeply nested an expression the engine follows before deferring.
 /// An expression within the nesting limit of the parser (DT0104) nests
@@ -57,10 +62,6 @@ pub(crate) const MAX_DEPTH: u32 = 512;
 /// How long a chain of attributes of prefixes typing follows before
 /// deferring.
 pub(crate) const MAX_PREFIX_DEPTH: u32 = 120;
-/// How long a chain of indexed names, slices, calls and selected names,
-/// which nest without parentheses, typing follows before deferring: each
-/// costs more native stack than a level of operators.
-pub(crate) const MAX_POSTFIX: u32 = 120;
 /// How many candidate checks one arena may spend before deferring the
 /// rest: a guard against pathological overload sets.
 const BUDGET: u64 = 20_000_000;
@@ -101,7 +102,7 @@ impl Src {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Set {
     /// Base types, never universal.
-    pub tys: Vec<Ty>,
+    pub tys: Tys,
     /// Universal integer: an integer literal or a universal expression.
     pub uint: bool,
     pub ureal: bool,
@@ -132,6 +133,29 @@ impl Set {
             && !self.aggregate
             && !self.access
     }
+    /// What the flags of the set stand for, in the words of messages.
+    fn words(&self) -> impl Iterator<Item = &'static str> + use<> {
+        [
+            (self.uint, "universal_integer"),
+            (self.ureal, "universal_real"),
+            (self.string, "a string literal"),
+            (self.aggregate, "an aggregate"),
+            (self.access, "an access value"),
+        ]
+        .into_iter()
+        .filter_map(|(flag, word)| flag.then_some(word))
+    }
+    fn parts(&self) -> usize {
+        self.tys.len() + self.words().count()
+    }
+    /// How many of the parts a message names: all of up to four, else
+    /// three and the number of the others.
+    fn named_parts(&self) -> usize {
+        match self.parts() {
+            n if n > 4 => 3,
+            n => n,
+        }
+    }
     /// Whether exactly one type and no wildcard is in the set.
     pub(super) fn single(&self) -> Option<Ty> {
         let flags = self.uint as u8
@@ -139,7 +163,7 @@ impl Set {
             + self.string as u8
             + self.aggregate as u8
             + self.access as u8;
-        match (self.any, flags, self.tys.as_slice()) {
+        match (self.any, flags, &*self.tys) {
             (false, 0, [t]) => Some(t.clone()),
             (false, 1, []) if self.uint => Some(Ty::UniversalInteger),
             (false, 1, []) if self.ureal => Some(Ty::UniversalReal),
@@ -289,6 +313,18 @@ enum Fail {
     Disputed,
 }
 
+/// The notes of the related sites of the type an expression is required
+/// to have: its declaration, and a package instance it is seen through.
+const REQUIRED_NOTES: [&str; 2] = [
+    "required type declared here",
+    "required type is a type of this package instance",
+];
+/// The same of a type the expression can have.
+const FOUND_NOTES: [&str; 2] = [
+    "type of the expression declared here",
+    "type of the expression is a type of this package instance",
+];
+
 pub(super) struct Engine<'a> {
     pub db: &'a dyn Db,
     pub project: Project,
@@ -323,9 +359,6 @@ pub(super) struct Engine<'a> {
     sums: HashMap<(ExprId, Ty), Option<Sum>>,
     /// The conversions two sets of one expression have in common.
     met: chain::Met,
-    /// How many indexed names, slices, calls and selected names each
-    /// expression is the last of, by expression ([`Engine::postfix`]).
-    postfix: HashMap<ExprId, u32>,
     /// Each selected name of a protected method with the object it is
     /// selected from and the protected type of that object.
     pub prot_prefixes: HashMap<ExprId, (ExprId, Ty)>,
@@ -396,7 +429,6 @@ impl<'a> Engine<'a> {
             opaques: HashMap::new(),
             sums: HashMap::new(),
             met: HashMap::new(),
-            postfix: HashMap::new(),
             prot_prefixes: HashMap::new(),
             idx_local: HashMap::new(),
             universal_bounds: HashSet::new(),
@@ -487,9 +519,7 @@ impl<'a> Engine<'a> {
             Ty::UniversalReal => s.ureal = true,
             _ if self.unknown(t) => s.any = true,
             _ => {
-                if !s.tys.contains(t) {
-                    s.tys.push(t.clone());
-                }
+                s.tys.insert(t);
             }
         }
     }
@@ -507,24 +537,19 @@ impl<'a> Engine<'a> {
 
     /// A one-dimensional array of a character type: the type a string
     /// literal can have (LRM 9.3.2).
-    pub(super) fn char_array(&mut self, t: &Ty) -> Option<Vec<Name>> {
-        let Some(TypeDef {
-            kind: TypeKind::Array {
+    pub(super) fn char_array(&mut self, t: &Ty) -> Option<Arc<[Name]>> {
+        let element = match &self.shared_def(t)?.kind {
+            TypeKind::Array {
                 indices, element, ..
-            },
-            ..
-        }) = self.def(t)
-        else {
-            return None;
+            } if indices.len() == 1 => element.base.clone(),
+            _ => return None,
         };
-        if indices.len() != 1 {
-            return None;
-        }
-        match self.def(&element.base) {
-            Some(TypeDef {
-                kind: TypeKind::Enumeration { literals },
-                ..
-            }) if literals.iter().any(|l| l.as_str().starts_with('\'')) => Some(literals),
+        match &self.shared_def(&element)?.kind {
+            TypeKind::Enumeration { literals }
+                if literals.iter().any(|l| l.as_str().starts_with('\'')) =>
+            {
+                Some(literals.clone())
+            }
             _ => None,
         }
     }
@@ -605,26 +630,20 @@ impl<'a> Engine<'a> {
     }
 
     fn set_words(&self, s: &Set) -> String {
-        let mut parts: Vec<String> = s.tys.iter().map(|t| self.ty_name(t)).collect();
-        for (flag, word) in [
-            (s.uint, "universal_integer"),
-            (s.ureal, "universal_real"),
-            (s.string, "a string literal"),
-            (s.aggregate, "an aggregate"),
-            (s.access, "an access value"),
-        ] {
-            if flag {
-                parts.push(word.to_owned());
-            }
+        let parts = s.parts();
+        let names = |n: usize| -> Vec<String> {
+            let types = s.tys.iter().map(|t| self.ty_name(t));
+            types.chain(s.words().map(str::to_owned)).take(n).collect()
+        };
+        let named = s.named_parts();
+        let mut names = names(named);
+        if named < parts {
+            return format!("{} or {} other types", names.join(", "), parts - named);
         }
-        match parts.len() {
-            0 => "no type".to_owned(),
-            1 => parts.remove(0),
-            n if n > 4 => format!("{} or {} other types", parts[..3].join(", "), n - 3),
-            _ => {
-                let last = parts.pop().unwrap_or_default();
-                format!("{} or {last}", parts.join(", "))
-            }
+        match (names.pop(), names.is_empty()) {
+            (None, _) => "no type".to_owned(),
+            (Some(one), true) => one,
+            (Some(last), false) => format!("{} or {last}", names.join(", ")),
         }
     }
 
@@ -645,7 +664,7 @@ impl<'a> Engine<'a> {
         code: &'static str,
         e: ExprId,
         message: String,
-        related: Vec<(DeclKey, &'static str)>,
+        related: Vec<(Def, &'static str)>,
     ) {
         self.issue(code, e, message);
         if let Some(last) = self.out.issues.last_mut() {
@@ -713,7 +732,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let found = self.set_words(s);
-        let related = self.type_sites(Some(t), &s.tys);
+        let related = self.type_sites(Some(t), s);
         let t = self.ty_name(t);
         self.issue_with(
             code::MISMATCH,
@@ -724,32 +743,49 @@ impl<'a> Engine<'a> {
     }
 
     /// The declarations a type mismatch names as related sites: that of
-    /// the required type, then those of the types the expression can have,
-    /// each once, where the host's files declare them. The bundled
-    /// libraries have no editable site to show.
+    /// the required type, then those of the types of the expression that
+    /// the message names, each once, where the host's files declare them.
+    /// A type seen through a package instance is followed by the instance
+    /// and those around it, which tell it from the same declaration seen
+    /// through another. The bundled libraries have no editable site to
+    /// show.
     pub(super) fn type_sites(
         &self,
         required: Option<&Ty>,
-        found: &[Ty],
-    ) -> Vec<(DeclKey, &'static str)> {
-        let declared = |ty: &Ty| match ty {
-            Ty::Decl(k) => {
-                let (file, _, _) = super::split(k.arena);
-                let bundled = matches!(file.origin(self.db), crate::db::Origin::Bundled(_));
-                (!bundled).then(|| k.clone())
-            }
-            _ => None,
-        };
-        let mut sites: Vec<(DeclKey, &'static str)> = Vec::new();
-        if let Some(k) = required.and_then(declared) {
-            sites.push((k, "required type declared here"));
+        found: &Set,
+    ) -> Vec<(Def, &'static str)> {
+        let mut sites = Vec::new();
+        if let Some(t) = required {
+            self.type_site(t, &REQUIRED_NOTES, &mut sites);
         }
-        for k in found.iter().filter_map(declared) {
-            if !sites.iter().any(|(s, _)| *s == k) {
-                sites.push((k, "type of the expression declared here"));
-            }
+        for t in found.tys.iter().take(found.named_parts()) {
+            self.type_site(t, &FOUND_NOTES, &mut sites);
         }
         sites
+    }
+
+    fn type_site(&self, t: &Ty, notes: &[&'static str; 2], out: &mut Vec<(Def, &'static str)>) {
+        let Ty::Decl(k) = t else { return };
+        let mut push = |d: Def, unit: crate::index::UnitSource, note| {
+            let bundled = matches!(unit.file.origin(self.db), crate::db::Origin::Bundled(_));
+            if !bundled && !out.iter().any(|(s, _)| *s == d) {
+                out.push((d, note));
+            }
+        };
+        push(Def::Decl(k.clone()), k.arena.unit(), notes[0]);
+        let mut seen = k;
+        while let Some(i) = seen.instance.as_deref() {
+            match &i.container {
+                Container::Unit(u) => {
+                    push(Def::Unit(*u), *u, notes[1]);
+                    break;
+                }
+                Container::Decl(c) => {
+                    push(Def::Decl(c.clone()), c.arena.unit(), notes[1]);
+                    seen = c;
+                }
+            }
+        }
     }
 
     // Names.
@@ -877,17 +913,39 @@ impl<'a> Engine<'a> {
     /// denotes counting once.
     pub(super) fn callees(&mut self, list: &[Overload]) -> (Vec<Rc<Callee>>, bool) {
         let mut out: Vec<Rc<Callee>> = Vec::new();
+        // The position of the first callee of each fingerprint, once there
+        // are enough of them that comparing each pair costs more.
+        let mut met: FastMap<u64, Vec<usize>> = FastMap::default();
         let mut partial = false;
+        let mut compared = 0;
         for ov in list {
             match self.callee(ov) {
                 Some(c) => {
-                    if !out.iter().any(|x| x.ov == c.ov) {
+                    let known = if out.len() < INDEXED {
+                        compared += out.len();
+                        out.iter().any(|x| x.ov == c.ov)
+                    } else {
+                        if met.is_empty() {
+                            for (i, x) in out.iter().enumerate() {
+                                met.entry(fingerprint(&x.ov)).or_default().push(i);
+                            }
+                        }
+                        let same = met.entry(fingerprint(&c.ov)).or_default();
+                        compared += same.len();
+                        let known = same.iter().any(|&i| out[i].ov == c.ov);
+                        if !known {
+                            same.push(out.len());
+                        }
+                        known
+                    };
+                    if !known {
                         out.push(Rc::new(c));
                     }
                 }
                 None => partial = true,
             }
         }
+        self.db.note_steps("overload comparison", compared);
         (out, partial)
     }
 
@@ -1117,9 +1175,11 @@ impl<'a> Engine<'a> {
         if matches!(self.src.expr(e), Expr::Binary { .. }) {
             self.chain_cands(e);
         }
-        let s = if self.too_deep(e) || self.work > BUDGET {
+        self.link_cands(e);
+        let deep = self.depth > MAX_DEPTH;
+        let s = if deep || self.work > BUDGET {
             // Too deep or too costly: unknown, and deferred if committed.
-            let why = if self.too_deep(e) {
+            let why = if deep {
                 Deferral::Depth
             } else {
                 Deferral::Budget
@@ -1223,9 +1283,7 @@ impl<'a> Engine<'a> {
                 if universal_ty(&t) && !self.convertible(x) {
                     // The result of a universal operator keeps its
                     // universal type: it does not convert.
-                    if !s.tys.contains(&t) {
-                        s.tys.push(t.clone());
-                    }
+                    s.tys.insert(&t);
                 } else {
                     self.add(&mut s, &t);
                 }
@@ -1272,13 +1330,9 @@ impl<'a> Engine<'a> {
             return Set::any();
         }
         let mut s = Set::default();
-        for t in p.tys.clone() {
-            if let Some(TypeDef {
-                kind: TypeKind::Access { designated },
-                ..
-            }) = self.def(&t)
-            {
-                self.add(&mut s, &designated.base);
+        for t in p.tys.iter() {
+            if let Some(d) = self.designates(t) {
+                self.add(&mut s, &d);
             }
         }
         s
@@ -1286,18 +1340,12 @@ impl<'a> Engine<'a> {
 
     /// The record types of a prefix set that have element `name`, through
     /// access values too, with the element's type.
-    fn elements(&mut self, p: &Set, name: &Name) -> Vec<(Ty, bool, Ty)> {
+    fn elements(&mut self, p: &Set, name: &Name) -> Vec<(Ty, Ty)> {
         let mut out = Vec::new();
-        for t in p.tys.clone() {
-            let (record, deref) = match self.shared_def(&t).as_deref() {
-                Some(TypeDef {
-                    kind: TypeKind::Access { designated },
-                    ..
-                }) => (designated.base.clone(), true),
-                _ => (t.clone(), false),
-            };
+        for t in p.tys.iter() {
+            let record = self.designates(t).unwrap_or_else(|| t.clone());
             if let Some(s) = self.element_type(&record, name) {
-                out.push((t.clone(), deref, s));
+                out.push((t.clone(), s));
             }
         }
         out
@@ -1329,7 +1377,6 @@ impl<'a> Engine<'a> {
     /// are method calls.
     fn protected(&mut self, p: &Set) -> bool {
         p.tys
-            .clone()
             .iter()
             .any(|t| self.class(t) == Some(Class::Protected))
     }
@@ -1346,7 +1393,7 @@ impl<'a> Engine<'a> {
             return Set::any();
         }
         let mut s = Set::default();
-        for (_, _, t) in self.elements(&p, &name) {
+        for (_, t) in self.elements(&p, &name) {
             self.add(&mut s, &t);
         }
         s
@@ -1387,12 +1434,12 @@ impl<'a> Engine<'a> {
     /// Index and slice interpretations of a value of array type `t`, or
     /// of an access type designating one.
     fn index_interps(&mut self, t: &Ty, args: &[Assoc], out: &mut Interps, deref: bool) {
-        let Some(def) = self.def(t) else {
+        let Some(def) = self.shared_def(t) else {
             out.tainted = true;
             out.unknown = Some(Deferral::Untyped);
             return;
         };
-        match def.kind {
+        match &def.kind {
             TypeKind::Array {
                 indices, element, ..
             } => {
@@ -1439,7 +1486,7 @@ impl<'a> Engine<'a> {
                 out.list.push(Interp::Index {
                     array: t.clone(),
                     indices,
-                    element: element.base,
+                    element: element.base.clone(),
                     deref,
                 });
             }
@@ -1626,8 +1673,8 @@ impl<'a> Engine<'a> {
                         if p.any || self.protected(&p) {
                             out.deferral = Some(Deferral::Protected);
                         } else {
-                            for t in p.tys.clone() {
-                                self.index_interps(&t, args, &mut out, false);
+                            for t in p.tys.iter() {
+                                self.index_interps(t, args, &mut out, false);
                             }
                         }
                     }
@@ -1645,8 +1692,8 @@ impl<'a> Engine<'a> {
                 if p.any {
                     out.tainted = true;
                 }
-                for t in p.tys.clone() {
-                    self.index_interps(&t, args, &mut out, false);
+                for t in p.tys.iter() {
+                    self.index_interps(t, args, &mut out, false);
                 }
             }
         }
@@ -1763,7 +1810,8 @@ impl<'a> Engine<'a> {
         if matches!(self.src.expr(e), Expr::Binary { .. }) {
             self.chain_opaque(e);
         }
-        let d = if self.too_deep(e) {
+        self.link_opaque(e);
+        let d = if self.depth > MAX_DEPTH {
             Some(Deferral::Depth)
         } else {
             self.depth += 1;
@@ -1961,8 +2009,9 @@ impl<'a> Engine<'a> {
         if matches!(self.src.expr(e), Expr::Binary { .. }) {
             self.chain_sums(e, t);
         }
+        self.link_sums(e, t);
         self.work += 1;
-        let s = if self.too_deep(e) || self.work > BUDGET {
+        let s = if self.depth > MAX_DEPTH || self.work > BUDGET {
             // Not reached for a context that was not deferred: its depth
             // is bounded, and the budget defers the rest of the arena.
             Some(Sum {
@@ -1985,19 +2034,7 @@ impl<'a> Engine<'a> {
             Expr::Selected {
                 prefix, all: true, ..
             } => {
-                // The access types designating `t`.
-                let p = self.cands(prefix);
-                let mut access = Vec::new();
-                for a in p.tys.clone() {
-                    if let Some(TypeDef {
-                        kind: TypeKind::Access { designated },
-                        ..
-                    }) = self.def(&a)
-                        && designated.base == *t
-                    {
-                        access.push(a);
-                    }
-                }
+                let access = self.accesses(prefix, t);
                 return self.alternatives(prefix, &access);
             }
             Expr::Selected {
@@ -2005,14 +2042,7 @@ impl<'a> Engine<'a> {
                 all: false,
                 suffix: Some(name),
             } if matches!(&*self.meaning(e), Meaning::Field) => {
-                // The record types with an element `name` of type `t`.
-                let p = self.cands(prefix);
-                let records: Vec<Ty> = self
-                    .elements(&p, &name)
-                    .into_iter()
-                    .filter(|(_, _, x)| x == t)
-                    .map(|(r, _, _)| r)
-                    .collect();
+                let records = self.records(prefix, &name, t);
                 return self.alternatives(prefix, &records);
             }
             _ => {}
@@ -2464,7 +2494,7 @@ impl<'a> Engine<'a> {
         if self.chained(e) {
             return self.chain_check(e, want);
         }
-        if self.too_deep(e) {
+        if self.depth > MAX_DEPTH {
             self.defer_tree(e, Deferral::Depth);
             return None;
         }
@@ -2496,21 +2526,8 @@ impl<'a> Engine<'a> {
                 }
             },
             Expr::Name(_) => self.name(e, want),
-            Expr::Selected {
-                prefix,
-                all,
-                suffix,
-            } => {
-                if all {
-                    self.dereference(e, prefix, want)
-                } else if matches!(&*self.meaning(e), Meaning::Field) {
-                    self.element(e, prefix, suffix, want)
-                } else {
-                    self.name(e, want)
-                }
-            }
+            Expr::Selected { .. } | Expr::Apply { .. } => self.link_check(e, want),
             Expr::Attribute { .. } => self.attr_check(e, e, &[], want),
-            Expr::Apply { prefix, args } => self.apply(e, prefix, &args, want),
             Expr::External { subtype, path, .. } => match self.mark(subtype) {
                 Some(t) => {
                     // The index of a generate statement's pathname element
@@ -2569,12 +2586,10 @@ impl<'a> Engine<'a> {
                 r
             }
             Expr::Unary { op, operand } => {
-                let what = format!("operator \"{}\"", op.symbol());
-                self.call(e, &[operand], &what, want)
+                self.call(e, &[operand], What::Operator(op.symbol()), want)
             }
             Expr::Binary { op, lhs, rhs } => {
-                let what = format!("operator \"{}\"", op.symbol());
-                self.call(e, &[lhs, rhs], &what, want)
+                self.call(e, &[lhs, rhs], What::Operator(op.symbol()), want)
             }
             Expr::Range { .. } | Expr::Subtype(_) => {
                 self.range(e, None);
@@ -2777,142 +2792,11 @@ impl<'a> Engine<'a> {
                 self.set_fact(e, Fact::Deferred(*d));
                 None
             }
-            Meaning::Field => {
-                if let Expr::Selected { prefix, suffix, .. } = self.expr(e) {
-                    self.element(e, prefix, suffix, want)
-                } else {
-                    None
-                }
-            }
+            Meaning::Field => self.link_check(e, want),
             // Types, packages and labels in a value position, and names
             // that did not resolve, were reported by name resolution.
             Meaning::Unknown(None) | Meaning::Type(_) | Meaning::Other => {
                 self.set_fact(e, Fact::Error);
-                None
-            }
-        }
-    }
-
-    /// `prefix.all`.
-    fn dereference(&mut self, e: ExprId, prefix: ExprId, want: &Want) -> Option<Ty> {
-        if let Some(name) = self.acc_mark_prefix(prefix) {
-            self.issue(
-                code::DEREFERENCE,
-                e,
-                format!("{name} is a type, not an object of an access type: .all selects the object an access value designates (LRM 8.3)"),
-            );
-            return None;
-        }
-        let p = self.cands(prefix);
-        let mut found: Vec<(Ty, Ty)> = Vec::new();
-        for t in p.tys.clone() {
-            if let Some(TypeDef {
-                kind: TypeKind::Access { designated },
-                ..
-            }) = self.def(&t)
-            {
-                found.push((t, designated.base));
-            }
-        }
-        let none = found.is_empty();
-        let fitting: Vec<(Ty, Ty)> = found
-            .into_iter()
-            .filter(|(_, d)| self.fits(&d.clone(), want))
-            .collect();
-        match fitting.as_slice() {
-            [(a, d)] => {
-                let (a, d) = (a.clone(), d.clone());
-                self.check(prefix, &Want::Ty(a));
-                self.typed(e, d, want, Via::Dereference)
-            }
-            _ => {
-                self.check(prefix, &Want::Unknown);
-                if p.any {
-                    self.set_fact(e, Fact::Deferred(Deferral::Context));
-                } else if none && !p.tys.is_empty() {
-                    let types = self.set_words(&p);
-                    self.issue(
-                        code::DEREFERENCE,
-                        e,
-                        format!(
-                            "{types} is not an access type: .all selects the object an access value designates (LRM 8.3)"
-                        ),
-                    );
-                } else {
-                    let s = self.cands(e);
-                    self.mismatch(e, &s, want);
-                }
-                None
-            }
-        }
-    }
-
-    /// A record element selected from a value (LRM 8.3).
-    fn element(
-        &mut self,
-        e: ExprId,
-        prefix: ExprId,
-        suffix: Option<Name>,
-        want: &Want,
-    ) -> Option<Ty> {
-        let Some(name) = suffix else {
-            self.set_fact(e, Fact::Error);
-            return None;
-        };
-        let p = self.cands(prefix);
-        if p.any || self.protected(&p) {
-            let d = if p.any {
-                Deferral::Context
-            } else {
-                Deferral::Protected
-            };
-            self.check(prefix, &Want::Unknown);
-            self.defer_tree(e, d);
-            if p.any {
-                // The prefix keeps what its own check found.
-                self.set_fact(e, Fact::Deferred(d));
-            }
-            return None;
-        }
-        let found = self.elements(&p, &name);
-        let fitting: Vec<(Ty, bool, Ty)> = found
-            .iter()
-            .filter(|(_, _, t)| self.fits(&t.clone(), want))
-            .cloned()
-            .collect();
-        match fitting.as_slice() {
-            [(record, deref, t)] => {
-                let (record, deref, t) = (record.clone(), *deref, t.clone());
-                self.check(prefix, &Want::Ty(record));
-                let _ = deref;
-                self.typed(e, t, want, Via::Element(name))
-            }
-            [] if found.is_empty() => {
-                self.check(prefix, &Want::Unknown);
-                if p.tys.is_empty() {
-                    self.set_fact(e, Fact::Error);
-                    return None;
-                }
-                let types = self.set_words(&p);
-                self.issue(
-                    code::NO_ELEMENT,
-                    e,
-                    format!("{types} has no element named {name}"),
-                );
-                None
-            }
-            [] => {
-                self.check(prefix, &Want::Unknown);
-                let mut s = Set::default();
-                for (_, _, t) in &found {
-                    self.add(&mut s, t);
-                }
-                self.mismatch(e, &s, want);
-                None
-            }
-            _ => {
-                self.check(prefix, &Want::Unknown);
-                self.set_fact(e, Fact::Deferred(Deferral::Context));
                 None
             }
         }
@@ -2962,7 +2846,7 @@ impl<'a> Engine<'a> {
     }
 
     /// An operator: a call of the operator function with its operands.
-    fn call(&mut self, e: ExprId, operands: &[ExprId], what: &str, want: &Want) -> Option<Ty> {
+    fn call(&mut self, e: ExprId, operands: &[ExprId], what: What, want: &Want) -> Option<Ty> {
         self.cands(e);
         let args: Vec<Assoc> = operands
             .iter()
@@ -2971,31 +2855,9 @@ impl<'a> Engine<'a> {
                 actual: Actual::Expr(*x),
             })
             .collect();
-        self.commit_call(e, &args, what, want)
-    }
-
-    /// Choose among the interpretations of `e` and type its arguments.
-    fn commit_call(&mut self, e: ExprId, args: &[Assoc], what: &str, want: &Want) -> Option<Ty> {
-        let i = self.interps.get(&e).cloned().unwrap_or_default();
-        if let Some(d) = i.deferral {
-            self.unknown_args(args);
-            self.defer_tree(e, d);
-            return None;
-        }
-        match self.select(e, &i.list, args, want) {
-            Ok(k) => self.commit(e, &i.list[k], args, want),
-            Err(f) => {
-                let whole = if i.tainted {
-                    self.set_fact(e, Fact::Deferred(Deferral::Context));
-                    false
-                } else {
-                    self.failed(e, f, &i.list, args, what, want)
-                };
-                if !whole {
-                    self.unknown_args(args);
-                }
-                None
-            }
+        match self.open_call(e, &args, what, want) {
+            Step::Done(t) => t,
+            Step::Prefix { .. } => unreachable!("an operator has no prefix"),
         }
     }
 
@@ -3040,28 +2902,8 @@ impl<'a> Engine<'a> {
                 let _ = callee;
                 self.typed(e, element.clone(), want, Via::Index)
             }
-            Interp::Index {
-                array,
-                indices,
-                element,
-                deref,
-            } => {
-                self.prefix(e, array, *deref);
-                self.indices(args, indices);
-                self.typed(e, element.clone(), want, Via::Index)
-            }
-            Interp::Slice {
-                array,
-                index,
-                deref,
-            } => {
-                self.prefix(e, array, *deref);
-                for a in args {
-                    if let Actual::Expr(x) = a.actual {
-                        self.range(x, index.clone());
-                    }
-                }
-                self.typed(e, array.clone(), want, Via::Slice)
+            Interp::Index { .. } | Interp::Slice { .. } => {
+                unreachable!("an indexed name and a slice are typed with their prefix")
             }
             Interp::Conversion(t) => {
                 if let [
@@ -3113,21 +2955,6 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Commit the prefix of an indexed name or slice to the array type.
-    fn prefix(&mut self, e: ExprId, array: &Ty, deref: bool) {
-        let Expr::Apply { prefix, .. } = self.expr(e) else {
-            return;
-        };
-        match self.prefix_ty(prefix, array, deref) {
-            Some(t) => {
-                self.check(prefix, &Want::Ty(t));
-            }
-            None => {
-                self.check(prefix, &Want::Unknown);
-            }
-        }
-    }
-
     /// The type of the prefix of an indexed name or slice of `array`: the
     /// array type, or the access type designating it.
     fn prefix_ty(&mut self, prefix: ExprId, array: &Ty, deref: bool) -> Option<Ty> {
@@ -3136,14 +2963,9 @@ impl<'a> Engine<'a> {
         }
         let p = self.cands(prefix);
         let mut found = None;
-        for t in p.tys.clone() {
-            if let Some(TypeDef {
-                kind: TypeKind::Access { designated },
-                ..
-            }) = self.def(&t)
-                && designated.base == *array
-            {
-                found = Some(t);
+        for t in p.tys.iter() {
+            if self.designates(t).is_some_and(|d| d == *array) {
+                found = Some(t.clone());
             }
         }
         found
@@ -3167,9 +2989,9 @@ impl<'a> Engine<'a> {
             return;
         }
         let mut options: Vec<Ty> = Vec::new();
-        for u in s.tys.clone() {
-            if self.related(&u, t) {
-                options.push(u);
+        for u in s.tys.iter() {
+            if self.related(u, t) {
+                options.push(u.clone());
             }
         }
         if s.uint && self.related(&Ty::UniversalInteger, t) {
@@ -3247,33 +3069,6 @@ impl<'a> Engine<'a> {
             ) => ia.len() == ib.len() && self.related(&ea.base, &eb.base),
             _ => false,
         }
-    }
-
-    /// An applied name: a call, an indexed name, a slice or a conversion.
-    fn apply(&mut self, e: ExprId, prefix: ExprId, args: &[Assoc], want: &Want) -> Option<Ty> {
-        if let Expr::Attribute { .. } = self.expr(prefix) {
-            return self.attr_check(e, prefix, args, want);
-        }
-        self.cands(e);
-        let what = match self.expr(prefix) {
-            Expr::Name(n)
-            | Expr::Selected {
-                suffix: Some(n), ..
-            } => match &*self.meaning(prefix) {
-                Meaning::Callees { .. } => format!("function {n}"),
-                _ => format!("name {n}"),
-            },
-            _ => "indexed name".into(),
-        };
-        let r = self.commit_call(e, args, &what, want);
-        // The prefix of an applied name that does not index or slice it.
-        if let Some(Fact::Typed(t)) = self.out.facts.get(e.0 as usize)
-            && matches!(t.via, Via::Overload(_) | Via::Conversion)
-            && !matches!(self.expr(prefix), Expr::Name(_) | Expr::Selected { .. })
-        {
-            self.check(prefix, &Want::Unknown);
-        }
-        r
     }
 
     /// A procedure call statement (LRM 10.7).
@@ -3370,7 +3165,7 @@ impl<'a> Engine<'a> {
             }
             [] => {
                 let found = self.set_words(&s);
-                let related = self.type_sites(None, &s.tys);
+                let related = self.type_sites(None, &s);
                 self.issue_with(
                     code::MISMATCH,
                     e,
@@ -3529,9 +3324,10 @@ impl<'a> Engine<'a> {
             return (!self.unknown(&t)).then_some(t);
         }
         let mut options: Vec<Ty> = Vec::new();
-        for t in l.tys.iter().chain(&r.tys).cloned().collect::<Vec<_>>() {
-            if !options.contains(&t) && self.accepts(&l, &t) && self.accepts(&r, &t) {
-                options.push(t);
+        let types: Tys = l.tys.iter().chain(r.tys.iter()).cloned().collect();
+        for t in types.iter() {
+            if self.accepts(&l, t) && self.accepts(&r, t) {
+                options.push(t.clone());
             }
         }
         match options.as_slice() {
@@ -3617,7 +3413,7 @@ impl<'a> Engine<'a> {
                         kind: TypeKind::Record { fields },
                         ..
                     }) => fields,
-                    _ => Vec::new(),
+                    _ => Arc::default(),
                 };
                 for (n, c) in list {
                     if let Some(c) = c {
@@ -3722,24 +3518,61 @@ pub(crate) use crate::hir::expr_children as children;
 /// Of two callees with the same parameter and result types, an explicit
 /// declaration hides a predefined operation (LRM 12.3, 12.4 b), wherever
 /// hiding by place did not already apply.
-fn explicit_over_implicit(list: Vec<Rc<Callee>>) -> Vec<Rc<Callee>> {
-    let sig = |c: &Callee| {
-        (
-            c.params.iter().map(|p| p.ty.clone()).collect::<Vec<_>>(),
-            c.result.clone(),
-        )
+fn explicit_over_implicit(mut list: Vec<Rc<Callee>>) -> Vec<Rc<Callee>> {
+    // The explicit callees by the name of their first type, which few of a
+    // long list share.
+    fn first(c: &Callee) -> Option<&Name> {
+        match c.params.first().map(|p| &p.ty).or(c.result.as_ref()) {
+            Some(Ty::Decl(k)) => Some(&k.name),
+            _ => None,
+        }
+    }
+    let same = |a: &Callee, b: &Callee| {
+        a.result == b.result
+            && a.params.len() == b.params.len()
+            && a.params.iter().zip(&b.params).all(|(p, q)| p.ty == q.ty)
     };
-    let explicit: Vec<_> = list
+    let implicit = |c: &Callee| matches!(c.ov, Overload::Implicit(..));
+    if !list.iter().any(|c| implicit(c)) {
+        return list;
+    }
+    let mut explicit: FastMap<Option<&Name>, Vec<&Callee>> = FastMap::default();
+    for c in list.iter().filter(|c| !implicit(c)) {
+        explicit.entry(first(c)).or_default().push(c);
+    }
+    let hidden: Vec<bool> = list
         .iter()
-        .filter(|c| matches!(c.ov, Overload::Decl(_)))
-        .map(|c| sig(c))
-        .collect();
-    list.into_iter()
-        .filter(|c| match c.ov {
-            Overload::Decl(_) => true,
-            Overload::Implicit(..) => !explicit.contains(&sig(c)),
+        .map(|c| {
+            implicit(c)
+                && explicit
+                    .get(&first(c))
+                    .is_some_and(|l| l.iter().any(|x| same(x, c)))
         })
-        .collect()
+        .collect();
+    let mut hidden = hidden.into_iter();
+    list.retain(|_| !hidden.next().unwrap_or_default());
+    list
+}
+
+/// What tells most overloads of one name apart, cheap to compute: the name
+/// of the type of a predefined operation, or the profile of a declaration,
+/// its place among those of that profile, and where it is declared.
+fn fingerprint(o: &Overload) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = crate::base::FastHasher::default();
+    match o {
+        Overload::Decl(k) => {
+            (&k.which, &k.arena).hash(&mut h);
+            match k.instance.as_deref().map(|i| &i.container) {
+                Some(Container::Decl(i)) => i.name.hash(&mut h),
+                Some(Container::Unit(u)) => u.hash(&mut h),
+                None => {}
+            }
+        }
+        Overload::Implicit(Ty::Decl(k), i) => (&k.name, i).hash(&mut h),
+        Overload::Implicit(_, i) => i.hash(&mut h),
+    }
+    h.finish()
 }
 
 fn universal_ty(t: &Ty) -> bool {

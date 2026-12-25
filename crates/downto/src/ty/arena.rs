@@ -24,6 +24,7 @@ use crate::resolve::{
     self, Arena, DeclKey, Def, Res, Site, Table, resolve_body_query, resolve_unit_query,
     table_query,
 };
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 /// Where a typing diagnostic points.
@@ -269,6 +270,17 @@ pub(crate) struct Typer<'a> {
     issues: Vec<Issue>,
     /// The declaration being typed, innermost first.
     current: Option<DeclId>,
+    /// The type declarations of the arena with their literals and units,
+    /// found once.
+    owners: OnceCell<FastMap<hir::Src, Owned>>,
+}
+
+/// A type declaration and the literals and units it declares, in order.
+#[derive(Default)]
+struct Owned {
+    ty: Option<DeclId>,
+    literals: Vec<DeclId>,
+    units: Vec<DeclId>,
 }
 
 impl<'a> Typer<'a> {
@@ -300,6 +312,7 @@ impl<'a> Typer<'a> {
             out: Memo::Sparse(FastMap::default(), FastSet::default()),
             issues: Vec::new(),
             current: None,
+            owners: OnceCell::new(),
         }
     }
     pub(super) fn arena(&self) -> Arena {
@@ -592,34 +605,47 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// The declarations of the type declaration at `src`.
+    fn owned(&self, src: hir::Src) -> Option<&Owned> {
+        self.owners
+            .get_or_init(|| {
+                let mut out: FastMap<hir::Src, Owned> = FastMap::default();
+                let decls = &self.tree().decls;
+                self.db.note_steps("type member", decls.len());
+                for (i, x) in decls.iter().enumerate() {
+                    let d = DeclId(i as u32);
+                    match x.kind {
+                        DeclKind::Type(_) if x.sub == 0 => {
+                            out.entry(x.src).or_default().ty.get_or_insert(d);
+                        }
+                        DeclKind::EnumLiteral => out.entry(x.src).or_default().literals.push(d),
+                        DeclKind::PhysicalUnit { .. } => {
+                            out.entry(x.src).or_default().units.push(d);
+                        }
+                        _ => {}
+                    }
+                }
+                out
+            })
+            .get(&src)
+    }
+
     /// The type declared by the declaration that declares literal or unit
     /// `d`.
     fn owner_type(&self, d: DeclId) -> Option<Ty> {
-        let tree = self.tree();
-        let src = tree.decl(d).src;
-        let ty = tree
-            .decls
-            .iter()
-            .enumerate()
-            .find(|(_, x)| x.src == src && matches!(x.kind, DeclKind::Type(_)) && x.sub == 0)?;
-        self.key(DeclId(ty.0 as u32)).map(Ty::Decl)
+        let ty = self.owned(self.tree().decl(d).src)?.ty?;
+        self.key(ty).map(Ty::Decl)
     }
 
     /// The literals or units of the type declaration `d`, in order.
-    fn members(&self, d: DeclId, unit: bool) -> Vec<Name> {
+    fn members(&self, d: DeclId, unit: bool) -> Arc<[Name]> {
         let tree = self.tree();
-        let src = tree.decl(d).src;
-        tree.decls
-            .iter()
-            .filter(|x| {
-                x.src == src
-                    && if unit {
-                        matches!(x.kind, DeclKind::PhysicalUnit { .. })
-                    } else {
-                        x.kind == DeclKind::EnumLiteral
-                    }
-            })
-            .filter_map(|x| x.name.clone())
+        let Some(o) = self.owned(tree.decl(d).src) else {
+            return Arc::default();
+        };
+        let list = if unit { &o.units } else { &o.literals };
+        list.iter()
+            .filter_map(|&x| tree.decl(x).name.clone())
             .collect()
     }
 
@@ -744,7 +770,9 @@ impl<'a> Typer<'a> {
                         _ => {}
                     }
                 }
-                mk(TypeKind::Record { fields })
+                mk(TypeKind::Record {
+                    fields: fields.into(),
+                })
             }
             HirTypeDef::Access(e) => match self.indication(e, Place::Designated) {
                 Ok(designated) => mk(TypeKind::Access { designated }),
@@ -980,7 +1008,7 @@ impl<'a> Typer<'a> {
                         self.call_results(prefix, &[d], &args, depth)
                     }
                     Some(Res::Overloaded(ds)) => self.call_results(prefix, &ds, &args, depth),
-                    _ => self.object_subtype(e, 0).map(|s| vec![s.base]),
+                    _ => self.object_subtype(e).map(|s| vec![s.base]),
                 }
             }
             _ => None,
@@ -1086,7 +1114,7 @@ impl<'a> Typer<'a> {
     /// denotes, or the subtype of an object.
     fn prefix_subtype(&mut self, prefix: ExprId) -> Option<Subtype> {
         let Some(Res::Def(Def::Decl(k))) = self.index.res.get(&prefix).cloned() else {
-            return self.object_subtype(prefix, 0);
+            return self.object_subtype(prefix);
         };
         if self.denotes_type(&k)
             && let Ok(s) = self.named(&k, prefix)
@@ -2253,7 +2281,7 @@ impl<'a> Typer<'a> {
                 };
             }
             if matches!(n.as_str(), "delayed" | "stable" | "quiet" | "transaction") {
-                let of = self.object_subtype(target, 0);
+                let of = self.object_subtype(target);
                 let written = match subtype {
                     Some(e) => match self.indication(e, Place::Plain) {
                         Ok(s) => Some(s),
@@ -2360,7 +2388,7 @@ impl<'a> Typer<'a> {
             [_] => None,
             _ if matches!(self.expr(target), Expr::Name(_)) && !defs.is_empty() => None,
             // An indexed, sliced or selected name of an object.
-            _ => Some(self.object_subtype(target, 0)),
+            _ => Some(self.object_subtype(target)),
         };
         let _ = name;
         match object {
@@ -2402,61 +2430,92 @@ impl<'a> Typer<'a> {
 
     /// The subtype of a name of an object, an element of one or a slice
     /// of one, where the prefixes' types tell without overload resolution.
-    pub(super) fn object_subtype(&mut self, e: ExprId, depth: u32) -> Option<Subtype> {
-        if depth > 64 {
-            return None;
+    pub(super) fn object_subtype(&mut self, e: ExprId) -> Option<Subtype> {
+        // The innermost prefix, then its parts from the outermost inwards.
+        let mut links = Vec::new();
+        let mut x = e;
+        loop {
+            x = match self.expr(x) {
+                Expr::Paren(y) => y,
+                // The implicit signals of LRM 16.2.4.
+                Expr::Apply { prefix, .. }
+                    if matches!(self.expr(prefix), Expr::Attribute { .. }) =>
+                {
+                    prefix
+                }
+                Expr::Attribute {
+                    prefix,
+                    designator: Some(n),
+                    ..
+                } if n.as_str() == "delayed" => prefix,
+                Expr::Apply { prefix, .. } => {
+                    links.push(x);
+                    prefix
+                }
+                Expr::Selected {
+                    prefix,
+                    suffix: Some(_),
+                    all: false,
+                } if matches!(self.index.res.get(&x), Some(Res::Deferred(_))) => {
+                    links.push(x);
+                    prefix
+                }
+                _ => break,
+            };
         }
+        let mut s = self.whole_subtype(x)?;
+        for x in links.into_iter().rev() {
+            s = self.part_subtype(x, s)?;
+        }
+        Some(s)
+    }
+
+    /// The subtype of the object that the name `e`, no part of another
+    /// object, denotes.
+    fn whole_subtype(&mut self, e: ExprId) -> Option<Subtype> {
         match self.expr(e) {
-            Expr::Paren(x) => self.object_subtype(x, depth + 1),
             Expr::External { subtype, .. } => self.indication(subtype, Place::Plain).ok(),
-            // The implicit signals of LRM 16.2.4.
-            Expr::Apply { prefix, .. } if matches!(self.expr(prefix), Expr::Attribute { .. }) => {
-                self.object_subtype(prefix, depth + 1)
-            }
             Expr::Attribute {
-                prefix,
                 designator: Some(n),
                 ..
             } => match n.as_str() {
-                "delayed" => self.object_subtype(prefix, depth + 1),
                 "stable" | "quiet" => Some(Subtype::of(self.lang_ty(Lang::Boolean))),
                 "transaction" => Some(Subtype::of(self.lang_ty(Lang::Bit))),
                 _ => None,
             },
-            Expr::Name(_) => match self.index.res.get(&e).cloned()? {
-                Res::Def(Def::Decl(k)) => match self.of_key(&k) {
-                    DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s)) => Some(s),
-                    _ => None,
-                },
-                _ => None,
-            },
-            Expr::Selected {
-                prefix,
-                suffix: Some(n),
-                all: false,
-            } => match self.index.res.get(&e).cloned()? {
-                Res::Def(Def::Decl(k)) => match self.of_key(&k) {
-                    DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s)) => Some(s),
-                    _ => None,
-                },
-                Res::Deferred(_) => {
-                    let p = self.object_subtype(prefix, depth + 1)?;
-                    let mut def = self.def_of(&p.base)?;
-                    if let TypeKind::Access { designated } = &def.kind {
-                        let designated = designated.clone();
-                        def = self.def_of(&designated.base)?;
-                    }
-                    match def.kind {
-                        TypeKind::Record { fields } => {
-                            fields.into_iter().find(|(f, _)| *f == n).map(|(_, s)| s)
-                        }
+            Expr::Name(_) | Expr::Selected { all: false, .. } => {
+                match self.index.res.get(&e).cloned()? {
+                    Res::Def(Def::Decl(k)) => match self.of_key(&k) {
+                        DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s)) => Some(s),
                         _ => None,
-                    }
+                    },
+                    _ => None,
                 }
-                _ => None,
-            },
-            Expr::Apply { prefix, args } => {
-                let p = self.object_subtype(prefix, depth + 1)?;
+            }
+            _ => None,
+        }
+    }
+
+    /// The subtype of the element, slice or record element `e` of an object
+    /// of subtype `p`.
+    fn part_subtype(&mut self, e: ExprId, p: Subtype) -> Option<Subtype> {
+        match self.expr(e) {
+            Expr::Selected {
+                suffix: Some(n), ..
+            } => {
+                let mut def = self.def_of(&p.base)?;
+                if let TypeKind::Access { designated } = &def.kind {
+                    let designated = designated.clone();
+                    def = self.def_of(&designated.base)?;
+                }
+                match def.kind {
+                    TypeKind::Record { fields } => {
+                        fields.iter().find(|(f, _)| *f == n).map(|(_, s)| s.clone())
+                    }
+                    _ => None,
+                }
+            }
+            Expr::Apply { args, .. } => {
                 let TypeKind::Array {
                     indices, element, ..
                 } = self.def_of(&p.base)?.kind

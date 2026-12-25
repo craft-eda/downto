@@ -68,7 +68,7 @@ pub use report::{
     describe, is_primary, report, report_with, resolved, shortest_cycles, unit_report,
     unit_report_query, unit_report_with, used_units,
 };
-pub(crate) use report::{Nodes, locate};
+pub(crate) use report::{Nodes, def_span, locate};
 pub(crate) use scope::extended_unit;
 #[cfg(test)]
 pub(crate) use scope::in_external_configuration;

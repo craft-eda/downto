@@ -377,12 +377,15 @@ impl Engine<'_> {
 
     /// Whether a value prefix is a name of an object rather than a call.
     fn object_prefix(&mut self, p: ExprId) -> bool {
-        match self.expr(p) {
+        let mut p = p;
+        while let Expr::Apply { prefix, .. } = self.src.expr(p) {
+            p = *prefix;
+        }
+        match self.src.expr(p) {
             Expr::Name(_) | Expr::Selected { .. } => !matches!(
                 &*self.meaning(p),
                 Meaning::Callees { .. } | Meaning::Unknown(_)
             ),
-            Expr::Apply { prefix, .. } => self.object_prefix(prefix),
             Expr::External { .. } => true,
             _ => false,
         }
@@ -400,55 +403,63 @@ impl Engine<'_> {
     /// 16.2.4): a signal or port, a signal parameter, an implicit signal,
     /// or an element or slice of one.
     fn signal_of(&mut self, p: ExprId) -> Signal {
-        match self.expr(p) {
-            Expr::Name(_) | Expr::Selected { .. } => {
-                if let Meaning::Field = &*self.meaning(p)
-                    && let Expr::Selected { prefix, .. } = self.expr(p)
-                {
-                    return self.signal_of(prefix);
-                }
-                match self.res.get(&p).cloned() {
-                    Some(Res::Def(Def::Decl(k))) => {
-                        let file = k.arena.unit().file;
-                        let base = k.uninstantiated();
-                        match crate::resolve::decl_kind_query(self.db, file, base) {
-                            Some(DeclKind::Signal(_) | DeclKind::Guard) => Signal::Yes(None),
-                            Some(DeclKind::InterfaceObject {
-                                class: ObjectClass::Signal,
-                                list,
-                                mode,
-                                ..
-                            }) => Signal::Yes(Some((list, mode))),
-                            Some(DeclKind::InterfaceObject { class, .. }) => {
-                                Signal::No(match class {
-                                    ObjectClass::Constant => "a constant",
-                                    ObjectClass::Variable => "a variable",
-                                    ObjectClass::File => "a file",
-                                    ObjectClass::Signal => "a signal",
-                                })
-                            }
-                            Some(DeclKind::Constant { .. }) => Signal::No("a constant"),
-                            Some(DeclKind::Variable { .. }) => Signal::No("a variable"),
-                            Some(DeclKind::File) => Signal::No("a file"),
-                            Some(DeclKind::LoopParameter) => Signal::No("a loop parameter"),
-                            Some(DeclKind::GenerateParameter) => Signal::No("a generate parameter"),
-                            Some(DeclKind::EnumLiteral) => Signal::No("an enumeration literal"),
-                            Some(DeclKind::Subprogram { .. }) => Signal::No("a function call"),
-                            _ => Signal::Unknown,
-                        }
+        // The object that `p` is an element or slice of.
+        let mut p = p;
+        loop {
+            p = match self.src.expr(p) {
+                Expr::Selected { prefix, .. } => {
+                    let prefix = *prefix;
+                    match &*self.meaning(p) {
+                        Meaning::Field => prefix,
+                        _ => break,
                     }
-                    Some(Res::Overloaded(_)) => Signal::No("a function call"),
-                    _ => Signal::Unknown,
                 }
-            }
-            Expr::Apply { prefix, .. } => match self.expr(prefix) {
-                Expr::Name(_) | Expr::Selected { .. } => match &*self.meaning(prefix) {
-                    Meaning::Callees { .. } => Signal::No("a function call"),
-                    Meaning::Object(_) | Meaning::Field => self.signal_of(prefix),
-                    _ => Signal::Unknown,
-                },
-                Expr::Attribute { .. } => Signal::Unknown,
-                _ => self.signal_of(prefix),
+                Expr::Apply { prefix, .. } => {
+                    let prefix = *prefix;
+                    match self.src.expr(prefix) {
+                        Expr::Name(_) | Expr::Selected { .. } => match &*self.meaning(prefix) {
+                            Meaning::Callees { .. } => return Signal::No("a function call"),
+                            Meaning::Object(_) | Meaning::Field => prefix,
+                            _ => return Signal::Unknown,
+                        },
+                        Expr::Attribute { .. } => return Signal::Unknown,
+                        _ => prefix,
+                    }
+                }
+                _ => break,
+            };
+        }
+        match self.expr(p) {
+            Expr::Name(_) | Expr::Selected { .. } => match self.res.get(&p).cloned() {
+                Some(Res::Def(Def::Decl(k))) => {
+                    let file = k.arena.unit().file;
+                    let base = k.uninstantiated();
+                    match crate::resolve::decl_kind_query(self.db, file, base) {
+                        Some(DeclKind::Signal(_) | DeclKind::Guard) => Signal::Yes(None),
+                        Some(DeclKind::InterfaceObject {
+                            class: ObjectClass::Signal,
+                            list,
+                            mode,
+                            ..
+                        }) => Signal::Yes(Some((list, mode))),
+                        Some(DeclKind::InterfaceObject { class, .. }) => Signal::No(match class {
+                            ObjectClass::Constant => "a constant",
+                            ObjectClass::Variable => "a variable",
+                            ObjectClass::File => "a file",
+                            ObjectClass::Signal => "a signal",
+                        }),
+                        Some(DeclKind::Constant { .. }) => Signal::No("a constant"),
+                        Some(DeclKind::Variable { .. }) => Signal::No("a variable"),
+                        Some(DeclKind::File) => Signal::No("a file"),
+                        Some(DeclKind::LoopParameter) => Signal::No("a loop parameter"),
+                        Some(DeclKind::GenerateParameter) => Signal::No("a generate parameter"),
+                        Some(DeclKind::EnumLiteral) => Signal::No("an enumeration literal"),
+                        Some(DeclKind::Subprogram { .. }) => Signal::No("a function call"),
+                        _ => Signal::Unknown,
+                    }
+                }
+                Some(Res::Overloaded(_)) => Signal::No("a function call"),
+                _ => Signal::Unknown,
             },
             Expr::Attribute {
                 designator: Some(d),
@@ -1023,7 +1034,7 @@ impl Engine<'_> {
         if s.any || s.uint || s.is_empty() {
             return true;
         }
-        s.tys.clone().iter().any(|t| {
+        s.tys.iter().any(|t| {
             matches!(
                 self.class(t),
                 Some(Class::Integer | Class::Interface) | None

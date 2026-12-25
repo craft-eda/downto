@@ -889,7 +889,7 @@ impl Ev<'_> {
             _ => return Err(Stop::NotStatic(Why::Typing)),
         };
         let mut name = None;
-        for u in &units {
+        for u in units.iter() {
             let Some(k) = self.unit_key(&time, u) else {
                 continue;
             };

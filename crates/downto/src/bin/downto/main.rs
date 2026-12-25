@@ -553,6 +553,10 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     let full = match &evaluated {
         Some(e) => e.exprs.clone(),
         None if dump_kind == Dump::Static => session.statics(),
+        None if dump_kind == Dump::Types => api::ExprsReport {
+            types: session.types(false, &probe),
+            ..api::ExprsReport::default()
+        },
         None => session.exprs(false, &probe),
     };
     let report = &full.types;

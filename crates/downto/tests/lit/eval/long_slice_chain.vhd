@@ -1,13 +1,10 @@
--- DT0418 is reported once for an expression that typing left at its depth
--- limit, at the outermost expression: here a chain of 600 slices, longer
--- than the 120 such names typing follows, without parentheses around it.
--- The slices, their ranges and the bounds inside it are not reported
--- again. The warning leaves the exit status 0.
+-- A chain of 600 slices without parentheses around it has its value: a
+-- slice of a slice is a slice (LRM 8.5), and nothing in a chain of names
+-- counts as nesting for the depth limit of typing.
 -- RUN: downto eval t.vhd 2>&1 | FileCheck %s
 -- CHECK: work.p package t.vhd
 -- CHECK-NEXT:   constant work.p.c = "abcdef" (1 to 6)
--- CHECK-NEXT:   constant work.p.r : deferred (typing)
--- CHECK-NEXT: t.vhd:73..4874: warning[DT0418]: not evaluated: this expression nests too deeply for typing to follow, more than 512 levels, in a chain of more than 120 indexed names, slices, calls or selected names, or in a chain of more than 121 'BASE, 'SUBTYPE or 'ELEMENT attributes
+-- CHECK-NEXT:   constant work.p.r = "abcdef" (1 to 6)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is
