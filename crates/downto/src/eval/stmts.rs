@@ -5,8 +5,8 @@
 //!
 //! An index value outside the index range of its prefix (LRM 8.4), a slice
 //! outside it (8.5), a value outside the subtype of the target of an
-//! assignment (10.5.2.2, 10.6.2.1) and a value without a matching element
-//! for each element of the target (10.5.2.2, 10.6.2.2) are errors of the
+//! assignment (10.5.2.2, 10.6.2.1) and an array value of
+//! another length than the target (10.5.2.2, 10.6.2.2) are errors of the
 //! evaluation or execution that meets them. The design is legal, so each is
 //! a warning, and none is given for a statement that analysis knows never
 //! to be executed: after a return, exit or next statement, under a
