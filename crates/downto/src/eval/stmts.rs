@@ -26,7 +26,7 @@
 use super::choices::{ChoiceValues, Selection};
 use super::direct::{Ev, Own, Slot};
 use super::ops::{self, Fault, code};
-use super::value::{Dir, Value};
+use super::value::{Bounds, Dir, Value};
 use super::{ArenaValues, DeclVal, GenChoice, Issue, Loc, Severity, Stop, Sub, Why, arena_values};
 use crate::base::{FastMap, FastSet};
 use crate::db::{Db, Project, SourceFile};
@@ -62,6 +62,14 @@ const OF_SIGNALS: [&str; 11] = [
     "stable",
     "transaction",
 ];
+
+/// The direction of the only index range in `dims`.
+fn one_direction(dims: Option<&[Bounds]>) -> Option<Dir> {
+    match dims {
+        Some([b]) => Some(b.dir),
+        _ => None,
+    }
+}
 
 /// What an evaluator that reads declarations as if elaborated keeps.
 #[derive(Default)]
@@ -149,6 +157,18 @@ impl<'a> Ev<'a> {
         e: ExprId,
         constants: bool,
     ) -> Result<Option<Sub>, Stop> {
+        self.each_link(e, constants, |_, _, _| ())
+    }
+
+    /// [`Ev::opened_object_sub`], which hands each index, slice and element
+    /// in the name `e` to `f`, from the root on, with the subtype of the
+    /// object it is a part of.
+    fn each_link(
+        &mut self,
+        e: ExprId,
+        constants: bool,
+        mut f: impl FnMut(&mut Self, ExprId, Option<&Sub>),
+    ) -> Result<Option<Sub>, Stop> {
         let mut links = Vec::new();
         let (mut root, parts) = self.parts(e);
         links.extend(parts.into_iter().rev());
@@ -160,6 +180,7 @@ impl<'a> Ev<'a> {
             links.extend(parts.into_iter().rev());
             root = r;
         }
+        self.db.note_steps("statement name link", links.len());
         let mut sub = self.part_sub_of(root, constants, None);
         for x in links.into_iter().rev() {
             let (Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. }) = self.expr(x) else {
@@ -173,9 +194,14 @@ impl<'a> Ev<'a> {
             {
                 sub = self.designated_sub(&ty).map(Some);
             }
-            sub = match self.via_ref(x) {
-                Some(Via::Dereference) => sub,
-                _ => self.part_sub_of(x, constants, sub?),
+            if matches!(self.via_ref(x), Some(Via::Dereference)) {
+                continue;
+            }
+            f(self, x, sub.as_ref().ok().and_then(Option::as_ref));
+            // The links after one without a subtype may still have one.
+            sub = match sub {
+                Ok(whole) => self.part_sub_of(x, constants, whole),
+                failed => failed,
             };
         }
         sub
@@ -270,6 +296,43 @@ impl<'a> Ev<'a> {
         self.range(r).ok().map(|(r, _)| r.dir)
     }
 
+    /// The slices of the name `e` that run against the index range of their
+    /// prefix: their discrete ranges and directions. The name is followed
+    /// once, from its root on.
+    fn slices_against(&mut self, e: ExprId) -> Vec<(ExprId, Dir)> {
+        let mut found = Vec::new();
+        // The slice before, and the direction of its range.
+        let mut before: Option<(ExprId, Option<Dir>)> = None;
+        let _ = self.each_link(e, true, |ev, x, whole| {
+            let last = before.take();
+            let (Expr::Apply { prefix, args }, Some(Via::Slice)) = (ev.expr(x), ev.via_ref(x))
+            else {
+                return;
+            };
+            let [a] = args.as_slice() else { return };
+            let Actual::Expr(r) = a.actual else { return };
+            let have = ev.range_direction(r, 0);
+            before = Some((x, have));
+            let mut p = prefix;
+            while let Expr::Paren(y) = ev.expr(p) {
+                p = y;
+            }
+            let want = match (last, whole) {
+                (Some((slice, dir)), _) if slice == p => dir,
+                (_, Some(Sub::Array(a))) if a.bounds.is_some() => {
+                    one_direction(a.bounds.as_deref())
+                }
+                _ => ev.written_direction(p, 0),
+            };
+            if let (Some(have), Some(want)) = (have, want)
+                && have != want
+            {
+                found.push((r, have));
+            }
+        });
+        found
+    }
+
     /// Whether the index range of the one-dimensional array `p` names is
     /// ascending or descending, where its bounds are known or its declaration
     /// writes the direction.
@@ -281,13 +344,15 @@ impl<'a> Ev<'a> {
             p = x;
         }
         if let Ok(Some(Sub::Array(a))) = self.object_sub(p, true)
-            && let Some(dims) = &a.bounds
+            && a.bounds.is_some()
         {
-            return match dims.as_slice() {
-                [b] => Some(b.dir),
-                _ => None,
-            };
+            return one_direction(a.bounds.as_deref());
         }
+        self.written_direction(p, depth)
+    }
+
+    /// [`Ev::index_direction`] where the bounds of `p` are not known.
+    fn written_direction(&mut self, p: ExprId, depth: u32) -> Option<Dir> {
         match (self.expr(p), self.via_ref(p)) {
             (Expr::Apply { args, .. }, Some(Via::Slice)) => match args.as_slice() {
                 [a] => match a.actual {
@@ -1092,20 +1157,18 @@ impl<'a> Walk<'a> {
     /// expressions and what it is a part of on `stack`.
     fn name(&mut self, body: &Body, e: ExprId, stack: &mut Vec<ExprId>) {
         let mut at = e;
-        let (mut known, mut slice) = (false, false);
-        let mut slices = Vec::new();
-        while self.part(at) {
+        let (mut known, mut slice, mut slices) = (false, false, false);
+        while self.part(at) || matches!(self.ev.via_ref(at), Some(Via::Dereference)) {
             match body.expr(at) {
                 Expr::Apply { prefix, args } => {
                     for a in args {
                         if let Actual::Expr(x) = a.actual {
                             stack.push(x);
-                            if matches!(self.ev.via_ref(at), Some(Via::Slice)) {
-                                slices.push((*prefix, x));
-                            }
+                            let of = matches!(self.ev.via_ref(at), Some(Via::Slice));
+                            slices |= of;
                             if self.fixed(x) {
                                 known = true;
-                                slice |= matches!(self.ev.via_ref(at), Some(Via::Slice));
+                                slice |= of;
                             }
                         }
                     }
@@ -1126,47 +1189,40 @@ impl<'a> Walk<'a> {
                 return;
             }
         }
-        for (prefix, r) in slices {
-            self.direction(prefix, r);
+        if slices {
+            self.directions(e);
         }
     }
 
-    /// Check that the slice with the discrete range `r` has the direction of
-    /// the index range of `prefix`, which the declarations tell where the
-    /// bounds are not known (LRM 8.5).
-    fn direction(&mut self, prefix: ExprId, r: ExprId) {
-        if self.seen.contains(&(code::INDEX, r)) {
-            return;
-        }
-        let have = self.ev.range_direction(r, 0);
-        let want = have.and_then(|_| self.ev.index_direction(prefix, 0));
+    /// Check that each slice in the name `e` has the direction of the index
+    /// range of its prefix, which the declarations tell where the bounds are
+    /// not known (LRM 8.5).
+    fn directions(&mut self, e: ExprId) {
+        let found = self.ev.slices_against(e);
         self.ev.issues.clear();
         if let Some(open) = &mut self.ev.open {
             open.against = None;
-        }
-        let (Some(have), Some(want)) = (have, want) else {
-            return;
-        };
-        if have == want {
-            return;
         }
         let word = |d: Dir| match d {
             Dir::To => "ascending",
             Dir::Downto => "descending",
         };
-        self.ev.report(
-            Some(Loc::Expr(r)),
-            Fault::new(
-                code::INDEX,
-                format!(
-                    "this slice is {}, but the index range of its prefix is {} (LRM 8.5)",
-                    word(have),
-                    word(want)
+        for (r, have) in found {
+            if !self.seen.insert((code::INDEX, r)) {
+                continue;
+            }
+            let (have, want) = (word(have), word(have.reversed()));
+            self.ev.report(
+                Some(Loc::Expr(r)),
+                Fault::new(
+                    code::INDEX,
+                    format!(
+                        "this slice is {have}, but the index range of its prefix is {want} (LRM 8.5)"
+                    ),
                 ),
-            ),
-            Severity::Error,
-        );
-        self.seen.insert((code::INDEX, r));
+                Severity::Error,
+            );
+        }
         self.out.append(&mut self.ev.issues);
     }
 

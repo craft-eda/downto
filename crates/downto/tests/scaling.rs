@@ -1983,6 +1983,48 @@ fn matching_choices_are_compared_by_their_common_elements() {
     assert_eq!(steps["choice pattern"], n + n * (n - 1));
 }
 
+/// The statement checks follow a name in work linear in its links, whether
+/// or not its bounds and index values are known: a chain of slices, of
+/// elements of slices and of the objects that access values designate (LRM
+/// 8.4, 8.5).
+#[test]
+fn statement_checks_are_linear_in_the_links_of_a_name() {
+    for (what, root, link, tail) in [
+        ("unknown slices", "g", "(i downto 0)", "(i to 3)"),
+        ("slices of a result", "f(i)", "(1 to 6)", "(6 downto i)"),
+        ("slices by a range", "g", "(g'range)", "(0 to i)"),
+        ("elements", "q", ".s(1)", ".v(i to 3)"),
+        ("elements of slices", "q", ".all.s(0 to i)(1)", ".v(i to 3)"),
+        ("designated objects", "q", ".s(1 to 3)(i).all", ".v(i to 3)"),
+    ] {
+        on_a_small_stack(move || {
+            assert_linear_in_links(what, |n| {
+                let x = format!("{root}{}{tail}", link.repeat(n));
+                let src = format!(
+                    "entity e is\n  generic (n : natural := 4);\nend entity;\n\
+                     architecture a of e is\nbegin\n  process\n    \
+                     type node;\n    type ptr is access node;\n    \
+                     type list is array (0 to 3) of ptr;\n    \
+                     type node is record\n      s : list;\n      v : bit_vector(3 downto 0);\n    \
+                     end record;\n    \
+                     function f(k : integer) return bit_vector is\n    begin\n      \
+                     return \"0\";\n    end function;\n    \
+                     variable g : bit_vector(n - 1 downto 0);\n    \
+                     variable q : ptr;\n    variable i : natural;\n  begin\n    \
+                     g := {x};\n    wait;\n  end process;\nend architecture;\n"
+                );
+                let (steps, found) = statement_steps(&src);
+                // Only the last slice runs against its prefix.
+                assert!(
+                    matches!(found.as_slice(), [one] if one.starts_with("DT0406: this slice is")),
+                    "{what}: {found:?}"
+                );
+                steps["statement name link"]
+            });
+        });
+    }
+}
+
 /// Statements are checked once each, whatever they are nested in, and a
 /// chain of short-circuit operators once per operand, on a small stack.
 #[test]
