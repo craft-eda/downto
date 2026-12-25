@@ -9,6 +9,8 @@
 -- CHECK-NEXT:   {{[0-9.]+}} g(1 < 2) : deferred (disputed)
 -- CHECK:   {{[0-9.]+}} n(v'length).s : deferred (disputed)
 -- CHECK-NEXT:   {{[0-9.]+}} n(v'length) : deferred (disputed)
+-- CHECK:   {{[0-9.]+}} h.t(1 < 2).s : deferred (disputed)
+-- CHECK-NEXT:   {{[0-9.]+}} h.t(1 < 2) : deferred (disputed)
 -- CHECK:   {{[0-9.]+}} g(true).s : std.standard.string element s
 -- CHECK-NEXT:   {{[0-9.]+}} g(true) : work.p.r1 via work.p.g[1]
 -- FILE: t.vhd
@@ -20,6 +22,16 @@ package p is
   type r2 is record
     s : string(1 to 3);
   end record;
+  type t1 is array (boolean) of r1;
+  type t2 is array (num range 0 to 1) of r2;
+  type q1 is record
+    t : t1;
+  end record;
+  type q2 is record
+    t : t2;
+  end record;
+  function h return q1;
+  function h return q2;
   function "<"(l, r : integer) return num;
   function g(b : boolean) return r1;
   function g(b : num) return r2;
@@ -28,5 +40,6 @@ package p is
   constant v : bit_vector(0 to 3) := "0000";
   constant a : string := g(1 < 2).s;
   constant b : string := n(v'length).s;
+  constant d : string := h.t(1 < 2).s;
   constant c : string := g(true).s;
 end package;

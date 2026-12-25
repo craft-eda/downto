@@ -6,10 +6,13 @@
 -- RUN: downto elab --top work.e t.vhd | FileCheck %s
 -- CHECK:   user: assignment
 -- CHECK-NEXT:     sensitivity s
+-- CHECK-NEXT:     drives
 -- CHECK:   user_quiet: assignment
 -- CHECK-NEXT:     sensitivity s
+-- CHECK-NEXT:     drives
 -- CHECK:   path: assignment
 -- CHECK-NEXT:     sensitivity s
+-- CHECK-NEXT:     drives
 -- CHECK:   designated: process
 -- CHECK-NEXT:     sensitivity all: i, j
 -- FILE: t.vhd
