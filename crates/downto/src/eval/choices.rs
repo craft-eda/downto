@@ -532,7 +532,7 @@ impl<'a> Ev<'a> {
             return Ok(());
         };
         let base = self.issues.split_off(mark);
-        let (range, ty) = (of.range.clone(), of.ty.clone());
+        let (range, ty) = (of.range, of.ty.clone());
         let taken = Domain::Scalar {
             of,
             what: "discrete range",

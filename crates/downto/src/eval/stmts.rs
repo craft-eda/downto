@@ -270,9 +270,9 @@ impl<'a> Ev<'a> {
         self.range(r).ok().map(|(r, _)| r.dir)
     }
 
-    /// The direction of the index range of the one-dimensional array that
-    /// the name `p` denotes, where its bounds are known or its declaration
-    /// gives it.
+    /// Whether the index range of the one-dimensional array `p` names is
+    /// ascending or descending, where its bounds are known or its declaration
+    /// writes the direction.
     fn index_direction(&mut self, mut p: ExprId, depth: u32) -> Option<Dir> {
         if depth > ALIASES {
             return None;
