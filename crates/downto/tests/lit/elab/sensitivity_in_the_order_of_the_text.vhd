@@ -6,23 +6,32 @@
 -- delays out.
 -- RUN: downto elab --top work.e t.vhd | FileCheck %s
 -- CHECK:   implicit: assignment
--- CHECK-NEXT:     sensitivity v'delayed, w, i{{$}}
+-- CHECK-NEXT:     sensitivity v'delayed, w, i
+-- CHECK-NOT: ,
 -- CHECK:   static_index: assignment
--- CHECK-NEXT:     sensitivity v(2), w, i{{$}}
+-- CHECK-NEXT:     sensitivity v(2), w, i
+-- CHECK-NOT: ,
 -- CHECK:   selected: assignment
--- CHECK-NEXT:     sensitivity i, j, w, k, v{{$}}
+-- CHECK-NEXT:     sensitivity i, j, w, k, v
+-- CHECK-NOT: ,
 -- CHECK:   conditional: assignment
--- CHECK-NEXT:     sensitivity j, w(0), c, v(1){{$}}
+-- CHECK-NEXT:     sensitivity j, w(0), c, v(1)
+-- CHECK-NOT: ,
 -- CHECK:   implicit_all: process
--- CHECK-NEXT:     sensitivity all: v'delayed, w, i{{$}}
+-- CHECK-NEXT:     sensitivity all: v'delayed, w, i
+-- CHECK-NOT: ,
 -- CHECK:   static_index_all: process
--- CHECK-NEXT:     sensitivity all: v(2), w{{$}}
+-- CHECK-NEXT:     sensitivity all: v(2), w
+-- CHECK-NOT: ,
 -- CHECK:   selected_all: process
--- CHECK-NEXT:     sensitivity all: i, j, w, k, v{{$}}
+-- CHECK-NEXT:     sensitivity all: i, j, w, k, v
+-- CHECK-NOT: ,
 -- CHECK:   conditional_all: process
--- CHECK-NEXT:     sensitivity all: j, w(0), t, c, v(1){{$}}
+-- CHECK-NEXT:     sensitivity all: j, w(0), t, c, v(1)
+-- CHECK-NOT: ,
 -- CHECK:   nested_all: process
--- CHECK-NEXT:     sensitivity all: c, k, w, i, j, v{{$}}
+-- CHECK-NEXT:     sensitivity all: c, k, w, i, j, v
+-- CHECK-NOT: ,
 -- FILE: t.vhd
 entity e is end entity;
 architecture a of e is
