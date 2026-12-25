@@ -754,18 +754,6 @@ impl<'a> Ev<'a> {
             let Some(d) = self.root_cx.table.find(key) else {
                 return DeclVal::Deferred(Why::Typing);
             };
-            // A declaration that a subprogram it calls reads before it has
-            // its value (LRM 14.4.1, 14.4.2.1).
-            if let Own::Lazy(slots) = &self.own
-                && matches!(slots.get(d.0 as usize), Some(Slot::Busy))
-                && !self.run.frames.is_empty()
-            {
-                if let Some(library) = &self.library {
-                    library.reports.set(library.reports.get() + 1);
-                }
-                self.early = Some(key.clone());
-                return DeclVal::Deferred(Why::Order);
-            }
             let v = self.own_decl(d);
             let global = match &self.own {
                 Own::Done(values) => values.global_subtypes.get(d.0 as usize),
@@ -896,6 +884,26 @@ impl<'a> Ev<'a> {
         }
     }
 
+    /// The declaration `d` of this arena, read by its own evaluation. When a
+    /// subprogram it calls leads to the read, in its body or by way of
+    /// another declaration, the read is before `d` has its value (LRM
+    /// 14.4.1, 14.4.2.1) and is reported; a declaration that depends on
+    /// itself otherwise is an error reported where its names are resolved,
+    /// or a type its own access type designates.
+    #[cold]
+    fn own_unfinished(&mut self, d: DeclId) -> DeclVal {
+        if self.run.called_by(d)
+            && let Some(k) = self.root_cx.table.key(d)
+        {
+            self.early = Some(k.clone());
+            if let Some(library) = &self.library {
+                library.reports.set(library.reports.get() + 1);
+            }
+            return DeclVal::Deferred(Why::Order);
+        }
+        DeclVal::Deferred(Why::Cycle)
+    }
+
     /// The evaluated declaration `d` of this arena.
     pub(super) fn own_decl(&mut self, d: DeclId) -> DeclVal {
         let i = d.0 as usize;
@@ -910,7 +918,7 @@ impl<'a> Ev<'a> {
                         .and_then(|v| v.decls.get(i).cloned())
                         .unwrap_or(DeclVal::None);
                 }
-                Some(Slot::Busy) => return DeclVal::Deferred(Why::Cycle),
+                Some(Slot::Busy) => return self.own_unfinished(d),
                 Some(Slot::Todo) => slots[i] = Slot::Busy,
                 None => return DeclVal::None,
             },
