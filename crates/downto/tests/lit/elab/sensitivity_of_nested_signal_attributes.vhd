@@ -5,8 +5,8 @@
 -- nothing for the expression after the attribute: w is not in the set of
 -- length. An element or slice of the signal gives its own, and an indexed
 -- name what every expression in it gives, that after the attribute among
--- them: w and i in dynamic. Any other attribute gives what its prefix gives. The dump leaves out the expression
--- after an attribute.
+-- them: w and i in dynamic. Any other attribute gives what its prefix gives.
+-- The dump leaves out the expression after an attribute.
 -- RUN: downto elab --top work.e t.vhd | FileCheck %s
 -- CHECK:   delayed: assignment
 -- CHECK-NEXT:     sensitivity s'delayed'delayed

@@ -341,7 +341,6 @@ DT-05	declared_operator_chains_elaborate_as_nested_calls
 DT-05	nested_signal_attributes_run_on_a_small_stack
 DT-05	sensitivity_is_linear_in_the_index_expressions_of_a_name
 DT-05	an_edit_of_an_index_expression_updates_the_sensitivity_of_its_process_alone
-||||||| ce7ef0be
 DS-1	lit::design
 DS-1	a_design_is_typed_data
 DS-2	lit::design
