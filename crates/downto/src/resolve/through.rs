@@ -8,7 +8,7 @@
 //! is the instance's too, and an interface package is its actual (LRM
 //! 6.5.5). The key found is the one a name through the instance gives.
 use super::data::{Exprs, exprs, items, name_path, unit_kind};
-use super::imports::{Container, ExportSource, export_source_query};
+use super::imports::{Container, ExportSource, around, export_source_query};
 use super::scope::Frame;
 use super::table::{RegionSeg, table};
 use super::visible::{container_of, decl_kind, resolve_path};
@@ -31,7 +31,7 @@ pub(super) fn seen_with(db: &dyn Db, project: Project, target: Def, alias: &Decl
     let seen = Seen { db, project };
     let through = alias.instance.as_ref().map(|i| (i, alias));
     // An alias of the interface package itself is one of its actual.
-    if let Some((i, _)) = through
+    if let Some(i) = seen.holder(&k, through)
         && let Some(actual) = seen.actual(&i.container, &k)
     {
         return match actual {
@@ -43,6 +43,19 @@ pub(super) fn seen_with(db: &dyn Db, project: Project, target: Def, alias: &Decl
     Def::Decl(k)
 }
 
+/// The package `target` that the declaration `at` names, as `at` names it.
+pub(super) fn container_seen_with(
+    db: &dyn Db,
+    project: Project,
+    target: Container,
+    at: &DeclKey,
+) -> Container {
+    match &at.instance {
+        Some(i) => Seen { db, project }.container(&target, Some((i, at))),
+        None => target,
+    }
+}
+
 /// The component `k` as a component of the packages that the interface
 /// packages it is seen through are associated with.
 pub(super) fn component_of_actual(db: &dyn Db, project: Project, mut k: DeclKey) -> DeclKey {
@@ -50,17 +63,17 @@ pub(super) fn component_of_actual(db: &dyn Db, project: Project, mut k: DeclKey)
     k
 }
 
-/// The actual package of the interface package `key`, where the header that
-/// declares it holds its generic map (LRM 4.7): its name denotes the actual
-/// throughout the package (LRM 6.5.5). None for an interface package that
-/// an instance associates.
-pub(super) fn header_package(db: &dyn Db, project: Project, key: &DeclKey) -> Option<Container> {
-    let seen = Seen { db, project };
-    let Some(i) = &key.instance else {
+/// The actual package of the interface package `key`: that of the generic map
+/// of the instance it is seen through, or of the header that declares it (LRM
+/// 4.7). Its name denotes the actual (LRM 6.5.5). None where neither
+/// associates it, as inside an uninstantiated package.
+pub(super) fn actual_package(db: &dyn Db, project: Project, key: &DeclKey) -> Option<Container> {
+    if key.instance.is_none() {
         return header_package_query(db, project, key.clone());
-    };
-    let actual = header_package_query(db, project, key.uninstantiated())?;
-    Some(seen.container(&actual, Some((i, key))))
+    }
+    let c = Container::Decl(key.clone());
+    let actual = Seen { db, project }.container(&c, None);
+    (actual != c).then_some(actual)
 }
 
 /// A header map that associates an interface package with itself, which is
@@ -97,13 +110,32 @@ impl Seen<'_> {
         )
     }
 
+    /// The innermost instance whose uninstantiated package declares the
+    /// unmarked key `k`: that of `through`, or one around it, as its package
+    /// can be a package of an instance too (LRM 4.9).
+    fn holder(&self, k: &DeclKey, through: Through<'_>) -> Option<Arc<Instance>> {
+        let (i, at) = through?;
+        if k.instance.is_some() {
+            return None;
+        }
+        if inside(k, i, at) {
+            return Some(i.clone());
+        }
+        let mut next = around(self.db, self.project, i);
+        while let Some((i, at)) = next {
+            if inside(k, &i, &at) {
+                return Some(i);
+            }
+            next = around(self.db, self.project, &i);
+        }
+        None
+    }
+
     fn key(&self, k: &mut DeclKey, through: Through<'_>) {
         match &k.instance {
             None => {
-                if let Some((i, at)) = through
-                    && inside(k, i, at)
-                {
-                    k.instance = Some(i.clone());
+                if let Some(i) = self.holder(k, through) {
+                    k.instance = Some(i);
                 }
             }
             Some(j) => {
@@ -133,8 +165,7 @@ impl Seen<'_> {
             }
             // The generic map is that of the instance, or stands in the
             // header of the package itself (LRM 4.7).
-            if let Some((i, at)) = through
-                && inside(k, i, at)
+            if let Some(i) = self.holder(k, through)
                 && let Some(p) = self.actual(&i.container, k)
             {
                 // It can be an interface package that a header associates.

@@ -244,7 +244,7 @@ impl Engine<'_> {
                     self.type_actual(x);
                 }
                 DeclKind::InterfacePackage { .. } => {
-                    self.package_actual(Some(&container), formal, x)
+                    self.package_actual(ty::Associating::Instance(&container), formal, x)
                 }
                 DeclKind::InterfaceSubprogram { .. } if complete => {
                     self.subprogram_actual(&container, formal, x)
@@ -415,9 +415,8 @@ impl Engine<'_> {
 
     /// The actual of a generic package: an instance of the formal's
     /// uninstantiated package (LRM 6.5.7.2). The match of the generic maps
-    /// is checked when the instantiation `site` is a package or subprogram
-    /// instantiation.
-    pub(super) fn package_actual(&mut self, site: Option<&Container>, formal: &Formal, x: ExprId) {
+    /// is checked in a package or subprogram instantiation.
+    pub(super) fn package_actual(&mut self, at: ty::Associating<'_>, formal: &Formal, x: ExprId) {
         let Some(Res::Def(def)) = self.res.get(&x).cloned() else {
             return;
         };
@@ -430,7 +429,8 @@ impl Engine<'_> {
             );
             return;
         };
-        let wanted = ty::instance_types(self.db, self.project, Container::Decl(formal.key.clone()));
+        let instantiation = matches!(at, ty::Associating::Instance(_));
+        let wanted = ty::interface_package(self.db, self.project, at, &formal.key);
         let plain = match &actual {
             Container::Unit(u) => {
                 crate::resolve::unit_id(self.db, *u).map(|i| i.kind)
@@ -453,9 +453,9 @@ impl Engine<'_> {
                     formal.key.name
                 ),
             );
-        } else if let Some(g) = site.and_then(|site| {
-            ty::interface_map_mismatch(self.db, self.project, site, &formal.key, &actual)
-        }) {
+        } else if instantiation
+            && let Some(g) = ty::interface_map_mismatch(self.db, self.project, &wanted, &actual)
+        {
             self.issue(
                 code::GENERIC_ACTUAL,
                 x,

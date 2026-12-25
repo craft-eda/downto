@@ -77,7 +77,7 @@ pub fn exported_query(
         // The instance's exports are those of its uninstantiated package,
         // seen through it: look the name up there and mark what it finds.
         ExportSource::Through(inner, instance) => {
-            let view = View::new(inner, instance);
+            let view = View::new(db, project, inner, instance);
             let found = exported_query(db, project, view.of.clone(), item, name);
             let mut defs = found.to_vec();
             view.mark(&mut defs);
@@ -154,12 +154,12 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
         ExportSource::Region(arena, region, instance) => {
             let e = region_exports(db, project, arena, region);
             Some(match (c, instance) {
-                (Container::Decl(k), Some(i)) => View::declared_in(k, i).exports(e),
+                (Container::Decl(k), Some(i)) => View::declared_in(db, project, k, i).exports(e),
                 _ => e,
             })
         }
         ExportSource::Through(inner, instance) => {
-            let view = View::new(inner, instance);
+            let view = View::new(db, project, inner, instance);
             let e = (*exports(db, project, view.of.clone())).clone();
             Some(view.exports(e))
         }
@@ -210,6 +210,8 @@ fn compute_source(db: &dyn Db, project: Project, c: &Container) -> Option<Export
                     if inner == *c {
                         return None;
                     }
+                    // What the declaration names is seen as it is.
+                    let inner = super::through::container_seen_with(db, project, inner, k);
                     if on_cycle(db, project, k.arena.unit(), &inner) {
                         return Some(ExportSource::Broken);
                     }
@@ -309,6 +311,20 @@ pub fn generic_unit_query(
     })
 }
 
+/// The uninstantiated package of the instance `i`, when it is itself seen
+/// through an instance, and that instance: the declarations around the
+/// package are seen through it (LRM 4.9).
+pub(super) fn around(
+    db: &dyn Db,
+    project: Project,
+    i: &super::Instance,
+) -> Option<(Arc<super::Instance>, super::DeclKey)> {
+    match export_source_query(db, project, i.container.clone()) {
+        ExportSource::Through(Container::Decl(p), _) => p.instance.clone().map(|i| (i, p)),
+        _ => None,
+    }
+}
+
 /// How the declarations a package exports are seen through an instance of
 /// it (LRM 4.9): its own through that instance, and those of the package
 /// around it, when it is itself declared in an instance, through that one.
@@ -324,7 +340,12 @@ impl View {
     /// The package `inner` seen through its instance `instance`. When
     /// `inner` is named through another instance, as `i.y`, it is a package
     /// of that instance.
-    fn new(inner: Container, instance: Arc<super::Instance>) -> Self {
+    fn new(
+        db: &dyn Db,
+        project: Project,
+        inner: Container,
+        instance: Arc<super::Instance>,
+    ) -> Self {
         match inner {
             Container::Unit(u) => Self {
                 seen: vec![(Arena::Unit(u), Vec::new(), instance)],
@@ -335,7 +356,7 @@ impl View {
                 path.push(super::RegionSeg::Decl(k.name.clone(), k.which.clone()));
                 let mut seen = vec![(k.arena, path, instance)];
                 if let Some(outer) = &k.instance {
-                    seen.extend(Self::declared_in(&k, outer.clone()).seen);
+                    seen.extend(Self::declared_in(db, project, &k, outer.clone()).seen);
                 }
                 Self {
                     of: Container::Decl(k.uninstantiated()),
@@ -347,11 +368,22 @@ impl View {
 
     /// The declaration `k` of a package seen through its instance
     /// `instance`.
-    fn declared_in(k: &super::DeclKey, instance: Arc<super::Instance>) -> Self {
-        let depth = (instance.depth as usize).min(k.region.len());
+    fn declared_in(
+        db: &dyn Db,
+        project: Project,
+        k: &super::DeclKey,
+        instance: Arc<super::Instance>,
+    ) -> Self {
+        let mut seen = Vec::new();
+        let mut at = Some((instance, k.clone()));
+        while let Some((i, k)) = at {
+            at = around(db, project, &i);
+            let depth = (i.depth as usize).min(k.region.len());
+            seen.push((k.arena, k.region[..depth].to_vec(), i));
+        }
         Self {
             of: Container::Decl(k.uninstantiated()),
-            seen: vec![(k.arena, k.region[..depth].to_vec(), instance)],
+            seen,
         }
     }
 
