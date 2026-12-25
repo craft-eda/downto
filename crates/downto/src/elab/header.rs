@@ -159,7 +159,7 @@ fn whole_formal(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option
 /// or converts it.
 fn root_formal(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option<DeclKey> {
     let mut e = f;
-    for _ in 0..64 {
+    loop {
         match exprs.get(e.0 as usize)? {
             Expr::Name(_) => {
                 return match res.get(&e)? {
@@ -182,7 +182,6 @@ fn root_formal(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option<
             _ => return None,
         }
     }
-    None
 }
 
 /// The formal of `formals` whose simple name a formal part left to
@@ -195,7 +194,7 @@ fn deferred_formal(
     f: ExprId,
 ) -> Option<(usize, bool)> {
     let mut e = f;
-    for _ in 0..64 {
+    loop {
         match exprs.get(e.0 as usize)? {
             Expr::Name(n) => {
                 if !matches!(res.get(&e), Some(Res::Formal(None))) {
@@ -220,7 +219,6 @@ fn deferred_formal(
             _ => return None,
         }
     }
-    None
 }
 
 /// Whether a named association of the map of a binding indication names

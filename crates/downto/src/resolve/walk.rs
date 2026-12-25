@@ -3334,75 +3334,40 @@ impl<'a> Walker<'a> {
     }
 
     fn formal(&mut self, e: ExprId, f: Frame, formals: &Formals) {
-        match self.exprs.expr(e).clone() {
-            Expr::Name(n) => self.formal_name(e, &n, formals),
-            Expr::Selected {
-                prefix,
-                suffix,
-                all,
-            } => {
-                self.formal(prefix, f, formals);
-                if let Some(s) = suffix.filter(|_| !all) {
-                    self.record(self.expr_site(e), &s, Res::Deferred(Defer::Field));
+        // The names whose prefixes are formals or parts of one, innermost
+        // last. What each records comes after what its prefix does.
+        let mut parts = Vec::new();
+        let mut x = e;
+        // Whether an indexed name or slice of a part of the name at the
+        // root of `e` is one of a formal: the same for each.
+        let mut member = None;
+        loop {
+            match self.exprs.expr(x).clone() {
+                Expr::Name(n) => {
+                    self.formal_name(x, &n, formals);
+                    break;
                 }
-            }
-            Expr::Apply { prefix, args } => {
-                // The simple name at the root of the prefix, and whether the
-                // prefix is that name alone.
-                let mut root = prefix;
-                while let Expr::Selected { prefix: p, .. } | Expr::Apply { prefix: p, .. } =
-                    self.exprs.expr(root)
-                {
-                    root = *p;
+                Expr::Selected { prefix, .. } => {
+                    parts.push(x);
+                    x = prefix;
                 }
-                let prefix_name = match self.exprs.expr(root) {
-                    Expr::Name(n) => Some(n.clone()),
-                    _ => None,
-                };
-                let simple = root == prefix;
-                let is_formal = prefix_name.as_ref().is_some_and(|n| match formals {
-                    Formals::Known(list, _) => list.iter().any(|(x, _)| x == n),
-                    // A member of a formal, as `o.v(1)`, unless its root
-                    // names what an expanded name of a conversion function
-                    // is written through: a library, a design unit, a
-                    // package, a package instance or a label (LRM 8.3).
-                    Formals::Deferred | Formals::Unknown if !simple => {
-                        let v = self.resolve_name(f, n);
-                        !v.candidates().iter().any(|d| {
-                            matches!(d, Def::Library(_) | Def::Unit(_))
-                                || matches!(
-                                    self.kind_of(d),
-                                    Some(
-                                        DeclKind::Package { .. }
-                                            | DeclKind::PackageInstance
-                                            | DeclKind::InterfacePackage { .. }
-                                            | DeclKind::Label(_)
-                                    )
-                                )
-                        })
+                Expr::Apply { prefix, args } => {
+                    let simple = !matches!(
+                        self.exprs.expr(prefix),
+                        Expr::Selected { .. } | Expr::Apply { .. }
+                    );
+                    let is_formal = match member {
+                        Some(m) if !simple => m,
+                        _ => self.applies_formal(prefix, simple, f, formals),
+                    };
+                    if !simple {
+                        member = Some(is_formal);
                     }
-                    Formals::Deferred | Formals::Unknown => {
-                        // A conversion names a visible function or type;
-                        // anything else is an indexed or sliced formal.
-                        let v = self.resolve_name(f, n);
-                        !v.candidates().iter().any(|d| {
-                            matches!(
-                                self.kind_of(d),
-                                Some(
-                                    DeclKind::Subprogram { .. }
-                                        | DeclKind::InterfaceSubprogram { .. }
-                                        | DeclKind::Type(_)
-                                        | DeclKind::Subtype
-                                        | DeclKind::Alias { .. }
-                                )
-                            ) || matches!(d, Def::Implicit(_))
-                        })
+                    if is_formal {
+                        parts.push(x);
+                        x = prefix;
+                        continue;
                     }
-                });
-                if is_formal {
-                    self.formal(prefix, f, formals);
-                    self.assocs(&args, f, &Formals::Deferred);
-                } else {
                     // A conversion function or type mark applied to the formal.
                     self.name(prefix, f, Want::Value);
                     for a in &args {
@@ -3411,10 +3376,87 @@ impl<'a> Walker<'a> {
                             _ => {}
                         }
                     }
+                    break;
+                }
+                _ => {
+                    self.expr(x, f);
+                    break;
                 }
             }
-            _ => self.expr(e, f),
         }
+        while let Some(x) = parts.pop() {
+            match self.exprs.expr(x).clone() {
+                Expr::Selected { suffix, all, .. } => {
+                    if let Some(s) = suffix.filter(|_| !all) {
+                        self.record(self.expr_site(x), &s, Res::Deferred(Defer::Field));
+                    }
+                }
+                Expr::Apply { args, .. } => self.assocs(&args, f, &Formals::Deferred),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether a name that applies `prefix`, a simple name when `simple`,
+    /// is an indexed name or slice of a formal or of a part of one, rather
+    /// than a conversion of a formal.
+    fn applies_formal(
+        &mut self,
+        prefix: ExprId,
+        simple: bool,
+        f: Frame,
+        formals: &Formals,
+    ) -> bool {
+        // The simple name at the root of the prefix.
+        let mut root = prefix;
+        while let Expr::Selected { prefix: p, .. } | Expr::Apply { prefix: p, .. } =
+            self.exprs.expr(root)
+        {
+            root = *p;
+        }
+        let prefix_name = match self.exprs.expr(root) {
+            Expr::Name(n) => Some(n.clone()),
+            _ => None,
+        };
+        prefix_name.as_ref().is_some_and(|n| match formals {
+            Formals::Known(list, _) => list.iter().any(|(x, _)| x == n),
+            // A member of a formal, as `o.v(1)`, unless its root
+            // names what an expanded name of a conversion function
+            // is written through: a library, a design unit, a
+            // package, a package instance or a label (LRM 8.3).
+            Formals::Deferred | Formals::Unknown if !simple => {
+                let v = self.resolve_name(f, n);
+                !v.candidates().iter().any(|d| {
+                    matches!(d, Def::Library(_) | Def::Unit(_))
+                        || matches!(
+                            self.kind_of(d),
+                            Some(
+                                DeclKind::Package { .. }
+                                    | DeclKind::PackageInstance
+                                    | DeclKind::InterfacePackage { .. }
+                                    | DeclKind::Label(_)
+                            )
+                        )
+                })
+            }
+            Formals::Deferred | Formals::Unknown => {
+                // A conversion names a visible function or type;
+                // anything else is an indexed or sliced formal.
+                let v = self.resolve_name(f, n);
+                !v.candidates().iter().any(|d| {
+                    matches!(
+                        self.kind_of(d),
+                        Some(
+                            DeclKind::Subprogram { .. }
+                                | DeclKind::InterfaceSubprogram { .. }
+                                | DeclKind::Type(_)
+                                | DeclKind::Subtype
+                                | DeclKind::Alias { .. }
+                        )
+                    ) || matches!(d, Def::Implicit(_))
+                })
+            }
+        })
     }
 
     /// The generic or port list of an instantiated unit, component,

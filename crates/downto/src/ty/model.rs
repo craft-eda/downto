@@ -7,6 +7,7 @@
 use crate::base::Name;
 use crate::hir::{Mode, ObjectClass};
 use crate::resolve::DeclKey;
+use std::sync::Arc;
 
 /// A type, identified by the declaration that declares it and the package
 /// instance it is seen through ([`DeclKey::instance`]): two instances of one
@@ -174,18 +175,19 @@ pub struct Index {
     pub unbounded: bool,
 }
 
-/// The definition of a declared type.
+/// The definition of a declared type. Its lists of literals, units and
+/// elements are shared, so a copy costs the same however long they are.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeKind {
     /// The literals in order, and whether every literal is a character
     /// literal.
     Enumeration {
-        literals: Vec<Name>,
+        literals: Arc<[Name]>,
     },
     Integer,
     Floating,
     Physical {
-        units: Vec<Name>,
+        units: Arc<[Name]>,
     },
     Array {
         indices: Vec<Index>,
@@ -195,7 +197,7 @@ pub enum TypeKind {
         constrained: bool,
     },
     Record {
-        fields: Vec<(Name, Subtype)>,
+        fields: Arc<[(Name, Subtype)]>,
     },
     Access {
         designated: Subtype,

@@ -817,11 +817,12 @@ impl Session {
     /// [`Session::eval`] without the bundled units lists with the file's
     /// path, in the same order and mode; none for an unknown file. A range
     /// can lie in another file, as for a subprogram declaration of a
-    /// package whose body, in this file, lacks its body; the span names it. Each unit's diagnostics and each file's are
-    /// memoised, so a file whose units an edit left unchanged costs a cache
-    /// hit. Other files are read only along the dependencies of the
-    /// file's units, unless a unit of the file lies on a circular dependency
-    /// or concerns STD.STANDARD, which are found over the whole project.
+    /// package whose body, in this file, lacks its body; the span names it.
+    /// Each unit's diagnostics and each file's are memoised, so a file whose
+    /// units an edit left unchanged costs a cache hit. Other files are read
+    /// only along the dependencies of the file's units, unless a unit of the
+    /// file lies on a circular dependency or concerns STD.STANDARD, which
+    /// are found over the whole project.
     pub fn file_diagnostics(&self, id: FileId) -> Arc<Vec<crate::base::Diagnostic>> {
         match self.files.get(&id) {
             Some(&file) => crate::validate::file_diagnostics_query(&self.db, self.project, file),

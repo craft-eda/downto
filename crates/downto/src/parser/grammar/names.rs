@@ -40,6 +40,8 @@ fn name_with(p: &mut Parser<'_>, full: bool) -> Option<CompletedMarker> {
         Some(Kind::DoubleLess) if full => external_name(p)?,
         _ => return None,
     };
+    // Where the parentheses of the name that a type attribute follows open.
+    let mut links: Vec<usize> = Vec::new();
     loop {
         match p.current() {
             Some(Kind::Dot) => {
@@ -94,7 +96,7 @@ fn name_with(p: &mut Parser<'_>, full: bool) -> Option<CompletedMarker> {
                 attribute_designator(p);
                 lhs = m.complete(p, SyntaxKind::AttributeName);
             }
-            Some(Kind::LeftParen) if full || at_type_attribute_chain(p) => {
+            Some(Kind::LeftParen) if full || at_type_attribute_chain(p, &mut links) => {
                 let m = lhs.precede(p);
                 association_list(p, false);
                 lhs = m.complete(p, SyntaxKind::Application);
@@ -107,29 +109,42 @@ fn name_with(p: &mut Parser<'_>, full: bool) -> Option<CompletedMarker> {
 
 /// In a type mark, `(` belongs to the name only when the name continues to
 /// an attribute that denotes a type, as in `rec(0).field'subtype`. Otherwise
-/// it starts a constraint.
-fn at_type_attribute_chain(p: &Parser<'_>) -> bool {
+/// it starts a constraint. `links` keeps where each `(` up to the attribute
+/// opens, so that the tokens of a long name are read ahead once.
+fn at_type_attribute_chain(p: &Parser<'_>, links: &mut Vec<usize>) -> bool {
+    if links.binary_search(&p.position()).is_ok() {
+        return true;
+    }
+    links.clear();
     let mut n = 0;
     let mut depth = 0usize;
     while let Some(k) = p.nth(n) {
         match k {
-            Kind::LeftParen => depth += 1,
-            Kind::RightParen if depth == 0 => return false,
+            Kind::LeftParen => {
+                if depth == 0 {
+                    links.push(p.position() + n);
+                }
+                depth += 1;
+            }
+            Kind::RightParen if depth == 0 => break,
             Kind::RightParen => depth -= 1,
-            Kind::Semicolon => return false,
+            Kind::Semicolon => break,
             _ if depth > 0 => {}
             Kind::Dot if is_identifier(p.nth(n + 1)) => n += 1,
-            Kind::Tick => {
-                return p.nth_at(n + 1, Kind::Subtype)
+            Kind::Tick
+                if p.nth_at(n + 1, Kind::Subtype)
                     || (p.nth_at(n + 1, Kind::Identifier)
                         && ["element", "base"]
                             .iter()
-                            .any(|a| p.nth_text(n + 1).eq_ignore_ascii_case(a)));
+                            .any(|a| p.nth_text(n + 1).eq_ignore_ascii_case(a))) =>
+            {
+                return true;
             }
-            _ => return false,
+            _ => break,
         }
         n += 1;
     }
+    links.clear();
     false
 }
 
@@ -228,5 +243,35 @@ fn path_identifier(p: &mut Parser<'_>) {
     } else {
         p.missing_token(Kind::Identifier);
         p.error(code::SYNTAX, "expected a pathname element");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parser::core::steps;
+    use crate::{Source, SourceId, parse};
+
+    /// The prefix of a type attribute in a type mark is read ahead once,
+    /// however many indexed names and slices it nests (LRM 6.3, 8.6).
+    #[test]
+    fn a_long_prefix_of_a_type_attribute_is_read_ahead_once() {
+        for link in ["(1 to 6)", "(f(1), (2))", ".v(1)"] {
+            for attribute in ["subtype", "element", "base"] {
+                let text = format!(
+                    "entity e is end entity;\narchitecture a of e is\n  \
+                     signal k : s{}'{attribute}(1 to 2);\nbegin\nend architecture;\n",
+                    link.repeat(20_000)
+                );
+                // A few dozen reads for each token, and not one for each token
+                // and link.
+                let (r, _) = steps::measure(64 * text.len(), || {
+                    parse(Source {
+                        id: SourceId(1),
+                        text: &text,
+                    })
+                });
+                assert!(r.diagnostics.is_empty(), "{link} {attribute}");
+            }
+        }
     }
 }

@@ -84,9 +84,8 @@ pub(super) fn typing_limits(db: &dyn Db, project: Project, arena: Arena) -> Vec<
                         .to_owned()
                 } else {
                     format!(
-                        "not evaluated: this expression nests too deeply for typing to follow, more than {} levels, in a chain of more than {} indexed names, slices, calls or selected names, or in a chain of more than {} 'BASE, 'SUBTYPE or 'ELEMENT attributes",
+                        "not evaluated: this expression nests too deeply for typing to follow, more than {} levels, or in a chain of more than {} 'BASE, 'SUBTYPE or 'ELEMENT attributes",
                         crate::infer::MAX_DEPTH,
-                        crate::infer::MAX_POSTFIX,
                         crate::infer::MAX_PREFIX_DEPTH + 1
                     )
                 },

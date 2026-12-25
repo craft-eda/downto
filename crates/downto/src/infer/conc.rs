@@ -535,7 +535,7 @@ impl Engine<'_> {
         let mut path = Vec::new();
         let mut indexed = false;
         let mut e = f;
-        for _ in 0..64 {
+        loop {
             match self.src.expr(e) {
                 Expr::Name(_) => {
                     if !matches!(self.res.get(&e), Some(Res::Formal(_))) {
@@ -565,7 +565,6 @@ impl Engine<'_> {
                 _ => return None,
             }
         }
-        None
     }
 
     /// The associations of each formal of a map, and the diagnostics of
@@ -798,7 +797,7 @@ impl Engine<'_> {
         let TypeKind::Record { fields } = &def.kind else {
             return false;
         };
-        for (n, s) in fields {
+        for (n, s) in fields.iter() {
             path.push(n.clone());
             if given.contains(path.as_slice()) {
                 path.pop();
@@ -1293,8 +1292,8 @@ impl Engine<'_> {
                         Some(t)
                     } else if t != subtype.base {
                         let (found, wanted) = (self.ty_name(&t), self.ty_name(&subtype.base));
-                        let related =
-                            self.type_sites(Some(&subtype.base), std::slice::from_ref(&t));
+                        let found_set = self.of(&t);
+                        let related = self.type_sites(Some(&subtype.base), &found_set);
                         self.issue_with(
                             code::MISMATCH,
                             x,

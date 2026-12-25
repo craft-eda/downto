@@ -543,7 +543,7 @@ impl Engine<'_> {
                 // The choice keeps its type: it is typed next, and the code
                 // may be a deviation, which changes no fact.
                 self.out.issues.push(Issue {
-                    related: vec![(k.clone(), "deferred here")],
+                    related: vec![(Def::Decl(k.clone()), "deferred here")],
                     code,
                     expr: x,
                     message,
@@ -986,26 +986,37 @@ impl Engine<'_> {
     /// with others among its choices (LRM 9.3.3.3 j). A slice qualifies
     /// only when its prefix is itself a selector that does.
     fn selector_bound(&mut self, sel: ExprId) -> Bound {
-        let mut e = sel;
-        while let Expr::Paren(x) = self.expr(e) {
-            e = x;
+        let mut whole = sel;
+        let mut slices = 0;
+        loop {
+            let mut e = whole;
+            while let Expr::Paren(x) = self.src.expr(e) {
+                e = *x;
+            }
+            match self.src.expr(e) {
+                Expr::Apply { prefix, .. }
+                    if matches!(
+                        self.out.facts.get(e.0 as usize),
+                        Some(Fact::Typed(t)) if matches!(t.via, Via::Slice)
+                    ) =>
+                {
+                    whole = *prefix;
+                    slices += 1;
+                }
+                _ => break,
+            }
         }
-        if let Expr::Apply { prefix, .. } = self.expr(e)
-            && matches!(
-                self.out.facts.get(e.0 as usize),
-                Some(Fact::Typed(t)) if matches!(t.via, Via::Slice)
-            )
-        {
-            return match self.selector_bound(prefix) {
-                Bound::Open(why) => Bound::Open(format!(
-                    "a slice gives its range only when its prefix does, and {why}"
-                )),
-                _ => Bound::Closed,
-            };
-        }
-        match self.designated_bound(sel) {
+        let bound = match self.designated_bound(whole) {
             Some(b) => b,
-            None => self.expr_bound(sel),
+            None => self.expr_bound(whole),
+        };
+        match bound {
+            b if slices == 0 => b,
+            Bound::Open(why) => Bound::Open(format!(
+                "{}{why}",
+                "a slice gives its range only when its prefix does, and ".repeat(slices)
+            )),
+            _ => Bound::Closed,
         }
     }
 
@@ -1201,7 +1212,7 @@ impl Engine<'_> {
             }
             TypeKind::Record { fields } => {
                 let mut all = Some(true);
-                for (n, _) in &fields {
+                for (n, _) in fields.iter() {
                     let f = ty::field_subtype(s, n, &mut |k| ty::decl_type(db, project, k));
                     match f.and_then(|f| self.fully_constrained(&f, depth + 1)) {
                         Some(false) => return Some(false),
@@ -1380,6 +1391,63 @@ impl Engine<'_> {
         x: ExprId,
         signal: bool,
     ) -> Result<(DeclKey, Vec<Part>), Option<String>> {
+        // The object, then its parts from the outermost inwards.
+        let mut links = Vec::new();
+        let mut x = x;
+        while let Some(prefix) = self.target_whole(x) {
+            links.push(x);
+            x = prefix;
+        }
+        let (k, mut path) = self.target_root(x, signal)?;
+        for x in links.into_iter().rev() {
+            match self.expr(x) {
+                Expr::Selected { suffix, .. } => {
+                    path.push(suffix.map_or(Part::Index, Part::Element));
+                }
+                Expr::Apply { args, .. } => {
+                    for a in &args {
+                        if let crate::hir::Actual::Expr(i) = a.actual
+                            && let Some(what) = self.not_locally_static(i)
+                        {
+                            return Err(Some(format!(
+                                "an element of an aggregate target must be a locally static name, and {what} is not locally static"
+                            )));
+                        }
+                    }
+                    path.push(Part::Index);
+                }
+                _ => {}
+            }
+        }
+        Ok((k, path))
+    }
+
+    /// The prefix of `x` when `x` names an element, slice or record element
+    /// of the object its prefix names.
+    fn target_whole(&self, x: ExprId) -> Option<ExprId> {
+        let via = match self.out.facts.get(x.0 as usize) {
+            Some(Fact::Typed(t)) => Some(&t.via),
+            _ => None,
+        };
+        match self.src.expr(x) {
+            Expr::Selected {
+                prefix,
+                suffix,
+                all: false,
+            } if suffix.is_none() || matches!(via, Some(Via::Element(_))) => Some(*prefix),
+            Expr::Apply { prefix, .. } if matches!(via, Some(Via::Index | Via::Slice)) => {
+                Some(*prefix)
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Self::target_name`] of a name that names no part of an object.
+    fn target_root(
+        &mut self,
+        x: ExprId,
+        signal: bool,
+    ) -> Result<(DeclKey, Vec<Part>), Option<String>> {
         let class = if signal { "signal" } else { "variable" };
         match self.expr(x) {
             Expr::Name(n) | Expr::Selected { suffix: Some(n), .. }
@@ -1438,34 +1506,6 @@ impl Engine<'_> {
                         "an element of an aggregate target must be a {class} name, and {n} is not"
                     ))),
                 }
-            }
-            Expr::Selected {
-                prefix,
-                suffix,
-                all: false,
-            } => {
-                let (k, mut path) = self.target_name(prefix, signal)?;
-                path.push(suffix.map_or(Part::Index, Part::Element));
-                Ok((k, path))
-            }
-            Expr::Apply { prefix, args }
-                if matches!(
-                    self.out.facts.get(x.0 as usize),
-                    Some(Fact::Typed(t)) if matches!(t.via, Via::Index | Via::Slice)
-                ) =>
-            {
-                let (k, mut path) = self.target_name(prefix, signal)?;
-                for a in &args {
-                    if let crate::hir::Actual::Expr(i) = a.actual
-                        && let Some(what) = self.not_locally_static(i)
-                    {
-                        return Err(Some(format!(
-                            "an element of an aggregate target must be a locally static name, and {what} is not locally static"
-                        )));
-                    }
-                }
-                path.push(Part::Index);
-                Ok((k, path))
             }
             Expr::Selected { all: true, .. } => Err(Some(
                 "an element of an aggregate target must be a locally static name, and a dereference is not"

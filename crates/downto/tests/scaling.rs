@@ -1029,45 +1029,67 @@ fn long_declared_operator_chains_have_their_values() {
         .unwrap();
 }
 
-/// Chains of slices, which nest without parentheses, are typed and
-/// evaluated up to the 120 such names typing follows, on a stack of 2 MiB,
-/// in a constant, in a function body and in elaboration; longer chains,
-/// of 500 and of 50,000 slices, are each deferred with one DT0418
-/// warning, not one per slice or bound.
-#[test]
-fn postfix_chains_to_the_typing_limit_run_on_a_small_stack() {
+/// Run `f` on a stack of 2 MiB.
+fn on_a_small_stack(f: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(2 << 20)
-        .spawn(|| {
-            let slices = |n: usize| format!("c{}", "(1 to 6)".repeat(n));
-            let src = format!(
-                "package p is\n  constant c : string := \"abcdef\";\n  \
-                 constant r : string := {};\n  constant deep : string := {};\n  \
-                 constant mid : string := {};\n  function h return string;\nend package;\npackage body p is\n  \
-                 function h return string is\n  begin\n    return {};\n  end function;\n  \
-                 constant hr : string := h;\nend package body;\n\
-                 entity top is end entity;\narchitecture a of top is\n  \
-                 constant e : string := work.p.r;\nbegin\nend architecture;\n",
-                slices(120),
-                slices(50_000),
-                slices(500),
-                slices(120),
-            );
-            let s = session(&[("p.vhd", "work", &src)]);
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The lengths of the chains of names the tests build.
+const LINKS: (usize, usize) = if cfg!(debug_assertions) {
+    (250, 1_000)
+} else {
+    (25_000, 100_000)
+};
+
+/// The steps `work` counts for the smaller and the larger of [`LINKS`]
+/// grow no faster than the links.
+fn assert_linear_in_links(what: &str, work: impl Fn(usize) -> usize) {
+    let (small, large) = LINKS;
+    let (a, b) = (work(small), work(large));
+    assert!(a >= small, "{what}: only {a} steps counted for {small} links");
+    assert!(
+        b <= a * 5,
+        "{what}: {a} steps for {small} links, {b} for {large}"
+    );
+}
+
+/// `n` slices of the string `name`, which has the bounds 1 to 6.
+fn slices(name: &str, n: usize) -> String {
+    format!("{name}{}", "(1 to 6)".repeat(n))
+}
+
+/// A chain of slices, of `n` in all, whose value is a constant, the result
+/// of a function and a constant of an architecture.
+fn slice_chain(n: usize) -> String {
+    format!(
+        "package p is\n  constant c : string := \"abcdef\";\n  \
+         constant r : string := {0};\n  function h return string;\nend package;\n\
+         package body p is\n  function h return string is\n  begin\n    return {0};\n  end function;\n  \
+         constant hr : string := h;\nend package body;\n\
+         entity top is end entity;\narchitecture a of top is\n  \
+         constant e : string := work.p.r;\nbegin\nend architecture;\n",
+        slices("c", n)
+    )
+}
+
+/// Chains of slices, which nest without parentheses, have their values on
+/// a small stack in a constant, in a function body and in elaboration, in
+/// work linear in their links (issue 217).
+#[test]
+fn postfix_chains_run_on_a_small_stack() {
+    on_a_small_stack(|| {
+        assert_linear_in_links("slices", |n| {
+            let s = session(&[("p.vhd", "work", &slice_chain(n))]);
             let report = s.eval(false);
-            let codes: Vec<&str> = report
-                .exprs
-                .types
-                .diagnostics
-                .iter()
-                .map(|(_, d)| d.code)
-                .collect();
-            assert_eq!(codes, ["DT0418", "DT0418"]);
+            assert!(report.exprs.types.diagnostics.is_empty());
             let text = downto::dump::eval(&report, None);
             for line in [
                 "  constant work.p.r = \"abcdef\" (1 to 6)\n",
-                "  constant work.p.deep : deferred (typing)\n",
-                "  constant work.p.mid : deferred (typing)\n",
                 "  constant work.p(body).hr = \"abcdef\" (1 to 6)\n",
             ] {
                 assert!(text.contains(line), "no {line:?} in\n{text}");
@@ -1077,10 +1099,392 @@ fn postfix_chains_to_the_typing_limit_run_on_a_small_stack() {
                 .expect("root");
             let text = downto::dump::elab(&elab);
             assert!(text.contains("constant e : string(1 to 6) = \"abcdef\""), "{text}");
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+            // The interpreter, where each prefix is an operation of its own.
+            let lowered = s.eval_lowered(false);
+            assert!(lowered.compared > 1 && lowered.mismatches.is_empty());
+            s.take_steps().values().sum()
+        });
+    });
+}
+
+/// Selected names, dereferences and indexed names, through access values
+/// that designate their own object, are read and written on a small stack
+/// in work linear in their links (issues 172 and 217).
+#[test]
+fn chains_through_access_values_have_their_values() {
+    let list = |target: String, value: String| {
+        format!(
+            "package p is\n  type node;\n  type ptr is access node;\n  \
+             type node is record\n    v : integer;\n    nxt : ptr;\n  end record;\n  \
+             type cell;\n  type cptr is access cell;\n  type cell is array (0 to 1) of cptr;\n  \
+             function f return integer;\n  function g return boolean;\nend package;\n\
+             package body p is\n  function f return integer is\n    \
+             variable p : ptr := new node'(1, null);\n  begin\n    p.nxt := p;\n    \
+             {target} := 5;\n    return {value};\n  end function;\n"
+        )
+    };
+    let shape = move |kind: &str, n: usize| {
+        let head = match kind {
+            "selected" => {
+                let x = format!("p{}.v", ".nxt".repeat(n));
+                list(x.clone(), x)
+            }
+            "dereferenced" => {
+                let x = format!("p{}.v", ".all.nxt".repeat(n / 2));
+                list(x.clone(), x)
+            }
+            _ => list("p.v".into(), "p.v".into()),
+        };
+        let index = if kind == "indexed" { n } else { 1 };
+        format!(
+            "{head}  function g return boolean is\n    variable p : cptr := new cell'(null, null);\n  \
+             begin\n    p(1) := p;\n    p{0} := p;\n    return p{0} = p;\n  end function;\n  \
+             constant r : integer := f;\n  constant q : boolean := g;\nend package body;\n",
+            "(1)".repeat(index)
+        )
+    };
+    on_a_small_stack(move || {
+        for kind in ["selected", "dereferenced", "indexed"] {
+            assert_linear_in_links(kind, |n| {
+                let s = session(&[("p.vhd", "work", &shape(kind, n))]);
+                let report = s.eval(false);
+                assert!(report.exprs.types.diagnostics.is_empty());
+                let text = downto::dump::eval(&report, None);
+                for line in ["(body).r = 5\n", "(body).q = true\n"] {
+                    assert!(text.contains(line), "{kind}: no {line:?} in\n{text}");
+                }
+                s.take_steps().values().sum()
+            });
+        }
+    });
+}
+
+/// A chain of slices works wherever a name of an object stands: as an
+/// alias, the prefix of attributes, the target of assignments, an actual, a
+/// formal, a member of a sensitivity list and a case selector (issue 217).
+#[test]
+fn long_names_of_objects_work_in_every_place() {
+    let source = |n: usize| {
+        let x = |name: &str| slices(name, n);
+        format!(
+            "entity sub is\n  port (i : in string(1 to 6); o : out string(1 to 6));\nend entity;\n\
+             architecture a of sub is\nbegin\n  o <= i;\nend architecture;\n\
+             entity top is end entity;\narchitecture a of top is\n  \
+             signal s, t, u, w : string(1 to 6);\n  signal e : boolean;\n  alias al is {s};\n  \
+             function f return integer is\n    variable a : string(1 to 6);\n  begin\n    \
+             {a} := \"ghijkl\";\n    case {a} is\n      \
+             when \"ghijkl\" => return 6;\n      when others => return 0;\n    end case;\n  \
+             end function;\n  constant r : integer := f;\nbegin\n  \
+             x : entity work.sub port map ({i} => {s}, {o} => t);\n  \
+             e <= {s}'event and {s}'length = 6;\n  \
+             process ({t}) begin\n    {u} <= al;\n  end process;\n  \
+             process (all) begin\n    {w} <= {t};\n  end process;\nend architecture;\n",
+            a = x("a"),
+            i = x("i"),
+            o = x("o"),
+            s = x("s"),
+            t = x("t"),
+            u = x("u"),
+            w = x("w"),
+        )
+    };
+    on_a_small_stack(move || {
+        assert_linear_in_links("places", |n| {
+            let s = session(&[("top.vhd", "work", &source(n))]);
+            let report = s.eval(false);
+            let found = &report.exprs.types.diagnostics;
+            assert!(found.is_empty(), "{:?}", found.iter().map(|(_, d)| d.code).collect::<Vec<_>>());
+            s.statics();
+            let elab = s
+                .elab(&downto::api::ElabRequest::new("work", "top"))
+                .expect("root");
+            let text = downto::dump::elab(&elab);
+            for line in [
+                "constant r : integer = 6",
+                "sensitivity t\n    drives u",
+                "sensitivity all: t\n    drives w",
+            ] {
+                assert!(text.contains(line), "no {line:?} in\n{text}");
+            }
+            assert!(elab.diagnostics.is_empty(), "{:?}", elab.diagnostics.len());
+            s.take_steps().values().sum()
+        });
+    });
+}
+
+/// The signals a process is sensitive to are found in work linear in the
+/// links of the names it reads, whatever is at the root of a name: a
+/// signal, another object, a function call or an attribute (LRM 10.2, 11.3,
+/// 11.6).
+#[test]
+fn sensitivity_is_linear_in_the_links_of_a_name() {
+    let source = |root: &str, n: usize| {
+        let x = slices(root, n);
+        format!(
+            "package t is\n  constant c : string(1 to 6) := \"abcdef\";\n  \
+             function f(k : integer) return string;\nend package;\n\
+             package body t is\n  function f(k : integer) return string is\n  begin\n    \
+             return c;\n  end function;\nend package body;\n\
+             use work.t.all;\nentity top is\n  generic (g : string(1 to 6) := \"abcdef\");\n\
+             end entity;\narchitecture a of top is\n  \
+             signal s, s1, s2, s3 : string(1 to 6);\n  signal b : boolean;\n  signal k : integer;\n  \
+             alias cl is c;\n  \
+             procedure p(signal v : in string) is\n  begin\n  end procedure;\nbegin\n  \
+             s1 <= {x};\n  \
+             with {x} select s2 <= {x} when \"abcdef\", s when others;\n  \
+             assert {x} = s;\n  \
+             process (all) begin\n    s3 <= {x};\n    s3 <= force {x};\n    \
+             case {x} is\n      when others => null;\n    end case;\n  end process;\n\
+             end architecture;\n"
+        )
+    };
+    // The name at the root and the signals read through it.
+    for (root, signals) in [
+        ("c", ""),
+        ("cl", ""),
+        ("g", ""),
+        ("f(k)", "k"),
+        ("s", "s"),
+        ("s'delayed(1 ns)", "s'delayed"),
+    ] {
+        on_a_small_stack(move || {
+            assert_linear_in_links(root, |n| {
+                let s = session(&[("top.vhd", "work", &source(root, n))]);
+                let elab = s
+                    .elab(&downto::api::ElabRequest::new("work", "top"))
+                    .expect("root");
+                let text = downto::dump::elab(&elab);
+                let line = format!("sensitivity all: {signals}\n");
+                assert!(text.contains(&line), "no {line:?} in\n{text}");
+                assert!(elab.diagnostics.is_empty(), "{}", elab.diagnostics.len());
+                s.take_steps().values().sum()
+            });
+        });
+    }
+}
+
+/// So are those of a name that selects elements of nested records.
+#[test]
+fn sensitivity_is_linear_in_the_selected_elements_of_a_name() {
+    assert_linear("nested records", 100, |n| {
+        let types: String = (1..=n)
+            .map(|i| format!("  type r{i} is record\n    e : r{};\n  end record;\n", i - 1))
+            .collect();
+        let source = format!(
+            "entity top is end entity;\narchitecture a of top is\n  subtype r0 is bit;\n{types}  \
+             signal y : bit;\nbegin\n  process (all)\n    variable v : r{n};\n  begin\n    \
+             y <= v{};\n  end process;\nend architecture;\n",
+            ".e".repeat(n)
+        );
+        let s = session(&[("top.vhd", "work", &source)]);
+        let elab = s
+            .elab(&downto::api::ElabRequest::new("work", "top"))
+            .expect("root");
+        assert!(elab.diagnostics.is_empty(), "{}", elab.diagnostics.len());
+        let steps = s.take_steps();
+        steps["signal root"] + steps["sensitivity rule"]
+    });
+}
+
+/// A chain of names in an illegal expression is typed and reported once, on
+/// a small stack.
+#[test]
+fn a_long_name_in_an_error_is_reported_once() {
+    on_a_small_stack(|| {
+        assert_linear_in_links("errors", |n| {
+            let c = slices("c", n);
+            let src = format!(
+                "package p is\n  constant c : string(1 to 6) := \"abcdef\";\n  \
+                 constant a : integer := {c};\n  constant b : string := {c}.foo;\n  \
+                 constant d : character := {c}(1)(2);\n  constant e : string := {};\nend package;\n",
+                slices("nope", n)
+            );
+            let s = session(&[("p.vhd", "work", &src)]);
+            let report = s.types(false, &[]);
+            let codes: Vec<&str> = report.diagnostics.iter().map(|(_, d)| d.code).collect();
+            assert_eq!(codes, ["DT0302", "DT0316", "DT0315", "DT0206"]);
+            s.take_steps().values().sum()
+        });
+    });
+}
+
+/// The lines of the expressions of a chain hold a bounded part of the text
+/// of the ones nested deeply, so the reports of expressions and of static
+/// classes grow with the chain and not with its square.
+#[test]
+fn the_report_of_a_chain_grows_with_its_length() {
+    on_a_small_stack(|| {
+        let size = |n: usize, classes: bool| {
+            let s = session(&[("p.vhd", "work", &slice_chain(n))]);
+            let report = if classes { s.statics() } else { s.exprs(false, &[]) };
+            let lines = report.units.iter().flat_map(|u| &u.lines);
+            lines.map(String::len).sum::<usize>()
+        };
+        for classes in [false, true] {
+            assert_linear_in_links("report", |n| size(n, classes));
+        }
+    });
+}
+
+/// A long name or operator chain has the static class of a short one: a
+/// chain of slices of a locally static constant is locally static and one of
+/// a globally static constant is globally static (LRM 9.4.2, 9.4.3).
+#[test]
+fn long_chains_have_the_static_class_of_short_ones() {
+    let classes = |n: usize| {
+        let src = format!(
+            "package p is\n  constant c : string(1 to 6) := \"abcdef\";\n  constant g : string(1 to 6);\n  \
+             constant r : string := {};\n  constant q : string := {};\n  \
+             constant l : integer := {}'length;\n  constant o : integer := 1{};\nend package;\n\
+             use work.p.all;\nentity e is end entity;\narchitecture a of e is\nbegin\n  \
+             process\n    variable v : string(1 to 6);\n  begin\n    case v is\n      \
+             when {} => null;\n      when {} => null;\n      \
+             when others => null;\n    end case;\n    wait;\n  end process;\n\
+             end architecture;\n",
+            slices("c", n),
+            slices("g", n),
+            slices("g", n),
+            " + 1".repeat(n),
+            slices("c", n),
+            slices("g", n),
+        );
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.statics();
+        // A choice is locally static (LRM 10.9): that of `c`, not of `g`.
+        let choices: Vec<_> = (report.types.diagnostics.iter())
+            .filter(|(_, d)| d.code == "DT0386")
+            .map(|(_, d)| &src[d.span.range.start..][..1])
+            .collect();
+        assert_eq!(choices, ["g"], "{n} links");
+        let class = |line: &String| line.rsplit(" : ").next().unwrap_or("").to_owned();
+        let mut out: Vec<String> = Vec::new();
+        for l in report.units.iter().flat_map(|u| &u.lines) {
+            if l.starts_with("constant ") {
+                out.push(l.clone());
+            } else if l.contains("(1 to 6)") || l.contains(" + 1") {
+                let c = class(l);
+                if out.last() != Some(&c) {
+                    out.push(c);
+                }
+            }
+        }
+        (out, s.take_steps().get("static class").copied().unwrap_or(0))
+    };
+    on_a_small_stack(move || {
+        let short = classes(3).0;
+        assert_eq!(
+            short,
+            [
+                // The choices of the architecture, whose unit comes first.
+                "local",
+                "global",
+                "constant c : local subtype local",
+                "constant g : global subtype local",
+                "constant r : local subtype local",
+                "local",
+                "constant q : global subtype global",
+                "global",
+                "constant l : local subtype local",
+                "local",
+                "global",
+                "constant o : local subtype local",
+                "local"
+            ]
+        );
+        assert_linear_in_links("classes", |n| {
+            let (long, steps) = classes(n);
+            assert_eq!(long, short, "{n} links");
+            steps
+        });
+    });
+}
+
+/// `n` enumeration types of two literals each and a function of one name
+/// per type, with what `more` adds.
+fn overloaded_types(n: usize, profile: &str, more: &str) -> String {
+    let mut src = String::from("package p is\n");
+    for i in 0..n {
+        src.push_str(&format!("  type t{i} is (a{i}, b{i});\n  function f{} return t{i};\n", profile.replace('#', &i.to_string())));
+    }
+    src.push_str(more);
+    src.push_str("end package;\n");
+    src
+}
+
+/// A fixed number of uses of a name with `n` overloads costs work linear in
+/// `n`: collecting the callees compares few pairs of them, and the types of
+/// an arena are told by one walk over its declarations (issue 116).
+#[test]
+fn typing_is_linear_in_the_overloads_of_a_name() {
+    let calls = "  constant c : t1 := f(a1);\n  constant d : boolean := f(a2) = b2;\n";
+    assert_linear("overloads", 1_000, |n| {
+        let s = session(&[("p.vhd", "work", &overloaded_types(n, "(x : t#)", calls))]);
+        assert!(s.types(false, &[]).diagnostics.is_empty());
+        s.exprs(false, &[]);
+        let steps = s.take_steps();
+        steps["overload comparison"] + steps["type member"]
+    });
+}
+
+/// The literals of an enumeration type, the elements of a record type and
+/// the types of a package are each found by one walk over the declarations
+/// of their arena (issue 116).
+#[test]
+fn typing_is_linear_in_the_types_and_literals_of_a_package() {
+    let literals = |n: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("l{i}")).collect();
+        format!(
+            "package p is\n  type t is ({});\n  constant c : t := l1;\n  constant d : t := l{};\nend package;\n",
+            list.join(", "),
+            n - 1
+        )
+    };
+    let records = |n: usize| {
+        let list: String = (0..n)
+            .map(|i| format!("  type r{i} is record\n    a, b : integer;\n  end record;\n"))
+            .collect();
+        format!("package p is\n{list}end package;\n")
+    };
+    let one_name = |n: usize| {
+        let list: String = (0..n).map(|i| format!("  type t{i} is (x, y{i});\n")).collect();
+        format!("package p is\n{list}  constant c : t1 := x;\nend package;\n")
+    };
+    for (what, source) in [
+        ("literals", &literals as &dyn Fn(usize) -> String),
+        ("records", &records),
+        ("types of one literal name", &one_name),
+    ] {
+        assert_linear(what, 1_000, |n| {
+            let s = session(&[("p.vhd", "work", &source(n))]);
+            let report = s.exprs(false, &[]);
+            assert!(report.types.diagnostics.is_empty());
+            s.take_steps().values().sum::<usize>() + s.take_executions().values().sum::<usize>()
+        });
+    }
+}
+
+/// A type mismatch with `n` candidate types names three of them, has a
+/// related site for each of those and the required type, and costs work
+/// linear in `n` (issue 194).
+#[test]
+fn a_mismatch_of_many_candidates_names_few_sites() {
+    let bad = "  type want is (w);\n  constant c : want := f;\n";
+    assert_linear("candidates", 1_000, |n| {
+        let s = session(&[("p.vhd", "work", &overloaded_types(n, "", bad))]);
+        let report = s.types(false, &[]);
+        let [(_, d)] = report.diagnostics.as_slice() else {
+            panic!("{} diagnostics", report.diagnostics.len());
+        };
+        assert_eq!(
+            d.message,
+            format!(
+                "expression of type t0, t1, t2 or {} other types where type want is required",
+                n - 3
+            )
+        );
+        assert_eq!(d.related.len(), 4, "{:?}", d.related);
+        s.take_steps().values().sum()
+    });
 }
 
 /// Expressions nested in as many parentheses as the parser accepts have
@@ -1257,4 +1661,30 @@ fn the_object_of_a_slice_alias_is_found_from_its_name() {
         s.take_steps().get("sliced object").copied().unwrap_or(0)
     };
     assert_eq!((steps(10), steps(200)), (10, 200));
+}
+
+/// The constraint an object gives the elements of a slice of it is found
+/// through a long name, on a small stack, in work linear in its links (LRM
+/// 5.3.2.1, 8.5).
+#[test]
+fn the_object_of_a_slice_alias_is_found_through_a_long_name() {
+    on_a_small_stack(|| {
+        assert_linear_in_links("alias of slices", |n| {
+            let src = format!(
+                "package p is\n  type mem is array (natural range <>) of bit_vector;\n  \
+                 signal m : mem(0 to 3)(1 downto 0);\n  alias a is m{};\n  \
+                 alias b is a(0 to 1);\nend package;\n",
+                "(0 to 1)".repeat(n)
+            );
+            let s = session(&[("p.vhd", "work", &src)]);
+            let report = s.types(false, &[]);
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            let text = downto::dump::types(&report, None);
+            for name in ["a", "b"] {
+                let line = format!("alias work.p.{name} : object work.p.mem(0 to 1)(_)");
+                assert!(text.contains(&line), "{n} links: {text}");
+            }
+            s.take_steps().get("sliced object").copied().unwrap_or(0)
+        });
+    });
 }

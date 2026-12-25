@@ -238,6 +238,18 @@ fn dedup(v: Vec<Lsp>) -> Vec<Lsp> {
 /// The attributes whose name denotes an implicit signal (LRM 16.2.4).
 const SIGNAL_ATTRIBUTES: [&str; 4] = ["delayed", "stable", "quiet", "transaction"];
 
+/// What is at the root of a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Root {
+    /// A signal.
+    Signal,
+    /// A signal that is left out, as a formal parameter is where
+    /// [`Analyser::skip_parameters`] says so.
+    Skipped,
+    /// Something else.
+    Other,
+}
+
 struct Analyser<'a> {
     db: &'a dyn Db,
     project: Project,
@@ -296,7 +308,8 @@ impl<'a> Analyser<'a> {
     /// and the object.
     fn signal_root(&self, e: ExprId) -> Option<crate::infer::Denotes> {
         let mut e = e;
-        for _ in 0..4096 {
+        loop {
+            self.db.note_steps("signal root", 1);
             match self.expr(e) {
                 Expr::Paren(x) => e = *x,
                 Expr::Apply { prefix, .. }
@@ -332,19 +345,35 @@ impl<'a> Analyser<'a> {
                 _ => return None,
             }
         }
-        None
     }
 
     /// The longest static prefix of `e`, a name whose root is a signal
     /// (LRM 8.1); None for any other expression and, with
     /// `skip_parameters`, for a formal parameter.
     fn lsp(&mut self, e: ExprId) -> Option<ExprId> {
-        let Denotes::Object(o) = self.signal_root(e)? else {
-            return None;
-        };
-        if self.skip_parameters && o.origin == Origin::Parameter {
-            return None;
+        match self.root(e) {
+            Root::Signal => self.static_prefix(e),
+            Root::Skipped | Root::Other => None,
         }
+    }
+
+    /// What is at the root of the name `e`, and of every prefix of it.
+    fn root(&self, e: ExprId) -> Root {
+        match self.signal_root(e) {
+            Some(Denotes::Object(o)) => {
+                if self.skip_parameters && o.origin == Origin::Parameter {
+                    Root::Skipped
+                } else {
+                    Root::Signal
+                }
+            }
+            Some(_) => Root::Skipped,
+            None => Root::Other,
+        }
+    }
+
+    /// The longest static prefix of `e`, a name whose root is a signal.
+    fn static_prefix(&mut self, e: ExprId) -> Option<ExprId> {
         // The chain from the name to its root.
         let mut chain = vec![e];
         let mut x = e;
@@ -429,23 +458,25 @@ impl<'a> Analyser<'a> {
     /// The rule of LRM 10.2 that constructs a sensitivity set from an
     /// expression.
     fn rule(&mut self, e: ExprId, out: &mut Vec<Lsp>) {
-        let mut stack = vec![e];
-        let mut budget = 1 << 20;
-        while let Some(e) = stack.pop() {
-            budget -= 1;
-            if budget == 0 {
-                return;
-            }
+        // Each expression with what is at its root, where the name it is the
+        // prefix of told: walking to the root again from each prefix would
+        // take work that grows with the square of the links.
+        let mut stack = vec![(e, None)];
+        while let Some((e, root)) = stack.pop() {
+            self.db.note_steps("sensitivity rule", 1);
             let expr = self.expr(e).clone();
             match &expr {
                 Expr::Name(_) | Expr::Selected { .. } | Expr::External { .. } => {
-                    if let Some(l) = self.lsp(e) {
-                        out.push(self.at(l, None));
+                    let root = root.unwrap_or_else(|| self.root(e));
+                    if root == Root::Signal {
+                        if let Some(l) = self.static_prefix(e) {
+                            out.push(self.at(l, None));
+                        }
                     } else if let Expr::Selected { prefix, .. } = &expr
                         && matches!(self.res.get(&e), Some(Res::Deferred(Defer::Field)))
                     {
                         // A field of a function result.
-                        stack.push(*prefix);
+                        stack.push((*prefix, Some(root)));
                     }
                 }
                 Expr::Attribute {
@@ -456,46 +487,51 @@ impl<'a> Analyser<'a> {
                             out.push(self.at(l, Some(n.clone())));
                         }
                     }
-                    _ => stack.push(*prefix),
+                    _ => stack.push((*prefix, None)),
                 },
                 Expr::Apply { prefix, args } => {
                     match self.via(e) {
-                        Some(Via::Index | Via::Slice) if self.signal_root(e).is_some() => {
-                            if let Some(l) = self.lsp(e) {
-                                out.push(self.at(l, None));
+                        Some(Via::Index | Via::Slice) => {
+                            match root.unwrap_or_else(|| self.root(e)) {
+                                Root::Signal => {
+                                    if let Some(l) = self.static_prefix(e) {
+                                        out.push(self.at(l, None));
+                                    }
+                                }
+                                Root::Skipped => {}
+                                Root::Other => stack.push((*prefix, Some(Root::Other))),
                             }
                         }
-                        Some(Via::Index | Via::Slice) => stack.push(*prefix),
                         _ => {
                             // A call, a conversion or an attribute with an
                             // argument: the prefix of an attribute as an
                             // attribute name, the actuals as expressions.
                             if let Expr::Attribute { .. } = self.expr(*prefix) {
-                                stack.push(*prefix);
+                                stack.push((*prefix, None));
                             }
                         }
                     }
                     for a in args {
                         if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
-                            stack.push(x);
+                            stack.push((x, None));
                         }
                     }
                 }
                 Expr::Aggregate(elements) => {
                     for el in elements {
-                        stack.push(el.value);
+                        stack.push((el.value, None));
                     }
                 }
-                Expr::Qualified { operand, .. } => stack.push(*operand),
-                Expr::Paren(x) => stack.push(*x),
-                Expr::Unary { operand, .. } => stack.push(*operand),
+                Expr::Qualified { operand, .. } => stack.push((*operand, None)),
+                Expr::Paren(x) => stack.push((*x, None)),
+                Expr::Unary { operand, .. } => stack.push((*operand, None)),
                 Expr::Binary { lhs, rhs, .. } => {
-                    stack.push(*rhs);
-                    stack.push(*lhs);
+                    stack.push((*rhs, None));
+                    stack.push((*lhs, None));
                 }
                 Expr::Range { left, right, .. } => {
-                    stack.push(*right);
-                    stack.push(*left);
+                    stack.push((*right, None));
+                    stack.push((*left, None));
                 }
                 _ => {}
             }
@@ -505,23 +541,22 @@ impl<'a> Analyser<'a> {
     /// The rule applied to the index expressions and discrete ranges of a
     /// target, and of aggregate targets' names (LRM 11.3).
     fn target_rule(&mut self, e: ExprId, out: &mut Vec<Lsp>) {
-        match self.expr(e).clone() {
-            Expr::Aggregate(elements) => {
-                for el in elements {
-                    self.target_rule(el.value, out);
-                }
-            }
-            Expr::Paren(x) => self.target_rule(x, out),
-            Expr::Apply { prefix, args } => {
-                for a in args {
-                    if let Actual::Expr(x) = a.actual {
-                        self.rule(x, out);
+        let mut stack = vec![e];
+        while let Some(e) = stack.pop() {
+            match self.expr(e).clone() {
+                Expr::Aggregate(elements) => stack.extend(elements.iter().rev().map(|el| el.value)),
+                Expr::Paren(x) => stack.push(x),
+                Expr::Apply { prefix, args } => {
+                    for a in args {
+                        if let Actual::Expr(x) = a.actual {
+                            self.rule(x, out);
+                        }
                     }
+                    stack.push(prefix);
                 }
-                self.target_rule(prefix, out);
+                Expr::Selected { prefix, .. } => stack.push(prefix),
+                _ => {}
             }
-            Expr::Selected { prefix, .. } => self.target_rule(prefix, out),
-            _ => {}
         }
     }
 

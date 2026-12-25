@@ -894,7 +894,7 @@ impl<'a> Subst<'a> {
                         self.subtype(element);
                     }
                     TypeKind::Record { fields } => {
-                        for (_, s) in fields {
+                        for (_, s) in Arc::make_mut(fields) {
                             self.subtype(s);
                         }
                     }
