@@ -981,6 +981,126 @@ fn cycle_fixtures_answer_alike_in_any_order() {
     }
 }
 
+/// Procedures that call each other, in one architecture or across two
+/// package bodies, and processes that call them in the given order.
+fn recursion(calls: &[(&str, &[&str])], waits: &[&str], entries: &[&str]) -> Texts {
+    let mut src = String::from(
+        "entity e is end entity;\narchitecture x of e is\n  signal s : bit;\n  signal t : bit;\n",
+    );
+    for (p, _) in calls {
+        src.push_str(&format!("  procedure {p};\n"));
+    }
+    for (p, callees) in calls {
+        src.push_str(&format!("  procedure {p} is begin\n"));
+        if waits.contains(p) {
+            src.push_str("    wait for 1 ns;\n");
+        }
+        for c in *callees {
+            src.push_str(&format!("    {c};\n"));
+        }
+        src.push_str("    null;\n  end procedure;\n");
+    }
+    src.push_str("begin\n");
+    for (i, p) in entries.iter().enumerate() {
+        src.push_str(&format!("  p{i} : process (s) begin {p}; end process;\n"));
+    }
+    src.push_str("end architecture;\n");
+    files(&src, &[])
+}
+
+/// The procedure each wait report names for each procedure a process
+/// calls.
+fn waiting(texts: &Texts) -> std::collections::BTreeMap<String, String> {
+    let mut s = Session::default();
+    apply(&mut s, &[], texts);
+    s.types(false, &[])
+        .diagnostics
+        .iter()
+        .filter(|(_, d)| d.message.contains("contains a wait statement"))
+        .map(|(_, d)| {
+            let m = d.message.split(" contains").next().unwrap();
+            let (p, by) = m.split_once(", through ").unwrap_or((m, ""));
+            (p.to_owned(), by.to_owned())
+        })
+        .collect()
+}
+
+/// The summary of a procedure that calls others which call it back does not
+/// depend on which of them is asked for first, nor on what the session held
+/// before (LRM 4.3, 10.2).
+#[test]
+fn mutually_recursive_procedures_summarise_alike_in_any_order() {
+    let calls: &[(&str, &[&str])] = &[("a", &["b", "d"]), ("b", &["a", "f"]), ("d", &[]), ("f", &[])];
+    let one = recursion(calls, &["d", "f"], &["a", "b"]);
+    let two = recursion(calls, &["d", "f"], &["b", "a"]);
+    // `a` calls `b`, which calls `a`, already met, then `f`; `b` calls `a`,
+    // which calls `b`, already met, then `d`.
+    let want: std::collections::BTreeMap<_, _> = [("a", "f"), ("b", "d")]
+        .map(|(p, by)| (format!("procedure {p}"), format!("procedure {by},")))
+        .into();
+    assert_eq!(waiting(&one), want);
+    assert_eq!(waiting(&two), want);
+    edited_matches_fresh(&two, &one);
+    edited_matches_fresh(&one, &two);
+}
+
+/// Random call graphs: every order of the processes gives each procedure
+/// the same report, and an edited session agrees with a fresh one.
+#[test]
+fn random_call_graphs_summarise_alike_in_any_order() {
+    const NAMES: [&str; 7] = ["a", "b", "c", "d", "f", "g", "h"];
+    let mut r = Rng::new(7, false);
+    let mut recursive = 0;
+    for _ in 0..40 {
+        let mut graph = Vec::new();
+        for p in NAMES {
+            let callees: Vec<&str> = (0..r.below(4)).map(|_| NAMES[r.below(NAMES.len())]).collect();
+            graph.push((p, callees));
+        }
+        let waits: Vec<&str> = NAMES.into_iter().filter(|_| r.chance(4)).collect();
+        let view: Vec<(&str, &[&str])> = graph.iter().map(|(p, c)| (*p, c.as_slice())).collect();
+        let forward = recursion(&view, &waits, &NAMES);
+        let mut reversed = NAMES;
+        reversed.reverse();
+        let backward = recursion(&view, &waits, &reversed);
+        let want = waiting(&forward);
+        recursive += usize::from(!want.is_empty());
+        assert_eq!(waiting(&backward), want, "{forward:#?}");
+        edited_matches_fresh(&backward, &forward);
+        // Another graph before the same one.
+        let other = recursion(&view, &NAMES[..1], &reversed);
+        edited_matches_fresh(&other, &forward);
+    }
+    assert!(recursive > 20, "{recursive} graphs with a report");
+}
+
+/// Procedures of two package bodies that call each other, whichever file
+/// comes first and whichever is asked for first.
+#[test]
+fn recursion_across_package_bodies_matches_fresh() {
+    let p = |n: &str, other: &str, leaf: &str| {
+        format!(
+            "package {n} is\n  procedure r_{n};\nend package;\npackage body {n} is\n  procedure {leaf} is begin wait for 1 ns; end procedure;\n  procedure r_{n} is begin work.{other}.r_{other}; {leaf}; end procedure;\nend package body;\n"
+        )
+    };
+    let user = |a: &str, b: &str| {
+        format!(
+            "entity e is end entity;\narchitecture x of e is\n  signal s : bit;\nbegin\n  p1 : process (s) begin work.{a}.r_{a}; end process;\n  p2 : process (s) begin work.{b}.r_{b}; end process;\nend architecture;\n"
+        )
+    };
+    let (pa, pb) = (p("pa", "pb", "la"), p("pb", "pa", "lb"));
+    let one = files(&user("pa", "pb"), &[("work", &pa), ("work", &pb)]);
+    let two = files(&user("pb", "pa"), &[("work", &pa), ("work", &pb)]);
+    let swapped = files(&user("pb", "pa"), &[("work", &pb), ("work", &pa)]);
+    let want = waiting(&one);
+    assert_eq!(want["procedure r_pa"], "procedure lb,");
+    assert_eq!(want["procedure r_pb"], "procedure la,");
+    assert_eq!(waiting(&two), want);
+    assert_eq!(waiting(&swapped), want);
+    edited_matches_fresh(&two, &one);
+    edited_matches_fresh(&swapped, &one);
+}
+
 /// Two sessions with the same two files, made in one stack slot.
 #[inline(never)]
 fn statics_at_one_slot(p: &str, r: &str) -> (usize, String) {

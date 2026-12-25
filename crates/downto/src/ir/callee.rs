@@ -4,7 +4,7 @@ use crate::base::Name;
 use crate::db::{Db, Origin, Project, SourceFile};
 use crate::hir::{self, BodyId, BodyKey, DeclKind, ItemTree, Owner, SubprogramForm, TypeKind};
 use crate::index::{Expect, FileAstId, UnitKind, UnitLookup};
-use crate::resolve::{Arena, DeclKey, RegionSeg};
+use crate::resolve::{Arena, DeclKey, RegionSeg, spec_region};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -92,17 +92,25 @@ pub fn subprogram_body_query(db: &dyn Db, project: Project, key: DeclKey) -> Opt
     {
         arenas.push(Arena::Unit(body));
     }
-    let wanted = (
-        key.region.clone(),
-        key.name.clone(),
-        key.which.profile.clone(),
-    );
-    arenas.into_iter().find_map(|arena| {
-        let (file, ast, k) = split(arena);
-        subprogram_bodies_query(db, file, ast, k)
-            .get(&wanted)
-            .copied()
-    })
+    let find = |region: Arc<[RegionSeg]>| {
+        let wanted = (region, key.name.clone(), key.which.profile.clone());
+        arenas.iter().find_map(|&arena| {
+            let (file, ast, k) = split(arena);
+            subprogram_bodies_query(db, file, ast, k)
+                .get(&wanted)
+                .copied()
+        })
+    };
+    if let Some(b) = find(key.region.clone()) {
+        return Some(b);
+    }
+    // One declared in a package body of a declarative part alone is listed
+    // where the package declares its others.
+    let (file, ast, k) = split(key.arena);
+    let table = crate::resolve::table_query(db, file, ast, k);
+    let d = table.find(&key)?;
+    let region = spec_region(&arena_tree(db, key.arena), &table, d, &key.region);
+    (region != key.region).then(|| find(region)).flatten()
 }
 
 fn body_cycle(_db: &dyn Db, _id: salsa::Id, _project: Project, _key: DeclKey) -> Option<BodyId> {
@@ -154,44 +162,41 @@ pub fn subprogram_bodies_query(
     Arc::new(out)
 }
 
-/// The region path of `d` with each package body that encloses it, inside
-/// the arena, replaced by the package it completes, so that a body in a
-/// package body declared in a declarative part matches the specification
-/// in the package (LRM 4.8).
-fn spec_region(
-    tree: &ItemTree,
-    table: &crate::resolve::Table,
-    d: hir::DeclId,
-    region: &Arc<[RegionSeg]>,
-) -> Arc<[RegionSeg]> {
-    let mut path = region.clone();
-    let mut r = Some(tree.region_of_decl(d));
-    let mut depth = 0;
-    while let Some(id) = r
-        && depth < 1024
-    {
-        let here = tree.region(id);
-        if let Owner::Decl(o) = here.owner
-            && matches!(tree.decl(o).kind, DeclKind::PackageBody)
-            && let Some(body) = table.key(o)
-            && let Some(package) = tree.decls.iter().enumerate().find_map(|(j, p)| {
-                let k = table.key(hir::DeclId(j as u32))?;
-                (matches!(p.kind, DeclKind::Package { .. })
-                    && k.name == body.name
-                    && k.region == body.region)
-                    .then_some(k)
-            })
-            && let Some(seg) = path.get(body.region.len())
-            && *seg == RegionSeg::Decl(body.name.clone(), body.which.clone())
-        {
-            let mut v = path.to_vec();
-            v[body.region.len()] = RegionSeg::Decl(package.name.clone(), package.which.clone());
-            path = Arc::from(v);
+/// Full constant declarations by the region and name of the constant each
+/// completes.
+type FullConstants = HashMap<(Arc<[RegionSeg]>, Name), hir::DeclId>;
+
+/// The full constant declarations of the package bodies in an arena, by
+/// the region and name of the deferred constant each completes (LRM 4.8).
+#[salsa::tracked(returns(clone))]
+pub fn full_constants_query(
+    db: &dyn Db,
+    file: SourceFile,
+    unit_ast: FileAstId,
+    key: Option<BodyKey>,
+) -> Arc<FullConstants> {
+    let arena = join(file, unit_ast, key);
+    let tree = arena_tree(db, arena);
+    let table = crate::resolve::table_query(db, file, unit_ast, key);
+    let unit_body = matches!(arena, Arena::Unit(u)
+        if crate::resolve::unit_id(db, u).is_some_and(|i| i.kind == UnitKind::PackageBody));
+    let mut out = HashMap::new();
+    for (i, decl) in tree.decls.iter().enumerate() {
+        let d = hir::DeclId(i as u32);
+        if !matches!(decl.kind, DeclKind::Constant { deferred: false }) {
+            continue;
         }
-        r = here.parent;
-        depth += 1;
+        let r = tree.region_of_decl(d);
+        let in_body = match tree.region(r).owner {
+            Owner::Decl(o) => matches!(tree.decl(o).kind, DeclKind::PackageBody),
+            _ => unit_body && r == ItemTree::ROOT,
+        };
+        if in_body && let Some(k) = table.key(d) {
+            out.entry((spec_region(&tree, &table, d, &k.region), k.name.clone()))
+                .or_insert(d);
+        }
     }
-    path
+    Arc::new(out)
 }
 
 /// The generics a subprogram body that completes the declaration `key`
