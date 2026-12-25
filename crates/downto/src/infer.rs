@@ -49,9 +49,9 @@ pub use effects::{
     procedure_body_query, recursions_query,
 };
 pub(crate) use engine::children as expr_children;
-#[cfg(test)]
-pub(crate) use engine::contagion;
 pub(crate) use engine::{MAX_DEPTH, MAX_PREFIX_DEPTH};
+#[cfg(test)]
+pub(crate) use engine::{contagion, stack};
 pub use model::{Deferral, ExprMetrics, Fact, Inferred, Typed, Via};
 pub(crate) use report::arenas;
 pub(crate) use report::report_with;

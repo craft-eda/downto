@@ -4,6 +4,7 @@
 //! (11.2, 14.5.2) and every block a generate statement represents (14.5.3).
 use super::header::{self, Actuals};
 use super::show::{Show, UNKNOWN};
+use super::typed::{Component, SubActual, TypeScope, Typed, Typing};
 use super::{ArchDefault, ElabIssue, code};
 use crate::base::FastSet;
 use crate::base::Name;
@@ -32,8 +33,11 @@ pub enum Generic {
     /// A generic package: the instance its actual names (LRM 6.5.5,
     /// 14.3.3.5).
     Package(PackageActual),
-    /// A generic subprogram, or a generic type or package whose actual is
-    /// not known: not elaborated.
+    /// A generic subprogram and the subprogram it denotes (LRM 6.5.4,
+    /// 14.3.3.4). Evaluation does not call it.
+    Subprogram(SubActual),
+    /// A generic subprogram, type or package whose actual is not known: not
+    /// elaborated.
     Other,
 }
 
@@ -46,6 +50,8 @@ pub struct Header {
     pub arch: UnitSource,
     pub generics: Arc<[(DeclKey, Generic)]>,
     pub ports: Arc<[(DeclKey, Result<Sub, Stop>)]>,
+    /// What its generic types denote, as typing names it.
+    pub types: Option<Arc<TypeScope>>,
     /// The block configuration that applies to the design entity's block
     /// (LRM 3.4.2); none for an implicit one.
     pub config: Option<super::config::Conf>,
@@ -102,13 +108,13 @@ pub enum ChildKind {
         entity: Name,
         arch: Name,
         /// The component of a component instance.
-        component: Option<Name>,
+        component: Option<Component>,
         /// The configuration declaration the instance is bound through.
-        configuration: Option<Name>,
+        configuration: Option<UnitSource>,
     },
     /// A component instance bound to no design entity, whose elaboration
     /// has no effect (LRM 7.3.3, 14.5.4).
-    Unbound { component: Name },
+    Unbound { component: Component },
     /// A block statement.
     Block(Box<Region>),
     /// The blocks a generate statement represents, in order (LRM 14.5.3).
@@ -119,8 +125,8 @@ pub enum ChildKind {
         param: Option<super::external::Param>,
     },
     /// A construct of a later slice, or one whose elaboration needs a value
-    /// that is not known: `configuration` or `generate`.
-    Pending(&'static str),
+    /// that is not known: `configuration` or `generate`, with why it is not.
+    Pending(&'static str, Stop),
     /// A statement that cannot be elaborated: a fault reported here or by
     /// an earlier stage.
     Failed,
@@ -148,6 +154,8 @@ pub struct Generated {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Child {
     pub label: Name,
+    /// The statement, in the concurrent body.
+    pub stmt: StmtId,
     pub kind: ChildKind,
     /// The instantiated unit's name, in the concurrent body; for another
     /// statement, the statement.
@@ -163,6 +171,10 @@ pub struct Child {
     /// The external names of the header of an instance, with their
     /// objects (LRM 8.7).
     pub externals: Vec<super::external::ExtLine>,
+    /// The names and expressions of the binding indications that apply to
+    /// an instance of a component, where the design stage looks for the
+    /// reason that the instance does not give its unit something.
+    pub bindings: Vec<(Arena, crate::eval::Loc)>,
 }
 
 /// A process statement or a concurrent statement equivalent to one,
@@ -201,6 +213,9 @@ pub struct Region {
     /// The issues of the block's own declarations and statements, reported
     /// with its path.
     pub issues: Vec<ElabIssue>,
+    /// Its declarative parts as the design stage reads them: that of the
+    /// entity and that of the architecture for a design entity, else one.
+    pub typed: Vec<Typed>,
 }
 
 /// How a design entity instance is reached: through a component, and
@@ -208,8 +223,8 @@ pub struct Region {
 /// block configuration of a component configuration, applies to it.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Through {
-    pub(super) component: Option<Name>,
-    pub(super) configuration: Option<Name>,
+    pub(super) component: Option<Component>,
+    pub(super) configuration: Option<UnitSource>,
     pub(super) conf: Option<super::config::Conf>,
     /// The place of the implicit block configuration of the design entity
     /// when `conf` is none.
@@ -320,6 +335,8 @@ pub(super) struct Elab<'a> {
     /// The design entity each component configuration with a block
     /// configuration binds the instances of the block being elaborated to.
     pub(super) cc_bound: FastMap<super::config::Conf, UnitSource>,
+    /// The places of the bindings met for the instance being elaborated.
+    pub(super) bindings: Vec<(Arena, crate::eval::Loc)>,
     /// The signals and ports of the block and the sources of each.
     pub(super) sigs: super::drivers::Signals,
     /// The path of the block being elaborated relative to the instance.
@@ -340,6 +357,9 @@ pub(super) struct Elab<'a> {
     /// The path of the instance being elaborated, relative to this one:
     /// the region of the external names of its header.
     pub(super) header_rel: Option<String>,
+    /// What the generic types and subprograms visible in the block being
+    /// elaborated denote.
+    pub(super) typing: Typing,
 }
 
 fn uses(
@@ -361,6 +381,64 @@ fn uses(
         }
     }
     (res, frames)
+}
+
+/// The statements of an architecture with what the names in them denote:
+/// how their port maps associate ports, for the design stage.
+pub(crate) struct Maps {
+    pub(crate) body: Arc<hir::Body>,
+    res: FastMap<hir::ExprId, Res>,
+}
+
+impl Maps {
+    pub(crate) fn new(db: &dyn Db, project: Project, arch: UnitSource) -> Self {
+        let id = BodyId::Concurrent(arch);
+        Self {
+            body: hir::body(db, id),
+            res: uses(db, project, Arena::Body(id)).0,
+        }
+    }
+
+    /// The association of each of `formals` with a port map of a statement.
+    pub(crate) fn associate(
+        &self,
+        formals: &[(DeclId, DeclKey)],
+        map: Option<&[hir::Assoc]>,
+    ) -> Vec<header::Slot> {
+        header::associate(&self.body.exprs, &self.res, formals, map, None)
+    }
+
+    /// The associations of a map with each of `formals`, or a part or
+    /// conversion of it, that have an actual other than `open`: the formal
+    /// part, if any, and the actual.
+    pub(crate) fn by_formal(
+        &self,
+        formals: &[(DeclId, DeclKey)],
+        map: &[hir::Assoc],
+    ) -> FastMap<DeclKey, Vec<(Option<hir::ExprId>, hir::ExprId)>> {
+        let mut out: FastMap<DeclKey, Vec<_>> = FastMap::default();
+        for (i, a) in map.iter().enumerate() {
+            let (hir::Actual::Expr(x) | hir::Actual::Inertial(x)) = a.actual else {
+                continue;
+            };
+            let formal = match a.formal {
+                Some(f) => header::formal_of(&self.body.exprs, &self.res, f),
+                None => formals.get(i).map(|(_, k)| k.clone()),
+            };
+            if let Some(k) = formal {
+                out.entry(k).or_default().push((a.formal, x));
+            }
+        }
+        out
+    }
+
+    /// The formal part of the first association of a port map with `formal`
+    /// or a part or conversion of it.
+    pub(crate) fn formal_part(&self, formal: &DeclKey, map: &[hir::Assoc]) -> Option<hir::ExprId> {
+        map.iter().filter_map(|a| a.formal).find(|f| {
+            header::formal_of(&self.body.exprs, &self.res, *f).is_some_and(|k| k == *formal)
+        })
+    }
 }
 
 fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: usize) -> Block {
@@ -437,7 +515,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
                 (": ?".to_owned(), None)
             }
             // A generic subprogram: no generic constant, so no fact.
-            Generic::Other => (": ?".to_owned(), None),
+            Generic::Subprogram(_) | Generic::Other => (": ?".to_owned(), None),
         };
         if fact.as_deref().is_none_or(|f| f == UNKNOWN) {
             unknown_generics += 1;
@@ -525,11 +603,12 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
     }
     rec.tick = slot + 1;
     // The entity declarative part (LRM 11.7.3, 14.4.1).
+    let mut typed = Vec::with_capacity(2);
     {
         let arena = Arena::Unit(h.entity);
         db.note_steps("elab environment copy", env.decls.len());
         let mut ev = Ev::elaborating(db, project, arena, Rc::new(env.clone()), &mut cxs);
-        let added = declarations(
+        let mut added = declarations(
             db,
             project,
             &show,
@@ -541,6 +620,9 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
             &mut rec,
             "",
         );
+        let mut kept = Typed::new(h.entity, ItemTree::ROOT);
+        added.keep(&mut kept);
+        typed.push(kept);
         for (k, v) in added.decls {
             env.decls.insert(k, v);
         }
@@ -669,6 +751,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         conf_items: FastMap::default(),
         conf_evs: FastMap::default(),
         cc_bound: FastMap::default(),
+        bindings: Vec::new(),
         sigs,
         rel: String::new(),
         next_process,
@@ -677,6 +760,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         header_rel: None,
         local_sizes: None,
         ext: rec,
+        typing: Typing::new(db, project, h, carena),
     };
     let mut region = Region {
         items,
@@ -684,6 +768,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         processes,
         issues,
         externals: Vec::new(),
+        typed,
     };
     el.declarations(ItemTree::ROOT, false, &mut region);
     el.statements(&body.top, ItemTree::ROOT, false, &mut region);
@@ -1163,6 +1248,18 @@ pub(super) struct Added {
     /// The package instances elaborated in it (LRM 14.4.2.9).
     pub(super) packages: Vec<(resolve::Container, PackageActual)>,
     pub(super) signals: Declared,
+    /// The initial values of signals evaluated.
+    pub(super) inits: Vec<(DeclKey, Result<crate::eval::Value, Stop>)>,
+}
+
+impl Added {
+    /// Keep what the design stage reads in `out`.
+    fn keep(&mut self, out: &mut Typed) {
+        out.decls.extend(self.decls.iter().cloned());
+        out.aliases.extend(self.aliases.iter().cloned());
+        out.packages.extend(self.packages.iter().cloned());
+        out.inits.append(&mut self.inits);
+    }
 }
 
 /// The signals a region declares, with their subtypes and subtype
@@ -1462,9 +1559,10 @@ fn declarations(
             // a failure static evaluation reported is not reported again.
             let issues = ev.issues.len();
             ev.global = false;
-            let _ = ev
+            let value = ev
                 .expr_in(*init, Some(sub))
                 .and_then(|x| ev.convert_to(*init, x, sub));
+            added.inits.push((key.clone(), value.map(|(v, _)| v)));
             if !again {
                 ev.issues.truncate(issues);
             }
@@ -1663,6 +1761,14 @@ impl<'a> Elab<'a> {
             &self.rel,
         );
         self.take_issues(&mut out.issues);
+        // The header of a block or the parameter of a generate statement is
+        // kept already.
+        if out.typed.last().is_none_or(|t| t.unit != self.arch) {
+            out.typed.push(Typed::new(self.arch, region));
+        }
+        if let Some(t) = out.typed.last_mut() {
+            added.keep(t);
+        }
         let rel = self.rel.clone();
         std::mem::take(&mut added.signals).register(
             &mut self.sigs,
@@ -1704,12 +1810,14 @@ impl<'a> Elab<'a> {
             if matches!(st.kind, StmtKind::Instance { .. }) && self.budget(1).is_none() {
                 out.children.push(Child {
                     label,
+                    stmt: s,
                     kind: ChildKind::Failed,
                     at: crate::eval::Loc::Stmt(s),
                     issues,
                     up: Vec::new(),
                     tick,
                     externals: Vec::new(),
+                    bindings: Vec::new(),
                 });
                 continue;
             }
@@ -1746,12 +1854,14 @@ impl<'a> Elab<'a> {
             if matches!(st.kind, StmtKind::Psl) {
                 out.children.push(Child {
                     label,
-                    kind: ChildKind::Pending("psl"),
+                    stmt: s,
+                    kind: ChildKind::Pending("psl", Stop::NotStatic(crate::eval::Why::Unsupported)),
                     at: crate::eval::Loc::Stmt(s),
                     issues,
                     up: Vec::new(),
                     tick,
                     externals: Vec::new(),
+                    bindings: Vec::new(),
                 });
                 continue;
             }
@@ -1874,6 +1984,7 @@ impl<'a> Elab<'a> {
             self.bound_ports = None;
             self.local_sizes = None;
             self.header_rel = None;
+            let bindings = std::mem::take(&mut self.bindings);
             let externals = if self.ext.on {
                 if let ChildKind::Instance { header, .. } = &kind {
                     self.ext.child(&child_rel, header);
@@ -1884,12 +1995,14 @@ impl<'a> Elab<'a> {
             };
             out.children.push(Child {
                 label,
+                stmt: s,
                 kind,
                 at,
                 issues,
                 up,
                 tick,
                 externals,
+                bindings,
             });
         }
         self.cc_bound = cc_bound;
@@ -2092,6 +2205,7 @@ impl<'a> Elab<'a> {
                         exprs: &body.exprs,
                         res: &el.res,
                         types: &el.sigs.types,
+                        scope: el.typing.scope(Some(name)),
                         generic_map,
                         port_map,
                     },
@@ -2118,7 +2232,6 @@ impl<'a> Elab<'a> {
         let Some(c) = super::config::configured(self.db, self.project, cfg) else {
             return ChildKind::Failed;
         };
-        let configuration = resolve::unit_id(self.db, cfg).map(|i| i.primary);
         let entity = c.entity;
         let carena = self.carena;
         self.bind_entity(
@@ -2127,7 +2240,7 @@ impl<'a> Elab<'a> {
             (carena, name),
             Through {
                 component: None,
-                configuration,
+                configuration: Some(cfg),
                 conf: c.conf,
                 place: None,
             },
@@ -2146,6 +2259,7 @@ impl<'a> Elab<'a> {
                         exprs: &body.exprs,
                         res: &el.res,
                         types: &el.sigs.types,
+                        scope: el.typing.scope(Some(name)),
                         generic_map,
                         port_map,
                     },
@@ -2193,7 +2307,14 @@ impl<'a> Elab<'a> {
             // Name resolution reports a block configuration that names no
             // architecture of the entity.
             Err(_) if from_conf => return ChildKind::Failed,
-            Err(ArchError { reported: true, .. }) => return ChildKind::Failed,
+            Err(ArchError {
+                reported: Some(unit),
+                ..
+            }) => {
+                let whole = crate::eval::Loc::Region(ItemTree::ROOT);
+                self.bindings.push((Arena::Unit(unit), whole));
+                return ChildKind::Failed;
+            }
             Err(ArchError { code, message, .. }) => {
                 issues.push(ElabIssue {
                     arena: at.0,
@@ -2272,6 +2393,7 @@ impl<'a> Elab<'a> {
         match elaborated {
             Ok(h) => ChildKind::Instance {
                 header: self.share(Header {
+                    types: TypeScope::new(h.types, None),
                     entity,
                     arch,
                     generics: Arc::from(h.generics),
@@ -2322,6 +2444,7 @@ impl<'a> Elab<'a> {
         let mut block_links: FastMap<DeclKey, Vec<super::drivers::Link>>;
         let parent = self.env.clone();
         let mut out = Region::default();
+        let outer_types = self.typing.types.clone();
         let has_header = self
             .tree
             .region(region)
@@ -2347,6 +2470,7 @@ impl<'a> Elab<'a> {
                     exprs: &body.exprs,
                     res: &self.res,
                     types: &self.sigs.types,
+                    scope: self.typing.scope(None),
                     generic_map,
                     port_map,
                 },
@@ -2395,7 +2519,9 @@ impl<'a> Elab<'a> {
                         env.bind_package(resolve::Container::Decl(k.clone()), p);
                         Err(Stop::NotStatic(crate::eval::Why::Unsupported))
                     }
-                    Generic::Other => Err(Stop::NotStatic(crate::eval::Why::Unsupported)),
+                    Generic::Subprogram(_) | Generic::Other => {
+                        Err(Stop::NotStatic(crate::eval::Why::Unsupported))
+                    }
                 };
                 let text = match &v {
                     Ok(c) => format!(
@@ -2485,6 +2611,14 @@ impl<'a> Elab<'a> {
                 env.decls.insert(k.clone(), DeclVal::Object(s.clone()));
             }
             self.put_env(Rc::new(env));
+            self.typing.subprograms(&h.generics);
+            self.typing.types = TypeScope::new(h.types, outer_types.as_ref());
+            out.typed.push(Typed {
+                generics: h.generics,
+                ports: h.ports,
+                types: self.typing.types.clone(),
+                ..Typed::new(self.arch, region)
+            });
         } else {
             let mut copy = self.copy_env();
             copy.ext = self
@@ -2529,6 +2663,7 @@ impl<'a> Elab<'a> {
         self.put_env(parent);
         self.conf = outer;
         self.scope = outer_scope;
+        self.typing.types = outer_types;
         ChildKind::Block(Box::new(out))
     }
 
@@ -2742,7 +2877,8 @@ impl<'a> Elab<'a> {
 pub(super) struct ArchError {
     pub(super) code: &'static str,
     pub(super) message: String,
-    pub(super) reported: bool,
+    /// One of the duplicates.
+    pub(super) reported: Option<UnitSource>,
 }
 
 /// The architecture of `entity`: the one named, or else the one the
@@ -2766,13 +2902,13 @@ pub(super) fn architecture_of(
             UnitLookup::Found(_, src) => Ok(src),
             // The unit index reports the duplicate (DT0201); an instance
             // adds nothing to it, and the root names the reason.
-            UnitLookup::Ambiguous(_) => Err(ArchError {
+            UnitLookup::Ambiguous(units) => Err(ArchError {
                 code: code::NO_ARCHITECTURE,
                 message: format!(
                     "entity {}.{} has more than one architecture {a}, so it names no single design entity",
                     entity.library, entity.primary
                 ),
-                reported: true,
+                reported: units.first().copied(),
             }),
             _ => Err(ArchError {
                 code: code::NO_ARCHITECTURE,
@@ -2780,7 +2916,7 @@ pub(super) fn architecture_of(
                     "entity {}.{} has no architecture {a} (LRM 11.7.1)",
                     entity.library, entity.primary
                 ),
-                reported: false,
+                reported: None,
             }),
         };
     }
@@ -2815,7 +2951,7 @@ pub(super) fn architecture_of(
                 "entity {}.{} has no architecture body (LRM 7.3.3, 14.5.4)",
                 entity.library, entity.primary
             ),
-            reported: false,
+            reported: None,
         }),
         (1, _) => Ok(found[0].2),
         (_, ArchDefault::LastInFileOrder) => {
@@ -2832,7 +2968,7 @@ pub(super) fn architecture_of(
                     entity.primary,
                     names.join(", ")
                 ),
-                reported: false,
+                reported: None,
             })
         }
     }

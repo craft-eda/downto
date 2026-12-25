@@ -235,6 +235,7 @@ DT-05	bundled_expressions_type_cleanly
 DT-04	types_stage_reject_cases_are_diagnosed_at_their_defect
 DT-04	instances_are_typed_by_substitution
 DT-06	long_expressions_type_on_a_small_stack
+DT-06	typing_an_expression_keeps_a_stack_margin
 DT-04	overload_table
 DT-04	api::tests::an_unknown_operand_defers_its_whole_context
 DT-06	chosen_overloads_match_the_baseline
@@ -358,6 +359,8 @@ DS-3	overloaded_declarations_are_named_by_signature
 DS-4	lit::design
 DS-12	lit::design
 DS-12	corpus_tops_have_designs
+DS-12	mutated_fixtures_have_designs
+DS-12	faults_are_cited_where_they_are_the_cause
 DS-13	corpus_tops_have_designs
 DS-13	designs_do_not_depend_on_file_order
 DS-13	moving_text_keeps_the_unit
@@ -372,4 +375,16 @@ DS-12	a_table_is_null_while_its_part_is_pending
 DS-12	errors_explain_the_unknowns_of_rejected_designs
 DS-13	files_are_listed_by_path
 DS-4	a_generic_package_has_its_actual_in_the_design
+DS-2	instances_share_the_units_of_a_tree
+DS-5	lit::design
+DS-6	lit::design
+DS-7	lit::design
+DS-5	corpus_tops_have_designs
+DS-6	corpus_tops_have_designs
+DS-7	corpus_tops_have_designs
+DS-13	an_edit_lowers_the_units_of_its_entity_alone
+DS-14	designs_are_lowered_in_linear_work
+DS-14	causes_are_found_in_linear_work
+DS-14	deep_and_wide_designs_are_lowered_on_a_small_stack
+DS-14	package_instances_without_number_are_unknown_beyond_a_limit
 DT-06	a_table_of_every_clause_is_counted_by_status
