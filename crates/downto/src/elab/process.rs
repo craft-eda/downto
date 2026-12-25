@@ -297,6 +297,7 @@ impl<'a> Analyser<'a> {
     fn signal_root(&self, e: ExprId) -> Option<crate::infer::Denotes> {
         let mut e = e;
         loop {
+            self.db.note_steps("signal root", 1);
             match self.expr(e) {
                 Expr::Paren(x) => e = *x,
                 Expr::Apply { prefix, .. }

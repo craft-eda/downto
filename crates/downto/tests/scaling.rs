@@ -1209,6 +1209,57 @@ fn long_names_of_objects_work_in_every_place() {
     });
 }
 
+/// The signals a process is sensitive to are found in work linear in the
+/// links of the names it reads, whatever is at the root of a name: a
+/// signal, another object, a function call or an attribute (LRM 10.2, 11.3,
+/// 11.6).
+#[test]
+fn sensitivity_is_linear_in_the_links_of_a_name() {
+    let source = |root: &str, n: usize| {
+        let x = slices(root, n);
+        format!(
+            "package t is\n  constant c : string(1 to 6) := \"abcdef\";\n  \
+             function f(k : integer) return string;\nend package;\n\
+             package body t is\n  function f(k : integer) return string is\n  begin\n    \
+             return c;\n  end function;\nend package body;\n\
+             use work.t.all;\nentity top is\n  generic (g : string(1 to 6) := \"abcdef\");\n\
+             end entity;\narchitecture a of top is\n  \
+             signal s, s1, s2, s3 : string(1 to 6);\n  signal b : boolean;\n  signal k : integer;\n  \
+             alias cl is c;\n  \
+             procedure p(signal v : in string) is\n  begin\n  end procedure;\nbegin\n  \
+             s1 <= {x};\n  \
+             with {x} select s2 <= {x} when \"abcdef\", s when others;\n  \
+             assert {x} = s;\n  \
+             process (all) begin\n    s3 <= {x};\n    s3 <= force {x};\n    \
+             case {x} is\n      when others => null;\n    end case;\n  end process;\n\
+             end architecture;\n"
+        )
+    };
+    // The name at the root and the signals read through it.
+    for (root, signals) in [
+        ("c", ""),
+        ("cl", ""),
+        ("g", ""),
+        ("f(k)", "k"),
+        ("s", "s"),
+        ("s'delayed(1 ns)", "s'delayed"),
+    ] {
+        on_a_small_stack(move || {
+            assert_linear_in_links(root, |n| {
+                let s = session(&[("top.vhd", "work", &source(root, n))]);
+                let elab = s
+                    .elab(&downto::api::ElabRequest::new("work", "top"))
+                    .expect("root");
+                let text = downto::dump::elab(&elab);
+                let line = format!("sensitivity all: {signals}\n");
+                assert!(text.contains(&line), "no {line:?} in\n{text}");
+                assert!(elab.diagnostics.is_empty(), "{}", elab.diagnostics.len());
+                s.take_steps().values().sum()
+            });
+        });
+    }
+}
+
 /// A chain of names in an illegal expression is typed and reported once, on
 /// a small stack.
 #[test]
