@@ -10,6 +10,7 @@
 //! ```
 mod bench;
 mod bind_crosscheck;
+mod clauses;
 mod conform;
 mod corpus;
 mod fetch_ieee;
@@ -24,8 +25,10 @@ const USAGE: &str = "\
 usage: cargo xtask <command> [args]
 
 commands:
-  report                              print the requirement-to-example index;
+  report                              print the requirement-to-example index
+                                      and the clause coverage per status;
                                       fails on an unknown requirement or test
+                                      and on a fault of docs/clauses.tsv
   corpus [DESIGN ...]                 analyse and elaborate the corpus with
                                       NVC and GHDL as VHDL-2008 and run its
                                       testbenches; a run passes if it exits 0, calls

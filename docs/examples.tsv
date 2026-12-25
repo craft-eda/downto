@@ -387,3 +387,4 @@ DS-14	designs_are_lowered_in_linear_work
 DS-14	causes_are_found_in_linear_work
 DS-14	deep_and_wide_designs_are_lowered_on_a_small_stack
 DS-14	package_instances_without_number_are_unknown_beyond_a_limit
+DT-06	a_table_of_every_clause_is_counted_by_status
