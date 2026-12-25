@@ -1947,11 +1947,18 @@ impl<'a> Ev<'a> {
         let full = crate::resolve::table_query(self.db, f, a, k)
             .key(full)?
             .clone();
+        let part = body.unit();
         match library.access(
-            body.unit(),
+            part,
             super::env::NeedKind::Deferred,
-            super::env::Target::Decl(full),
+            super::env::Target::Decl(full.clone()),
         ) {
+            // An instance elaborated for a declaration of the body reads it.
+            super::env::Access::Free
+                if self.root_arena().unit() != part && library.unfinished(part, &full) =>
+            {
+                library.reports.set(library.reports.get() + 1);
+            }
             super::env::Access::Free => return None,
             super::env::Access::Need => {
                 self.lack();
