@@ -1,8 +1,8 @@
 -- What the tool gives up on is unsupported, also where the unknown depends
 -- on something else that has an error: a deferred constant without a value,
 -- read in place (a) or in a function called (b), a package instance without
--- end (c), a limit of evaluation (d), a generic without a value (e). The
--- error in h is in a statement no call reaches (DS-12).
+-- end (c), a limit of evaluation (d), a generic without a value (e, f).
+-- The error in h is in a statement no call reaches (DS-12).
 -- RUN: not downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unknown 0: what generic type t denotes: unsupported, DT0600 at
 -- CHECK-NEXT: unknown 1: the subtype of port a: unsupported, DT0600 at
@@ -14,6 +14,8 @@
 -- CHECK-NEXT: unknown 4: the subtype of port d: unsupported, DT0600 at
 -- CHECK-SAME: is not evaluated (limit)
 -- CHECK-NEXT: unknown 5: the subtype of port e: unsupported, DT0600 at
+-- CHECK-SAME: is not evaluated (generic)
+-- CHECK-NEXT: unknown 6: the subtype of port f: unsupported, DT0600 at
 -- CHECK-SAME: is not evaluated (generic)
 -- CHECK: error[DT0302]
 -- CHECK-NOT: error[
@@ -67,9 +69,11 @@ package p is
   constant endless : natural := work.r.h(1) + work.s.k;
   constant steps : natural := work.r.h(1) + work.r.deep(1);
 end package;
-package gp is
-  generic (w : natural);
-  constant k : natural := work.r.h(w);
+package mapped is
+  generic (
+    w : natural);
+  generic map (w => 1);
+  constant k : natural := work.r.h(1) + w;
 end package;
 entity top is
   generic (
@@ -79,7 +83,8 @@ entity top is
     b : in bit_vector(work.p.called downto 0);
     c : in bit_vector(work.p.endless downto 0);
     d : in bit_vector(work.p.steps downto 0);
-    e : in t);
+    e : in t;
+    f : in bit_vector(work.mapped.k downto 0));
 end entity;
 architecture rtl of top is
 begin

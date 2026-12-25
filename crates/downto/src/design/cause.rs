@@ -291,10 +291,7 @@ impl<'a> Search<'a> {
         let from = uses.partition_point(|(at, _)| *at < range.start);
         for (_, u) in uses[from..].iter().take_while(|(at, _)| *at < range.end) {
             match u {
-                Use::Through(Container::Unit(u)) => {
-                    self.unit(*u);
-                    self.cycle(*u);
-                }
+                Use::Through(Container::Unit(u)) => self.unit(*u),
                 Use::Through(Container::Decl(k)) => {
                     self.declaration(k, None);
                     self.cycle(k.arena.unit());
