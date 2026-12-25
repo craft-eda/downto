@@ -1,7 +1,7 @@
 -- The package h of the instance i sees the declarations of i, and that of j
 -- those of j: an alias of a constant or a type, and the literals that the
 -- alias of a type declares with it (LRM 4.9, 6.6.1, 6.6.3). k = 10 and 20.
--- RUN: not downto elab --top work.top t.vhd 2>&1 | FileCheck %s
+-- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(a)
 -- CHECK-NEXT:   constant r1 : natural = 10
 -- CHECK-NEXT:   constant r2 : natural = 13
@@ -20,12 +20,6 @@
 -- CHECK-NEXT:   _p1: assignment
 -- CHECK-NEXT:     sensitivity s4
 -- CHECK-NEXT:     drives s3
--- CHECK-NEXT: t.vhd:848..858: error[DT0302]: expression of type t where type i.t is required
--- CHECK-NEXT: t.vhd:45..46: note: required type declared here
--- CHECK-NEXT: t.vhd:295..296: note: required type is a type of this package instance
--- CHECK-NEXT: t.vhd:886..896: error[DT0302]: expression of type t where type j.t is required
--- CHECK-NEXT: t.vhd:45..46: note: required type declared here
--- CHECK-NEXT: t.vhd:341..342: note: required type is a type of this package instance
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is
