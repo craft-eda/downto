@@ -16,24 +16,26 @@
 -- CHECK-NEXT:   constant work.e(a).pair = "L1" (1 downto 0)
 -- CHECK-NEXT:   constant work.e(a).text = "abc" (1 to 3)
 -- CHECK-NEXT:   constant work.e(a).tab = "011" (0 to 2)
+-- CHECK-NEXT:   constant work.e(a).numbers = (4, 5) (0 to 1)
 -- CHECK-NEXT:   type work.e(a).words = array (<>)
 -- CHECK-NEXT:   subtype work.e(a).binary = range '0' to '1'
 -- CHECK-NEXT:   type work.e(a).flags = array (0 to 1)
--- CHECK-NEXT: t.vhd:1098..1104: warning[DT0401]: value of length 2 does not match the length 4 of the target: executing this is an error (LRM 10.5.2.2)
--- CHECK-NEXT: t.vhd:1113..1116: warning[DT0400]: value 'X' is outside the range '0' to '1' of binary: executing this is an error (LRM 10.5.2.2)
--- CHECK-NEXT: t.vhd:1140..1143: warning[DT0400]: value 'X' is outside the range '0' to '1' of binary: executing this is an error (LRM 10.5.2.2)
--- CHECK-NEXT: t.vhd:1159..1160: warning[DT0406]: index 3 is outside the index range 0 to 2: executing this is an error (LRM 8.4)
--- CHECK-NEXT: t.vhd:1175..1176: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
--- CHECK-NEXT: t.vhd:1352..1356: error[DT0438]: values 0 to 7 of the subtype natural of this expression are given by no choice (LRM 10.9)
--- CHECK-NEXT: t.vhd:1514..1520: error[DT0406]: slice 0 to 1 is ascending, but its prefix has the index range 7 downto 0 (LRM 8.5)
--- CHECK-NEXT: t.vhd:1643..1644: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
--- CHECK-NEXT: t.vhd:1665..1684: warning[DT0441]: the value of this expression has 3 elements and the choices 2: executing this case statement is an error (LRM 10.9)
--- CHECK-NEXT: t.vhd:1860..1861: warning[DT0406]: index 9 is outside the index range 1 to 3: executing this is an error (LRM 8.4)
--- CHECK-NEXT: t.vhd:2039..2040: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
--- CHECK-NEXT: t.vhd:2134..2135: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
+-- CHECK-NEXT: t.vhd:1175..1181: warning[DT0401]: value of length 2 does not match the length 4 of the target: executing this is an error (LRM 10.5.2.2)
+-- CHECK-NEXT: t.vhd:1190..1193: warning[DT0400]: value 'X' is outside the range '0' to '1' of binary: executing this is an error (LRM 10.5.2.2)
+-- CHECK-NEXT: t.vhd:1217..1220: warning[DT0400]: value 'X' is outside the range '0' to '1' of binary: executing this is an error (LRM 10.5.2.2)
+-- CHECK-NEXT: t.vhd:1236..1237: warning[DT0406]: index 3 is outside the index range 0 to 2: executing this is an error (LRM 8.4)
+-- CHECK-NEXT: t.vhd:1255..1256: warning[DT0406]: index 2 is outside the index range 0 to 1: executing this is an error (LRM 8.4)
+-- CHECK-NEXT: t.vhd:1271..1272: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
+-- CHECK-NEXT: t.vhd:1448..1452: error[DT0438]: values 0 to 7 of the subtype natural of this expression are given by no choice (LRM 10.9)
+-- CHECK-NEXT: t.vhd:1610..1616: error[DT0406]: slice 0 to 1 is ascending, but its prefix has the index range 7 downto 0 (LRM 8.5)
+-- CHECK-NEXT: t.vhd:1739..1740: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
+-- CHECK-NEXT: t.vhd:1761..1780: warning[DT0441]: the value of this expression has 3 elements and the choices 2: executing this case statement is an error (LRM 10.9)
+-- CHECK-NEXT: t.vhd:1956..1957: warning[DT0406]: index 9 is outside the index range 1 to 3: executing this is an error (LRM 8.4)
+-- CHECK-NEXT: t.vhd:2135..2136: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
 -- CHECK-NEXT: t.vhd:2230..2231: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
--- CHECK-NEXT: t.vhd:2337..2338: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
--- CHECK-NEXT: t.vhd:2470..2471: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
+-- CHECK-NEXT: t.vhd:2326..2327: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
+-- CHECK-NEXT: t.vhd:2433..2434: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
+-- CHECK-NEXT: t.vhd:2566..2567: warning[DT0406]: index 9 is outside the index range 7 downto 0: executing this is an error (LRM 8.4)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 library ieee;
@@ -47,6 +49,7 @@ architecture a of e is
   constant pair : std_logic_vector(1 downto 0) := "L1";
   constant text : string(1 to 3) := "abc";
   constant tab : bit_vector(0 to 2) := "011";
+  constant numbers : integer_vector(0 to 1) := (4, 5);
   type words is array (natural range <>) of bit_vector;
   subtype binary is std_ulogic range '0' to '1';
   type flags is array (0 to 1) of binary;
@@ -55,6 +58,7 @@ architecture a of e is
   signal none_b : words(1 to 0)(0 to 1);
   signal some_a : words(1 to 1)(0 to 3);
   signal some_b : words(1 to 1)(0 to 1);
+  signal n : natural;
   signal z : binary;
   signal f : flags;
 begin
@@ -80,6 +84,7 @@ begin
   z <= '1';
   f(1) <= 'X';
   s(0) <= tab(3);
+  n <= numbers(2);
   s(1) <= s(9) when size = 8 else s(10);
   process
     procedure leaves is
