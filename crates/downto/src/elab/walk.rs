@@ -48,6 +48,8 @@ pub(super) struct Walk<'a> {
     root_name: Option<Name>,
     /// The header the root was elaborated with in this walk.
     root_header: Option<Header>,
+    /// The subtypes of the root's ports that leave an index range open.
+    root_open: super::OpenPorts,
 }
 
 /// The most reports of the limits on depth and instances (DT0434, DT0435)
@@ -195,6 +197,7 @@ impl<'a> Walk<'a> {
             index: super::external::Index::new(!*crate::eval::project_externals_query(db, project)),
             root_name: None,
             root_header: None,
+            root_open: Arc::default(),
         }
     }
 
@@ -307,6 +310,7 @@ impl<'a> Walk<'a> {
             met: Arc::from(ev.take_externals()),
         };
         self.root_name = Some(id.primary.clone());
+        self.root_open = h.open.into();
         self.issues(&path, &issues);
         self.visit(Visit {
             header,
@@ -966,6 +970,7 @@ impl<'a> Walk<'a> {
             metrics: self.metrics,
             root: self.root_header.map(|header| super::RootUnit {
                 header,
+                open: self.root_open,
                 configuration: None,
             }),
         }

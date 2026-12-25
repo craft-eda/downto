@@ -1,12 +1,10 @@
 -- The JSON is one line in a canonical form that begins with the format and
 -- its version: no white space, every member present in a fixed order, a
--- table of a pending part null (DS-1, DS-12, DS-13).
+-- table of a pending part null (DS-1, DS-3, DS-12, DS-13).
 -- RUN: downto design --format=json --top work.top t.vhd | FileCheck %s
--- CHECK: {"format":"downto-design","version":1,"files":[{"path":"t.vhd","library":"work"}],"configuration":null,"top":0,"units":[{"library":"work","entity":"top","architecture":"rtl","entity_span":[0,7,10],"architecture_span":[0,123,126],"types":[
--- CHECK-SAME: {"base":"std.standard.integer","mark":"natural","kind":"integer","range":[0,"to",2147483647]}
--- CHECK-SAME: "literals":["'0'","'1'"],"range":[0,"to",1]}
--- CHECK-SAME: {"base":"std.standard.bit_vector","mark":null,"kind":"array","indexes":[{"type":0,"range":[3,"downto",0]}],"element":1}
--- CHECK-SAME: "unknowns":[],"generics":[{"name":"n","kind":"constant","type":0,"value":4,"span":[0,30,31]}],"ports":[{"object":0,"mode":"in","default":null}],"objects":[{"name":"d","kind":"port","resolution":null,"type":2,"value":null,"region":0,"span":[0,62,63]}],"globals":null,"regions":[{"parent":null,"label":null,"kind":"design_entity","span":[0,123,126]}],"instances":null,"processes":null,"subprograms":null,"exprs":null,"stmts":null,"attributes":null,"pending":[{"part":"port defaults","requirement":"DS-4"},{"part":"declared objects","requirement":"DS-5"},{"part":"nested blocks","requirement":"DS-6"},{"part":"instances","requirement":"DS-7"},{"part":"processes","requirement":"DS-8"},{"part":"subprograms","requirement":"DS-10"},{"part":"attributes","requirement":"DS-5"}]}]}
+-- CHECK: {"format":"downto-design","version":1,"files":[{"path":"<std>/standard.vhd","library":"std"},{"path":"t.vhd","library":"work"}],"configuration":null,"top":0,"units":[{"library":"work","entity":"top","architecture":"rtl","entity_span":[1,7,10],"architecture_span":[1,123,126],"declarations":[{"library":"std","path":[{"name":{"name":"standard","ordinal":0}},{"name":{"name":"integer","ordinal":0}}],"uninstantiated":null,"span":[0,{{[0-9]+}},{{[0-9]+}}]},
+-- CHECK-SAME: "types":[{"base":{"declared":0},"mark":1,"kind":{"integer":{"range":{"static":[0,"to",2147483647]}}}},{"base":{"declared":2},"mark":2,"kind":{"enumeration":{"literals":["'0'","'1'"],"range":{"static":[0,"to",1]}}}},{"base":{"declared":3},"mark":null,"kind":{"array":{"indexes":[{"type":0,"range":{"static":[3,"downto",0]}}],"element":1}}}]
+-- CHECK-SAME: "unknowns":[],"generics":[{"name":"n","kind":{"constant":0},"span":[1,30,31]}],"ports":[{"object":1,"mode":"in"}],"objects":[{"name":"n","kind":"constant","type":0,"init":{"value":4},"region":0,"span":[1,30,31]},{"name":"d","kind":{"port":{"resolution":"unresolved"}},"type":2,"init":null,"region":0,"span":[1,62,63]}],"globals":null,"regions":[{"parent":null,"label":null,"kind":"design_entity","span":[1,123,126]}],"instances":null,"children":null,"processes":null,"subprograms":null,"exprs":null,"stmts":null,"attributes":null,"pending":["port_defaults","declared_objects","regions","instances","processes","subprograms","attributes"]}]}
 -- FILE: t.vhd
 entity top is
   generic (

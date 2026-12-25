@@ -2,10 +2,13 @@
 //! with the diagnostics of elaboration, the JSON is canonical, the dumps do
 //! not depend on the order of the files, and a unit is shared across edits
 //! that only move text.
-use downto::SourceId;
+use downto::{SourceId, base::Severity};
 use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
-use downto::design::{DesignUnit, GenericKind, Known, Part, Reason, TypeKind, Value, code};
+use downto::design::{
+    DesignUnit, GenericKind, Init, Known, Object, Part, Reason, TypeKind, Value, code,
+};
 use downto::dump;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -184,10 +187,14 @@ fn header_of(unit: &DesignUnit) -> Vec<String> {
     let mut out = vec![format!("{}.{}({})", u.library, u.entity, u.architecture)];
     for g in &u.generics {
         let value = match &g.kind {
-            GenericKind::Constant {
-                ty: Known::Known(t),
-                value: Known::Known(Value::Integer(v)),
-            } if matches!(u.types[t.index()].kind, TypeKind::Integer { .. }) => Some(*v),
+            GenericKind::Constant(o) => match &u.objects[o.index()] {
+                Object {
+                    ty: Known::Known(t),
+                    init: Some(Init::Value(Known::Known(Value::Integer(v)))),
+                    ..
+                } if matches!(u.types[t.index()].kind, TypeKind::Integer { .. }) => Some(*v),
+                _ => None,
+            },
             _ => None,
         };
         out.push(format!("{} {value:?}", g.name));
@@ -241,9 +248,13 @@ fn corpus_tops_have_designs() {
             if seen != shown {
                 problems.push(format!("{name}: elab {seen:?}, design {shown:?}"));
             }
-            assert_eq!(unit.spans.len(), unit.unit.ports.len() + unit.unit.generics.len() + 2);
+            let u = &unit.unit;
+            let entries = u.ports.len() + u.generics.len() + u.declarations.len() + 2;
+            assert_eq!(unit.spans.len(), entries);
+            let paths: HashSet<_> = u.declarations.iter().map(|d| (&d.library, &d.path)).collect();
+            assert_eq!(paths.len(), u.declarations.len(), "{name}: a declaration is listed twice");
             for (u, e) in unit.unit.unknowns.iter().zip(&unit.explanations) {
-                println!("{name}: {}: {}", u.reason.word(), e.message);
+                println!("{name}: {}: {}: {}", u.what, e.reason.word(), e.message);
             }
             let explained = unit.explanations.len() == unit.unit.unknowns.len()
                 && own.len() <= unit.explanations.len();
@@ -305,6 +316,102 @@ fn designs_do_not_depend_on_file_order() {
     assert!(failures.is_empty(), "designs that depend on the order: {failures:?}");
 }
 
+/// The files of a design are listed by path, whichever order the host adds
+/// them in, and each place names the file it is in: here the entity and the
+/// architecture are in two files.
+#[test]
+fn files_are_listed_by_path() {
+    let entity = "entity top is end entity;";
+    let architecture = "architecture rtl of top is begin end architecture;";
+    let files = [("b.vhd", "work", entity), ("a.vhd", "work", architecture)];
+    let reversed = [files[1], files[0]];
+    let req = ElabRequest::new("work", "top");
+    for order in [files, reversed] {
+        let design = session(&order).design(&req).unwrap().design;
+        let paths: Vec<&str> = design.files.iter().map(|f| &*f.path).collect();
+        assert_eq!(paths, ["a.vhd", "b.vhd"]);
+        let top = &design.units[0];
+        let text = |id| {
+            let span = top.span(id);
+            let (_, _, text) = order[design.files[span.file as usize].id.0 as usize];
+            &text[span.start..span.end]
+        };
+        assert_eq!(text(top.unit.entity_span), "top");
+        assert_eq!(text(top.unit.architecture_span), "rtl");
+    }
+}
+
+/// A request for every entity of `files` as the root.
+fn roots(files: &[(&str, &str, &str)]) -> Vec<ElabRequest> {
+    let mut out = Vec::new();
+    for (_, library, text) in files {
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            if let (Some("entity"), Some(name), Some("is")) =
+                (words.next(), words.next(), words.next())
+            {
+                let mut req = ElabRequest::new(library, name);
+                req.arch_default = ArchDefault::LastInFileOrder;
+                out.push(req);
+            }
+        }
+    }
+    out
+}
+
+/// What a design with an error does not know is unknown because of an
+/// error, which the report lists, and has no warning of this stage beside it
+/// (DS-12).
+#[test]
+fn errors_explain_the_unknowns_of_rejected_designs() {
+    let cases = common::reject::cases();
+    let results = pool::map(&cases, |c| c.name.clone(), Reused::new, |r, c| {
+        let mut problems = Vec::new();
+        let mut count = 0;
+        let files = files_of(&c.files);
+        let s = r.load(&files);
+        for req in roots(&files) {
+            // An entity without an architecture is no root.
+            let Ok(report) = s.design(&req) else {
+                continue;
+            };
+            let errors: HashSet<_> = report
+                .diagnostics
+                .iter()
+                .filter(|(_, d)| d.severity == Severity::Error)
+                .map(|(path, d)| (path, d.code, &d.message, d.span.range.start, d.span.range.end))
+                .collect();
+            for u in &report.design.units {
+                for (x, e) in u.unit.unknowns.iter().zip(&u.explanations) {
+                    count += usize::from(e.reason == Reason::Error);
+                    let path = &report.design.files[e.span.file as usize].path;
+                    let cited = (path, e.code, &e.message, e.span.start, e.span.end);
+                    // A port left open, and what a generic type, subprogram
+                    // or package of the root denotes, is unknown whatever
+                    // else the design has.
+                    let explained = match e.reason {
+                        Reason::Error => errors.contains(&cited),
+                        Reason::Unconstrained => true,
+                        Reason::Unsupported => {
+                            e.message.contains(" denotes is not elaborated")
+                                || e.message.contains(" is not evaluated (generic)")
+                        }
+                    };
+                    if !explained {
+                        problems.push(format!("{}: {}: {}", c.name, x.what, e.message));
+                    }
+                }
+            }
+        }
+        (problems, count)
+    });
+    let unknowns: usize = results.iter().map(|r| r.1).sum();
+    let failures: Vec<String> = results.into_iter().flat_map(|r| r.0).collect();
+    println!("design: {unknowns} unknowns in the reject corpus");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(unknowns >= 20);
+}
+
 const TOP: &str = "entity top is
   generic (n : natural := 4);
   port (d : in bit_vector(n - 1 downto 0); q : out bit_vector);
@@ -324,14 +431,15 @@ fn a_design_is_typed_data() {
     let unit = &top.unit;
     assert_eq!(unit.entity.as_str(), "top");
     assert!(!unit.is_complete() && unit.pending.contains(&Part::Processes));
-    let GenericKind::Constant { value, .. } = &unit.generics[0].kind else {
+    let GenericKind::Constant(n) = unit.generics[0].kind else {
         panic!("a constant");
     };
-    assert_eq!(value, &Known::Known(Value::Integer(4)));
+    let value = Init::Value(Known::Known(Value::Integer(4)));
+    assert_eq!(unit.objects[n.index()].init, Some(value));
     let span = top.span(unit.generics[0].span);
     assert_eq!(&TOP[span.start..span.end], "n");
     assert_eq!(design.files[span.file as usize].id, SourceId(0));
-    assert_eq!(unit.unknowns[0].reason, Reason::Unconstrained);
+    assert_eq!(top.explanations[0].reason, Reason::Unconstrained);
     assert_eq!(top.explanations[0].code, code::UNKNOWN);
     let (_, warning) = &report.diagnostics[0];
     assert_eq!(warning.message, top.explanations[0].message);

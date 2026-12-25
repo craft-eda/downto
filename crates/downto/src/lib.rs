@@ -3,9 +3,10 @@
 //! Modules are layered and each imports only modules of earlier layers, as
 //! `tests/layering.rs` enforces: `base`, the syntax layer (`lexer`, `syntax`,
 //! `parser`), `db`, `index`, `hir`, `resolve`, `ty`, `infer`, `ir`, `eval`,
-//! `validate`, `elab` and `design`, then `nav`, the name occurrences the language
-//! server navigates by, then the older `session` and `binding` prototype,
-//! then `dump` and `api`, and above them the language server, `serve`. See docs/decisions/0010-semantic-architecture.md.
+//! `validate`, `elab`, then `nav`, the name occurrences the language server
+//! navigates by, `design`, then the older `session` and `binding` prototype,
+//! then `dump` and `api`, and above them the language server, `serve`. See
+//! docs/decisions/0010-semantic-architecture.md.
 use std::ops::Range;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

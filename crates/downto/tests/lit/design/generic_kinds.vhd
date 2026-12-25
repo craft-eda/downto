@@ -3,11 +3,11 @@
 -- warning, and so is each port subtype that reads one; the rest is known
 -- (DS-4, DS-12, LRM 6.5.3, 6.5.4, 6.5.5, 6.5.6.2).
 -- RUN: downto design --top work.top t.vhd 2>&1 | FileCheck %s
--- CHECK: unknown 0: unsupported, DT0600: what generic type data_t denotes is not elaborated (in work.top(rtl)) at
--- CHECK-NEXT:   unknown 1: unsupported, DT0600: what generic subprogram same denotes is not elaborated (in work.top(rtl)) at
--- CHECK-NEXT:   unknown 2: unsupported, DT0600: what generic package w denotes is not elaborated (in work.top(rtl)) at
--- CHECK-NEXT:   unknown 3: unsupported, DT0600: the subtype of port d is not evaluated (generic) (in work.top(rtl)) at
--- CHECK-NEXT:   unknown 4: unsupported, DT0600: the subtype of port e is not evaluated (generic) (in work.top(rtl)) at
+-- CHECK: unknown 0: what generic type data_t denotes: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: what generic type data_t denotes is not elaborated (in work.top(rtl))
+-- CHECK-NEXT:   unknown 1: what generic subprogram same denotes: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: what generic subprogram same denotes is not elaborated (in work.top(rtl))
+-- CHECK-NEXT:   unknown 2: what generic package w denotes: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: what generic package w denotes is not elaborated (in work.top(rtl))
+-- CHECK-NEXT:   unknown 3: the subtype of port d: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of port d is not evaluated (generic) (in work.top(rtl))
+-- CHECK-NEXT:   unknown 4: the subtype of port e: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of port e is not evaluated (generic) (in work.top(rtl))
 -- CHECK-NEXT:   generic data_t : type is unknown 0 at
 -- CHECK-NEXT:   generic same : subprogram is unknown 1 at
 -- CHECK-NEXT:   generic w : package is unknown 2 at

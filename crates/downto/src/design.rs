@@ -11,19 +11,20 @@
 //! gave the root, and one query per header lowers it to a [`Unit`] free of
 //! byte offsets. The report then gives each unit its places in the texts
 //! and a diagnostic for each thing that is not known.
+mod cause;
 mod lower;
 mod model;
 
 pub(crate) use lower::design_unit_query;
 pub use model::*;
 
-use crate::base::{Diagnostic, FileId, Name, Severity};
+use crate::base::{Diagnostic, FastMap, FastSet, FileId, Severity};
 use crate::db::{Db, Project, SourceFile};
 use crate::elab::{ElabRequest, RootUnit};
-use crate::hir::Src;
+use crate::eval::Stop;
 use crate::index::UnitSource;
-use crate::resolve::DeclKey;
-use lower::{Lowered, Place};
+use cause::Causes;
+use lower::{Broken, Gap, Lowered, Place};
 use std::collections::BTreeMap;
 use std::ops::Range as Bytes;
 use std::sync::Arc;
@@ -40,6 +41,9 @@ pub mod code {
     /// A value, subtype or part of the design that is not known, with the
     /// reason, where no earlier diagnostic says why: a warning.
     pub const UNKNOWN: &str = "DT0600";
+    /// A fault of the tool: the results of earlier stages contradict each
+    /// other, and there is no design.
+    pub const INTERNAL: &str = "DT0601";
 }
 
 /// A design with the diagnostics of every stage up to this one, sorted.
@@ -58,28 +62,19 @@ pub(crate) fn report(
 ) -> Result<DesignReport, String> {
     let elab = crate::elab::report(db, project, req)?;
     let mut diagnostics = elab.diagnostics;
-    // Before an error is chosen to explain anything, so that what explains
-    // it is in the report.
+    let design = match elab.root {
+        Some(root) => {
+            let files = Files::new(db, project);
+            design_unit_query(db, project, root.header.clone(), root.open.clone())
+                .and_then(|lowered| design(&files, &root, &lowered, &mut diagnostics))
+                .unwrap_or_else(|broken| {
+                    diagnostics.push(internal(db, &root, broken));
+                    Design::default()
+                })
+        }
+        None => Design::default(),
+    };
     crate::base::strict::apply(&mut diagnostics, project.strict(db));
-    let Some(RootUnit {
-        header,
-        configuration,
-    }) = elab.root
-    else {
-        return Ok(DesignReport {
-            design: Design::default(),
-            diagnostics,
-        });
-    };
-    let lowered = design_unit_query(db, project, header);
-    let mut files = Files::new(db, project);
-    let placed = place(db, &mut files, &lowered, &mut diagnostics);
-    let design = Design {
-        configuration,
-        units: vec![files.unit(lowered.unit.clone(), placed)],
-        top: Some(UnitId(0)),
-        files: files.table(),
-    };
     diagnostics.sort_by(|(pa, a), (pb, b)| {
         (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
             pb,
@@ -95,166 +90,184 @@ pub(crate) fn report(
     })
 }
 
-/// A half-open range of bytes of a file of the host.
-type Site = (FileId, Bytes<usize>);
+fn design(
+    files: &Files<'_>,
+    root: &RootUnit,
+    lowered: &Lowered,
+    diagnostics: &mut Vec<(Arc<str>, Diagnostic)>,
+) -> Result<Design, Broken> {
+    let placed = place(files, lowered, diagnostics)?;
+    let (files, unit) = numbered(files.db, lowered.unit.clone(), placed);
+    Ok(Design {
+        files,
+        configuration: root.configuration.clone(),
+        units: vec![unit],
+        top: Some(UnitId(0)),
+    })
+}
+
+/// The report of a fault of the tool, at the root.
+fn internal(db: &dyn Db, root: &RootUnit, Broken(what): Broken) -> (Arc<str>, Diagnostic) {
+    let entity = root.header.entity;
+    let span = crate::Span {
+        source: entity.file.id(db),
+        range: unit_name(db, entity).unwrap_or(0..0),
+    };
+    let message = format!("internal error, there is no design: {what}");
+    (
+        entity.file.path(db),
+        Diagnostic::error(code::INTERNAL, span, message),
+    )
+}
+
+/// A half-open range of bytes of a file.
+type Site = (SourceFile, Bytes<usize>);
 
 /// The places of a unit, before the files of the design are numbered.
 struct Placed {
     spans: Vec<Site>,
-    explanations: Vec<(&'static str, String, Site)>,
+    explanations: Vec<(Reason, &'static str, String, Site)>,
 }
 
-/// The source files of the project by id, and those the design names.
+/// The source files of the project by id.
 struct Files<'a> {
     db: &'a dyn Db,
+    project: Project,
     all: BTreeMap<FileId, SourceFile>,
-    /// The files in the order of the table, by path, library and id.
-    named: Vec<(Arc<str>, Name, FileId)>,
 }
 
 impl<'a> Files<'a> {
     fn new(db: &'a dyn Db, project: Project) -> Self {
         Self {
             db,
+            project,
             all: project.files(db).iter().map(|&f| (f.id(db), f)).collect(),
-            named: Vec::new(),
         }
     }
+}
 
-    fn path(&self, id: FileId) -> Arc<str> {
-        self.all.get(&id).map_or("?".into(), |f| f.path(self.db))
-    }
-
-    /// Number the files of `placed` and give the unit its places. The
-    /// files are numbered in the order of their paths, which does not
-    /// depend on the order the host gave them in.
-    fn unit(&mut self, unit: Arc<Unit>, placed: Placed) -> DesignUnit {
-        let ids = placed
-            .spans
-            .iter()
-            .chain(placed.explanations.iter().map(|e| &e.2));
-        let mut named: Vec<(Arc<str>, Name, FileId)> = ids
-            .filter_map(|(id, _)| self.all.get(id))
-            .map(|f| (f.path(self.db), f.library(self.db), f.id(self.db)))
-            .collect();
-        named.sort();
-        named.dedup();
-        self.named = named;
-        let span = |(id, range): Site| SourceSpan {
-            file: self.named.iter().position(|n| n.2 == id).unwrap_or(0) as u32,
-            start: range.start,
-            end: range.end,
-        };
-        DesignUnit {
-            unit,
-            spans: placed.spans.into_iter().map(span).collect(),
-            explanations: placed
-                .explanations
-                .into_iter()
-                .map(|(code, message, at)| Explanation {
-                    code,
-                    message,
-                    span: span(at),
-                })
-                .collect(),
-            children: Vec::new(),
-        }
-    }
-
-    fn table(self) -> Vec<File> {
-        self.named
+/// The files of `placed`, and the unit with its places in them. The files
+/// are in the order of their paths, which does not depend on the order the
+/// host gave them in.
+fn numbered(db: &dyn Db, unit: Arc<Unit>, placed: Placed) -> (Vec<File>, DesignUnit) {
+    let sites = placed
+        .spans
+        .iter()
+        .chain(placed.explanations.iter().map(|e| &e.3));
+    let mut files: Vec<File> = sites
+        .map(|(f, _)| f)
+        .collect::<FastSet<_>>()
+        .into_iter()
+        .map(|f| File {
+            id: f.id(db),
+            path: f.path(db),
+            library: f.library(db),
+        })
+        .collect();
+    files.sort_by(|a, b| (&a.path, &a.library, a.id).cmp(&(&b.path, &b.library, b.id)));
+    let numbers: FastMap<FileId, u32> = (0..).zip(&files).map(|(i, f)| (f.id, i)).collect();
+    let span = |(file, range): Site| SourceSpan {
+        file: numbers[&file.id(db)],
+        start: range.start,
+        end: range.end,
+    };
+    let unit = DesignUnit {
+        unit,
+        spans: placed.spans.into_iter().map(span).collect(),
+        explanations: placed
+            .explanations
             .into_iter()
-            .map(|(path, library, id)| File { id, path, library })
-            .collect()
-    }
+            .map(|(reason, code, message, at)| Explanation {
+                reason,
+                code,
+                message,
+                span: span(at),
+            })
+            .collect(),
+        children: Vec::new(),
+    };
+    (files, unit)
 }
 
 /// Find the places of a unit, and the diagnostic that explains each thing
 /// it does not know: the error of an earlier stage, or a warning of this
 /// one, which joins `diagnostics`.
 fn place(
-    db: &dyn Db,
-    files: &mut Files<'_>,
+    files: &Files<'_>,
     lowered: &Lowered,
     diagnostics: &mut Vec<(Arc<str>, Diagnostic)>,
-) -> Placed {
+) -> Result<Placed, Broken> {
+    let db = files.db;
     let unit = &lowered.unit;
-    let start = |u: UnitSource| -> Site { (u.file.id(db), 0..0) };
-    let spans: Vec<Site> = lowered
+    let spans = lowered
         .places
         .iter()
-        .map(|p| match p {
-            Place::Unit(u) => unit_name(db, *u).map_or(start(*u), |r| (u.file.id(db), r)),
-            Place::Decl(k) => crate::resolve::decl_span(db, k)
-                .map_or(start(k.arena.unit()), |s| (s.source, s.range)),
-        })
-        .collect();
-    let mut explanations = Vec::with_capacity(unit.unknowns.len());
-    for u in &unit.unknowns {
-        let at = spans[u.span.index()].clone();
-        let earlier = match (u.reason, &lowered.places[u.span.index()]) {
-            (Reason::Error, Place::Decl(k)) => error_within(db, k, diagnostics),
-            _ => None,
-        };
-        explanations.push(earlier.unwrap_or_else(|| {
-            let mut d = Diagnostic::error(
-                code::UNKNOWN,
-                crate::Span {
-                    source: at.0,
-                    range: at.1.clone(),
-                },
-                format!(
-                    "{} (in {}.{}({}))",
-                    u.message, unit.library, unit.entity, unit.architecture
+        .map(|p| {
+            let (file, range) = match p {
+                Place::Unit(u) => (u.file, unit_name(db, *u)),
+                Place::Decl(k) => (
+                    k.arena.unit().file,
+                    crate::resolve::decl_span(db, k).map(|s| s.range),
                 ),
-            );
-            d.severity = Severity::Warning;
-            let entry = (d.code, d.message.clone(), at);
-            diagnostics.push((files.path(entry.2.0), d));
-            entry
-        }));
+            };
+            match range {
+                Some(r) => Ok((file, r)),
+                None => Err(Broken(format!("{p:?} has no place"))),
+            }
+        })
+        .collect::<Result<Vec<Site>, Broken>>()?;
+    let mut explanations = Vec::with_capacity(unit.unknowns.len());
+    let mut warnings = Vec::new();
+    let causes = Causes::new(files, diagnostics);
+    for (u, gap) in unit.unknowns.iter().zip(&lowered.gaps) {
+        if let Some((file, d)) = causes.of(gap) {
+            let at = (file, d.span.range.clone());
+            explanations.push((Reason::Error, d.code, d.message.clone(), at));
+            continue;
+        }
+        let (reason, why) = match gap {
+            Gap::Open => (
+                Reason::Unconstrained,
+                "is open, and no actual gives it (LRM 5.3.2.2, 14.2)".to_owned(),
+            ),
+            Gap::Unsupported(why) => (Reason::Unsupported, (*why).to_owned()),
+            Gap::Stopped { stop, .. } => {
+                let word = match stop {
+                    Stop::Failed => "failed",
+                    Stop::NotStatic(why) => why.word(),
+                };
+                (Reason::Unsupported, format!("is not evaluated ({word})"))
+            }
+        };
+        let at = spans[u.span.index()].clone();
+        let span = crate::Span {
+            source: at.0.id(db),
+            range: at.1.clone(),
+        };
+        let message = format!(
+            "{} {why} (in {}.{}({}))",
+            u.what, unit.library, unit.entity, unit.architecture
+        );
+        let mut d = Diagnostic::error(code::UNKNOWN, span, message.clone());
+        d.severity = Severity::Warning;
+        warnings.push((at.0.path(db), d));
+        explanations.push((reason, code::UNKNOWN, message, at));
     }
-    Placed {
+    diagnostics.extend(warnings);
+    Ok(Placed {
         spans,
         explanations,
-    }
+    })
 }
 
 /// The defining name of a design unit.
 fn unit_name(db: &dyn Db, unit: UnitSource) -> Option<Bytes<usize>> {
-    let node = crate::index::ast_id_map(db, unit.file)
-        .ptr(unit.ast)?
-        .to_node(&crate::db::parse(db, unit.file).tree)?;
-    let name = crate::syntax::ast::LibraryUnit::cast(node)?.name()?;
+    let name = crate::syntax::ast::LibraryUnit::cast(unit_node(db, unit)?)?.name()?;
     Some(name.text_range())
 }
 
-/// The error reported within the declaration of `key`. One declaration can
-/// declare several names, and an error that names this one comes first.
-fn error_within(
-    db: &dyn Db,
-    key: &DeclKey,
-    diagnostics: &[(Arc<str>, Diagnostic)],
-) -> Option<(&'static str, String, Site)> {
-    let unit = key.arena.unit();
-    let (file, ast, body) = crate::infer::split(key.arena);
-    let table = crate::resolve::table_query(db, file, ast, body);
-    let Src::Ast(node) = crate::hir::item_tree(db, unit).decl(table.find(key)?).src else {
-        return None;
-    };
-    let range = crate::index::ast_id_map(db, file).ptr(node)?.range.clone();
-    let id = file.id(db);
-    let mut within = diagnostics.iter().map(|(_, d)| d).filter(|d| {
-        d.severity == Severity::Error
-            && d.span.source == id
-            && range.start <= d.span.range.start
-            && d.span.range.end <= range.end
-    });
-    let names = |d: &&Diagnostic| d.message.split_whitespace().any(|w| w == key.name.as_str());
-    let found = within.clone().find(names).or_else(|| within.next())?;
-    Some((
-        found.code,
-        found.message.clone(),
-        (found.span.source, found.span.range.clone()),
-    ))
+fn unit_node(db: &dyn Db, unit: UnitSource) -> Option<crate::syntax::SyntaxNode> {
+    crate::index::ast_id_map(db, unit.file)
+        .ptr(unit.ast)?
+        .to_node(&crate::db::parse(db, unit.file).tree)
 }

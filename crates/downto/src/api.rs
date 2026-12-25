@@ -861,8 +861,11 @@ impl Session {
     /// that none of them explains. An error is a usage error.
     ///
     /// Two calls give equal designs unless an edit between them changed the
-    /// design or the places it names, and a unit that did not change is the
-    /// same [`Arc`].
+    /// design or the places it names. After an edit that only moves text, a
+    /// unit is the same [`Arc`] as before. After any other edit an equal
+    /// unit can be another `Arc`, because lowering is repeated when anything
+    /// in the elaborated header changed, such as a value the unit does not
+    /// name: compare units, not pointers.
     pub fn design(&self, req: &ElabRequest) -> Result<DesignReport, String> {
         crate::design::report(&self.db, self.project, req)
     }

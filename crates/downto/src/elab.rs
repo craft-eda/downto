@@ -294,10 +294,15 @@ pub struct ElabReport {
     pub(crate) root: Option<RootUnit>,
 }
 
+/// The subtypes of the ports of a root that leave an index range open (LRM
+/// 5.3.2.2): no actual gives it, and the header has no subtype for them.
+pub(crate) type OpenPorts = Arc<[(crate::resolve::DeclKey, crate::eval::Sub)]>;
+
 /// The root design entity of an elaborated hierarchy.
 #[derive(Debug, Clone)]
 pub(crate) struct RootUnit {
     pub header: Header,
+    pub open: OpenPorts,
     /// The configuration declaration that is the root, if one is.
     pub configuration: Option<Name>,
 }

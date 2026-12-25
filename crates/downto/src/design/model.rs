@@ -10,7 +10,10 @@
 //! A unit holds no byte offset: each entry names a [`SpanId`], and
 //! [`DesignUnit::spans`] gives the places in the current texts. An edit that
 //! only moves text leaves the [`Unit`] itself equal, and shared, so a
-//! consumer can keep what it derived from one.
+//! consumer can keep what it derived from one. A unit names the units it
+//! instantiates only by [`ChildId`], so two units that differ in their
+//! bindings alone can have equal `Unit`s: a consumer keys what depends on the
+//! instantiated units by [`DesignUnit::children`] too.
 //!
 //! What the tool does not know is an entry of [`Unit::unknowns`], named by a
 //! [`Known::Unknown`] exactly where the information is missing, and what a
@@ -19,8 +22,6 @@
 //! purpose: a consumer that matches them learns of a new form when it
 //! compiles.
 use crate::base::{FileId, Name};
-pub use crate::eval::value::Real;
-pub use crate::hir::{BinaryOp, Direction, Mode, UnaryOp};
 use std::sync::Arc;
 
 macro_rules! ids {
@@ -47,6 +48,8 @@ ids! {
     SpanId,
     /// Something not known, in [`Unit::unknowns`].
     UnknownId,
+    /// A declaration, in [`Unit::declarations`].
+    DeclarationId,
     /// A subtype, in [`Unit::types`].
     TypeId,
     /// An object, in [`Unit::objects`].
@@ -55,6 +58,10 @@ ids! {
     GlobalId,
     /// A block, in [`Unit::regions`].
     RegionId,
+    /// An instance, in [`Unit::instances`].
+    InstanceId,
+    /// A process, in [`Unit::processes`].
+    ProcessId,
     /// An expression, in [`Unit::exprs`].
     ExprId,
     /// A statement, in [`Unit::stmts`].
@@ -103,7 +110,7 @@ pub struct DesignUnit {
     pub spans: Vec<SourceSpan>,
     /// The diagnostic that explains each entry of [`Unit::unknowns`].
     pub explanations: Vec<Explanation>,
-    /// The unit of each [`ChildId`].
+    /// The unit of each [`ChildId`]. It is not part of the [`Unit`].
     pub children: Vec<UnitId>,
 }
 
@@ -118,6 +125,7 @@ impl DesignUnit {
 /// design comes with lists the same diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Explanation {
+    pub reason: Reason,
     pub code: &'static str,
     pub message: String,
     pub span: SourceSpan,
@@ -134,6 +142,10 @@ pub struct Unit {
     pub architecture: Name,
     pub entity_span: SpanId,
     pub architecture_span: SpanId,
+    /// The declarations outside the unit's own tables that it names: of
+    /// types, subtypes, subprograms, packages and components. Two entries
+    /// are two declarations.
+    pub declarations: Vec<Declaration>,
     /// The subtypes of the unit, each after the subtypes it is made of.
     pub types: Vec<Type>,
     pub unknowns: Vec<Unknown>,
@@ -141,7 +153,8 @@ pub struct Unit {
     pub generics: Vec<Generic>,
     /// The ports in the order of the port clause.
     pub ports: Vec<Port>,
-    /// The ports, then the declared objects in the order of elaboration.
+    /// The generic constants, the ports, then the declared objects in the
+    /// order of elaboration.
     pub objects: Vec<Object>,
     /// The objects of packages and of other units that expressions name.
     pub globals: Vec<Global>,
@@ -158,7 +171,8 @@ pub struct Unit {
     /// The statements, each after the statements within it. Each has one
     /// user.
     pub stmts: Vec<Stmt>,
-    /// The user-defined attributes of the unit's named entities.
+    /// The user-defined attributes of what the unit declares, and of the
+    /// declarations it names.
     pub attributes: Vec<Attribute>,
     /// What this version of the tool leaves out of the unit, whether or not
     /// the design entity has any. A unit is complete when this is empty.
@@ -219,7 +233,7 @@ impl Part {
     }
 }
 
-/// Something the tool knows, or the reason it does not.
+/// Something the tool knows, or the entry that says what is not known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Known<T> {
     Known(T),
@@ -236,19 +250,18 @@ impl<T> Known<T> {
     }
 }
 
-/// Something not known. [`DesignUnit::explanations`] holds the diagnostic.
+/// Something not known. [`DesignUnit::explanations`] says why.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Unknown {
-    pub reason: Reason,
-    /// What is not known and why, in words.
-    pub message: String,
+    /// What is not known, in words, such as `the subtype of port d`.
+    pub what: String,
     pub span: SpanId,
 }
 
 /// The class of reasons something is not known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reason {
-    /// An error in the design.
+    /// An error in the design, which the explanation is.
     Error,
     /// A port of the root whose subtype leaves an index range open, which
     /// an actual would give (LRM 5.3.2.2).
@@ -268,18 +281,60 @@ impl Reason {
     }
 }
 
+/// A declaration a unit names. It is identified by the way to it from its
+/// library, through the package instances it is seen through: the
+/// declarations of two instances of one package are distinct (LRM 4.9, 6.2).
+/// Library and path are equal in two units, or two designs, exactly when
+/// the declaration is the same.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Declaration {
+    pub library: Name,
+    /// From the design unit to the declaration itself.
+    pub path: Vec<Segment>,
+    /// For a declaration of a package instance, the declaration of the
+    /// uninstantiated package it stands for.
+    pub uninstantiated: Option<DeclarationId>,
+    pub span: SpanId,
+}
+
+/// One step of the path of a declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Segment {
+    /// A design unit, or a declaration or label in the region before it.
+    Name {
+        name: Name,
+        /// Which of the declarations of the name in the region it is, from
+        /// 0: overloaded declarations share a name (LRM 4.5, 12.3).
+        ordinal: u32,
+    },
+    /// An architecture of the entity before it.
+    Architecture(Name),
+    /// The body of the package before it.
+    Body,
+    /// A process, block or loop without a label, by its position among
+    /// those in the region before it, from 0.
+    Unlabelled(u32),
+}
+
 /// A subtype with its evaluated constraints (LRM 5, 6.3). Entries that are
 /// equal are one entry.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Type {
-    /// The declaration of the base type as an expanded name, such as
-    /// `ieee.numeric_std.unresolved_unsigned`. Two types are the same type
-    /// when their declarations are (LRM 6.2).
-    pub base: Arc<str>,
-    /// The simple name of the subtype the type mark denotes; none for a
-    /// subtype whose constraint is written where it is used.
-    pub mark: Option<Name>,
+    pub base: BaseType,
+    /// The type or subtype declaration the type mark denotes; none for a
+    /// subtype whose constraint is written where it is used, or comes from
+    /// a value or an actual.
+    pub mark: Option<DeclarationId>,
     pub kind: TypeKind,
+}
+
+/// The base type of a subtype (LRM 5.1). Two types are the same type when
+/// their declarations are (LRM 6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BaseType {
+    Declared(DeclarationId),
+    UniversalInteger,
+    UniversalReal,
 }
 
 /// The class of a subtype.
@@ -289,18 +344,18 @@ pub enum TypeKind {
     /// range of position numbers. The encoding is the consumer's choice.
     Enumeration {
         literals: Vec<Name>,
-        range: Range,
+        range: Bounds,
     },
     Integer {
-        range: Range,
+        range: Bounds,
     },
     /// A physical type (LRM 5.2.4): its values count the primary unit.
     Physical {
         units: Vec<PhysicalUnit>,
-        range: Range,
+        range: Bounds,
     },
     Floating {
-        range: RealRange,
+        range: Bounds<Real>,
     },
     /// An array (LRM 5.3.2), one entry of `indexes` per dimension.
     Array {
@@ -321,20 +376,61 @@ pub enum TypeKind {
     Protected,
 }
 
-/// A range of integers or position numbers.
+/// The direction of a range (LRM 5.2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Range {
-    pub left: i64,
-    pub direction: Direction,
-    pub right: i64,
+pub enum Direction {
+    To,
+    Downto,
 }
 
-/// A range of floating-point values.
+/// A range of integers or position numbers, or of floating-point values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RealRange {
-    pub left: Real,
+pub struct Range<T = i64> {
+    pub left: T,
     pub direction: Direction,
-    pub right: Real,
+    pub right: T,
+}
+
+/// A range with a bound that is not known before the design runs, such as
+/// one that reads a parameter or a signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DynamicRange {
+    Bounds {
+        left: ExprId,
+        direction: Direction,
+        right: ExprId,
+    },
+    /// The attribute RANGE of an array, or REVERSE_RANGE (LRM 16.2).
+    Attribute {
+        prefix: ExprId,
+        /// The dimension, from 0.
+        dimension: u32,
+        reverse: bool,
+    },
+}
+
+/// The range of a scalar subtype, slice or loop. The expressions of a
+/// dynamic range are evaluated where the declaration, name or statement it
+/// belongs to is elaborated or evaluated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Bounds<T = i64> {
+    Static(Range<T>),
+    Dynamic(DynamicRange),
+}
+
+/// A floating-point value, IEEE 754 binary64 (LRM 5.2.5.1), compared by its
+/// bits. There is one zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Real(u64);
+
+impl Real {
+    pub fn new(value: f64) -> Self {
+        Self(if value == 0.0 { 0 } else { value.to_bits() })
+    }
+
+    pub fn get(self) -> f64 {
+        f64::from_bits(self.0)
+    }
 }
 
 /// A unit of a physical type, the primary unit first.
@@ -350,8 +446,19 @@ pub struct PhysicalUnit {
 pub struct Index {
     /// The index subtype.
     pub ty: TypeId,
-    /// The index range.
-    pub range: Known<Range>,
+    pub range: IndexRange,
+}
+
+/// An index range (LRM 5.3.2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IndexRange {
+    Static(Range),
+    Dynamic(DynamicRange),
+    /// Undefined in the subtype, as in the designated subtype of an access
+    /// to an unconstrained array, whose objects each have their own. The
+    /// subtype of an object is never open.
+    Open,
+    Unknown(UnknownId),
 }
 
 /// An element of a record type, in the order of declaration.
@@ -371,6 +478,9 @@ pub enum Value {
     Array(ArrayValue),
     /// The values of the elements in the order of the record type.
     Record(Vec<Value>),
+    /// The access value that designates no object (LRM 5.4.1). No other
+    /// access value outlives the evaluation that made it.
+    Null,
 }
 
 /// An array value.
@@ -390,8 +500,8 @@ pub enum Elements {
     /// Integers, and position numbers of any other type.
     Integers(Vec<i64>),
     Reals(Vec<Real>),
-    /// Arrays and records.
-    Composites(Vec<Value>),
+    /// Values of any other element type.
+    Values(Vec<Value>),
 }
 
 /// How a signal, or each part of it, gets one value from several sources
@@ -400,8 +510,8 @@ pub enum Elements {
 pub enum Resolution {
     /// Not resolved: it has at most one source.
     Unresolved,
-    /// Resolved as a whole by the function with this expanded name.
-    Function(Arc<str>),
+    /// Resolved as a whole by this function.
+    Function(DeclarationId),
     /// An array whose elements resolve so.
     Elements(Box<Resolution>),
     /// A record whose elements resolve so, in order.
@@ -409,7 +519,8 @@ pub enum Resolution {
     Unknown(UnknownId),
 }
 
-/// A generic of the design entity (LRM 6.5.6.2).
+/// A generic of the design entity, of a block statement or of a component
+/// (LRM 6.5.6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Generic {
     pub name: Name,
@@ -420,26 +531,32 @@ pub struct Generic {
 /// What a generic is, with what its actual or default gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GenericKind {
-    Constant {
-        ty: Known<TypeId>,
-        value: Known<Value>,
-    },
+    /// A generic constant: the object that has its subtype and value.
+    Constant(ObjectId),
     /// A generic type and the subtype of its actual.
-    Type { ty: Known<TypeId> },
+    Type(Known<TypeId>),
     /// A generic subprogram and the subprogram it denotes.
-    Subprogram { denotes: Known<Arc<str>> },
+    Subprogram(Callee),
     /// A generic package and the package instance it denotes.
-    Package { denotes: Known<Arc<str>> },
+    Package(Known<DeclarationId>),
 }
 
-/// A port of the design entity (LRM 6.5.6.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The mode of a port or parameter (LRM 6.5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mode {
+    In,
+    Out,
+    Inout,
+    Buffer,
+    Linkage,
+}
+
+/// A port of the design entity or of a block statement (LRM 6.5.6.3). The
+/// value of its default expression is the initial value of its object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Port {
     pub object: ObjectId,
     pub mode: Mode,
-    /// The value of the default expression (LRM 14.3.5); none without one,
-    /// and none for every port while [`Part::PortDefaults`] is pending.
-    pub default: Option<Known<Value>>,
 }
 
 /// An object of the unit (LRM 6.4).
@@ -450,36 +567,52 @@ pub struct Object {
     pub ty: Known<TypeId>,
     /// The value of a constant, or the initial or default value a
     /// declaration gives explicitly. None where the implicit initial value
-    /// applies (LRM 6.4.2.3, 6.4.2.4), and for a port, whose default is in
-    /// [`Port::default`].
-    pub value: Option<Known<Value>>,
-    /// The block that declares it.
+    /// applies (LRM 6.4.2.3, 6.4.2.4), and for every port while
+    /// [`Part::PortDefaults`] is pending.
+    pub init: Option<Init>,
+    /// The block that declares it, or that holds the process or subprogram
+    /// that does.
     pub region: RegionId,
     pub span: SpanId,
+}
+
+/// The initial value of an object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Init {
+    /// Evaluated once, by elaboration.
+    Value(Known<Value>),
+    /// Evaluated each time the declaration is elaborated: at each call, in
+    /// the order of the declarations (LRM 14.6).
+    Expr(ExprId),
 }
 
 /// The class of an object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObjectKind {
-    /// A port of the design entity: a signal.
-    Port {
-        resolution: Resolution,
-    },
+    /// A port: a signal.
+    Port { resolution: Resolution },
     /// A signal, with the kind of a guarded one (LRM 6.4.2.3).
     Signal {
         resolution: Resolution,
         guarded: Option<SignalKind>,
     },
+    /// A constant, a generic constant or a generate parameter.
     Constant,
     /// A variable of a process or subprogram, or a shared one.
-    Variable {
-        shared: bool,
-    },
-    File,
+    Variable { shared: bool },
+    /// A file with what its declaration opens it with (LRM 6.4.2.5).
+    File { open: Option<FileOpen> },
     /// The parameter of a loop, which has a value only while it runs.
     LoopParameter,
     /// A formal parameter of a subprogram.
     Parameter,
+}
+
+/// The file open information of a file declaration (LRM 6.4.2.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileOpen {
+    pub logical_name: ExprId,
+    pub kind: Option<ExprId>,
 }
 
 /// The kind of a guarded signal.
@@ -489,20 +622,26 @@ pub enum SignalKind {
     Bus,
 }
 
-/// An object declared outside the unit.
+/// An object declared outside the unit, once however often it is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Global {
-    pub kind: GlobalKind,
+    pub origin: GlobalOrigin,
+    pub kind: ObjectKind,
     pub ty: Known<TypeId>,
+    /// As for an [`Object`].
+    pub init: Option<Init>,
+    /// The declaration of the object, or the external name.
+    pub span: SpanId,
 }
 
 /// Where an object outside the unit is declared.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GlobalKind {
-    /// A signal or shared variable of a package, by its expanded name.
-    Package(Arc<str>),
-    /// The object an external name denotes, by its path from the root (LRM
-    /// 8.7).
+pub enum GlobalOrigin {
+    /// In a package.
+    Package(DeclarationId),
+    /// Where an external name says (LRM 8.7): the labels from the root of
+    /// the design to the object, with the values of generate parameters, as
+    /// the attribute PATH_NAME spells them.
     External(Known<Arc<str>>),
 }
 
@@ -522,11 +661,13 @@ pub struct Region {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegionKind {
     DesignEntity,
-    /// A block statement with its guard condition. Its generics are
-    /// constants of the region, its ports signals of it.
+    /// A block statement with its guard condition and header.
     Block {
         guard: Option<ExprId>,
-        ports: Vec<Connection>,
+        generics: Vec<Generic>,
+        ports: Vec<Port>,
+        /// The port map, by position in `ports`.
+        connections: Vec<Connection>,
     },
     /// The block of one value of the parameter of a for generate statement.
     ForGenerate {
@@ -546,7 +687,9 @@ pub struct Instance {
     pub label: Name,
     pub region: RegionId,
     pub binding: Binding,
-    pub ports: Vec<Connection>,
+    /// The associations of the ports of the unit, or of the component of a
+    /// black box.
+    pub connections: Vec<Connection>,
     pub span: SpanId,
 }
 
@@ -556,19 +699,28 @@ pub enum Binding {
     /// A design entity, instantiated directly or bound to a component.
     Unit {
         unit: ChildId,
-        component: Option<Name>,
+        component: Option<DeclarationId>,
         /// The configuration declaration it is bound through.
-        configuration: Option<Name>,
+        configuration: Option<DeclarationId>,
     },
     /// A component bound to no design entity (LRM 7.3.3, 14.5.4): a black
     /// box with the generics and ports of the component declaration.
     BlackBox {
-        component: Name,
-        generics: Vec<Generic>,
+        component: DeclarationId,
+        generics: Vec<BlackBoxGeneric>,
         ports: Vec<BlackBoxPort>,
     },
     /// An instance that is not elaborated.
     Unknown(UnknownId),
+}
+
+/// A generic constant of a component bound to no design entity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlackBoxGeneric {
+    pub name: Name,
+    pub ty: Known<TypeId>,
+    pub value: Known<Value>,
+    pub span: SpanId,
 }
 
 /// A port of a component bound to no design entity.
@@ -577,19 +729,26 @@ pub struct BlackBoxPort {
     pub name: Name,
     pub mode: Mode,
     pub ty: Known<TypeId>,
+    /// The value of the default expression.
+    pub default: Option<Known<Value>>,
     pub span: SpanId,
 }
 
-/// One association of a port map (LRM 6.5.7).
+/// One association of a port map (LRM 6.5.7), from the port of the bound
+/// entity to the actual of the instance: the port map of the binding and
+/// that of the instance, one after the other, are one connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connection {
     /// The port, by its position in the port clause.
     pub port: u32,
     /// The part of the port, outermost first; empty for the whole port.
     pub part: Vec<Selector>,
-    /// The conversion a formal part applies to the port's value (6.5.7.1).
-    pub conversion: Option<Conversion>,
-    /// The actual; none for an open or unassociated port.
+    /// The conversions of the formal parts, applied to the value of the
+    /// port in this order on its way to the actual (LRM 6.5.7.1).
+    pub conversions: Vec<Conversion>,
+    /// The actual, with the conversions of the actual parts around it; none
+    /// for an open or unassociated port, which has its default. Where a
+    /// port of the component is open and has a default, that value.
     pub actual: Option<ExprId>,
 }
 
@@ -603,12 +762,12 @@ pub enum Selector {
     Field(u32),
 }
 
-/// A conversion in an association.
+/// A conversion in the formal part of an association.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Conversion {
     /// A type conversion to this subtype (LRM 9.3.6).
     Type(TypeId),
-    /// A conversion function.
+    /// A conversion function, called with the one value.
     Function(Callee),
 }
 
@@ -616,8 +775,8 @@ pub enum Conversion {
 /// equivalent process (LRM 11.3 to 11.6, 14.5.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
-    /// The label, or the implicit label `_pN`.
-    pub label: Name,
+    /// The label, or none where the source gives none.
+    pub label: Option<Name>,
     pub region: RegionId,
     /// The statement as written.
     pub origin: ProcessOrigin,
@@ -700,10 +859,11 @@ pub enum StmtKind {
         target: ExprId,
         value: ExprId,
     },
+    /// A procedure call.
     Call(Call),
     If {
-        /// The condition and statements of each branch in order.
-        branches: Vec<(ExprId, Vec<StmtId>)>,
+        /// The branches with a condition, in order.
+        branches: Vec<Branch>,
         otherwise: Vec<StmtId>,
     },
     Case {
@@ -747,6 +907,13 @@ pub struct WaveformElement {
     pub after: Option<ExprId>,
 }
 
+/// A branch of an if statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    pub condition: ExprId,
+    pub body: Vec<StmtId>,
+}
+
 /// An alternative of a case statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Alternative {
@@ -764,6 +931,8 @@ pub enum Choice {
     Others,
     /// The one choice of an aggregate that is not static (LRM 9.3.3.3).
     Expr(ExprId),
+    /// That choice where it is a range.
+    Dynamic(DynamicRange),
 }
 
 /// How often a loop runs (LRM 10.10).
@@ -774,19 +943,7 @@ pub enum Scheme {
     For { parameter: ObjectId, range: Bounds },
 }
 
-/// A discrete range whose bounds need not be static.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bounds {
-    Static(Range),
-    Dynamic {
-        left: ExprId,
-        direction: Direction,
-        right: ExprId,
-    },
-}
-
-/// An expression with its subtype. An expression whose value is known at
-/// elaboration is a [`ExprKind::Value`].
+/// An expression with its subtype.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expr {
     pub ty: Known<TypeId>,
@@ -794,7 +951,10 @@ pub struct Expr {
     pub span: SpanId,
 }
 
-/// An expression by form (LRM 8, 9).
+/// An expression by form (LRM 8, 9). An expression whose value elaboration
+/// knows is a [`ExprKind::Value`], except the name of a whole composite
+/// constant: that stays [`ExprKind::Object`] or [`ExprKind::Global`],
+/// whose entry has the value once, however often it is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExprKind {
     Value(Value),
@@ -816,21 +976,17 @@ pub enum ExprKind {
     },
     /// The object an access value designates.
     Dereference(ExprId),
-    /// A predefined attribute of a signal or other name that has no value
-    /// at elaboration, such as `event` (LRM 16.2).
+    /// A predefined attribute that has no value at elaboration, such as
+    /// `event` (LRM 16.2).
     Attribute {
         prefix: ExprId,
         attribute: Name,
         argument: Option<ExprId>,
     },
-    /// A predefined operation or one of an IEEE package.
-    Operation {
-        operation: Operation,
-        operands: Vec<ExprId>,
-    },
+    /// An operator or a function call.
     Call(Call),
     /// An aggregate (LRM 9.3.3).
-    Aggregate(Vec<(Vec<Choice>, ExprId)>),
+    Aggregate(Vec<Association>),
     /// A type conversion, or an implicit subtype conversion, to the type of
     /// the expression (LRM 9.3.6).
     Convert(ExprId),
@@ -841,60 +997,138 @@ pub enum ExprKind {
     Unknown(UnknownId),
 }
 
-/// Which operation an operator or call denotes, decided by the declaration
-/// overload resolution chose and never by its name alone. A user's
-/// declaration is a [`Call`], whatever its name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Operation {
-    /// A predefined operator of the types of its operands (LRM 9.2).
-    Unary(UnaryOp),
-    /// A predefined operator of the types of its operands (LRM 9.2).
-    Binary(BinaryOp),
-    /// Another predefined function, such as `minimum` (LRM 5.2.6, 5.3.2.4).
-    Predefined(Name),
-    /// A function the bundled IEEE package declares (LRM 16.7, 16.8).
-    Package {
-        /// The package's simple name, such as `numeric_std`.
-        package: Name,
-        /// The function, such as `"+"` or `shift_left`.
-        function: Name,
-        /// The base types of its parameters and of its result as the
-        /// package declares them, which tell overloads apart.
-        parameters: Vec<Arc<str>>,
-        result: Arc<str>,
-    },
+/// An element association of an aggregate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Association {
+    pub choices: Vec<Choice>,
+    pub value: ExprId,
 }
 
-/// A call of a subprogram that is no [`Operation`].
+/// A call of a subprogram, or an operation applied to its operands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
     pub callee: Callee,
+    /// The protected object whose method is called (LRM 5.6.2); none for
+    /// any other subprogram, and for a call from another method of the same
+    /// object.
+    pub object: Option<ExprId>,
     /// The actual of each parameter in the order of declaration, defaults
     /// included; none for `open` where no default applies.
     pub arguments: Vec<Option<ExprId>>,
 }
 
-/// The subprogram a call names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// What a call calls.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Callee {
     Subprogram(SubprogramId),
+    /// An operation the consumer implements: its body is not given.
+    Operation(Operation),
     Unknown(UnknownId),
 }
 
-/// A subprogram for one call shape: its body with the subtypes of its
-/// parameters, in particular their index ranges, taken from the call (LRM
-/// 4.2.2, 5.3.2.2).
+/// An operation known by its identity, decided by the declaration overload
+/// resolution chose and never by its name alone. A user's declaration is a
+/// [`Callee::Subprogram`], whatever its name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Operation {
+    /// A predefined operator of the type of its operand (LRM 9.2).
+    Unary(UnaryOp),
+    /// A predefined operator of the types of its operands (LRM 9.2).
+    Binary(BinaryOp),
+    /// Another predefined function or procedure, such as `minimum` (LRM
+    /// 5.2.6, 5.3.2.4), `deallocate` (LRM 5.4.3) or `file_open` (LRM 5.5.2).
+    Predefined(Name),
+    /// A subprogram of a bundled IEEE package (LRM 16.7, 16.8).
+    Package {
+        declaration: DeclarationId,
+        /// The type marks of its parameters and of the result, none for a
+        /// procedure, as the package declares them: they tell overloads
+        /// apart.
+        parameters: Vec<DeclarationId>,
+        result: Option<DeclarationId>,
+    },
+}
+
+/// A predefined unary operator (LRM 9.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnaryOp {
+    /// `??`
+    Condition,
+    Plus,
+    Minus,
+    Abs,
+    Not,
+    And,
+    Or,
+    Nand,
+    Nor,
+    Xor,
+    Xnor,
+}
+
+/// A predefined binary operator (LRM 9.2). `Match...` are the matching
+/// relations, such as `?=`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BinaryOp {
+    And,
+    Or,
+    Nand,
+    Nor,
+    Xor,
+    Xnor,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    MatchEq,
+    MatchNe,
+    MatchLt,
+    MatchLe,
+    MatchGt,
+    MatchGe,
+    Sll,
+    Srl,
+    Sla,
+    Sra,
+    Rol,
+    Ror,
+    Add,
+    Sub,
+    Concat,
+    Mul,
+    Div,
+    Mod,
+    Rem,
+    Pow,
+}
+
+/// A subprogram for one call shape (DS-10): its body with the subtypes its
+/// parameters take from the call, and the values of the arguments a subtype
+/// or loop range in it depends on (LRM 4.2.2, 5.3.2.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subprogram {
-    /// The declaration as an expanded name.
-    pub name: Arc<str>,
+    pub declaration: DeclarationId,
+    /// Where it is declared, when that is within the unit: what it reads
+    /// and assigns besides its parameters belongs to that place, so a
+    /// subprogram declared in two blocks is two subprograms. None for one
+    /// of a package.
+    pub within: Option<Scope>,
     pub kind: SubprogramKind,
     pub parameters: Vec<Parameter>,
     /// The objects its declarative part declares.
     pub locals: Vec<ObjectId>,
-    /// The statements; unknown for a foreign subprogram (LRM 20.1).
-    pub body: Known<Vec<StmtId>>,
+    pub body: Body,
     pub span: SpanId,
+}
+
+/// A place in the unit that declares a subprogram.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    Region(RegionId),
+    Process(ProcessId),
+    Subprogram(SubprogramId),
 }
 
 /// Whether a subprogram is a function or a procedure.
@@ -904,12 +1138,25 @@ pub enum SubprogramKind {
     Procedure,
 }
 
+/// What a subprogram does when it is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    Statements(Vec<StmtId>),
+    /// Implemented outside VHDL: the value of its attribute FOREIGN (LRM
+    /// 20.1).
+    Foreign(Arc<str>),
+    Unknown(UnknownId),
+}
+
 /// A formal parameter (LRM 4.2.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parameter {
     pub object: ObjectId,
     pub class: ParameterClass,
-    pub mode: Mode,
+    /// None for a file, which has no mode (LRM 4.2.2.1).
+    pub mode: Option<Mode>,
+    /// The value of the argument, where it is part of the call shape.
+    pub value: Option<Value>,
 }
 
 /// The class of a formal parameter.
@@ -921,11 +1168,12 @@ pub enum ParameterClass {
     File,
 }
 
-/// A user-defined attribute a specification gives an entity of the unit
-/// (LRM 7.2).
+/// A user-defined attribute of something the unit declares or names (LRM
+/// 7.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attribute {
-    pub name: Name,
+    /// The attribute declaration.
+    pub declaration: DeclarationId,
     pub of: Attributed,
     pub ty: Known<TypeId>,
     pub value: Known<Value>,
@@ -933,19 +1181,17 @@ pub struct Attribute {
 }
 
 /// What an attribute belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attributed {
     Entity,
     Architecture,
     Object(ObjectId),
-    /// An instance, by its position in [`Unit::instances`].
-    Instance(u32),
-    /// A process, by its position in [`Unit::processes`].
-    Process(u32),
+    Instance(InstanceId),
+    Process(ProcessId),
     Region(RegionId),
-    Subprogram(SubprogramId),
-    /// A type, by the expanded name of its declaration.
-    Type(Arc<str>),
-    /// An enumeration literal, by its type and position number.
-    Literal(Arc<str>, i64),
+    /// A labelled sequential statement.
+    Statement(StmtId),
+    /// Any other declaration the unit names, such as a type or component of
+    /// a package, an enumeration literal or a subprogram.
+    Declaration(DeclarationId),
 }
