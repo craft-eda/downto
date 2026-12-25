@@ -2,8 +2,9 @@
 //! name, a call or an attribute name is a name itself (LRM 8.1), so
 //! `c(1 to 6)(1 to 6)...`, `p.nxt.all.nxt...` and `s'delayed'delayed...` are
 //! trees as deep as they have links, written without parentheses. As
-//! [`super::chain`] does for operators, the passes of typing walk the prefixes of such a tree with a stack of their own, so
-//! that a chain of any length is typed with the stack of one link, in work
+//! [`super::chain`] does for operators, the passes of typing walk the
+//! prefixes of such a tree with a stack of their own, so that a chain of any
+//! length is typed with the stack of one link, in work
 //! linear in its links:
 //!
 //! - the candidate types, the unknown operands and the sums of
@@ -277,9 +278,9 @@ impl Engine<'_> {
     }
 
     /// Type the indexed name, slice, call, conversion, selected name or
-    /// attribute name `e` in a context requiring `want`, inside a complete context: each link
-    /// of a chain as [`Engine::check`] types it, with a stack of the links
-    /// that wait for their prefixes.
+    /// attribute name `e` in a context requiring `want`, inside a complete
+    /// context: each link of a chain as [`Engine::check`] types it, with a
+    /// stack of the links that wait for their prefixes.
     pub(super) fn link_check(&mut self, e: ExprId, want: &Want) -> Option<Ty> {
         let (prefix, w, rest) = match self.open(e, want) {
             Step::Done(t) => return t,
