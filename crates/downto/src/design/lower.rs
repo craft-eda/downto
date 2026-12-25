@@ -1374,11 +1374,15 @@ impl<'a> Build<'a> {
     fn path(&mut self, k: &DeclKey) -> R<(Name, Vec<Segment>)> {
         let ((library, mut path), from) = match (&k.instance, k.arena) {
             (Some(i), _) => {
-                let outer = match &i.container {
+                let mut outer = match &i.container {
                     Container::Unit(u) => self.unit_path(*u)?,
                     Container::Decl(c) => self.path(c)?,
                 };
-                (outer, i.depth as usize)
+                let from = i.depth as usize;
+                if self.in_body(k, from) {
+                    outer.1.push(Segment::Body);
+                }
+                (outer, from)
             }
             (None, Arena::Unit(u)) => (self.unit_path(u)?, 0),
             // No slice yet names a declaration of a process or subprogram.
@@ -1404,6 +1408,26 @@ impl<'a> Build<'a> {
         }
         self.step(&k.uninstantiated(), &mut path)?;
         Ok((library, path))
+    }
+
+    /// Whether `k`, seen through an instance, is declared in the body of the
+    /// package, which `depth` regions lead to.
+    fn in_body(&self, k: &DeclKey, depth: usize) -> bool {
+        match k.region[..depth.min(k.region.len())].split_last() {
+            None => resolve::unit_id(self.db, k.arena.unit())
+                .is_some_and(|u| u.kind == crate::index::UnitKind::PackageBody),
+            Some((RegionSeg::Decl(name, which), around)) => {
+                let package = DeclKey {
+                    arena: k.arena,
+                    region: around.into(),
+                    name: name.clone(),
+                    which: which.clone(),
+                    instance: None,
+                };
+                is_body(ty::decl_kind(self.db, &package))
+            }
+            Some(_) => false,
+        }
     }
 
     /// The step into the block statement or generate alternative at `ast`,

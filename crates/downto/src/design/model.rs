@@ -397,7 +397,7 @@ pub enum Segment {
     },
     /// An architecture of the entity before it.
     Architecture(Name),
-    /// The body of the package before it.
+    /// The body of the package or package instance before it.
     Body,
     /// The alternative of the if or case generate statement before it whose
     /// block declares what follows (LRM 11.8): its label, and its position

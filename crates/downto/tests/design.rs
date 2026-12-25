@@ -804,6 +804,9 @@ fn mutated_fixtures_have_designs() {
             for mut req in roots(&[("m.vhd", "work", text)]) {
                 // A fault can turn a tree with a limit into one without.
                 req.max_instances = 4096;
+                // A generic type made of that of the instance around, in an
+                // instantiation without end, doubles at each level.
+                req.max_depth = 12;
                 let (Ok(elab), Ok(report)) = (s.elab(&req), s.design(&req)) else {
                     continue;
                 };
