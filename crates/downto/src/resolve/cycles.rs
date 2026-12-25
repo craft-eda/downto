@@ -150,7 +150,7 @@ type Place = (usize, u32);
 
 /// The strongly connected components of a graph (Tarjan's algorithm,
 /// without recursion).
-fn components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(crate) fn components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     const NONE: usize = usize::MAX;
     let n = edges.len();
     let mut index = vec![NONE; n];

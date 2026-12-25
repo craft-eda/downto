@@ -58,7 +58,8 @@ pub use block::elab_block_query;
 pub(crate) use block::{Generic, Header};
 pub use config::configuration_rejected_query;
 pub use external::{
-    external_packages_query, external_sites_query, package_bodies_query, unit_packages_query,
+    deferred_constants_query, external_packages_query, external_sites_query, package_bodies_query,
+    unit_packages_query,
 };
 pub use process::{process_shape_query, shapes_query};
 
@@ -379,10 +380,7 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
         walk.lib_aliases = Arc::from(lib.aliases);
         let lib_issues = lib.issues;
         let lib_blocks = lib.blocks;
-        let lib_values = crate::eval::LibValues::new(lib.values);
-        if lib_values != last_lib {
-            last_lib = lib_values;
-        }
+        last_lib = crate::eval::LibValues::new(db, project, lib.values, &last_lib);
         walk.lib_values = last_lib.clone();
         match &root {
             Root::Entity(entity) => walk.root(*entity)?,
@@ -421,6 +419,15 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
     };
     let mut all = eval.exprs.types.diagnostics.clone();
     all.append(&mut out.diagnostics);
+    all.extend(
+        last_lib
+            .instance_issues(db, project)
+            .into_iter()
+            .map(|(arena, i)| {
+                let path = external::library_path(db, arena.unit());
+                ElabIssue::of(arena, i).diagnostic(db, &path)
+            }),
+    );
     all.sort_by(|(pa, a), (pb, b)| {
         (pa, a.span.range.start, a.span.range.end, a.code, &a.message).cmp(&(
             pb,

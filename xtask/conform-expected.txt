@@ -1636,7 +1636,7 @@ generic_pkgs 1 nvc instance 2 0 0 0 0 0 0
 generic_pkgs 1 nvc generic 4 0 0 0 0 0 0
 generic_pkgs 1 nvc port 6 0 0 0 0 0 0
 generic_pkgs 1 nvc signal 10 0 0 0 0 0 0
-generic_pkgs 1 nvc bounds 14 0 0 0 0 2 0
+generic_pkgs 1 nvc bounds 16 0 0 0 0 0 0
 generic_pkgs 1 nvc wrapper probes 2 read 4 filled 0 dropped 0 skipped 0 mismatches 0
 generic_pkgs 1 ghdl scope 2 0 0 0 0 0 0
 generic_pkgs 1 ghdl instance 2 0 0 0 0 0 0
@@ -1650,7 +1650,7 @@ generic_pkgs 2 nvc instance 2 0 0 0 0 0 0
 generic_pkgs 2 nvc generic 4 0 0 0 0 0 0
 generic_pkgs 2 nvc port 6 0 0 0 0 0 0
 generic_pkgs 2 nvc signal 10 0 0 0 0 0 0
-generic_pkgs 2 nvc bounds 14 0 0 0 0 2 0
+generic_pkgs 2 nvc bounds 16 0 0 0 0 0 0
 generic_pkgs 2 nvc wrapper probes 2 read 4 filled 0 dropped 0 skipped 0 mismatches 0
 generic_pkgs 2 ghdl scope 2 0 0 0 0 0 0
 generic_pkgs 2 ghdl instance 2 0 0 0 0 0 0
@@ -1664,7 +1664,7 @@ generic_pkgs 3 nvc instance 2 0 0 0 0 0 0
 generic_pkgs 3 nvc generic 4 0 0 0 0 0 0
 generic_pkgs 3 nvc port 6 0 0 0 0 0 0
 generic_pkgs 3 nvc signal 10 0 0 0 0 0 0
-generic_pkgs 3 nvc bounds 14 0 0 0 0 2 0
+generic_pkgs 3 nvc bounds 16 0 0 0 0 0 0
 generic_pkgs 3 nvc wrapper probes 2 read 4 filled 0 dropped 0 skipped 0 mismatches 0
 generic_pkgs 3 ghdl scope 2 0 0 0 0 0 0
 generic_pkgs 3 ghdl instance 2 0 0 0 0 0 0
@@ -1678,7 +1678,7 @@ generic_pkgs 4 nvc instance 1 0 0 0 0 0 0
 generic_pkgs 4 nvc generic 2 0 0 0 0 0 0
 generic_pkgs 4 nvc port 6 0 0 0 0 0 0
 generic_pkgs 4 nvc signal 3 0 0 0 0 0 0
-generic_pkgs 4 nvc bounds 7 0 0 0 0 2 0
+generic_pkgs 4 nvc bounds 9 0 0 0 0 0 0
 generic_pkgs 4 nvc wrapper probes 1 read 2 filled 0 dropped 0 skipped 0 mismatches 0
 generic_pkgs 4 ghdl scope 1 0 0 0 0 0 0
 generic_pkgs 4 ghdl instance 1 0 0 0 0 0 0
@@ -2306,7 +2306,7 @@ sat_audio 1 nvc instance 3 0 0 0 0 0 0
 sat_audio 1 nvc generic 1 0 0 0 2 0 0
 sat_audio 1 nvc port 10 0 0 0 0 0 0
 sat_audio 1 nvc signal 10 0 0 0 0 0 0
-sat_audio 1 nvc bounds 14 0 0 0 0 6 0
+sat_audio 1 nvc bounds 20 0 0 0 0 0 0
 sat_audio 1 nvc wrapper probes 1 read 1 filled 0 dropped 0 skipped 0 mismatches 0
 sat_audio 1 ghdl scope 3 0 0 0 0 0 0
 sat_audio 1 ghdl instance 3 0 0 0 0 0 0
@@ -2320,7 +2320,7 @@ sat_audio 2 nvc instance 3 0 0 0 0 0 0
 sat_audio 2 nvc generic 1 0 0 0 2 0 0
 sat_audio 2 nvc port 10 0 0 0 0 0 0
 sat_audio 2 nvc signal 10 0 0 0 0 0 0
-sat_audio 2 nvc bounds 14 0 0 0 0 6 0
+sat_audio 2 nvc bounds 20 0 0 0 0 0 0
 sat_audio 2 nvc wrapper probes 1 read 1 filled 0 dropped 0 skipped 0 mismatches 0
 sat_audio 2 ghdl scope 3 0 0 0 0 0 0
 sat_audio 2 ghdl instance 3 0 0 0 0 0 0
@@ -2355,7 +2355,7 @@ crc_link 1 nvc instance 5 0 0 0 0 0 0
 crc_link 1 nvc generic 4 0 0 0 0 0 0
 crc_link 1 nvc port 15 0 0 0 0 0 0
 crc_link 1 nvc signal 17 0 0 0 0 0 0
-crc_link 1 nvc bounds 27 0 0 0 0 5 0
+crc_link 1 nvc bounds 32 0 0 0 0 0 0
 crc_link 1 nvc wrapper probes 4 read 4 filled 1 dropped 0 skipped 0 mismatches 0
 crc_link 1 ghdl failed ghdl --elab-run failed (Exited(1))
 crc_link 2 nvc scope 5 0 0 0 0 0 0
@@ -2363,7 +2363,7 @@ crc_link 2 nvc instance 5 0 0 0 0 0 0
 crc_link 2 nvc generic 4 0 0 0 0 0 0
 crc_link 2 nvc port 15 0 0 0 0 0 0
 crc_link 2 nvc signal 17 0 0 0 0 0 0
-crc_link 2 nvc bounds 27 0 0 0 0 5 0
+crc_link 2 nvc bounds 32 0 0 0 0 0 0
 crc_link 2 nvc wrapper probes 4 read 4 filled 1 dropped 0 skipped 0 mismatches 0
 crc_link 2 ghdl failed ghdl --elab-run failed (Exited(1))
 crc_link 3 nvc scope 1 0 0 0 0 0 0
@@ -2385,14 +2385,14 @@ framer_default 1 nvc instance 4 0 0 0 0 0 0
 framer_default 1 nvc generic 2 0 0 0 0 0 0
 framer_default 1 nvc port 15 0 0 0 0 0 0
 framer_default 1 nvc signal 16 0 0 0 0 0 0
-framer_default 1 nvc bounds 25 0 0 0 0 6 0
+framer_default 1 nvc bounds 31 0 0 0 0 0 0
 framer_default 1 nvc wrapper probes 2 read 0 filled 0 dropped 0 skipped 0 mismatches 0 failed the design names its root framer_tb in an absolute pathname
 framer_default 2 nvc scope 4 0 0 0 0 0 0
 framer_default 2 nvc instance 4 0 0 0 0 0 0
 framer_default 2 nvc generic 2 0 0 0 0 0 0
 framer_default 2 nvc port 15 0 0 0 0 0 0
 framer_default 2 nvc signal 16 0 0 0 0 0 0
-framer_default 2 nvc bounds 25 0 0 0 0 6 0
+framer_default 2 nvc bounds 31 0 0 0 0 0 0
 framer_default 2 nvc wrapper probes 2 read 0 filled 0 dropped 0 skipped 0 mismatches 0 failed the design names its root framer_tb in an absolute pathname
 power_meter 1 nvc scope 2 0 0 0 0 0 0
 power_meter 1 nvc instance 2 0 0 0 0 0 0
@@ -3371,7 +3371,7 @@ fir_polyphase 1 ghdl instance 2 0 0 0 0 0 0
 fir_polyphase 1 ghdl generic 7 0 0 0 1 0 0
 fir_polyphase 1 ghdl port 6 0 0 0 0 0 0
 fir_polyphase 1 ghdl signal 9 0 0 0 0 0 0
-fir_polyphase 1 ghdl bounds 14 0 0 0 0 1 0
+fir_polyphase 1 ghdl bounds 15 0 0 0 0 0 0
 fir_polyphase 1 ghdl wrapper probes 2 read 7 filled 0 dropped 0 skipped 0 mismatches 0
 fir_polyphase 2 nvc scope 2 0 0 0 0 0 0
 fir_polyphase 2 nvc instance 2 0 0 0 0 0 0
@@ -3385,7 +3385,7 @@ fir_polyphase 2 ghdl instance 2 0 0 0 0 0 0
 fir_polyphase 2 ghdl generic 7 0 0 0 1 0 0
 fir_polyphase 2 ghdl port 6 0 0 0 0 0 0
 fir_polyphase 2 ghdl signal 9 0 0 0 0 0 0
-fir_polyphase 2 ghdl bounds 14 0 0 0 0 1 0
+fir_polyphase 2 ghdl bounds 15 0 0 0 0 0 0
 fir_polyphase 2 ghdl wrapper probes 2 read 7 filled 0 dropped 0 skipped 0 mismatches 0
 fir_polyphase 3 nvc scope 2 0 0 0 0 0 0
 fir_polyphase 3 nvc instance 2 0 0 0 0 0 0
@@ -3399,7 +3399,7 @@ fir_polyphase 3 ghdl instance 2 0 0 0 0 0 0
 fir_polyphase 3 ghdl generic 7 0 0 0 1 0 0
 fir_polyphase 3 ghdl port 6 0 0 0 0 0 0
 fir_polyphase 3 ghdl signal 9 0 0 0 0 0 0
-fir_polyphase 3 ghdl bounds 14 0 0 0 0 1 0
+fir_polyphase 3 ghdl bounds 15 0 0 0 0 0 0
 fir_polyphase 3 ghdl wrapper probes 2 read 7 filled 0 dropped 0 skipped 0 mismatches 0
 fir_polyphase 4 nvc scope 1 0 0 0 0 0 0
 fir_polyphase 4 nvc instance 1 0 0 0 0 0 0
@@ -5896,14 +5896,14 @@ total ghdl alternative 653 0 0 0 0 0 36 (disagree 0)
 total ghdl generic 3897 0 0 0 102 6 23 (disagree 0)
 total ghdl port 8657 0 0 0 0 0 161 (disagree 0)
 total ghdl signal 5955 0 0 0 0 0 32 (disagree 0)
-total ghdl bounds 14388 0 0 0 221 3 193 (disagree 0)
+total ghdl bounds 14391 0 0 0 221 0 193 (disagree 0)
 total nvc scope 9333 0 1633 1596 0 0 50 (disagree 3229)
 total nvc instance 1329 11 686 686 9 0 14 (disagree 1383)
 total nvc alternative 315 0 316 4 0 0 36 (disagree 320)
 total nvc generic 2568 8 1162 1168 151 0 14 (disagree 2338)
 total nvc port 6464 0 2028 2040 0 0 98 (disagree 4068)
 total nvc signal 5499 0 397 398 0 0 14 (disagree 795)
-total nvc bounds 11117 25 2425 2438 779 42 112 (disagree 4888)
+total nvc bounds 11159 25 2425 2438 779 0 112 (disagree 4888)
 total ghdl tops 430 failed 15 exempt 0
 total nvc tops 415 failed 1 exempt 4
 # wrapper totals, `failed` counting tops without a wrapper run, and the tops or probes per cause

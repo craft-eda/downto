@@ -241,10 +241,7 @@ fn instantiate(db: &dyn Db, c: &Container, inner: Container) -> ExportSource {
         Container::Unit(_) => 0,
         Container::Decl(k) => k.region.len() as u32 + 1,
     };
-    let instance = Arc::new(super::Instance {
-        container: c.clone(),
-        depth,
-    });
+    let instance = Arc::new(super::Instance::new(c.clone(), depth));
     ExportSource::Through(inner, instance)
 }
 

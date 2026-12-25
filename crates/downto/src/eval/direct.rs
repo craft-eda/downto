@@ -223,6 +223,16 @@ impl ArenaNames {
     }
 }
 
+impl ArenaNames {
+    /// The design units the expressions of the arena name.
+    pub(super) fn units(&self) -> impl Iterator<Item = crate::index::UnitSource> {
+        self.res.values().filter_map(|r| match r {
+            Res::Def(Def::Unit(u)) => Some(*u),
+            _ => None,
+        })
+    }
+}
+
 impl Cx {
     pub(crate) fn new(db: &dyn Db, project: Project, arena: Arena) -> Self {
         let (file, ast, key) = crate::infer::split(arena);
@@ -343,10 +353,15 @@ pub(crate) struct Ev<'a> {
     /// While library packages are elaborated, the progress of their
     /// elaboration (LRM 14.2).
     pub(super) library: Option<Rc<super::env::Library>>,
-    /// While library packages are elaborated, the declarations of this
-    /// arena evaluated since the last mark, so that an evaluation that
-    /// waits for another part can be undone.
-    journal: Vec<u32>,
+    /// The declarations of this arena elaboration evaluated: while library
+    /// packages are elaborated, since the last mark, so that an evaluation
+    /// that waits for another part can be undone; in a block, since a
+    /// package instance was last elaborated.
+    pub(super) journal: Vec<u32>,
+    /// The design unit whose arenas the evaluator reads one declaration at
+    /// a time: that of an instantiation in a subprogram, which the
+    /// evaluation of the arena that declares the subprogram may call.
+    pub(super) apart: Option<crate::index::UnitSource>,
     /// Values of left operands of declared operators on a chain, computed
     /// before the call that reads them (`direct/chain.rs`), by arena and
     /// expression.
@@ -399,6 +414,7 @@ impl<'a> Ev<'a> {
             alias_reads: Vec::new(),
             library: None,
             journal: Vec::new(),
+            apart: None,
             given: Vec::new(),
         }
     }
@@ -411,6 +427,10 @@ impl<'a> Ev<'a> {
     /// learnt of types under the previous one is forgotten.
     pub(super) fn replace_env(&mut self, env: Option<Rc<super::env::Env>>) {
         self.library = env.as_ref().and_then(|e| e.library());
+        // What a call runs may belong to an instance the environment binds.
+        if self.inst.rebind() {
+            self.run.rebind();
+        }
         self.env = env;
         self.types.clear();
         self.recent.clear();
@@ -654,7 +674,7 @@ impl<'a> Ev<'a> {
                 return self.instance_decl(s, &k);
             }
             if key.instance.is_some() {
-                return DeclVal::Deferred(Why::Instance);
+                return DeclVal::Deferred(self.unfollowed(key));
             }
         }
         if !self.run.frames.is_empty()
@@ -674,7 +694,22 @@ impl<'a> Ev<'a> {
             if global == Some(&true) {
                 self.global = true;
             }
+            // A deferred constant of a package declared in this arena, or
+            // read in the package body that completes it, during the
+            // elaboration of a block (LRM 4.8).
+            if matches!(v, DeclVal::Deferred(Why::DeferredConstant))
+                && self.env.is_some()
+                && self.library.is_none()
+                && let Some((body, full)) =
+                    super::deferred_full_query(self.db, self.project, key.clone())
+                && body == self.root
+            {
+                return self.own_decl(full);
+            }
             return v;
+        }
+        if self.apart == Some(key.arena.unit()) {
+            return super::decl_alone_query(self.db, self.project, key.clone());
         }
         let values = super::arena_values(self.db, self.project, key.arena);
         let (file, ast, k) = crate::infer::split(key.arena);
@@ -772,6 +807,11 @@ impl<'a> Ev<'a> {
         self.recent.clear();
         self.inst.types.clear();
         self.run.forget();
+        // An instance of a library read meanwhile has more values once what
+        // the declaration waits for is elaborated.
+        if self.inst.rebind() {
+            self.run.rebind();
+        }
     }
 
     /// The evaluated declaration `d` of this arena.
@@ -799,7 +839,11 @@ impl<'a> Ev<'a> {
         let cx = std::mem::replace(&mut self.cx, self.root_cx.clone());
         let scope = std::mem::replace(&mut self.inst.cur, self.inst.root);
         let run = self.run.enter_decl(d);
+        let failures = self.issues.len();
         let v = kept(self.compute_decl(d));
+        if self.inst.outside.get(i) == Some(&true) {
+            self.issues.truncate(failures);
+        }
         // What a declaration left unevaluated has no effect.
         let effects = std::mem::take(&mut self.run.store.io.effects);
         if !effects.is_empty() && !super::deferred(&v) {
@@ -818,7 +862,7 @@ impl<'a> Ev<'a> {
         debug_assert!(!holds_object(&v), "a kept value holds an object: {v:?}");
         if let Own::Lazy(slots) = &mut self.own {
             slots[i] = Slot::Done(v.clone());
-            if self.library.is_some() {
+            if self.library.is_some() || self.env.is_some() && self.inst.root == 0 {
                 self.journal.push(d.0);
             }
         }
@@ -1278,7 +1322,9 @@ impl<'a> Ev<'a> {
                 let Some(k) = self.decl_of(e) else {
                     return Err(Stop::NotStatic(Why::Typing));
                 };
-                match self.decl_val(&k) {
+                let v = self.decl_val(&k);
+                self.deferred_without_value(&k, &v, e);
+                match v {
                     DeclVal::Subtype(s) => s,
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
                     _ => match ty::decl_type(self.db, self.project, &k) {
@@ -1869,7 +1915,9 @@ impl<'a> Ev<'a> {
             }
             return Err(Stop::NotStatic(why));
         }
-        match self.decl_val(&k) {
+        let v = self.decl_val(&k);
+        self.deferred_without_value(&k, &v, e);
+        match v {
             DeclVal::Unit(u) => {
                 if let DeclTy::Unit(ut) = ty::decl_type(self.db, self.project, &k) {
                     self.time_literal(&ut);
@@ -1885,6 +1933,97 @@ impl<'a> Ev<'a> {
             DeclVal::Object(_) => Err(Stop::NotStatic(self.object_why(&k))),
             _ => Err(Stop::NotStatic(self.object_why(&k))),
         }
+    }
+
+    /// Warn that name `e` reads a declaration `k` that elaboration should
+    /// give a value but does not ([`Ev::without_value`]).
+    #[inline]
+    fn deferred_without_value(&mut self, k: &DeclKey, v: &DeclVal, e: ExprId) {
+        if let DeclVal::Deferred(w)
+        | DeclVal::Constant(Err(Stop::NotStatic(w)))
+        | DeclVal::Subtype(Err(Stop::NotStatic(w)))
+        | DeclVal::Object(Err(Stop::NotStatic(w))) = v
+            && self.env.is_some()
+        {
+            self.without_value(k, *w, e);
+        }
+    }
+
+    /// Warn that name `e` reads the deferred constant `k` during the
+    /// elaboration of a block, when elaboration gave its full declaration no
+    /// value, for the reason `why` (LRM 4.8), or that it reads `k` in a
+    /// package instance of a subprogram, which has no value without the
+    /// parameters and variables of the call (14.6).
+    #[cold]
+    fn without_value(&mut self, k: &DeclKey, why: Why, e: ExprId) {
+        // While library packages are elaborated, a declaration that waits
+        // for a part is evaluated again once that is elaborated.
+        if self.library.as_ref().is_some_and(|l| l.probing()) {
+            return;
+        }
+        if why == Why::Endless {
+            self.without_end(k, e);
+            return;
+        }
+        if why == Why::Local && (k.instance.is_some() || self.inst.owner(k) != 0) {
+            self.report(
+                Some(super::Loc::Expr(e)),
+                Fault::new(
+                    code::NOT_ELABORATED,
+                    format!(
+                        "{} is read, but it is of a package instance declared in a subprogram, \
+                         which each call elaborates (LRM 14.6): downto elaborates it once, without \
+                         the parameters and variables of the call, and that gives it no value",
+                        k.name
+                    ),
+                ),
+                super::Severity::Warning,
+            );
+            return;
+        }
+        // Library packages that wait for each other are reported where they
+        // do (DT0468).
+        if !matches!(why, Why::DeferredConstant | Why::Cycle)
+            || !matches!(
+                ty::decl_kind(self.db, k),
+                Some(DeclKind::Constant { deferred: true })
+            )
+        {
+            return;
+        }
+        self.report(
+            Some(super::Loc::Expr(e)),
+            Fault::new(
+                code::NOT_ELABORATED,
+                format!(
+                    "the deferred constant {} is read, but elaboration gives its full declaration \
+                     no value, so what depends on it is not known (LRM 4.8)",
+                    k.name
+                ),
+            ),
+            super::Severity::Warning,
+        );
+    }
+
+    /// Warn that name `e` denotes `k` of one of instances without end. What
+    /// depends on `k` is not reported again.
+    #[cold]
+    pub(super) fn without_end(&mut self, k: &DeclKey, e: ExprId) {
+        let Some(why) = self.endless(k) else {
+            return;
+        };
+        self.report(
+            Some(super::Loc::Expr(e)),
+            Fault::new(
+                code::NOT_ELABORATED,
+                format!(
+                    "{} is not known: {why}, {}",
+                    k.name,
+                    super::instance::ENDLESS
+                ),
+            ),
+            super::Severity::Warning,
+        );
     }
 
     fn object_why(&self, k: &DeclKey) -> Why {
@@ -2839,7 +2978,9 @@ impl<'a> Ev<'a> {
                     return Err(Stop::NotStatic(Why::Attribute));
                 };
                 self.note_alias(&k, p);
-                match self.decl_val(&k) {
+                let v = self.decl_val(&k);
+                self.deferred_without_value(&k, &v, p);
+                match v {
                     DeclVal::Subtype(s) => s,
                     DeclVal::Constant(c) => c.map(|c| {
                         self.global |= c.global;

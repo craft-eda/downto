@@ -194,7 +194,10 @@ impl<'a> Walk<'a> {
             inputs: FastMap::default(),
             lib_aliases: Arc::from(Vec::new()),
             lib_values: Default::default(),
-            index: super::external::Index::new(!*crate::eval::project_externals_query(db, project)),
+            index: super::external::Index::new(
+                !*crate::eval::project_externals_query(db, project)
+                    && super::external_packages_query(db, project).is_empty(),
+            ),
             root_name: None,
             root_header: None,
             root_open: Arc::default(),

@@ -22,8 +22,10 @@ pub(crate) struct Shape {
     pub spec: Arena,
     /// The region path of its generics and declarations in `spec`.
     pub prefix: Arc<[RegionSeg]>,
-    /// The package body of a library package.
+    /// The arena of the package body, unless it is that of the declaration.
     pub body: Option<Arena>,
+    /// The region path of the declarations of the package body in its arena.
+    pub below: Option<Arc<[RegionSeg]>>,
     /// For an instance of a subprogram, the uninstantiated subprogram.
     pub subprogram: Option<DeclKey>,
 }
@@ -34,7 +36,8 @@ impl Shape {
     pub(crate) fn inside(&self, k: &DeclKey) -> bool {
         k.instance.is_none()
             && ((k.arena == self.spec && k.region.starts_with(&self.prefix))
-                || Some(k.arena) == self.body)
+                || (k.arena == self.body.unwrap_or(self.spec)
+                    && self.below.as_ref().is_some_and(|p| k.region.starts_with(p))))
     }
 }
 
@@ -45,12 +48,12 @@ pub(crate) fn shape(
     site: &Container,
     of: &Uninstantiated,
 ) -> Option<Shape> {
-    let below = |k: &DeclKey| -> Arc<[RegionSeg]> {
+    let declared_in = |k: &DeclKey| -> Arc<[RegionSeg]> {
         let mut p = k.region.to_vec();
         p.push(RegionSeg::Decl(k.name.clone(), k.which.clone()));
         p.into()
     };
-    let (spec, prefix, body, subprogram) = match of {
+    let (spec, prefix, body, below, subprogram) = match of {
         Uninstantiated::Package(Container::Unit(u)) => {
             let id = crate::resolve::unit_id(db, *u)?;
             let body = match crate::index::lookup_unit(
@@ -64,31 +67,75 @@ pub(crate) fn shape(
                 UnitLookup::Found(_, b) => Some(Arena::Unit(b)),
                 _ => None,
             };
-            (Arena::Unit(*u), Arc::from(Vec::new()), body, None)
+            let root: Arc<[RegionSeg]> = Arc::from(Vec::new());
+            (
+                Arena::Unit(*u),
+                root.clone(),
+                body,
+                body.map(|_| root),
+                None,
+            )
         }
         Uninstantiated::Package(Container::Decl(k)) => {
             // A generic package declared in a declarative part: its
             // declarations, below its region. Its body lies in the same
-            // arena, under the region of the body, and a call finds it.
+            // declarative region (LRM 4.8): in the same arena, or in the
+            // body of the library package that declares it.
             let k = k.uninstantiated();
-            (k.arena, below(&k), None, None)
+            let (body, region) = local_body(db, project, &k).unzip();
+            (
+                k.arena,
+                declared_in(&k),
+                body.filter(|&b| b != k.arena),
+                region,
+                None,
+            )
         }
         Uninstantiated::Subprogram(k) => {
             let k = k.uninstantiated();
-            (k.arena, below(&k), None, Some(k))
+            (k.arena, declared_in(&k), None, None, Some(k))
         }
     };
     let depth = prefix.len() as u32;
     Some(Shape {
-        inst: Arc::new(Instance {
-            container: site.clone(),
-            depth,
-        }),
+        inst: Arc::new(Instance::new(site.clone(), depth)),
         spec,
         prefix,
         body,
+        below,
         subprogram,
     })
+}
+
+/// The body of the package `k`, declared in a declarative part: its arena
+/// and the region path of its declarations.
+fn local_body(db: &dyn Db, project: Project, k: &DeclKey) -> Option<(Arena, Arc<[RegionSeg]>)> {
+    let find = |a: Arena| {
+        let (file, ast, key) = super::arena::split(a);
+        crate::resolve::package_bodies_in_query(db, project, file, ast, key)
+            .of
+            .get(&(k.region.clone(), k.name.clone()))
+            .map(|r| (a, r.clone()))
+    };
+    if let Some(found) = find(k.arena) {
+        return Some(found);
+    }
+    let Arena::Unit(u) = k.arena else { return None };
+    let id = crate::resolve::unit_id(db, u)?;
+    if id.kind != crate::index::UnitKind::Package {
+        return None;
+    }
+    match crate::index::lookup_unit(
+        db,
+        project,
+        id.library,
+        Expect::PackageBody,
+        id.primary,
+        None,
+    ) {
+        UnitLookup::Found(_, b) => find(Arena::Unit(b)),
+        _ => None,
+    }
 }
 
 /// The data of a declaration of an arena.
