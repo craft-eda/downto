@@ -3,7 +3,7 @@
 -- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: top: work.top(a)
 -- CHECK-NEXT:   constant r1_c1 : ?
--- CHECK-NEXT: t.vhd:104..115: warning[DT0468]: c1 is read by the evaluation of its own declaration, so the read has no value (LRM 14.4.1, 14.4.2.1), in the call of f1
+-- CHECK-NEXT: t.vhd:104..115: warning[DT0917]: c1 is read by the evaluation of its own declaration, so the read has no value (LRM 14.4.1, 14.4.2.1), in the call of f1
 -- CHECK-NEXT: t.vhd:205..216: note: reported here
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd

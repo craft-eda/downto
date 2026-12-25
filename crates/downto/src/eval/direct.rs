@@ -737,8 +737,8 @@ impl<'a> Ev<'a> {
         };
         self.report(
             Some(super::Loc::Expr(e)),
-            Fault::new(code::DEFERRED_EARLY, message),
-            super::Severity::Warning,
+            Fault::new(crate::base::strict::EARLY_READ, message),
+            super::Severity::Error,
         );
     }
 

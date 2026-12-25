@@ -3332,7 +3332,7 @@ impl<'a> LibraryPart<'a> {
             // Why the library package instances it reads have no value.
             let through = library.instances.take_unknown();
             if found.is_empty()
-                && crate::eval::deferred(&v)
+                && crate::eval::unknown(&v)
                 && !matches!(kind, DeclKind::Constant { deferred: true })
                 && !crate::resolve::uninstantiated_unit(db, unit)
             {

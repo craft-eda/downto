@@ -7,7 +7,7 @@
 -- CHECK-NEXT:   constant r3_c1 : integer = 8
 -- CHECK-NEXT:   constant r1_c1 : ?
 -- CHECK-NEXT:   constant r1_c2 : integer = 3
--- CHECK-NEXT: t.vhd:104..115: warning[DT0468]: c1 is read before its declaration, in package pk3, is elaborated: the elaboration of that package waits, before it reaches the declaration, for the part that reads it, so the parts wait for each other and the read has no value (LRM 14.2, 14.4.1, 14.4.2.1), in the call of f1 (in package @work.pk1)
+-- CHECK-NEXT: t.vhd:104..115: warning[DT0917]: c1 is read before its declaration, in package pk3, is elaborated: the elaboration of that package waits, before it reaches the declaration, for the part that reads it, so the parts wait for each other and the read has no value (LRM 14.2, 14.4.1, 14.4.2.1), in the call of f1 (in package @work.pk1)
 -- CHECK-NEXT: t.vhd:307..318: note: reported here
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd

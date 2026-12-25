@@ -27,7 +27,7 @@ use super::{
     Issue,
     instance::{InNested, instance_info},
 };
-use crate::base::{FastMap, FastSet};
+use crate::base::{FastMap, FastSet, strict};
 use crate::db::{Db, Project};
 use crate::hir::{DeclId, DeclKind};
 use crate::index::{UnitKind, UnitSource};
@@ -106,7 +106,14 @@ impl Instances {
     /// a value.
     pub(crate) fn take_unknown(&self) -> Vec<(Arena, Issue)> {
         let mut found = self.unknown.take();
-        let cycle = |i: &Issue| i.code == super::ops::code::DEFERRED_EARLY;
+        let cycle = |i: &Issue| {
+            matches!(
+                i.code,
+                super::ops::code::DEFERRED_EARLY
+                    | super::ops::code::EARLY
+                    | strict::EARLY_READ
+            )
+        };
         if found.iter().any(|(_, i)| cycle(i)) {
             found.retain(|(_, i)| cycle(i));
         } else {
@@ -204,8 +211,13 @@ impl Instances {
                 for x in issues.iter() {
                     use super::ops::code;
                     let x = (arena, x.clone());
-                    if matches!(x.1.code, code::DEFERRED_EARLY | code::NOT_ELABORATED)
-                        && !unknown.contains(&x)
+                    if matches!(
+                        x.1.code,
+                        code::DEFERRED_EARLY
+                            | code::EARLY
+                            | code::NOT_ELABORATED
+                            | strict::EARLY_READ
+                    ) && !unknown.contains(&x)
                     {
                         unknown.push(x);
                     }

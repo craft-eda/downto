@@ -84,6 +84,10 @@ pub const DEFERRED_EARLY_ACCEPTED: &str = "DT0915";
 /// A package instantiation inside an uninstantiated package or its body
 /// whose instance holds an instance of that package again.
 pub const MUTUAL_INSTANCES: &str = "DT0916";
+/// A read of a declaration of a library package before its elaboration gives
+/// it a value, by the evaluation of a declaration that comes first in every
+/// order of the packages.
+pub const EARLY_READ: &str = "DT0917";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -188,6 +192,12 @@ pub const TABLE: &[Deviation] = &[
         name: "packages-instantiating-each-other",
         clause: "4.9",
         default: None,
+    },
+    Deviation {
+        code: EARLY_READ,
+        name: "declaration-read-before-elaborated",
+        clause: "14.2, 14.4.1, 14.4.2.1",
+        default: Some(Severity::Warning),
     },
 ];
 

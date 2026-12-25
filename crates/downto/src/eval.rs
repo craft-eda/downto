@@ -482,6 +482,18 @@ pub(crate) fn deferred(v: &DeclVal) -> bool {
     )
 }
 
+/// Whether evaluation gave a declaration no value, left or failed.
+pub(crate) fn unknown(v: &DeclVal) -> bool {
+    deferred(v)
+        || matches!(
+            v,
+            DeclVal::Constant(Err(Stop::Failed))
+                | DeclVal::Subtype(Err(Stop::Failed))
+                | DeclVal::Object(Err(Stop::Failed))
+                | DeclVal::Unit(Err(Stop::Failed))
+        )
+}
+
 /// Whether the expressions of an arena hold an external name (LRM 8.7),
 /// whose object elaboration binds.
 pub fn arena_externals(db: &dyn Db, arena: Arena) -> bool {
