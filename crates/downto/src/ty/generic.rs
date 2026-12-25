@@ -100,15 +100,7 @@ pub fn instance_types_query(db: &dyn Db, project: Project, site: Container) -> A
             return inner;
         };
         let mut out = (*inner).clone();
-        for (_, a) in &mut out.actuals {
-            match a {
-                Actual::Type(t) => s.subtype(t),
-                Actual::Package(c) => s.container(c),
-            }
-        }
-        if let Some(Uninstantiated::Package(c)) = &mut out.of {
-            s.container(c);
-        }
+        s.instance_types(&mut out);
         return Arc::new(out);
     }
     let arena = match &site {
@@ -605,52 +597,98 @@ pub fn formal_type(db: &dyn Db, project: Project, site: &Container, formal: &Dec
     }
 }
 
+/// Where the interface package a generic map associates is.
+#[derive(Clone)]
+pub enum Associating<'a> {
+    /// In the generic map of a package or subprogram instantiation.
+    Instance(&'a Container),
+    /// In that of a design entity, component or block, with the actuals of
+    /// the generics before it.
+    Map(Arc<InstanceTypes>),
+}
+
+/// The uninstantiated package and the generic map of the interface package
+/// `formal` with the actuals of the instantiation in place of the generics
+/// they name (LRM 6.5.5, 6.5.7.2).
+pub fn interface_package(
+    db: &dyn Db,
+    project: Project,
+    at: Associating<'_>,
+    formal: &DeclKey,
+) -> Arc<InstanceTypes> {
+    let substituted = |list: &[Option<Subst<'_>>]| {
+        let inner = instance_types(db, project, Container::Decl(formal.clone()));
+        let mut out = (*inner).clone();
+        for s in list.iter().flatten() {
+            s.instance_types(&mut out);
+        }
+        Arc::new(out)
+    };
+    match at {
+        Associating::Map(actuals) => {
+            let mut out = substituted(&[Some(Subst::mapped(db, project, actuals))]);
+            // One that names a package of the same generic list without an
+            // actual here is not known.
+            if let Some(Uninstantiated::Package(c)) = &out.of
+                && named_beside(c, formal)
+            {
+                Arc::make_mut(&mut out).of = None;
+            }
+            out
+        }
+        Associating::Instance(site) => {
+            let types = instance_types(db, project, site.clone());
+            match &types.of {
+                Some(Uninstantiated::Package(target)) => {
+                    let depth = match target {
+                        Container::Unit(_) => 0,
+                        Container::Decl(k) => k.region.len() as u32 + 1,
+                    };
+                    let key = DeclKey {
+                        instance: Some(Arc::new(Instance::new(site.clone(), depth))),
+                        ..formal.uninstantiated()
+                    };
+                    instance_types(db, project, Container::Decl(key))
+                }
+                // The generics of the subprogram, then, for a subprogram
+                // named through a package instance, those of its package
+                // (LRM 4.4).
+                Some(Uninstantiated::Subprogram(target)) => substituted(&[
+                    Some(Subst::mapped(db, project, types.clone())),
+                    Subst::through(db, project, target),
+                ]),
+                None => Arc::default(),
+            }
+        }
+    }
+}
+
+/// Whether `c` is, or is seen through, an interface package of the generic
+/// list that declares `formal`.
+fn named_beside(c: &Container, formal: &DeclKey) -> bool {
+    let mut at = Some(c);
+    while let Some(Container::Decl(k)) = at {
+        if k.arena == formal.arena && k.region == formal.region && k.instance == formal.instance {
+            return true;
+        }
+        at = k.instance.as_ref().map(|i| &i.container);
+    }
+    false
+}
+
 /// The first generic whose actual in the package instance `actual` does not
-/// match the one the generic map of the interface package `formal` gives
-/// it, at the instantiation `site` (LRM 6.5.7.2 a). Two generic types
-/// differ when their actuals have different base types, and two generic
+/// match the one the generic map of an interface package gives it, where
+/// `wanted` is that map at the instantiation (LRM 6.5.7.2 a). Two generic
+/// types differ when their actuals have different base types, and two generic
 /// packages when they denote different instances. Same-base subtypes,
 /// constants and subprograms are not compared, nor actuals that depend on
 /// a generic whose actual is not known here.
 pub fn interface_map_mismatch(
     db: &dyn Db,
     project: Project,
-    site: &Container,
-    formal: &DeclKey,
+    wanted: &InstanceTypes,
     actual: &Container,
 ) -> Option<DeclKey> {
-    let types = instance_types(db, project, site.clone());
-    let wanted = match &types.of {
-        Some(Uninstantiated::Package(target)) => {
-            let depth = match target {
-                Container::Unit(_) => 0,
-                Container::Decl(k) => k.region.len() as u32 + 1,
-            };
-            let key = DeclKey {
-                instance: Some(Arc::new(Instance::new(site.clone(), depth))),
-                ..formal.uninstantiated()
-            };
-            instance_types(db, project, Container::Decl(key))
-        }
-        Some(Uninstantiated::Subprogram(target)) => {
-            // The generics of the subprogram, then, for a subprogram named
-            // through a package instance, those of its package (LRM 4.4).
-            let inner = instance_types(db, project, Container::Decl(formal.uninstantiated()));
-            let mapped = Subst::mapped(db, project, types.clone());
-            let through = Subst::through(db, project, target);
-            let mut out = (*inner).clone();
-            for s in std::iter::once(&mapped).chain(through.as_ref()) {
-                for (_, a) in &mut out.actuals {
-                    match a {
-                        Actual::Type(t) => s.subtype(t),
-                        Actual::Package(c) => s.container(c),
-                    }
-                }
-            }
-            Arc::new(out)
-        }
-        _ => return None,
-    };
     let found = instance_types(db, project, actual.clone());
     if wanted.of.is_none() || wanted.of != found.of {
         return None;
@@ -699,6 +737,11 @@ pub(crate) struct Subst<'a> {
     /// for a subprogram instance, whose profile alone is substituted.
     mark: Option<(Arc<Instance>, Arena, Arc<[RegionSeg]>)>,
     actuals: Arc<InstanceTypes>,
+    /// For an instance whose uninstantiated package is itself declared in
+    /// an instance, as `new i.y` or one written in the generic package
+    /// around both, the substitution of that one: the declarations of the
+    /// package around the uninstantiated one are seen through it (LRM 4.9).
+    around: Option<Box<Subst<'a>>>,
 }
 
 impl<'a> Subst<'a> {
@@ -707,11 +750,24 @@ impl<'a> Subst<'a> {
         let depth = (instance.depth as usize).min(seen.region.len());
         let prefix: Arc<[RegionSeg]> = Arc::from(&seen.region[..depth]);
         let actuals = instance_types(db, project, instance.container.clone());
+        // Each step leaves one enclosing package, so there are as many as
+        // the region path of the declaration is long.
+        let around = match &actuals.of {
+            Some(Uninstantiated::Package(Container::Decl(p)))
+                if p.instance
+                    .as_ref()
+                    .is_some_and(|i| i.depth < instance.depth) =>
+            {
+                Self::through(db, project, p).map(Box::new)
+            }
+            _ => None,
+        };
         Some(Self {
             db,
             project,
             mark: Some((instance, seen.arena, prefix)),
             actuals,
+            around,
         })
     }
 
@@ -721,6 +777,7 @@ impl<'a> Subst<'a> {
             project,
             mark: None,
             actuals,
+            around: None,
         }
     }
 
@@ -734,20 +791,28 @@ impl<'a> Subst<'a> {
             }
     }
 
+    /// The substitution of the innermost instance whose uninstantiated
+    /// package declares the unmarked key `k`: this one or one around it.
+    fn of(&self, k: &DeclKey) -> Option<&Self> {
+        let mut at = Some(self);
+        while let Some(s) = at {
+            if s.inside(k) {
+                return Some(s);
+            }
+            at = s.around.as_deref();
+        }
+        None
+    }
+
     /// The actual of a generic this substitution replaces.
     fn actual(&self, k: &DeclKey) -> Option<&Actual> {
-        if !self.inside(k) {
-            return None;
-        }
-        self.actuals.actual(k)
+        self.of(k)?.actuals.actual(k)
     }
 
     fn key(&self, k: &mut DeclKey) {
         match &k.instance {
             None => {
-                if let Some((instance, ..)) = &self.mark
-                    && self.inside(k)
-                {
+                if let Some((instance, ..)) = self.of(k).and_then(|s| s.mark.as_ref()) {
                     k.instance = Some(instance.clone());
                 }
             }
@@ -759,6 +824,18 @@ impl<'a> Subst<'a> {
                     }
                 }
             }
+        }
+    }
+
+    fn instance_types(&self, t: &mut InstanceTypes) {
+        for (_, a) in &mut t.actuals {
+            match a {
+                Actual::Type(t) => self.subtype(t),
+                Actual::Package(c) => self.container(c),
+            }
+        }
+        if let Some(Uninstantiated::Package(c)) = &mut t.of {
+            self.container(c);
         }
     }
 

@@ -837,6 +837,73 @@ architecture rtl of top is begin end architecture;
     assert!(matches!(init(bad), Some(Init::Value(Known::Unknown(_)))));
 }
 
+/// A generic package named by another denotes the instance that one does (LRM
+/// 6.5.5), so headers with the same values differ where the instances do: an
+/// instance has its own declarations (LRM 4.9), whether or not a value of
+/// theirs tells.
+#[test]
+fn generic_packages_of_equal_values_are_the_instances_they_denote() {
+    use crate::elab::{ArchDefault, ChildKind, Header, elab_block_query};
+    let text = "package h is
+  generic (n : natural);
+  constant c : natural := n;
+end package;
+package g is
+  generic (n : natural);
+  package i is new work.h generic map (n => n);
+end package;
+entity mid is
+  generic (package q is new work.h generic map (<>));
+end entity;
+architecture a of mid is begin end architecture;
+entity outer is
+  generic (package q is new work.g generic map (<>));
+end entity;
+architecture a of outer is
+begin
+  m : entity work.mid generic map (q => q.i);
+end architecture;
+entity top is
+  generic (k : natural := 3);
+end entity;
+architecture a of top is
+  package j1 is new work.g generic map (n => k);
+  package j2 is new work.g generic map (n => k);
+begin
+  s1 : entity work.outer generic map (q => j1);
+  s2 : entity work.outer generic map (q => j2);
+  s3 : entity work.outer generic map (q => j1);
+end architecture;
+";
+    let mut s = Session::default();
+    s.set_file(FileId(0), "t.vhd", "work", text);
+    let req = crate::elab::ElabRequest::new("work", "top");
+    let root = crate::elab::report(&s.db, s.project, &req).unwrap().root;
+    let within = |header: &Header| -> Vec<Header> {
+        let block = elab_block_query(
+            &s.db,
+            s.project,
+            header.clone(),
+            ArchDefault::default(),
+            1000,
+        );
+        let children = block.region.children.iter();
+        children
+            .map(|c| match &c.kind {
+                ChildKind::Instance { header, .. } => header.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    let inner: Vec<Header> = within(&root.unwrap().header)
+        .iter()
+        .flat_map(&within)
+        .collect();
+    assert_eq!(inner.len(), 3);
+    assert_ne!(inner[0], inner[1]);
+    assert_eq!(inner[0], inner[2]);
+}
+
 /// The names that identify the declarations of the design unit `name`.
 fn names_of(s: &Session, name: &str) -> Vec<String> {
     let files = s.project.files(&s.db);

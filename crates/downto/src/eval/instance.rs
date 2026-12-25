@@ -37,8 +37,9 @@
 //! associated actual (LRM 6.5.7.2), so it is globally static even when its
 //! default is locally static.
 use super::direct::{Cx, Ev, Own, Slot};
+use super::order::{self, Step};
 use super::{ArenaValues, Const, DeclVal, Issue, Loc, Stop, Why, arena_values, needs_instance};
-use crate::base::FastMap;
+use crate::base::{FastMap, FastSet};
 use crate::db::{Db, Project};
 use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, SubprogramForm};
 use crate::resolve::{Arena, Container, DeclKey, Def, Instance, RegionSeg, Res, table_query};
@@ -83,9 +84,17 @@ pub(crate) struct InstanceInfo {
     /// Why the instances it is one of have no end, when they have none: it
     /// has no shape then.
     pub endless: Option<Arc<str>>,
+    /// Whether it, or an instance it is seen through, lies in a unit that
+    /// depends on itself (LRM 13.5): it has no shape then.
+    pub cyclic: bool,
+    /// Whether the evaluation of its generics leads back to them, as through
+    /// the body of a function an actual calls: it has no shape then, and
+    /// elaboration gives it its values ([`unknown_info`]).
+    pub recursive: bool,
 }
 
 pub(crate) fn instance_info(db: &dyn Db, project: Project, site: Container) -> Arc<InstanceInfo> {
+    order::before(db, project, || Step::Info(site.clone()));
     instance_info_query(db, project, site)
 }
 
@@ -96,40 +105,113 @@ pub(crate) fn instance_info_query(
     site: Container,
 ) -> Arc<InstanceInfo> {
     db.note_execution("instance_info");
-    Arc::new(info(db, project, &site).unwrap_or_default())
+    let _active = order::Active::enter(Step::Info(site.clone()));
+    let out = Arc::new(info(db, project, &site).unwrap_or_default());
+    order::evaluated(db, Step::Info(site));
+    out
 }
 
 fn info_cycle(
     db: &dyn Db,
     _id: salsa::Id,
     _project: Project,
-    _site: Container,
+    site: Container,
 ) -> Arc<InstanceInfo> {
-    db.note_execution("instance info cycle");
-    Arc::default()
+    // Packages can wait for each other through the bodies of functions, and
+    // the elaboration of the libraries then gives the values. No other
+    // instance leads back to itself.
+    db.note_execution(if super::packages::library_level(db, &site) {
+        "library instance on a cycle"
+    } else {
+        "instance info cycle"
+    });
+    Arc::new(InstanceInfo {
+        recursive: true,
+        ..InstanceInfo::default()
+    })
 }
 
-fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo> {
+/// What an instantiation gives the generics of the instance `site` apart
+/// from the values of its actuals, which elaboration finds.
+pub(super) fn unknown_info(
+    db: &dyn Db,
+    project: Project,
+    site: &Container,
+) -> Option<InstanceInfo> {
+    let types = ty::instance_types(db, project, site.clone());
+    let (mut out, _) = outline(db, project, site, &types)?;
+    if let Some(shape) = &out.shape {
+        out.values = unknown_generics(db, shape, &types, Why::Parts);
+    }
+    Some(out)
+}
+
+/// The generics of the instance of `shape`, each without a value for the
+/// reason `why`.
+fn unknown_generics(
+    db: &dyn Db,
+    shape: &Shape,
+    types: &ty::InstanceTypes,
+    why: Why,
+) -> Vec<(DeclId, DeclVal)> {
+    let (file, ast, key) = crate::infer::split(shape.spec);
+    let table = table_query(db, file, ast, key);
+    let unknown = Stop::NotStatic(why);
+    types
+        .formals
+        .iter()
+        .filter_map(|f| {
+            let v = match f.kind {
+                DeclKind::InterfaceType => DeclVal::Subtype(Err(unknown)),
+                _ => DeclVal::Constant(Err(unknown)),
+            };
+            Some((table.find(&f.key)?, v))
+        })
+        .collect()
+}
+
+/// The generic map of an instantiation, with where it is.
+type Mapped = Option<(Arena, ExprId, Vec<hir::Assoc>)>;
+
+/// The instance `site` with no value of a generic, and its generic map,
+/// where evaluation follows it.
+fn outline(
+    db: &dyn Db,
+    project: Project,
+    site: &Container,
+    types: &ty::InstanceTypes,
+) -> Option<(InstanceInfo, Mapped)> {
     // A unit that depends on itself (LRM 13.5, reported as DT0211) gives
     // its instances no values: evaluating them would need themselves.
-    if crate::resolve::site_depends_on_itself(db, project, site) {
-        return None;
+    let (unit, outer) = match site {
+        Container::Decl(k) => (
+            k.arena.unit(),
+            k.instance.as_ref().map(|i| i.container.clone()),
+        ),
+        Container::Unit(u) => (*u, None),
+    };
+    if crate::resolve::depends_on_itself(db, project, unit)
+        || outer
+            .as_ref()
+            .is_some_and(|o| instance_info(db, project, o.clone()).cyclic)
+    {
+        let cyclic = InstanceInfo {
+            cyclic: true,
+            ..InstanceInfo::default()
+        };
+        return Some((cyclic, None));
     }
-    let types = ty::instance_types(db, project, site.clone());
     let of = types.of.clone()?;
     let shape = shape(db, project, site, &of)?;
     // Instances without end have no values either.
     let without_end = endless(db, project, site, &of);
     if without_end.is_some() {
-        return Some(InstanceInfo {
+        let endless = InstanceInfo {
             endless: without_end,
             ..InstanceInfo::default()
-        });
+        };
+        return Some((endless, None));
     }
-    let outer = match site {
-        Container::Decl(k) => k.instance.as_ref().map(|i| i.container.clone()),
-        Container::Unit(_) => None,
-    };
     // The instance the uninstantiated unit is seen through, when it is
     // named through one: its code sees the declarations of that instance.
     let within = match &of {
@@ -171,7 +253,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
             .collect(),
         None => Vec::new(),
     };
-    let mut out = InstanceInfo {
+    let out = InstanceInfo {
         shape: Some(shape.clone()),
         values: Vec::new(),
         subprograms,
@@ -186,24 +268,23 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
             .map(|k| crate::ir::body_generics(db, project, k))
             .unwrap_or_default(),
         endless: None,
+        cyclic: false,
+        recursive: false,
     };
+    Some((out, mapped))
+}
+
+fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo> {
+    let types = ty::instance_types(db, project, site.clone());
+    let (mut out, mapped) = outline(db, project, site, &types)?;
+    let Some(shape) = out.shape.clone() else {
+        return Some(out);
+    };
+    let outer = out.outer.clone();
     // The generics of an interface package, or of an instantiation that
     // evaluation does not follow, are unknown.
     let Some((arena, name, map)) = mapped else {
-        let (file, ast, key) = crate::infer::split(shape.spec);
-        let table = table_query(db, file, ast, key);
-        for f in &types.formals {
-            if let Some(d) = table.find(&f.key) {
-                let unknown = Stop::NotStatic(Why::Generic);
-                out.values.push((
-                    d,
-                    match f.kind {
-                        DeclKind::InterfaceType => DeclVal::Subtype(Err(unknown)),
-                        _ => DeclVal::Constant(Err(unknown)),
-                    },
-                ));
-            }
-        }
+        out.values = unknown_generics(db, &shape, &types, Why::Generic);
         return Some(out);
     };
     // A named association whose formal name resolution did not resolve,
@@ -216,20 +297,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
             .is_some_and(|f| !matches!(at.cx.res_of(f), Some(Res::Formal(Some(Def::Decl(_))))))
     }) {
         out.subprograms.clear();
-        let (file, ast, key) = crate::infer::split(shape.spec);
-        let table = table_query(db, file, ast, key);
-        for f in &types.formals {
-            if let Some(d) = table.find(&f.key) {
-                let unknown = Stop::NotStatic(Why::Typing);
-                out.values.push((
-                    d,
-                    match f.kind {
-                        DeclKind::InterfaceType => DeclVal::Subtype(Err(unknown)),
-                        _ => DeclVal::Constant(Err(unknown)),
-                    },
-                ));
-            }
-        }
+        out.values = unknown_generics(db, &shape, &types, Why::Typing);
         return Some(out);
     }
     // The evaluator of the instantiation's arena, for the actuals, and the
@@ -248,6 +316,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     let root = ev.inst.register(site.clone(), provisional, parent, None);
     ev.inst.root = root;
     ev.inst.cur = root;
+    ev.give_enclosing();
     let at_cx = at.cx.clone();
     for (i, f) in types.formals.iter().enumerate() {
         let Some(d) = ev.root_cx.table_find(&f.key) else {
@@ -369,7 +438,7 @@ fn endless(
     let Some(Uninstantiated::Package(around)) = &types.of else {
         return None;
     };
-    leads_to_query(db, project, uninstantiated(p), uninstantiated(around)).map(|way| {
+    leads_to(db, project, p, around).map(|way| {
         let around = package_name(db, around);
         let ib = &k.name;
         if way.is_empty() {
@@ -382,6 +451,29 @@ fn endless(
             .into()
         }
     })
+}
+
+/// [`leads_to_query`] of the packages `p` and `around`, of which an instance
+/// of `around` holds one of `p`. Packages of two library units that are on no
+/// common cycle of units that hold instances of each other need no search.
+pub(super) fn leads_to(
+    db: &dyn Db,
+    project: Project,
+    p: &Container,
+    around: &Container,
+) -> Option<Arc<str>> {
+    let unit = |c: &Container| match c {
+        Container::Unit(u) => *u,
+        Container::Decl(k) => k.arena.unit(),
+    };
+    let (a, b) = (unit(p), unit(around));
+    if a != b {
+        let cycles = crate::resolve::holding_cycles_query(db, project);
+        if !cycles.get(&a).is_some_and(|i| cycles.get(&b) == Some(i)) {
+            return None;
+        }
+    }
+    leads_to_query(db, project, uninstantiated(p), uninstantiated(around))
 }
 
 fn uninstantiated(c: &Container) -> Container {
@@ -608,6 +700,7 @@ fn actuals_evaluator<'a>(
     let root = at.inst.register(o.clone(), info.clone(), parent, None);
     at.inst.root = root;
     at.inst.cur = root;
+    at.give_enclosing();
     at
 }
 
@@ -626,6 +719,28 @@ fn apart(site: &Container) -> Option<crate::index::UnitSource> {
     }
 }
 
+/// Whether the evaluation that gives `v` found an error.
+fn fails(v: &DeclVal) -> bool {
+    matches!(
+        v,
+        DeclVal::Constant(Err(Stop::Failed))
+            | DeclVal::Subtype(Err(Stop::Failed))
+            | DeclVal::Object(Err(Stop::Failed))
+            | DeclVal::Unit(Err(Stop::Failed))
+    )
+}
+
+/// Whether `v` has no value because its evaluation led back to its arena.
+fn on_cycle(v: &DeclVal) -> bool {
+    matches!(
+        v,
+        DeclVal::Deferred(Why::Parts)
+            | DeclVal::Constant(Err(Stop::NotStatic(Why::Parts)))
+            | DeclVal::Subtype(Err(Stop::NotStatic(Why::Parts)))
+            | DeclVal::Object(Err(Stop::NotStatic(Why::Parts)))
+    )
+}
+
 /// Whether evaluation left the value `v` out.
 fn unknown(v: &DeclVal) -> bool {
     matches!(
@@ -637,6 +752,12 @@ fn unknown(v: &DeclVal) -> bool {
     )
 }
 
+/// Whether the value `v` of a declaration is missing, other than that of a
+/// deferred constant, which its full declaration gives (LRM 4.8).
+pub(super) fn lacking(v: &DeclVal) -> bool {
+    unknown(v) && !matches!(v, DeclVal::Deferred(Why::DeferredConstant))
+}
+
 /// The evaluated declarations of `arena`, an arena of the uninstantiated
 /// package or subprogram of the instance `site`, in that instance.
 pub(crate) fn instance_values(
@@ -645,6 +766,7 @@ pub(crate) fn instance_values(
     site: Container,
     arena: Arena,
 ) -> Arc<ArenaValues> {
+    order::before(db, project, || Step::Values(site.clone(), arena));
     instance_values_query(db, project, site, arena)
 }
 
@@ -656,8 +778,12 @@ pub(crate) fn instance_values_query(
     arena: Arena,
 ) -> Arc<ArenaValues> {
     db.note_execution("instance_values");
+    let step = Step::Values(site.clone(), arena);
+    let _active = order::Active::enter(step.clone());
     let info = instance_info(db, project, site.clone());
-    Arc::new(values_with(db, project, site, arena, info, false).0)
+    let out = Arc::new(values_with(db, project, site, arena, info, false).0);
+    order::evaluated(db, step);
+    out
 }
 
 /// The evaluated declarations of `arena` in the instance `site` whose
@@ -678,8 +804,8 @@ fn values_with(
     }
     // A library package and its body are arenas of their own, evaluated
     // apart from any instance: a declaration whose value there does not
-    // wait for a generic keeps it, and its failures are reported there
-    // once. The uninstantiated unit of an instance declared in a
+    // wait for a generic keeps it, unless it fails, which is an error of
+    // the instance (LRM 14.4.2.9). The uninstantiated unit of an instance declared in a
     // declarative part shares its arena with the code that may use the
     // instance, whose evaluation must not wait on this one: there every
     // declaration of the unit is evaluated here, and the others of the
@@ -706,8 +832,9 @@ fn values_with(
         let inside = cx.table_key(d).is_some_and(|k| shape.inside(&k));
         match &base {
             Some(b) => {
-                let v = b.decls.get(i).cloned().unwrap_or_default();
-                if inside && needs_instance(&v) {
+                // None on a cycle of evaluations.
+                let v = (b.decls.get(i).cloned()).unwrap_or(DeclVal::Deferred(Why::Parts));
+                if inside && (needs_instance(&v) || fails(&v) || on_cycle(&v)) {
                     slots.push(Slot::Todo);
                     if !nested.has(i) {
                         todo.push(d);
@@ -741,6 +868,7 @@ fn values_with(
     let root = ev.inst.register(site, info.clone(), parent, None);
     ev.inst.root = root;
     ev.inst.cur = root;
+    ev.give_enclosing();
     for &d in &todo {
         let _ = ev.own_decl(d);
     }
@@ -810,6 +938,7 @@ fn values_cycle(
     _site: Container,
     _arena: Arena,
 ) -> Arc<ArenaValues> {
+    // No declaration at all: each is left to elaboration.
     Arc::default()
 }
 
@@ -817,8 +946,8 @@ fn values_cycle(
 pub(crate) struct Scope {
     pub site: Container,
     pub info: Arc<InstanceInfo>,
-    /// The instance this one is declared in and seen through, or 0: the
-    /// code of this instance sees the declarations of that one too.
+    /// The instance whose declarations the code of this instance sees around
+    /// its own, or 0.
     pub parent: u32,
     /// The instance as elaboration gives it, where that is more than static
     /// evaluation does.
@@ -835,6 +964,21 @@ impl Scope {
     /// body declares again.
     fn inside(&self, k: &DeclKey) -> bool {
         self.shape().is_some_and(|s| s.inside(k)) || self.info.renamed.iter().any(|(b, _)| b == k)
+    }
+
+    /// Whether every generic is a constant whose actual waits for a generic
+    /// of the uninstantiated package that declares the instance, so that the
+    /// declarations of the library package it is an instance of have the
+    /// values they have there: those that read a generic wait for it.
+    fn waits(&self) -> bool {
+        let generic =
+            |v: &DeclVal| matches!(v, DeclVal::Constant(Err(Stop::NotStatic(Why::Generic))));
+        self.shape()
+            .is_some_and(|s| s.prefix.is_empty() && s.subprogram.is_none())
+            && self.info.packages.is_empty()
+            && self.info.subprograms.is_empty()
+            && !self.info.values.is_empty()
+            && self.info.values.iter().all(|(_, v)| generic(v))
     }
 
     /// The declaration `k` stands for: the generic of the uninstantiated
@@ -910,6 +1054,21 @@ impl Scopes {
         id.checked_sub(1)
             .and_then(|i| self.list.get(i as usize))
             .cloned()
+    }
+
+    /// Whether the root instance is declared in the instance `id`, or its
+    /// uninstantiated package is, directly or through others.
+    fn around_root(&self, id: u32) -> bool {
+        let mut at = self.root;
+        while let Some(s) = self.get(at)
+            && s.parent < at
+        {
+            if s.parent == id {
+                return id != 0;
+            }
+            at = s.parent;
+        }
+        false
     }
 
     /// Whether what `k` denotes depends on the current instance: it is a
@@ -1015,10 +1174,20 @@ impl Ev<'_> {
             .map(|(_, c)| c.clone())
     }
 
-    /// The id of the instance an instance is declared in and seen
-    /// through, registered first; 0 for none.
+    /// The id of the instance whose declarations the code of an instance
+    /// sees around its own, registered first; 0 for none, as for an instance
+    /// of a library package, whose code sees no declaration of the package
+    /// the instance is declared in.
     pub(crate) fn parent_scope(&mut self, info: &InstanceInfo) -> u32 {
-        match info.within.as_ref().or(info.outer.as_ref()) {
+        let library = info
+            .shape
+            .as_ref()
+            .is_some_and(|s| s.prefix.is_empty() && s.subprogram.is_none());
+        match info
+            .within
+            .as_ref()
+            .or(info.outer.as_ref().filter(|_| !library))
+        {
             Some(o) => self.scope_id(o).unwrap_or(0),
             None => 0,
         }
@@ -1069,10 +1238,25 @@ impl Ev<'_> {
 
     /// Why the instance `key` is declared in is not followed.
     #[cold]
-    pub(super) fn unfollowed(&self, key: &DeclKey) -> Why {
-        match self.endless(key) {
-            Some(_) => Why::Endless,
-            None => Why::Instance,
+    pub(super) fn unfollowed(&mut self, key: &DeclKey) -> Why {
+        let Some(i) = &key.instance else {
+            return Why::Instance;
+        };
+        let site = self.denoted(&self.map_container(&i.container));
+        let info = instance_info(self.db, self.project, site.clone());
+        if info.endless.is_some() {
+            Why::Endless
+        } else if info.recursive {
+            // An actual of the instance being elaborated leads back to it.
+            if let Some(table) = self.env.as_ref().and_then(|e| e.instances())
+                && table.elaborates(&site)
+            {
+                self.early = Some(key.clone());
+                return Why::Order;
+            }
+            Why::Parts
+        } else {
+            Why::Instance
         }
     }
 
@@ -1115,6 +1299,10 @@ impl Ev<'_> {
             if let Some((body, full)) = super::deferred_full_query(self.db, self.project, k.clone())
             {
                 v = self.instance_part_decl(s, &sc, body, full);
+                // Reported as a deferred constant without a value.
+                if self.early.take().is_some() {
+                    v = DeclVal::Deferred(Why::Parts);
+                }
             }
         }
         if subprogram_site(&sc.site)
@@ -1139,12 +1327,48 @@ impl Ev<'_> {
             return self.own_decl(d);
         }
         let values = match sc.elab.as_ref().and_then(|p| p.values(arena)) {
-            Some(values) => values.clone(),
+            Some(values) => {
+                // One of the instances that wait for each other, or the one
+                // being elaborated, read by an actual of its own. What its
+                // own declarations read of it lacks a value for a reason
+                // reported where that is lost.
+                if (self.inst.root != s || self.inst.cur != s)
+                    && values.decls.get(d.0 as usize).is_some_and(lacking)
+                    && let Some(table) = self.env.as_ref().and_then(|e| e.instances())
+                    && (table.waits_with(&sc.site) || table.elaborates(&sc.site))
+                {
+                    return self.early_part(sc, arena, d);
+                }
+                values.clone()
+            }
             None => {
                 if let Some(v) = self.nested_decl(sc, arena, d) {
                     return v;
                 }
-                instance_values(self.db, self.project, sc.site.clone(), arena)
+                // The values of an instance around the root one may read the
+                // root one in turn: what the root reads of it is evaluated
+                // here, as what lies outside an uninstantiated package is.
+                if arena == self.root_arena() && self.inst.around_root(s) {
+                    return self.own_decl(d);
+                }
+                if self.env.is_none() && sc.waits() {
+                    return arena_values(self.db, self.project, arena)
+                        .decls
+                        .get(d.0 as usize)
+                        .cloned()
+                        .unwrap_or(DeclVal::Deferred(Why::Generic));
+                }
+                let values = instance_values(self.db, self.project, sc.site.clone(), arena);
+                // The body of the instance being elaborated comes after its
+                // declaration (LRM 14.4.2.9).
+                if s == self.inst.root
+                    && sc.shape().is_none_or(|x| x.spec != arena)
+                    && self.env.is_some()
+                    && values.decls.get(d.0 as usize).is_none_or(lacking)
+                {
+                    return self.early_part(sc, arena, d);
+                }
+                values
             }
         };
         if values.global_subtypes.get(d.0 as usize) == Some(&true) {
@@ -1154,7 +1378,23 @@ impl Ev<'_> {
             .decls
             .get(d.0 as usize)
             .cloned()
-            .unwrap_or(DeclVal::Deferred(Why::Generic))
+            .unwrap_or(DeclVal::Deferred(Why::Parts))
+    }
+
+    /// The declaration `d` of `arena` in the instance `sc`, read before it is
+    /// elaborated in every order of the instances and their bodies (LRM 14.2,
+    /// 14.4.1): the name that reads it is reported.
+    #[cold]
+    fn early_part(&mut self, sc: &Scope, arena: Arena, d: DeclId) -> DeclVal {
+        if let Some(shape) = sc.shape()
+            && let Some(k) = self.cx_of(arena).table_key(d)
+        {
+            self.early = Some(DeclKey {
+                instance: Some(shape.inst.clone()),
+                ..k
+            });
+        }
+        DeclVal::Deferred(Why::Order)
     }
 
     /// The declaration `d` of the specification of the instance of scope
@@ -1164,7 +1404,10 @@ impl Ev<'_> {
     /// instance is elaborated with them too (LRM 14.4.2.9), once.
     fn nested_decl(&mut self, sc: &Scope, arena: Arena, d: DeclId) -> Option<DeclVal> {
         if !self.inst.elaborated
-            || sc.parent != self.inst.root
+            || self
+                .inst
+                .get(self.inst.root)
+                .is_none_or(|r| sc.info.outer.as_ref() != Some(&r.site))
             || sc.shape().is_none_or(|x| x.spec != arena)
         {
             return None;
@@ -1203,6 +1446,23 @@ impl Ev<'_> {
             .extend(nested.into_iter().map(|(c, a, v)| (c, Some((a, v)))));
         self.inst.nested.insert(site.clone(), values.clone());
         values
+    }
+
+    /// Give the generics of the instances around the root one that are
+    /// declared in the evaluator's own arena their values.
+    pub(super) fn give_enclosing(&mut self) {
+        let mut at = self.inst.root;
+        while let Some(s) = self.inst.get(at)
+            && s.parent < at
+        {
+            at = s.parent;
+            let Some(s) = self.inst.get(at) else { break };
+            if s.shape().is_some_and(|x| x.spec == self.root_arena()) {
+                for (d, v) in &s.info.values {
+                    self.set_own(*d, v.clone());
+                }
+            }
+        }
     }
 
     /// Give the declaration `d` of the evaluator's own arena its value.
@@ -1326,8 +1586,10 @@ impl Ev<'_> {
             fscope: s,
         };
         let Some((s, k)) = self.scoped(key) else {
-            if key.instance.is_some() && self.unfollowed(key) == Why::Endless {
-                return Err(Stop::NotStatic(Why::Endless));
+            if key.instance.is_some()
+                && let why @ (Why::Endless | Why::Parts | Why::Order) = self.unfollowed(key)
+            {
+                return Err(Stop::NotStatic(why));
             }
             match decl_kind(self.db, key) {
                 // An instance of a subprogram runs the body of its
@@ -1618,15 +1880,97 @@ impl Ev<'_> {
 /// The failures of the instantiations written in `arena`, reported there:
 /// those of an actual at the actual, and those of a default or of a
 /// declaration of the instance at the name of the uninstantiated unit, with
-/// a note where evaluation stopped.
+/// a note where evaluation stopped. The elaboration of a package instance
+/// elaborates the instances its package declares too (LRM 14.4.2.9), so
+/// their failures are among those of the declaration. An instance declared in
+/// a generic package is not elaborated until that package is instantiated: its
+/// failures are warnings where it is written.
 pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Vec<Issue> {
     let mut sites = Vec::new();
     if let Arena::Unit(u) = arena
         && crate::resolve::unit_id(db, u)
             .is_some_and(|i| i.kind == crate::index::UnitKind::PackageInstance)
     {
-        sites.push(Container::Unit(u));
+        sites.push((Container::Unit(u), false));
     }
+    let declared = instance_declarations(db, arena);
+    if !declared.is_empty() {
+        let generic =
+            matches!(arena, Arena::Unit(u) if super::packages::generic_unit(db, project, u));
+        let nested = InNested::of(db, project, arena);
+        sites.extend(declared.into_iter().map(|(i, k)| {
+            let waits = generic || nested.has(i);
+            (Container::Decl(k), waits)
+        }));
+    }
+    let mut out = Vec::new();
+    for (site, waits) in sites {
+        let info = instance_info(db, project, site.clone());
+        let mut found = info.issues.clone();
+        if let (Some(shape), Some((_, name))) = (&info.shape, info.site) {
+            let mut once = FastSet::default();
+            let mut add = |a: Arena, issue: &Issue| {
+                let issue = Issue {
+                    expr: name,
+                    related: issue.related.or(Some((a, Loc::Expr(issue.expr)))),
+                    ..issue.clone()
+                };
+                if once.insert(issue.clone()) {
+                    found.push(issue);
+                }
+            };
+            for a in std::iter::once(shape.spec).chain(shape.body) {
+                for issue in &instance_values(db, project, site.clone(), a).issues {
+                    add(a, issue);
+                }
+            }
+            if !waits && shape.subprogram.is_none() {
+                let held = super::held::held(db, project, site.clone());
+                for (a, issue) in &held.issues {
+                    add(*a, issue);
+                }
+                found.extend(held.over_limit(name));
+            }
+        }
+        if waits {
+            found = found.into_iter().map(super::unless_instantiated).collect();
+        }
+        out.extend(found);
+    }
+    out
+}
+
+/// The package and subprogram instances declared in the package of the
+/// instance `shape` and in its body, seen through that instance, with the
+/// arena each is written in. Those of a generic package declared there belong
+/// to its instances.
+pub(super) fn instances_in(
+    db: &dyn Db,
+    project: Project,
+    shape: &Shape,
+) -> Vec<(Arena, Container)> {
+    let mut out = Vec::new();
+    for arena in std::iter::once(shape.spec).chain(shape.body) {
+        let declared = instance_declarations(db, arena);
+        if declared.is_empty() {
+            continue;
+        }
+        let nested = InNested::new(db, project, arena, shape);
+        out.extend(
+            declared
+                .into_iter()
+                .filter(|(i, k)| !nested.has(*i) && shape.inside(k))
+                .map(|(_, k)| {
+                    let instance = Some(shape.inst.clone());
+                    (arena, Container::Decl(DeclKey { instance, ..k }))
+                }),
+        );
+    }
+    out
+}
+
+/// The package and subprogram instances declared in `arena`.
+fn instance_declarations(db: &dyn Db, arena: Arena) -> Vec<(usize, DeclKey)> {
     let (unit_tree, body);
     let tree: &hir::ItemTree = match arena {
         Arena::Unit(u) => {
@@ -1639,6 +1983,7 @@ pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Ve
         }
     };
     let mut table = None;
+    let mut out = Vec::new();
     for (i, d) in tree.decls.iter().enumerate() {
         if !matches!(
             d.kind,
@@ -1655,24 +2000,7 @@ pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Ve
             table_query(db, file, ast, key)
         });
         if let Some(k) = table.key(DeclId(i as u32)) {
-            sites.push(Container::Decl(k.clone()));
-        }
-    }
-    let mut out = Vec::new();
-    for site in sites {
-        let info = instance_info(db, project, site.clone());
-        out.extend(info.issues.iter().cloned());
-        let (Some(shape), Some((_, name))) = (&info.shape, info.site) else {
-            continue;
-        };
-        for a in std::iter::once(shape.spec).chain(shape.body) {
-            for issue in instance_values(db, project, site.clone(), a).issues.iter() {
-                out.push(Issue {
-                    expr: name,
-                    related: issue.related.or(Some((a, Loc::Expr(issue.expr)))),
-                    ..issue.clone()
-                });
-            }
+            out.push((i, k.clone()));
         }
     }
     out
@@ -1709,6 +2037,7 @@ pub(crate) fn elaborated_instance(
     let root = ev.inst.register(site.clone(), info.clone(), parent, None);
     ev.inst.root = root;
     ev.inst.cur = root;
+    ev.give_enclosing();
     for (d, v) in &info.values {
         if !left_to_elaboration(v) {
             ev.set_own(*d, v.clone());

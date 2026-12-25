@@ -56,6 +56,49 @@ fn base_type(db: &dyn Db, project: crate::db::Project, k: &DeclKey) -> Option<Ty
     }
 }
 
+/// `t` with each generic package it is seen through replaced by the package
+/// `actual` gives it (LRM 6.5.5). None when one is left, whose package is
+/// not known.
+fn seen_through(
+    db: &dyn Db,
+    t: Ty,
+    actual: &dyn Fn(&DeclKey) -> Option<resolve::Container>,
+) -> Option<Ty> {
+    let Ty::Decl(k) = &t else { return Some(t) };
+    let Some(i) = &k.instance else {
+        return Some(t);
+    };
+    fn walk(
+        db: &dyn Db,
+        c: &resolve::Container,
+        actual: &dyn Fn(&DeclKey) -> Option<resolve::Container>,
+    ) -> Option<resolve::Container> {
+        let resolve::Container::Decl(k) = c else {
+            return Some(c.clone());
+        };
+        if matches!(decl_kind(db, k), Some(DeclKind::InterfacePackage { .. })) {
+            return actual(k);
+        }
+        let Some(j) = &k.instance else {
+            return Some(c.clone());
+        };
+        Some(resolve::Container::Decl(DeclKey {
+            instance: Some(std::sync::Arc::new(resolve::Instance::new(
+                walk(db, &j.container, actual)?,
+                j.depth,
+            ))),
+            ..k.clone()
+        }))
+    }
+    Some(Ty::Decl(DeclKey {
+        instance: Some(std::sync::Arc::new(resolve::Instance::new(
+            walk(db, &i.container, actual)?,
+            i.depth,
+        ))),
+        ..k.clone()
+    }))
+}
+
 fn type_name(t: &Ty) -> String {
     match t {
         Ty::Decl(k) => k.name.to_string(),
@@ -919,7 +962,8 @@ impl<'a> Elab<'a> {
             spec.binding.generic_map.is_none(),
             spec.binding.port_map.is_none(),
         );
-        if self.default_map_faults(comp, entity, locals, which, at.name, issues) {
+        let packages = self.formal_packages(entity, locals, Some(spec));
+        if self.default_map_faults(comp, (entity, &packages), locals, which, at.name, issues) {
             return ChildKind::Failed;
         }
         let etree = hir::item_tree(self.db, entity);
@@ -1087,7 +1131,15 @@ impl<'a> Elab<'a> {
         {
             return ChildKind::Failed;
         }
-        if self.default_map_faults(comp, entity, locals, (true, true), at.name, issues) {
+        let packages = self.formal_packages(entity, locals, None);
+        if self.default_map_faults(
+            comp,
+            (entity, &packages),
+            locals,
+            (true, true),
+            at.name,
+            issues,
+        ) {
             return ChildKind::Failed;
         }
         let etree = hir::item_tree(self.db, entity);
@@ -1135,15 +1187,109 @@ impl<'a> Elab<'a> {
         resolve::default_entity(self.db, self.project, &at, false, comp)
     }
 
+    /// The package each generic package of `entity` denotes in the binding
+    /// `spec`, or in the default one, where it is known: that of its actual
+    /// in the generic map, else that of the local of its name (LRM 6.5.5,
+    /// 7.3.3).
+    fn formal_packages(
+        &mut self,
+        entity: UnitSource,
+        locals: &Locals,
+        spec: Option<&Spec>,
+    ) -> Vec<(DeclKey, resolve::Container)> {
+        let etree = hir::item_tree(self.db, entity);
+        if !etree
+            .decls
+            .iter()
+            .any(|d| matches!(d.kind, DeclKind::InterfacePackage { .. }))
+        {
+            return Vec::new();
+        }
+        let (file, ast, key) = crate::infer::split(Arena::Unit(entity));
+        let etable = resolve::table_query(self.db, file, ast, key);
+        let formals = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Generic);
+        let map = spec.and_then(|s| Some((s.unit, s.binding.generic_map.as_ref()?)));
+        let slots = match map {
+            Some((unit, m)) => match self.bind_slots(unit, &formals, m, &locals.generics) {
+                Some(s) => s,
+                None => return Vec::new(),
+            },
+            None => by_name(&formals, &locals.generics),
+        };
+        let mut out = Vec::new();
+        for ((d, k), slot) in formals.into_iter().zip(slots) {
+            if !matches!(etree.decl(d).kind, DeclKind::InterfacePackage { .. }) {
+                continue;
+            }
+            let package = match (slot, map) {
+                (Slot::Local(i), _) => match &locals.generics[i].generic {
+                    Some(super::block::Generic::Package(p)) => p.container(),
+                    _ => None,
+                },
+                (Slot::Whole(x), Some((unit, _))) => {
+                    self.binding_package(unit, x).and_then(|p| p.container())
+                }
+                _ => None,
+            };
+            out.extend(package.map(|c| (k, c)));
+        }
+        out
+    }
+
+    /// The base types of the formal `formal` of an entity whose generic
+    /// packages denote `packages`, and of the local `local`, each as the
+    /// binding has it, when both are known.
+    fn bound_types(
+        &self,
+        packages: &[(DeclKey, resolve::Container)],
+        locals: &Locals,
+        formal: &DeclKey,
+        local: &DeclKey,
+    ) -> Option<(Ty, Ty)> {
+        let ft = base_type(self.db, self.project, formal)?;
+        let lt = base_type(self.db, self.project, local)?;
+        if ft == lt {
+            return Some((ft, lt));
+        }
+        let of_entity = |k: &DeclKey| {
+            packages
+                .iter()
+                .find(|(f, _)| f == k)
+                .map(|(_, c)| c.clone())
+        };
+        // A generic package of the component, or one of the design entity or
+        // a block around the instance.
+        let of_component = |k: &DeclKey| {
+            let bare = k.uninstantiated();
+            let own = locals
+                .generics
+                .iter()
+                .find(|l| l.key.uninstantiated() == bare)
+                .and_then(|l| match &l.generic {
+                    Some(super::block::Generic::Package(p)) => p.container(),
+                    _ => None,
+                });
+            own.or_else(|| {
+                let around = resolve::Container::Decl(k.clone());
+                self.cev.package_actual(&around).container()
+            })
+        };
+        Some((
+            seen_through(self.db, ft, &of_entity)?,
+            seen_through(self.db, lt, &of_component)?,
+        ))
+    }
+
     /// The checks of the default map aspects of a binding of an instance of
     /// `comp` to `entity`, for the generic map when `which.0` and the port
     /// map when `which.1`: each local needs a formal of its simple name,
-    /// both constants, of one base type, and for a port of a mode the
-    /// association allows (7.3.3, 6.5.6.3). Whether one failed.
+    /// both constants, of one base type where each generic package denotes
+    /// its actual (6.5.5), those of the entity as given, and for a port of a
+    /// mode the association allows (7.3.3, 6.5.6.3). Whether one failed.
     fn default_map_faults(
         &self,
         comp: &DeclKey,
-        entity: UnitSource,
+        (entity, packages): (UnitSource, &[(DeclKey, resolve::Container)]),
         locals: &Locals,
         which: (bool, bool),
         name: ExprId,
@@ -1158,6 +1304,7 @@ impl<'a> Elab<'a> {
         let fg = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Generic);
         let fp = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Port);
         let mut faults = false;
+        let all = locals;
         for (locals, formals, word, checked) in [
             (&locals.generics, &fg, "generic", which.0),
             (&locals.ports, &fp, "port", which.1),
@@ -1232,10 +1379,8 @@ impl<'a> Elab<'a> {
                     instance: comp.instance.clone(),
                     ..l.key.clone()
                 };
-                if let (Some(ft), Some(lt)) = (
-                    base_type(self.db, self.project, k),
-                    base_type(self.db, self.project, &local),
-                ) && ft != lt
+                if let Some((ft, lt)) = self.bound_types(packages, all, k, &local)
+                    && ft != lt
                 {
                     report(
                         code::LOCAL_MISMATCH,

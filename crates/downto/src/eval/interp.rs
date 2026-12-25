@@ -194,8 +194,9 @@ pub(crate) struct Run {
     /// operation completes after one.
     pub(super) lacks: std::cell::Cell<u32>,
     host: u32,
-    /// The declarations of the root arena being evaluated, innermost last.
-    pub(super) decls: Vec<DeclId>,
+    /// The declarations of the root arena being evaluated, innermost last,
+    /// each with whether an interpreted call asked for its value.
+    pub(super) decls: Vec<(DeclId, bool)>,
     /// Each lowered body, with the slot each of its expressions names.
     irs: FastMap<BodyId, Lowered>,
     /// The body each called subprogram resolves to, with the declaration
@@ -257,10 +258,22 @@ impl Run {
         self.forget();
     }
 
+    /// Whether a call made by the evaluation of root declaration `d`, which
+    /// is under way, is.
+    pub(super) fn called_by(&self, d: DeclId) -> bool {
+        !self.frames.is_empty()
+            || self
+                .decls
+                .iter()
+                .rev()
+                .take_while(|(x, _)| *x != d)
+                .any(|(_, called)| *called)
+    }
+
     /// Start evaluating root declaration `d`, apart from any call that
     /// asked for its value.
     pub(super) fn enter_decl(&mut self, d: DeclId) -> Saved {
-        self.decls.push(d);
+        self.decls.push((d, !self.frames.is_empty()));
         Saved {
             frames: std::mem::take(&mut self.frames),
             site: self.site.take(),
@@ -472,7 +485,7 @@ impl Ev<'_> {
     /// part that declares the component is elaborated then. The header of
     /// an instance evaluates defaults outside any declaration.
     fn in_component(&self) -> bool {
-        let Some(&d) = self.run.decls.last() else {
+        let Some(&(d, _)) = self.run.decls.last() else {
             return self.env.is_some() && self.library.is_none();
         };
         let tree = self.root_cx.tree();
@@ -517,7 +530,7 @@ impl Ev<'_> {
         let (b, decl, in_own_body, in_instance, link) = found?;
         let later = matches!(
             (self.run.decls.last(), decl),
-            (Some(&cur), Some(s)) if s > cur
+            (Some(&(cur, _)), Some(s)) if s > cur
         );
         // While library packages are elaborated, a body in a package body
         // not elaborated yet: that body is elaborated first (LRM 14.2,
@@ -534,7 +547,6 @@ impl Ev<'_> {
                     self.lack();
                     return Err(Stop::NotStatic(Why::Need));
                 }
-                super::env::Access::Silent => return Err(Stop::NotStatic(Why::Order)),
                 super::env::Access::Report => {
                     let package = crate::resolve::unit_id(self.db, b.unit())
                         .map_or_else(|| "?".to_string(), |id| id.primary.to_string());
@@ -1770,7 +1782,7 @@ impl Ev<'_> {
 
     /// Whether the object a name denotes is a constant: a constant, a
     /// constant parameter or a loop parameter, of this body or outside.
-    fn constant_root(&mut self, mut e: ExprId) -> bool {
+    pub(super) fn constant_root(&mut self, mut e: ExprId) -> bool {
         loop {
             match self.expr(e) {
                 Expr::Apply { prefix, .. } => e = prefix,
@@ -1793,7 +1805,14 @@ impl Ev<'_> {
                             }
                         ) && self.slot_is_constant(p);
                     }
-                    return matches!(self.decl_val(&k), DeclVal::Constant(_));
+                    return matches!(self.decl_val(&k), DeclVal::Constant(_))
+                        || matches!(
+                            crate::ty::decl_kind(self.db, &k),
+                            Some(DeclKind::InterfaceObject {
+                                class: hir::ObjectClass::Constant,
+                                ..
+                            })
+                        );
                 }
                 _ => return false,
             }
