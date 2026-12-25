@@ -149,6 +149,7 @@ impl Default for Database {
                 .ingredient::<resolve::exported_query>()
                 .ingredient::<resolve::generic_unit_query>()
                 .ingredient::<resolve::export_source_query>()
+                .ingredient::<resolve::header_package_query>()
                 .ingredient::<resolve::region_imports_query>()
                 .ingredient::<resolve::resolve_name_at_query>()
                 .ingredient::<resolve::text_name_query>()

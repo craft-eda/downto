@@ -77,6 +77,7 @@ pub use scope::{
     Frame, arena_depth, body_parent, chain, decl_depth, enclosing, extends, region_path, same_part,
 };
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
+pub use through::header_package_query;
 pub use visible::{
     Imported, Visible, alias_index_query, alias_members_query, candidates_at, decl_kind_query,
     imported_query, providers_index_query, providers_query, resolve_name_at_query,

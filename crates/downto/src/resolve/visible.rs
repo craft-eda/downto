@@ -6,7 +6,7 @@ use super::imports::{
 };
 use super::scope::{Frame, chain};
 use super::table::{Item, ItemDef, Table, table};
-use super::through::{component_of_actual, seen_with};
+use super::through::{component_of_actual, header_package, seen_with};
 use super::{Arena, DeclKey, Def, Pos, ScopeId};
 use crate::base::{FastMap, FastSet, Name};
 use crate::db::{Db, Project};
@@ -1318,9 +1318,12 @@ fn container_depth(db: &dyn Db, project: Project, def: &Def, depth: u32) -> Opti
         )
         .then_some(Container::Unit(*u)),
         Def::Decl(k) => match decl_kind(db, def)? {
-            DeclKind::Package { .. }
-            | DeclKind::PackageInstance
-            | DeclKind::InterfacePackage { .. } => Some(Container::Decl(k.clone())),
+            DeclKind::Package { .. } | DeclKind::PackageInstance => {
+                Some(Container::Decl(k.clone()))
+            }
+            DeclKind::InterfacePackage { .. } => Some(
+                header_package(db, project, k).unwrap_or_else(|| Container::Decl(k.clone())),
+            ),
             DeclKind::Alias {
                 signature: false, ..
             } => {
@@ -1711,7 +1714,8 @@ fn select_depth(
                         {
                             return found(own, what(db, def));
                         }
-                        let c = Container::Decl(k.clone());
+                        let c = container_of(db, project, def)
+                            .unwrap_or_else(|| Container::Decl(k.clone()));
                         let e = exported(db, project, &c, suffix);
                         if e.is_empty() && exports(db, project, c).broken {
                             return Selected::Silent;

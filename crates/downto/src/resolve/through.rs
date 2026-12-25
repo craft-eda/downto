@@ -30,9 +30,7 @@ pub(super) fn seen_with(db: &dyn Db, project: Project, target: Def, alias: &Decl
     };
     let seen = Seen { db, project };
     let through = alias.instance.as_ref().map(|i| (i, alias));
-    // An alias of the interface package itself is one of its actual. Where
-    // a header associates it, names inside the package keep the interface
-    // package's own declarations, and so does the alias.
+    // An alias of the interface package itself is one of its actual.
     if let Some((i, _)) = through
         && let Some(actual) = seen.actual(&i.container, &k)
     {
@@ -50,6 +48,36 @@ pub(super) fn seen_with(db: &dyn Db, project: Project, target: Def, alias: &Decl
 pub(super) fn component_of_actual(db: &dyn Db, project: Project, mut k: DeclKey) -> DeclKey {
     Seen { db, project }.key(&mut k, None);
     k
+}
+
+/// The actual package of the interface package `key`, where the header that
+/// declares it holds its generic map (LRM 4.7): its name denotes the actual
+/// throughout the package (LRM 6.5.5). None for an interface package that
+/// an instance associates.
+pub(super) fn header_package(db: &dyn Db, project: Project, key: &DeclKey) -> Option<Container> {
+    let seen = Seen { db, project };
+    let Some(i) = &key.instance else {
+        return header_package_query(db, project, key.clone());
+    };
+    let actual = header_package_query(db, project, key.uninstantiated())?;
+    Some(seen.container(&actual, Some((i, key))))
+}
+
+/// A header map that associates an interface package with itself, which is
+/// an error (DT0224), leaves the interface package.
+#[salsa::tracked(returns(clone), cycle_result = header_package_cycle)]
+pub fn header_package_query(db: &dyn Db, project: Project, key: DeclKey) -> Option<Container> {
+    db.note_execution("header package");
+    Seen { db, project }.header_actual(&key)
+}
+
+fn header_package_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _key: DeclKey,
+) -> Option<Container> {
+    None
 }
 
 /// An instance, and a declaration seen through it: the arena and the region
@@ -112,7 +140,7 @@ impl Seen<'_> {
                 // It can be an interface package that a header associates.
                 return self.container(&p, None);
             }
-            match self.header_actual(k) {
+            match header_package_query(self.db, self.project, k.clone()) {
                 Some(p) => c = p,
                 None => break,
             }
