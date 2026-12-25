@@ -492,7 +492,7 @@ impl<'a> Build<'a> {
                     return broken(format!("{} has a record of another type", holder.what));
                 }
                 let mut fields = Vec::with_capacity(r.fields.len());
-                for ((name, sub), (_, d)) in r.fields.iter().zip(&declared) {
+                for ((name, sub), (_, d)) in r.fields.iter().zip(declared.iter()) {
                     match self.subtype(sub, d, holder)? {
                         Known::Known(ty) => fields.push(Field {
                             name: name.clone(),
@@ -569,10 +569,13 @@ impl<'a> Build<'a> {
                 });
                 match (kind, self.definition(base)) {
                     (Kind::Enum(_), Some(ty::TypeKind::Enumeration { literals })) => {
-                        TypeKind::Enumeration { literals, range }
+                        TypeKind::Enumeration {
+                            literals: literals.to_vec(),
+                            range,
+                        }
                     }
                     (Kind::Phys, Some(ty::TypeKind::Physical { units })) => TypeKind::Physical {
-                        units: self.units(base, units, holder)?,
+                        units: self.units(base, &units, holder)?,
                         range,
                     },
                     (Kind::Int, _) => TypeKind::Integer { range },
@@ -586,7 +589,7 @@ impl<'a> Build<'a> {
 
     /// The units of a physical type with their positions, which are
     /// locally static (LRM 5.2.4.1).
-    fn units(&mut self, t: &Ty, units: Vec<Name>, holder: &Holder) -> R<Vec<PhysicalUnit>> {
+    fn units(&mut self, t: &Ty, units: &[Name], holder: &Holder) -> R<Vec<PhysicalUnit>> {
         let Ty::Decl(key) = t else {
             return broken("a physical type is not declared");
         };
@@ -597,7 +600,7 @@ impl<'a> Build<'a> {
             let found = table.keys.iter().zip(&values.decls).find_map(|(k, v)| {
                 let k = k.as_ref()?;
                 match v {
-                    DeclVal::Unit(p) if k.name == name && k.region == key.region => {
+                    DeclVal::Unit(p) if k.name == *name && k.region == key.region => {
                         Some((k.clone(), *p))
                     }
                     _ => None,
@@ -616,7 +619,10 @@ impl<'a> Build<'a> {
                 )),
                 None => return broken(format!("physical unit {name} is not declared")),
             };
-            out.push(PhysicalUnit { name, position });
+            out.push(PhysicalUnit {
+                name: name.clone(),
+                position,
+            });
         }
         Ok(out)
     }
@@ -866,7 +872,7 @@ impl<'a> Build<'a> {
             }
             Some(ty::TypeKind::Record { fields: list }) => {
                 let mut out = Vec::with_capacity(list.len());
-                for (_, f) in &list {
+                for (_, f) in list.iter() {
                     match self.resolution(f, depth + 1)? {
                         Some(r) => out.push(r),
                         None => return Ok(None),
@@ -891,7 +897,7 @@ impl<'a> Build<'a> {
                 let given: FastMap<&Name, &ResolutionInd> =
                     given.iter().map(|(n, r)| (n, r)).collect();
                 let mut out = Vec::with_capacity(list.len());
-                for (n, f) in &list {
+                for (n, f) in list.iter() {
                     let part = match given.get(n) {
                         Some(r) => self.indicated(r, &f.base, depth + 1)?,
                         None => self.resolution(f, depth + 1)?,
