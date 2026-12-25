@@ -29,8 +29,8 @@
 5.3.2	partial	#236 #247	lit/types/diag_index_constraint_on_constrained_array.vhd lit/types/diag_index_range_of_two_types.vhd	a value as an index constraint is unreported; some index ranges taken from a default or alias stay unknown
 5.3.3	covered	-	lit/types/diag_record_field_of_file.vhd lit/bind/scope_diag_duplicate_record_element.vhd lit/types/subtype_record_constraint.vhd	-
 5.4	covered	-	lit/types/diag_access_to_file.vhd lit/types/diag_incomplete_type_as_object.vhd lit/eval/diag_access.vhd	-
-5.5	covered	-	lit/types/diag_file_of_access.vhd lit/eval/files.vhd lit/eval/diag_files.vhd	-
-5.6	covered	-	lit/types/protected/diag_protected_declarations.vhd lit/types/protected/diag_method_not_declared.vhd lit/eval/protected.vhd	-
+5.5	partial	#265	lit/types/diag_file_of_access.vhd lit/eval/files.vhd lit/eval/diag_files.vhd	some array and record types that are not fully constrained, and a generic type, are accepted as the content of a file
+5.6	partial	#265	lit/types/protected/diag_protected_declarations.vhd lit/types/protected/diag_method_not_declared.vhd lit/eval/protected.vhd	a second body for one protected type is accepted
 5.7	covered	-	lit/eval/to_string.vhd lit/eval/textio.vhd	-
 6.1	partial	#251	lit/bind/scope_entity_declarative_item_visible.vhd lit/tree/psl_declaration_unsupported.vhd	PSL declarations are rejected although legal
 6.2	covered	-	lit/types/identity_same_name_in_two_packages.vhd lit/bind/scope_diag_duplicate_type_subtype.vhd	-
@@ -47,11 +47,11 @@
 6.5.5	partial	#241	lit/exprs/generic_package_actual_is_an_instance.vhd lit/eval/interface_packages.vhd	a package taken from an earlier interface package is wrongly rejected
 6.5.6.1	partial	#262	lit/bind/rule_interface_elements_are_visible_in_order.vhd	a port or parameter naming another of its own list is accepted
 6.5.6.2	partial	#253	lit/elab/diag_root_generic.vhd lit/elab/diag_component_generic_unassociated.vhd	an impure actual of a pure generic function is accepted
-6.5.6.3	covered	-	lit/types/concurrent/diag_port_mode.vhd lit/types/concurrent/diag_port_actual_form.vhd lit/types/concurrent/diag_missing_port.vhd	-
+6.5.6.3	partial	#119	lit/types/concurrent/diag_port_mode.vhd lit/types/concurrent/diag_port_actual_form.vhd lit/types/concurrent/diag_missing_port.vhd	an array port connected only in part is accepted
 6.5.7.1	partial	#119 #120 #122	lit/types/concurrent/diag_association_form.vhd lit/types/concurrent/diag_nested_element_twice.vhd	coverage and overlap of array parts, static formals and others for a part are unchecked
 6.5.7.2	partial	#104 #241	lit/types/concurrent/diag_generic_map.vhd lit/exprs/generic_package_actual_map_matches.vhd	maps of package actuals are compared only in part
 6.5.7.3	covered	-	lit/types/concurrent/port_actuals.vhd lit/types/concurrent/diag_inertial.vhd lit/elab/diag_port_subtype.vhd	-
-6.6	covered	-	lit/types/diag_alias_name_not_static.vhd lit/exprs/attributes/diag_alias_of_label.vhd lit/exprs/attributes/alias_designators.vhd	-
+6.6	partial	#265	lit/types/diag_alias_name_not_static.vhd lit/exprs/attributes/diag_alias_of_label.vhd lit/exprs/attributes/alias_designators.vhd	a scalar alias with other bounds or another direction than its object is accepted
 6.7	partial	#253	lit/bind/name_attribute_user_defined.vhd lit/bind/name_diag_attribute_not_visible.vhd	attributes of an access or file type are accepted
 6.8	covered	-	lit/bind/cfg_component_instantiation_names_component.vhd lit/bind/scope_diag_component_generic_not_visible.vhd	-
 6.9	covered	-	lit/exprs/attributes/groups.vhd lit/exprs/attributes/diag_group_box_not_last.vhd	-
@@ -74,16 +74,16 @@
 8.7	covered	-	lit/elab/external_absolute_paths.vhd lit/elab/diag_external_object.vhd lit/elab/diag_external_region.vhd	-
 9.1	covered	-	lit/tree/expr_shift_not_associative.vhd lit/bind/rule_value_positions_need_values.vhd	-
 9.2	covered	-	lit/eval/diag_division.vhd lit/eval/diag_exponent.vhd lit/eval/matching.vhd lit/exprs/condition_operator.vhd	-
-9.3	partial	#125 #256	lit/eval/aggregates.vhd lit/eval/conversions.vhd lit/eval/access.vhd	see 9.3.3
+9.3	partial	#125 #256 #265	lit/eval/aggregates.vhd lit/eval/conversions.vhd lit/eval/access.vhd	see 9.3.3 and 9.3.6
 9.3.2	covered	-	lit/exprs/string_literal_as_enum_array.vhd reject/literal-not-in-type/command_string.vhd	-
 9.3.3	partial	#125 #256	lit/eval/diag_aggregate.vhd lit/eval/diag_choices.vhd lit/eval/diag_null_choice.vhd	choice errors in bodies never evaluated and an undeclared name as a choice are unreported
 9.3.4	covered	-	lit/eval/calls.vhd lit/types/concurrent/diag_call_association.vhd	-
 9.3.5	covered	-	lit/exprs/conversion_and_qualified.vhd reject/illegal-conversion/qualified_mismatch.vhd	-
-9.3.6	covered	-	lit/eval/diag_convert.vhd reject/illegal-conversion/record_to_record.vhd	-
+9.3.6	partial	#265	lit/eval/conversions.vhd reject/illegal-conversion/record_to_record.vhd	a string literal, an aggregate, null and an allocator are accepted as operands
 9.3.7	covered	-	lit/exprs/allocator_fully_constrained_subtypes.vhd lit/types/diag_partially_constrained_others_and_allocator.vhd	-
 9.4	covered	-	lit/types/static/diag_static_required.vhd lit/static/diag_static_alias_name_forms.vhd	-
 9.5	covered	-	lit/exprs/universal_literal_resolved_by_context.vhd lit/exprs/comparison_of_universal_expressions.vhd	-
-10.1	out-of-scope	-	-	overview
+10.1	covered	-	lit/bind/scope_diag_loop_label_clashes_with_variable.vhd lit/tree/seq_null_and_labels.vhd	-
 10.2	partial	#253 #260	lit/types/statements/diag_wait_not_allowed.vhd lit/elab/sensitivity_of_index_expressions.vhd	a negative timeout is unreported; some attribute prefixes add nothing to the sensitivity
 10.3	covered	-	lit/eval/diag_calls.vhd lit/tree/seq_assertion_report_severity.vhd	-
 10.4	covered	-	lit/eval/quiet_severities.vhd lit/tree/seq_report_statement.vhd	-
@@ -100,7 +100,7 @@
 10.12	covered	-	lit/bind/rule_exit_names_a_loop_that_does_not_enclose_it.vhd reject/loop-label-misuse/exit_outside_loop.vhd	-
 10.13	covered	-	lit/types/statements/diag_return_misplaced.vhd reject/return-misuse/value_in_procedure.vhd	-
 10.14	covered	-	lit/hir/body_return_and_null.vhd lit/tree/seq_null_and_labels.vhd	-
-11.1	out-of-scope	-	-	overview
+11.1	covered	-	lit/bind/scope_diag_duplicate_statement_label.vhd lit/bind/scope_diag_block_label_clashes_with_signal.vhd	-
 11.2	covered	-	lit/elab/block_header.vhd lit/elab/diag_block_header.vhd lit/types/concurrent/diag_guard_source.vhd	-
 11.3	partial	#155 #253	lit/types/statements/diag_sensitivity_not_signal.vhd lit/elab/sensitivity_of_subprogram_signal_parameters.vhd	the set of all leaves out signals read by subprograms declared outside the process
 11.4	covered	-	lit/hir/body_concurrent_assertions_and_calls.vhd lit/types/concurrent/diag_passive.vhd	-
@@ -113,7 +113,7 @@
 12.3	partial	#122	lit/bind/hiding_declarations_hide_the_unit_name.vhd lit/bind/scope_diag_constant_references_itself.vhd	a formal does not hide an outer label or package of its name in a formal part
 12.4	covered	-	lit/bind/use_conflicting_constants_hide_each_other.vhd lit/bind/use_all_makes_package_declarations_visible.vhd	-
 12.5	partial	#84	lit/exprs/diag_ambiguous_prefix_of_dereference.vhd lit/exprs/literal_actual_selects_integer_over_real.vhd	disputed operator overloads are deferred
-13.1	partial	#251	lit/units/duplicate_across_unit_kinds.vhd lit/tree/psl_verification_unit_opaque.vhd	verification units are skipped without a report
+13.1	partial	#251 #265	lit/units/duplicate_across_unit_kinds.vhd lit/tree/psl_verification_unit_opaque.vhd	verification units are skipped and a context clause before a context declaration is accepted, both without a report
 13.2	covered	-	lit/units/libraries_and_work_mapping.vhd lit/units/library_must_be_declared_first.vhd	-
 13.3	covered	-	lit/units/context_declaration_and_reference.vhd lit/units/context_declaration_cannot_name_work.vhd	-
 13.4	covered	-	lit/units/nested_context_references.vhd lit/units/context_cycle.vhd	-

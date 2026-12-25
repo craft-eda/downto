@@ -660,18 +660,18 @@ A reject case whose defect is a row carries the keyword `strict` in its manifest
 
 ### Clause coverage boundary
 
-[docs/clauses.tsv](clauses.tsv) states for each clause of IEEE 1076-2008 how far downto covers it, so that a hole is known before a design meets it. It has one row per clause number down to the second level, one for each annex, and deeper rows where the status within a clause differs or a hole needs its place. It gives numbers only, never titles or other text of the standard. A row has five fields separated by tabs, with `-` for an empty one: the clause number, the status, the issues that track its holes, the evidence, and the holes in our own words.
+[docs/clauses.tsv](clauses.tsv) states for each clause of IEEE 1076-2008 how far downto covers it, so that a hole is known before a design meets it. It has one row per clause number down to the second level, one for each annex, and deeper rows where the status within a clause differs or a hole needs its place. It gives numbers only, never titles or other text of the standard. A row has five fields separated by tabs, with `-` for an empty one: the clause number, the status, the issues that track its holes, the evidence, and in our own words the holes, or for a clause out of scope the reason.
 
-| Status | Meaning | Issues | Evidence |
-|---|---|---|---|
-| `covered` | The rules of the clause are applied, and no known rule is missing | none | at least one |
-| `partial` | Some rules of the clause are missing or misapplied, or a legal form is rejected | at least one | at least one |
-| `gap` | The central rules of the clause are missing, or its construct is not handled | at least one | optional: inputs that show the hole |
-| `out-of-scope` | The clause asks nothing of an analyser and elaborator, as an overview, simulation or the foreign interface does | none | none |
+| Status | Meaning | Issues | Evidence | Holes |
+|---|---|---|---|---|
+| `covered` | The rules of the clause are applied, and no known rule is missing | none | at least one | none |
+| `partial` | Some rules of the clause are missing or misapplied, or a legal form is rejected | at least one | at least one | described |
+| `gap` | The central rules of the clause are missing, or its construct is not handled | at least one | optional: inputs that show the hole | described |
+| `out-of-scope` | The clause asks nothing of an analyser and elaborator, as an overview, simulation or the foreign interface does | none | none | the reason, if given |
 
-Evidence is a requirement ID of this specification or the path of a fixture below `crates/downto/tests`. It shows that examples exist and does not establish conformance. A hole stands at the clauses that state the missing rule, not at every clause that uses the construct, and a clause with a hole in a deeper row is not `covered`. A value that this specification lists as not evaluated is no hole of its clause unless an issue tracks it.
+Evidence is a requirement ID of this specification or the path of a fixture below `crates/downto/tests`, relative to that folder and without `.` or `..`. It shows that examples exist and does not establish conformance. A hole stands at the clauses that state the missing rule, not at every clause that uses the construct, and a clause with a `partial` or `gap` row beneath it is `partial` or `gap` itself. A value that this specification lists as not evaluated is no hole of its clause unless an issue tracks it.
 
-`cargo xtask report` checks the table and prints the number of rows per status. It fails and names the row when a row is malformed, a clause number is repeated or out of order, a `partial` or `gap` row names no issue, a `covered` or `partial` row names no evidence, or evidence does not exist. It fails as well when the clause numbers down to the second level are not those of the standard. It works offline, so whether an issue is still open is for review: a change that closes an issue updates the rows that name it.
+`cargo xtask report` checks the table and prints the number of rows per status. It fails and names the row when a field is malformed or does not fit the status as the table above says, a clause number is repeated or out of order, evidence does not exist, or a clause that is `covered` or `out-of-scope` has a hole in a deeper row. It fails as well when the clause numbers down to the second level are not those of the standard; deeper numbers are not compared. It works offline, so whether an issue is still open is for review: a change that closes an issue updates the rows that name it.
 
 ### Conformance boundary
 

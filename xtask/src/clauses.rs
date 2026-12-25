@@ -3,7 +3,8 @@
 //!
 //! A row has five fields separated by tabs, `-` for an empty one: a clause
 //! number of IEEE 1076-2008, a status, the issues that track its holes, its
-//! evidence, and a description of the holes. Issues (`#12`) and evidence
+//! evidence, and a description of the holes, or for a clause out of scope the
+//! reason. Issues (`#12`) and evidence
 //! are lists separated by single spaces. Evidence is a requirement ID of
 //! `docs/spec.md` or the path of a fixture below `crates/downto/tests`.
 use std::collections::BTreeSet;
@@ -28,11 +29,16 @@ pub fn check(
     let mut faults = Vec::new();
     let mut counts = [0; STATUSES.len()];
     let mut seen = BTreeSet::new();
+    // The clauses so far that have no hole, which stand before their parts.
+    let mut whole = BTreeSet::new();
     let mut last: Option<(Vec<u32>, &str)> = None;
     for line in table.lines() {
-        let Some(row) = Row::parse(line) else {
-            faults.push(format!("malformed row {line:?}"));
-            continue;
+        let row = match Row::parse(line) {
+            Ok(row) => row,
+            Err(field) => {
+                faults.push(format!("malformed row, {field}: {line:?}"));
+                continue;
+            }
         };
         let clause = row.clause;
         counts[row.status] += 1;
@@ -46,18 +52,38 @@ pub fn check(
             faults.push(format!("{clause} is no clause of the standard"));
         }
         let status = STATUSES[row.status];
-        if matches!(status, "partial" | "gap") && row.issues.is_empty() {
-            faults.push(format!("{status} clause {clause} names no issue"));
+        let hole = matches!(status, "partial" | "gap");
+        let mut fault = |text: &str| faults.push(format!("{status} clause {clause} {text}"));
+        match (hole, row.issues.is_empty()) {
+            (true, true) => fault("names no issue"),
+            (false, false) => fault("names an issue"),
+            _ => {}
         }
-        if matches!(status, "covered" | "partial") && row.evidence.is_empty() {
-            faults.push(format!("{status} clause {clause} names no evidence"));
+        match (status, row.evidence.is_empty()) {
+            ("covered" | "partial", true) => fault("names no evidence"),
+            ("out-of-scope", false) => fault("names evidence"),
+            _ => {}
+        }
+        match (status, row.holes) {
+            ("partial" | "gap", "-") => fault("describes no hole"),
+            ("covered", holes) if holes != "-" => fault("describes a hole"),
+            _ => {}
         }
         for item in row.evidence {
-            if !requirements.contains(item) && !is_fixture(item) {
-                faults.push(format!(
-                    "{status} clause {clause} names {item}, which is no requirement or fixture"
-                ));
+            let below = item.split('/').all(|p| !matches!(p, "" | "." | ".."));
+            if !requirements.contains(item) && !(below && is_fixture(item)) {
+                fault(&format!("names {item}, which is no requirement or fixture"));
             }
+        }
+        if hole {
+            for (dot, _) in clause.match_indices('.') {
+                if whole.contains(&clause[..dot]) {
+                    let above = &clause[..dot];
+                    faults.push(format!("clause {above} has a hole in {clause}"));
+                }
+            }
+        } else {
+            whole.insert(clause);
         }
         last = Some((row.key, clause));
     }
@@ -91,31 +117,35 @@ struct Row<'a> {
     status: usize,
     issues: Vec<&'a str>,
     evidence: Vec<&'a str>,
+    /// The holes, or why the clause is out of scope.
+    holes: &'a str,
 }
 
 impl<'a> Row<'a> {
-    fn parse(line: &'a str) -> Option<Row<'a>> {
+    /// The row of a line, or the field that is malformed.
+    fn parse(line: &'a str) -> Result<Row<'a>, String> {
         let fields: Vec<&str> = line.split('\t').collect();
         let [clause, status, issues, evidence, holes] = fields[..] else {
-            return None;
+            return Err(format!("{} fields instead of 5", fields.len()));
         };
-        let row = Row {
+        let bad = |name: &str, field: &str| format!("{name} {field:?}");
+        let is_issue = |i: &&str| i.strip_prefix('#').and_then(decimal).is_some();
+        if holes.trim().is_empty() {
+            return Err(bad("holes", holes));
+        }
+        Ok(Row {
             clause,
-            key: clause.split('.').map(number).collect::<Option<_>>()?,
-            status: STATUSES.iter().position(|s| *s == status)?,
-            issues: list(issues)?,
-            evidence: list(evidence)?,
-        };
-        let issues_are_numbers = row
-            .issues
-            .iter()
-            .all(|i| i.strip_prefix('#').and_then(decimal).is_some());
-        let fields_fit_status = match status {
-            "covered" => row.issues.is_empty(),
-            "out-of-scope" => row.issues.is_empty() && row.evidence.is_empty(),
-            _ => true,
-        };
-        (issues_are_numbers && fields_fit_status && !holes.trim().is_empty()).then_some(row)
+            key: key(clause).ok_or_else(|| bad("clause number", clause))?,
+            status: STATUSES
+                .iter()
+                .position(|s| *s == status)
+                .ok_or_else(|| bad("status", status))?,
+            issues: list(issues)
+                .filter(|items| items.iter().all(is_issue))
+                .ok_or_else(|| bad("issues", issues))?,
+            evidence: list(evidence).ok_or_else(|| bad("evidence", evidence))?,
+            holes,
+        })
     }
 }
 
@@ -128,16 +158,16 @@ fn list(field: &str) -> Option<Vec<&str>> {
     items.iter().all(|i| !i.is_empty()).then_some(items)
 }
 
-/// One part of a clause number: a decimal, or the letter of an annex, which
-/// comes after every clause.
-fn number(part: &str) -> Option<u32> {
-    let annex = ANNEXES.iter().zip(1000..);
-    decimal(part).or_else(|| {
-        annex
-            .filter(|(a, _)| part == a.to_string())
-            .map(|(_, n)| n)
-            .next()
-    })
+/// The numbers of a clause. The first part can be the letter of an annex,
+/// which comes after every clause.
+fn key(clause: &str) -> Option<Vec<u32>> {
+    let (first, rest) = clause.split_once('.').unwrap_or((clause, ""));
+    let annex = || ANNEXES.iter().position(|a| first == a.to_string());
+    let first = decimal(first).or_else(|| Some(1000 + annex()? as u32))?;
+    let rest = rest.split('.').filter(|_| clause.contains('.'));
+    std::iter::once(Some(first))
+        .chain(rest.map(decimal))
+        .collect()
 }
 
 /// A positive decimal without sign or leading zero.
@@ -162,7 +192,9 @@ mod tests {
             }
         }
         let requirements = ["DT-04".to_string()].into();
-        check(&table, &requirements, &|path| path == "lit/a.vhd")
+        check(&table, &requirements, &|path| {
+            path.ends_with("lit/a.vhd") || path == "lit//a.vhd"
+        })
     }
 
     #[track_caller]
@@ -175,7 +207,7 @@ mod tests {
     fn a_table_of_every_clause_is_counted_by_status() {
         let rows = "10.9\tpartial\t#1 #20\tDT-04 lit/a.vhd\tsee below\n\
                     10.9.1\tcovered\t-\tlit/a.vhd\t-\n\
-                    10.9.2\tgap\t#1\t-\t-\n";
+                    10.9.2\tgap\t#1\t-\tsee below\n";
         assert_eq!(
             with("10.9", rows).unwrap(),
             "Clause coverage: 1 covered, 1 partial, 1 gap, 203 out of scope"
@@ -183,16 +215,68 @@ mod tests {
     }
 
     #[test]
-    fn malformed_rows_are_faults() {
-        let malformed = "malformed row";
-        fails("10.9", "10.9\tout-of-scope\t-\t-\n", malformed);
-        fails("10.9", "10.9\tout-of-scope\t-\t-\t\n", malformed);
-        fails("10.9", "10.09\tout-of-scope\t-\t-\t-\n", malformed);
-        fails("10.9", "10.9\tunknown\t-\t-\t-\n", malformed);
-        fails("10.9", "10.9\tgap\t12\t-\t-\n", malformed);
-        fails("10.9", "10.9\tgap\t#1  #2\t-\t-\n", malformed);
-        fails("10.9", "10.9\tcovered\t#1\tDT-04\t-\n", malformed);
-        fails("10.9", "10.9\tout-of-scope\t-\tDT-04\t-\n", malformed);
+    fn malformed_rows_name_the_bad_field() {
+        for (row, field) in [
+            ("10.9\tgap\t#1\t-", "4 fields instead of 5"),
+            ("10.09\tgap\t#1\t-\tx", "clause number \"10.09\""),
+            ("10.9.A\tgap\t#1\t-\tx", "clause number \"10.9.A\""),
+            ("10.9\tunknown\t#1\t-\tx", "status \"unknown\""),
+            ("10.9\tgap\t12\t-\tx", "issues \"12\""),
+            ("10.9\tgap\t#1  #2\t-\tx", "issues \"#1  #2\""),
+            ("10.9\tgap\t#1\t\tx", "evidence \"\""),
+            ("10.9\tgap\t#1\t-\t", "holes \"\""),
+        ] {
+            fails(
+                "10.9",
+                &format!("{row}\n"),
+                &format!("malformed row, {field}: "),
+            );
+        }
+    }
+
+    #[test]
+    fn fields_fit_the_status() {
+        for (row, message) in [
+            (
+                "covered\t#1\tDT-04\t-",
+                "covered clause 10.9 names an issue",
+            ),
+            (
+                "covered\t-\tDT-04\tx",
+                "covered clause 10.9 describes a hole",
+            ),
+            (
+                "partial\t#1\tDT-04\t-",
+                "partial clause 10.9 describes no hole",
+            ),
+            ("gap\t#1\t-\t-", "gap clause 10.9 describes no hole"),
+            (
+                "out-of-scope\t#1\t-\t-",
+                "out-of-scope clause 10.9 names an issue",
+            ),
+            (
+                "out-of-scope\t-\tDT-04\t-",
+                "out-of-scope clause 10.9 names evidence",
+            ),
+        ] {
+            fails("10.9", &format!("10.9\t{row}\n"), message);
+        }
+    }
+
+    #[test]
+    fn a_hole_shows_in_the_rows_above_it() {
+        for above in ["covered\t-\tDT-04", "out-of-scope\t-\t-"] {
+            let rows = format!("10.9\t{above}\t-\n10.9.1.2\tgap\t#1\t-\tx\n");
+            fails("10.9", &rows, "clause 10.9 has a hole in 10.9.1.2");
+        }
+    }
+
+    #[test]
+    fn evidence_lies_below_the_fixtures() {
+        for path in ["../lit/a.vhd", "/lit/a.vhd", "./lit/a.vhd", "lit//a.vhd"] {
+            let row = format!("10.9\tcovered\t-\t{path}\t-\n");
+            fails("10.9", &row, &format!("10.9 names {path}, which"));
+        }
     }
 
     #[test]
