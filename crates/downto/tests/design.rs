@@ -1162,6 +1162,7 @@ const FAULTS: &[Fault] = &[
     // Beside what is not evaluated for a reason of its own.
     fault("function f return integer @; constant own1 : integer := b8'level + f; constant z : integer := f + b8'level;", "is begin return 3; end", ""),
     fault("alias l is v(@); constant own1 : integer := b8'level + l'length; constant z : integer := l'length;", "2 downto 1", "7 downto 1"),
+    fault("signal w : bit_vector(@); constant own1 : integer := b8'level + w'length; constant z : integer := w'length;", "3 downto 0", "v to 3"),
     fault("signal y : bit_vector(b8'level downto @); signal z : bit_vector(3 downto @);", "0", "v"),
     fault("signal w : bit_vector(@); attribute level of w : signal is 7; constant own1 : integer := w'level; signal z : bit_vector(w'range);", "3 downto 0", "nosuch'range"),
     fault("constant w : integer := @; attribute level of w : constant is 7; constant own1 : integer := w'level; constant z : integer := w;", "3", "nosuch'length"),
@@ -1189,6 +1190,9 @@ const FAULTS: &[Fault] = &[
     fault("signal w : bit_vector(3 downto 0); alias l : bit_vector(@) is w; signal z : bit_vector(l'range);", "3 downto 0", "x'range"),
     fault("signal w : bit_vector(3 downto 0); alias l is w(@); signal z : bit_vector(l'range);", "2 downto 1", "7 downto 1"),
     fault("constant w : bit_vector(3 downto 0) := \"0011\"; alias l is w(@); constant z : bit_vector := l;", "2 downto 1", "7 downto 1"),
+    fault("alias l : @ is v; constant z : integer := l'length;", "bit_vector", "integer"),
+    fault("alias l : @ is x; constant z : integer := l;", "integer", "bit"),
+    fault("alias l : integer range @ is x; constant z : integer := l;", "0 to 3", "0 3"),
     fault("alias t is @; signal z : t;", "integer", "nosuch"),
     fault("constant z : integer := << constant .top.@ : integer >>;", "k6", "k7"),
     fault("constant z : bit_vector := << constant .top.@ : bit_vector >>;", "k8", "k6"),

@@ -1843,6 +1843,15 @@ fn design_unknown_chain(n: usize, error: bool) -> String {
     top(&declarations, &statements)
 }
 
+/// A chain of `n` constants from one with a name that an error in a context
+/// clause leaves undeclared.
+fn design_unknown_clause(n: usize) -> String {
+    let constant = |i: usize| format!("  constant c{i} : integer := c{} + 1;\n", i - 1);
+    let chain: String = (1..=n).map(constant).collect();
+    let clause = "use work.nosuch.all;\nentity top is";
+    top(&format!("  constant c0 : integer := missing;\n{chain}"), "").replace("entity top is", clause)
+}
+
 /// The reason of each unknown is found in work linear in the size of the
 /// design: for the instances of one design entity, for the levels of a
 /// hierarchy and for declarations that depend on one another, where an error
@@ -1861,6 +1870,7 @@ fn causes_are_found_in_linear_work() {
     linear("generics not evaluated", &|n| design_unknown_generics(n, false));
     linear("levels without a generic", &design_unknown_levels);
     linear("a chain with an error", &|n| design_unknown_chain(n, true));
+    linear("a chain behind a context clause", &design_unknown_clause);
     linear("a chain not evaluated", &|n| design_unknown_chain(n, false));
 }
 

@@ -916,14 +916,6 @@ impl<'a> Causes<'a> {
                     (by == stop || stop == Stop::NotStatic(Why::Generic)).then_some(d)
                 }
                 Place::Text(file, range, _) => self.construct(*file, range, stop, about.within),
-                Place::Alias(file, range) => {
-                    let reads = matches!(
-                        stop,
-                        Stop::NotStatic(Why::Object | Why::Alias | Why::External)
-                    );
-                    let found = || self.find(*file, range, about.within, |_| true);
-                    reads.then(found).flatten()
-                }
                 Place::Subprogram(file, range) => {
                     let no_body = |d: &Diagnostic| d.code == MISSING_COMPLETION;
                     let called = stop == Stop::NotStatic(Why::Call);
@@ -1200,7 +1192,7 @@ impl<'a> Causes<'a> {
             }
             Place::Given(k) => about.scope.get(k),
             // Their texts are places as well.
-            Place::Alias(..) | Place::Subprogram(..) => None,
+            Place::Subprogram(..) => None,
             Place::Cycle(unit) => {
                 let peers =
                     crate::resolve::cycle_peers_query(self.db, self.project, unit.file, unit.ast);
@@ -1215,7 +1207,7 @@ impl<'a> Causes<'a> {
     fn at(&self, list: &Sorted<'a>, place: &Place, within: &Within) -> Option<Found<'a>> {
         match place {
             Place::Text(file, range, _) => self.first(list, *file, range, within, |_| true),
-            Place::Cycle(_) | Place::Given(_) | Place::Alias(..) | Place::Subprogram(..) => None,
+            Place::Cycle(_) | Place::Given(_) | Place::Subprogram(..) => None,
         }
     }
 }
@@ -1385,8 +1377,6 @@ enum Place {
     Cycle(UnitSource),
     /// The instance of the unit in question, which does not give it this.
     Given(DeclKey),
-    /// The declaration of an alias.
-    Alias(SourceFile, Range<usize>),
     /// The declaration of a subprogram without a body.
     Subprogram(SourceFile, Range<usize>),
 }
@@ -1531,12 +1521,6 @@ impl<'a> Search<'a> {
         let plain = key.uninstantiated();
         let file = key.arena.unit().file;
         let subtype = match (reads, crate::ty::decl_kind(self.db, key)) {
-            (_, Some(DeclKind::Alias { .. })) => {
-                if let Some(r) = declaration_range(self.db, &plain) {
-                    self.push(Place::Alias(file, r));
-                }
-                false
-            }
             (_, Some(DeclKind::Subprogram { .. })) => {
                 let body = crate::ir::subprogram_body_query(self.db, self.project, plain.clone());
                 if body.is_none()
