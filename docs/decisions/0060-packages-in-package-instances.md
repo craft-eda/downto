@@ -1,4 +1,4 @@
-# 0058 • Packages in package instances, cycles of declarations, and faults of generic packages
+# 0060 • Packages in package instances, cycles of declarations, and faults of generic packages
 
 Context: a generic package can be declared in another one, and read its generics, constants and body. Some values of such packages were missing with nothing to say why ([#223](https://github.com/craft-eda/downto/issues/223)): of an instance written in the package around it, of an instance named through another, as `new i.h`, and of either where the instance around it is a library unit. So were those behind an interface package that the header of its own package maps ([#230](https://github.com/craft-eda/downto/issues/230)), and those of library packages whose declarations wait for each other ([#225](https://github.com/craft-eda/downto/issues/225)). An error in a generic package that nothing instantiates was an error of the design. Static evaluation of instances declared in each other took time cubic in their depth, and that of a chain of library instances written in the reverse order nested one evaluation for each on the native stack.
 
