@@ -821,11 +821,16 @@ impl<'a> Subst<'a> {
             _ => None,
         };
         if let Some(a) = actual {
-            // A generic type takes no constraint or resolution (LRM 6.3):
-            // the subtype is the actual's, its constraint included. A
-            // subtype declared of it keeps its own mark.
+            // A generic type takes no constraint (LRM 6.3): the subtype has
+            // that of the actual. A subtype declared of it keeps its own
+            // mark, and a resolution function its indication names.
             let mark = s.mark.take().filter(|m| Some(m) != generic.as_ref());
+            let resolution = s.resolution.take();
             *s = a;
+            if let Some(mut r) = resolution {
+                self.resolution(&mut r);
+                s.resolution = Some(r);
+            }
             if let Some(mut m) = mark {
                 self.key(&mut m);
                 s.mark = Some(m);

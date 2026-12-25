@@ -590,14 +590,24 @@ fn types(args: &[OsString], dump_kind: Dump) -> Result<ExitCode, String> {
     ))
 }
 
-/// `downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]...
-/// [--format=text|facts] [--arch=sole|last] [--max-depth N]
-/// [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...`
-fn elab(args: &[OsString]) -> Result<ExitCode, String> {
+/// What `downto elab` and `downto design` print.
+#[derive(Clone, Copy)]
+enum Report {
+    Text,
+    Facts,
+    Design,
+    DesignJson,
+}
+
+/// `downto elab|design [--std=bundled|none] --top LIB.UNIT[(ARCH)]
+/// [-g NAME=VALUE]... [--format=FORMAT] [--arch=sole|last] [--max-depth N]
+/// [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...`,
+/// FORMAT being text or facts for `elab`, and text or json for `design`.
+fn elab(args: &[OsString], design: bool) -> Result<ExitCode, String> {
     let mut std = api::StdLibraries::Bundled;
     let mut top = None;
     let mut generics = Vec::new();
-    let mut facts = false;
+    let mut format = if design { Report::Design } else { Report::Text };
     let mut arch_default = api::ArchDefault::Sole;
     let mut max_depth = None;
     let mut max_instances = None;
@@ -641,10 +651,15 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
                 .ok_or_else(|| format!("-g needs NAME=VALUE, not {g}"))?;
             generics.push((name.to_owned(), value.to_owned()));
         } else if let Some(f) = value_of(text, "--format", &mut args)? {
-            facts = match f.as_str() {
-                "text" => false,
-                "facts" => true,
-                other => return Err(format!("--format takes text or facts, not {other}")),
+            format = match (f.as_str(), design) {
+                ("text", false) => Report::Text,
+                ("facts", false) => Report::Facts,
+                (other, false) => {
+                    return Err(format!("--format takes text or facts, not {other}"));
+                }
+                ("text", true) => Report::Design,
+                ("json", true) => Report::DesignJson,
+                (other, true) => return Err(format!("--format takes text or json, not {other}")),
             };
         } else if let Some(a) = value_of(text, "--arch", &mut args)? {
             arch_default = match a.as_str() {
@@ -701,18 +716,27 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
     session.set_strict(strict);
     session.set_intrinsics(intrinsics);
     add_files(&mut session, files)?;
-    let report = session.elab(&req)?;
+    let (text, diagnostics) = if design {
+        let report = session.design(&req)?;
+        let text = match format {
+            Report::DesignJson => dump::design_json(&report),
+            _ => dump::design(&report),
+        };
+        (text, report.diagnostics)
+    } else {
+        let report = session.elab(&req)?;
+        let text = match format {
+            Report::Facts => dump::elab_facts(&report),
+            _ => dump::elab(&report),
+        };
+        (text, report.diagnostics)
+    };
     let write = || -> io::Result<()> {
         let mut stdout = BufWriter::new(io::stdout().lock());
-        let text = if facts {
-            dump::elab_facts(&report)
-        } else {
-            dump::elab(&report)
-        };
         stdout.write_all(text.as_bytes())?;
         stdout.flush()?;
         let mut stderr = io::stderr().lock();
-        for (path, d) in by_source(&session, &report.diagnostics) {
+        for (path, d) in by_source(&session, &diagnostics) {
             writeln!(
                 stderr,
                 "{path}:{:?}: {}[{}]: {}",
@@ -726,9 +750,7 @@ fn elab(args: &[OsString]) -> Result<ExitCode, String> {
         Ok(())
     };
     write().map_err(|e| e.to_string())?;
-    Ok(exit_status(
-        report.diagnostics.iter().map(|(_, d)| d.severity),
-    ))
+    Ok(exit_status(diagnostics.iter().map(|(_, d)| d.severity)))
 }
 
 const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
@@ -739,6 +761,8 @@ const USAGE: &str = "usage: downto <lex|parse|tree|check> <file.vhd>
        downto exprs [--std=bundled|none] [--unit LIB.NAME] [--strict] [--] [LIB=]PATH...
        downto eval [--std=bundled|none] [--unit LIB.NAME] [--no-intrinsics] [--file NAME=PATH]... [--strict] [--] [LIB=]PATH...
        downto elab [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|facts]
+                   [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...
+       downto design [--std=bundled|none] --top LIB.UNIT[(ARCH)] [-g NAME=VALUE]... [--format=text|json]
                    [--arch=sole|last] [--max-depth N] [--max-instances N] [--no-intrinsics] [--strict] [--] [LIB=]PATH...
        downto static [--std=bundled|none] [--unit LIB.NAME] [--strict] [--] [LIB=]PATH...
        downto lsp [--std=bundled|none] [--assume-lib LIB]... [--strict] [--] [LIB=]PATH...";
@@ -783,7 +807,13 @@ fn main() -> ExitCode {
                 let _ = writeln!(io::stderr(), "downto: {error}");
             }
         },
-        (Some("elab"), _) => match elab(&args[1..]) {
+        (Some("elab"), _) => match elab(&args[1..], false) {
+            Ok(status) => return status,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "downto: {error}");
+            }
+        },
+        (Some("design"), _) => match elab(&args[1..], true) {
             Ok(status) => return status,
             Err(error) => {
                 let _ = writeln!(io::stderr(), "downto: {error}");

@@ -1,0 +1,433 @@
+//! The `design` dumps: the typed design as text for people and as JSON for
+//! programs. Both begin with the name and version of the format.
+use crate::design::{
+    ArrayValue, BaseType, Bounds, Callee, DeclarationId, Design, DesignReport, DesignUnit,
+    Direction, DynamicRange, Elements, ExprId, FORMAT, GenericKind, IndexRange, Init, Known, Mode,
+    ObjectId, ObjectKind, PackageActual, Range, Real, Resolution, Segment, SourceSpan, Type,
+    TypeId, TypeKind, UnknownId, VERSION, Value,
+};
+use std::fmt::Write as _;
+
+mod json;
+
+pub use json::design_json;
+
+/// The most literals of an enumeration type the text dump lists; of a
+/// longer one, such as CHARACTER, it gives the number. The JSON dump lists
+/// every literal.
+const LITERALS: usize = 32;
+
+/// Print the design of `report` as text, for people to read: its layout can
+/// change without a new version. A subtype is an entry of its unit's table,
+/// `type N`; what is not known is `unknown N`, listed with its reason and
+/// the diagnostic that explains it.
+///
+/// ```text
+/// downto-design 1
+/// top: work.top(rtl)
+/// unit 0: work.top(rtl)
+///   entity t.vhd:7..10
+///   architecture t.vhd:73..76
+///   type 0: natural = std.standard.integer range 0 to 2147483647
+///   type 1: std.standard.bit enumeration ('0', '1') range '0' to '1'
+///   type 2: std.standard.bit_vector array (type 0 range 3 downto 0) of type 1
+///   generic n : type 0 = 4 at t.vhd:23..24
+///   port d : in type 2, unresolved at t.vhd:50..51
+///   not yet emitted: instances (DS-7)
+/// ```
+pub fn design(report: &DesignReport) -> String {
+    let d = &report.design;
+    let mut out = format!("{FORMAT} {VERSION}\n");
+    match d.top {
+        Some(t) => {
+            let _ = write!(out, "top: {}", unit_name(&d.units[t.index()]));
+            if let Some(c) = &d.configuration {
+                let _ = write!(out, " [configuration {c}]");
+            }
+            out.push('\n');
+        }
+        None => out.push_str("top: not elaborated\n"),
+    }
+    for (i, u) in d.units.iter().enumerate() {
+        let _ = writeln!(out, "unit {i}: {}", unit_name(u));
+        Text { design: d, unit: u }.unit(&mut out);
+    }
+    out
+}
+
+fn unit_name(u: &DesignUnit) -> String {
+    let u = &u.unit;
+    format!("{}.{}({})", u.library, u.entity, u.architecture)
+}
+
+fn mode(m: Mode) -> &'static str {
+    match m {
+        Mode::In => "in",
+        Mode::Out => "out",
+        Mode::Inout => "inout",
+        Mode::Buffer => "buffer",
+        Mode::Linkage => "linkage",
+    }
+}
+
+fn direction(d: Direction) -> &'static str {
+    match d {
+        Direction::To => "to",
+        Direction::Downto => "downto",
+    }
+}
+
+/// The text dump of one unit.
+struct Text<'a> {
+    design: &'a Design,
+    unit: &'a DesignUnit,
+}
+
+impl Text<'_> {
+    fn unit(&self, out: &mut String) {
+        let u = &self.unit.unit;
+        let place = |id| self.place(self.unit.span(id));
+        let _ = writeln!(out, "  entity {}", place(u.entity_span));
+        let _ = writeln!(out, "  architecture {}", place(u.architecture_span));
+        for (i, t) in u.types.iter().enumerate() {
+            let _ = writeln!(out, "  type {i}: {}", self.ty(t));
+        }
+        for (i, (x, e)) in u.unknowns.iter().zip(&self.unit.explanations).enumerate() {
+            let _ = writeln!(
+                out,
+                "  unknown {i}: {}: {}, {} at {}: {}",
+                x.what,
+                e.reason.word(),
+                e.code,
+                self.place(e.span),
+                e.message,
+            );
+        }
+        for g in &u.generics {
+            let _ = writeln!(
+                out,
+                "  generic {} : {} at {}",
+                g.name,
+                self.generic(&g.kind),
+                place(g.span)
+            );
+        }
+        for p in &u.ports {
+            let o = &u.objects[p.object.index()];
+            let _ = write!(
+                out,
+                "  port {} : {} {}",
+                o.name,
+                mode(p.mode),
+                type_ref(&o.ty)
+            );
+            if let ObjectKind::Port { resolution } = &o.kind {
+                let _ = write!(out, ", {}", self.resolved(resolution));
+            }
+            let _ = writeln!(out, " at {}", place(o.span));
+        }
+        for p in &u.pending {
+            let _ = writeln!(out, "  not yet emitted: {} ({})", p.word(), p.requirement());
+        }
+    }
+
+    fn place(&self, s: SourceSpan) -> String {
+        let path = &self.design.files[s.file as usize].path;
+        format!("{path}:{}..{}", s.start, s.end)
+    }
+
+    fn name(&self, d: DeclarationId) -> String {
+        self.unit.unit.expanded_name(d)
+    }
+
+    /// What a generic is and denotes.
+    fn generic(&self, kind: &GenericKind) -> String {
+        match kind {
+            GenericKind::Constant(o) => self.constant(*o),
+            GenericKind::Type(ty) => format!("type is {}", type_ref(ty)),
+            GenericKind::Subprogram(c) => format!("subprogram is {}", callee(c)),
+            GenericKind::Package(Known::Unknown(x)) => format!("package is {}", unknown(*x)),
+            GenericKind::Package(Known::Known(PackageActual::Library(p))) => {
+                format!("package is {}", self.name(*p))
+            }
+            GenericKind::Package(Known::Known(PackageActual::Local { package, generics })) => {
+                let list: Vec<String> = generics
+                    .iter()
+                    .map(|g| format!("{} : {}", g.name, self.generic(&g.kind)))
+                    .collect();
+                format!(
+                    "package is new {} ({})",
+                    self.name(*package),
+                    list.join("; ")
+                )
+            }
+        }
+    }
+
+    /// The subtype of a constant and its value.
+    fn constant(&self, id: ObjectId) -> String {
+        let o = &self.unit.unit.objects[id.index()];
+        let mut text = type_ref(&o.ty);
+        match &o.init {
+            Some(Init::Value(v)) => {
+                let _ = write!(text, " = {}", self.known(v, &o.ty));
+            }
+            Some(Init::Expr(e)) => {
+                let _ = write!(text, " = {}", expr(*e));
+            }
+            None => {}
+        }
+        text
+    }
+
+    fn ty(&self, t: &Type) -> String {
+        let base = match t.base {
+            BaseType::Declared(d) => self.name(d),
+            BaseType::UniversalInteger => "universal_integer".into(),
+            BaseType::UniversalReal => "universal_real".into(),
+        };
+        let mut text = match t.mark {
+            Some(m) => {
+                let path = &self.unit.unit.declarations[m.index()].path;
+                match path.last() {
+                    Some(Segment::Name { name, .. }) => format!("{name} = {base}"),
+                    _ => format!("{} = {base}", self.name(m)),
+                }
+            }
+            None => base,
+        };
+        let of = |i: &i64| scalar(t, *i);
+        match &t.kind {
+            TypeKind::Enumeration { literals, range } => {
+                if literals.len() > LITERALS {
+                    let _ = write!(text, " enumeration ({} literals)", literals.len());
+                } else {
+                    let list: Vec<&str> = literals.iter().map(|l| l.as_str()).collect();
+                    let _ = write!(text, " enumeration ({})", list.join(", "));
+                }
+                let _ = write!(text, " range {}", bounds(range, of));
+            }
+            TypeKind::Integer { range } => {
+                let _ = write!(text, " range {}", bounds(range, of));
+            }
+            TypeKind::Physical { units, range } => {
+                let list: Vec<String> = units
+                    .iter()
+                    .map(|u| match u.position {
+                        Known::Known(p) => format!("{} = {p}", u.name),
+                        Known::Unknown(x) => format!("{} = {}", u.name, unknown(x)),
+                    })
+                    .collect();
+                let _ = write!(
+                    text,
+                    " physical ({}) range {}",
+                    list.join(", "),
+                    bounds(range, of)
+                );
+            }
+            TypeKind::Floating { range } => {
+                let _ = write!(text, " range {}", bounds(range, real));
+            }
+            TypeKind::Array { indexes, element } => {
+                let list: Vec<String> = indexes
+                    .iter()
+                    .map(|i| {
+                        let of = |v: &i64| scalar(self.entry(i.ty), *v);
+                        let range = match &i.range {
+                            IndexRange::Static(r) => format!("range {}", static_range(r, of)),
+                            IndexRange::Dynamic(r) => format!("range {}", dynamic(r)),
+                            IndexRange::Open => "range <>".into(),
+                            IndexRange::Unknown(x) => format!("range {}", unknown(*x)),
+                        };
+                        format!("type {} {range}", i.ty.0)
+                    })
+                    .collect();
+                let _ = write!(text, " array ({}) of type {}", list.join(", "), element.0);
+            }
+            TypeKind::Record { fields } => {
+                let list: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{} : type {}", f.name, f.ty.0))
+                    .collect();
+                let _ = write!(text, " record ({})", list.join("; "));
+            }
+            TypeKind::Access { designated } => {
+                let _ = write!(text, " access {}", type_ref(designated));
+            }
+            TypeKind::File { of } => {
+                let _ = write!(text, " file of {}", type_ref(of));
+            }
+            TypeKind::Protected => text.push_str(" protected"),
+        }
+        text
+    }
+
+    fn entry(&self, id: TypeId) -> &Type {
+        &self.unit.unit.types[id.index()]
+    }
+
+    fn known(&self, v: &Known<Value>, ty: &Known<TypeId>) -> String {
+        match v {
+            Known::Known(v) => self.value(v, ty.known().copied()),
+            Known::Unknown(u) => unknown(*u),
+        }
+    }
+
+    /// A value as a literal or aggregate: an array of a character type as a
+    /// string, followed by its index ranges.
+    fn value(&self, v: &Value, ty: Option<TypeId>) -> String {
+        let t = ty.map(|t| self.entry(t));
+        match v {
+            Value::Integer(i) => t.map_or_else(|| i.to_string(), |t| scalar(t, *i)),
+            Value::Real(r) => real(r),
+            Value::Array(a) => self.array(a, t),
+            Value::Record(list) => {
+                let fields = match t.map(|t| &t.kind) {
+                    Some(TypeKind::Record { fields }) => fields.as_slice(),
+                    _ => &[],
+                };
+                let list: Vec<String> = list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| match fields.get(i) {
+                        Some(f) => format!("{} => {}", f.name, self.value(v, Some(f.ty))),
+                        None => self.value(v, None),
+                    })
+                    .collect();
+                format!("({})", list.join(", "))
+            }
+            Value::Null => "null".into(),
+        }
+    }
+
+    fn array(&self, a: &ArrayValue, t: Option<&Type>) -> String {
+        let (indexes, element) = match t.map(|t| &t.kind) {
+            Some(TypeKind::Array { indexes, element }) => (indexes.as_slice(), Some(*element)),
+            _ => (&[][..], None),
+        };
+        let one = |i: i64| self.value(&Value::Integer(i), element);
+        let items: Vec<String> = match &a.elements {
+            Elements::Positions(v) => v.iter().map(|&i| one(i64::from(i))).collect(),
+            Elements::Integers(v) => v.iter().map(|&i| one(i)).collect(),
+            Elements::Reals(v) => v.iter().map(real).collect(),
+            Elements::Values(v) => v.iter().map(|v| self.value(v, element)).collect(),
+        };
+        // The character of each element that is a character literal.
+        let glyphs: Option<Vec<&str>> = match element.map(|e| &self.entry(e).kind) {
+            Some(TypeKind::Enumeration { literals, .. })
+                if literals.iter().any(|l| l.as_str().starts_with('\'')) =>
+            {
+                items
+                    .iter()
+                    .map(|i| i.strip_prefix('\'')?.strip_suffix('\''))
+                    .collect()
+            }
+            _ => None,
+        };
+        let mut text = match glyphs {
+            Some(g) => format!("\"{}\"", g.concat().replace('"', "\"\"")),
+            None => format!("({})", items.join(", ")),
+        };
+        for (i, r) in a.ranges.iter().enumerate() {
+            let range = match indexes.get(i) {
+                Some(x) => static_range(r, |v| scalar(self.entry(x.ty), *v)),
+                None => static_range(r, i64::to_string),
+            };
+            let _ = write!(text, " ({range})");
+        }
+        text
+    }
+
+    fn resolved(&self, r: &Resolution) -> String {
+        match r {
+            Resolution::Unresolved => "unresolved".into(),
+            Resolution::Function(f) => format!("resolved by {}", self.name(*f)),
+            Resolution::Elements(r) => format!("elements {}", self.resolved(r)),
+            Resolution::Fields(list) => {
+                let list: Vec<String> = list.iter().map(|r| self.resolved(r)).collect();
+                format!("fields ({})", list.join("; "))
+            }
+            Resolution::Unknown(u) => format!("resolution {}", unknown(*u)),
+        }
+    }
+}
+
+fn unknown(u: UnknownId) -> String {
+    format!("unknown {}", u.0)
+}
+
+fn expr(e: ExprId) -> String {
+    format!("expression {}", e.0)
+}
+
+fn type_ref(t: &Known<TypeId>) -> String {
+    match t {
+        Known::Known(t) => format!("type {}", t.0),
+        Known::Unknown(u) => unknown(*u),
+    }
+}
+
+/// What a generic subprogram denotes.
+fn callee(c: &Callee) -> String {
+    match c {
+        Callee::Subprogram(s) => format!("subprogram {}", s.0),
+        Callee::Operation(o) => format!("operation {o:?}"),
+        Callee::Unknown(u) => unknown(*u),
+    }
+}
+
+fn real(r: &Real) -> String {
+    format!("{:?}", r.get())
+}
+
+fn static_range<T>(r: &Range<T>, of: impl Fn(&T) -> String) -> String {
+    format!(
+        "{} {} {}",
+        of(&r.left),
+        direction(r.direction),
+        of(&r.right)
+    )
+}
+
+fn dynamic(r: &DynamicRange) -> String {
+    match r {
+        DynamicRange::Bounds {
+            left,
+            direction: d,
+            right,
+        } => format!("{} {} {}", expr(*left), direction(*d), expr(*right)),
+        DynamicRange::Attribute {
+            prefix,
+            dimension,
+            reverse,
+        } => format!(
+            "{}'{}({})",
+            expr(*prefix),
+            if *reverse { "reverse_range" } else { "range" },
+            dimension + 1
+        ),
+    }
+}
+
+fn bounds<T>(b: &Bounds<T>, of: impl Fn(&T) -> String) -> String {
+    match b {
+        Bounds::Static(r) => static_range(r, of),
+        Bounds::Dynamic(r) => dynamic(r),
+    }
+}
+
+/// A scalar of type `t`: the literal of an enumeration value, a physical
+/// value in its primary unit, an integer.
+fn scalar(t: &Type, i: i64) -> String {
+    match &t.kind {
+        TypeKind::Enumeration { literals, .. } => usize::try_from(i)
+            .ok()
+            .and_then(|i| literals.get(i))
+            .map_or_else(|| i.to_string(), ToString::to_string),
+        TypeKind::Physical { units, .. } => match units.first() {
+            Some(u) => format!("{i} {}", u.name),
+            None => i.to_string(),
+        },
+        _ => i.to_string(),
+    }
+}

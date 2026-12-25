@@ -46,6 +46,10 @@ pub(super) struct Walk<'a> {
     /// Every region of the hierarchy by path, for binding external names.
     pub(super) index: super::external::Index,
     root_name: Option<Name>,
+    /// The header the root was elaborated with in this walk.
+    root_header: Option<Header>,
+    /// The subtypes of the root's ports that leave an index range open.
+    root_open: super::OpenPorts,
 }
 
 /// The most reports of the limits on depth and instances (DT0434, DT0435)
@@ -195,6 +199,8 @@ impl<'a> Walk<'a> {
                     && super::external_packages_query(db, project).is_empty(),
             ),
             root_name: None,
+            root_header: None,
+            root_open: Arc::default(),
         }
     }
 
@@ -307,6 +313,7 @@ impl<'a> Walk<'a> {
             met: Arc::from(ev.take_externals()),
         };
         self.root_name = Some(id.primary.clone());
+        self.root_open = h.open.into();
         self.issues(&path, &issues);
         self.visit(Visit {
             header,
@@ -435,6 +442,9 @@ impl<'a> Walk<'a> {
                 e.aliases = self.lib_aliases.clone();
                 e.lib = self.lib_values.clone();
                 header.ext = Some(Arc::new(e));
+            }
+            if v.level == 0 {
+                self.root_header = Some(header.clone());
             }
             let b: Arc<Block> = elab_block_query(
                 self.db,
@@ -961,6 +971,11 @@ impl<'a> Walk<'a> {
             lines: self.lines,
             facts: self.facts,
             metrics: self.metrics,
+            root: self.root_header.map(|header| super::RootUnit {
+                header,
+                open: self.root_open,
+                configuration: None,
+            }),
         }
     }
 }

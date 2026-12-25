@@ -397,6 +397,9 @@ fn const_of(v: crate::eval::Value, sub: Sub, global: bool) -> Result<Const, Stop
 pub(super) struct Elaborated {
     pub generics: Vec<(DeclKey, Generic)>,
     pub ports: Vec<(DeclKey, R<Sub>)>,
+    /// The subtype of each port of the root that leaves an index range open
+    /// (LRM 5.3.2.2), which `ports` does not have.
+    pub open: Vec<(DeclKey, Sub)>,
 }
 
 /// Elaborate the header of the block whose interface lists are those of
@@ -638,6 +641,7 @@ pub(super) fn elaborate(
     // port is elaborated before any port association (14.3.1), so the
     // associations have one place after that of the ports.
     let mut out_ports = Vec::with_capacity(ports.len());
+    let mut out_open = Vec::new();
     set_place(ev, &mut actuals, generics.len() + 2);
     for ((d, k), slot) in ports.iter().zip(&pslots) {
         let decl = tree.decl(*d);
@@ -763,6 +767,7 @@ pub(super) fn elaborate(
             // The ports of the root are associated by the host (LRM 14.2).
             (Ok(f), _, Actuals::Host(_)) => {
                 if open(&f) {
+                    out_open.push((k.clone(), f));
                     Err(Stop::NotStatic(Why::Unsupported))
                 } else {
                     Ok(f)
@@ -824,6 +829,7 @@ pub(super) fn elaborate(
     Ok(Elaborated {
         generics: out_generics,
         ports: out_ports,
+        open: out_open,
     })
 }
 

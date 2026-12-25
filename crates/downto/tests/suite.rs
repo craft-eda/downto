@@ -26,6 +26,8 @@ modules!(
     cli = "cli.rs",
     constants = "constants.rs",
     corpus = "corpus.rs",
+    design = "design.rs",
+    design_json = "design_json.rs",
     elaboration = "elaboration.rs",
     evaluation = "evaluation.rs",
     expressions = "expressions.rs",
