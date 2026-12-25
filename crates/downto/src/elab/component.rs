@@ -1043,6 +1043,18 @@ impl<'a> Elab<'a> {
                 }
             }
         }
+        // An actual that is no local comes after the locals, with its place.
+        let of_component = locals.generics.len();
+        let bound_generics: Arc<[BoundPort]> = associated(&generics, &[])
+            .iter()
+            .map(|g| match g {
+                BoundPort::Local(i) if *i as usize >= of_component => {
+                    let actual = extra.get(*i as usize - of_component);
+                    BoundPort::Other(actual.map(|l| (l.arena.unit(), l.at)))
+                }
+                g => *g,
+            })
+            .collect();
         let with_actuals;
         let locals = if extra.is_empty() {
             locals
@@ -1058,7 +1070,7 @@ impl<'a> Elab<'a> {
             architecture.as_ref(),
             (Arena::Unit(spec.unit), aspect_at),
             Through {
-                component: Some(bound(&at.component, &ports, &others)),
+                component: Some(bound(&at.component, &ports, &others, bound_generics)),
                 configuration,
                 conf,
                 place: at.place,
@@ -1154,6 +1166,7 @@ impl<'a> Elab<'a> {
         let fp = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Port);
         let generics = by_name(&fg, &locals.generics);
         let ports = by_name(&fp, &locals.ports);
+        let bound_generics = associated(&generics, &[]);
         let carena = self.carena;
         self.bound_ports = Some(bound_locals(&ports));
         self.bind_entity(
@@ -1161,7 +1174,7 @@ impl<'a> Elab<'a> {
             None,
             (carena, at.name),
             Through {
-                component: Some(bound(&at.component, &ports, &[])),
+                component: Some(bound(&at.component, &ports, &[], bound_generics)),
                 configuration: None,
                 conf: nested,
                 place: at.place,
@@ -1431,23 +1444,34 @@ fn component(key: &DeclKey, locals: &Locals) -> Component {
             .collect(),
         types: locals.types.clone(),
         bound: Arc::default(),
+        bound_generics: Arc::default(),
     }
 }
 
-/// The component `c` bound to a design entity with ports associated so, and
+/// How the slots of a binding associate the formals of a design entity,
 /// with the actuals in `others` that are no local.
-fn bound(c: &Component, ports: &[Slot], others: &[Option<(UnitSource, ExprId)>]) -> Component {
-    let other = |i: usize| others.get(i).copied().flatten();
+fn associated(slots: &[Slot], others: &[Option<(UnitSource, ExprId)>]) -> Arc<[BoundPort]> {
+    let of = |(i, s): (usize, &Slot)| match s {
+        Slot::Open => BoundPort::Open,
+        Slot::Local(i) => BoundPort::Local(*i as u32),
+        Slot::Whole(_) | Slot::Inertial(_) | Slot::Parts => {
+            BoundPort::Other(others.get(i).copied().flatten())
+        }
+    };
+    slots.iter().enumerate().map(of).collect()
+}
+
+/// The component `c` bound to a design entity with ports associated so,
+/// with the actuals in `others` that are no local, and with generics.
+fn bound(
+    c: &Component,
+    ports: &[Slot],
+    others: &[Option<(UnitSource, ExprId)>],
+    generics: Arc<[BoundPort]>,
+) -> Component {
     Component {
-        bound: ports
-            .iter()
-            .enumerate()
-            .map(|(i, s)| match s {
-                Slot::Open => BoundPort::Open,
-                Slot::Local(i) => BoundPort::Local(*i as u32),
-                Slot::Whole(_) | Slot::Inertial(_) | Slot::Parts => BoundPort::Other(other(i)),
-            })
-            .collect(),
+        bound: associated(ports, others),
+        bound_generics: generics,
         ..c.clone()
     }
 }

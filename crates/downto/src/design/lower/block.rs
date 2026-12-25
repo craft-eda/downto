@@ -1,6 +1,7 @@
 //! The blocks of a unit: their objects, the instances in them and the
 //! blocks within them (LRM 14.4, 14.5), walked with a stack of their own in
 //! the order the walk of the hierarchy took.
+use super::super::lower;
 use super::actual::Receiver;
 use super::*;
 use crate::elab::{Child, ChildKind, Typed};
@@ -13,7 +14,7 @@ struct Declaring {
     region: hir::RegionId,
     next: usize,
     /// The package or package body it is, or lies in.
-    package: Option<DeclarationId>,
+    package: Option<DeclKey>,
     /// The package instance it is seen through.
     instance: Option<Arc<Instance>>,
 }
@@ -60,7 +61,7 @@ impl<'a> Build<'a> {
                 continue;
             };
             top.next += 1;
-            let (package, instance) = (top.package, top.instance.clone());
+            let (package, instance) = (top.package.clone(), top.instance.clone());
             let inside = |region, package| Declaring {
                 source: source.clone(),
                 region,
@@ -105,16 +106,15 @@ impl<'a> Build<'a> {
                         ));
                     }
                     let init = inits.get(&key).copied();
+                    let package = package.map(|p| self.declaration(&p)).transpose()?;
                     self.declare(&key, &decl.kind, init, package)?;
                 }
                 (DeclKind::Package { generic: false }, Some(r)) => {
-                    let package = Some(self.declaration(&key)?);
-                    let within = inside(r, package);
+                    let within = inside(r, Some(key));
                     stack.push(within);
                 }
                 (DeclKind::PackageBody, Some(r)) if !self.of_generic_package(&source, d) => {
-                    let package = Some(self.declaration(&key)?);
-                    let within = inside(r, package);
+                    let within = inside(r, Some(key));
                     stack.push(within);
                 }
                 (DeclKind::PackageInstance, _) => {
@@ -156,7 +156,6 @@ impl<'a> Build<'a> {
         let Some(shape) = ty::shape(self.db, self.project, &site, of) else {
             return Ok(Vec::new());
         };
-        let package = Some(self.declaration(key)?);
         let body = shape.below.as_ref().map(|p| {
             let arena = shape.body.unwrap_or(shape.spec);
             (arena, p.clone())
@@ -185,7 +184,7 @@ impl<'a> Build<'a> {
                 source,
                 region,
                 next: 0,
-                package,
+                package: Some(key.clone()),
                 instance: Some(shape.inst.clone()),
             });
         }
@@ -276,7 +275,10 @@ impl<'a> Build<'a> {
         let what = format!("{word} {name}");
         let sub = sub.as_ref().map_err(|s| *s);
         let (ty, resolution) = match kind {
-            DeclKind::Signal(_) => self.signal(key, &what, sub, span)?,
+            DeclKind::Signal(_) => {
+                let ty = self.signal_type(key, &what, sub, span)?;
+                (ty, self.signal_resolution(key, &what, &ty, span)?)
+            }
             _ => (
                 self.object_type(key, &what, sub, span)?,
                 Resolution::Unresolved,
@@ -292,7 +294,7 @@ impl<'a> Build<'a> {
         let kind = match kind {
             DeclKind::Variable { shared } => ObjectKind::Variable { shared: *shared },
             DeclKind::File => ObjectKind::File {
-                open: self.file_open(key, data)?,
+                open: self.file_open(key, data, span)?,
             },
             DeclKind::Signal(k) => ObjectKind::Signal {
                 resolution,
@@ -331,7 +333,12 @@ impl<'a> Build<'a> {
     }
 
     /// The file open information of a file declaration (LRM 6.4.2.5).
-    fn file_open(&mut self, key: &DeclKey, data: Option<&DeclData>) -> R<Option<FileOpen>> {
+    fn file_open(
+        &mut self,
+        key: &DeclKey,
+        data: Option<&DeclData>,
+        span: SpanId,
+    ) -> R<Option<FileOpen>> {
         let Some(DeclData::File {
             open_kind,
             name: Some(logical),
@@ -341,11 +348,11 @@ impl<'a> Build<'a> {
             return Ok(None);
         };
         let what = format!("the logical name of file {}", key.name);
-        let logical_name = self.constant_expr(key, *logical, &what)?;
+        let logical_name = self.constant_expr(key, *logical, &what, span)?;
         let kind = match open_kind {
             Some(x) => {
                 let what = format!("the open kind of file {}", key.name);
-                Some(self.constant_expr(key, *x, &what)?)
+                Some(self.constant_expr(key, *x, &what, span)?)
             }
             None => None,
         };
@@ -526,6 +533,7 @@ impl<'a> Build<'a> {
         }
         let span = self.label(c);
         let reported = self.reported(c);
+        self.named_statement = Some(c.label.clone());
         let gap = match &c.kind {
             _ if dead.is_some() => None,
             ChildKind::Instance { .. } => {
@@ -579,9 +587,10 @@ impl<'a> Build<'a> {
         Ok(())
     }
 
-    /// The place of the label of a statement.
+    /// The place of the label of a statement, which is lowered next.
     fn label(&mut self, c: &Child) -> SpanId {
-        self.at(Place::Label(self.statement_arena(), c.stmt))
+        self.label = self.at(Place::Label(self.statement_arena(), c.stmt));
+        self.label
     }
 
     /// The error elaboration reported for a child, if any.
@@ -591,6 +600,7 @@ impl<'a> Build<'a> {
             arena: i.arena,
             at: i.at,
             code: i.code,
+            message: i.message.clone(),
         })
     }
 
@@ -658,7 +668,7 @@ impl<'a> Build<'a> {
         }
         Gap::Read {
             at,
-            within: None,
+            around: None,
             stop,
         }
     }
@@ -671,6 +681,10 @@ impl<'a> Build<'a> {
             label: Some(c.label.clone()),
             kind,
             span,
+        });
+        self.steps.push(lower::Step {
+            path: format!(":{}", c.label),
+            repeated: Vec::new(),
         });
         id
     }
@@ -704,6 +718,7 @@ impl<'a> Build<'a> {
             ports: self.formals(self.arch, *region)?,
             subs: &t.ports,
         };
+        let entry = self.open_maps(c, true);
         let connections = self.connections(&of, port_map.as_deref())?;
         let id = self.enter(c, RegionKind::DesignEntity, span);
         let outer = self.replay()?.enter(&r.typed, &c.label, None);
@@ -712,24 +727,16 @@ impl<'a> Build<'a> {
         if t.types.is_some() {
             self.scope = t.types.clone();
         }
-        let lacks = self.lacks(
-            &Receiver {
-                generics: &t.generics,
-                ports: &t.ports,
-                region: (self.arch, *region),
-                component: None,
-                bindings: &[],
-            },
-            generic_map.as_deref(),
-            port_map.as_deref(),
-        )?;
-        if !lacks.is_empty() {
-            self.blocks.push(Given {
-                arena: self.statement_arena(),
-                stmt: c.stmt,
-                lacks,
-            });
-        }
+        let types = self.scope.clone();
+        let formals = Receiver {
+            generics: &t.generics,
+            ports: &t.ports,
+            types: types.as_ref(),
+            region: (self.arch, *region),
+        };
+        let (generic_map, port_map) = (generic_map.as_deref(), port_map.as_deref());
+        self.given[entry as usize].lacks =
+            self.lacks(None, Some(&formals), generic_map, port_map)?;
         let generics = self.generics(&t.generics)?;
         let ports = t
             .ports
@@ -740,6 +747,8 @@ impl<'a> Build<'a> {
             Some(x) => Some(self.guard(t, *x)?),
             None => None,
         };
+        self.statement = None;
+        self.named_statement = None;
         self.declared(t)?;
         self.regions[id.index()].kind = RegionKind::Block {
             guard,
@@ -767,9 +776,9 @@ impl<'a> Build<'a> {
         };
         let arena = self.statement_arena();
         let what = "the guard condition";
-        let condition = self.actual(x, None, what)?;
+        let condition = self.actual(x, None, None, what)?;
         // The signal has no text of its own.
-        let span = self.at(Place::Expr(arena, x));
+        let span = self.at_expr(arena, x, self.label);
         let Some(d) = self.indication(key) else {
             return broken("the signal GUARD has no type");
         };
@@ -821,6 +830,7 @@ impl<'a> Build<'a> {
         if g.is_none() && next as u64 >= all {
             return Ok(());
         }
+        self.named_statement = Some(c.label.clone());
         let span = span.unwrap_or_else(|| self.label(c));
         let Some(g) = g.filter(|_| self.admit()) else {
             let gap = self.limit(c, false);
@@ -841,6 +851,11 @@ impl<'a> Build<'a> {
         let outer = self.replay()?.enter(&g.region.typed, &c.label, index);
         steps.push(Step::Leave(outer, self.scope.clone()));
         self.region = id;
+        self.named_statement = None;
+        if let Some(i) = index {
+            self.steps[id.index()].path.push_str(&format!("({i})"));
+        }
+        self.repeated(c, &g.region.issues);
         let [t] = g.region.typed.as_slice() else {
             return broken(format!("a block of {} has no declarative part", c.label));
         };
@@ -857,6 +872,21 @@ impl<'a> Build<'a> {
         self.declared(t)?;
         steps.push(Step::Children(&g.region, 0, id));
         Ok(())
+    }
+
+    /// Take note of the `issues` of the block being lowered, one of the
+    /// generate statement `c`, that elaboration reports for an earlier one.
+    fn repeated(&mut self, c: &Child, issues: &[elab::ElabIssue]) {
+        for i in issues {
+            let first = self
+                .messages
+                .entry((c.at, i.clone()))
+                .or_insert(self.region);
+            if *first != self.region {
+                let step = &mut self.steps[self.region.index()];
+                step.repeated.push((*first, i.code, i.message.clone()));
+            }
+        }
     }
 
     /// The formal ports of a design entity, block statement or component:

@@ -235,6 +235,7 @@ DT-05	bundled_expressions_type_cleanly
 DT-04	types_stage_reject_cases_are_diagnosed_at_their_defect
 DT-04	instances_are_typed_by_substitution
 DT-06	long_expressions_type_on_a_small_stack
+DT-06	typing_an_expression_keeps_a_stack_margin
 DT-04	overload_table
 DT-04	api::tests::an_unknown_operand_defers_its_whole_context
 DT-06	chosen_overloads_match_the_baseline
@@ -349,6 +350,7 @@ DS-3	overloaded_declarations_are_named_by_signature
 DS-4	lit::design
 DS-12	lit::design
 DS-12	corpus_tops_have_designs
+DS-12	mutated_fixtures_have_designs
 DS-13	corpus_tops_have_designs
 DS-13	designs_do_not_depend_on_file_order
 DS-13	moving_text_keeps_the_unit

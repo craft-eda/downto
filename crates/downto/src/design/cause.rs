@@ -3,21 +3,33 @@
 //! Evaluation says that it stopped, not which diagnostic says why. The
 //! search starts at the declaration that is not known and follows the names
 //! in it, as navigation resolves them, to the declarations it depends on,
-//! nearest first. A name that is not visible because a context clause has an
+//! nearest first: through the generics of a package instance to their
+//! actuals. A name that is not visible because a context clause has an
 //! error leads to that clause, and one that denotes nothing because packages
 //! depend on each other to the error that says so.
+//!
+//! An error elsewhere in the statement or declaration is no cause (DS-12).
+//! Where a map gives nothing because it has an error itself, that is looked
+//! for where such an error is reported. An error elaboration reports for an
+//! instance or block explains nothing in another one.
 use super::Files;
-use super::lower::{Gap, Given, Lack, Origin};
+use super::lower::{Around, Gap, Given, Lack, Lowered, Origin, Within};
 use crate::base::{Diagnostic, FastMap, FastSet, FileId, Severity, Span};
 use crate::db::{Db, Project, SourceFile};
 use crate::eval::ops::code::NOT_ELABORATED;
 use crate::eval::{Loc, Stop, Why};
-use crate::hir::{BodyId, DeclData, DeclKind, ItemTree, Src, StmtId};
+use crate::hir::{
+    self, Actual, BodyId, DeclData, DeclKind, EntityAspect, Expr, ExprId, ItemTree, RegionData,
+    Src, StmtId, StmtKind,
+};
 use crate::index::code::DEPENDENCY_CYCLE;
 use crate::index::{UnitKind, UnitSource};
+use crate::infer::Fact;
 use crate::nav::Target;
-use crate::resolve::{Arena, Container, DeclKey, Def, Res, Site, Table};
-use crate::ty::{self, DeclTy};
+use crate::resolve::code::WRONG_KIND;
+use crate::resolve::{Arena, Container, DeclKey, Def, Instance, Res, Site, Table};
+use crate::ty;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
@@ -31,48 +43,225 @@ pub struct Causes<'a> {
     errors: Sorted<'a>,
     /// The warnings that elaboration gives something no value (DT0470).
     stops: Sorted<'a>,
-    /// Why the generics and ports the unit in question is not given are not:
-    /// the reason lies in the units that instantiate it.
-    given: Rc<GivenCauses<'a>>,
+    /// The formals of the maps of an arena without an actual, with the
+    /// errors that say so.
+    missing: RefCell<FastMap<Arena, Rc<Missing>>>,
+    /// The unit in question.
+    unit: Unit<'a>,
+    /// The paths a diagnostic of elaboration can have to be about the block
+    /// or statement in question.
+    paths: RefCell<Option<(Within, Rc<Paths>)>>,
+    /// The formals of the statement looked at last.
+    formals: RefCell<Option<(u32, Rc<Scope<'a>>)>>,
+    /// The statement looked at last.
+    statement: RefCell<Option<(StatementKey, Rc<Statement>)>>,
+    /// See [`Causes::attributes`], by file.
+    attributes: RefCell<FastMap<FileId, Rc<[Range<usize>]>>>,
+    /// Whether a diagnostic of an instance or block lay where the search
+    /// looked: the result is then that of this instance alone.
+    of_instance: Cell<bool>,
 }
 
-/// The errors behind the generics and ports of a unit that the instance of
-/// it does not give.
-pub type GivenCauses<'a> = FastMap<DeclKey, Found<'a>>;
+/// The errors that report a formal to have no actual, by code and message.
+type Missing = FastMap<DeclKey, Vec<(&'static str, String)>>;
 
-/// Diagnostics sorted by place.
-struct Sorted<'a>(Vec<Found<'a>>);
+/// One instance of a unit.
+#[derive(Clone, Default)]
+pub struct Unit<'a> {
+    lowered: Option<Arc<Lowered>>,
+    /// The path of each block of the unit.
+    blocks: Rc<[Path]>,
+    /// The path of the block with the instance.
+    above: Option<Path>,
+    /// Why the generics and ports it is not given are not: the reason lies
+    /// in the units that instantiate it. Those of its block statements are
+    /// among them.
+    scope: Rc<Scope<'a>>,
+}
+
+/// The path of an instance or block as diagnostics of elaboration write it,
+/// as a hash that grows with the path: paths written out would make the cost
+/// of a deep hierarchy quadratic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Path(u128);
+
+impl Path {
+    /// The path written as `text` (FNV-1a of 128 bits).
+    pub fn new(text: &str) -> Self {
+        Self(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d).then(text)
+    }
+
+    /// This path followed by `text`.
+    fn then(self, text: &str) -> Self {
+        let step = |h: u128, b: u8| {
+            (h ^ u128::from(b)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
+        };
+        Self(text.bytes().fold(self.0, step))
+    }
+}
+
+/// See [`Causes::paths`].
+#[derive(Default)]
+struct Paths {
+    of: Vec<Path>,
+    /// Messages of the blocks in question that are reported for another
+    /// block of the same generate statement, with the path of that.
+    repeated: Vec<(Path, &'static str, String)>,
+    /// The block with the instance: it binds the external names in the
+    /// header of the unit, and is what their errors are about.
+    above: Option<Path>,
+}
+
+/// The errors behind generics and ports without a value or subtype.
+#[derive(Default)]
+struct Scope<'a> {
+    /// Each with why it stops what reads it.
+    own: RefCell<FastMap<DeclKey, (Found<'a>, Stop)>>,
+    around: Option<Rc<Self>>,
+}
+
+impl<'a> Scope<'a> {
+    fn within(around: &Rc<Self>) -> Rc<Self> {
+        Rc::new(Self {
+            own: RefCell::default(),
+            around: Some(around.clone()),
+        })
+    }
+
+    fn get(&self, k: &DeclKey) -> Option<Found<'a>> {
+        self.entry(k).map(|(d, _)| d)
+    }
+
+    fn entry(&self, k: &DeclKey) -> Option<(Found<'a>, Stop)> {
+        let own = self.own.borrow().get(k).copied();
+        own.or_else(|| self.around.as_ref()?.entry(k))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.own.borrow().is_empty() && self.around.as_ref().is_none_or(|a| a.is_empty())
+    }
+}
+
+/// Diagnostics by place, in order.
+struct Sorted<'a>(Vec<Spot<'a>>);
 
 /// A diagnostic and its file.
 pub type Found<'a> = (SourceFile, &'a Diagnostic);
 
+/// The diagnostics at one place with their positions in the report.
+struct Spot<'a> {
+    source: FileId,
+    range: Range<usize>,
+    /// Those of no instance.
+    all: Vec<(usize, Found<'a>)>,
+    /// Those of an instance or block, by its path.
+    of: FastMap<Path, Vec<(usize, Found<'a>)>>,
+}
+
+impl<'a> Spot<'a> {
+    /// The first diagnostic that can be about something at `paths` and is
+    /// `such`.
+    fn first(&self, paths: &Paths, such: impl Fn(&Diagnostic) -> bool) -> Option<Found<'a>> {
+        let first = |list: &[(usize, Found<'a>)], also: &dyn Fn(&Diagnostic) -> bool| {
+            list.iter().find(|(_, (_, d))| such(d) && also(d)).copied()
+        };
+        let mut best = first(&self.all, &|_| true);
+        if !self.of.is_empty() {
+            let mut better = |f: Option<(usize, Found<'a>)>| {
+                if let Some((i, _)) = f
+                    && best.is_none_or(|(j, _)| i < j)
+                {
+                    best = f;
+                }
+            };
+            for p in &paths.of {
+                better(self.of.get(p).and_then(|l| first(l, &|_| true)));
+            }
+            for (p, code, message) in &paths.repeated {
+                let same = |d: &Diagnostic| {
+                    d.code == *code && crate::elab::issue_path(d).is_some_and(|(m, _)| m == message)
+                };
+                better(self.of.get(p).and_then(|l| first(l, &same)));
+            }
+            if best.is_none() {
+                let of = paths.above.and_then(|p| self.of.get(&p));
+                best = of.and_then(|l| first(l, &|d| EXTERNAL.contains(&d.code)));
+            }
+        }
+        best.map(|(_, f)| f)
+    }
+}
+
 impl<'a> Sorted<'a> {
     fn new(mut list: Vec<Found<'a>>) -> Self {
-        list.sort_by_key(|(_, d)| (d.span.source, d.span.range.start, d.span.range.end));
-        Self(list)
+        let key = |d: &Diagnostic| (d.span.source, d.span.range.start, d.span.range.end);
+        list.sort_by_key(|(_, d)| key(d));
+        let mut out: Vec<Spot<'a>> = Vec::new();
+        for (i, (file, d)) in list.into_iter().enumerate() {
+            let last = out.last().map(|s| (s.source, s.range.start, s.range.end));
+            if last != Some(key(d)) {
+                out.push(Spot {
+                    source: d.span.source,
+                    range: d.span.range.clone(),
+                    all: Vec::new(),
+                    of: FastMap::default(),
+                });
+            }
+            let Some(spot) = out.last_mut() else {
+                continue;
+            };
+            let list = match crate::elab::issue_path(d) {
+                Some((_, path)) => spot.of.entry(Path::new(path)).or_default(),
+                None => &mut spot.all,
+            };
+            list.push((i, (file, d)));
+        }
+        Self(out)
     }
 
-    /// The first one within a place.
-    fn within(&self, file: FileId, range: &Range<usize>) -> Option<Found<'a>> {
-        self.find(file, range, |_| true)
-    }
-
-    /// The first one within a place that is `such`.
-    fn find(
-        &self,
-        file: FileId,
-        range: &Range<usize>,
-        such: impl Fn(&Diagnostic) -> bool,
-    ) -> Option<Found<'a>> {
+    /// The places that lie within one, from the first on.
+    fn within(&self, file: FileId, range: &Range<usize>) -> impl Iterator<Item = &Spot<'a>> {
         let from = self
             .0
-            .partition_point(|(_, d)| (d.span.source, d.span.range.start) < (file, range.start));
+            .partition_point(|s| (s.source, s.range.start) < (file, range.start));
+        let end = range.end;
         self.0[from..]
             .iter()
-            .take_while(|(_, d)| d.span.source == file && d.span.range.start <= range.end)
-            .find(|(_, d)| d.span.range.end <= range.end && such(d))
-            .copied()
+            .take_while(move |s| s.source == file && s.range.start <= end)
+            .filter(move |s| s.range.end <= end)
     }
+
+    /// The first diagnostic of this code, whatever it is about.
+    fn any(&self, code: &str) -> Option<Found<'a>> {
+        let all = self.0.iter();
+        all.flat_map(|s| s.all.iter().chain(s.of.values().flatten()))
+            .filter(|(_, (_, d))| d.code == code)
+            .min_by_key(|(i, _)| *i)
+            .map(|(_, f)| *f)
+    }
+}
+
+/// A statement of an arena.
+type StatementKey = (Arena, StmtId);
+
+/// A statement with maps, for the errors of its header.
+#[derive(Default)]
+struct Statement {
+    /// The formal part of the association of each actual, if it has one.
+    formals: FastMap<ExprId, Option<ExprId>>,
+    /// The formal parts of the generic map, then those of the port map.
+    maps: [Vec<ExprId>; 2],
+    /// The text of the statement; of a block statement, up to its
+    /// declarative part.
+    header: Option<Range<usize>>,
+}
+
+/// What a search looks at things for.
+#[derive(Clone, Copy)]
+struct About<'s, 'a> {
+    /// The errors behind what is not given there.
+    scope: &'s Rc<Scope<'a>>,
+    within: &'s Within,
 }
 
 impl<'a> Causes<'a> {
@@ -94,246 +283,678 @@ impl<'a> Causes<'a> {
                 d.severity == Severity::Error && crate::base::strict::row(d.code).is_none()
             }),
             stops: those(|d| d.code == NOT_ELABORATED),
-            given: Rc::default(),
+            missing: RefCell::default(),
+            unit: Unit::default(),
+            paths: RefCell::default(),
+            formals: RefCell::default(),
+            statement: RefCell::default(),
+            attributes: RefCell::default(),
+            of_instance: Cell::new(false),
         }
     }
 
-    /// Take what the instance of the unit in question does not give it for
-    /// what follows. An instance gives something to most units whose gaps
-    /// have the same reason wherever the unit is instantiated.
-    pub fn enter(&mut self, given: Rc<GivenCauses<'a>>) {
-        self.given = given;
+    /// Look at things of this instance in what follows.
+    pub fn enter(&mut self, unit: Unit<'a>) {
+        self.unit = unit;
+        self.paths.take();
+        self.formals.take();
     }
 
-    /// Enter a unit its instance does not give `given`, and return this with
-    /// what the maps of the `blocks` of the unit do not give these.
-    pub fn enter_blocks(
+    /// The root of the hierarchy, of this path.
+    pub fn root(&mut self, lowered: &Arc<Lowered>, path: Path) -> Unit<'a> {
+        self.unit(lowered, path, None, Rc::default())
+    }
+
+    /// The instance `child` of `above`.
+    pub fn child(&mut self, above: &Unit<'a>, child: usize, lowered: &Arc<Lowered>) -> Unit<'a> {
+        let maps = above.lowered.as_ref().and_then(|l| {
+            let maps = l.kids.get(child)?.maps;
+            l.maps.get(maps as usize)
+        });
+        let Some(maps) = maps else {
+            return self.unit(lowered, Path::new(""), None, Rc::default());
+        };
+        self.enter(above.clone());
+        let given = self.formals(maps);
+        // What the unit around is not given means nothing in this one.
+        let scope = Scope {
+            own: RefCell::new(given.own.borrow().clone()),
+            around: None,
+        };
+        let path = self.path(&maps.within);
+        let above = self.unit.blocks.get(maps.within.region.index()).copied();
+        self.unit(lowered, path, above, Rc::new(scope))
+    }
+
+    fn unit(
         &mut self,
-        given: GivenCauses<'a>,
-        blocks: &[Given],
-    ) -> Rc<GivenCauses<'a>> {
-        self.given = Rc::new(given);
+        lowered: &Arc<Lowered>,
+        path: Path,
+        above: Option<Path>,
+        scope: Rc<Scope<'a>>,
+    ) -> Unit<'a> {
+        let mut blocks: Vec<Path> = Vec::with_capacity(lowered.steps.len());
+        for (r, step) in lowered.unit.regions.iter().zip(&lowered.steps) {
+            let around = r.parent.map_or(path, |p| blocks[p.index()]);
+            blocks.push(around.then(&step.path));
+        }
+        let unit = Unit {
+            lowered: Some(lowered.clone()),
+            blocks: blocks.into(),
+            above,
+            scope,
+        };
+        self.enter(unit.clone());
         // A block comes after the one around it, which gives it its actuals.
-        for b in blocks {
-            let more = self.given(b);
-            if !more.is_empty() {
-                Rc::make_mut(&mut self.given).extend(more);
-            }
+        for maps in lowered
+            .maps
+            .iter()
+            .filter(|m| m.block && !m.lacks.is_empty())
+        {
+            let given = self.formals(maps);
+            unit.scope.own.borrow_mut().extend(given.own.take());
         }
-        self.given.clone()
+        unit
     }
 
-    /// Whether the reasons depend on the instance of the unit.
-    pub fn depend_on_instance(&self) -> bool {
-        !self.given.is_empty()
-    }
-
-    /// The errors behind what the statement `g` of the unit in question does
-    /// not give its unit or block.
-    pub fn given(&self, g: &Given) -> GivenCauses<'a> {
-        if self.errors.0.is_empty() {
-            return FastMap::default();
+    /// The path of a block of the unit in question or of a statement in it.
+    fn path(&self, at: &Within) -> Path {
+        let block = self.unit.blocks.get(at.region.index()).copied();
+        let block = block.unwrap_or(Path::new(""));
+        match &at.label {
+            Some(l) => block.then(":").then(&l.to_string()),
+            None => block,
         }
-        let of = |l: &Lack| Some((l.key.clone(), self.lack(g.arena, g.stmt, l)?));
-        g.lacks.iter().filter_map(of).collect()
     }
 
-    fn lack(&self, arena: Arena, stmt: StmtId, l: &Lack) -> Option<Found<'a>> {
-        let file = arena.unit().file;
-        let found = match &l.from {
-            None => None,
-            Some(Origin::Actual(x)) => self.stopped(l.stop, |search| {
-                if let Some(r) = crate::elab::place(self.db, arena, Loc::Expr(*x)) {
-                    search.text(file, r);
+    /// See [`Causes::paths`].
+    fn paths(&self, at: &Within) -> Rc<Paths> {
+        if let Some((last, p)) = &*self.paths.borrow()
+            && last == at
+        {
+            return p.clone();
+        }
+        let mut out = Paths {
+            above: self.unit.above,
+            ..Paths::default()
+        };
+        if at.label.is_some() {
+            out.of.push(self.path(at));
+        }
+        if let Some(l) = &self.unit.lowered {
+            let mut region = Some(at.region);
+            while let Some(r) = region {
+                out.of.extend(self.unit.blocks.get(r.index()));
+                for (first, code, message) in &l.steps[r.index()].repeated {
+                    let first = self.unit.blocks[first.index()];
+                    out.repeated.push((first, *code, message.clone()));
                 }
-            }),
-            Some(Origin::Local(k)) => self.stopped(l.stop, |s| s.declaration(k, None)),
-        };
-        if found.is_some() {
-            return found;
-        }
-        // An error in the map itself: the association is not what it says.
-        let places = l.map.iter();
-        let places = places.filter_map(|x| crate::elab::place(self.db, arena, Loc::Expr(*x)));
-        let map = places.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
-        let id = file.id(self.db);
-        let map = map.and_then(|r| self.errors.within(id, &r));
-        let bound = || {
-            l.bindings.iter().find_map(|(arena, at)| {
-                let r = crate::elab::place(self.db, *arena, *at)?;
-                self.errors.within(arena.unit().file.id(self.db), &r)
-            })
-        };
-        map.or_else(bound).or_else(|| {
-            if own_limit(l.stop) {
-                return None;
+                region = l.unit.regions[r.index()].parent;
             }
-            let r = crate::elab::place(self.db, arena, Loc::Stmt(stmt))?;
-            self.errors.within(id, &r)
+        }
+        let out = Rc::new(out);
+        self.paths.replace(Some((at.clone(), out.clone())));
+        out
+    }
+
+    /// The first error at a place of a file about something `within` the
+    /// unit that is `such`.
+    fn find(
+        &self,
+        file: SourceFile,
+        range: &Range<usize>,
+        within: &Within,
+        such: impl Fn(&Diagnostic) -> bool,
+    ) -> Option<Found<'a>> {
+        self.first(&self.errors, file, range, within, such)
+    }
+
+    fn first(
+        &self,
+        list: &Sorted<'a>,
+        file: SourceFile,
+        range: &Range<usize>,
+        within: &Within,
+        such: impl Fn(&Diagnostic) -> bool,
+    ) -> Option<Found<'a>> {
+        let mut paths = None;
+        list.within(file.id(self.db), range).find_map(|s| {
+            if !s.of.is_empty() {
+                self.of_instance.set(true);
+            }
+            let paths = paths.get_or_insert_with(|| self.paths(within));
+            s.first(paths, &such)
         })
     }
 
-    /// The error that is the reason of `gap`, if one is.
-    pub fn of(&self, gap: &Gap) -> Option<(SourceFile, &'a Diagnostic)> {
-        if self.errors.0.is_empty() {
+    /// The first syntax error at a place from `from` on, or else before it.
+    fn syntax(
+        &self,
+        file: SourceFile,
+        range: &Range<usize>,
+        from: usize,
+        within: &Within,
+    ) -> Option<Found<'a>> {
+        let syntax = |d: &Diagnostic| d.code.starts_with("DT00") || d.code.starts_with("DT01");
+        let after = from.clamp(range.start, range.end)..range.end;
+        self.find(file, &after, within, syntax)
+            .or_else(|| self.find(file, range, within, syntax))
+    }
+
+    /// The errors behind what the statement `g` of the unit in question does
+    /// not give its component, unit or block.
+    fn formals(&self, g: &Given) -> Rc<Scope<'a>> {
+        let scope = Scope::within(&self.unit.scope);
+        if !self.errors.0.is_empty() {
+            for l in &g.lacks {
+                if let Some(d) = self.lack(g, l, &scope) {
+                    scope.own.borrow_mut().insert(l.key.clone(), (d, l.stop));
+                }
+            }
+        }
+        scope
+    }
+
+    /// The same for the statement of an entry of [`Lowered::maps`].
+    fn formals_of(&self, maps: u32) -> Option<(Rc<Scope<'a>>, Arc<Lowered>)> {
+        let lowered = self.unit.lowered.clone()?;
+        if let Some((last, scope)) = &*self.formals.borrow()
+            && *last == maps
+        {
+            return Some((scope.clone(), lowered));
+        }
+        let scope = self.formals(lowered.maps.get(maps as usize)?);
+        self.formals.replace(Some((maps, scope.clone())));
+        Some((scope, lowered))
+    }
+
+    /// The error behind the generic or port `l` that the statement `g` does
+    /// not give, with those found for the statement before in `scope`.
+    fn lack(&self, g: &Given, l: &Lack, scope: &Rc<Scope<'a>>) -> Option<Found<'a>> {
+        let about = About {
+            scope,
+            within: &g.within,
+        };
+        // The generic of a package seen through an instance.
+        let of = |c: &Container, generic: &DeclKey| {
+            let k = seen_in(self.db, self.project, c, generic)?;
+            let found = scope.get(&k);
+            found.or_else(|| self.stopped(l.stop, about, |s| s.declaration(&k, None)))
+        };
+        match &l.from {
+            Origin::Map(list) => {
+                let actuals = list.iter().map(|(_, x)| *x);
+                let found = self.stopped(l.stop, self.around(g), |s| {
+                    for x in actuals.clone() {
+                        s.expr(g.arena, x);
+                    }
+                });
+                found.or_else(|| {
+                    let of = |x| self.association(g, &l.key, x, l.stop, scope);
+                    actuals.clone().find_map(of)
+                })
+            }
+            Origin::Missing { ports } => self.unassociated(g, &l.key, *ports),
+            Origin::Local(k) => {
+                (scope.get(k)).or_else(|| self.stopped(l.stop, about, |s| s.declaration(k, None)))
+            }
+            Origin::Binding(unit, x) => {
+                let arena = Arena::Unit(*unit);
+                let found = self.stopped(l.stop, self.around(g), |s| s.expr(arena, *x));
+                found.or_else(|| self.not_written(*unit, *x, &g.within))
+            }
+            Origin::Library(site, generic) => of(site, generic),
+            Origin::Package(from, site, generic) => {
+                let of = |c: &Container| of(c, generic);
+                // The package as the statement names it: that can be a
+                // generic package, which the unit is not given all of.
+                let named = match &**from {
+                    Origin::Map(list) => {
+                        let x = list.first().map(|(_, x)| *x);
+                        x.and_then(|x| self.package_named(g.arena, x))
+                    }
+                    Origin::Binding(unit, x) => self.package_named(Arena::Unit(*unit), *x),
+                    Origin::Local(k) => Some(Container::Decl(k.clone())),
+                    Origin::Missing { .. } | Origin::Package(..) | Origin::Library(..) => None,
+                };
+                (named.as_ref().and_then(of)).or_else(|| of(site))
+            }
+        }
+    }
+
+    /// The unit in question, where the statement `g` is.
+    fn around<'s>(&'s self, g: &'s Given) -> About<'s, 'a> {
+        About {
+            scope: &self.unit.scope,
+            within: &g.within,
+        }
+    }
+
+    /// The package instance or generic package the actual `x` names.
+    fn package_named(&self, arena: Arena, x: ExprId) -> Option<Container> {
+        match self.meaning(arena, x)? {
+            Res::Def(Def::Unit(u)) => Some(Container::Unit(u)),
+            Res::Def(Def::Decl(k)) => Some(Container::Decl(k)),
+            _ => None,
+        }
+    }
+
+    /// What the name `x` denotes.
+    fn meaning(&self, arena: Arena, x: ExprId) -> Option<Res> {
+        let resolved = ty::narrowed(self.db, self.project, arena);
+        let mut uses = resolved.uses.iter();
+        let found = uses.find(|u| u.site == Site::Expr(arena, x));
+        found.map(|u| u.res.clone())
+    }
+
+    fn statement(&self, g: &Given) -> Rc<Statement> {
+        let key = (g.arena, g.stmt);
+        if let Some((last, s)) = &*self.statement.borrow()
+            && *last == key
+        {
+            return s.clone();
+        }
+        let s = Rc::new(statement(self.db, g));
+        self.statement.replace(Some((key, s.clone())));
+        s
+    }
+
+    /// The error of the association of the actual `x` with the generic or
+    /// port `key` beside those in the text of `x`: at the formal part, where
+    /// it or the map around it is not complete, or in the type of `key`.
+    fn association(
+        &self,
+        g: &Given,
+        key: &DeclKey,
+        x: ExprId,
+        stop: Stop,
+        scope: &Rc<Scope<'a>>,
+    ) -> Option<Found<'a>> {
+        let file = g.arena.unit().file;
+        let s = self.statement(g);
+        let place = |x: ExprId| crate::elab::place(self.db, g.arena, Loc::Expr(x));
+        let formal = s.formals.get(&x).copied().flatten().and_then(place);
+        let at_formal = formal
+            .as_ref()
+            .and_then(|r| self.find(file, r, &g.within, |_| true));
+        if at_formal.is_some() {
+            return at_formal;
+        }
+        match self.fact(g.arena, x) {
+            Fact::Typed(_) => None,
+            Fact::Deferred(_) => {
+                let about = About {
+                    scope,
+                    within: &g.within,
+                };
+                self.stopped(stop, about, |s| s.declaration(key, None))
+            }
+            Fact::None | Fact::Error => {
+                let header = s.header.as_ref()?;
+                let from = formal
+                    .or_else(|| place(x))
+                    .map_or(header.start, |r| r.start);
+                self.syntax(file, header, from, &g.within)
+            }
+        }
+    }
+
+    /// The syntax error where a map of a binding indication of `unit` lacks
+    /// the actual `x`.
+    fn not_written(&self, unit: UnitSource, x: ExprId, within: &Within) -> Option<Found<'a>> {
+        let (exprs, map) = crate::hir::decl_exprs_with_source_map(self.db, unit);
+        if map.expr_node(x).is_some() {
             return None;
         }
+        let of_decls = exprs.decls.iter().filter_map(|d| match d {
+            DeclData::ConfigurationSpec { binding, .. } => Some(binding),
+            _ => None,
+        });
+        let of_regions = exprs.regions.iter().filter_map(|r| match r {
+            RegionData::ComponentConfiguration { binding, .. } => binding.as_ref(),
+            _ => None,
+        });
+        // The error comes after what is written before the actual.
+        let from = of_decls.chain(of_regions).find_map(|b| {
+            let aspect = match b.aspect {
+                Some(EntityAspect::Entity { name, .. } | EntityAspect::Configuration(name)) => {
+                    Some(name)
+                }
+                _ => None,
+            };
+            let mut last = aspect.and_then(|x| map.expr_node(x));
+            for a in [&b.generic_map, &b.port_map]
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let written = |x: ExprId| map.expr_node(x);
+                last = a.formal.and_then(written).or(last);
+                if let Actual::Expr(y) | Actual::Inertial(y) = a.actual {
+                    if y == x {
+                        return last;
+                    }
+                    last = written(y).or(last);
+                }
+            }
+            None
+        })?;
+        let whole = whole_unit(self.db, unit)?;
+        self.syntax(unit.file, &(from.1..whole.end), from.1, within)
+    }
+
+    fn fact(&self, arena: Arena, x: ExprId) -> Fact {
+        let typed = crate::infer::infer_arena(self.db, self.project, arena);
+        typed.fact(x).cloned().unwrap_or_default()
+    }
+
+    /// The error that says that `key` needs an actual and has none, or the
+    /// one in the generic map or port map because of which none says so.
+    fn unassociated(&self, g: &Given, key: &DeclKey, ports: bool) -> Option<Found<'a>> {
+        let file = g.arena.unit().file;
+        let s = self.statement(g);
+        let missing = self.missing(g.arena);
+        let key = key.uninstantiated();
+        let declared = declaration_range(self.db, &key);
+        let reported = missing
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .find_map(|(code, message)| {
+                let such = |d: &Diagnostic| d.code == *code && d.message == *message;
+                let here = (s.header.as_ref()).and_then(|r| self.find(file, r, &g.within, such));
+                // One of a block without the map is reported at the formal.
+                here.or_else(|| {
+                    self.find(key.arena.unit().file, declared.as_ref()?, &g.within, such)
+                })
+            });
+        reported
+            .or_else(|| {
+                s.maps[usize::from(ports)].iter().find_map(|f| {
+                    let r = crate::elab::place(self.db, g.arena, Loc::Expr(*f))?;
+                    self.find(file, &r, &g.within, |_| true)
+                })
+            })
+            .or_else(|| {
+                let header = s.header.as_ref()?;
+                self.syntax(file, header, header.start, &g.within)
+            })
+    }
+
+    fn missing(&self, arena: Arena) -> Rc<Missing> {
+        let new = || {
+            let typed = crate::infer::infer_arena(self.db, self.project, arena);
+            let mut out = Missing::default();
+            for (k, code, message) in &typed.missing {
+                let list = out.entry(k.clone()).or_default();
+                list.push((*code, message.clone()));
+            }
+            Rc::new(out)
+        };
+        self.missing
+            .borrow_mut()
+            .entry(arena)
+            .or_insert_with(new)
+            .clone()
+    }
+
+    /// Whether the unit in question is given all its generics and ports.
+    pub fn given_all(&self) -> bool {
+        self.unit.scope.is_empty()
+    }
+
+    /// The error that is the reason of `gap`, something of the unit in
+    /// question, if one is, and whether that is so in every instance of
+    /// every unit with the gap.
+    pub fn of(&self, gap: &Gap, within: &Within) -> (Option<Found<'a>>, bool) {
+        if self.errors.0.is_empty() {
+            return (None, true);
+        }
+        self.of_instance.set(false);
+        let found = self.reason(gap, within);
+        let statement = match gap {
+            Gap::Stopped { maps, .. } | Gap::Denoted(_, maps) => maps.is_some(),
+            Gap::Read { around, .. } => matches!(around, Some(Around::Statement(..))),
+            Gap::Reported { .. } => true,
+            _ => false,
+        };
+        let same = !statement && self.given_all() && !self.of_instance.get();
+        (found, same)
+    }
+
+    fn reason(&self, gap: &Gap, within: &Within) -> Option<Found<'a>> {
+        let unit = About {
+            scope: &self.unit.scope,
+            within,
+        };
+        let statement = |maps: &Option<u32>| maps.and_then(|m| self.formals_of(m));
         match gap {
             Gap::Open | Gap::Unsupported(_) => None,
-            Gap::Denoted(key) => self.given.get(key).copied(),
+            Gap::Denoted(key, maps) => match statement(maps) {
+                Some((scope, _)) => scope.get(key),
+                None => self.unit.scope.get(key),
+            },
             Gap::Stopped {
                 key,
                 stop,
                 subtype,
-                instance,
+                maps,
             } => {
+                let given = statement(maps);
+                let scope = given.as_ref().map_or(unit.scope, |(s, _)| s);
                 let part = match subtype {
-                    true => subtype_range(self.db, key),
+                    true => object_range(self.db, key, |o| Some(o.subtype)),
                     false => None,
                 };
-                let found = self.stopped(*stop, |search| {
-                    if let Some((arena, _, Some(x))) = instance
-                        && let Some(r) = crate::elab::place(self.db, *arena, Loc::Expr(*x))
-                    {
-                        search.text(arena.unit().file, r);
-                    }
-                    search.declaration(key, part.clone());
-                    // What it is seen through gives it the generics.
-                    if let Some(i) = &key.instance {
-                        search.container(&i.container);
-                    }
-                });
-                let found = found.or_else(|| self.type_mark(key, *stop).filter(|_| *subtype));
-                found.or_else(|| {
-                    let (arena, stmt, _) = instance.filter(|_| !own_limit(*stop))?;
-                    let range = crate::elab::place(self.db, arena, Loc::Stmt(stmt))?;
-                    self.errors.within(arena.unit().file.id(self.db), &range)
-                })
+                let about = About { scope, within };
+                self.stopped(*stop, about, |s| s.declaration(key, part.clone()))
             }
-            Gap::Read { at, within, stop } => {
-                let found = self.stopped(*stop, |search| {
+            Gap::Read { at, around, stop } => {
+                let found = self.stopped(*stop, unit, |search| {
                     for (arena, at) in at {
                         // One of several architectures of the same name.
                         if *at == Loc::Region(ItemTree::ROOT) {
                             search.unit(arena.unit());
                         }
                         if let Some(r) = crate::elab::place(self.db, *arena, *at) {
-                            search.text(arena.unit().file, r);
+                            search.text(arena.unit().file, r, None);
                         }
                     }
                 });
-                found.or_else(|| {
-                    let (arena, _) = at.first()?;
-                    let stmt = (*within).filter(|_| !own_limit(*stop))?;
-                    let range = crate::elab::place(self.db, *arena, Loc::Stmt(stmt))?;
-                    self.errors.within(arena.unit().file.id(self.db), &range)
-                })
+                if found.is_some() || !by_error(*stop) {
+                    return found;
+                }
+                let Some((arena, Loc::Expr(x))) = at.first() else {
+                    return None;
+                };
+                match around.as_ref()? {
+                    Around::Statement(maps, Some(key)) => {
+                        let (scope, lowered) = self.formals_of(*maps)?;
+                        let g = &lowered.maps[*maps as usize];
+                        self.association(g, key, *x, *stop, &scope)
+                    }
+                    // An expression that is not there is typed as an error.
+                    _ if !matches!(self.fact(*arena, *x), Fact::None | Fact::Error) => None,
+                    Around::Statement(maps, None) => {
+                        let lowered = self.unit.lowered.as_ref()?;
+                        let g = lowered.maps.get(*maps as usize)?;
+                        let header = self.statement(g).header.clone()?;
+                        self.syntax(arena.unit().file, &header, header.start, within)
+                    }
+                    Around::Declaration(key) => {
+                        let r = declaration_range(self.db, key)?;
+                        self.syntax(arena.unit().file, &r, r.start, within)
+                    }
+                }
             }
             Gap::Binding { arena, at } => {
-                let range = crate::elab::place(self.db, *arena, *at)?;
-                self.errors.within(arena.unit().file.id(self.db), &range)
+                let found = crate::elab::place(self.db, *arena, *at)
+                    .and_then(|r| self.find(arena.unit().file, &r, within, |_| true));
+                found.or_else(|| match at {
+                    Loc::Expr(x) => self.not_written(arena.unit(), *x, within),
+                    _ => None,
+                })
             }
-            Gap::Reported { arena, at, code } => {
+            Gap::Reported {
+                arena,
+                at,
+                code,
+                message,
+            } => {
                 let range = crate::elab::place(self.db, *arena, *at)?;
-                let file = arena.unit().file.id(self.db);
-                self.errors.find(file, &range, |d| d.code == *code)
+                let file = arena.unit().file;
+                let same = |d: &Diagnostic| {
+                    d.code == *code && crate::elab::issue_path(d).is_some_and(|(m, _)| m == message)
+                };
+                self.find(file, &range, within, same)
+                    .or_else(|| self.find(file, &range, within, |d| d.code == *code))
             }
             Gap::Limit { deep, arena, at } => {
                 use crate::elab::code::{DEPTH, INSTANCES, WITHHELD};
                 let code = if *deep { DEPTH } else { INSTANCES };
                 let range = crate::elab::place(self.db, *arena, *at)?;
-                let file = arena.unit().file.id(self.db);
-                let here = self.errors.find(file, &range, |d| d.code == code);
+                let here = self.find(arena.unit().file, &range, within, |d| d.code == code);
                 // Only so many of the instances beyond the depth have a
                 // report of their own, and only the first one beyond the
                 // number of instances has.
-                let any = |code: &str| self.errors.0.iter().find(|(_, d)| d.code == code).copied();
-                here.or_else(|| any(WITHHELD).filter(|_| *deep))
-                    .or_else(|| any(code))
+                here.or_else(|| self.errors.any(WITHHELD).filter(|_| *deep))
+                    .or_else(|| self.errors.any(code))
             }
         }
-    }
-
-    /// An error in the declaration of the type mark of the object `key`: it
-    /// has no subtype then, whatever else its constraint lacks.
-    fn type_mark(&self, key: &DeclKey, stop: Stop) -> Option<Found<'a>> {
-        if own_limit(stop) {
-            return None;
-        }
-        let DeclTy::Object(s) = ty::decl_type(self.db, self.project, key) else {
-            return None;
-        };
-        let mark = s.mark?;
-        let range = declaration_range(self.db, &mark)?;
-        self.errors
-            .within(mark.arena.unit().file.id(self.db), &range)
     }
 
     /// The error that is the reason evaluation stopped, from the places
     /// `start` adds to a search on.
-    fn stopped(&self, stop: Stop, start: impl Fn(&mut Search<'a>)) -> Option<Found<'a>> {
+    fn stopped(
+        &self,
+        stop: Stop,
+        about: About<'_, 'a>,
+        start: impl Fn(&mut Search<'a>),
+    ) -> Option<Found<'a>> {
+        let search = || {
+            let mut search = Search::new(self.db, self.project, about.scope.clone());
+            start(&mut search);
+            search
+        };
         // What the tool does not do stops evaluation without any error, but
-        // for one behind what the unit is not given.
+        // for one behind what the unit is not given: that stops what reads
+        // it in the same way. A generic that is not known at all stops it as
+        // one that is not elaborated.
         if own_limit(stop) {
-            if self.given.is_empty() {
+            let of_attribute = stop == Stop::NotStatic(Why::Attribute);
+            if about.scope.is_empty() && !of_attribute {
                 return None;
             }
-            let mut search = self.search();
-            start(&mut search);
-            return nearest(&mut search, |p| match p {
-                Place::Given(k) => self.given.get(k).copied(),
+            return nearest(&mut search(), |p| match p {
+                Place::Given(k) => {
+                    let (d, by) = about.scope.entry(k)?;
+                    (by == stop || stop == Stop::NotStatic(Why::Generic)).then_some(d)
+                }
+                Place::Text(file, range, _) if of_attribute => {
+                    let names = self.attributes(*file);
+                    let from = names.partition_point(|r| r.start < range.start);
+                    let mut within = names[from..].iter().take_while(|r| r.end <= range.end);
+                    within.find_map(|r| self.find(*file, r, about.within, |_| true))
+                }
                 _ => None,
             });
         }
         // What gives something no value has a warning where it is read. An
         // error on the way there did not stop the evaluation.
-        let warned = matches!(
-            stop,
-            Stop::NotStatic(
-                Why::DeferredConstant | Why::Cycle | Why::Local | Why::Endless | Why::Instance
-            )
-        );
-        if warned && !self.stops.0.is_empty() {
-            let mut search = self.search();
-            start(&mut search);
-            if let Some(d) = nearest(&mut search, |p| self.at(&self.stops, p)) {
-                return self.behind(d);
-            }
+        let warned = without_value(stop);
+        if warned
+            && !self.stops.0.is_empty()
+            && let Some(d) = nearest(&mut search(), |p| self.at(&self.stops, p, about.within))
+        {
+            return self.behind(d, stop, about);
         }
-        let mut search = self.search();
-        start(&mut search);
-        if let Some(d) = nearest(&mut search, |p| self.error(p)) {
+        let mut search = search();
+        let error = |p: &Place| self.error(p, stop, about);
+        if let Some(d) = nearest(&mut search, error) {
             return Some(d);
         }
         let mut next = 0;
         while let Some(&unit) = search.units.get(next) {
             next += 1;
             search.context(unit);
-            if let Some(d) = nearest(&mut search, |p| self.error(p)) {
+            if let Some(d) = nearest(&mut search, error) {
                 return Some(d);
+            }
+        }
+        // An instance of a package that is not what its declaration says.
+        if by_error(stop) || warned {
+            let mut next = 0;
+            while let Some(c) = search.containers.get(next).cloned() {
+                next += 1;
+                search.container(&c);
+                if let Some(d) = nearest(&mut search, error) {
+                    return Some(d);
+                }
             }
         }
         None
     }
 
-    /// The error that is the reason of the warning `stop`, if one is: at the
+    /// Where the attribute names of a file name their attribute, in order: an
+    /// error there stops evaluation as an attribute it does not evaluate.
+    fn attributes(&self, file: SourceFile) -> Rc<[Range<usize>]> {
+        let new = || {
+            let mut out = Vec::new();
+            let mut add = |exprs: &[Expr], map: &hir::SourceMap| {
+                for (i, x) in exprs.iter().enumerate() {
+                    if let Expr::Attribute { prefix, .. } = x
+                        && let Some((start, end, _)) = map.expr_node(ExprId(i as u32))
+                    {
+                        let from = map.expr_node(*prefix).map_or(start, |(_, end, _)| end);
+                        out.push(from..end);
+                    }
+                }
+            };
+            for s in crate::index::file_units(self.db, file).units() {
+                for arena in crate::infer::arenas(self.db, UnitSource { file, ast: s.ast }) {
+                    match arena {
+                        Arena::Unit(u) => {
+                            let (e, map) = hir::decl_exprs_with_source_map(self.db, u);
+                            add(&e.exprs, &map);
+                        }
+                        Arena::Body(b) => {
+                            let (body, map) = hir::body_with_source_map(self.db, b);
+                            add(&body.exprs, &map);
+                        }
+                    }
+                }
+            }
+            out.sort_by_key(|r: &Range<usize>| (r.start, r.end));
+            out.into()
+        };
+        let mut all = self.attributes.borrow_mut();
+        all.entry(file.id(self.db)).or_insert_with(new).clone()
+    }
+
+    /// The error that is the reason of a warning, if one is: at the
     /// name read, as where a deferred constant is named too early, or in what
     /// has no value there, as a constant without a full declaration or an
     /// instance of the package around it, or behind another such warning.
-    fn behind(&self, mut stop: Found<'a>) -> Option<Found<'a>> {
-        let mut search = self.search();
+    fn behind(
+        &self,
+        mut warning: Found<'a>,
+        stop: Stop,
+        about: About<'_, 'a>,
+    ) -> Option<Found<'a>> {
+        let mut search = Search::new(self.db, self.project, about.scope.clone());
         loop {
-            let (file, read) = self.read(stop)?;
-            if let Some(d) = self.errors.within(file.id(self.db), &read) {
+            let (file, read) = self.read(warning)?;
+            if let Some(d) = self.find(file, &read, about.within, |d| can_stop(stop, d)) {
                 return Some(d);
             }
             search.queue.clear();
             search.without_value(file, &read);
             let places: Vec<Place> = search.queue.drain(..).collect();
-            if let Some(d) = places.iter().find_map(|p| self.error(p)) {
+            if let Some(d) = places.iter().find_map(|p| self.error(p, stop, about)) {
                 return Some(d);
             }
-            stop = places.iter().find_map(|p| self.at(&self.stops, p))?;
+            let mut stops = places.iter();
+            warning = stops.find_map(|p| self.at(&self.stops, p, about.within))?;
         }
     }
 
@@ -346,50 +967,147 @@ impl<'a> Causes<'a> {
         }
     }
 
-    fn search(&self) -> Search<'a> {
-        Search::new(self.db, self.project, self.given.clone())
-    }
-
-    /// The error of a place.
-    fn error(&self, place: &Place) -> Option<Found<'a>> {
+    /// The error of a place that can be why evaluation stopped.
+    fn error(&self, place: &Place, stop: Stop, about: About<'_, 'a>) -> Option<Found<'a>> {
         match place {
-            Place::Text(..) => self.at(&self.errors, place),
-            Place::Given(k) => self.given.get(k).copied(),
+            Place::Text(file, range, _) => {
+                self.find(*file, range, about.within, |d| can_stop(stop, d))
+            }
+            Place::Given(k) => about.scope.get(k),
             Place::Cycle(unit) => {
                 let peers =
                     crate::resolve::cycle_peers_query(self.db, self.project, unit.file, unit.ast);
                 std::iter::once(unit).chain(peers.iter()).find_map(|u| {
                     let range = whole_unit(self.db, *u)?;
-                    let id = u.file.id(self.db);
-                    self.errors
-                        .0
-                        .iter()
-                        .find(|(_, d)| {
-                            d.code == DEPENDENCY_CYCLE
-                                && d.span.source == id
-                                && range.start <= d.span.range.start
-                                && d.span.range.end <= range.end
-                        })
-                        .copied()
+                    self.find(u.file, &range, about.within, |d| d.code == DEPENDENCY_CYCLE)
                 })
             }
         }
     }
 
-    fn at(&self, list: &Sorted<'a>, place: &Place) -> Option<Found<'a>> {
+    fn at(&self, list: &Sorted<'a>, place: &Place, within: &Within) -> Option<Found<'a>> {
         match place {
-            Place::Text(file, range) => list.within(file.id(self.db), range),
+            Place::Text(file, range, _) => self.first(list, *file, range, within, |_| true),
             Place::Cycle(_) | Place::Given(_) => None,
         }
     }
 }
 
-/// Whether evaluation stopped at what the tool does not do.
+/// The errors of binding an external name to an object.
+const EXTERNAL: [&str; 7] = {
+    use crate::elab::code::*;
+    [
+        PATH_REGION,
+        GENERATE_ELEMENT,
+        NO_OBJECT,
+        EXTERNAL_CLASS,
+        EXTERNAL_TYPE,
+        EXTERNAL_VIEW,
+        NOT_YET_ELABORATED,
+    ]
+};
+
+/// Whether an error can be the reason of a stop: package instances have no
+/// end only where a package is instantiated inside itself.
+fn can_stop(stop: Stop, d: &Diagnostic) -> bool {
+    stop != Stop::NotStatic(Why::Endless) || d.code == WRONG_KIND
+}
+
+/// Whether evaluation stopped at what the tool does not do. A part with an
+/// error stops it as that part is stopped.
 fn own_limit(stop: Stop) -> bool {
+    !by_error(stop) && !without_value(stop)
+}
+
+/// Whether evaluation stopped at what elaboration gives no value.
+fn without_value(stop: Stop) -> bool {
     matches!(
         stop,
-        Stop::NotStatic(Why::Generic | Why::Limit | Why::Unsupported)
+        Stop::NotStatic(
+            Why::DeferredConstant | Why::Cycle | Why::Local | Why::Endless | Why::Instance
+        )
     )
+}
+
+/// Whether evaluation stopped at something with an error, or that typing
+/// gives no type, which can be for an error as well.
+fn by_error(stop: Stop) -> bool {
+    matches!(stop, Stop::Failed | Stop::NotStatic(Why::Typing))
+}
+
+/// The generic `k` of an uninstantiated package, seen through the instance
+/// or generic package `c`.
+fn seen_in(db: &dyn Db, project: Project, c: &Container, k: &DeclKey) -> Option<DeclKey> {
+    let of = ty::instance_types(db, project, c.clone()).of.clone()?;
+    let shape = ty::shape(db, project, c, &of)?;
+    Some(DeclKey {
+        instance: Some(shape.inst),
+        ..k.clone()
+    })
+}
+
+fn statement(db: &dyn Db, g: &Given) -> Statement {
+    let Arena::Body(id) = g.arena else {
+        return Statement::default();
+    };
+    let (body, map) = hir::body_with_source_map(db, id);
+    let kind = &body.stmt(g.stmt).kind;
+    let (generic_map, port_map) = match kind {
+        StmtKind::Instance {
+            generic_map,
+            port_map,
+            ..
+        }
+        | StmtKind::Block {
+            generic_map,
+            port_map,
+            ..
+        } => (generic_map, port_map),
+        _ => return Statement::default(),
+    };
+    let mut formals = FastMap::default();
+    let maps = [generic_map, port_map].map(|m| {
+        let list = m.iter().flatten();
+        list.filter_map(|a| {
+            if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
+                formals.insert(x, a.formal);
+            }
+            a.formal
+        })
+        .collect()
+    });
+    let whole = map.stmt_node(g.stmt).map(|(start, end, _)| start..end);
+    let header = match kind {
+        StmtKind::Block { region, .. } => block_header(db, g.arena.unit(), *region).or(whole),
+        _ => whole,
+    };
+    Statement {
+        formals,
+        maps,
+        header,
+    }
+}
+
+/// The text of a block statement before its declarative part.
+fn block_header(db: &dyn Db, unit: UnitSource, region: hir::RegionId) -> Option<Range<usize>> {
+    use crate::syntax::ast::{AstNode, BlockStatement};
+    let tree = hir::item_tree(db, unit);
+    let hir::Owner::Block { ast } = tree.region(region).owner else {
+        return None;
+    };
+    let node = crate::index::ast_id_map(db, unit.file)
+        .ptr(ast)?
+        .to_node(&crate::db::parse(db, unit.file).tree)?;
+    let whole = node.text_range();
+    let block = BlockStatement::cast(node)?;
+    let declarations = block.declarative_part().map(|d| d.syntax().text_range());
+    let statements = block.statements().map(|s| s.syntax().text_range());
+    let end = declarations
+        .into_iter()
+        .chain(statements)
+        .map(|r| r.start)
+        .min();
+    Some(whole.start..end.unwrap_or(whole.end))
 }
 
 /// What `look` finds in the places of the search, nearest place first.
@@ -401,8 +1119,8 @@ fn nearest<'a>(
         if let Some(d) = look(&place) {
             return Some(d);
         }
-        if let Place::Text(file, range) = place {
-            search.names(file, &range);
+        if let Place::Text(file, range, through) = place {
+            search.names(file, &range, through);
         }
     }
     None
@@ -411,8 +1129,9 @@ fn nearest<'a>(
 /// Where the error behind something can be.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Place {
-    /// A text, and what its names denote.
-    Text(SourceFile, Range<usize>),
+    /// A text, and what its names denote: in a package seen through an
+    /// instance, what they denote there.
+    Text(SourceFile, Range<usize>, Option<Arc<Instance>>),
     /// The report that a unit depends on itself through others.
     Cycle(UnitSource),
     /// The instance of the unit in question, which does not give it this.
@@ -422,25 +1141,31 @@ enum Place {
 struct Search<'a> {
     db: &'a dyn Db,
     project: Project,
-    given: Rc<GivenCauses<'a>>,
+    scope: Rc<Scope<'a>>,
     queue: VecDeque<Place>,
     seen: FastSet<Place>,
     /// The design units with a name met that denotes nothing, in that order:
     /// a context clause with an error can be why.
     units: Vec<UnitSource>,
+    /// The package instances met.
+    containers: Vec<Container>,
+    /// Where the declarations of these are.
+    shapes: FastMap<Container, Option<ty::Shape>>,
     /// What [`uses`] gives for the files met, sorted by place.
     uses: FastMap<FileId, Arc<[(usize, Use)]>>,
 }
 
 impl<'a> Search<'a> {
-    fn new(db: &'a dyn Db, project: Project, given: Rc<GivenCauses<'a>>) -> Self {
+    fn new(db: &'a dyn Db, project: Project, scope: Rc<Scope<'a>>) -> Self {
         Self {
             db,
             project,
-            given,
+            scope,
             queue: VecDeque::new(),
             seen: FastSet::default(),
             units: Vec::new(),
+            containers: Vec::new(),
+            shapes: FastMap::default(),
             uses: FastMap::default(),
         }
     }
@@ -451,8 +1176,14 @@ impl<'a> Search<'a> {
         }
     }
 
-    fn text(&mut self, file: SourceFile, range: Range<usize>) {
-        self.push(Place::Text(file, range));
+    fn text(&mut self, file: SourceFile, range: Range<usize>, through: Option<Arc<Instance>>) {
+        self.push(Place::Text(file, range, through));
+    }
+
+    fn expr(&mut self, arena: Arena, x: ExprId) {
+        if let Some(r) = crate::elab::place(self.db, arena, Loc::Expr(x)) {
+            self.text(arena.unit().file, r, None);
+        }
     }
 
     /// Look for the report that `unit`, which declares a package instance,
@@ -473,15 +1204,28 @@ impl<'a> Search<'a> {
         })
     }
 
-    /// Look at a declaration, or at `part` of it, and at the body of a subprogram or the full
-    /// declaration of a deferred constant (LRM 4.8).
+    /// Look at a declaration, or at `part` of it, and at the body of a
+    /// subprogram, the full declaration of a deferred constant (LRM 4.8) or
+    /// the actual of a generic of a package instance.
     fn declaration(&mut self, key: &DeclKey, part: Option<Range<usize>>) {
-        if self.given.contains_key(key) {
+        if self.scope.get(key).is_some() {
             self.push(Place::Given(key.clone()));
         }
         let unit = key.arena.unit();
+        // Its value depends on the expression first.
+        if part.is_none()
+            && let Some(r) = object_range(self.db, key, |o| o.value)
+        {
+            self.text(unit.file, r, key.instance.clone());
+        }
         if let Some(r) = part.or_else(|| declaration_range(self.db, key)) {
-            self.text(unit.file, r);
+            self.text(unit.file, r, key.instance.clone());
+        }
+        if let Some(i) = &key.instance {
+            self.generic(i, key);
+            if !self.containers.contains(&i.container) {
+                self.containers.push(i.container.clone());
+            }
         }
         let plain = key.uninstantiated();
         // The query gives a constant that is not deferred itself.
@@ -490,19 +1234,73 @@ impl<'a> Search<'a> {
             && let Some(full) = table_of(self.db, arena).key(d)
             && *full != plain
         {
-            self.declaration(full, None);
+            let full = DeclKey {
+                instance: key.instance.clone(),
+                ..full.clone()
+            };
+            self.declaration(&full, None);
         }
         if let Some(BodyId::Subprogram(u, ast)) =
             crate::ir::subprogram_body_query(self.db, self.project, plain)
             && let Some(p) = crate::index::ast_id_map(self.db, u.file).ptr(ast)
         {
-            self.text(u.file, p.range.clone());
+            self.text(u.file, p.range.clone(), key.instance.clone());
+        }
+    }
+
+    /// Look at the actual that the package instance `i` associates with
+    /// `key`, if that is a generic of the package.
+    fn generic(&mut self, i: &Arc<Instance>, key: &DeclKey) {
+        let plain = key.uninstantiated();
+        let types = ty::instance_types(self.db, self.project, i.container.clone());
+        let Some(n) = types.formals.iter().position(|f| f.key == plain) else {
+            return;
+        };
+        let Some((arena, _, map)) = ty::generic_map(self.db, &i.container) else {
+            return;
+        };
+        let resolved = ty::narrowed(self.db, self.project, arena);
+        let meaning = |f: ExprId| {
+            let mut uses = resolved.uses.iter();
+            let found = uses.find(|u| u.site == Site::Expr(arena, f));
+            found.map(|u| u.res.clone())
+        };
+        let through = match &i.container {
+            Container::Decl(c) => c.instance.clone(),
+            Container::Unit(_) => None,
+        };
+        if let Some(Actual::Expr(x)) = ty::association(meaning, &map, n, &plain)
+            && let Some(r) = crate::elab::place(self.db, arena, Loc::Expr(*x))
+        {
+            self.text(arena.unit().file, r, through);
+        }
+    }
+
+    /// The declaration `k`, seen through no instance, as a name in a text of
+    /// a package seen `through` an instance denotes it there.
+    fn inside(&mut self, k: &DeclKey, through: Option<&Arc<Instance>>) -> DeclKey {
+        let Some(i) = through.filter(|_| k.instance.is_none()) else {
+            return k.clone();
+        };
+        let (db, project) = (self.db, self.project);
+        let shape = self.shapes.entry(i.container.clone()).or_insert_with(|| {
+            let of = ty::instance_types(db, project, i.container.clone())
+                .of
+                .clone()?;
+            ty::shape(db, project, &i.container, &of)
+        });
+        match shape {
+            Some(s) if s.inside(k) => DeclKey {
+                instance: Some(i.clone()),
+                ..k.clone()
+            },
+            _ => k.clone(),
         }
     }
 
     fn unit(&mut self, unit: UnitSource) {
         if let Some(node) = super::unit_node(self.db, unit) {
-            self.text(unit.file, node.text_range());
+            self.text(unit.file, node.text_range(), None);
         }
     }
 
@@ -510,7 +1308,11 @@ impl<'a> Search<'a> {
     fn container(&mut self, c: &Container) {
         match c {
             Container::Unit(u) => self.unit(*u),
-            Container::Decl(k) => self.declaration(k, None),
+            Container::Decl(k) => {
+                if let Some(r) = declaration_range(self.db, k) {
+                    self.text(k.arena.unit().file, r, k.instance.clone());
+                }
+            }
         }
     }
 
@@ -529,13 +1331,15 @@ impl<'a> Search<'a> {
     /// Look at what the names in a range denote, and at the package
     /// instances they are seen through, which navigation leaves out. Take
     /// note of the units with names that denote nothing.
-    fn names(&mut self, file: SourceFile, range: &Range<usize>) {
+    fn names(&mut self, file: SourceFile, range: &Range<usize>, through: Option<Arc<Instance>>) {
         for u in self.uses(file, range) {
             match u {
-                Use::Through(c) => {
-                    self.container(&c);
-                    if let Container::Decl(k) = &c {
-                        self.cycle(k.arena.unit());
+                Use::Through(k) => {
+                    self.declaration(&k, None);
+                    if let Some(i) = &k.instance
+                        && let Container::Decl(c) = &i.container
+                    {
+                        self.cycle(c.arena.unit());
                     }
                 }
                 Use::Nothing(unit) => {
@@ -558,7 +1362,8 @@ impl<'a> Search<'a> {
             Target::Def(Def::Decl(k)) => {
                 let kind = crate::ty::decl_kind(search.db, k);
                 if !matches!(kind, Some(DeclKind::Package { .. })) {
-                    search.declaration(k, None);
+                    let k = search.inside(k, through.as_ref());
+                    search.declaration(&k, None);
                 }
             }
             // The generic map of a package instance, the context a context
@@ -584,8 +1389,10 @@ impl<'a> Search<'a> {
     /// constant it denotes.
     fn without_value(&mut self, file: SourceFile, range: &Range<usize>) {
         for u in self.uses(file, range) {
-            if let Use::Through(c) = u {
-                self.container(&c);
+            if let Use::Through(k) = u
+                && let Some(i) = &k.instance
+            {
+                self.container(&i.container);
             }
         }
         self.targets(file, range, |search, t| {
@@ -623,7 +1430,7 @@ impl<'a> Search<'a> {
             && let Some(whole) = node.parent()
         {
             let start = whole.text_range().start;
-            self.text(unit.file, start..node.text_range().start);
+            self.text(unit.file, start..node.text_range().start, None);
         }
     }
 }
@@ -631,8 +1438,8 @@ impl<'a> Search<'a> {
 /// What navigation does not tell of a name.
 #[derive(Debug, Clone)]
 enum Use {
-    /// The package instance the name is seen through.
-    Through(Container),
+    /// The declaration it denotes, seen through a package instance.
+    Through(DeclKey),
     /// The name, in this unit, denotes nothing.
     Nothing(UnitSource),
 }
@@ -650,10 +1457,7 @@ fn uses(db: &dyn Db, project: Project, file: SourceFile) -> Vec<(usize, Use)> {
             };
             for u in &crate::ty::narrowed(db, project, arena).uses {
                 let what = match &u.res {
-                    Res::Def(Def::Decl(k)) => {
-                        let instance = k.instance.as_ref();
-                        instance.map(|i| Use::Through(i.container.clone()))
-                    }
+                    Res::Def(Def::Decl(k)) => k.instance.is_some().then(|| Use::Through(k.clone())),
                     Res::Unresolved => Some(Use::Nothing(unit)),
                     _ => None,
                 };
@@ -693,13 +1497,26 @@ fn declaration_range(db: &dyn Db, key: &DeclKey) -> Option<Range<usize>> {
     crate::resolve::decl_span(db, key).map(|s: Span| s.range)
 }
 
-/// The text of the subtype indication of an interface object.
-fn subtype_range(db: &dyn Db, key: &DeclKey) -> Option<Range<usize>> {
+/// The expressions of the declaration of an object.
+struct ObjectParts {
+    subtype: ExprId,
+    /// The initial value or default.
+    value: Option<ExprId>,
+}
+
+/// The text of a part of the declaration of an object.
+fn object_range(
+    db: &dyn Db,
+    key: &DeclKey,
+    part: impl FnOnce(ObjectParts) -> Option<ExprId>,
+) -> Option<Range<usize>> {
     let d = table_of(db, key.arena).find(key)?;
     let (exprs, map) = crate::hir::decl_exprs_with_source_map(db, key.arena.unit());
-    let DeclData::Object { subtype, .. } = exprs.decls.get(d.0 as usize)? else {
-        return None;
+    let (subtype, value) = match exprs.decls.get(d.0 as usize)? {
+        DeclData::Object { subtype, init } => (*subtype, *init),
+        DeclData::File { subtype, .. } => (*subtype, None),
+        _ => return None,
     };
-    let (start, end, _) = map.expr_node(*subtype)?;
+    let (start, end, _) = map.expr_node(part(ObjectParts { subtype, value })?)?;
     Some(start..end)
 }

@@ -408,6 +408,30 @@ impl Maps {
         header::associate(&self.body.exprs, &self.res, formals, map, None)
     }
 
+    /// The associations of a map with each of `formals`, or a part or
+    /// conversion of it, that have an actual other than `open`: the formal
+    /// part, if any, and the actual.
+    pub(crate) fn by_formal(
+        &self,
+        formals: &[(DeclId, DeclKey)],
+        map: &[hir::Assoc],
+    ) -> FastMap<DeclKey, Vec<(Option<hir::ExprId>, hir::ExprId)>> {
+        let mut out: FastMap<DeclKey, Vec<_>> = FastMap::default();
+        for (i, a) in map.iter().enumerate() {
+            let (hir::Actual::Expr(x) | hir::Actual::Inertial(x)) = a.actual else {
+                continue;
+            };
+            let formal = match a.formal {
+                Some(f) => header::formal_of(&self.body.exprs, &self.res, f),
+                None => formals.get(i).map(|(_, k)| k.clone()),
+            };
+            if let Some(k) = formal {
+                out.entry(k).or_default().push((a.formal, x));
+            }
+        }
+        out
+    }
+
     /// The formal part of the first association of a port map with `formal`
     /// or a part or conversion of it.
     pub(crate) fn formal_part(&self, formal: &DeclKey, map: &[hir::Assoc]) -> Option<hir::ExprId> {

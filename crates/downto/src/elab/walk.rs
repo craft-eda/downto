@@ -277,7 +277,7 @@ impl<'a> Walk<'a> {
         let mut issues = Vec::new();
         // The external names of the root's generic and port clauses, bound
         // as the walk bound them (LRM 8.7).
-        let path = format!(":{}", segment(&id.primary));
+        let path = super::root_path(&id.primary);
         let mut env = Env::default();
         if let Some(i) = self.inputs.get(path.as_str()) {
             let map: crate::eval::ExtMap = i

@@ -138,7 +138,10 @@ pub struct Explanation {
 /// One specialisation of a design entity: an entity and architecture with
 /// the values of its generics, the subtypes of its ports and the bindings
 /// of its component instances (LRM 11.7.3, 14.5.2). Instances that agree in
-/// all of these share a unit.
+/// all of these share a unit, except that one with a generic or port that is
+/// not known has its own, and that a generic which denotes a declaration of
+/// a design entity ties the unit to one elaboration of the block that
+/// declares it (DS-2).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Unit {
     pub library: Name,
@@ -685,9 +688,8 @@ pub enum PackageActual {
     /// instantiated: one of a library or of a library package, or one of a
     /// design entity whose generic map reads nothing of its instance.
     Library(DeclarationId),
-    /// Any other instance declared in a design entity around the unit.
-    /// Instances whose generics are equal share the unit, so it does not say
-    /// which one: its declarations are named through the generic package.
+    /// Any other instance declared in a design entity around the unit. Its
+    /// declarations are named through the generic package.
     Local {
         /// The uninstantiated package.
         package: DeclarationId,

@@ -17,17 +17,17 @@ struct Named {
 pub(super) struct Receiver<'s> {
     pub generics: &'s [(DeclKey, elab::Generic)],
     pub ports: &'s [(DeclKey, Result<Sub, Stop>)],
-    /// Where they are declared, unless `component` stands between.
+    /// What the generic types and those of generic packages denote.
+    pub types: Option<&'s Arc<TypeScope>>,
+    /// Where they are declared.
     pub region: (UnitSource, hir::RegionId),
-    pub component: Option<&'s Component>,
-    pub bindings: &'s [(Arena, Loc)],
 }
 
 impl Build<'_> {
     /// The component instantiation statement `c`, bound to a design entity
     /// that is the instance `kid` of the walk, or to none (LRM 11.7).
     pub(super) fn instance(&mut self, c: &Child, kid: Option<u32>, span: SpanId) -> R<()> {
-        self.statement = Some(c.stmt);
+        let entry = self.open_maps(c, false);
         let maps = self.maps();
         let (generic_map, map) = match &maps.body.stmt(c.stmt).kind {
             StmtKind::Instance {
@@ -54,17 +54,15 @@ impl Build<'_> {
                     None => self.connections(&of, map)?,
                     Some(c) => self.bound_connections(&of, c, map, span)?,
                 };
-                let lacks = self.lacks(
-                    &Receiver {
-                        generics: &header.generics,
-                        ports: &header.ports,
-                        region: (header.entity, hir::ItemTree::ROOT),
-                        component: component.as_ref(),
-                        bindings: &c.bindings,
-                    },
-                    generic_map,
-                    map,
-                )?;
+                let formals = Receiver {
+                    generics: &header.generics,
+                    ports: &header.ports,
+                    types: header.types.as_ref(),
+                    region: (header.entity, hir::ItemTree::ROOT),
+                };
+                let lacks = self.lacks(component.as_ref(), Some(&formals), generic_map, map)?;
+                let tie = self.tie(header, component.as_ref(), &lacks)?;
+                self.given[entry as usize].lacks = lacks;
                 let component = match component {
                     Some(c) => Some(self.declaration(&c.key)?),
                     None => None,
@@ -73,15 +71,14 @@ impl Build<'_> {
                     Some(u) => Some(self.container(&Container::Unit(*u))?),
                     None => None,
                 };
-                let Some(kid) = kid else {
+                let Some(node) = kid else {
                     return broken(format!("instance {} is of no design entity", c.label));
                 };
                 let unit = ChildId(self.kids.len() as u32);
-                self.kids.push(kid);
-                self.given.push(Given {
-                    arena: self.statement_arena(),
-                    stmt: c.stmt,
-                    lacks,
+                self.kids.push(Kid {
+                    node,
+                    maps: entry,
+                    tie,
                 });
                 let binding = Binding::Unit {
                     unit,
@@ -91,15 +88,14 @@ impl Build<'_> {
                 (binding, connections)
             }
             ChildKind::Unbound { component } => {
+                let lacks = self.lacks(Some(component), None, generic_map, map)?;
+                self.given[entry as usize].lacks = lacks;
                 let of = Formals {
                     holder,
                     ports: self.component_ports(component)?,
                     subs: &component.ports,
                 };
-                (
-                    self.black_box(component, generic_map, map)?,
-                    self.connections(&of, map)?,
-                )
+                (self.black_box(component)?, self.connections(&of, map)?)
             }
             _ => return broken(format!("instance {} is not elaborated", c.label)),
         };
@@ -114,125 +110,334 @@ impl Build<'_> {
         Ok(())
     }
 
-    /// The actuals the maps of a statement associate with the generics and
-    /// ports that a region of a unit declares.
-    fn actuals_of(
+    /// Add the entry of the statement `c`, whose maps are being lowered, to
+    /// the statements with maps.
+    pub(super) fn open_maps(&mut self, c: &Child, block: bool) -> u32 {
+        let entry = self.given.len() as u32;
+        self.given.push(Given {
+            arena: self.statement_arena(),
+            stmt: c.stmt,
+            within: self.within_statement(),
+            block,
+            lacks: Vec::new(),
+        });
+        self.statement = Some(entry);
+        entry
+    }
+
+    /// The generics and ports the maps of a statement leave without a value
+    /// or subtype: those of the component, if there is one, then those of
+    /// the unit or block.
+    pub(super) fn lacks(
         &mut self,
-        (unit, region): (UnitSource, hir::RegionId),
+        component: Option<&Component>,
+        h: Option<&Receiver<'_>>,
         generic_map: Option<&[Assoc]>,
         port_map: Option<&[Assoc]>,
-    ) -> FastMap<DeclKey, hir::ExprId> {
-        let maps = self.maps();
-        let s = self.source(unit);
-        let mut out = FastMap::default();
-        for (list, map) in [
-            (hir::ListKind::Generic, generic_map),
-            (hir::ListKind::Port, port_map),
-        ] {
-            let formals = elab::interface(&s.tree, &s.table, region, list);
-            let slots = maps.associate(&formals, map);
-            for ((_, k), slot) in formals.into_iter().zip(slots) {
-                if let Slot::Whole(x) | Slot::Inertial(x) = slot {
-                    out.insert(k, x);
+    ) -> R<Vec<Lack>> {
+        let mut out = Vec::new();
+        if let Some(c) = component {
+            let key = c.key.uninstantiated();
+            let (source, d) = self.declaration_of(&key)?;
+            let Some(region) = source.tree.decl(d).region else {
+                return broken(format!("component {} has no declarations", key.name));
+            };
+            let formals = Receiver {
+                generics: &c.generics,
+                ports: &c.ports,
+                types: c.types.as_ref(),
+                region: (key.arena.unit(), region),
+            };
+            self.lacks_of(&formals, generic_map, port_map, &mut out);
+        }
+        match (component, h) {
+            (None, Some(h)) => self.lacks_of(h, generic_map, port_map, &mut out),
+            (Some(c), Some(h)) => {
+                // Through the binding. A formal it associates with nothing
+                // has its default or an error where it is declared, and one
+                // it associates by parts is not lowered.
+                let from =
+                    |b: Option<&BoundPort>, locals: &dyn Fn(usize) -> Option<DeclKey>| match b? {
+                        BoundPort::Local(i) => Some(Origin::Local(locals(*i as usize)?)),
+                        BoundPort::Other(Some((unit, x))) => Some(Origin::Binding(*unit, *x)),
+                        BoundPort::Open | BoundPort::Other(None) => None,
+                    };
+                for (i, (k, g)) in h.generics.iter().enumerate() {
+                    let local = |i: usize| c.generics.get(i).map(|(k, _)| k.clone());
+                    if let Some(from) = from(c.bound_generics.get(i), &local) {
+                        self.generic_lacks(k, g, h.types, &from, &mut out);
+                    }
                 }
+                for (i, (k, s)) in h.ports.iter().enumerate() {
+                    let local = |i: usize| c.ports.get(i).map(|(k, _)| k.clone());
+                    if let Err(stop) = s
+                        && let Some(from) = from(c.bound.get(i), &local)
+                    {
+                        out.push(Lack {
+                            key: k.clone(),
+                            stop: *stop,
+                            from,
+                        });
+                    }
+                }
+            }
+            (_, None) => {}
+        }
+        Ok(out)
+    }
+
+    /// Those of the formals `h` that the maps associate themselves.
+    fn lacks_of(
+        &mut self,
+        h: &Receiver<'_>,
+        generic_map: Option<&[Assoc]>,
+        port_map: Option<&[Assoc]>,
+        out: &mut Vec<Lack>,
+    ) {
+        let given = |g: &elab::Generic| match g {
+            elab::Generic::Value(v) => v.is_ok(),
+            elab::Generic::Package(_) | elab::Generic::Other => false,
+            _ => true,
+        };
+        if h.generics.iter().all(|(_, g)| given(g)) && h.ports.iter().all(|(_, s)| s.is_ok()) {
+            return;
+        }
+        let maps = self.maps();
+        let (unit, region) = h.region;
+        let s = self.source(unit);
+        let associations = |list: hir::ListKind, map: Option<&[Assoc]>| {
+            let formals = elab::interface(&s.tree, &s.table, region, list);
+            let mut by = map.map_or_else(FastMap::default, |m| maps.by_formal(&formals, m));
+            let ports = list == hir::ListKind::Port;
+            let s = s.clone();
+            move |k: &DeclKey| match by.remove(k) {
+                Some(list) => Some(Origin::Map(list)),
+                // The default has the reason itself.
+                None if s
+                    .table
+                    .find(k)
+                    .is_some_and(|d| has_default(&s.tree.decl(d).kind)) =>
+                {
+                    None
+                }
+                None => Some(Origin::Missing { ports }),
+            }
+        };
+        let mut generics = associations(hir::ListKind::Generic, generic_map);
+        let mut ports = associations(hir::ListKind::Port, port_map);
+        for (k, g) in h.generics {
+            if !given(g)
+                && let Some(from) = generics(k)
+            {
+                self.generic_lacks(k, g, h.types, &from, out);
+            }
+        }
+        for (k, s) in h.ports {
+            if let Err(stop) = s
+                && let Some(from) = ports(k)
+            {
+                out.push(Lack {
+                    key: k.clone(),
+                    stop: *stop,
+                    from,
+                });
+            }
+        }
+    }
+
+    /// What is not known of the generic `key`: of a generic package, each of
+    /// the generics of the package it denotes.
+    fn generic_lacks(
+        &self,
+        key: &DeclKey,
+        g: &elab::Generic,
+        types: Option<&Arc<TypeScope>>,
+        from: &Origin,
+        out: &mut Vec<Lack>,
+    ) {
+        let mut lack = |key: DeclKey, stop: Stop, from: Origin| out.push(Lack { key, stop, from });
+        let first = match g {
+            elab::Generic::Value(Err(stop)) => return lack(key.clone(), *stop, from.clone()),
+            elab::Generic::Other => {
+                return lack(key.clone(), Stop::NotStatic(Why::Typing), from.clone());
+            }
+            elab::Generic::Package(p) => p.clone(),
+            _ => return,
+        };
+        // Nesting ends with that of the declarations.
+        let mut todo = vec![(key.clone(), first, from.clone())];
+        while let Some((key, p, from)) = todo.pop() {
+            let p = match p {
+                eval::PackageActual::Elaborated(p) => p,
+                eval::PackageActual::Named(c) => {
+                    for (k, stop, from) in self.library_lacks(&key, &c) {
+                        lack(k, stop, from);
+                    }
+                    continue;
+                }
+            };
+            let site = Container::Decl(key);
+            let list = ty::instance_types(self.db, self.project, site.clone());
+            let shape =
+                (list.of.as_ref()).and_then(|of| ty::shape(self.db, self.project, &site, of));
+            let (Some(shape), Some(actual)) = (shape, p.site()) else {
+                continue;
+            };
+            let instance = Arc::new(Instance::new(site, shape.inst.depth));
+            for f in &list.formals {
+                let k = DeclKey {
+                    instance: Some(instance.clone()),
+                    ..f.key.clone()
+                };
+                let from = Origin::Package(Box::new(from.clone()), actual.clone(), f.key.clone());
+                match (p.generic(self.db, &f.key), p.generic_package(&f.key)) {
+                    (Some(DeclVal::Constant(Err(stop))), _) => lack(k, *stop, from),
+                    (_, Some(p)) => todo.push((k, p, from)),
+                    _ => {
+                        let known = match f.kind {
+                            DeclKind::InterfaceType => types.is_some_and(|s| s.get(&k).is_some()),
+                            DeclKind::InterfaceSubprogram { .. } => {
+                                types.is_some_and(|s| s.subprogram(&k).is_some())
+                            }
+                            _ => true,
+                        };
+                        if !known {
+                            lack(k, Stop::NotStatic(Why::Typing), from);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The generic constants without a value of the package instance `c`,
+    /// whose values static evaluation gives, as the generic package `key`
+    /// names them.
+    fn library_lacks(&self, key: &DeclKey, c: &Container) -> Vec<(DeclKey, Stop, Origin)> {
+        let (db, project) = (self.db, self.project);
+        let info = eval::instance_info_query(db, project, c.clone());
+        let mut out = Vec::new();
+        if info
+            .values
+            .iter()
+            .all(|(_, v)| !matches!(v, DeclVal::Constant(Err(_))))
+        {
+            return out;
+        }
+        let site = Container::Decl(key.clone());
+        let types = ty::instance_types(db, project, site.clone());
+        let Some(shape) = (types.of.as_ref()).and_then(|of| ty::shape(db, project, &site, of))
+        else {
+            return out;
+        };
+        let instance = Arc::new(Instance::new(site, shape.inst.depth));
+        for f in &types.formals {
+            let d = table(db, f.key.arena).find(&f.key);
+            let value = info.values.iter().find(|(x, _)| Some(*x) == d);
+            if let Some((_, DeclVal::Constant(Err(stop)))) = value {
+                let k = DeclKey {
+                    instance: Some(instance.clone()),
+                    ..f.key.clone()
+                };
+                out.push((k, *stop, Origin::Library(c.clone(), f.key.clone())));
             }
         }
         out
     }
 
-    /// The generics and ports a statement does not give the unit or block
-    /// `h`, with what gives them: the actual, or the generic or port of the
-    /// component.
-    pub(super) fn lacks(
-        &mut self,
-        h: &Receiver<'_>,
-        generic_map: Option<&[Assoc]>,
-        port_map: Option<&[Assoc]>,
-    ) -> R<Vec<Lack>> {
-        let lacks = |g: &elab::Generic| match g {
-            elab::Generic::Value(Err(stop)) => Some(*stop),
-            elab::Generic::Other => Some(Stop::NotStatic(Why::Typing)),
-            _ => None,
-        };
-        let known = h.generics.iter().all(|(_, g)| lacks(g).is_none())
-            && h.ports.iter().all(|(_, s)| s.is_ok());
-        if known {
-            return Ok(Vec::new());
+    /// What the unit of an instance depends on beside its content (DS-2).
+    fn tie(&mut self, h: &Header, c: Option<&Component>, lacks: &[Lack]) -> R<Option<Tie>> {
+        if lacks_differ(h, c, lacks) {
+            return Ok(Some(Tie::Instance(self.kids.len() as u32)));
         }
-        let (unit, region) = match h.component {
-            None => h.region,
-            Some(c) => {
-                let key = c.key.uninstantiated();
-                let (source, d) = self.declaration_of(&key)?;
-                match source.tree.decl(d).region {
-                    Some(r) => (key.arena.unit(), r),
-                    None => return broken(format!("component {} has no declarations", key.name)),
-                }
-            }
-        };
-        let maps = self.maps();
-        let s = self.source(unit);
-        let mut out = Vec::new();
-        for (list, map) in [
-            (hir::ListKind::Generic, generic_map),
-            (hir::ListKind::Port, port_map),
-        ] {
-            let formals = elab::interface(&s.tree, &s.table, region, list);
-            let slots = maps.associate(&formals, map);
-            let whole = || -> Vec<hir::ExprId> {
-                let list = map.into_iter().flatten();
-                let of = |a: &Assoc| match a.actual {
-                    HirActual::Expr(x) | HirActual::Inertial(x) => Some(x),
-                    _ => None,
-                };
-                list.flat_map(|a| a.formal.into_iter().chain(of(a)))
-                    .collect()
-            };
-            let position: FastMap<&Name, usize> = (0..)
-                .zip(&formals)
-                .map(|(i, (_, k))| (&k.name, i))
-                .collect();
-            let mut lack = |key: &DeclKey, stop: Stop| {
-                let i = position.get(&key.name).copied();
-                let from = match i.map(|i| (slots[i], &formals[i].1)) {
-                    Some((Slot::Whole(x) | Slot::Inertial(x), _)) => Some(Origin::Actual(x)),
-                    Some((_, k)) if h.component.is_some() => Some(Origin::Local(k.clone())),
-                    _ => None,
-                };
-                out.push(Lack {
-                    key: key.clone(),
-                    stop,
-                    from,
-                    map: whole(),
-                    bindings: h.bindings.to_vec(),
-                });
-            };
-            match list {
-                hir::ListKind::Generic => {
-                    for (k, g) in h.generics.iter() {
-                        if let Some(stop) = lacks(g) {
-                            lack(k, stop);
-                        }
+        let types = h.types.as_ref();
+        let mut deepest = None;
+        let mut note = |depth: Option<usize>| deepest = deepest.max(depth);
+        for (_, g) in h.generics.iter() {
+            match g {
+                elab::Generic::Subprogram(SubActual::Declared(k)) => note(self.local(k)),
+                elab::Generic::Package(eval::PackageActual::Elaborated(p)) => {
+                    if let Some(Container::Decl(k)) = p.site() {
+                        note(self.local(k));
                     }
                 }
-                _ => {
-                    for (k, s) in h.ports.iter() {
-                        if let Err(stop) = s {
-                            lack(k, *stop);
-                        }
-                    }
-                }
+                _ => {}
             }
         }
-        Ok(out)
+        for s in types.iter().flat_map(|t| t.subprograms()) {
+            if let SubActual::Declared(k) = s {
+                note(self.local(k));
+            }
+        }
+        for a in types.iter().flat_map(|t| t.types()) {
+            note(self.local_resolution(a)?);
+        }
+        let Some(depth) = deepest else {
+            return Ok(None);
+        };
+        // The block around the statement at that depth.
+        let mut around = vec![self.region];
+        while let Some(r) = around.last().and_then(|r| self.regions[r.index()].parent) {
+            around.push(r);
+        }
+        let at = around.len() - 1 - depth.min(around.len() - 1);
+        Ok(Some(Tie::Block(around[at])))
     }
 
-    /// The gap where the expression `x` of a port map, or of a guard
-    /// condition, has no value.
-    fn read(&self, arena: Arena, x: hir::ExprId, stop: Stop) -> Gap {
+    /// How many blocks lie around the declaration `k` within the design
+    /// entity that declares it; none for one of a package of a library. One
+    /// of another design entity was handed down to this one, which depends
+    /// on it as a whole.
+    fn local(&self, k: &DeclKey) -> Option<usize> {
+        let mut k = k;
+        while let Some(i) = &k.instance {
+            match &i.container {
+                Container::Decl(c) => k = c,
+                Container::Unit(_) => return None,
+            }
+        }
+        let unit = k.arena.unit();
+        let kind = resolve::unit_id(self.db, unit)?.kind;
+        if !matches!(kind, UnitKind::Entity | UnitKind::Architecture) {
+            return None;
+        }
+        let own = unit == self.arch || Some(unit) == self.entity;
+        let blocks = k.region.iter().filter(|s| matches!(s, RegionSeg::Ast(_)));
+        Some(if own { blocks.count() } else { 0 })
+    }
+
+    /// The same for the functions that resolve the signals of the subtype a
+    /// generic type denotes.
+    fn local_resolution(&mut self, a: &TypeActual) -> R<Option<usize>> {
+        let mark = self.mark();
+        let found = self.within(a.scope.clone(), |b| b.resolution(&a.subtype, 0))?;
+        let mut functions = Vec::new();
+        let mut todo: Vec<&Resolution> = found.iter().collect();
+        while let Some(r) = todo.pop() {
+            match r {
+                Resolution::Function(f) => functions.push(self.declarations[f.index()].span),
+                Resolution::Elements(r) => todo.push(r),
+                Resolution::Fields(list) => todo.extend(list),
+                Resolution::Unresolved | Resolution::Unknown(_) => {}
+            }
+        }
+        let of = functions
+            .iter()
+            .filter_map(|s| match &self.places[s.index()] {
+                Place::Decl(k) => self.local(k),
+                _ => None,
+            });
+        let deepest = of.max();
+        self.undo(&mark);
+        Ok(deepest)
+    }
+
+    /// The gap where the expression `x` of a statement or declaration has
+    /// no value.
+    fn read(&self, arena: Arena, x: hir::ExprId, stop: Stop, around: Option<Around>) -> Gap {
         Gap::Read {
             at: vec![(arena, Loc::Expr(x))],
-            within: self.statement.filter(|_| arena == self.statement_arena()),
+            around,
             stop,
         }
     }
@@ -249,20 +454,10 @@ impl Build<'_> {
 
     /// The generics and ports of a component bound to no design entity (LRM
     /// 7.3.3, 14.5.4).
-    fn black_box(
-        &mut self,
-        c: &Component,
-        generic_map: Option<&[Assoc]>,
-        port_map: Option<&[Assoc]>,
-    ) -> R<Binding> {
+    fn black_box(&mut self, c: &Component) -> R<Binding> {
         let component = self.declaration(&c.key)?;
         let outer = std::mem::replace(&mut self.scope, c.types.clone());
-        let key = c.key.uninstantiated();
-        let (source, d) = self.declaration_of(&key)?;
-        if let Some(r) = source.tree.decl(d).region {
-            let actuals = self.actuals_of((key.arena.unit(), r), generic_map, port_map);
-            self.actuals = Some(actuals);
-        }
+        self.component = self.statement;
         self.seen = c.key.instance.clone().map(|i| (c.key.arena, i));
         let known = self.packages.clone();
         for (k, g) in c.generics.iter() {
@@ -279,7 +474,7 @@ impl Build<'_> {
             let span = self.span(k);
             let what = format!("port {} of component {}", k.name, c.key.name);
             let sub = s.as_ref().map_err(|e| *e);
-            let (ty, _) = self.signal(k, &what, sub, span)?;
+            let ty = self.signal_type(k, &what, sub, span)?;
             let (source, d) = self.declaration_of(&k.uninstantiated())?;
             let DeclKind::InterfaceObject { mode, .. } = source.tree.decl(d).kind else {
                 return broken(format!("{what} is no port"));
@@ -296,7 +491,7 @@ impl Build<'_> {
         self.packages = known;
         self.scope = outer;
         self.seen = None;
-        self.actuals = None;
+        self.component = None;
         Ok(Binding::BlackBox {
             component,
             generics,
@@ -335,8 +530,11 @@ impl Build<'_> {
                     _ => BlackBoxGenericKind::Subprogram(Known::Unknown(u)),
                 }
             }
+            // Declared as a signal, variable or file, which is an error.
             (Actual::NotElaborated, None) => {
-                return broken(format!("generic {} has no value", key.name));
+                let what = format!("generic {}", key.name);
+                let (ty, value) = self.value_of(key, &what, &Err(Stop::Failed), span)?;
+                BlackBoxGenericKind::Constant { ty, value }
             }
         };
         Ok(BlackBoxGeneric {
@@ -489,10 +687,10 @@ impl Build<'_> {
         let (key, sub) = &c.ports[j];
         let what = format!("port {} of component {}", key.name, c.key.name);
         let sub = sub.as_ref().map_err(|e| *e);
-        let ty = self
-            .within(c.types.clone(), |b| b.signal(key, &what, sub, span))?
-            .0;
+        self.component = self.statement;
+        let ty = self.within(c.types.clone(), |b| b.signal_type(key, &what, sub, span))?;
         let value = self.local_default(c, j, &ty, span)?;
+        self.component = None;
         Ok(value.map(|v| match v {
             Known::Known(v) => self.expr(ty, ExprKind::Value(v), span),
             Known::Unknown(u) => self.expr(ty, ExprKind::Unknown(u), span),
@@ -509,13 +707,13 @@ impl Build<'_> {
     ) -> R<Option<ExprId>> {
         Ok(match slot {
             Slot::Open => None,
-            Slot::Whole(x) | Slot::Inertial(x) => Some(self.actual(x, sub, what)?),
+            Slot::Whole(x) | Slot::Inertial(x) => Some(self.actual(x, Some(formal), sub, what)?),
             Slot::Parts => {
                 let maps = self.maps();
                 let Some(x) = map.and_then(|m| maps.formal_part(formal, m)) else {
                     return broken(format!("{what} is of no association"));
                 };
-                let span = self.at(Place::Expr(self.statement_arena(), x));
+                let span = self.at_expr(self.statement_arena(), x, self.label);
                 let gap = Gap::Unsupported(
                     "is not lowered where the parts of the port or a conversion of it are associated",
                 );
@@ -537,11 +735,18 @@ impl Build<'_> {
 
     /// The expression `x` of the statements of the architecture: the name of
     /// an object, or the value of an expression that has one, which belongs
-    /// to the subtype `sub` of the port it is the actual of.
-    pub(super) fn actual(&mut self, x: hir::ExprId, sub: Option<&Sub>, what: &str) -> R<ExprId> {
+    /// to the subtype `sub` of the port `formal` it is the actual of.
+    pub(super) fn actual(
+        &mut self,
+        x: hir::ExprId,
+        formal: Option<&DeclKey>,
+        sub: Option<&Sub>,
+        what: &str,
+    ) -> R<ExprId> {
         let (db, project) = (self.db, self.project);
         let arena = self.statement_arena();
-        let span = self.at(Place::Expr(arena, x));
+        let span = self.at_expr(arena, x, self.label);
+        let around = (self.statement).map(|s| Around::Statement(s, formal.cloned()));
         let ev = self.replay()?.ev(arena);
         let object = match ev.is_typed(x) {
             true => ev.actual_sub(x),
@@ -590,12 +795,12 @@ impl Build<'_> {
                 let value = self.replay()?.ev(arena).expr_in(x, sub);
                 match value {
                     Err(Stop::NotStatic(Why::Object)) => self.name(arena, x, what, span),
-                    _ => self.value_expr(arena, x, sub, what, span),
+                    _ => self.value_expr(arena, x, sub, around, what, span),
                 }
             }
-            Ok(None) => self.value_expr(arena, x, sub, what, span),
+            Ok(None) => self.value_expr(arena, x, sub, around, what, span),
             Err(stop) => {
-                let gap = self.read(arena, x, stop);
+                let gap = self.read(arena, x, stop, around);
                 Ok(self.unknown_expr(gap, what.to_owned(), span))
             }
         }
@@ -603,13 +808,20 @@ impl Build<'_> {
 
     /// The value of the expression `x`, of a declaration or a statement, in
     /// the block being lowered.
-    pub(super) fn constant_expr(&mut self, key: &DeclKey, x: hir::ExprId, what: &str) -> R<ExprId> {
-        let span = self.at(Place::Expr(key.arena, x));
+    pub(super) fn constant_expr(
+        &mut self,
+        key: &DeclKey,
+        x: hir::ExprId,
+        what: &str,
+        near: SpanId,
+    ) -> R<ExprId> {
+        let span = self.at_expr(key.arena, x, near);
         if key.instance.is_some() {
             let gap = Gap::Unsupported("is not lowered in a package instance");
             return Ok(self.unknown_expr(gap, what.to_owned(), span));
         }
-        self.value_expr(key.arena, x, None, what, span)
+        let around = Some(Around::Declaration(key.clone()));
+        self.value_expr(key.arena, x, None, around, what, span)
     }
 
     /// The value of `x` as one of the subtype `sub`, or of its own type.
@@ -618,6 +830,7 @@ impl Build<'_> {
         arena: Arena,
         x: hir::ExprId,
         sub: Option<&Sub>,
+        around: Option<Around>,
         what: &str,
         span: SpanId,
     ) -> R<ExprId> {
@@ -650,7 +863,7 @@ impl Build<'_> {
                     Stop::NotStatic(Why::Object) => {
                         Gap::Unsupported("is an expression of signals, which is not lowered")
                     }
-                    stop => self.read(arena, x, stop),
+                    stop => self.read(arena, x, stop, around),
                 };
                 Ok(self.unknown_expr(gap, what.to_owned(), span))
             }
@@ -691,11 +904,12 @@ impl Build<'_> {
             aliases.push((arena, links, key.clone()));
             (arena, x) = (key.arena, *target);
         };
+        let mark = self.mark();
         let mut n = self.object_name(&key, span)?;
         for l in links {
             n = match self.part(arena, l, n, what, span)? {
                 Ok(n) => n,
-                Err(e) => return Ok(e),
+                Err(u) => return Ok(self.instead(&mark, u, span)),
             };
         }
         while let Some((arena, links, alias)) = aliases.pop() {
@@ -703,11 +917,18 @@ impl Build<'_> {
             for l in links {
                 n = match self.part(arena, l, n, what, span)? {
                     Ok(n) => n,
-                    Err(e) => return Ok(e),
+                    Err(u) => return Ok(self.instead(&mark, u, span)),
                 };
             }
         }
         Ok(n.expr)
+    }
+
+    /// The unknown expression that stands for a name whose parts came after
+    /// `mark`: what it is a part of has no user then.
+    fn instead(&mut self, mark: &Mark, u: UnknownId, span: SpanId) -> ExprId {
+        let u = self.undo_but(mark, u);
+        self.expr(Known::Unknown(u), ExprKind::Unknown(u), span)
     }
 
     /// The name of the whole object `key`.
@@ -799,6 +1020,7 @@ impl Build<'_> {
             DeclTy::Alias(AliasTy::Object(s)) => s,
             _ => return broken(format!("alias {} is of no object", key.name)),
         };
+        let mark = self.mark();
         let ty = match sub {
             Ok(s) => self.subtype(&s, &d, &mut Holder::new(what, span))?,
             Err(stop) => {
@@ -817,6 +1039,7 @@ impl Build<'_> {
             Known::Unknown(_) => None,
         };
         if matches!(ty, Known::Known(_)) && shape(self, &ty) == shape(self, &n.ty) {
+            self.undo(&mark);
             return Ok(n);
         }
         let expr = self.expr(ty, ExprKind::Convert(n.expr), span);
@@ -824,7 +1047,7 @@ impl Build<'_> {
     }
 
     /// The part of the object `n` that the element, slice or record element
-    /// `l` names, or the unknown expression in its place.
+    /// `l` names, or why it is not known.
     fn part(
         &mut self,
         arena: Arena,
@@ -832,12 +1055,10 @@ impl Build<'_> {
         n: Named,
         what: &str,
         span: SpanId,
-    ) -> R<Result<Named, ExprId>> {
+    ) -> R<Result<Named, UnknownId>> {
         let base = match n.ty {
             Known::Known(t) => self.types[t.index()].clone(),
-            Known::Unknown(u) => {
-                return Ok(Err(self.expr(n.ty, ExprKind::Unknown(u), span)));
-            }
+            Known::Unknown(u) => return Ok(Err(u)),
         };
         let ev = self.replay()?.ev(arena);
         let args = match ev.expr_of(l) {
@@ -881,7 +1102,7 @@ impl Build<'_> {
                 };
                 let mut list = Vec::with_capacity(values.len());
                 for ((v, i), x) in values.into_iter().zip(indexes).zip(&args) {
-                    let at = self.at(Place::Expr(arena, *x));
+                    let at = self.at_expr(arena, *x, span);
                     let v = ExprKind::Value(Value::Integer(v));
                     list.push(self.expr(Known::Known(i.ty), v, at));
                 }
@@ -935,10 +1156,52 @@ impl Build<'_> {
         stop: Stop,
         what: &str,
         span: SpanId,
-    ) -> ExprId {
-        let gap = self.read(arena, x, stop);
-        self.unknown_expr(gap, what.to_owned(), span)
+    ) -> UnknownId {
+        let gap = self.read(arena, x, stop, None);
+        self.unknown(gap, what.to_owned(), span)
     }
+}
+
+/// Whether a generic or port can be left without an actual (LRM 6.5.6.2).
+fn has_default(kind: &DeclKind) -> bool {
+    match kind {
+        DeclKind::InterfaceObject { default, .. } => *default,
+        DeclKind::InterfaceSubprogram { default, .. } => *default != hir::SubprogramDefault::None,
+        _ => false,
+    }
+}
+
+/// Whether an unknown generic or port of the unit with the header `h` can
+/// differ from that of another instance of equal content. One with its
+/// default, or with that of the component `c`, does not.
+fn lacks_differ(h: &Header, c: Option<&Component>, lacks: &[Lack]) -> bool {
+    let Some(c) = c else {
+        return lacks.iter().any(|l| !matches!(l.from, Origin::Library(..)));
+    };
+    let given: FastSet<&DeclKey> = lacks.iter().map(|l| &l.key).collect();
+    let unknown =
+        |g: &elab::Generic| matches!(g, elab::Generic::Value(Err(_)) | elab::Generic::Other);
+    let differs = |b: Option<&BoundPort>, local: &dyn Fn(usize) -> Option<bool>| match b {
+        Some(BoundPort::Local(i)) => local(*i as usize) != Some(true),
+        Some(BoundPort::Other(_)) => true,
+        Some(BoundPort::Open) | None => false,
+    };
+    let generic = |i: usize| {
+        c.generics
+            .get(i)
+            .map(|(k, g)| unknown(g) && !given.contains(k))
+    };
+    let port = |i: usize| {
+        c.ports
+            .get(i)
+            .map(|(k, s)| s.is_err() && !given.contains(k))
+    };
+    let packages = lacks.iter().any(|l| matches!(l.from, Origin::Package(..)));
+    let mut generics = h.generics.iter().zip(0..).filter(|((_, g), _)| unknown(g));
+    let mut ports = h.ports.iter().zip(0..).filter(|((_, s), _)| s.is_err());
+    packages
+        || generics.any(|(_, i)| differs(c.bound_generics.get(i), &generic))
+        || ports.any(|(_, i)| differs(c.bound.get(i), &port))
 }
 
 fn actual_of(port: &DeclKey, holder: &str) -> String {

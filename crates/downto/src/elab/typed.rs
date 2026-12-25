@@ -144,6 +144,17 @@ impl TypeScope {
         }
     }
 
+    /// What the generic types of its own header denote.
+    pub fn types(&self) -> impl Iterator<Item = &TypeActual> {
+        self.actuals.iter().map(|(_, a)| a)
+    }
+
+    /// What the generic subprograms of the generic packages of its own
+    /// header denote.
+    pub fn subprograms(&self) -> impl Iterator<Item = &SubActual> {
+        self.subprograms.iter().map(|(_, s)| s)
+    }
+
     /// What the generic subprogram `k` of a generic package denotes.
     pub fn subprogram(&self, k: &DeclKey) -> Option<&SubActual> {
         let mut scope = self;
@@ -427,18 +438,20 @@ pub struct Component {
     /// What each port of the bound design entity is associated with, in
     /// order; empty for an unbound instance.
     pub bound: Arc<[BoundPort]>,
+    /// The same for its generics.
+    pub bound_generics: Arc<[BoundPort]>,
 }
 
-/// The association of a port of a bound design entity by the binding of a
-/// component instance (LRM 7.3.2.3, 7.3.3).
+/// The association of a generic or port of a bound design entity by the
+/// binding of a component instance (LRM 7.3.2.3, 7.3.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BoundPort {
     /// With nothing.
     Open,
-    /// With the port of the component at this position.
+    /// With the generic or port of the component at this position.
     Local(u32),
     /// With this expression of the unit that holds the binding, which is no
-    /// port of the component; or, with none, by its parts.
+    /// generic or port of the component; or, with none, by its parts.
     Other(Option<(UnitSource, ExprId)>),
 }
 

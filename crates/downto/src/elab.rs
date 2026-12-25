@@ -547,6 +547,19 @@ impl ElabIssue {
     }
 }
 
+/// The message of a diagnostic of elaboration as its issue has it, and the
+/// path of the instance or block that it belongs to; none for any other
+/// diagnostic, and for one of a library package.
+pub(crate) fn issue_path(d: &Diagnostic) -> Option<(&str, &str)> {
+    let (message, path) = d.message.rsplit_once(" (in instance ")?;
+    Some((message, path.strip_suffix(')')?))
+}
+
+/// The path of a root design entity.
+pub(crate) fn root_path(entity: &Name) -> String {
+    format!(":{}", walk::segment(entity))
+}
+
 /// The text at `at` of `arena`, in the file of its design unit.
 pub(crate) fn place(db: &dyn Db, arena: Arena, at: eval::Loc) -> Option<std::ops::Range<usize>> {
     let node = match at {

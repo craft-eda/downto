@@ -26,11 +26,10 @@ use crate::db::{Db, Project, SourceFile};
 use crate::elab::{ElabRequest, OpenPorts, RootUnit};
 use crate::eval::Stop;
 use crate::index::UnitSource;
-use cause::{Causes, GivenCauses};
-use lower::{Broken, Gap, Lowered, Place};
+use cause::{Causes, Path};
+use lower::{Broken, Gap, Lowered, Place, Tie};
 use std::collections::BTreeMap;
 use std::ops::Range as Bytes;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// The name of the format the dumps begin with.
@@ -130,12 +129,13 @@ fn design(
     })
 }
 
-/// A lowered unit with the unit of each of its [`ChildId`]s, and why its
-/// first instance does not give it what it lacks.
-type Bound<'a> = (Arc<Lowered>, Vec<UnitId>, Rc<GivenCauses<'a>>);
+/// A lowered unit with the unit of each of its [`ChildId`]s and its first
+/// instance.
+type Bound<'a> = (Arc<Lowered>, Vec<UnitId>, cause::Unit<'a>);
 
 /// The units of the hierarchy, each after those it instantiates: one for
-/// the instances whose units and whose children are the same.
+/// the instances whose units, whose children and what those depend on beside
+/// ([`Tie`]) are the same (DS-2).
 fn units<'a>(
     root: &RootUnit,
     limits: Limits,
@@ -146,15 +146,18 @@ fn units<'a>(
     struct Open<'a> {
         node: usize,
         lowered: Arc<Lowered>,
-        content: u32,
+        /// The number of its content with what it depends on beside.
+        who: u32,
         children: Vec<UnitId>,
         /// Known once a unit at or below it is new.
-        given: Option<Rc<GivenCauses<'a>>>,
+        unit: Option<cause::Unit<'a>>,
     }
     let mut out: Vec<Bound<'a>> = Vec::new();
     // The lowered units, by address and by content.
     let mut addresses: FastMap<usize, (Arc<Lowered>, u32)> = FastMap::default();
     let mut contents: FastMap<Arc<Lowered>, u32> = FastMap::default();
+    // Those with the instance or block each is tied to, by its number.
+    let mut tied: FastMap<(u32, Option<(u32, Tie)>), u32> = FastMap::default();
     let mut known: FastMap<(u32, Vec<UnitId>), UnitId> = FastMap::default();
     let open = |node: usize, above: &OpenPorts| -> Result<Open<'a>, Broken> {
         let Some(n) = root.nodes.get(node) else {
@@ -166,11 +169,11 @@ fn units<'a>(
             node,
             children: Vec::with_capacity(lowered.kids.len()),
             lowered,
-            content: 0,
-            given: None,
+            who: 0,
+            unit: None,
         })
     };
-    let mut intern = |o: &mut Open<'a>| {
+    let mut intern = |o: &mut Open<'a>, tie: Option<(u32, Tie)>| {
         let address = Arc::as_ptr(&o.lowered) as usize;
         let (lowered, content) = addresses.entry(address).or_insert_with(|| {
             let next = contents.len() as u32;
@@ -178,45 +181,44 @@ fn units<'a>(
             (o.lowered.clone(), content)
         });
         debug_assert!(Arc::ptr_eq(lowered, &o.lowered));
-        o.content = *content;
+        let next = tied.len() as u32;
+        o.who = *tied.entry((*content, tie)).or_insert(next);
     };
     let none = OpenPorts::default();
     let mut first = open(0, &root.open)?;
-    intern(&mut first);
-    let blocks = &first.lowered.blocks;
-    first.given = Some(places.causes.enter_blocks(FastMap::default(), blocks));
+    intern(&mut first, None);
+    let path = Path::new(&crate::elab::root_path(&first.lowered.unit.entity));
+    first.unit = Some(places.causes.root(&first.lowered, path));
     let mut stack = vec![first];
     while let Some(top) = stack.last() {
         db.note_steps("design walk", 1);
-        if let Some(&kid) = top.lowered.kids.get(top.children.len()) {
-            let node = root.nodes[top.node].kids.get(kid as usize).copied();
+        if let Some(kid) = top.lowered.kids.get(top.children.len()) {
+            let tie = kid.tie.map(|t| (top.who, t));
+            let node = root.nodes[top.node].kids.get(kid.node as usize).copied();
             let Some(node) = node.flatten() else {
                 return Err(Broken("an instance has no design entity".to_owned()));
             };
             let mut next = open(node as usize, &none)?;
-            intern(&mut next);
+            intern(&mut next, tie);
             stack.push(next);
             continue;
         }
-        let key = (top.content, top.children.clone());
+        let key = (top.who, top.children.clone());
         let id = match known.get(&key) {
             Some(&id) => id,
             None => {
                 let id = UnitId(out.len() as u32);
-                let from = stack.iter().rposition(|o| o.given.is_some()).unwrap_or(0);
+                let from = stack.iter().rposition(|o| o.unit.is_some()).unwrap_or(0);
                 for i in from + 1..stack.len() {
                     let above = &stack[i - 1];
                     // The instance being lowered is the next child.
-                    let given = &above.lowered.given[above.children.len()];
-                    let known = above.given.clone().unwrap_or_default();
-                    places.causes.enter(known);
-                    let given = places.causes.given(given);
-                    let blocks = &stack[i].lowered.blocks;
-                    stack[i].given = Some(places.causes.enter_blocks(given, blocks));
+                    let child = above.children.len();
+                    let unit = above.unit.clone().unwrap_or_default();
+                    stack[i].unit = Some(places.causes.child(&unit, child, &stack[i].lowered));
                 }
-                let given = stack.last().and_then(|o| o.given.clone());
+                let unit = stack.last().and_then(|o| o.unit.clone());
                 let lowered = stack[stack.len() - 1].lowered.clone();
-                out.push((lowered, key.1.clone(), given.unwrap_or_default()));
+                out.push((lowered, key.1.clone(), unit.unwrap_or_default()));
                 known.insert(key, id);
                 id
             }
@@ -345,8 +347,21 @@ impl<'a> Places<'a> {
         if let Some(site) = self.found.get(p) {
             return Ok(site.clone());
         }
+        let site = match self.found_in_source(p) {
+            Some(site) => site,
+            None => match p {
+                Place::Or(_, other) => self.site(other)?,
+                _ => return Err(Broken(format!("{p:?} has no place"))),
+            },
+        };
+        self.found.insert(p.clone(), site.clone());
+        Ok(site)
+    }
+
+    fn found_in_source(&self, p: &Place) -> Option<Site> {
         let db = self.files.db;
         let (file, range) = match p {
+            Place::Or(first, _) => return self.found_in_source(first),
             Place::Unit(u) => (u.file, unit_name(db, *u)),
             Place::Decl(k) => (
                 k.arena.unit().file,
@@ -361,12 +376,7 @@ impl<'a> Places<'a> {
                 crate::elab::place(db, *arena, crate::eval::Loc::Expr(*x)),
             ),
         };
-        let Some(range) = range else {
-            return Err(Broken(format!("{p:?} has no place")));
-        };
-        let site = (file, range);
-        self.found.insert(p.clone(), site.clone());
-        Ok(site)
+        Some((file, range?))
     }
 
     fn of(&mut self, lowered: &Lowered) -> Result<Placed, Broken> {
@@ -378,14 +388,15 @@ impl<'a> Places<'a> {
             .map(|p| self.site(p))
             .collect::<Result<Vec<Site>, Broken>>()?;
         let mut explanations = Vec::with_capacity(unit.unknowns.len());
-        for (u, gap) in unit.unknowns.iter().zip(&lowered.gaps) {
-            let shared = !self.causes.depend_on_instance();
-            let error = match self.errors.get(gap).filter(|_| shared) {
+        for (u, (gap, within)) in unit.unknowns.iter().zip(&lowered.gaps) {
+            // An error is kept for the gap where that alone decides.
+            let error = match self.errors.get(gap).filter(|_| self.causes.given_all()) {
                 Some(e) => *e,
-                None if !shared => self.causes.of(gap),
                 None => {
-                    let e = self.causes.of(gap);
-                    self.errors.insert(gap.clone(), e);
+                    let (e, same) = self.causes.of(gap, within);
+                    if same {
+                        self.errors.insert(gap.clone(), e);
+                    }
                     e
                 }
             };
@@ -433,7 +444,7 @@ fn why(gap: &Gap) -> (Reason, String) {
             Reason::Unconstrained,
             "is open, and no actual gives it (LRM 5.3.2.2, 14.2)".to_owned(),
         ),
-        Gap::Denoted(_) => (Reason::Unsupported, "is not elaborated".to_owned()),
+        Gap::Denoted(..) => (Reason::Unsupported, "is not elaborated".to_owned()),
         Gap::Binding { .. } => (
             Reason::Unsupported,
             "is an expression of a binding indication, which is not lowered".to_owned(),

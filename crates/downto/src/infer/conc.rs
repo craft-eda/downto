@@ -743,6 +743,8 @@ impl Engine<'_> {
         formal: &Iface,
         message: String,
     ) {
+        let missing = (formal.key.uninstantiated(), code, message.clone());
+        self.out.missing.push(missing);
         match self.conc_anchor(map, slot, owner) {
             Some(at) => self.conc_issue(code, at, message),
             None => self.out.key_issues.push(KeyIssue {
@@ -1128,7 +1130,12 @@ impl Engine<'_> {
             key: f.key.clone(),
             kind: f.kind.clone(),
         };
+        let before = self.out.issues.len();
         let chosen = self.choose(at, &p, &candidates, &shown, &formal, true);
+        if let Some(i) = self.out.issues.get(before) {
+            let missing = (f.key.uninstantiated(), i.code, i.message.clone());
+            self.out.missing.push(missing);
+        }
         self.conc_chosen(owner, f, chosen);
     }
 

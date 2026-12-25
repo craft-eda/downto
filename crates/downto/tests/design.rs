@@ -351,8 +351,14 @@ fn ranges(u: &Unit, t: &Known<TypeId>) -> String {
 /// that is there, and before the entry that names it where the model says
 /// so; each place is named; a declaration, subtype and unit is listed once.
 fn check_tables(design: &Design) {
-    let units: HashSet<_> = design.units.iter().map(|u| (&u.unit, &u.children)).collect();
-    assert_eq!(units.len(), design.units.len(), "a unit is listed twice");
+    // One that is not given all it needs, or something its instance can
+    // declare, is of one instance (DS-2).
+    let shared = design.units.iter().filter(|u| {
+        let values = |g: &Generic| matches!(g.kind, GenericKind::Constant(_));
+        u.unit.unknowns.is_empty() && u.unit.generics.iter().all(values)
+    });
+    let units: HashSet<_> = shared.clone().map(|u| (&u.unit, &u.children)).collect();
+    assert_eq!(units.len(), shared.count(), "a unit is listed twice");
     let mut named = vec![false; design.units.len()];
     named[design.top.map_or(0, UnitId::index)] = true;
     for (i, d) in design.units.iter().enumerate() {
@@ -363,6 +369,21 @@ fn check_tables(design: &Design) {
         check_unit(d);
     }
     assert!(named.iter().all(|n| *n), "a unit has no instance");
+}
+
+/// The entries of a table of `len` whose `id` nothing in a unit, written as
+/// `text`, has.
+fn unused(text: &str, id: &str, len: usize) -> Vec<usize> {
+    let mut named = vec![false; len];
+    for (at, found) in text.match_indices(id) {
+        // Not the end of a longer name.
+        let whole = !text[..at].ends_with(|c: char| c.is_ascii_alphanumeric());
+        let n = text[at + found.len()..].strip_prefix('(').filter(|_| whole);
+        if let Some((n, _)) = n.and_then(|n| n.split_once(')')) {
+            named[n.parse::<usize>().unwrap()] = true;
+        }
+    }
+    (0..len).filter(|i| !named[*i]).collect()
 }
 
 fn check_unit(d: &DesignUnit) {
@@ -516,6 +537,16 @@ fn check_unit(d: &DesignUnit) {
         }
     }
     assert!(used.iter().all(|n| *n == 1), "each expression has one user: {used:?}");
+    let text = format!("{u:?}");
+    for (id, len) in [
+        ("DeclarationId", u.declarations.len()),
+        ("TypeId", u.types.len()),
+        ("UnknownId", u.unknowns.len()),
+        ("GlobalId", u.globals.len()),
+    ] {
+        let unused = unused(&text, id, len);
+        assert!(unused.is_empty(), "nothing names {id} {unused:?}");
+    }
     assert!(placed.iter().all(|p| *p), "a place is of nothing");
 }
 
@@ -738,6 +769,69 @@ fn errors_explain_the_unknowns_of_rejected_designs() {
     println!("design: {unknowns} unknowns in the reject corpus");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(unknowns >= 20);
+}
+
+/// Fixtures with random faults give a design with the diagnostics of `elab`,
+/// whose tables hold together, whatever the fault is: an error in the source
+/// is never one of the tool (DT0601, DS-12). `DESIGN_SEED` and
+/// `DESIGN_MUTATIONS`, a number for each fixture, run others.
+#[test]
+fn mutated_fixtures_have_designs() {
+    let number = |name: &str, default: u64| {
+        std::env::var(name).map_or(default, |v| v.parse().unwrap())
+    };
+    let mut paths = Vec::new();
+    for stage in ["design", "elab"] {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
+        common::edits::lit_fixtures(&dir.join(stage), &mut paths);
+    }
+    paths.sort();
+    let stride = if cfg!(debug_assertions) { 7 } else { 1 };
+    let inputs: Vec<String> = paths
+        .iter()
+        .step_by(stride)
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    let per_input = number("DESIGN_MUTATIONS", if cfg!(debug_assertions) { 3 } else { 12 });
+    let failures = std::sync::Mutex::new(Vec::new());
+    let (total, _) = common::mutate::each_mutation(
+        &inputs,
+        number("DESIGN_SEED", 0x0246_D2D2_0000_0001),
+        per_input as usize,
+        Session::default,
+        |s, text| {
+            s.set_file(SourceId(0), "m.vhd", "work", text);
+            for mut req in roots(&[("m.vhd", "work", text)]) {
+                // A fault can turn a tree with a limit into one without.
+                req.max_instances = 4096;
+                let (Ok(elab), Ok(report)) = (s.elab(&req), s.design(&req)) else {
+                    continue;
+                };
+                let of = |code: &str| report.diagnostics.iter().find(|(_, d)| d.code == code);
+                let earlier = report.diagnostics.iter().filter(|(_, d)| d.code != code::UNKNOWN);
+                let problem = match of(code::INTERNAL) {
+                    Some((_, d)) => d.message.clone(),
+                    None if !earlier.eq(&elab.diagnostics) => "other diagnostics than elab".to_owned(),
+                    None => {
+                        let check = || check_tables(&report.design);
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
+                            Ok(()) => continue,
+                            Err(e) => format!(
+                                "tables: {:?}",
+                                e.downcast_ref::<String>().map(String::as_str)
+                                    .or(e.downcast_ref::<&str>().copied())
+                            ),
+                        }
+                    }
+                };
+                failures.lock().unwrap().push(format!("{}: {problem}\n{text}", req.unit));
+            }
+        },
+    );
+    let failures = failures.into_inner().unwrap();
+    println!("design: {total} mutated fixtures");
+    assert!(failures.is_empty(), "{} faults\n{}", failures.len(), failures.join("\n----\n"));
+    assert!(total >= inputs.len());
 }
 
 const TOP: &str = "entity top is

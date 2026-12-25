@@ -27,7 +27,19 @@ Alternatives for a generic subprogram:
 - The generic subprogram itself, with a call going through it. A consumer would follow it, and equal units would still need the actual to differ.
 - The declaration it denotes, or the predefined operation with its type.
 
-Decision: the third, `SubprogramActual`. A declaration of the design entity around the unit is named by the path to it. Units whose generics are equal stay one unit, also where different instances of that design entity instantiate them: which instance it is matters only to a subprogram that reads the declarations around it, and the slice that emits bodies (DS-10) decides how such a callee is told apart. A call through the generic subprogram becomes a call of what it denotes, so nothing published here changes with it.
+Decision: the third, `SubprogramActual`. A declaration of the design entity around the unit is named by the path to it. A call through the generic subprogram becomes a call of what it denotes, so nothing published here changes with it.
+
+## Which instances share a unit
+
+The path to a subprogram of a design entity does not say in which instance of that entity it lies, and its body can read what differs between two: a generic, a constant made of one, a generate parameter. A generic package and a resolution function have the same property. Alternatives:
+
+- Share the unit, and let the slice that emits bodies (DS-10) tell the callees apart. The units it would have to split are published by then, and a consumer that keeps results by unit has taken them for one.
+- Look into the body, and share where it reads nothing that differs. The answer then depends on a text far from the instance, and an edit there changes the shape of the design.
+- Share within one elaboration of the block that declares it.
+
+Decision: the third. A unit is told apart by its content and, where a generic denotes such a declaration, by the block it is declared in within the unit around. One that was handed down through further instances ties the unit to the instance around it as a whole, which is itself tied. The cost is a copy of a unit for each elaboration of the block, in designs that pass local subprograms or package instances; designs that pass those of libraries, or none, share as before.
+
+An instance that leaves a generic or port unknown is in the same position: `unknown` is equal to `unknown` as data, and says nothing about the two values. Alternatives were to share, with the reason of the first instance, which attributes the error of one instance to another; to list all reasons, which makes the size of a unit depend on the number of its instances; and to keep the units apart. Decision: the last. Only designs with an error or a limit of evaluation have such units, and at most one for each instance.
 
 ## Packages of a design entity
 
@@ -50,9 +62,15 @@ An expression that is neither a name nor a value needs the lowering of expressio
 
 ## Reasons
 
-What a unit lacks can be given wrongly far above it. The stage looks for the error at the actual, at the default of the component, in the map, in the binding, and at the statement, and carries what it finds down the hierarchy, so each unit cites the error and none adds a warning. A shared unit cites the reason of its first instance: to keep units apart by the reason they lack something would undo sharing in designs with an error, and to list all reasons would make the size of a unit depend on the number of its instances.
+What a unit lacks can be given wrongly far above it. The stage looks for the error at the actual, at the default of the component, in the map, in the binding, and at the statement, and carries what it finds down the hierarchy, so each unit cites the error and none adds a warning. Elaboration reports the errors of an instance with its path, so the search takes only those of the instance, block or statement in question.
 
-A call into a package instance whose subprograms need the block that declares it stops with DT0470. That is a limit of the tool with a warning of its own, so an error elsewhere on the way is not its reason.
+An error close by is not a reason. Alternatives for something without a reason of its own: cite any error of the same statement, which reads well when there is one fault and is wrong when there are two; or look only where the value comes from, and give a DT0600 warning when nothing is there. Decision: the second. What says that evaluation stopped (`Stop`) tells which errors can be the reason: none at all for what the tool does not do, unless a generic it reads is not given; and one in the map around an actual only where typing has no type for it.
+
+A call into a package instance whose subprograms need the block that declares it stops with DT0470. That is a limit of the tool with a warning of its own, so an error elsewhere on the way is not its reason. Neither is one behind package instances without end, except that a package is instantiated inside itself (DT0218).
+
+## Sources with errors
+
+Lowering relies on what earlier stages say of a legal design. Alternatives where an error breaks that: report DT0601, which hides the design a consumer such as an editor could show; or lower the rest and have an unknown there. Decision: the second, and DT0601 stands for contradictions no source can bring about. Random faults in every fixture of `design` and `elab` test this. A missing expression has no text, so its place is that of what is around it; a statement without a label is named by its position; and what a table entry was made for before its owner turned out unknown is taken back, so that no table has an entry without a user.
 
 ## Consequences
 
