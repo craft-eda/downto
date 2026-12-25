@@ -588,10 +588,7 @@ pub fn formal_type(db: &dyn Db, project: Project, site: &Container, formal: &Dec
                 Container::Decl(k) => k.region.len() as u32 + 1,
             };
             let key = DeclKey {
-                instance: Some(Arc::new(Instance {
-                    container: site.clone(),
-                    depth,
-                })),
+                instance: Some(Arc::new(Instance::new(site.clone(), depth))),
                 ..formal.uninstantiated()
             };
             super::decl_type(db, project, &key)
@@ -630,10 +627,7 @@ pub fn interface_map_mismatch(
                 Container::Decl(k) => k.region.len() as u32 + 1,
             };
             let key = DeclKey {
-                instance: Some(Arc::new(Instance {
-                    container: site.clone(),
-                    depth,
-                })),
+                instance: Some(Arc::new(Instance::new(site.clone(), depth))),
                 ..formal.uninstantiated()
             };
             instance_types(db, project, Container::Decl(key))
@@ -761,10 +755,7 @@ impl<'a> Subst<'a> {
                 if let Container::Decl(c) = &j.container {
                     let container = self.container_key(c);
                     if container != j.container {
-                        k.instance = Some(Arc::new(Instance {
-                            container,
-                            depth: j.depth,
-                        }));
+                        k.instance = Some(Arc::new(Instance::new(container, j.depth)));
                     }
                 }
             }

@@ -81,10 +81,7 @@ impl Seen<'_> {
             Some(j) => {
                 let container = self.container(&j.container, through);
                 if container != j.container {
-                    k.instance = Some(Arc::new(Instance {
-                        container,
-                        depth: j.depth,
-                    }));
+                    k.instance = Some(Arc::new(Instance::new(container, j.depth)));
                 }
             }
         }

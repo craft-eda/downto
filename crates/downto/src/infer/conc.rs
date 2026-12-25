@@ -40,7 +40,7 @@ use crate::hir::{
     Literal, Mode, Owner as RegionOwner, RegionId, StmtId, StmtKind, SubprogramDefault, Waveform,
     Waveforms,
 };
-use crate::resolve::{Arena, Container, DeclKey, Def, Res};
+use crate::resolve::{Arena, Container, DeclKey, Def, Instance, Res};
 use crate::ty::{self, Class, DeclTy, InstanceTypes, Lang, Profile, Ty, TypeKind};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -221,14 +221,34 @@ fn formal_index(formals: &[Iface]) -> HashMap<DeclKey, usize> {
         .collect()
 }
 
-/// The interface objects, types, subprograms and packages of the `list`
-/// interface list of a region of an arena, in order.
-fn interfaces(
-    db: &dyn crate::db::Db,
+/// Where the interface lists of an instantiated unit are, and the package
+/// instance a component is seen through (LRM 4.9).
+struct Lists {
     arena: Arena,
     region: RegionId,
-    list: ListKind,
-) -> Vec<Iface> {
+    through: Option<Arc<Instance>>,
+}
+
+impl Lists {
+    /// Those of `region` of `arena`, seen through no instance.
+    fn of(arena: Arena, region: RegionId) -> Self {
+        Self {
+            arena,
+            region,
+            through: None,
+        }
+    }
+}
+
+/// The interface objects, types, subprograms and packages of the `list`
+/// interface list of a region of an arena, in order, as `through` has
+/// them.
+fn interfaces(db: &dyn crate::db::Db, of: &Lists, list: ListKind) -> Vec<Iface> {
+    let Lists {
+        arena,
+        region,
+        ref through,
+    } = *of;
     let (file, ast, key) = super::split(arena);
     let table = crate::resolve::table_query(db, file, ast, key);
     let read = |tree: &ItemTree| {
@@ -248,7 +268,10 @@ fn interfaces(
                     && let Some(k) = table.key(d)
                 {
                     out.push(Iface {
-                        key: k.clone(),
+                        key: DeclKey {
+                            instance: through.clone(),
+                            ..k.clone()
+                        },
                         kind: tree.decl(d).kind.clone(),
                     });
                 }
@@ -282,10 +305,10 @@ impl Engine<'_> {
             | InstantiatedUnit::Entity { name, .. }
             | InstantiatedUnit::Configuration(name) => *name,
         };
-        let Some((arena, region)) = self.conc_interface_region(name) else {
+        let Some(lists) = self.conc_interface_region(name) else {
             return self.conc_defer(generic_map, port_map, Deferral::Context);
         };
-        self.conc_maps(arena, region, generic_map, port_map, Owner::Instance(name));
+        self.conc_maps(&lists, generic_map, port_map, Owner::Instance(name));
     }
 
     /// The generic map of a binding indication whose entity aspect names
@@ -295,16 +318,20 @@ impl Engine<'_> {
     /// of elaboration (7.3.3), so completeness is not judged here; any other
     /// actual is deferred.
     pub(super) fn conc_binding_generics(&mut self, name: ExprId, map: &[Assoc]) {
-        let Some((arena, region)) = self.conc_interface_region(name) else {
+        let Some(lists) = self.conc_interface_region(name) else {
             return self.conc_defer(Some(map), None, Deferral::Association);
         };
-        self.conc_bound_generics(arena, region, map);
+        self.conc_generics_of(&lists, map);
     }
 
     /// The generic map `map` of a binding indication whose formals are the
     /// generics of the interface list `region` of `arena`.
     pub(super) fn conc_bound_generics(&mut self, arena: Arena, region: RegionId, map: &[Assoc]) {
-        let formals = interfaces(self.db, arena, region, ListKind::Generic);
+        self.conc_generics_of(&Lists::of(arena, region), map);
+    }
+
+    fn conc_generics_of(&mut self, lists: &Lists, map: &[Assoc]) {
+        let formals = interfaces(self.db, lists, ListKind::Generic);
         let mut actuals = Actuals::default();
         for f in &formals {
             match f.kind {
@@ -374,8 +401,8 @@ impl Engine<'_> {
         if !matches!(self.res.get(&name), Some(Res::Def(Def::Decl(_)))) {
             return;
         }
-        if let Some((arena, region)) = self.conc_interface_region(name) {
-            self.conc_maps(arena, region, None, None, Owner::Instance(name));
+        if let Some(lists) = self.conc_interface_region(name) {
+            self.conc_maps(&lists, None, None, Owner::Instance(name));
         }
     }
 
@@ -388,17 +415,19 @@ impl Engine<'_> {
         generic_map: Option<&[Assoc]>,
         port_map: Option<&[Assoc]>,
     ) {
-        self.conc_maps(unit, region, generic_map, port_map, Owner::Block);
+        let lists = Lists::of(unit, region);
+        self.conc_maps(&lists, generic_map, port_map, Owner::Block);
     }
 
     /// Where the interface lists of the unit an instance names are: a
     /// component declaration's region, or an entity's root region.
-    fn conc_interface_region(&mut self, name: ExprId) -> Option<(Arena, RegionId)> {
+    fn conc_interface_region(&mut self, name: ExprId) -> Option<Lists> {
+        let entity = |u| Lists::of(Arena::Unit(u), ItemTree::ROOT);
         match self.res.get(&name)? {
             Res::Def(Def::Unit(u)) => {
                 let u = *u;
                 match crate::resolve::unit_id(self.db, u).map(|i| i.kind)? {
-                    crate::index::UnitKind::Entity => Some((Arena::Unit(u), ItemTree::ROOT)),
+                    crate::index::UnitKind::Entity => Some(entity(u)),
                     crate::index::UnitKind::Configuration => {
                         let target = crate::index::context_of(self.db, self.project, u)
                             .target
@@ -411,20 +440,19 @@ impl Engine<'_> {
                             target.primary,
                             None,
                         ) {
-                            crate::index::UnitLookup::Found(_, e) => {
-                                Some((Arena::Unit(e), ItemTree::ROOT))
-                            }
+                            crate::index::UnitLookup::Found(_, e) => Some(entity(e)),
                             _ => None,
                         }
                     }
                     _ => None,
                 }
             }
-            // A component seen through a package instance is left: the
-            // types of its formals are those of the instance.
+            // The types of the formals of a component seen through a package
+            // instance are those of the instance (LRM 4.9).
             Res::Def(d @ Def::Decl(_)) => {
-                let k = crate::resolve::component_of(self.db, self.project, d)
-                    .filter(|k| k.instance.is_none())?;
+                let k = crate::resolve::component_of(self.db, self.project, d)?;
+                let through = k.instance.clone();
+                let k = k.uninstantiated();
                 let (file, ast, key) = super::split(k.arena);
                 let table = crate::resolve::table_query(self.db, file, ast, key);
                 let d = table.find(&k)?;
@@ -433,7 +461,11 @@ impl Engine<'_> {
                     Arena::Body(b) => hir::body(self.db, b).locals.decl(d).clone(),
                 };
                 match decl.kind {
-                    DeclKind::Component => Some((k.arena, decl.region?)),
+                    DeclKind::Component => Some(Lists {
+                        arena: k.arena,
+                        region: decl.region?,
+                        through,
+                    }),
                     _ => None,
                 }
             }
@@ -451,14 +483,13 @@ impl Engine<'_> {
 
     fn conc_maps(
         &mut self,
-        arena: Arena,
-        region: RegionId,
+        lists: &Lists,
         generic_map: Option<&[Assoc]>,
         port_map: Option<&[Assoc]>,
         owner: Owner,
     ) {
-        let generics = interfaces(self.db, arena, region, ListKind::Generic);
-        let ports = interfaces(self.db, arena, region, ListKind::Port);
+        let generics = interfaces(self.db, lists, ListKind::Generic);
+        let ports = interfaces(self.db, lists, ListKind::Port);
         let mut actuals = Actuals::default();
         // A map for a list the unit does not have is reported by name
         // resolution, at its formals.
@@ -1432,7 +1463,7 @@ impl Engine<'_> {
                 port_map: Some(map),
                 ..
             } => match self.conc_interface_region(*name) {
-                Some((arena, region)) => (map, interfaces(self.db, arena, region, ListKind::Port)),
+                Some(lists) => (map, interfaces(self.db, &lists, ListKind::Port)),
                 None => return map.iter().filter_map(actual_of).collect(),
             },
             StmtKind::Instance {
@@ -1451,7 +1482,7 @@ impl Engine<'_> {
         region: RegionId,
         map: &[Assoc],
     ) -> Vec<ExprId> {
-        let ports = interfaces(self.db, unit, region, ListKind::Port);
+        let ports = interfaces(self.db, &Lists::of(unit, region), ListKind::Port);
         self.conc_unread_of(map, &ports)
     }
 

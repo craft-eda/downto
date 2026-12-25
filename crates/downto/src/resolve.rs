@@ -32,6 +32,7 @@
 //! decide between them in the types stage. Positions become byte ranges only
 //! in [`report`].
 pub use data::instantiated_query;
+mod bodies;
 mod bound;
 mod cycles;
 mod data;
@@ -46,7 +47,10 @@ mod through;
 mod visible;
 mod walk;
 
+pub(crate) use bodies::spec_region;
+pub use bodies::{PackageBodies, package_bodies_in_query};
 pub(crate) use bound::{default_entity, generate_parameter};
+pub(crate) use cycles::components;
 pub use cycles::{
     cycle_peers_query, depends_on_itself, named_packages_query, naming_cycles_query,
     site_depends_on_itself,
@@ -190,12 +194,34 @@ pub struct Homograph {
 
 /// The package instance or interface package a declaration is seen
 /// through.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
+    /// That of the fields below: an instance nested in others is named
+    /// through each of them, and hashing the name would follow them all.
+    hash: u64,
     pub container: Container,
     /// The length of the region path of the uninstantiated package: the
     /// declaration's path below it is its path within the instance.
     pub depth: u32,
+}
+
+impl Instance {
+    pub fn new(container: Container, depth: u32) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = crate::base::FastHasher::default();
+        (&container, depth).hash(&mut h);
+        Self {
+            hash: h.finish(),
+            container,
+            depth,
+        }
+    }
+}
+
+impl std::hash::Hash for Instance {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
 }
 
 impl DeclKey {

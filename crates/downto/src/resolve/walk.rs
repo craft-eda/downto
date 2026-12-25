@@ -2918,9 +2918,12 @@ impl<'a> Walker<'a> {
                     Selected::Missing(container) => {
                         self.record(site.clone(), s, Res::Unresolved);
                         let library = matches!(defs.as_slice(), [Def::Library(_)]);
-                        // A unit that names itself through its library is
-                        // reported there (DT0211).
-                        let itself = matches!(defs.as_slice(), [Def::Unit(u)] if *u == self.arena.unit())
+                        // Nothing can be selected from a package instance in
+                        // itself. Where it is named through its library,
+                        // that is reported (DT0211).
+                        let itself = matches!(defs.as_slice(), [Def::Unit(u)] if *u == self.arena.unit()
+                                && super::data::unit_kind(self.db, *u)
+                                    == Some(crate::index::UnitKind::PackageInstance))
                             && matches!(self.exprs.expr(e), Expr::Selected { prefix, .. }
                                 if matches!(self.exprs.expr(*prefix), Expr::Selected { .. }));
                         if !(itself || library && want == Want::Unit) {

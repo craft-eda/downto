@@ -21,6 +21,7 @@ pub(crate) mod agree;
 mod direct;
 mod env;
 mod instance;
+mod instances;
 mod interp;
 mod intrinsic;
 #[cfg(test)]
@@ -31,6 +32,7 @@ mod limits;
 mod literal;
 mod native;
 mod order;
+mod packages;
 mod place;
 #[cfg(test)]
 pub(crate) use native::LONGEST as PADDED_LONGEST;
@@ -53,9 +55,11 @@ pub(crate) use env::{
     waits_for_object,
 };
 pub(crate) use instance::{
-    Nested, elaborated_instance, instance_info_query, instance_issues, instance_values_query,
-    same_ty,
+    Nested, elaborated_instance, generic_depths_query, held_instances_query, instance_info_query,
+    instance_issues, instance_values_query, leads_to_query, same_ty,
 };
+pub(crate) use instances::{library_instance_query, library_instances_query};
+pub(crate) use packages::PackageActual;
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
 use crate::db::{Db, Project, SourceFile};
@@ -122,6 +126,13 @@ pub enum Why {
     /// An external name, whose object elaboration binds in the design
     /// hierarchy (LRM 8.7).
     External,
+    /// A declaration of a package instance declared in a subprogram with
+    /// actuals that depend on the call: the instance is elaborated by each
+    /// call (LRM 14.6), which evaluation does not do.
+    Local,
+    /// A declaration of a package instance that leads to an instance of the
+    /// package it is declared in: the instances have no end (LRM 4.9).
+    Endless,
     /// While library packages are elaborated, a read or call that needs a
     /// part not elaborated yet, or a value an earlier statement left
     /// unknown for that reason: the declaration being elaborated is
@@ -151,6 +162,8 @@ impl Why {
             Why::Overlap => "overlap",
             Why::File => "file",
             Why::Dangling => "dangling",
+            Why::Local => "local-instance",
+            Why::Endless => "endless-instance",
             Why::External => "external",
             Why::Need => "need",
         }
@@ -290,6 +303,31 @@ pub fn arena_values_query(
     })
 }
 
+/// The value of the declaration `d` of an arena by itself, for an evaluation
+/// that the evaluation of the whole arena may need.
+#[salsa::tracked(returns(clone), cycle_result = decl_alone_cycle)]
+pub(crate) fn decl_alone_query(
+    db: &dyn Db,
+    project: Project,
+    key: crate::resolve::DeclKey,
+) -> DeclVal {
+    let (file, ast, k) = crate::infer::split(key.arena);
+    let table = crate::resolve::table_query(db, file, ast, k);
+    match table.find(&key) {
+        Some(d) => Ev::lazy(db, project, key.arena).own_decl(d),
+        None => DeclVal::Deferred(Why::Typing),
+    }
+}
+
+fn decl_alone_cycle(
+    _db: &dyn Db,
+    _id: salsa::Id,
+    _project: Project,
+    _key: crate::resolve::DeclKey,
+) -> DeclVal {
+    DeclVal::Deferred(Why::Cycle)
+}
+
 fn arena_values_cycle(
     _db: &dyn Db,
     _id: salsa::Id,
@@ -369,7 +407,7 @@ pub fn real_literals_query(
 }
 
 /// Whether evaluation left a declaration unevaluated.
-fn deferred(v: &DeclVal) -> bool {
+pub(crate) fn deferred(v: &DeclVal) -> bool {
     matches!(
         v,
         DeclVal::Deferred(_)
@@ -453,11 +491,35 @@ pub fn arena_externals_query(
     }
 }
 
-/// The full declaration of the deferred constant `key` of a library
-/// package: the constant of the same simple name declared immediately in
-/// the package body (LRM 4.8). Elaboration of the body elaborates it, so
-/// a read during the elaboration of the hierarchy has its value (LRM 14.2,
-/// 14.4.2.9).
+/// Whether static evaluation left a declaration of package declaration or
+/// body `unit` without a value because it reads a deferred constant (LRM
+/// 4.8). The package instances it declares are elaborated apart
+/// ([`instances`]).
+pub(crate) fn waits_for_deferred(
+    db: &dyn Db,
+    project: Project,
+    unit: crate::index::UnitSource,
+) -> bool {
+    let waits = |v: &DeclVal| {
+        matches!(
+            v,
+            DeclVal::Constant(Err(Stop::NotStatic(Why::DeferredConstant)))
+                | DeclVal::Subtype(Err(Stop::NotStatic(Why::DeferredConstant)))
+                | DeclVal::Object(Err(Stop::NotStatic(Why::DeferredConstant)))
+        )
+    };
+    arena_values(db, project, Arena::Unit(unit))
+        .decls
+        .iter()
+        .any(waits)
+}
+
+/// The full declaration of the deferred constant `key` of a package: the
+/// constant of the same simple name declared immediately in the body of
+/// that package (LRM 4.8), which is a package body unit, or declared in
+/// the declarative region of the package or in the body of the package
+/// that declares it. Elaboration of the body elaborates it, so a read
+/// after that has its value (LRM 14.2, 14.4.2.9).
 #[salsa::tracked(returns(clone))]
 pub fn deferred_full_query(
     db: &dyn Db,
@@ -468,6 +530,15 @@ pub fn deferred_full_query(
     if key.instance.is_some() {
         return None;
     }
+    let find = |arena: Arena| {
+        let (file, ast, body) = crate::infer::split(arena);
+        crate::ir::full_constants_query(db, file, ast, body)
+            .get(&(key.region.clone(), key.name.clone()))
+            .map(|d| (arena, *d))
+    };
+    if let Some(found) = find(key.arena) {
+        return Some(found);
+    }
     let Arena::Unit(u) = key.arena else {
         return None;
     };
@@ -475,29 +546,15 @@ pub fn deferred_full_query(
     if id.kind != UnitKind::Package {
         return None;
     }
-    let UnitLookup::Found(_, body) = crate::index::lookup_unit(
+    match crate::index::lookup_unit(
         db,
         project,
         id.library,
         Expect::PackageBody,
         id.primary,
         None,
-    ) else {
-        return None;
-    };
-    let tree = crate::hir::item_tree(db, body);
-    tree.region(crate::hir::ItemTree::ROOT)
-        .entries
-        .iter()
-        .find_map(|e| match e.kind {
-            crate::hir::EntryKind::Decl(d)
-                if matches!(
-                    tree.decl(d).kind,
-                    crate::hir::DeclKind::Constant { deferred: false }
-                ) && tree.decl(d).name.as_ref() == Some(&key.name) =>
-            {
-                Some((Arena::Unit(body), d))
-            }
-            _ => None,
-        })
+    ) {
+        UnitLookup::Found(_, body) => find(Arena::Unit(body)),
+        _ => None,
+    }
 }

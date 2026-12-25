@@ -3408,7 +3408,8 @@ fn declared_operator_chains_elaborate_as_nested_calls() {
             continue;
         }
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        designs.push((name, src.to_string()));
+        // Each package starts a line after another.
+        designs.push((name, format!("\n{src}")));
     }
     assert!(designs.len() >= 10, "{} fixtures", designs.len());
     let random = if cfg!(debug_assertions) { 6 } else { 60 };
@@ -3448,4 +3449,341 @@ fn declared_operator_chains_elaborate_as_nested_calls() {
         }
     }
     assert!(cases >= if cfg!(debug_assertions) { 10 } else { 500 }, "{cases} cases");
+}
+
+/// A generic package, an instance of it in a block, one in a library, and
+/// a design entity that takes one as its generic package.
+const PACKAGE_G: &str = "package g is
+  generic (w : natural);
+  constant k : natural;
+  function f return natural;
+end package;
+package body g is
+  constant k : natural := w + 1;
+  constant m : natural := k + 1;
+  function f return natural is begin return k + m; end function;
+end package body;
+package gi is new work.g generic map (w => 10);
+";
+const PACKAGE_LEAF: &str = "entity leaf is
+  generic (package p is new work.g generic map (<>));
+end entity;
+architecture a of leaf is
+  constant c : natural := p.k;
+  constant d : natural := p.f;
+begin
+end architecture;
+";
+const PACKAGE_TOP: &str = "entity top is
+  generic (w : natural := 4);
+end entity;
+architecture a of top is
+  package q is new work.g generic map (w => w);
+  constant c : natural := work.gi.f;
+begin
+  u : entity work.leaf generic map (p => q);
+  v : entity work.leaf generic map (p => work.gi);
+end architecture;
+";
+
+/// An edit of the body of a generic package gives the deferred constants
+/// and functions of its instances, and the design entities that take one
+/// as a generic package, the values a fresh session gives (LRM 4.8, 6.5.5,
+/// 14.4.2.9), and so does the edit back.
+#[test]
+fn edits_of_a_generic_package_body_match_a_fresh_elaboration() {
+    let texts = [
+        PACKAGE_G.to_owned(),
+        PACKAGE_G.replace("w + 1", "w * 3"),
+        PACKAGE_G.replace("k + 1", "k - 20"),
+        PACKAGE_G.replace("constant k : natural := w + 1;\n", ""),
+        PACKAGE_G.replace("is begin return k + m;", "is begin return m;"),
+        PACKAGE_G.to_owned(),
+    ];
+    let files = |g: &str| {
+        [
+            ("top.vhd", "work", PACKAGE_TOP.to_owned()),
+            ("leaf.vhd", "work", PACKAGE_LEAF.to_owned()),
+            ("g.vhd", "work", g.to_owned()),
+        ]
+    };
+    let fresh = |g: &str| {
+        let f = files(g);
+        let f: Vec<_> = f.iter().map(|(p, l, t)| (*p, *l, t.as_str())).collect();
+        let report = session(&f)
+            .elab(&ElabRequest::new("work", "top"))
+            .expect("root");
+        (downto::dump::elab(&report), diagnostics(&report))
+    };
+    let first = fresh(PACKAGE_G);
+    assert!(first.1.is_empty(), "{:?}", first.1);
+    for line in [
+        "  constant c : natural = 23\n",
+        "    constant c : natural = 5\n    constant d : natural = 11\n",
+        "    constant c : natural = 11\n    constant d : natural = 23\n",
+    ] {
+        assert!(first.0.contains(line), "{line}: {}", first.0);
+    }
+    let f = files(PACKAGE_G);
+    let f: Vec<_> = f.iter().map(|(p, l, t)| (*p, *l, t.as_str())).collect();
+    let mut s = session(&f);
+    for g in &texts {
+        s.set_file(SourceId(2), "g.vhd", "work", g.clone());
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        let got = (downto::dump::elab(&report), diagnostics(&report));
+        assert_eq!(got, fresh(g), "{g}");
+    }
+}
+
+/// The work of the package instances of a block, each passed to a design
+/// entity of its own header, is linear in their number.
+#[test]
+fn package_instance_work_is_linear() {
+    let run = |n: usize| {
+        let mut src = format!("{PACKAGE_G}{PACKAGE_LEAF}");
+        src.push_str(
+            "entity top is\n  generic (w : natural := 4);\nend entity;\narchitecture a of top is\n",
+        );
+        for i in 0..n {
+            src.push_str(&format!(
+                "  package q{i} is new work.g generic map (w => w + {i});\n"
+            ));
+        }
+        src.push_str("begin\n");
+        for i in 0..n {
+            src.push_str(&format!(
+                "  u{i} : entity work.leaf generic map (p => q{i});\n"
+            ));
+        }
+        src.push_str("end architecture;\n");
+        let s = counting(&[("t.vhd", "work", &src)]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert!(
+            diagnostics(&report).is_empty(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let last = format!("    constant c : natural = {}\n", 4 + n);
+        assert!(downto::dump::elab(&report).contains(&last), "{last}");
+        s.take_steps()
+            .iter()
+            .filter(|(k, _)| k.starts_with("elab"))
+            .map(|(_, v)| v)
+            .sum::<usize>()
+    };
+    let (a, b, c) = (run(20), run(40), run(80));
+    assert!(c - b <= 2 * (b - a) + 100, "{a} {b} {c}");
+}
+
+/// `n` library instances of a generic package, each reading what `reads`
+/// gives of those before it, by its number, and a design entity that reads
+/// the last.
+fn library_instances(n: usize, reads: impl Fn(usize) -> String) -> String {
+    let mut src = String::from(
+        "package g is\n  generic (w : natural);\n  constant k : natural;\nend package;\npackage body g is\n  constant k : natural := (w + 1) mod 1000;\nend package body;\n",
+    );
+    for i in 0..n {
+        src.push_str(&format!(
+            "package i{i} is new work.g generic map (w => {});\n",
+            reads(i)
+        ));
+    }
+    src.push_str(&format!(
+        "entity top is end entity;\narchitecture a of top is\n  constant c : natural := work.i{}.k;\nbegin end architecture;\n",
+        n - 1
+    ));
+    src
+}
+
+/// `n` generic packages, each but the last with an instance of the next,
+/// whose constant it reads, and an instance of the first: in the
+/// architecture, or a library unit when `library`. The constants are
+/// deferred when `deferred`.
+fn nested_instances(n: usize, library: bool, deferred: bool) -> String {
+    let mut src = String::new();
+    for i in (0..n).rev() {
+        let (held, value) = if i + 1 < n {
+            let next = i + 1;
+            (
+                format!("  package q is new work.g{next} generic map (w => w + 1);\n"),
+                "q.k",
+            )
+        } else {
+            (String::new(), "w")
+        };
+        let full = format!("{held}  constant k : natural := {value};\n");
+        let head = format!("package g{i} is\n  generic (w : natural);\n");
+        src.push_str(&if deferred {
+            format!(
+                "{head}  constant k : natural;\nend package;\npackage body g{i} is\n{full}end package body;\n"
+            )
+        } else {
+            format!("{head}{full}end package;\n")
+        });
+    }
+    let instance = "package i is new work.g0 generic map (w => 1);\n";
+    let (unit, local, name) = if library {
+        (instance, "", "work.i")
+    } else {
+        ("", instance, "i")
+    };
+    format!(
+        "{src}{unit}entity top is end entity;\narchitecture a of top is\n{local}  constant c : natural := {name}.k;\nbegin end architecture;\n"
+    )
+}
+
+/// Each instance of a chain of instances declared in each other is
+/// elaborated once, as part of the one that declares it and not by itself,
+/// and those static evaluation gives every value are not elaborated. The
+/// time limit fails a run in which naming an instance costs the square of
+/// its depth or more.
+#[test]
+fn nested_package_instances_are_elaborated_once() {
+    let sizes = if cfg!(debug_assertions) {
+        [20, 40]
+    } else {
+        [200, 400]
+    };
+    for n in sizes {
+        for (library, deferred) in [(false, true), (true, true), (false, false), (true, false)] {
+            // Static evaluation of the uninstantiated packages evaluates the
+            // part of the chain each one starts (issue 223).
+            let n = if deferred { n } else { n / 4 };
+            let (send, recv) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let src = nested_instances(n, library, deferred);
+                    let s = counting(&[("t.vhd", "work", &src)]);
+                    let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+                    let steps = s.take_steps();
+                    let elaborated = steps.get("elab package instance").copied().unwrap_or(0);
+                    let _ = send.send((
+                        diagnostics(&report),
+                        downto::dump::elab(&report),
+                        elaborated,
+                    ));
+                })
+                .expect("thread");
+            let (found, text, elaborated) = recv
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("elaboration ends within the time limit, without a panic");
+            assert!(found.is_empty(), "{found:?}");
+            assert!(
+                text.contains(&format!("  constant c : natural = {n}\n")),
+                "{text}"
+            );
+            // Static evaluation gives the last one every value.
+            assert_eq!(
+                elaborated,
+                if deferred { n - 1 } else { 0 },
+                "{n} {library} {deferred}"
+            );
+        }
+    }
+}
+
+/// Library package instances that read each other's deferred constants are
+/// elaborated once each (LRM 4.8, 14.2), however many paths lead to one:
+/// in a chain, where each reads the one before, where each reads the two
+/// before, and in both shapes with the units in the reverse order. An
+/// instance on a cycle is elaborated a bounded number of times. The full
+/// sizes run in the release scaling run; smaller ones keep the check under
+/// debug assertions. In the reverse order static evaluation of an instance
+/// nests that of the instance its actual names, one level for each, so the
+/// check has a stack that holds them.
+#[test]
+fn library_instance_work_is_linear() {
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(library_instance_work)
+        .expect("thread")
+        .join()
+        .expect("linear");
+}
+
+fn library_instance_work() {
+    let run = |src: &str, value: Option<usize>| {
+        let s = counting(&[("t.vhd", "work", src)]);
+        let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+        assert_eq!(
+            diagnostics(&report).is_empty(),
+            value.is_some(),
+            "{:?}",
+            diagnostics(&report)
+        );
+        let text = downto::dump::elab(&report);
+        let line = match value {
+            Some(v) => format!("  constant c : natural = {v}\n"),
+            None => "  constant c : ?\n".to_owned(),
+        };
+        assert!(text.contains(&line), "{line}{text}");
+        let instances = s
+            .take_executions()
+            .get("library_instance")
+            .copied()
+            .unwrap_or(0);
+        let steps: usize = s
+            .take_steps()
+            .iter()
+            .filter(|(k, _)| k.starts_with("elab"))
+            .map(|(_, v)| v)
+            .sum();
+        (instances, steps)
+    };
+    let last = |n: usize, back: usize| {
+        let mut k = Vec::with_capacity(n);
+        for i in 0..n {
+            let w = if i < back {
+                1
+            } else {
+                k[i - back..].iter().sum()
+            };
+            k.push((w + 1) % 1000);
+        }
+        k[n - 1]
+    };
+    let before = |i: usize, back: usize| {
+        if i < back {
+            return "1".to_owned();
+        }
+        let reads: Vec<String> = (1..=back).map(|b| format!("work.i{}.k", i - b)).collect();
+        reads.join(" + ")
+    };
+    // The packages in the reverse order of the text.
+    let reversed = |src: &str| {
+        let (mut packages, mut rest) = (Vec::new(), String::new());
+        for l in src.split_inclusive('\n') {
+            if l.starts_with("package i") {
+                packages.push(l);
+            } else {
+                rest.push_str(l);
+            }
+        }
+        packages.reverse();
+        packages.concat() + &rest
+    };
+    let sizes = if cfg!(debug_assertions) {
+        [50, 100, 200]
+    } else {
+        [800, 1600, 3200]
+    };
+    for back in [1, 2] {
+        for reverse in [false, true] {
+            let work = sizes.map(|n| {
+                let src = library_instances(n, |i| before(i, back));
+                let src = if reverse { reversed(&src) } else { src };
+                let (instances, steps) = run(&src, Some(last(n, back)));
+                assert_eq!(instances, n, "back {back}, reverse {reverse}");
+                steps
+            });
+            let [a, b, c] = work;
+            assert!(c - b <= 2 * (b - a) + 100, "{back} {reverse}: {work:?}");
+        }
+    }
+    for n in sizes {
+        let src = library_instances(n, |i| format!("work.i{}.k", (i + n - 1) % n));
+        let (instances, _) = run(&src, None);
+        assert!(instances <= 2 * n + 2, "{instances} of {n}");
+    }
 }

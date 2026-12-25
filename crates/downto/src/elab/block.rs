@@ -8,7 +8,9 @@ use super::{ArchDefault, ElabIssue, code};
 use crate::base::FastSet;
 use crate::base::Name;
 use crate::db::{Db, Project};
-use crate::eval::{Const, Contexts, DeclVal, Env, Ev, Severity, Stop, Sub, needs_elaboration};
+use crate::eval::{
+    Const, Contexts, DeclVal, Env, Ev, PackageActual, Severity, Stop, Sub, needs_elaboration,
+};
 use crate::hir::{
     self, BodyId, DeclData, DeclId, DeclKind, EntryKind, InstantiatedUnit, ItemTree, Mode,
     RegionId, StmtId, StmtKind,
@@ -27,7 +29,10 @@ pub enum Generic {
     /// A generic type: the subtype its actual denotes (LRM 6.5.3), with
     /// how that subtype is resolved, for the sources of signals of the type.
     Type { sub: Sub, res: super::drivers::Res },
-    /// A generic subprogram or package, or a generic type whose actual is
+    /// A generic package: the instance its actual names (LRM 6.5.5,
+    /// 14.3.3.5).
+    Package(PackageActual),
+    /// A generic subprogram, or a generic type or package whose actual is
     /// not known: not elaborated.
     Other,
 }
@@ -427,8 +432,11 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
                 gtypes.push((k.clone(), res.clone()));
                 (": ?".to_owned(), None)
             }
-            // A generic subprogram or package: no generic constant, so no
-            // fact.
+            Generic::Package(p) => {
+                env.bind_package(resolve::Container::Decl(k.clone()), p);
+                (": ?".to_owned(), None)
+            }
+            // A generic subprogram: no generic constant, so no fact.
             Generic::Other => (": ?".to_owned(), None),
         };
         if fact.as_deref().is_none_or(|f| f == UNKNOWN) {
@@ -536,6 +544,9 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         for (k, v) in added.decls {
             env.decls.insert(k, v);
         }
+        for (c, p) in &added.packages {
+            env.bind_package(c.clone(), p);
+        }
         env.aliases.extend(added.aliases);
         added.signals.register(&mut sigs, "", arena, &rec);
         issues.extend(
@@ -606,9 +617,16 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         let d = DeclId(i as u32);
         let mut r = tree.region_of_decl(d);
         // The declarations of an interface list belong to the block whose
-        // header it is.
-        if matches!(tree.region(r).owner, hir::Owner::Interface(_))
-            && let Some(p) = tree.region(r).parent
+        // header it is, and those of a package to the block that declares
+        // it, which elaborates them.
+        while (match tree.region(r).owner {
+            hir::Owner::Interface(_) => true,
+            hir::Owner::Decl(o) => matches!(
+                tree.decl(o).kind,
+                DeclKind::Package { .. } | DeclKind::PackageBody
+            ),
+            _ => false,
+        }) && let Some(p) = tree.region(r).parent
         {
             r = p;
         }
@@ -778,6 +796,7 @@ fn process<'a>(
             let all: Vec<hir::DeclId> = (0..statics.decls.len() as u32).map(hir::DeclId).collect();
             ev.forget(&all);
         }
+        let (mut deferred, mut added) = (Vec::new(), Added::default());
         for e in &body.locals.region(ItemTree::ROOT).entries {
             let EntryKind::Decl(d) = e.kind else {
                 continue;
@@ -786,6 +805,26 @@ fn process<'a>(
             let Some(key) = table.key(d) else {
                 continue;
             };
+            // The packages of the process are elaborated with it (LRM
+            // 14.4.2.1, 14.4.2.9).
+            if decl.kind == DeclKind::PackageInstance {
+                let site = resolve::Container::Decl(key.clone());
+                package_instance(&mut ev, site, &mut Vec::new());
+            }
+            if let (DeclKind::Package { generic: false } | DeclKind::PackageBody, Some(r)) =
+                (&decl.kind, decl.region)
+            {
+                let mut part = PackagePart {
+                    tree: &body.locals,
+                    table: &table,
+                    bodies: package_bodies(cx.db, cx.project, arena),
+                    statics: &statics,
+                    generated: anew,
+                    deferred: &mut deferred,
+                    added: &mut added,
+                };
+                part.region(&mut ev, d, r);
+            }
             let data = body.decl_data.get(d.0 as usize);
             let again = anew
                 || statics
@@ -1083,6 +1122,8 @@ pub(super) fn component_of(
 pub(super) struct Added {
     pub(super) decls: Vec<(DeclKey, DeclVal)>,
     pub(super) aliases: Vec<(DeclKey, Sub)>,
+    /// The package instances elaborated in it (LRM 14.4.2.9).
+    pub(super) packages: Vec<(resolve::Container, PackageActual)>,
     pub(super) signals: Declared,
 }
 
@@ -1137,6 +1178,97 @@ impl Declared {
     }
 }
 
+/// Elaborate the package instance `site` declared in the arena of `ev`
+/// with the values its actuals have there (LRM 14.4.2.9), when static
+/// evaluation left any of its values to elaboration.
+fn package_instance(
+    ev: &mut Ev<'_>,
+    site: resolve::Container,
+    packages: &mut Vec<(resolve::Container, PackageActual)>,
+) {
+    if let Some((p, issues)) = ev.elaborate_package(&site) {
+        let p = PackageActual::Elaborated(p);
+        ev.bind_package(&site, &p);
+        ev.issues.extend(issues);
+        packages.push((site, p));
+    }
+}
+
+/// The declarations of the packages declared in a block or a process,
+/// elaborated with it (LRM 14.4.2.1).
+struct PackagePart<'p> {
+    tree: &'p ItemTree,
+    table: &'p resolve::Table,
+    bodies: Arc<resolve::PackageBodies>,
+    statics: &'p crate::eval::ArenaValues,
+    /// Whether every declaration is elaborated for this block anew.
+    generated: bool,
+    /// The deferred constants of the packages declared so far.
+    deferred: &'p mut Vec<DeclKey>,
+    added: &'p mut Added,
+}
+
+/// The package bodies declared in `arena`.
+fn package_bodies(db: &dyn Db, project: Project, arena: Arena) -> Arc<resolve::PackageBodies> {
+    let (file, ast, key) = crate::infer::split(arena);
+    resolve::package_bodies_in_query(db, project, file, ast, key)
+}
+
+impl PackagePart<'_> {
+    /// Elaborate the declarations in `region`, that of the package or
+    /// package body `d`.
+    fn region(&mut self, ev: &mut Ev<'_>, d: DeclId, region: RegionId) {
+        let (tree, table) = (self.tree, self.table);
+        let body = tree.decl(d).kind == DeclKind::PackageBody;
+        // The body of a generic package is elaborated with each instance.
+        if body && self.bodies.generic.contains(&d) {
+            return;
+        }
+        for e in &tree.region(region).entries {
+            let EntryKind::Decl(d) = e.kind else {
+                continue;
+            };
+            let decl = tree.decl(d);
+            let Some(key) = table.key(d) else {
+                continue;
+            };
+            match (&decl.kind, decl.region) {
+                (DeclKind::Package { generic: false } | DeclKind::PackageBody, Some(r)) => {
+                    self.region(ev, d, r);
+                }
+                (DeclKind::PackageInstance, _) => {
+                    let site = resolve::Container::Decl(key.clone());
+                    package_instance(ev, site, &mut self.added.packages);
+                }
+                (DeclKind::Constant { deferred: true }, _) => self.deferred.push(key.clone()),
+                _ => {
+                    let stat = self.statics.decls.get(d.0 as usize);
+                    if self.generated || stat.is_some_and(needs_elaboration) {
+                        let v = ev.decl(d);
+                        if !matches!(v, DeclVal::None) {
+                            self.added.decls.push((key.clone(), v));
+                        }
+                    }
+                }
+            }
+        }
+        if !body {
+            return;
+        }
+        // The full declarations of the body give the deferred constants
+        // their values (LRM 4.8).
+        let deferred = std::mem::take(self.deferred);
+        for k in deferred {
+            let v = ev.decl_value(&k);
+            if matches!(v, DeclVal::Deferred(_)) {
+                self.deferred.push(k);
+            } else {
+                self.added.decls.push((k, v));
+            }
+        }
+    }
+}
+
 /// Elaborate the declarations of `region` of `unit` with `ev`, an
 /// evaluator of the unit in the environment of the block, adding the
 /// signals and constants to `items`. A declaration is elaborated again when
@@ -1163,6 +1295,7 @@ fn declarations(
     let (f, a, k) = crate::infer::split(arena);
     let table = resolve::table_query(db, f, a, k);
     let mut added = Added::default();
+    let mut deferred = Vec::new();
     for e in &tree.region(region).entries {
         let EntryKind::Decl(d) = e.kind else {
             continue;
@@ -1273,15 +1406,7 @@ fn declarations(
         // elaboration (LRM 14.4.2.9).
         if decl.kind == DeclKind::PackageInstance {
             let site = crate::resolve::Container::Decl(key.clone());
-            if let Some((spec, values, nested)) = crate::eval::elaborated_instance(ev, &site) {
-                let exports =
-                    super::external::instance_exports(db, project, &site, spec, &values, &nested);
-                for (k, v) in exports {
-                    ev.bind_instance(k.clone(), v.clone());
-                    added.decls.push((k, v));
-                }
-                ev.issues.extend(values.issues);
-            }
+            package_instance(ev, site, &mut added.packages);
         }
         if let (
             DeclKind::Signal(_),
@@ -1337,6 +1462,21 @@ fn declarations(
                 _ => None,
             };
             rec.package(ev, rel, key, region);
+        }
+        if let (DeclKind::Package { generic: false } | DeclKind::PackageBody, Some(r)) =
+            (&decl.kind, decl.region)
+        {
+            let mut part = PackagePart {
+                tree: &tree,
+                table: &table,
+                bodies: package_bodies(db, project, arena),
+                statics: &statics,
+                generated,
+                deferred: &mut deferred,
+                added: &mut added,
+            };
+            part.region(ev, d, r);
+            rec.drain(ev, rel, super::external::Role::Read);
         }
         rec.tick += 1;
         match (&decl.kind, &v) {
@@ -1492,8 +1632,11 @@ impl<'a> Elab<'a> {
             Arena::Unit(self.arch),
             &self.ext,
         );
-        if !added.decls.is_empty() || !added.aliases.is_empty() {
+        if !added.decls.is_empty() || !added.aliases.is_empty() || !added.packages.is_empty() {
             let mut env = self.take_env();
+            for (c, p) in &added.packages {
+                env.bind_package(c.clone(), p);
+            }
             env.decls.extend(added.decls);
             env.aliases.extend(added.aliases);
             self.put_env(Rc::new(env));
@@ -2209,6 +2352,10 @@ impl<'a> Elab<'a> {
                             .insert(k.clone(), DeclVal::Subtype(Ok(sub.clone())));
                         self.sigs.types.insert(k.clone(), res.clone());
                         continue;
+                    }
+                    Generic::Package(p) => {
+                        env.bind_package(resolve::Container::Decl(k.clone()), p);
+                        Err(Stop::NotStatic(crate::eval::Why::Unsupported))
                     }
                     Generic::Other => Err(Stop::NotStatic(crate::eval::Why::Unsupported)),
                 };
