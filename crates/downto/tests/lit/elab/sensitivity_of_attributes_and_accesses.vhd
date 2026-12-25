@@ -5,16 +5,13 @@
 -- expressions of the name like others.
 -- RUN: downto elab --top work.e t.vhd | FileCheck %s
 -- CHECK:   user: assignment
--- CHECK-NEXT:     sensitivity s
--- CHECK-NEXT:     drives
+-- CHECK-NEXT:     sensitivity s{{$}}
 -- CHECK:   user_quiet: assignment
--- CHECK-NEXT:     sensitivity s
--- CHECK-NEXT:     drives
+-- CHECK-NEXT:     sensitivity s{{$}}
 -- CHECK:   path: assignment
--- CHECK-NEXT:     sensitivity s
--- CHECK-NEXT:     drives
+-- CHECK-NEXT:     sensitivity s{{$}}
 -- CHECK:   designated: process
--- CHECK-NEXT:     sensitivity all: i, j
+-- CHECK-NEXT:     sensitivity all: i, j{{$}}
 -- FILE: t.vhd
 entity e is end entity;
 architecture a of e is

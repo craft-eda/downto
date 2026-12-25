@@ -6,13 +6,13 @@
 -- signal, which the text covers.
 -- RUN: downto elab --top work.e t.vhd | FileCheck %s
 -- CHECK:   external: assignment
--- CHECK-NEXT:     sensitivity :e:u:v
+-- CHECK-NEXT:     sensitivity :e:u:v{{$}}
 -- CHECK:   element: assignment
--- CHECK-NEXT:     sensitivity :e:u:v, i
+-- CHECK-NEXT:     sensitivity :e:u:v, i{{$}}
 -- CHECK:   image: assignment
--- CHECK-NEXT:     sensitivity i
+-- CHECK-NEXT:     sensitivity i{{$}}
 -- CHECK:   every: process
--- CHECK-NEXT:     sensitivity all: :e:u:v, i
+-- CHECK-NEXT:     sensitivity all: :e:u:v, i{{$}}
 -- FILE: t.vhd
 entity s is end entity;
 architecture a of s is
