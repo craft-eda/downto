@@ -23,21 +23,21 @@ Decision:
 | indexed, `m(i)(j)`, `n(k).w(j)`, `m(lo to hi)(j)` | its longest static prefix, and what the rule gives for every expression in the name, those in its prefixes included |
 | slice, `m(i)(j to 3)` | its longest static prefix, and what the rule gives for the expressions of its own discrete range: `i` is left out |
 | attribute that denotes a signal, `s'delayed(t)` | the longest static prefix of the attribute name, which is that name when its prefix is static; nothing for `t` |
-| any other attribute | what the rule gives for the prefix |
+| any other attribute | what the rule gives for the prefix, and for the actual of a call of it |
 
 - An element or slice of an implicit signal is a name of a signal like any other, so `v'delayed(1 ns)(2)` adds that element only.
 - An expression in a name is a name or expression with a form of its own: in `m(n(i).v)(j)` the first index is a selected name, which adds `n` and not `i`.
-- The set goes beyond the text of 10.2 for three forms, which the last item of its list leaves without an addition. They are listed with what the text gives in the [specification](../spec.md#sensitivity-sets-beyond-the-text):
+- The set goes beyond the text of 10.2 for three forms, for which its list gives less. They are listed with what the text gives in the [specification](../spec.md#sensitivity-sets-beyond-the-text):
   - A name whose prefix denotes no signal, as `rom(addr)` with a constant `rom`. The rule is applied to each primary, and this primary is an indexed name, but the item for indexed names asks for a prefix that denotes a signal. The expressions inside are not primaries of the expression in the sense of the rule: if they were, so would `k` be in `n(k).v`, and the items for selected and slice names could leave nothing out. The text gives nothing; downto applies the rule to every expression in the name, so `rom(addr)` waits on `addr`. A combinational process that reads a table or a variable by a signal would otherwise never see the signal change.
   - An external name of a signal, which is neither a simple, an expanded nor a selected name (8.7). downto adds the signal.
-  - The expression after an attribute that denotes no signal, as `integer'image(i)`. The text applies the rule to the prefix of an attribute name, and the expression is part of the name (8.6). downto applies the rule to it, as to the actual of the function call it stands for.
+  - The prefix of an attribute that is a function and is called, as `v'length(1)`. An expression after such an attribute is no part of the attribute name but the actual of a function call (8.6, 9.3.4), so the item for function calls applies, which takes the actuals only: `integer'image(i)` gives `i`, and `v'length(1)` nothing. The item for attribute names, which takes the prefix, covers `v'length`. downto adds what the prefix gives in both, so that the two ways to write the length of the first dimension wait on the same signals. The type mark of a conversion is treated alike: `v'subtype(w)` gives `v` beside the `w` of the text.
 - A sensitivity set decides when a process resumes and not whether a text is legal, so these forms have no diagnostic, in strict mode neither ([0033](0033-strict-mode.md)).
 - The set of a subprogram of a process with `all` leaves out the members of formal signal parameters (LRM 11.3), not the signals that index them.
 - An attribute of a prefix that is a value is a link of a chain of names ([0058](0058-long-names-and-wide-types.md)): typing, static classification, evaluation, the sensitivity rule and the names of implicit signals follow it in a loop.
 - An attribute name whose prefix typing left at one of its limits is deferred for that limit, so the warning DT0418 names it.
 - An attribute name whose prefix no interpretation fits is illegal, and the prefix is typed for its report: `k'delayed'event` with a constant `k` is one DT0330, at `k'delayed`. The prefix of an attribute of 16.2.4 denotes a signal, which only `'DELAYED`, `'STABLE`, `'QUIET` and `'TRANSACTION` of a signal do among the attributes, so `s'event'delayed` and `s'last_value'stable` are DT0330.
 - What the rule of the disputed family (0016) finds of an expression is kept with it, so a name with several interpretations that go through all its links is typed in linear work.
-- The names of a set are in the order in which they begin in the text, in `all` as in the sets of concurrent statements.
+- The names of a set are in the order in which they begin in the text, in `all` as in the sets of concurrent statements. In `all`, those of the subprograms the process declares follow those of its statements.
 - The interpretation of the prefix of `.all` and of a record element is chosen as that of a call: the one legal interpretation among those that fit (LRM 9.3.6, 12.5). Several are DT0305 at the name or call at the root of the prefix that has them.
 
 Consequences:

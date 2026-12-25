@@ -2347,24 +2347,21 @@ impl<'a> Engine<'a> {
     fn family(&mut self, e: ExprId) -> bool {
         // The expressions to look at, each before its operands.
         let mut order = Vec::new();
-        loop {
+        let mut stack = vec![e];
+        while let Some(x) = stack.pop() {
+            self.db.note_steps("typing disputed family", 1);
+            // What was found before more interpretations were known is out of
+            // date: those of an operator in an aggregate are found when its
+            // elements are typed.
             let known = self.interps.len();
-            let mut stack = vec![e];
-            order.clear();
-            while let Some(x) = stack.pop() {
-                self.db.note_steps("typing disputed family", 1);
-                if self.family_of(x).is_some() {
-                    continue;
-                }
-                if self.attribute_value(x) {
-                    self.cands(x);
-                }
-                order.push(x);
-                children(self.src.expr(x), &mut stack);
+            if self.families.get(&x).is_some_and(|f| f.known == known) {
+                continue;
             }
-            if self.interps.len() == known {
-                break;
+            if self.attribute_value(x) {
+                self.cands(x);
             }
+            order.push(x);
+            children(self.src.expr(x), &mut stack);
         }
         let known = self.interps.len();
         let mut operands = Vec::new();
@@ -2374,7 +2371,7 @@ impl<'a> Engine<'a> {
                 ..Family::default()
             };
             children(self.src.expr(x), &mut operands);
-            for o in operands.drain(..).filter_map(|o| self.family_of(o)) {
+            for o in operands.drain(..).filter_map(|o| self.families.get(&o)) {
                 f.disputed |= o.disputed;
                 f.literal |= o.literal;
             }
@@ -2393,15 +2390,7 @@ impl<'a> Engine<'a> {
             }
             self.families.insert(x, f);
         }
-        self.family_of(e).is_some_and(|f| f.disputed)
-    }
-
-    /// What [`Self::family`] found of `e`, unless more interpretations are
-    /// known since: those of an operator in an aggregate are found when its
-    /// elements are typed.
-    fn family_of(&self, e: ExprId) -> Option<Family> {
-        let known = self.interps.len();
-        self.families.get(&e).filter(|f| f.known == known).copied()
+        self.families.get(&e).is_some_and(|f| f.disputed)
     }
 
     /// Whether `x` is the value of an attribute.

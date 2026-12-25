@@ -3,7 +3,8 @@
 -- attributes, the selector of a selected assignment before the target, and
 -- a delay after the value it belongs to. The set of `all` (LRM 11.3) and that
 -- of a concurrent statement (11.6) have the same order; the second leaves the
--- delays out.
+-- delays out. In the set of `all`, the names in the subprograms the process
+-- declares follow those in its statements.
 -- RUN: downto elab --top work.e t.vhd | FileCheck %s
 -- CHECK:   implicit: assignment
 -- CHECK-NEXT:     sensitivity v'delayed, w, i
@@ -32,6 +33,9 @@
 -- CHECK:   nested_all: process
 -- CHECK-NEXT:     sensitivity all: c, k, w, i, j, v
 -- CHECK-NOT: ,
+-- CHECK:   subprogram_all: process
+-- CHECK-NEXT:     sensitivity all: c, i, j
+-- CHECK-NOT: ,
 -- FILE: t.vhd
 entity e is end entity;
 architecture a of e is
@@ -42,6 +46,7 @@ architecture a of e is
   signal x, y, z : bit_vector(0 to 3);
   signal n, o, p, q : bit_vector(0 to 3);
   signal r : bit;
+  signal u : integer;
 begin
   implicit : x(0) <= v'delayed(w'length * 1 ns)(i);
   static_index : x(1) <= v(w'length - 2) and w(i mod 1) when w'event else v(2);
@@ -75,6 +80,16 @@ begin
       end loop;
     else
       q(j) <= v(k);
+    end if;
+  end process;
+  subprogram_all : process (all) is
+    procedure g is
+    begin
+      u <= i + j;
+    end procedure;
+  begin
+    if c then
+      g;
     end if;
   end process;
 end architecture;

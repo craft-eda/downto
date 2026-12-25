@@ -466,10 +466,11 @@ impl<'a> Analyser<'a> {
     /// discrete range only. A selected name, and an attribute name that
     /// denotes an implicit signal, give nothing else, whatever expressions
     /// their prefixes hold. The rule has no form for a name of another
-    /// object or of the result of a function call, nor for an external name
-    /// or the expression after an attribute that denotes no signal. Beyond
-    /// the text, the set takes what the rule gives for each expression in
-    /// such a name, and the signal of an external name (decision 0061).
+    /// object or of the result of a function call, nor for an external name,
+    /// and takes only the actual of a call of an attribute. Beyond the text,
+    /// the set takes what the rule gives for each expression in such a name
+    /// and for the prefix of such an attribute, and the signal of an
+    /// external name (decision 0061).
     fn rule(&mut self, e: ExprId, out: &mut Vec<Found>) {
         let mut stack = vec![e];
         // The expressions the rule goes on with, in the order of the text.

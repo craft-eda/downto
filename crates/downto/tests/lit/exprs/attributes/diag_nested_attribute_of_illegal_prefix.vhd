@@ -22,6 +22,8 @@
 -- CHECK-NEXT: error[DT0330]: the prefix of 'delayed must denote a signal, not a constant
 -- CHECK-NEXT: error[DT0330]: the prefix of 'delayed must denote a signal, not a constant
 -- CHECK-NEXT: error[DT0330]: the prefix of 'delayed must denote a signal, not a constant
+-- CHECK-NEXT: error[DT0330]: the prefix of 'delayed must denote a signal, not a constant
+-- CHECK-NEXT: error[DT0330]: the prefix of 'delayed must denote a signal, not a constant
 -- CHECK-NOT: error
 -- FILE: t.vhd
 entity e is end entity;
@@ -46,8 +48,10 @@ begin
   n <= v'range'left;
   n <= f("ab")'length;
   n <= k'delayed'subtype'length;
+  b <= k'delayed'base'left = '0';
   process is
     variable z : k'delayed'subtype;
+    variable y : k'delayed'base;
   begin
     for j in k'delayed'delayed'range loop
       null;

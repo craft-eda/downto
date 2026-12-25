@@ -95,8 +95,8 @@ impl Ev<'_> {
     fn signal_root(&mut self, e: ExprId) -> Result<Option<SignalPlace>, Stop> {
         let via = self.fact(e).map(|t| t.via.clone());
         // The prefix of an attribute whose value does not depend on that of
-        // the prefix is not typed.
-        if via.is_none() && self.visited(e) {
+        // the prefix is not typed, nor is a name below one that is deferred.
+        if via.is_none() && self.reported_or_undecided(e) {
             return Ok(None);
         }
         match (self.expr(e), via) {

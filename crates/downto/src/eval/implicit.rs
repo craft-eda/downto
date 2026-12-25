@@ -8,7 +8,6 @@ use super::place::{SignalPlace, scalars};
 use super::subtype::Sub;
 use crate::base::Name;
 use crate::hir::{Expr, ExprId};
-use crate::infer::Via;
 
 /// One implicit signal of a name, with the part of it the name goes on
 /// with.
@@ -49,14 +48,13 @@ impl Ev<'_> {
                 Expr::Apply { prefix, .. } => prefix,
                 _ => root,
             };
-            let (
-                Expr::Attribute {
-                    prefix,
-                    designator: Some(attribute),
-                    ..
-                },
-                Some(Via::Attribute(_)),
-            ) = (self.expr(a), self.fact(root).map(|t| &t.via))
+            // An attribute in a signal name denotes a signal (LRM 16.2.4),
+            // typed or not: the prefix of `'SUBTYPE` is not.
+            let Expr::Attribute {
+                prefix,
+                designator: Some(attribute),
+                ..
+            } = self.expr(a)
             else {
                 break;
             };
