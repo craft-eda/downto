@@ -1392,6 +1392,70 @@ fn sensitivity_is_linear_in_the_index_expressions_of_a_name() {
     });
 }
 
+/// A name whose root has several interpretations keeps them through its
+/// links when each gives a type of its own. Each link asks whether the
+/// expression is one typing leaves undecided (decision 0016), which is
+/// looked up once for each prefix, not once for each link of each name.
+#[test]
+fn ambiguous_long_names_are_typed_in_linear_work() {
+    for (kind, link) in [
+        ("selected", ".nxt"),
+        ("dereferenced", ".all.nxt"),
+        ("indexed", ".arr(1)"),
+    ] {
+        on_a_small_stack(move || {
+            assert_linear_in_links(kind, |n| {
+                let types: String = (1..=2)
+                    .map(|i| {
+                        format!(
+                            "  type r{i};\n  type a{i} is access r{i};\n  \
+                             type v{i} is array (0 to 1) of a{i};\n  \
+                             type r{i} is record\n    nxt : a{i};\n    arr : v{i};\n    \
+                             s : integer;\n  end record;\n"
+                        )
+                    })
+                    .collect();
+                let name = format!("h{}.s", link.repeat(n));
+                let source = format!(
+                    "package p is\nend package;\npackage body p is\n{types}  \
+                     procedure q is\n    \
+                     impure function h return a1 is begin return null; end function;\n    \
+                     impure function h return a2 is begin return null; end function;\n    \
+                     variable c : integer;\n  begin\n    c := {name};\n  end procedure;\n\
+                     end package body;\n"
+                );
+                let s = session(&[("p.vhd", "work", &source)]);
+                let report = s.types(false, &[]);
+                let codes: Vec<&str> = report.diagnostics.iter().map(|(_, d)| d.code).collect();
+                assert_eq!(codes, ["DT0305"], "{kind}");
+                let steps = s.take_steps();
+                assert!(steps["typing disputed family"] >= n);
+                steps.values().sum()
+            });
+        });
+    }
+}
+
+/// An attribute name whose prefix is illegal is typed and reported once, on
+/// a small stack, however many attributes follow (LRM 16.2.4).
+#[test]
+fn nested_attributes_of_an_illegal_prefix_are_reported_once() {
+    on_a_small_stack(|| {
+        assert_linear_in_links("illegal prefixes", |n| {
+            let source = format!(
+                "entity e is end entity;\narchitecture a of e is\n  constant k : bit := '0';\n  \
+                 signal b : boolean;\nbegin\n  b <= k{}'event;\nend architecture;\n",
+                "'delayed(1 ns)".repeat(n)
+            );
+            let s = session(&[("e.vhd", "work", &source)]);
+            let report = s.types(false, &[]);
+            let codes: Vec<&str> = report.diagnostics.iter().map(|(_, d)| d.code).collect();
+            assert_eq!(codes, ["DT0330"]);
+            s.take_steps().values().sum()
+        });
+    });
+}
+
 /// A chain of names in an illegal expression is typed and reported once, on
 /// a small stack.
 #[test]

@@ -93,11 +93,14 @@ impl Ev<'_> {
 
     /// The part the name `e` of a whole signal, port or alias denotes.
     fn signal_root(&mut self, e: ExprId) -> Result<Option<SignalPlace>, Stop> {
-        let Some(via) = self.fact(e).map(|t| t.via.clone()) else {
+        let via = self.fact(e).map(|t| t.via.clone());
+        // The prefix of an attribute whose value does not depend on that of
+        // the prefix is not typed.
+        if via.is_none() && self.visited(e) {
             return Ok(None);
-        };
+        }
         match (self.expr(e), via) {
-            (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {
+            (Expr::Name(_) | Expr::Selected { .. }, Some(Via::Value) | None) => {
                 let Some(key) = self.decl_of(e) else {
                     return Ok(None);
                 };
@@ -123,7 +126,7 @@ impl Ev<'_> {
             // The signal an external name denotes, viewed with the name's
             // subtype (LRM 8.7), whose scalars match the object's from the
             // left.
-            (Expr::External { subtype, .. }, _) => {
+            (Expr::External { subtype, .. }, Some(_)) => {
                 let Some(b) = self.external_bind(e) else {
                     return Ok(None);
                 };

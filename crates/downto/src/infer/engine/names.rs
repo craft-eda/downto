@@ -1,8 +1,8 @@
 //! Long chains of names. The prefix of an indexed name, a slice, a selected
 //! name, a call or an attribute name is a name itself (LRM 8.1), so
 //! `c(1 to 6)(1 to 6)...`, `p.nxt.all.nxt...` and `s'delayed'delayed...` are
-//! trees as deep as they have links, written without parentheses. As [`super::chain`] does for operators, the passes of
-//! typing walk the prefixes of such a tree with a stack of their own, so
+//! trees as deep as they have links, written without parentheses. As
+//! [`super::chain`] does for operators, the passes of typing walk the prefixes of such a tree with a stack of their own, so
 //! that a chain of any length is typed with the stack of one link, in work
 //! linear in its links:
 //!
@@ -54,8 +54,11 @@ pub(super) enum Rest {
     Attribute {
         a: ExprId,
         args: Rc<[Assoc]>,
-        info: Info,
+        info: Box<Info>,
     },
+    /// The attribute name `a`, with the expressions after it, of a prefix
+    /// that has no interpretation and is reported itself.
+    IllegalPrefix { a: ExprId, args: Rc<[Assoc]> },
 }
 
 /// How typing a name goes on.
@@ -71,7 +74,7 @@ pub(super) enum Step {
 
 impl Engine<'_> {
     /// Whether `e` is a link: a name whose prefix is typed with it.
-    fn link(&self, e: ExprId) -> bool {
+    pub(super) fn link(&self, e: ExprId) -> bool {
         match self.src.expr(e) {
             Expr::Apply { .. } | Expr::Selected { all: true, .. } | Expr::Attribute { .. } => true,
             Expr::Selected {
@@ -81,16 +84,16 @@ impl Engine<'_> {
         }
     }
 
-    /// The prefix of the predefined attribute name `a`, unless it denotes a
-    /// subtype, whose attributes nest by a rule and with a limit of their
-    /// own ([`Engine::subtype_attribute`]).
+    /// The prefix of the attribute name `a`, unless it denotes a subtype,
+    /// whose attributes nest by a rule and with a limit of their own
+    /// ([`Engine::subtype_attribute`]).
     fn attribute_prefix(&self, a: ExprId) -> Option<ExprId> {
         let Expr::Attribute { prefix, .. } = self.src.expr(a) else {
             return None;
         };
         let subtype = matches!(self.src.expr(*prefix), Expr::Attribute { designator: Some(d), .. }
             if matches!(d.as_str(), "base" | "subtype" | "element"));
-        (!subtype && matches!(self.res.get(&a), Some(Res::PredefinedAttribute))).then_some(*prefix)
+        (!subtype).then_some(*prefix)
     }
 
     /// The prefix the interpretations of link `e` depend on, when it is a
@@ -110,6 +113,10 @@ impl Engine<'_> {
             {
                 let p = self.attribute_prefix(*prefix)?;
                 (p, method(p))
+            }
+            // Most often the name of what is called or indexed.
+            Expr::Apply { prefix, .. } if matches!(self.src.expr(*prefix), Expr::Name(_)) => {
+                return None;
             }
             Expr::Apply { prefix, .. } => (*prefix, method(*prefix)),
             Expr::Selected { prefix, .. } if self.link(e) => (*prefix, false),
@@ -270,8 +277,7 @@ impl Engine<'_> {
     }
 
     /// Type the indexed name, slice, call, conversion, selected name or
-    /// attribute name `e`
-    /// in a context requiring `want`, inside a complete context: each link
+    /// attribute name `e` in a context requiring `want`, inside a complete context: each link
     /// of a chain as [`Engine::check`] types it, with a stack of the links
     /// that wait for their prefixes.
     pub(super) fn link_check(&mut self, e: ExprId, want: &Want) -> Option<Ty> {
@@ -386,6 +392,10 @@ impl Engine<'_> {
                 None
             }
             Rest::Attribute { a, args, info } => self.close_attribute(e, a, &args, &info, want),
+            Rest::IllegalPrefix { a, args } => {
+                self.attr_error(e, a, &args, None);
+                None
+            }
             Rest::Index {
                 args,
                 indices,
@@ -460,15 +470,25 @@ impl Engine<'_> {
         if self.protected(&p) {
             return unknown(Rest::Unknown(Deferral::Protected));
         }
-        let found = self.elements(&p, &name);
+        let mut found = self.elements(&p, &name);
+        if let [(_, t)] = found.as_slice()
+            && self.fits(t, want)
+        {
+            let (record, t) = found.swap_remove(0);
+            return Step::Prefix {
+                prefix,
+                want: Want::Ty(record),
+                rest: Box::new(Rest::Element(name, t)),
+            };
+        }
         if found.is_empty() {
             return unknown(Rest::NoElement(p, name));
         }
-        let mut fitting = found.clone();
-        fitting.retain(|(_, t)| self.fits(t, want));
+        let (fitting, others): (Vec<_>, Vec<_>) =
+            found.into_iter().partition(|(_, t)| self.fits(t, want));
         if fitting.is_empty() {
             let mut s = Set::default();
-            for (_, t) in &found {
+            for (_, t) in &others {
                 self.add(&mut s, t);
             }
             return unknown(Rest::ElementMismatch(s));
@@ -519,21 +539,44 @@ impl Engine<'_> {
         }
     }
 
+    /// Type an attribute name, `a`, with the expressions after it, whose
+    /// prefix is no link, and which so needs no second half.
+    #[inline(never)]
+    pub(super) fn short_attribute(
+        &mut self,
+        e: ExprId,
+        a: ExprId,
+        args: &[Assoc],
+        want: &Want,
+    ) -> Option<Ty> {
+        let info = self.info(a, args);
+        self.attr_check(e, a, args, &info, want)
+    }
+
     /// The first half of an attribute name, `a`, with the expressions after
     /// it: a prefix that is a value is typed as one.
+    #[inline(never)]
     fn open_attribute(&mut self, e: ExprId, a: ExprId, args: &[Assoc], want: &Want) -> Step {
+        let prefix = match self.src.expr(a) {
+            Expr::Attribute { prefix, .. } if self.link(*prefix) => *prefix,
+            _ => return Step::Done(self.short_attribute(e, a, args, want)),
+        };
         let info = self.info(a, args);
-        match (info.typed_prefix(), self.src.expr(a)) {
-            (Some(t), Expr::Attribute { prefix, .. }) => Step::Prefix {
-                prefix: *prefix,
-                want: Want::Ty(t),
-                rest: Box::new(Rest::Attribute {
-                    a,
-                    args: args.into(),
-                    info,
-                }),
-            },
-            _ => Step::Done(self.attr_check(e, a, args, &info, want)),
+        let (want, rest) = match info.typed_prefix() {
+            Some(t) => {
+                let (args, info) = (args.into(), Box::new(info));
+                (Want::Ty(t), Rest::Attribute { a, args, info })
+            }
+            None if info.illegal_prefix() => {
+                let args = args.into();
+                (Want::Unknown, Rest::IllegalPrefix { a, args })
+            }
+            _ => return Step::Done(self.attr_check(e, a, args, &info, want)),
+        };
+        Step::Prefix {
+            prefix,
+            want,
+            rest: Box::new(rest),
         }
     }
 

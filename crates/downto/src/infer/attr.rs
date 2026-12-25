@@ -56,6 +56,9 @@ enum Prefix {
     Named,
     /// A prefix whose type is not known here.
     Unknown,
+    /// A name, call or attribute name that no interpretation fits, which is
+    /// reported where it is typed.
+    Illegal,
     /// A prefix that typing left at one of its limits: a chain of attribute
     /// prefixes nested deeper than it follows, or an expression that is, or
     /// that exceeds the budget of candidate checks.
@@ -95,6 +98,8 @@ pub(super) enum Yields {
     /// A prefix that typing left at a limit: deferred as `depth` or
     /// `budget`.
     Limit(Deferral),
+    /// An attribute name whose prefix is illegal and reported itself.
+    IllegalPrefix,
     /// An illegal attribute name, with the message; None when an earlier
     /// stage reported it.
     Error(Option<String>),
@@ -129,9 +134,14 @@ impl Info {
     /// with, when it is one itself.
     pub(super) fn typed_prefix(&self) -> Option<Ty> {
         match self.yields {
-            Yields::Value(_) if !self.convert => self.prefix_value.clone(),
+            Yields::Value(_) => self.prefix_value.clone(),
             _ => None,
         }
+    }
+
+    /// Whether the prefix is illegal and has the report.
+    pub(super) fn illegal_prefix(&self) -> bool {
+        matches!(self.yields, Yields::IllegalPrefix)
     }
 }
 
@@ -284,10 +294,17 @@ impl Engine<'_> {
                 Meaning::Callees { .. } | Meaning::Field => {}
             }
         }
+        // A range is neither a type nor an object.
+        if self.attribute_value(p) && self.is_range(p) {
+            return Prefix::Error(
+                "the prefix of an attribute cannot be a range (LRM 8.6, 16.2)".into(),
+            );
+        }
         let s: Set = self.cands(p);
         match s.single() {
             Some(t) if !self.unknown(&t) => Prefix::Value(t),
             _ if s.is_empty() && named => Prefix::Named,
+            _ if s.is_empty() => Prefix::Illegal,
             // Unknown because typing met a limit in it: so is the attribute.
             _ if s.any
                 && let Some(d @ (Deferral::Depth | Deferral::Budget)) = self.opaque(p) =>
@@ -314,6 +331,7 @@ impl Engine<'_> {
         self.prefix_depth -= 1;
         match (d.as_str(), inner) {
             (_, Prefix::Unknown) => Prefix::Unknown,
+            (_, Prefix::Illegal) => Prefix::Illegal,
             (_, Prefix::Limit(d)) => Prefix::Limit(d),
             (_, Prefix::Error(m)) => Prefix::Error(m),
             ("base", Prefix::Type { ty, .. }) => {
@@ -441,7 +459,10 @@ impl Engine<'_> {
                             Meaning::Object(_) | Meaning::Field => prefix,
                             _ => return Signal::Unknown,
                         },
-                        Expr::Attribute { .. } => return Signal::Unknown,
+                        Expr::Attribute { .. } => {
+                            p = prefix;
+                            break;
+                        }
                         _ => prefix,
                     }
                 }
@@ -484,8 +505,12 @@ impl Engine<'_> {
                 designator: Some(d),
                 ..
             } => match d.as_str() {
-                "delayed" | "stable" | "quiet" | "transaction" => Signal::Yes(None),
-                _ => Signal::Unknown,
+                "delayed" | "stable" | "quiet" | "transaction"
+                    if matches!(self.res.get(&p), Some(Res::PredefinedAttribute)) =>
+                {
+                    Signal::Yes(None)
+                }
+                _ => Signal::No("the value of an attribute"),
             },
             Expr::External { class, .. } => match class {
                 ExternalClass::Signal => Signal::Yes(None),
@@ -636,6 +661,7 @@ impl Engine<'_> {
         let p = self.prefix_of(prefix);
         let t = match &p {
             Prefix::Unknown => return defer,
+            Prefix::Illegal => return Info::of(Yields::IllegalPrefix),
             Prefix::Limit(d) => return Info::of(Yields::Limit(*d)),
             Prefix::Error(m) => return Info::error(m.clone()),
             Prefix::Type { ty, .. } | Prefix::Value(ty) => Some(ty.clone()),
@@ -1250,7 +1276,10 @@ impl Engine<'_> {
             Yields::Value(t) | Yields::Range(Some(t)) if self.unknown(&t) => {
                 Some(Deferral::Generic)
             }
-            Yields::Value(_) | Yields::Range(Some(_)) | Yields::Error(_) => None,
+            Yields::Value(_)
+            | Yields::Range(Some(_))
+            | Yields::Error(_)
+            | Yields::IllegalPrefix => None,
             Yields::Subtype(Some(t)) if self.unknown(&t) => Some(Deferral::Generic),
             Yields::Subtype(Some(_)) => None,
             Yields::Range(None) | Yields::Subtype(None) | Yields::Defer => {
@@ -1275,7 +1304,7 @@ impl Engine<'_> {
         match self.info(a, args).yields {
             Yields::Value(t) => self.of(&t),
             // An illegal attribute name fits nothing and taints its parent.
-            Yields::Error(_) | Yields::Subtype(_) => Set::default(),
+            Yields::Error(_) | Yields::IllegalPrefix | Yields::Subtype(_) => Set::default(),
             Yields::Range(_) | Yields::Defer | Yields::Limit(_) => Set {
                 any: true,
                 ..Set::default()
@@ -1363,11 +1392,19 @@ impl Engine<'_> {
                     "attribute 'base is allowed only as the prefix of another attribute".into(),
                 ),
                 Prefix::Error(m) => Some(m),
+                Prefix::Illegal => {
+                    self.check(prefix, &Want::Unknown);
+                    None
+                }
                 Prefix::Unknown | Prefix::Limit(_) => None,
                 _ => Some("the prefix of 'base must be a type or subtype".into()),
             },
             "subtype" | "element" => match self.subtype_attribute(mark, prefix, &d) {
                 Prefix::Error(m) => Some(m),
+                Prefix::Illegal => {
+                    self.check(prefix, &Want::Unknown);
+                    None
+                }
                 _ => None,
             },
             _ => None,
@@ -1379,7 +1416,13 @@ impl Engine<'_> {
 
     /// Report an illegal attribute name at `a` and type its value prefix
     /// and arguments without a required type, for their own errors.
-    fn attr_error(&mut self, e: ExprId, a: ExprId, args: &[Assoc], message: Option<String>) {
+    pub(super) fn attr_error(
+        &mut self,
+        e: ExprId,
+        a: ExprId,
+        args: &[Assoc],
+        message: Option<String>,
+    ) {
         match message {
             Some(m) => self.issue(code::ATTRIBUTE, a, m),
             None => self.set_fact(a, Fact::Error),
@@ -1471,7 +1514,19 @@ impl Engine<'_> {
                 self.attr_error(e, a, args, m);
                 None
             }
+            Yields::IllegalPrefix => {
+                self.illegal_prefix(e, a, args);
+                None
+            }
         }
+    }
+
+    /// Type the attribute name `a` of an illegal prefix, which reports it.
+    fn illegal_prefix(&mut self, e: ExprId, a: ExprId, args: &[Assoc]) {
+        if let Expr::Attribute { prefix, .. } = *self.src.expr(a) {
+            self.check(prefix, &Want::Unknown);
+        }
+        self.attr_error(e, a, args, None);
     }
 
     /// Type a range attribute; its type, when known.
@@ -1497,6 +1552,10 @@ impl Engine<'_> {
             }
             Yields::Error(m) => {
                 self.attr_error(e, a, args, m);
+                None
+            }
+            Yields::IllegalPrefix => {
+                self.illegal_prefix(e, a, args);
                 None
             }
             Yields::Limit(d) => {

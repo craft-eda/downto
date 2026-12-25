@@ -208,14 +208,12 @@ pub fn process_shape_query(
                 an.all_rule(&st.kind, &mut all);
             }
         }
-        // The names in the order of the text: expressions are numbered as
-        // they are written.
-        all[from..].sort_by_key(|l| l.expr);
+        in_order(&mut all[from..]);
         db.note_steps("process shape", an.body.stmts.len());
     }
     let sensitivity = match &body.sensitivity {
         None => Sens::None,
-        Some(Sensitivity::All) => Sens::All(dedup(all)),
+        Some(Sensitivity::All) => Sens::All(dedup(all.into_iter().map(|n| n.1).collect())),
         Some(Sensitivity::List(list)) => {
             let mut an = Analyser::new(db, project, Arena::Body(id));
             Sens::List(dedup(list.iter().filter_map(|e| an.lsp(*e)).collect()))
@@ -228,6 +226,17 @@ pub fn process_shape_query(
         drivers: dedup(drivers),
         body: Some(id),
     })
+}
+
+/// A name of a signal that a rule adds to a set: the expression at its root,
+/// and its longest static prefix.
+type Found = (ExprId, Lsp);
+
+/// Put names in the order of the text, each where it begins. Expressions are
+/// numbered as they are written, operands before what applies to them, so
+/// the first of a name is the one at its root.
+fn in_order(names: &mut [Found]) {
+    names.sort_by_key(|n| n.0);
 }
 
 fn dedup(v: Vec<Lsp>) -> Vec<Lsp> {
@@ -457,10 +466,11 @@ impl<'a> Analyser<'a> {
     /// discrete range only. A selected name, and an attribute name that
     /// denotes an implicit signal, give nothing else, whatever expressions
     /// their prefixes hold. The rule has no form for a name of another
-    /// object or of the result of a function call: the expressions in it are
-    /// primaries of the expression like any other, and the rule is applied to
-    /// each.
-    fn rule(&mut self, e: ExprId, out: &mut Vec<Lsp>) {
+    /// object or of the result of a function call, nor for an external name
+    /// or the expression after an attribute that denotes no signal. Beyond
+    /// the text, the set takes what the rule gives for each expression in
+    /// such a name, and the signal of an external name (decision 0061).
+    fn rule(&mut self, e: ExprId, out: &mut Vec<Found>) {
         let mut stack = vec![e];
         // The expressions the rule goes on with, in the order of the text.
         let mut next: Vec<ExprId> = Vec::new();
@@ -490,11 +500,11 @@ impl<'a> Analyser<'a> {
 
     /// [`Self::rule`] for the name or call `e`: what it adds to the set, and
     /// in `next` the expressions the rule is applied to in turn.
-    fn name_rule(&mut self, e: ExprId, next: &mut Vec<ExprId>, out: &mut Vec<Lsp>) {
+    fn name_rule(&mut self, e: ExprId, next: &mut Vec<ExprId>, out: &mut Vec<Found>) {
         let chain = self.chain(e);
         if chain.root == Root::Signal {
             let l = self.static_prefix(&chain);
-            out.push(l);
+            out.push((chain.end(), l));
         }
         let links = match (chain.root, self.via(e)) {
             (Root::Other, _) | (_, Some(Via::Index)) => chain.links.as_slice(),
@@ -526,7 +536,7 @@ impl<'a> Analyser<'a> {
 
     /// The rule applied to the index expressions and discrete ranges of a
     /// target, and of aggregate targets' names (LRM 11.3).
-    fn target_rule(&mut self, e: ExprId, out: &mut Vec<Lsp>) {
+    fn target_rule(&mut self, e: ExprId, out: &mut Vec<Found>) {
         let mut stack = vec![e];
         while let Some(e) = stack.pop() {
             match self.expr(e).clone() {
@@ -546,7 +556,7 @@ impl<'a> Analyser<'a> {
         }
     }
 
-    fn waveform_rule(&mut self, w: &Waveform, out: &mut Vec<Lsp>) {
+    fn waveform_rule(&mut self, w: &Waveform, out: &mut Vec<Found>) {
         if let Waveform::Elements(els) = w {
             // A time expression after a value is left out (11.6 e).
             for (v, _) in els {
@@ -555,7 +565,7 @@ impl<'a> Analyser<'a> {
         }
     }
 
-    fn choices_rule(&mut self, choices: &[Choice], out: &mut Vec<Lsp>) {
+    fn choices_rule(&mut self, choices: &[Choice], out: &mut Vec<Found>) {
         for c in choices {
             if let Choice::Expr(x) = c {
                 self.rule(*x, out);
@@ -563,7 +573,7 @@ impl<'a> Analyser<'a> {
         }
     }
 
-    fn waveforms_rule(&mut self, value: &Waveforms, out: &mut Vec<Lsp>) {
+    fn waveforms_rule(&mut self, value: &Waveforms, out: &mut Vec<Found>) {
         match value {
             Waveforms::Simple(w) => self.waveform_rule(w, out),
             Waveforms::Conditional(list) => {
@@ -588,7 +598,7 @@ impl<'a> Analyser<'a> {
         }
     }
 
-    fn values_rule(&mut self, value: &hir::Values, out: &mut Vec<Lsp>) {
+    fn values_rule(&mut self, value: &hir::Values, out: &mut Vec<Found>) {
         match value {
             hir::Values::Simple(v) => self.rule(*v, out),
             hir::Values::Conditional(list) => {
@@ -616,7 +626,7 @@ impl<'a> Analyser<'a> {
     /// The set the rules of LRM 11.3 construct from one statement of a
     /// process whose sensitivity list is `all`; statements nested in it are
     /// visited on their own.
-    fn all_rule(&mut self, kind: &StmtKind, out: &mut Vec<Lsp>) {
+    fn all_rule(&mut self, kind: &StmtKind, out: &mut Vec<Found>) {
         match kind {
             StmtKind::Assert {
                 condition,
@@ -863,11 +873,12 @@ impl<'a> Analyser<'a> {
             }
             _ => "process",
         };
+        in_order(&mut names);
         Shape {
             word,
             postponed,
             sensitivity: Sens::Implicit {
-                names: dedup(names),
+                names: dedup(names.into_iter().map(|n| n.1).collect()),
                 guard,
             },
             drivers: dedup(drivers),

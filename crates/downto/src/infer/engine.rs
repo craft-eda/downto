@@ -233,6 +233,11 @@ pub(super) enum Interp {
 }
 
 impl Interp {
+    /// Whether it is a call of a declared subprogram.
+    fn declared(&self) -> bool {
+        matches!(self, Self::Call(c, _) if matches!(c.ov, Overload::Decl(_)))
+    }
+
     fn result(&self) -> Option<Ty> {
         match self {
             Self::Call(c, _) => c.result.clone(),
@@ -301,6 +306,17 @@ struct Ranked {
     count: u8,
 }
 
+/// What the rule of the disputed family finds of an expression.
+#[derive(Debug, Clone, Copy, Default)]
+struct Family {
+    /// Whether it is in the family.
+    disputed: bool,
+    /// Whether it is or contains a numeric literal.
+    literal: bool,
+    /// How many expressions had interpretations when this was found.
+    known: usize,
+}
+
 /// Why no unique interpretation was chosen.
 enum Fail {
     /// No interpretation at all.
@@ -359,6 +375,7 @@ pub(super) struct Engine<'a> {
     sums: HashMap<(ExprId, Ty), Option<Sum>>,
     /// The conversions two sets of one expression have in common.
     met: chain::Met,
+    families: HashMap<ExprId, Family>,
     /// Each selected name of a protected method with the object it is
     /// selected from and the protected type of that object.
     pub prot_prefixes: HashMap<ExprId, (ExprId, Ty)>,
@@ -429,6 +446,7 @@ impl<'a> Engine<'a> {
             opaques: HashMap::new(),
             sums: HashMap::new(),
             met: HashMap::new(),
+            families: HashMap::new(),
             prot_prefixes: HashMap::new(),
             idx_local: HashMap::new(),
             universal_bounds: HashSet::new(),
@@ -2064,6 +2082,7 @@ impl<'a> Engine<'a> {
     }
 
     /// The types among `types` that `x` has an interpretation of.
+    #[inline]
     fn ranked_types(&mut self, x: ExprId, types: &[Ty]) -> Vec<Ranked> {
         let mut ranked = Vec::new();
         for (index, t) in types.iter().enumerate() {
@@ -2255,16 +2274,13 @@ impl<'a> Engine<'a> {
                 _ => Err(Fail::None),
             };
         }
-        let declared: Vec<bool> = list
-            .iter()
-            .map(|i| matches!(i, Interp::Call(c, _) if matches!(c.ov, Overload::Decl(_))))
-            .collect();
-        self.legal(e, &ranked, &declared, want)
+        self.legal(e, &ranked, want, |k| list[k].declared())
     }
 
     /// Choose the type of `e` among `types`, each of which the context
     /// `want` of the name `e` is the prefix of admits, by the interpretations
     /// of `e` as a value of each.
+    #[inline(never)]
     fn select_type(&mut self, e: ExprId, types: &[Ty], want: &Want) -> Result<usize, Fail> {
         let ranked = self.ranked_types(e, types);
         if ranked.is_empty() {
@@ -2272,18 +2288,19 @@ impl<'a> Engine<'a> {
             return Err(Fail::None);
         }
         // Interpretations of one name or call: of declared subprograms.
-        self.legal(e, &ranked, &vec![true; types.len()], want)
+        self.legal(e, &ranked, want, |_| true)
     }
 
     /// The one legal interpretation of `ranked`, whose conversions are those
     /// every interpretation applies; `declared` tells which are calls of
     /// declared subprograms.
+    #[inline]
     fn legal(
         &mut self,
         e: ExprId,
         ranked: &[Ranked],
-        declared: &[bool],
         want: &Want,
+        declared: impl Fn(usize) -> bool,
     ) -> Result<usize, Fail> {
         let least = self.total(ranked).map_or(0, |s| conv_len(&s.conv));
         let legal: Vec<&Ranked> = ranked
@@ -2305,7 +2322,7 @@ impl<'a> Engine<'a> {
         // A case selector has no type to convert to: the tools choose among
         // its interpretations differently whatever they convert.
         let settled = *want != Want::Any
-            && matches!(legal.as_slice(), [r] if r.count == 1 && !declared[r.index]);
+            && matches!(legal.as_slice(), [r] if r.count == 1 && !declared(r.index));
         if ranked.len() > 1 && !settled && self.family(e) {
             return Err(Fail::Disputed);
         }
@@ -2322,49 +2339,78 @@ impl<'a> Engine<'a> {
     /// Whether `e` is in the disputed family: it applies a declared binary
     /// operator to an operand that is or contains a numeric literal, or it
     /// has an attribute value of a universal type.
+    ///
+    /// The links of a long name ask it of each of their prefixes, so what is
+    /// found of an expression is kept with it.
+    #[cold]
+    #[inline(never)]
     fn family(&mut self, e: ExprId) -> bool {
-        let mut stack = vec![e];
-        while let Some(x) = stack.pop() {
-            let node = self.expr(x);
-            if self.attribute_value(x) {
-                let s = self.cands(x);
-                if s.uint || s.ureal {
-                    return true;
+        // The expressions to look at, each before its operands.
+        let mut order = Vec::new();
+        loop {
+            let known = self.interps.len();
+            let mut stack = vec![e];
+            order.clear();
+            while let Some(x) = stack.pop() {
+                self.db.note_steps("typing disputed family", 1);
+                if self.family_of(x).is_some() {
+                    continue;
                 }
-            }
-            if let Expr::Binary { lhs, rhs, .. } = node {
-                let declared = self.interps.get(&x).is_some_and(|i| {
-                    i.list.iter().any(
-                        |i| matches!(i, Interp::Call(c, _) if matches!(c.ov, Overload::Decl(_))),
-                    )
-                });
-                if declared && (self.has_literal(lhs) || self.has_literal(rhs)) {
-                    return true;
+                if self.attribute_value(x) {
+                    self.cands(x);
                 }
+                order.push(x);
+                children(self.src.expr(x), &mut stack);
             }
-            children(&node, &mut stack);
+            if self.interps.len() == known {
+                break;
+            }
         }
-        false
+        let known = self.interps.len();
+        let mut operands = Vec::new();
+        for x in order.into_iter().rev() {
+            let mut f = Family {
+                known,
+                ..Family::default()
+            };
+            children(self.src.expr(x), &mut operands);
+            for o in operands.drain(..).filter_map(|o| self.family_of(o)) {
+                f.disputed |= o.disputed;
+                f.literal |= o.literal;
+            }
+            match self.src.expr(x) {
+                Expr::Literal(Literal::Integer(_) | Literal::Real(_)) => f.literal = true,
+                Expr::Binary { .. } => {
+                    f.disputed |= f.literal
+                        && (self.interps.get(&x))
+                            .is_some_and(|i| i.list.iter().any(Interp::declared));
+                }
+                _ if self.attribute_value(x) => {
+                    let s = self.cands(x);
+                    f.disputed |= s.uint || s.ureal;
+                }
+                _ => {}
+            }
+            self.families.insert(x, f);
+        }
+        self.family_of(e).is_some_and(|f| f.disputed)
     }
 
-    /// Whether `e` is or contains a numeric literal.
-    fn has_literal(&self, e: ExprId) -> bool {
-        let mut stack = vec![e];
-        while let Some(x) = stack.pop() {
-            let node = self.expr(x);
-            if let Expr::Literal(Literal::Integer(_) | Literal::Real(_)) = node {
-                return true;
-            }
-            children(&node, &mut stack);
-        }
-        false
+    /// What [`Self::family`] found of `e`, unless more interpretations are
+    /// known since: those of an operator in an aggregate are found when its
+    /// elements are typed.
+    fn family_of(&self, e: ExprId) -> Option<Family> {
+        let known = self.interps.len();
+        self.families.get(&e).filter(|f| f.known == known).copied()
     }
 
     /// Whether `x` is the value of an attribute.
-    fn attribute_value(&self, x: ExprId) -> bool {
-        match self.expr(x) {
+    pub(super) fn attribute_value(&self, x: ExprId) -> bool {
+        match self.src.expr(x) {
             Expr::Attribute { .. } => true,
-            Expr::Apply { prefix, .. } => matches!(self.expr(prefix), Expr::Attribute { .. }),
+            Expr::Apply { prefix, .. } => {
+                matches!(self.src.expr(*prefix), Expr::Attribute { .. })
+            }
             _ => false,
         }
     }
@@ -2561,6 +2607,9 @@ impl<'a> Engine<'a> {
                 }
             },
             Expr::Name(_) => self.name(e, want),
+            Expr::Attribute { prefix, .. } if !self.link(prefix) => {
+                self.short_attribute(e, e, &[], want)
+            }
             Expr::Selected { .. } | Expr::Apply { .. } | Expr::Attribute { .. } => {
                 self.link_check(e, want)
             }

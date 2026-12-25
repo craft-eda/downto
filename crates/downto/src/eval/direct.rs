@@ -498,6 +498,11 @@ impl<'a> Ev<'a> {
         self.cx.src.expr(e).clone()
     }
 
+    /// Whether typing looked at `e`.
+    pub(super) fn visited(&self, e: ExprId) -> bool {
+        !matches!(self.cx.infer.fact(e), None | Some(Fact::None))
+    }
+
     pub(super) fn fact(&self, e: ExprId) -> Option<&Typed> {
         match self.cx.infer.fact(e) {
             Some(Fact::Typed(t)) => Some(t),

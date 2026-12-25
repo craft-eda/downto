@@ -6,8 +6,8 @@
 -- index expressions of the prefix of a slice or selected name are left out:
 -- slice waits on m and hi but not i, element on r but not k, and nested on
 -- n but not i, as its first index is a selected name. The rule has no form
--- for a name of another object or of the result of a call, whose expressions
--- are primaries like any other: object, call. The set of `all`
+-- for a name of another object or of the result of a call; downto applies it
+-- to the expressions in one all the same: object, call. The set of `all`
 -- is that of the same rule (11.3).
 -- RUN: downto elab --top work.e t.vhd | FileCheck %s
 -- CHECK:   indexed: assignment
