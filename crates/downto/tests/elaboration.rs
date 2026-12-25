@@ -3680,6 +3680,96 @@ fn nested_package_instances_are_elaborated_once() {
     }
 }
 
+/// Each different instance held by another is evaluated once, however many
+/// ways lead to it: each generic package here declares two instances of the
+/// one before, so 2 ** n ways lead to the first. With equal actuals there is
+/// one different instance for each package, with others about n for each
+/// (LRM 4.9, 14.4.2.9). The time limit fails a run that follows each way.
+#[test]
+fn instances_held_twice_at_each_level_are_evaluated_once() {
+    let sizes = if cfg!(debug_assertions) {
+        [20, 30]
+    } else {
+        [40, 80]
+    };
+    for n in sizes {
+        for other in [1, 2] {
+            let mut src = "package g0 is\n  generic (z : natural);\n  constant c : natural := z;\nend package;\n".to_owned();
+            for i in 1..=n {
+                let of = i - 1;
+                src.push_str(&format!(
+                    "package g{i} is\n  generic (z : natural);\n  package a is new work.g{of} generic map (z => z + 1);\n  \
+                     package b is new work.g{of} generic map (z => z + {other});\n  constant c : natural := z + 1;\nend package;\n"
+                ));
+            }
+            src.push_str(&format!(
+                "package i is new work.g{n} generic map (z => 0);\nentity top is end entity;\narchitecture a of top is\n  \
+                 constant c : natural := work.i.b.b.c;\nbegin end architecture;\n"
+            ));
+            let (send, recv) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn(move || {
+                    let s = counting(&[("t.vhd", "work", &src)]);
+                    let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+                    let runs = s.take_executions();
+                    let _ = send.send((
+                        diagnostics(&report),
+                        downto::dump::elab(&report),
+                        runs.get("instance_info").copied().unwrap_or(0),
+                    ));
+                })
+                .expect("thread");
+            let (found, text, runs) = recv
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("elaboration ends within the time limit, without a panic");
+            assert!(found.is_empty(), "{found:?}");
+            let value = 2 * other + 1;
+            assert!(
+                text.contains(&format!("  constant c : natural = {value}\n")),
+                "{text}"
+            );
+            // Two are asked for in each different one, and more by the names
+            // that lead to them.
+            let different = if other == 1 { n } else { n * (n + 3) / 2 };
+            assert!(runs <= 4 * different + 8, "{n} {other}: {runs}");
+        }
+    }
+}
+
+/// A chain of packages deep enough to evaluate ahead what the next can read,
+/// where a body that a call may run, but does not, leads back to the first:
+/// what is on that cycle is not evaluated ahead, so each unit is evaluated
+/// once (LRM 14.2).
+#[test]
+fn what_leads_back_to_an_evaluation_is_not_evaluated_ahead() {
+    let n = 20;
+    let mut src = String::new();
+    for i in 0..n {
+        let v = match i + 1 {
+            j if j == n => "work.h.g(false)".to_owned(),
+            j => format!("work.q{j}.k + 1"),
+        };
+        src.push_str(&format!(
+            "package q{i} is\n  constant k : natural := {v};\nend package;\n"
+        ));
+    }
+    src.push_str(
+        "package h is\n  function g(b : boolean) return natural;\nend package;\n\
+         package c is\n  constant k : natural := work.q0.k;\nend package;\n\
+         package body h is\n  function g(b : boolean) return natural is\n  begin\n    \
+         if b then\n      return work.c.k;\n    end if;\n    return 5;\n  end function;\n\
+         end package body;\n",
+    );
+    let s = counting(&[("t.vhd", "work", &src)]);
+    let text = downto::dump::eval(&s.eval(false), None);
+    assert!(text.contains("constant work.q0.k = 24\n"), "{text}");
+    let runs = s.take_executions();
+    let runs = runs.get("arena_values").copied().unwrap_or(0);
+    // The packages of the design and the body, and those of STANDARD.
+    assert!(runs <= n + 6, "{runs}");
+}
+
 /// Static evaluation and classification of a chain of package instances take
 /// work linear in its length, on a stack of 2 MiB: of instances declared in
 /// each other (LRM 4.9), and of instances that each read the one before, as

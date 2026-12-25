@@ -481,3 +481,172 @@ fn package_designs_do_not_depend_on_order_or_history() {
         }
     }
 }
+
+/// A name of one of the library packages of [`Cyclic`]: the package, and
+/// which of its declarations.
+type Read = (usize, &'static str);
+
+/// Library packages, each with two constants, a deferred constant and a
+/// function, some of them instances of a generic package. A declaration
+/// reads packages before its own, as a unit names only units analysed before
+/// it (LRM 13.5); a body reads any, so declarations can need themselves.
+struct Cyclic {
+    /// Whether each is an instance, and what its actual is then.
+    actuals: Vec<Option<(usize, Vec<Read>)>>,
+    /// What each declaration is the sum of.
+    sums: BTreeMap<Read, (usize, Vec<Read>)>,
+}
+
+impl Cyclic {
+    fn random(r: &mut Rng) -> Self {
+        const NAMES: [&str; 4] = ["c0", "c1", "d", "f"];
+        let n = 3 + r.below(3);
+        let sum = |r: &mut Rng, below: usize, most: usize| {
+            let mut reads = Vec::new();
+            for _ in 0..r.below(most + 1) {
+                if below > 0 {
+                    reads.push((r.below(below), NAMES[r.below(4)]));
+                }
+            }
+            (r.below(9), reads)
+        };
+        let mut out = Self {
+            actuals: Vec::new(),
+            sums: BTreeMap::new(),
+        };
+        for i in 0..n {
+            let instance = r.below(2) == 0;
+            let actual = instance.then(|| sum(r, i, 1));
+            out.actuals.push(actual);
+            for (x, below) in [("c0", i), ("c1", i), ("d", n), ("f", n)] {
+                let mut s = sum(r, below, 2);
+                // The body names its own deferred constant too early (LRM 4.8).
+                s.1.retain(|x| *x != (i, "d"));
+                if x == "c1" && r.below(2) == 0 {
+                    s.1.push((i, "c0"));
+                }
+                out.sums.insert((i, x), s);
+            }
+        }
+        out
+    }
+
+    /// The units, and the design entity last.
+    fn units(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (i, actual) in self.actuals.iter().enumerate() {
+            let text = |(k, reads): &(usize, Vec<Read>), own: bool| {
+                let mut t = k.to_string();
+                for (j, x) in reads {
+                    t.push_str(&if own && *j == i {
+                        format!(" + {x}")
+                    } else {
+                        format!(" + work.p{j}.{x}")
+                    });
+                }
+                if own && actual.is_some() {
+                    t.push_str(" + z");
+                }
+                format!("({t}) mod 1000")
+            };
+            let of = |x: &'static str| text(&self.sums[&(i, x)], true);
+            let (name, generic) = match actual {
+                Some(_) => (format!("g{i}"), "  generic (z : integer);\n"),
+                None => (format!("p{i}"), ""),
+            };
+            out.push(format!(
+                "package {name} is\n{generic}  function f return integer;\n  constant c0 : integer \
+                 := {};\n  constant c1 : integer := {};\n  constant d : integer;\nend package;\n",
+                of("c0"),
+                of("c1"),
+            ));
+            out.push(format!(
+                "package body {name} is\n  function f return integer is\n  begin\n    return {};\n  \
+                 end function;\n  constant d : integer := {};\nend package body;\n",
+                of("f"),
+                of("d"),
+            ));
+            if let Some(a) = actual {
+                out.push(format!(
+                    "package p{i} is new work.g{i} generic map (z => {});\n",
+                    text(a, false)
+                ));
+            }
+        }
+        let mut top = "entity top is end entity;\narchitecture a of top is\n".to_owned();
+        for (i, x) in self.sums.keys() {
+            top.push_str(&format!("  constant v{i}{x} : integer := work.p{i}.{x};\n"));
+        }
+        out.push(top + "begin\nend architecture;\n");
+        out
+    }
+
+    /// The value of a declaration, or None when it needs itself.
+    fn value(&self, x: Read, open: &mut Vec<Read>) -> Option<usize> {
+        if open.contains(&x) {
+            return None;
+        }
+        open.push(x);
+        let (k, reads) = &self.sums[&x];
+        let add = |k: usize, reads: &[Read], open: &mut Vec<Read>| {
+            let mut s = k;
+            for r in reads {
+                s += self.value(*r, open)?;
+            }
+            Some(s)
+        };
+        let all = add(*k, reads, open).and_then(|s| match &self.actuals[x.0] {
+            Some((k, reads)) => Some(s + add(*k, reads, open)? % 1000),
+            None => Some(s),
+        });
+        open.pop();
+        all.map(|v| v % 1000)
+    }
+}
+
+/// Library packages and instances that wait for each other through their
+/// bodies: a constant has its value or none, never another, one that needs
+/// itself has none, and where one has none a diagnostic says which read left
+/// it so, and only then (LRM 4.8, 14.2, 14.4.1). The order of the units
+/// decides nothing. `FUZZ_DESIGNS` sets the number of designs.
+#[test]
+fn packages_on_cycles_have_their_values_or_a_diagnostic() {
+    let designs = std::env::var("FUZZ_DESIGNS").ok();
+    let designs = designs.and_then(|s| s.parse().ok()).unwrap_or(150);
+    let (mut whole, mut partly) = (0, 0);
+    for seed in 1..=designs {
+        let mut r = Rng::new(seed);
+        let d = Cyclic::random(&mut r);
+        let mut files = d.units();
+        let (dump, found) = fresh(&files);
+        let mut lacking = false;
+        for x in d.sums.keys() {
+            let name = format!("  constant v{}{} : ", x.0, x.1);
+            let line = dump.lines().find_map(|l| l.strip_prefix(&name));
+            let got = line.expect("a line for each constant");
+            let want = d.value(*x, &mut Vec::new());
+            lacking |= got == "?";
+            assert!(
+                got == "?" || want.is_some_and(|v| got == format!("integer = {v}")),
+                "design {seed}: {name}{got}, not {want:?}\n{found:#?}\n{}",
+                files.concat()
+            );
+        }
+        assert_eq!(
+            lacking,
+            !found.is_empty(),
+            "design {seed}: {found:#?}\n{dump}\n{}",
+            files.concat()
+        );
+        if lacking {
+            partly += 1;
+        } else {
+            whole += 1;
+        }
+        for i in (1..files.len()).rev() {
+            files.swap(i, r.below(i + 1));
+        }
+        assert_eq!(fresh(&files).0, dump, "design {seed}, in another order");
+    }
+    assert!(whole * 5 > designs && partly * 5 > designs, "{whole} {partly}");
+}
