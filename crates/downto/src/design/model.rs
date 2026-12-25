@@ -153,8 +153,8 @@ pub struct Unit {
     pub generics: Vec<Generic>,
     /// The ports in the order of the port clause.
     pub ports: Vec<Port>,
-    /// The generic constants, the ports, then the declared objects in the
-    /// order of elaboration.
+    /// The generic constants, those of generic packages included, the ports,
+    /// then the declared objects in the order of elaboration.
     pub objects: Vec<Object>,
     /// The objects of packages and of other units that expressions name.
     pub globals: Vec<Global>,
@@ -519,7 +519,7 @@ pub enum Resolution {
     Unknown(UnknownId),
 }
 
-/// A generic of the design entity, of a block statement or of a component
+/// A generic of the design entity, of a block statement or of a package
 /// (LRM 6.5.6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Generic {
@@ -538,7 +538,23 @@ pub enum GenericKind {
     /// A generic subprogram and the subprogram it denotes.
     Subprogram(Callee),
     /// A generic package and the package instance it denotes.
-    Package(Known<DeclarationId>),
+    Package(Known<PackageActual>),
+}
+
+/// The package instance a generic package denotes (LRM 6.5.5, 14.3.3.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackageActual {
+    /// An instance of a library, or one declared in a library package.
+    Library(DeclarationId),
+    /// An instance declared in a design entity around the unit. Instances
+    /// whose generics have equal values share the unit, so it does not say
+    /// which one: its declarations are named through the generic package.
+    Local {
+        /// The uninstantiated package.
+        package: DeclarationId,
+        /// Its generics, in the order of its generic clause.
+        generics: Vec<Generic>,
+    },
 }
 
 /// The mode of a port or parameter (LRM 6.5.2).

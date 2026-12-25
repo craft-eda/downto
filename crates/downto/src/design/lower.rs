@@ -13,8 +13,8 @@ use crate::eval::value::{ArrayData, Dir};
 use crate::eval::{self, DeclVal, Kind, Num, Stop, Sub};
 use crate::hir::{DeclId, DeclKind};
 use crate::index::{UnitKind, UnitSource};
-use crate::resolve::{self, Arena, Container, DeclKey, RegionSeg, Table};
-use crate::ty::{self, DeclTy, ResolutionInd, Subtype, Ty};
+use crate::resolve::{self, Arena, Container, DeclKey, Instance, RegionSeg, Table};
+use crate::ty::{self, DeclTy, ResolutionInd, Subtype, Ty, Uninstantiated};
 use std::sync::Arc;
 
 /// What this version leaves out of every unit.
@@ -170,6 +170,13 @@ struct Holder {
     open: Option<UnknownId>,
 }
 
+/// What elaboration gives a generic.
+enum Actual<'a> {
+    Value(&'a Result<eval::Const, Stop>),
+    Package(&'a eval::PackageActual),
+    NotElaborated,
+}
+
 /// The tables of a unit while it is lowered.
 struct Build<'a> {
     db: &'a dyn Db,
@@ -178,7 +185,7 @@ struct Build<'a> {
     tree: Arc<crate::hir::ItemTree>,
     table: Arc<Table>,
     statics: Arc<eval::ArenaValues>,
-    declared: FastMap<DeclKey, DeclarationId>,
+    declared: FastMap<Container, DeclarationId>,
     declarations: Vec<Declaration>,
     interned: FastMap<Type, TypeId>,
     types: Vec<Type>,
@@ -221,36 +228,86 @@ impl Build<'_> {
     }
 
     fn generic(&mut self, key: &DeclKey, g: &elab::Generic) -> R<Generic> {
+        let d = self.declaration_of(key)?;
+        let kind = self.tree.decl(d).kind.clone();
+        let actual = match g {
+            elab::Generic::Value(v) => Actual::Value(v),
+            elab::Generic::Package(p) => Actual::Package(p),
+            elab::Generic::Other => Actual::NotElaborated,
+            // Only an instantiation gives a generic type an actual.
+            elab::Generic::Type { .. } => {
+                return broken(format!(
+                    "generic type {} of the root has an actual",
+                    key.name
+                ));
+            }
+        };
+        self.generic_as(key, &kind, actual)
+    }
+
+    /// The generic `key`, declared as `kind`, with its actual.
+    fn generic_as(&mut self, key: &DeclKey, kind: &DeclKind, actual: Actual<'_>) -> R<Generic> {
         let span = self.span(key);
         let name = &key.name;
-        let kind = match g {
-            elab::Generic::Value(v) => GenericKind::Constant(self.constant(key, v, span)?),
-            // The request gives the root no actual for any other generic.
-            elab::Generic::Type { .. } | elab::Generic::Other => {
-                let d = self.declaration_of(key)?;
-                let (class, make): (_, fn(UnknownId) -> GenericKind) = match self.tree.decl(d).kind
-                {
-                    DeclKind::InterfaceType => ("type", |u| GenericKind::Type(Known::Unknown(u))),
-                    DeclKind::InterfacePackage { .. } => {
-                        ("package", |u| GenericKind::Package(Known::Unknown(u)))
-                    }
-                    DeclKind::InterfaceSubprogram { .. } => ("subprogram", |u| {
-                        GenericKind::Subprogram(Callee::Unknown(u))
-                    }),
-                    _ => return broken(format!("{name} is no generic")),
-                };
-                make(self.unknown(
-                    Gap::Unsupported("is not elaborated"),
-                    format!("what generic {class} {name} denotes"),
-                    span,
-                ))
+        let mut missing = |class| {
+            let what = format!("what generic {class} {name} denotes");
+            self.unknown(Gap::Unsupported("is not elaborated"), what, span)
+        };
+        let kind = match (kind, actual) {
+            (_, Actual::Value(v)) => GenericKind::Constant(self.constant(key, v, span)?),
+            (_, Actual::Package(p)) => GenericKind::Package(Known::Known(self.package(key, p)?)),
+            (DeclKind::InterfaceType, _) => GenericKind::Type(Known::Unknown(missing("type"))),
+            (DeclKind::InterfacePackage { .. }, _) => {
+                GenericKind::Package(Known::Unknown(missing("package")))
             }
+            (DeclKind::InterfaceSubprogram { .. }, _) => {
+                GenericKind::Subprogram(Callee::Unknown(missing("subprogram")))
+            }
+            _ => return broken(format!("generic {name} has no value")),
         };
         Ok(Generic {
             name: name.clone(),
             kind,
             span,
         })
+    }
+
+    /// The package instance the generic package `key` denotes.
+    fn package(&mut self, key: &DeclKey, actual: &eval::PackageActual) -> R<PackageActual> {
+        let p = match actual {
+            eval::PackageActual::Named(c) => {
+                return Ok(PackageActual::Library(self.container(c)?));
+            }
+            eval::PackageActual::Elaborated(p) => p,
+        };
+        let site = Container::Decl(key.clone());
+        let types = ty::instance_types(self.db, self.project, site.clone());
+        let Some(of @ Uninstantiated::Package(package)) = &types.of else {
+            return broken(format!("generic package {} is of no package", key.name));
+        };
+        let Some(shape) = ty::shape(self.db, self.project, &site, of) else {
+            return broken(format!(
+                "the package of generic {} is not declared",
+                key.name
+            ));
+        };
+        let package = self.container(package)?;
+        let instance = Arc::new(Instance::new(site, shape.inst.depth));
+        let mut generics = Vec::with_capacity(types.formals.len());
+        for f in &types.formals {
+            let seen = DeclKey {
+                instance: Some(instance.clone()),
+                ..f.key.clone()
+            };
+            let nested = p.generic_package(&f.key);
+            let actual = match (p.generic(self.db, &f.key), &nested) {
+                (Some(DeclVal::Constant(v)), _) => Actual::Value(v),
+                (_, Some(p)) => Actual::Package(p),
+                _ => Actual::NotElaborated,
+            };
+            generics.push(self.generic_as(&seen, &f.kind, actual)?);
+        }
+        Ok(PackageActual::Local { package, generics })
     }
 
     fn constant(
@@ -292,8 +349,12 @@ impl Build<'_> {
                 // An open index range is as unknown as the value that would
                 // give it.
                 holder.open = Some(value);
-                let d = self.declaration_of(key)?;
-                let ty = match (&indication, self.statics.decls.get(d.0 as usize).cloned()) {
+                // The entity's own generics keep their static subtype.
+                let fixed = self
+                    .table
+                    .find(key)
+                    .and_then(|d| self.statics.decls.get(d.0 as usize).cloned());
+                let ty = match (&indication, fixed) {
                     (Some(d), Some(DeclVal::Object(Ok(s)))) => self.subtype(&s, d, &mut holder)?,
                     _ => Known::Unknown(value),
                 };
@@ -379,6 +440,13 @@ impl Build<'_> {
     /// The entry of the evaluated subtype `s` that `d` indicates, after
     /// those it is made of.
     fn subtype(&mut self, s: &Sub, d: &Subtype, holder: &mut Holder) -> R<Known<TypeId>> {
+        if let Ty::Decl(k) = &d.base
+            && matches!(ty::decl_kind(self.db, k), Some(DeclKind::InterfaceType))
+        {
+            let what = format!("the subtype of {}", holder.what);
+            let gap = Gap::Unsupported("is of a generic type, which is not elaborated");
+            return Ok(Known::Unknown(self.unknown(gap, what, holder.span)));
+        }
         let kind = match s {
             Sub::Scalar(s) => {
                 let mark = d.mark.as_ref().filter(|_| d.constraint.is_none());
@@ -577,15 +645,26 @@ impl Build<'_> {
 
     /// The entry of a declaration outside the unit's own tables.
     fn declaration(&mut self, k: &DeclKey) -> R<DeclarationId> {
-        if let Some(&id) = self.declared.get(k) {
+        self.container(&Container::Decl(k.clone()))
+    }
+
+    /// The entry of a design unit or of a declaration.
+    fn container(&mut self, c: &Container) -> R<DeclarationId> {
+        if let Some(&id) = self.declared.get(c) {
             return Ok(id);
         }
-        let (library, path) = self.path(k)?;
-        let uninstantiated = match k.instance {
-            Some(_) => Some(self.declaration(&k.uninstantiated())?),
-            None => None,
+        let ((library, path), uninstantiated, place) = match c {
+            Container::Unit(u) => (self.unit_path(*u)?, None, Place::Unit(*u)),
+            Container::Decl(k) => {
+                let uninstantiated = match k.instance {
+                    Some(_) => Some(self.declaration(&k.uninstantiated())?),
+                    None => None,
+                };
+                (self.path(k)?, uninstantiated, Place::Decl(k.clone()))
+            }
         };
-        let span = self.span(k);
+        self.places.push(place);
+        let span = SpanId((self.places.len() - 1) as u32);
         let id = DeclarationId(self.declarations.len() as u32);
         self.declarations.push(Declaration {
             library,
@@ -593,7 +672,7 @@ impl Build<'_> {
             uninstantiated,
             span,
         });
-        self.declared.insert(k.clone(), id);
+        self.declared.insert(c.clone(), id);
         Ok(id)
     }
 

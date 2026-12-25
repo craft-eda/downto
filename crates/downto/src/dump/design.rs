@@ -3,8 +3,8 @@
 use crate::design::{
     ArrayValue, BaseType, Bounds, Callee, Declaration, DeclarationId, Design, DesignReport,
     DesignUnit, Direction, DynamicRange, Elements, ExprId, FORMAT, GenericKind, IndexRange, Init,
-    Known, Mode, ObjectId, ObjectKind, Range, Real, Resolution, Segment, SourceSpan, Type, TypeId,
-    TypeKind, UnknownId, VERSION, Value,
+    Known, Mode, ObjectId, ObjectKind, PackageActual, Range, Real, Resolution, Segment, SourceSpan,
+    Type, TypeId, TypeKind, UnknownId, VERSION, Value,
 };
 use std::fmt::Write as _;
 
@@ -120,19 +120,13 @@ impl Text<'_> {
             );
         }
         for g in &u.generics {
-            let _ = write!(out, "  generic {} : ", g.name);
-            let _ = match &g.kind {
-                GenericKind::Constant(o) => write!(out, "{}", self.constant(*o)),
-                GenericKind::Type(ty) => write!(out, "type is {}", type_ref(ty)),
-                GenericKind::Subprogram(c) => write!(out, "subprogram is {}", callee(c)),
-                GenericKind::Package(Known::Known(p)) => {
-                    write!(out, "package is {}", self.name(*p))
-                }
-                GenericKind::Package(Known::Unknown(x)) => {
-                    write!(out, "package is {}", unknown(*x))
-                }
-            };
-            let _ = writeln!(out, " at {}", place(g.span));
+            let _ = writeln!(
+                out,
+                "  generic {} : {} at {}",
+                g.name,
+                self.generic(&g.kind),
+                place(g.span)
+            );
         }
         for p in &u.ports {
             let o = &u.objects[p.object.index()];
@@ -160,6 +154,30 @@ impl Text<'_> {
 
     fn name(&self, d: DeclarationId) -> String {
         declared(&self.unit.unit.declarations[d.index()])
+    }
+
+    /// What a generic is and denotes.
+    fn generic(&self, kind: &GenericKind) -> String {
+        match kind {
+            GenericKind::Constant(o) => self.constant(*o),
+            GenericKind::Type(ty) => format!("type is {}", type_ref(ty)),
+            GenericKind::Subprogram(c) => format!("subprogram is {}", callee(c)),
+            GenericKind::Package(Known::Unknown(x)) => format!("package is {}", unknown(*x)),
+            GenericKind::Package(Known::Known(PackageActual::Library(p))) => {
+                format!("package is {}", self.name(*p))
+            }
+            GenericKind::Package(Known::Known(PackageActual::Local { package, generics })) => {
+                let list: Vec<String> = generics
+                    .iter()
+                    .map(|g| format!("{} : {}", g.name, self.generic(&g.kind)))
+                    .collect();
+                format!(
+                    "package is new {} ({})",
+                    self.name(*package),
+                    list.join("; ")
+                )
+            }
+        }
     }
 
     /// The subtype of a constant and its value.

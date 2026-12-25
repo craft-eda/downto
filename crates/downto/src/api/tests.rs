@@ -748,3 +748,91 @@ end architecture;
     );
     assert!(found.iter().all(|d| !d.starts_with("DT0468")), "{found:?}");
 }
+
+/// A generic package of a unit denotes a library instance by its
+/// declaration, and an instance declared within a design entity by its
+/// uninstantiated package and generics (LRM 6.5.5, 14.3.3.5). The request
+/// gives the root neither, so the header is made here.
+#[test]
+fn a_generic_package_has_its_actual_in_the_design() {
+    use crate::design::{
+        GenericKind, Init, Known, PackageActual as Shown, Segment, Unit, Value, design_unit_query,
+    };
+    use crate::elab::{Generic, Header};
+    use crate::eval::PackageActual;
+    use crate::resolve::{Container, unit_id};
+    let text = "package late is constant c : integer; end package;
+package body late is constant c : integer := 6; end package body;
+package word is
+  generic (type data_t; n : integer; bad : positive := 0);
+  subtype t is bit_vector(n - 1 downto 0);
+end package;
+package w6 is new work.word generic map (data_t => bit, n => work.late.c);
+entity top is
+  generic (package w is new work.word generic map (<>));
+end entity;
+architecture rtl of top is begin end architecture;
+";
+    let mut s = Session::default();
+    s.set_file(FileId(0), "t.vhd", "work", text);
+    let req = crate::elab::ElabRequest::new("work", "top");
+    let root = crate::elab::report(&s.db, s.project, &req).unwrap().root;
+    let header = root.unwrap().header;
+    assert_eq!(header.generics[0].1, Generic::Other);
+    let file = header.entity.file;
+    let site = crate::index::file_units(&s.db, file)
+        .units()
+        .iter()
+        .map(|u| crate::index::UnitSource { file, ast: u.ast })
+        .find(|u| unit_id(&s.db, *u).is_some_and(|i| i.primary.as_str() == "w6"))
+        .map(Container::Unit)
+        .unwrap();
+    let unit = |actual| {
+        let mut generics = header.generics.to_vec();
+        generics[0].1 = Generic::Package(actual);
+        let header = Header {
+            generics: generics.into(),
+            ..header.clone()
+        };
+        let lowered = design_unit_query(&s.db, s.project, header, Vec::new().into());
+        lowered.unwrap().unit.clone()
+    };
+    let path = |unit: &Unit, d: crate::design::DeclarationId| -> Vec<String> {
+        let path = &unit.declarations[d.index()].path;
+        path.iter()
+            .map(|s| match s {
+                Segment::Name { name, .. } => name.to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    };
+
+    let library = unit(PackageActual::Named(site.clone()));
+    let GenericKind::Package(Known::Known(Shown::Library(d))) = &library.generics[0].kind else {
+        panic!("{:?}", library.generics);
+    };
+    assert_eq!(path(&library, *d), ["w6"]);
+
+    // The instance waits for a deferred constant, so elaboration gives it
+    // its values as it does for an instance of a block.
+    let instance = crate::eval::library_instance_query(&s.db, s.project, site).unwrap();
+    let local = unit(PackageActual::Elaborated(instance));
+    let GenericKind::Package(Known::Known(Shown::Local { package, generics })) =
+        &local.generics[0].kind
+    else {
+        panic!("{:?}", local.generics);
+    };
+    assert_eq!(path(&local, *package), ["word"]);
+    let [data, n, bad] = generics.as_slice() else {
+        panic!("{generics:?}");
+    };
+    // What a generic type denotes is not elaborated yet, and says so.
+    assert!(matches!(data.kind, GenericKind::Type(Known::Unknown(_))));
+    let init = |g: &crate::design::Generic| match g.kind {
+        GenericKind::Constant(o) => local.objects[o.index()].init.clone(),
+        _ => None,
+    };
+    let six = Init::Value(Known::Known(Value::Integer(6)));
+    assert_eq!(init(n), Some(six));
+    assert!(matches!(init(bad), Some(Init::Value(Known::Unknown(_)))));
+}

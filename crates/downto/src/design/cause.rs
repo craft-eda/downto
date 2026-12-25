@@ -143,9 +143,11 @@ impl Search<'_> {
             None => {}
         }
         let plain = key.uninstantiated();
-        if let Some((Arena::Unit(u), d)) =
+        // The query gives a constant that is not deferred itself.
+        if let Some((arena, d)) =
             crate::eval::deferred_full_query(self.db, self.project, plain.clone())
-            && let Some(full) = table_of(self.db, Arena::Unit(u)).key(d)
+            && let Some(full) = table_of(self.db, arena).key(d)
+            && *full != plain
         {
             self.declaration(full, None);
         }

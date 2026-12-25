@@ -16,6 +16,7 @@ Decision:
 - `downto design` prints the model as text and as canonical JSON, for tests and for consumers that link nothing. Both begin with `downto-design 1`. Any change of the format, an added member or variant included, raises the version; the arrival of a part that was listed as pending, in its specified form, does not. The JSON is derived from the types by one rule, and a unit built by hand with every variant fixes the form of the parts nothing emits yet.
 - The model covers the whole stage from the start (DS-1 to DS-14), and each unit lists the parts this version does not emit. What is not known is an explicit entry with the diagnostic that explains it, DT0600 where no error does.
 - A declaration is an entry of a table, identified by library and path through the package instances around it. An expanded name as text would need rules for overloads and for regions without a label, and the name of the uninstantiated package would merge the types of its instances, against LRM 4.9 and 6.2.
+- The actual of a generic package is a library instance by its declaration, or the uninstantiated package with the values of its generics. The header elaboration makes holds the same two forms ([0055](0055-packages-in-the-hierarchy.md)). To name the instance of the enclosing design entity would keep units apart that are elaborated alike.
 - Where a value can be fixed or depend on the run of the design, the model has both forms: initial values, index ranges and bounds. The first draft had the static form alone and could not describe the body of a subprogram.
 - Operators, functions and procedures are called in one form, whose callee is a subprogram of the design or an operation by its identity.
 - A constant keeps its identity: a composite one is named where it is read and has its value once, a scalar one is replaced by its value.
@@ -29,7 +30,7 @@ Decision:
 
 Consequences:
 
-- Open until the slice that emits them: how a generic subprogram or package of a unit refers to the callee and instance of its actual in the unit around it (D2); variables of a protected type, whose own variables no table holds yet, and shared ones of a package among them (D4); and whether the waveform of a guarded assignment needs a form of its own (D3).
+- Open until the slice that emits them: how a unit refers to the actual of a generic subprogram, which can be a subprogram of the unit around it, and where the subtypes of a unit get the declarations of an actual type from, which the header of a unit does not hold (D2); variables of a protected type, whose own variables no table holds yet, and shared ones of a package among them (D4); and whether the waveform of a guarded assignment needs a form of its own (D3).
 - The number that tells overloaded declarations apart counts them in the order of the source, so a declaration added before another of its name changes the identity of the later one. The identity holds within one state of the sources, not across edits.
 - The public types are a contract. A change to them needs a decision record and a version, and the consumer's pinned revision moves in a pull request of its own.
 - A fault or an endless run of the front end is one of the consumer's process. Cancellation and the limits of the stage (DS-14, slice D6) are needed before the consumer runs it in process on designs it does not control.

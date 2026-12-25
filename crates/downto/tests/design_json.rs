@@ -290,7 +290,15 @@ fn objects_and_values_have_a_json_form() {
             GenericKind::Constant(ObjectId(0)),
             GenericKind::Type(known(TypeId(0))),
             GenericKind::Subprogram(Callee::Subprogram(SubprogramId(0))),
-            GenericKind::Package(known(DeclarationId(0))),
+            GenericKind::Package(known(PackageActual::Library(DeclarationId(0)))),
+            GenericKind::Package(known(PackageActual::Local {
+                package: DeclarationId(1),
+                generics: vec![Generic {
+                    name: name("n"),
+                    kind: GenericKind::Constant(ObjectId(2)),
+                    span: AT,
+                }],
+            })),
         ]
         .map(|kind| Generic {
             name: name("g"),
@@ -302,7 +310,8 @@ fn objects_and_values_have_a_json_form() {
         {"name":"g","kind":{"constant":0},"span":[0,1,2]}
         {"name":"g","kind":{"type":0},"span":[0,1,2]}
         {"name":"g","kind":{"subprogram":{"subprogram":0}},"span":[0,1,2]}
-        {"name":"g","kind":{"package":0},"span":[0,1,2]}
+        {"name":"g","kind":{"package":{"library":0}},"span":[0,1,2]}
+        {"name":"g","kind":{"package":{"local":{"package":1,"generics":[{"name":"n","kind":{"constant":2},"span":[0,1,2]}]}}},"span":[0,1,2]}
         "#
     );
     table!(

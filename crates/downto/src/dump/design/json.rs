@@ -473,6 +473,7 @@ enums! {
     IndexRange { Open; Static, Dynamic, Unknown; }
     Resolution { Unresolved; Function, Elements, Fields, Unknown; }
     GenericKind {; Constant, Type, Subprogram, Package; }
+    PackageActual {; Library; Local { package, generics } }
     Mode { In, Out, Inout, Buffer, Linkage;; }
     Init {; Value, Expr; }
     ObjectKind {
