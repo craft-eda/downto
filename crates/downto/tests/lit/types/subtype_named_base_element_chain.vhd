@@ -8,7 +8,7 @@
 -- RUN: downto types t.vhd | FileCheck %s
 -- CHECK: subtype work.p.x2 : work.p.la'base
 -- CHECK-NEXT: subtype work.p.y2 : std.standard.bit_vector
--- CHECK-NEXT: subtype work.p.z2 : work.p.x2(0 to 1) (base work.p.la)
+-- CHECK-NEXT: subtype work.p.z2 : work.p.x2(0 to 1) (base work.p.la'base)
 -- CHECK-NEXT: subtype work.p.xc : work.p.c8'base
 -- CHECK-NEXT: subtype work.p.q2 : work.p.la(0 to 1)
 -- CHECK-NEXT: subtype work.p.v2 : std.standard.bit_vector

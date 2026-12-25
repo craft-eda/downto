@@ -146,7 +146,7 @@ impl Items {
     }
 }
 
-fn items_of(cu: &ConfUnit, region: RegionId) -> Items {
+fn items_of(db: &dyn Db, project: Project, cu: &ConfUnit, region: RegionId) -> Items {
     let mut out = Items::default();
     for r in cu.tree.children(region) {
         match &cu.tree.region(r).owner {
@@ -176,10 +176,7 @@ fn items_of(cu: &ConfUnit, region: RegionId) -> Items {
             Owner::ComponentConfiguration { instances, .. } => {
                 let (component, binding) = match cu.data.regions.get(r.0 as usize) {
                     Some(RegionData::ComponentConfiguration { component, binding }) => {
-                        let k = match cu.res.get(component) {
-                            Some(Res::Def(Def::Decl(k))) => Some(k.clone()),
-                            _ => None,
-                        };
+                        let k = super::block::component_of(db, project, &cu.res, *component);
                         (k, binding.clone())
                     }
                     _ => (None, None),
@@ -400,7 +397,7 @@ impl<'a> Elab<'a> {
             return i.clone();
         }
         let cu = self.conf_unit(c.unit);
-        let items = Rc::new(items_of(&cu, c.region));
+        let items = Rc::new(items_of(self.db, self.project, &cu, c.region));
         self.conf_items.insert(c, items.clone());
         items
     }

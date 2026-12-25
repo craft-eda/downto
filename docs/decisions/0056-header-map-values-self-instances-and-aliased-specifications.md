@@ -23,6 +23,5 @@ Consequences:
 
 - An edit that adds, removes or renames a constant without a value changes the summary of its unit, and what reads that summary runs again; other edits of declarations do not.
 - All five are errors in both modes, so the strict mode table does not change.
-- A generic map in the header of a subprogram is still resolved in the region around the subprogram, and an attribute specification through an alias of a type or subprogram declared elsewhere is still accepted; both are left open.
-- Two packages whose bodies instantiate each other are not reported.
+- A generic map in the header of a subprogram, an attribute specification through an alias of a type or subprogram declared elsewhere, and packages whose bodies instantiate each other are decided by [0057](0057-component-aliases-self-instances-and-header-map-choices.md).
 - Revert path: the change alters no stored data, so reverting the commit restores the earlier behaviour.

@@ -9,7 +9,7 @@
 //! architecture. Elaboration takes the default entity from here too.
 use super::data::{exprs, items, name_path};
 use super::scope::Frame;
-use super::visible::{decl_kind, imported_query, resolve_path, text_name_query};
+use super::visible::{component_of, decl_kind, imported_query, resolve_path, text_name_query};
 use super::{Arena, DeclKey, Def, Pos};
 use crate::db::{Db, Project};
 use crate::hir::{DeclData, DeclKind, EntityAspect, EntryKind, Instances, ItemTree, RegionId};
@@ -180,17 +180,8 @@ pub(super) fn configuration_entity(
         return None;
     };
     let path = name_path(&ex, *component)?;
-    let comp = match resolve_path(db, project, Frame::new(arena, parent, Pos::END), &path)? {
-        Def::Decl(k)
-            if matches!(
-                decl_kind(db, &Def::Decl(k.clone())),
-                Some(DeclKind::Component)
-            ) =>
-        {
-            k
-        }
-        _ => return None,
-    };
+    let def = resolve_path(db, project, Frame::new(arena, parent, Pos::END), &path)?;
+    let comp = component_of(db, project, &def)?;
     let first = match instances {
         Instances::List(labels) => labels.iter().flatten().next().cloned(),
         _ => None,
@@ -221,7 +212,8 @@ pub(super) fn configuration_entity(
         };
         let same = name_path(&bex, *sc)
             .and_then(|p| resolve_path(db, project, at, &p))
-            .is_some_and(|def| def == Def::Decl(comp.clone()));
+            .and_then(|def| component_of(db, project, &def))
+            .is_some_and(|k| k == comp);
         let applies = match (spec, &first) {
             (Instances::List(labels), Some(l)) => labels.iter().flatten().any(|x| x == l),
             (Instances::All, _) => true,
