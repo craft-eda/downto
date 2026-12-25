@@ -20,6 +20,7 @@
 //! actuals of one instance reclassifies the declarations of that instance
 //! only.
 use super::{DeclStatic, Elements, Open, Shape, Stat, Static};
+use crate::base::FastSet;
 use crate::db::{Db, Project};
 use crate::hir::{Actual as HirActual, DeclData, DeclKind, ObjectClass};
 use crate::resolve::{Container, DeclKey, Def, Res};
@@ -72,7 +73,82 @@ pub(super) fn instance_static(
     project: Project,
     site: Container,
 ) -> Arc<InstanceStatic> {
+    if NESTING.with(|n| n.get()) >= DEEP && !is_done(db, &site) {
+        prepare(db, project, &site);
+    }
     instance_static_query(db, project, site)
+}
+
+/// How many classifications of instances deep the next one is prepared
+/// first.
+const DEEP: u32 = 8;
+
+type Done = (u64, Option<salsa::Revision>, FastSet<Container>);
+
+thread_local! {
+    /// The classifications of instances under way on this thread.
+    static NESTING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The instances classified, or walked by a preparation, on this thread
+    /// for one database and revision.
+    static DONE: std::cell::RefCell<Done> = std::cell::RefCell::new((0, None, FastSet::default()));
+}
+
+/// Counts a classification as under way until dropped.
+struct Nested;
+
+impl Nested {
+    fn enter() -> Self {
+        NESTING.with(|n| n.set(n.get() + 1));
+        Nested
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        NESTING.with(|n| n.set(n.get() - 1));
+    }
+}
+
+fn is_done(db: &dyn Db, site: &Container) -> bool {
+    let (at, rev) = super::done_tag(db);
+    DONE.with(|d| {
+        let d = d.borrow();
+        (d.0, d.1) == (at, rev) && d.2.contains(site)
+    })
+}
+
+fn mark_done(db: &dyn Db, site: &Container) {
+    let (at, rev) = super::done_tag(db);
+    DONE.with(|d| {
+        let mut d = d.borrow_mut();
+        if (d.0, d.1) != (at, rev) {
+            *d = (at, rev, FastSet::default());
+        }
+        d.2.insert(site.clone());
+    });
+}
+
+/// Classify the generics of the instances the generic map of `site` reads,
+/// deepest first and with a stack of its own, so that a chain of instances,
+/// each with an actual declared in the next, does not nest.
+fn prepare(db: &dyn Db, project: Project, site: &Container) {
+    let mut seen: FastSet<Container> = std::iter::once(site.clone()).collect();
+    let mut todo = vec![(site.clone(), false)];
+    while let Some((c, walked)) = todo.pop() {
+        if walked {
+            if c != *site {
+                mark_done(db, &c);
+                let _ = instance_static_query(db, project, c);
+            }
+            continue;
+        }
+        todo.push((c.clone(), true));
+        for x in crate::eval::instances_read(db, project, &c) {
+            if !is_done(db, &x) && seen.insert(x.clone()) {
+                todo.push((x, false));
+            }
+        }
+    }
 }
 
 #[salsa::tracked(returns(clone), cycle_result = instance_static_cycle)]
@@ -82,7 +158,10 @@ pub(crate) fn instance_static_query(
     site: Container,
 ) -> Arc<InstanceStatic> {
     db.note_execution("instance_static");
-    Arc::new(classify_generics(db, project, &site).unwrap_or_default())
+    let _nested = Nested::enter();
+    let out = Arc::new(classify_generics(db, project, &site).unwrap_or_default());
+    mark_done(db, &site);
+    out
 }
 
 fn instance_static_cycle(

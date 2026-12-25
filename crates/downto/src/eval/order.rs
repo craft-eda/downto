@@ -37,6 +37,8 @@ pub(super) enum Step {
     Info(Container),
     /// The declarations of an instance in an arena of its package.
     Values(Container, Arena),
+    /// What an instance and those declared in it leave to elaboration.
+    Left(Container),
 }
 
 /// How many evaluations deep the next one is prepared first.
@@ -138,16 +140,29 @@ fn reads(db: &dyn Db, project: Project, step: &Step) -> Vec<Step> {
         Step::Values(c, a) => {
             r.values(c, *a);
         }
+        Step::Left(c) => r.left(c),
     }
     let mut once = FastSet::default();
     r.out.retain(|x| {
         let arena = match x {
             Step::Arena(a) | Step::Values(_, a) => Some(*a),
-            Step::Info(_) => None,
+            Step::Info(_) | Step::Left(_) => None,
         };
         x != step && once.insert(x.clone()) && arena.is_none_or(|a| !bundled(db, a))
     });
     r.out
+}
+
+/// The instances whose generics those of the instance `site` are computed
+/// from: those its generic map reads, and those it is seen through.
+pub(crate) fn instances_read(db: &dyn Db, project: Project, site: &Container) -> Vec<Container> {
+    reads(db, project, &Step::Info(site.clone()))
+        .into_iter()
+        .filter_map(|s| match s {
+            Step::Info(c) | Step::Values(c, _) => Some(c),
+            Step::Arena(_) | Step::Left(_) => None,
+        })
+        .collect()
 }
 
 struct Reads<'a> {
@@ -272,6 +287,18 @@ impl Reads<'_> {
             }
         }
         self.trees(arena, roots, Some(c), false)
+    }
+
+    /// The declarations of the instance `c`, and the same of those declared
+    /// in it.
+    fn left(&mut self, c: &Container) {
+        let Some(shape) = self.shape(c) else { return };
+        for a in std::iter::once(shape.spec).chain(shape.body) {
+            self.out.push(Step::Values(c.clone(), a));
+        }
+        for (_, x) in super::instance::instances_in(self.db, self.project, &shape) {
+            self.out.push(Step::Left(x));
+        }
     }
 
     /// The names in the expressions `roots` of `arena`, seen through the
@@ -565,6 +592,9 @@ fn prepare(db: &dyn Db, project: Project, root: Step) {
                     }
                     Step::Values(c, a) => {
                         let _ = super::instance_values_query(db, project, c, a);
+                    }
+                    Step::Left(c) => {
+                        let _ = super::instance_left_query(db, project, c);
                     }
                 }
             }

@@ -59,7 +59,8 @@ pub(crate) use instance::{
     instance_issues, instance_values_query, leads_to_query, same_ty,
 };
 pub(crate) use instances::{library_instance_query, library_instances_query};
-pub(crate) use packages::PackageActual;
+pub(crate) use order::instances_read;
+pub(crate) use packages::{PackageActual, instance_left_query};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
 use crate::db::{Db, Project, SourceFile};
@@ -321,20 +322,8 @@ fn of_generic_packages(
     arena: Arena,
     issues: Vec<Issue>,
 ) -> Vec<Issue> {
-    let warn = |i: Issue| match i.severity {
-        Severity::Error => Issue {
-            severity: Severity::Warning,
-            message: format!(
-                "{}; each instance of the generic package that declares this has this error (LRM \
-                 14.4.2.9)",
-                i.message
-            ),
-            ..i
-        },
-        _ => i,
-    };
     if matches!(arena, Arena::Unit(u) if packages::generic_unit(db, project, u)) {
-        return issues.into_iter().map(warn).collect();
+        return issues.into_iter().map(unless_instantiated).collect();
     }
     let nested = instance::InNested::of(db, project, arena);
     let mut ev = Ev::lazy(db, project, arena);
@@ -351,8 +340,30 @@ fn of_generic_packages(
     for i in (0..n).filter(|&i| nested.has(i)) {
         let _ = ev.own_decl(DeclId(i as u32));
     }
-    out.extend(std::mem::take(&mut ev.issues).into_iter().map(warn));
+    out.extend(
+        std::mem::take(&mut ev.issues)
+            .into_iter()
+            .map(unless_instantiated),
+    );
     out
+}
+
+/// `issue`, met in a declaration of a generic package, where that package is
+/// declared: only the elaboration of an instance elaborates the declaration
+/// (LRM 14.4.2.9), and the instance reports the error.
+fn unless_instantiated(issue: Issue) -> Issue {
+    match issue.severity {
+        Severity::Error => Issue {
+            severity: Severity::Warning,
+            message: format!(
+                "{}; each instance of the generic package that declares this has this error (LRM \
+                 14.4.2.9)",
+                issue.message
+            ),
+            ..issue
+        },
+        _ => issue,
+    }
 }
 
 /// The value of the declaration `d` of an arena by itself, for an evaluation

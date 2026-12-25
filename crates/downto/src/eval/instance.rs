@@ -39,7 +39,7 @@
 use super::direct::{Cx, Ev, Own, Slot};
 use super::order::{self, Step};
 use super::{ArenaValues, Const, DeclVal, Issue, Loc, Stop, Why, arena_values, needs_instance};
-use crate::base::FastMap;
+use crate::base::{FastMap, FastSet};
 use crate::db::{Db, Project};
 use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, SubprogramForm};
 use crate::resolve::{Arena, Container, DeclKey, Def, Instance, RegionSeg, Res, table_query};
@@ -1752,15 +1752,93 @@ impl Ev<'_> {
 /// The failures of the instantiations written in `arena`, reported there:
 /// those of an actual at the actual, and those of a default or of a
 /// declaration of the instance at the name of the uninstantiated unit, with
-/// a note where evaluation stopped.
+/// a note where evaluation stopped. The elaboration of a package instance
+/// elaborates the instances its package declares too (LRM 14.4.2.9), so
+/// their failures are among those of the declaration. An instance declared in
+/// a generic package is not elaborated until that package is instantiated: its
+/// failures are warnings where it is written.
 pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Vec<Issue> {
     let mut sites = Vec::new();
     if let Arena::Unit(u) = arena
         && crate::resolve::unit_id(db, u)
             .is_some_and(|i| i.kind == crate::index::UnitKind::PackageInstance)
     {
-        sites.push(Container::Unit(u));
+        sites.push((Container::Unit(u), false));
     }
+    let declared = instance_declarations(db, arena);
+    if !declared.is_empty() {
+        let generic =
+            matches!(arena, Arena::Unit(u) if super::packages::generic_unit(db, project, u));
+        let nested = InNested::of(db, project, arena);
+        sites.extend(declared.into_iter().map(|(i, k)| {
+            let waits = generic || nested.has(i);
+            (Container::Decl(k), waits)
+        }));
+    }
+    let mut out = Vec::new();
+    for (site, waits) in sites {
+        let info = instance_info(db, project, site.clone());
+        let mut found = info.issues.clone();
+        if let (Some(shape), Some((_, name))) = (&info.shape, info.site) {
+            let mut once = FastSet::default();
+            let mut add = |a: Arena, issue: &Issue| {
+                let issue = Issue {
+                    expr: name,
+                    related: issue.related.or(Some((a, Loc::Expr(issue.expr)))),
+                    ..issue.clone()
+                };
+                if once.insert(issue.clone()) {
+                    found.push(issue);
+                }
+            };
+            for a in std::iter::once(shape.spec).chain(shape.body) {
+                for issue in &instance_values(db, project, site.clone(), a).issues {
+                    add(a, issue);
+                }
+            }
+            if !waits && shape.subprogram.is_none() {
+                held_issues(db, project, shape, &mut add);
+            }
+        }
+        if waits {
+            found = found.into_iter().map(super::unless_instantiated).collect();
+        }
+        out.extend(found);
+    }
+    out
+}
+
+/// The package and subprogram instances declared in the package of the
+/// instance `shape` and in its body, seen through that instance, with the
+/// arena each is written in. Those of a generic package declared there belong
+/// to its instances.
+pub(super) fn instances_in(
+    db: &dyn Db,
+    project: Project,
+    shape: &Shape,
+) -> Vec<(Arena, Container)> {
+    let mut out = Vec::new();
+    for arena in std::iter::once(shape.spec).chain(shape.body) {
+        let declared = instance_declarations(db, arena);
+        if declared.is_empty() {
+            continue;
+        }
+        let nested = InNested::new(db, project, arena, shape);
+        out.extend(
+            declared
+                .into_iter()
+                .filter(|(i, k)| !nested.has(*i) && shape.inside(k))
+                .map(|(_, k)| {
+                    let instance = Some(shape.inst.clone());
+                    (arena, Container::Decl(DeclKey { instance, ..k }))
+                }),
+        );
+    }
+    out
+}
+
+/// The package and subprogram instances declared in `arena`.
+fn instance_declarations(db: &dyn Db, arena: Arena) -> Vec<(usize, DeclKey)> {
     let (unit_tree, body);
     let tree: &hir::ItemTree = match arena {
         Arena::Unit(u) => {
@@ -1773,6 +1851,7 @@ pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Ve
         }
     };
     let mut table = None;
+    let mut out = Vec::new();
     for (i, d) in tree.decls.iter().enumerate() {
         if !matches!(
             d.kind,
@@ -1789,27 +1868,35 @@ pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Ve
             table_query(db, file, ast, key)
         });
         if let Some(k) = table.key(DeclId(i as u32)) {
-            sites.push(Container::Decl(k.clone()));
-        }
-    }
-    let mut out = Vec::new();
-    for site in sites {
-        let info = instance_info(db, project, site.clone());
-        out.extend(info.issues.iter().cloned());
-        let (Some(shape), Some((_, name))) = (&info.shape, info.site) else {
-            continue;
-        };
-        for a in std::iter::once(shape.spec).chain(shape.body) {
-            for issue in instance_values(db, project, site.clone(), a).issues.iter() {
-                out.push(Issue {
-                    expr: name,
-                    related: issue.related.or(Some((a, Loc::Expr(issue.expr)))),
-                    ..issue.clone()
-                });
-            }
+            out.push((i, k.clone()));
         }
     }
     out
+}
+
+/// Give `add` the failures of the instances declared in the package of the
+/// instance `shape`, and of those declared in theirs, each seen through the
+/// instance around it, with the arena each is in. Each is evaluated after the
+/// instance around it, so a chain of them does not nest.
+fn held_issues(db: &dyn Db, project: Project, shape: &Shape, add: &mut impl FnMut(Arena, &Issue)) {
+    let mut todo = vec![shape.clone()];
+    while let Some(shape) = todo.pop() {
+        for (arena, site) in instances_in(db, project, &shape) {
+            let info = instance_info(db, project, site.clone());
+            for issue in &info.issues {
+                add(arena, issue);
+            }
+            let Some(inner) = &info.shape else { continue };
+            for a in std::iter::once(inner.spec).chain(inner.body) {
+                for issue in &instance_values(db, project, site.clone(), a).issues {
+                    add(a, issue);
+                }
+            }
+            if inner.subprogram.is_none() {
+                todo.push(inner.clone());
+            }
+        }
+    }
 }
 
 /// The declarations of the package instance `site`, declared in the arena

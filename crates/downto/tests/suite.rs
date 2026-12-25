@@ -41,6 +41,7 @@ modules!(
     lit = "lit.rs",
     lsp = "lsp.rs",
     navigation = "navigation.rs",
+    nested_packages = "nested_packages.rs",
     overload_guard = "overload_guard.rs",
     overloads = "overloads.rs",
     parser = "parser.rs",

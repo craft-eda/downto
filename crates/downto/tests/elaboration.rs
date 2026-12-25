@@ -3646,9 +3646,6 @@ fn nested_package_instances_are_elaborated_once() {
     };
     for n in sizes {
         for (library, deferred) in [(false, true), (true, true), (false, false), (true, false)] {
-            // Static evaluation of the uninstantiated packages evaluates the
-            // part of the chain each one starts (issue 223).
-            let n = if deferred { n } else { n / 4 };
             let (send, recv) = std::sync::mpsc::channel();
             std::thread::Builder::new()
                 .stack_size(128 << 20)
@@ -3683,19 +3680,124 @@ fn nested_package_instances_are_elaborated_once() {
     }
 }
 
+/// Static evaluation and classification of a chain of package instances take
+/// work linear in its length, on a stack of 2 MiB: of instances declared in
+/// each other (LRM 4.9), and of instances that each read the one before, as
+/// library units in the reverse order of the text or in one architecture. The
+/// full sizes run in the release scaling run.
+#[test]
+fn static_instance_chains_take_linear_work_on_a_small_stack() {
+    let nested = |n: usize| nested_instances(n, true, false);
+    let library = |n: usize| {
+        let mut src = String::new();
+        for i in (0..n).rev() {
+            let w = match i {
+                0 => "1".to_owned(),
+                _ => format!("work.i{}.k", i - 1),
+            };
+            src.push_str(&format!(
+                "package i{i} is new work.g generic map (w => {w});\n"
+            ));
+        }
+        format!(
+            "{src}package g is\n  generic (w : natural);\n  constant k : natural := (w + 1) mod 1000;\nend package;\nentity top is end entity;\narchitecture a of top is\n  constant c : natural := work.i{}.k;\nbegin end architecture;\n",
+            n - 1
+        )
+    };
+    let local = |n: usize| {
+        let mut src = String::new();
+        for i in 0..n {
+            let w = match i {
+                0 => "1".to_owned(),
+                _ => format!("i{}.k", i - 1),
+            };
+            src.push_str(&format!(
+                "  package i{i} is new work.g generic map (w => {w});\n"
+            ));
+        }
+        format!(
+            "package g is\n  generic (w : natural);\n  constant k : natural := (w + 1) mod 1000;\nend package;\nentity top is end entity;\narchitecture a of top is\n{src}  constant c : natural := i{}.k;\nbegin end architecture;\n",
+            n - 1
+        )
+    };
+    type Shape<'a> = (&'a str, &'a dyn Fn(usize) -> String, usize);
+    let shapes: [Shape<'_>; 3] = [
+        ("nested", &nested, 0),
+        ("library", &library, 1),
+        ("local", &local, 1),
+    ];
+    let sizes = if cfg!(debug_assertions) {
+        [50, 100, 200]
+    } else {
+        [1600, 3200, 6400]
+    };
+    for (name, text, first) in shapes {
+        let work = sizes.map(|n| {
+            let src = text(n);
+            std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let s = counting(&[("t.vhd", "work", &src)]);
+                    let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+                    assert!(
+                        diagnostics(&report).is_empty(),
+                        "{:?}",
+                        diagnostics(&report)
+                    );
+                    let line = format!("  constant c : natural = {}\n", (n + first) % 1000);
+                    let text = downto::dump::elab(&report);
+                    assert!(
+                        text.contains(&line) || text.contains(&format!("= {}\n", n + first)),
+                        "{line}{text}"
+                    );
+                    assert!(s.statics().types.diagnostics.is_empty());
+                    let steps: usize = s.take_steps().values().sum();
+                    steps + s.take_executions().values().sum::<usize>()
+                })
+                .expect("thread")
+                .join()
+                .expect("values on a small stack")
+        });
+        let [a, b, c] = work;
+        assert!(c - b <= 2 * (b - a) + (b - a) / 4, "{name}: {work:?}");
+    }
+}
+
+/// The failure of an instance at the end of a chain of instances declared in
+/// each other is one error at the declaration that starts the elaboration of
+/// the chain (LRM 14.4.2.9), found in linear work on a stack of 2 MiB.
+#[test]
+fn a_fault_in_an_instance_deep_in_others_is_reported_once() {
+    let n = if cfg!(debug_assertions) { 100 } else { 3200 };
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let src =
+                nested_instances(n, true, false).replace("natural := w;", "natural := 1 / (w - w);");
+            let s = session(&[("t.vhd", "work", &src)]);
+            let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+            let found = diagnostics(&report);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("division by zero"), "{found:?}");
+        })
+        .expect("thread")
+        .join()
+        .expect("one error");
+}
+
 /// Library package instances that read each other's deferred constants are
 /// elaborated once each (LRM 4.8, 14.2), however many paths lead to one:
 /// in a chain, where each reads the one before, where each reads the two
 /// before, and in both shapes with the units in the reverse order. An
 /// instance on a cycle is elaborated a bounded number of times. The full
 /// sizes run in the release scaling run; smaller ones keep the check under
-/// debug assertions. In the reverse order static evaluation of an instance
-/// nests that of the instance its actual names, one level for each, so the
-/// check has a stack that holds them.
+/// debug assertions. The check has a stack of 2 MiB: static evaluation
+/// evaluates the instances an actual names, in whatever order they are
+/// written, without one level of it for each.
 #[test]
 fn library_instance_work_is_linear() {
     std::thread::Builder::new()
-        .stack_size(128 << 20)
+        .stack_size(2 << 20)
         .spawn(library_instance_work)
         .expect("thread")
         .join()
