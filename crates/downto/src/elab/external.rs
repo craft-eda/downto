@@ -3355,7 +3355,8 @@ impl<'a> LibraryPart<'a> {
                     .filter(|i| !statics.issues.contains(i))
                     .map(|i| ElabIssue::of(arena, i)),
             );
-            if stat == Some(&v) {
+            // An instance has the values of a generic package, not the package.
+            if stat == Some(&v) || crate::resolve::uninstantiated_unit(db, unit) {
                 continue;
             }
             // A deferred constant has no value of its own: its users read

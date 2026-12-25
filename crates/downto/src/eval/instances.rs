@@ -53,6 +53,11 @@ pub(crate) struct Instances {
     /// left an instance without a value, each with the arena of the
     /// instance, for a declaration of a part that has none for it.
     unknown: RefCell<Vec<(Arena, Issue)>>,
+    /// The one being elaborated.
+    current: RefCell<Option<Container>>,
+    /// The instances that wait for each other, while their reads of each
+    /// other are reported.
+    waiting: RefCell<FastSet<Container>>,
 }
 
 impl std::fmt::Debug for Instances {
@@ -270,7 +275,10 @@ impl Instances {
         }
         // What an instance reads of one whose values may still change may
         // change too.
-        let Some(library) = library else { return };
+        let Some(library) = library else {
+            self.report_cycles(db, project, &env, &sites, &nodes);
+            return;
+        };
         let mut open: Vec<usize> = (0..nodes.len()).filter(|&i| nodes[i].open).collect();
         let until = Until::Progress {
             at: progress(&library),
@@ -288,6 +296,76 @@ impl Instances {
         }
     }
 
+    /// Report the reads that leave declarations of instances that read each
+    /// other without a value: each is of a declaration whose elaboration
+    /// waits, in every order of the instances, for the one that reads it
+    /// (LRM 14.2, 14.4.1).
+    fn report_cycles(
+        &self,
+        db: &dyn Db,
+        project: Project,
+        env: &Rc<Env>,
+        sites: &[Container],
+        nodes: &[Node],
+    ) {
+        let reads: Vec<Vec<usize>> = nodes
+            .iter()
+            .map(|n| {
+                let mut to: Vec<usize> = n.reads.iter().copied().collect();
+                to.sort_unstable();
+                to
+            })
+            .collect();
+        for cycle in crate::resolve::components(&reads) {
+            let lacks = |&i: &usize| {
+                let entries = self.entries.borrow();
+                let found = entries.get(&sites[i]).and_then(|e| e.found.as_ref());
+                found.is_some_and(|(p, _)| p.lacks_values())
+            };
+            if cycle.len() < 2 || !cycle.iter().any(lacks) {
+                continue;
+            }
+            *self.waiting.borrow_mut() = cycle.iter().map(|&i| sites[i].clone()).collect();
+            for i in cycle {
+                let value = self.elaborate(db, project, env, &sites[i]);
+                if let (Some((_, issues)), Some(e)) =
+                    (value, self.entries.borrow_mut().get_mut(&sites[i]))
+                    && let Some(found) = &mut e.found
+                {
+                    found.1 = issues;
+                }
+            }
+            self.waiting.borrow_mut().clear();
+        }
+    }
+
+    /// Whether `site` is, or is declared in, one of the instances that wait
+    /// for each other.
+    pub(super) fn waits_with(&self, site: &Container) -> bool {
+        let waiting = self.waiting.borrow();
+        self.any_around(site, |c| waiting.contains(c))
+    }
+
+    /// Whether `site` is, or is declared in, the instance being elaborated.
+    pub(super) fn elaborates(&self, site: &Container) -> bool {
+        let current = self.current.borrow();
+        self.any_around(site, |c| current.as_ref() == Some(c))
+    }
+
+    fn any_around(&self, site: &Container, is: impl Fn(&Container) -> bool) -> bool {
+        let mut at = Some(site);
+        while let Some(c) = at {
+            if is(c) {
+                return true;
+            }
+            at = match c {
+                Container::Decl(k) => k.instance.as_ref().map(|i| &i.container),
+                Container::Unit(_) => None,
+            };
+        }
+        false
+    }
+
     /// The instance `site` elaborated with the values the others have.
     fn elaborate(&self, db: &dyn Db, project: Project, env: &Rc<Env>, site: &Container) -> Found {
         db.note_execution("library_instance");
@@ -302,7 +380,10 @@ impl Instances {
         // The declarations of the arena are reported where they are
         // elaborated; an actual that fails is reported here.
         at.inst.outside = vec![true; at.decl_count()];
-        let (p, mut issues) = at.elaborate_package(site)?;
+        let outer = self.current.replace(Some(site.clone()));
+        let found = at.elaborate_package(site);
+        self.current.replace(outer);
+        let (p, mut issues) = found?;
         issues.append(&mut at.issues);
         Some((p, issues.into()))
     }

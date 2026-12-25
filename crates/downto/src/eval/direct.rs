@@ -373,7 +373,7 @@ pub(crate) struct Ev<'a> {
     pub(super) apart: Option<crate::index::UnitSource>,
     /// The declaration last asked for, when its value was given up because
     /// it closes a cycle of library parts, until the read is reported.
-    early: Option<DeclKey>,
+    pub(super) early: Option<DeclKey>,
     /// Values of left operands of declared operators on a chain, computed
     /// before the call that reads them (`direct/chain.rs`), by arena and
     /// expression.
@@ -657,6 +657,15 @@ impl<'a> Ev<'a> {
                 super::env::NeedKind::Decl,
                 super::env::Target::Decl(key.clone()),
             ) {
+                // An instance elaborated for a declaration of the part reads
+                // one of the part that comes no earlier.
+                super::env::Access::Free
+                    if self.root_arena().unit() != u && library.unfinished(u, key) =>
+                {
+                    library.reports.set(library.reports.get() + 1);
+                    self.early = Some(key.clone());
+                    Why::Order
+                }
                 super::env::Access::Free => return v,
                 // It lacks the value the part gives.
                 super::env::Access::Need => {
@@ -694,7 +703,7 @@ impl<'a> Ev<'a> {
     /// other way round for another read of the cycle (LRM 14.2, 14.4.2.1),
     /// so the object read has no defined value (LRM 14.4.1).
     #[inline]
-    fn early_read(&mut self, e: ExprId) {
+    pub(super) fn early_read(&mut self, e: ExprId) {
         if let Some(k) = self.early.take() {
             self.early_declaration(&k, e);
         }
@@ -702,7 +711,14 @@ impl<'a> Ev<'a> {
 
     #[cold]
     fn early_declaration(&mut self, k: &DeclKey, e: ExprId) {
-        let message = if k.arena == self.root_arena() {
+        let instance = k.instance.as_ref().and_then(|i| instance_name(self.db, i));
+        let message = if let Some(instance) = instance {
+            format!(
+                "{} of the package instance {instance} is read by an evaluation that gives it its \
+                 value or waits for it, so the read has no value (LRM 14.2, 14.4.1, 14.4.2.1)",
+                k.name
+            )
+        } else if k.arena == self.root_arena() {
             format!(
                 "{} is read by the evaluation of its own declaration, so the read has no value \
                  (LRM 14.4.1, 14.4.2.1)",
@@ -3824,6 +3840,22 @@ fn library_unit(key: &DeclKey) -> Option<crate::index::UnitSource> {
             Arena::Unit(u) => Some(u),
             Arena::Body(_) => None,
         },
+    }
+}
+
+/// The name of the library package instance of which `i` is one, or in
+/// which it is declared.
+fn instance_name(db: &dyn Db, i: &crate::resolve::Instance) -> Option<Name> {
+    let mut c = &i.container;
+    while let crate::resolve::Container::Decl(k) = c {
+        match &k.instance {
+            Some(i) => c = &i.container,
+            None => return Some(k.name.clone()),
+        }
+    }
+    match c {
+        crate::resolve::Container::Unit(u) => Some(crate::resolve::unit_id(db, *u)?.primary),
+        crate::resolve::Container::Decl(_) => None,
     }
 }
 

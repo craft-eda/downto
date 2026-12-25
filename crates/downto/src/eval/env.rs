@@ -185,6 +185,12 @@ impl Library {
         )
     }
 
+    /// Whether the declaration `k` of the part `u` being elaborated is not
+    /// elaborated yet.
+    pub(crate) fn unfinished(&self, u: UnitSource, k: &DeclKey) -> bool {
+        self.current.get() == Some(u) && !self.elaborated.borrow().contains(k)
+    }
+
     /// The part to elaborate next for `need`: a body after its declaration
     /// (LRM 14.2).
     pub(crate) fn part_for(&self, need: &Need) -> UnitSource {

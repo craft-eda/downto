@@ -577,16 +577,22 @@ pub(crate) fn waits_for_deferred(
 }
 
 /// Whether static evaluation gave the declarations of `unit` no values
-/// because evaluating one of them leads back to `unit`.
+/// because evaluating one of them leads back to `unit`, or gave one of them
+/// none because it reads a library package instance on such a cycle.
 pub(crate) fn on_static_cycle(
     db: &dyn Db,
     project: Project,
     unit: crate::index::UnitSource,
 ) -> bool {
-    arena_values(db, project, Arena::Unit(unit))
-        .decls
-        .is_empty()
-        && !crate::hir::item_tree(db, unit).decls.is_empty()
+    let values = arena_values(db, project, Arena::Unit(unit));
+    let parts = |s: &Stop| *s == Stop::NotStatic(Why::Parts);
+    values.decls.is_empty() && !crate::hir::item_tree(db, unit).decls.is_empty()
+        || values.decls.iter().any(|v| match v {
+            DeclVal::Constant(Err(s)) | DeclVal::Subtype(Err(s)) | DeclVal::Object(Err(s)) => {
+                parts(s)
+            }
+            _ => false,
+        })
 }
 
 /// The full declaration of the deferred constant `key` of a package: the

@@ -21,6 +21,7 @@ use super::direct::{Cx, Ev, Own, Slot};
 use super::env::{Env, needs_elaboration, waits_for_object};
 use super::instance::{
     InNested, InstanceInfo, closed, instance_info, instance_values, instances_in, subprogram_site,
+    unknown_info,
 };
 use super::order::{self, Step};
 use super::{ArenaValues, Const, DeclVal, Loc, Stop, Why};
@@ -146,6 +147,15 @@ impl ElabPackage {
         } else {
             None
         }
+    }
+
+    /// Whether a declaration of it, or of a package that belongs to it, has no
+    /// value.
+    pub(super) fn lacks_values(&self) -> bool {
+        let of = |v: &ArenaValues| v.decls.iter().any(super::deferred);
+        of(&self.spec)
+            || self.body.as_deref().is_some_and(of)
+            || self.parts.iter().any(|(_, p)| p.lacks_values())
     }
 
     /// How many declarations it has.
@@ -637,7 +647,10 @@ impl Ev<'_> {
     ) -> Option<(Arc<ElabPackage>, Vec<super::Issue>)> {
         let (db, project) = (self.db, self.project);
         let seen = self.seen(site);
-        let info = instance_info(db, project, seen.clone());
+        let mut info = instance_info(db, project, seen.clone());
+        if info.recursive {
+            info = Arc::new(unknown_info(db, project, &seen)?);
+        }
         let shape = info.shape.clone()?;
         if !self.package_waits(&info, &seen) {
             return None;
@@ -703,6 +716,8 @@ impl Ev<'_> {
                     ))
                 }
             };
+            // A read without a name of its own is reported at the actual.
+            self.early_read(actual.unwrap_or(name));
             ev.set_own(d, v.clone());
             slot.1 = v;
         }
@@ -802,6 +817,12 @@ pub(crate) fn instance_left_query(db: &dyn Db, project: Project, site: Container
 
 fn left(db: &dyn Db, project: Project, site: &Container) -> Option<Left> {
     let info = instance_info(db, project, site.clone());
+    if info.recursive {
+        return Some(Left {
+            values: true,
+            packages: false,
+        });
+    }
     let shape = info.shape.as_ref()?;
     let values = info.values.iter().any(|(_, v)| waits(v))
         || std::iter::once(shape.spec).chain(shape.body).any(|a| {
@@ -809,12 +830,14 @@ fn left(db: &dyn Db, project: Project, site: &Container) -> Option<Left> {
             let (file, ast, key) = crate::infer::split(a);
             let table = crate::resolve::table_query(db, file, ast, key);
             let nested = InNested::new(db, project, a, shape);
-            values.decls.iter().enumerate().any(|(i, v)| {
-                waits(v)
-                    && !nested.has(i)
-                    && !matches!(v, DeclVal::Deferred(_))
-                    && table.key(DeclId(i as u32)).is_some_and(|k| shape.inside(k))
-            })
+            // None on a cycle of evaluations.
+            values.decls.is_empty()
+                || values.decls.iter().enumerate().any(|(i, v)| {
+                    waits(v)
+                        && !nested.has(i)
+                        && !matches!(v, DeclVal::Deferred(_))
+                        && table.key(DeclId(i as u32)).is_some_and(|k| shape.inside(k))
+                })
         });
     let mut out = Left {
         values,
@@ -877,7 +900,7 @@ fn instance_part(
             {
                 return Slot::Done(v.clone());
             }
-            let v = statics.decls.get(i).cloned().unwrap_or_default();
+            let v = (statics.decls.get(i).cloned()).unwrap_or(DeclVal::Deferred(Why::Parts));
             let inside = keys[i].is_some();
             // What lies outside the package is evaluated when it is read.
             // So is a declaration of a generic package declared in it.
