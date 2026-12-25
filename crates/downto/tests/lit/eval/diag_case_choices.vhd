@@ -25,7 +25,6 @@
 -- CHECK-NEXT: t.vhd:1684..1690: error[DT0440]: choice value 4 is not a value of the subtype small of the expression of this case statement (LRM 10.9)
 -- CHECK-NEXT: t.vhd:1832..1833: error[DT0438]: values -2147483648 to -1 of the type integer of this expression are given by no choice (LRM 10.9)
 -- CHECK-NEXT: t.vhd:1970..1971: error[DT0438]: values -9223372036854775808 to 2 of the type universal_integer of this expression are given by no choice (LRM 10.9)
--- CHECK-NEXT: t.vhd:2142..2143: error[DT0438]: values -2147483648 to -1 of the type integer of this expression are given by no choice (LRM 10.9)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package p is

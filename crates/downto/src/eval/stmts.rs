@@ -26,13 +26,13 @@
 use super::choices::{ChoiceValues, Selection};
 use super::direct::{Ev, Own, Slot};
 use super::ops::{self, Fault, code};
-use super::value::Value;
+use super::value::{Dir, Value};
 use super::{ArenaValues, DeclVal, GenChoice, Issue, Loc, Severity, Stop, Sub, Why, arena_values};
 use crate::base::{FastMap, FastSet};
 use crate::db::{Db, Project, SourceFile};
 use crate::hir::{
-    self, Actual, BinaryOp, Body, BodyId, BodyKey, DeclData, DeclId, DeclKind, Expr, ExprId,
-    Literal, RegionId, Scheme, StmtId, StmtKind, UnaryOp, Values, Waveform, Waveforms,
+    self, Actual, BinaryOp, Body, BodyId, BodyKey, Constraint, DeclData, DeclId, DeclKind, Expr,
+    ExprId, Literal, RegionId, Scheme, StmtId, StmtKind, UnaryOp, Values, Waveform, Waveforms,
 };
 use crate::index::{FileAstId, UnitSource};
 use crate::infer::{Classes, Via};
@@ -228,6 +228,133 @@ impl<'a> Ev<'a> {
             open.aliases.insert(key.clone(), s.clone());
         }
         s
+    }
+
+    /// The direction of the discrete range `r`, where it is written or a
+    /// declaration gives it.
+    fn range_direction(&mut self, r: ExprId, depth: u32) -> Option<Dir> {
+        if depth > ALIASES {
+            return None;
+        }
+        let (at, one) = match self.expr(r) {
+            Expr::Paren(x) => return self.range_direction(x, depth + 1),
+            Expr::Range { direction, .. } => {
+                return Some(match direction {
+                    hir::Direction::To => Dir::To,
+                    hir::Direction::Downto => Dir::Downto,
+                });
+            }
+            Expr::Subtype(ind) => match ind.constraint {
+                Some(Constraint::Range(r)) => return self.range_direction(r, depth + 1),
+                _ => (r, true),
+            },
+            Expr::Apply { prefix, args } => (prefix, args.is_empty()),
+            _ => (r, true),
+        };
+        if let Expr::Attribute {
+            prefix,
+            designator: Some(d),
+            ..
+        } = self.expr(at)
+            && matches!(d.as_str(), "range" | "reverse_range")
+        {
+            if !one {
+                return None;
+            }
+            let dir = self.index_direction(prefix, depth + 1)?;
+            return Some(match d.as_str() {
+                "range" => dir,
+                _ => dir.reversed(),
+            });
+        }
+        self.range(r).ok().map(|(r, _)| r.dir)
+    }
+
+    /// The direction of the index range of the one-dimensional array that
+    /// the name `p` denotes, where its bounds are known or its declaration
+    /// gives it.
+    fn index_direction(&mut self, mut p: ExprId, depth: u32) -> Option<Dir> {
+        if depth > ALIASES {
+            return None;
+        }
+        while let Expr::Paren(x) = self.expr(p) {
+            p = x;
+        }
+        if let Ok(Some(Sub::Array(a))) = self.object_sub(p, true)
+            && let Some(dims) = &a.bounds
+        {
+            return match dims.as_slice() {
+                [b] => Some(b.dir),
+                _ => None,
+            };
+        }
+        match (self.expr(p), self.via_ref(p)) {
+            (Expr::Apply { args, .. }, Some(Via::Slice)) => match args.as_slice() {
+                [a] => match a.actual {
+                    Actual::Expr(r) => self.range_direction(r, depth + 1),
+                    _ => None,
+                },
+                _ => None,
+            },
+            (Expr::Name(_) | Expr::Selected { .. }, Some(Via::Value)) => {
+                let k = self.name_ref(p)?.clone();
+                self.declared_direction(&k, depth + 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Ev::index_direction`] of the object, or of the objects of the
+    /// subtype, that `k` declares.
+    fn declared_direction(&mut self, k: &DeclKey, depth: u32) -> Option<Dir> {
+        if depth > ALIASES || k.instance.is_some() {
+            return None;
+        }
+        if k.arena != self.root_arena() {
+            return self
+                .in_outer(k.arena, |ev| ev.declared_direction(k, depth))
+                .flatten();
+        }
+        let d = self.root_table_find(k)?;
+        match self.decl_data(d)? {
+            DeclData::Object { subtype, .. } | DeclData::Subtype(subtype) => {
+                self.indicated_direction(subtype, depth + 1)
+            }
+            DeclData::Alias {
+                subtype, target, ..
+            } => match subtype {
+                Some(s) => self.indicated_direction(s, depth + 1),
+                None => self.index_direction(target, depth + 1),
+            },
+            DeclData::Type(hir::TypeDef::Array { indices, .. }) => match indices.as_slice() {
+                [hir::Index::Constrained(r)] => self.range_direction(*r, depth + 1),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// [`Ev::index_direction`] of the objects of the subtype indication `e`.
+    fn indicated_direction(&mut self, e: ExprId, depth: u32) -> Option<Dir> {
+        let (mark, constraint) = match self.expr(e) {
+            Expr::Subtype(ind) => (ind.mark, ind.constraint),
+            Expr::Apply { .. } => {
+                let (mark, c) = hir::applied_constraint(&|x| self.expr(x), e)?.ok()?;
+                (mark, Some(c))
+            }
+            _ => (e, None),
+        };
+        if let Some(Constraint::Array {
+            index: Some(list), ..
+        }) = constraint
+        {
+            return match list.as_slice() {
+                [r] => self.range_direction(*r, depth + 1),
+                _ => None,
+            };
+        }
+        let k = self.name_ref(mark)?.clone();
+        self.declared_direction(&k, depth + 1)
     }
 }
 
@@ -638,14 +765,22 @@ impl<'a> Walk<'a> {
     /// The alternative the value of the expression of `sel` chooses, where
     /// both it and the choices are known.
     fn chosen(&mut self, sel: &Selection, values: &ChoiceValues) -> Option<usize> {
-        if sel.matching || values.stop.is_some() {
+        if values.stop.is_some() {
             return None;
         }
         let v = self.ev.expr_in(sel.selector, None).ok()?;
+        // Over STD_ULOGIC a matching statement compares by `?=`.
+        let matching = sel.matching
+            && self
+                .ev
+                .type_of(sel.selector)
+                .is_some_and(|t| self.ev.is_ulogic_ty(&t));
         values
             .values
             .iter()
             .find(|(_, _, c)| match c {
+                GenChoice::Value(w) if matching => super::choices::matches(&v, w),
+                GenChoice::Range(r) if matching => super::choices::matches_in(&v, r),
                 GenChoice::Value(w) => ops::equal(&v, w),
                 GenChoice::Range(r) => r.contains(&v),
             })
@@ -958,12 +1093,16 @@ impl<'a> Walk<'a> {
     fn name(&mut self, body: &Body, e: ExprId, stack: &mut Vec<ExprId>) {
         let mut at = e;
         let (mut known, mut slice) = (false, false);
+        let mut slices = Vec::new();
         while self.part(at) {
             match body.expr(at) {
                 Expr::Apply { prefix, args } => {
                     for a in args {
                         if let Actual::Expr(x) = a.actual {
                             stack.push(x);
+                            if matches!(self.ev.via_ref(at), Some(Via::Slice)) {
+                                slices.push((*prefix, x));
+                            }
                             if self.fixed(x) {
                                 known = true;
                                 slice |= matches!(self.ev.via_ref(at), Some(Via::Slice));
@@ -981,9 +1120,54 @@ impl<'a> Walk<'a> {
         }
         stack.push(at);
         if known && (self.live || slice) {
-            let _ = self.ev.object_sub(e, true);
+            let whole = matches!(self.ev.object_sub(e, true), Ok(Some(_)));
             self.collect(None);
+            if whole {
+                return;
+            }
         }
+        for (prefix, r) in slices {
+            self.direction(prefix, r);
+        }
+    }
+
+    /// Check that the slice with the discrete range `r` has the direction of
+    /// the index range of `prefix`, which the declarations tell where the
+    /// bounds are not known (LRM 8.5).
+    fn direction(&mut self, prefix: ExprId, r: ExprId) {
+        if self.seen.contains(&(code::INDEX, r)) {
+            return;
+        }
+        let have = self.ev.range_direction(r, 0);
+        let want = have.and_then(|_| self.ev.index_direction(prefix, 0));
+        self.ev.issues.clear();
+        if let Some(open) = &mut self.ev.open {
+            open.against = None;
+        }
+        let (Some(have), Some(want)) = (have, want) else {
+            return;
+        };
+        if have == want {
+            return;
+        }
+        let word = |d: Dir| match d {
+            Dir::To => "ascending",
+            Dir::Downto => "descending",
+        };
+        self.ev.report(
+            Some(Loc::Expr(r)),
+            Fault::new(
+                code::INDEX,
+                format!(
+                    "this slice is {}, but the index range of its prefix is {} (LRM 8.5)",
+                    word(have),
+                    word(want)
+                ),
+            ),
+            Severity::Error,
+        );
+        self.seen.insert((code::INDEX, r));
+        self.out.append(&mut self.ev.issues);
     }
 
     /// Move the faults the evaluator met to the report: those of an

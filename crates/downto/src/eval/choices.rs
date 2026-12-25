@@ -27,8 +27,9 @@ use super::ops::{self, Fault, Matching};
 use super::subtype::{Range, Scalar, Sub};
 use super::value::{ArrayData, Value};
 use super::{DeclVal, GenChoice, Loc, Severity, Stop};
+use crate::base::strict;
 use crate::base::{FastMap, FastSet};
-use crate::hir::{Choice, DeclKind, Expr, ExprId, StmtKind, Values, Waveforms};
+use crate::hir::{Choice, DeclData, DeclKind, Expr, ExprId, StmtKind, Values, Waveforms};
 use crate::infer::{Classes, StaticClass, Via};
 use crate::ty::{self, DeclTy, Overload};
 
@@ -333,6 +334,13 @@ impl<'a> Ev<'a> {
         selector: ExprId,
         mut classes: Option<&mut Classes<'a>>,
     ) -> R<Domain> {
+        // An element or a slice of a value that is no object, as of the
+        // result of a function, is another form of expression.
+        if !self.may_have_subtype(selector)
+            && let Some(ty) = self.type_of(selector)
+        {
+            return self.type_domain(&ty, Trust::Whole, None);
+        }
         let mut e = selector;
         let named = loop {
             let via = self.fact_via(e);
@@ -453,6 +461,103 @@ impl<'a> Ev<'a> {
             (None, _) => self.type_domain(&ty, Trust::Whole, None),
             _ => self.type_domain(&ty, Trust::Type, known),
         }
+    }
+
+    /// Whether `e` is not an element or a slice of a value that is no
+    /// object.
+    fn may_have_subtype(&self, mut e: ExprId) -> bool {
+        let mut part = false;
+        loop {
+            e = match (self.expr(e), self.via_ref(e)) {
+                (Expr::Paren(x), _) => x,
+                (Expr::Selected { prefix, .. }, Some(Via::Element(_)))
+                | (Expr::Apply { prefix, .. }, Some(Via::Index | Via::Slice)) => {
+                    // What an access value designates is an object (LRM
+                    // 5.4.1, 8.1).
+                    if self
+                        .type_of(prefix)
+                        .and_then(|t| ty::type_def(self.db, self.project, &t))
+                        .is_some_and(|d| d.class() == ty::Class::Access)
+                    {
+                        return true;
+                    }
+                    part = true;
+                    prefix
+                }
+                (_, Some(Via::Overload(_))) => return !part,
+                _ => return true,
+            };
+        }
+    }
+
+    /// The values that the parameter `e` of a loop takes, where its
+    /// discrete range is locally static.
+    fn loop_values(&mut self, mut e: ExprId, classes: &mut Classes<'a>) -> Option<Scalar> {
+        while let Expr::Paren(x) = self.expr(e) {
+            e = x;
+        }
+        let k = self.name_ref(e)?;
+        if ty::decl_kind(self.db, k) != Some(DeclKind::LoopParameter) {
+            return None;
+        }
+        let d = self.root_table_find(k)?;
+        let Some(DeclData::Parameter(r)) = self.decl_data(d) else {
+            return None;
+        };
+        if classes.range(r) != StaticClass::Local {
+            return None;
+        }
+        self.discrete_range(r).ok()
+    }
+
+    /// [`Self::choice_coverage`] in a statement. The parameter of a loop has
+    /// the base type of its range (LRM 10.10), so its choices must give each
+    /// value of that (10.9). Choices that give those of a locally static
+    /// range and no other are accepted, a deviation that strict mode
+    /// reports; where they miss some of the range, those are the values
+    /// reported.
+    fn statement_coverage(
+        &mut self,
+        sel: &Selection,
+        domain: &Domain,
+        values: &ChoiceValues,
+        classes: &mut Classes<'a>,
+    ) -> R<()> {
+        let mark = self.issues.len();
+        self.choice_coverage(sel, domain, values)?;
+        if !matches!(&self.issues[mark..], [i] if i.code == code::CHOICE_MISSING) {
+            return Ok(());
+        }
+        let Some(of) = self.loop_values(sel.selector, classes) else {
+            return Ok(());
+        };
+        let base = self.issues.split_off(mark);
+        let (range, ty) = (of.range.clone(), of.ty.clone());
+        let taken = Domain::Scalar {
+            of,
+            what: "discrete range",
+            trust: Trust::Whole,
+        };
+        self.choice_coverage(sel, &taken, values)?;
+        match &self.issues[mark..] {
+            [] => {
+                let (range, ty) = (self.show_range(&range, &ty)?, self.ty_name(&ty));
+                self.choice_issue(
+                    sel.selector,
+                    strict::LOOP_PARAMETER_CHOICES,
+                    format!(
+                        "the choices give the values of the discrete range {range} of this loop parameter alone, and its type is {ty} (LRM 10.9, 10.10)"
+                    ),
+                );
+            }
+            [i] if i.code == code::CHOICE_MISSING => {}
+            // A value outside the range is one of the type.
+            _ => {
+                self.issues.truncate(mark);
+                self.issues.extend(base);
+            }
+        }
+        Ok(())
     }
 
     /// The values of the base type of `ty`.
@@ -635,6 +740,10 @@ impl<'a> Ev<'a> {
     fn domain_name(&mut self, s: &Scalar, what: &str) -> String {
         if what == "type" {
             self.ty_name(&s.ty)
+        } else if what == "discrete range"
+            && let Ok(range) = self.show_range(&s.range, &s.ty)
+        {
+            range
         } else {
             self.subtype_text(s)
         }
@@ -787,10 +896,8 @@ impl<'a> Ev<'a> {
         let mut patterns: Vec<Pattern> = Vec::new();
         for (order, (_, x, c)) in values.values.iter().enumerate() {
             let before = patterns.len();
-            let mut any = false;
             match c {
                 GenChoice::Value(Value::Int(i)) => {
-                    any = true;
                     patterns.extend(Pattern::of(std::iter::once(*i), 1, order, *x));
                 }
                 GenChoice::Value(v) => {
@@ -802,7 +909,6 @@ impl<'a> Ev<'a> {
                         faults = true;
                         continue;
                     }
-                    any = true;
                     let n = key.len();
                     patterns.extend(match key {
                         Key::Bytes(b) => Pattern::of(b.iter().map(|&i| i64::from(i)), n, order, *x),
@@ -812,8 +918,15 @@ impl<'a> Ev<'a> {
                 GenChoice::Range(r) => {
                     if let Some((a, b)) = ends(r) {
                         for i in a.max(0)..=b.min(ops::DONT_CARE) {
-                            any = true;
-                            patterns.extend(Pattern::of(std::iter::once(i), 1, order, *x));
+                            // Values that match the same ones, as '0' and
+                            // 'L', are one pattern of the choice.
+                            if let Some(p) = Pattern::of(std::iter::once(i), 1, order, *x)
+                                && !patterns[before..]
+                                    .iter()
+                                    .any(|q| q.care == p.care && q.value == p.value)
+                            {
+                                patterns.push(p);
+                            }
                         }
                     }
                 }
@@ -830,7 +943,8 @@ impl<'a> Ev<'a> {
                     }
                 }
             }
-            if any && patterns.len() == before {
+            // Nor does a null range represent one.
+            if patterns.len() == before {
                 self.choice_issue(
                     *x,
                     code::CHOICE_OUTSIDE,
@@ -1027,7 +1141,7 @@ impl<'a> Ev<'a> {
         self.issues.truncate(mark);
         let mut length = None;
         if let Ok(domain) = domain {
-            let _ = self.choice_coverage(sel, &domain, &values);
+            let _ = self.statement_coverage(sel, &domain, &values, classes);
             if let Domain::Array {
                 len: None, known, ..
             } = domain
@@ -1086,6 +1200,30 @@ fn symbol(i: i64) -> Symbol {
     } else {
         Symbol::Never
     }
+}
+
+/// Whether `?=` gives '1' for two values of STD_ULOGIC or of arrays of it
+/// (LRM 9.2.3).
+pub(super) fn matches(v: &Value, w: &Value) -> bool {
+    let one = |a: i64, b: i64| ops::match_ulogic(Matching::Eq, a, b) == 3;
+    match (v, w) {
+        (Value::Int(a), Value::Int(b)) => one(*a, *b),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len()
+                && a.data
+                    .iter()
+                    .zip(b.data.iter())
+                    .all(|(x, y)| matches!((x.int(), y.int()), (Some(x), Some(y)) if one(x, y)))
+        }
+        _ => false,
+    }
+}
+
+/// [`matches`] for some value of the discrete range `r`.
+pub(super) fn matches_in(v: &Value, r: &Range) -> bool {
+    ends(r).is_some_and(|(a, b)| {
+        (a.max(0)..=b.min(ops::DONT_CARE)).any(|i| matches(v, &Value::Int(i)))
+    })
 }
 
 /// A choice of a matching selection: the elements it cares for, and which

@@ -88,6 +88,9 @@ pub const MUTUAL_INSTANCES: &str = "DT0916";
 /// it a value, by the evaluation of a declaration that comes first in every
 /// order of the packages.
 pub const EARLY_READ: &str = "DT0917";
+/// Choices for the parameter of a loop that give the values of its locally
+/// static discrete range and not the others of its type.
+pub const LOOP_PARAMETER_CHOICES: &str = "DT0918";
 
 /// The table, one row per deviation, in code order.
 pub const TABLE: &[Deviation] = &[
@@ -198,6 +201,12 @@ pub const TABLE: &[Deviation] = &[
         name: "declaration-read-before-elaborated",
         clause: "14.2, 14.4.1, 14.4.2.1",
         default: Some(Severity::Warning),
+    },
+    Deviation {
+        code: LOOP_PARAMETER_CHOICES,
+        name: "loop-parameter-choices-of-its-range",
+        clause: "10.9, 10.10",
+        default: None,
     },
 ];
 
