@@ -443,17 +443,6 @@ impl Build<'_> {
         }
     }
 
-    /// The same where a legal expression is not lowered, for which it says
-    /// this.
-    fn not_lowered(&self, arena: Arena, x: hir::ExprId, why: Why, limit: &'static str) -> Gap {
-        Gap::Read {
-            at: vec![(arena, Loc::Expr(x))],
-            around: None,
-            stop: Stop::NotStatic(why),
-            limit: Some(limit),
-        }
-    }
-
     /// The formal ports of a component.
     fn component_ports(&mut self, c: &Component) -> R<Vec<(DeclId, DeclKey)>> {
         let key = c.key.uninstantiated();
@@ -874,7 +863,12 @@ impl Build<'_> {
                     // What it reads has no value before the design runs.
                     Stop::NotStatic(Why::Object) => {
                         let limit = "is an expression of signals, which is not lowered";
-                        self.not_lowered(arena, x, Why::Object, limit)
+                        Gap::Read {
+                            at: vec![(arena, Loc::Expr(x))],
+                            around: None,
+                            stop,
+                            limit: Some(limit),
+                        }
                     }
                     stop => self.read(arena, x, stop, around),
                 };
@@ -896,8 +890,7 @@ impl Build<'_> {
             let ev = self.replay()?.ev(arena);
             let (root, links) = ev.parts(x);
             if matches!(ev.expr_of(root), HirExpr::External { .. }) {
-                let limit = "is an external name, which is not lowered";
-                let gap = self.not_lowered(arena, root, Why::External, limit);
+                let gap = Gap::Unsupported("is an external name, which is not lowered");
                 return Ok(self.unknown_expr(gap, what.to_owned(), span));
             }
             let Some(key) = ev.denotes(root) else {

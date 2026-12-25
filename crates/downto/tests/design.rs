@@ -1158,7 +1158,11 @@ const FAULTS: &[Fault] = &[
     fault("constant z : bit_vector := @;", "\"0101\"", "nosuch(3 downto 0)"),
     fault("function f return integer @; constant z : integer := f;", "is begin return 3; end", ""),
     fault("function g return integer is begin return 3; end; function f return integer @; constant z : integer := g + f;", "is begin return 3; end", ""),
+    fault("function f return bit_vector @; constant w : bit_vector := f; constant z : integer := w'length;", "is begin return \"00\"; end", ""),
     // Beside what is not evaluated for a reason of its own.
+    fault("function f return integer @; constant own1 : integer := b8'level + f; constant z : integer := f + b8'level;", "is begin return 3; end", ""),
+    fault("alias l is v(@); constant own1 : integer := b8'level + l'length; constant z : integer := l'length;", "2 downto 1", "7 downto 1"),
+    fault("signal y : bit_vector(b8'level downto @); signal z : bit_vector(3 downto @);", "0", "v"),
     fault("signal w : bit_vector(@); attribute level of w : signal is 7; constant own1 : integer := w'level; signal z : bit_vector(w'range);", "3 downto 0", "nosuch'range"),
     fault("constant w : integer := @; attribute level of w : constant is 7; constant own1 : integer := w'level; constant z : integer := w;", "3", "nosuch'length"),
     fault("signal w : bit_vector(3 downto 0) := @; constant own1 : bit_vector := w; constant z : bit_vector := @;", "x\"3\"", "nosuch'path_name"),

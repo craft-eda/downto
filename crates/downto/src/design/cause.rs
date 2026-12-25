@@ -398,6 +398,8 @@ impl<'a> Causes<'a> {
         };
         self.enter(unit.clone());
         // A block comes after the one around it, which gives it its actuals.
+        // What was looked at before lies outside the block and cannot read
+        // what this one is not given.
         for maps in lowered
             .maps
             .iter()
@@ -405,7 +407,6 @@ impl<'a> Causes<'a> {
         {
             let given = self.formals(maps);
             unit.scope.own.borrow_mut().extend(given.own.take());
-            unit.known.take();
         }
         unit
     }
@@ -1126,10 +1127,11 @@ impl<'a> Causes<'a> {
             let mut parts = names.constructs(kind, range);
             parts.find_map(|r| {
                 self.find(file, &r, within, |d| match kind {
-                    Construct::Attribute | Construct::Name | Construct::External => true,
+                    Construct::Attribute
+                    | Construct::Name
+                    | Construct::Range
+                    | Construct::External => true,
                     Construct::Subtype => is_syntax(d),
-                    // One in a bound alone is at the name there.
-                    Construct::Range => d.span.range == r,
                 })
             })
         })
