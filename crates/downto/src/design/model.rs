@@ -837,7 +837,7 @@ pub enum RegionKind {
         label: Option<Name>,
         position: u32,
     },
-    /// A block statement or generate statement that is not elaborated, or the
+    /// A block or generate statement elaboration stopped at, or the
     /// blocks of a generate statement after the last one elaborated. It
     /// declares and holds nothing.
     Unknown(UnknownId),
