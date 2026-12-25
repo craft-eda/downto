@@ -100,7 +100,9 @@ pub(super) fn instance_left(db: &dyn Db, project: Project, site: &Container) -> 
         match held.nodes.get(at).and_then(|n| n.held.get(k)) {
             Some(&next) => at = next,
             // Past the limit, which is reported.
-            None => return Left::default(),
+            None if held.limited => return Left::default(),
+            // In one whose evaluation led back to it.
+            None => break,
         }
     }
     held.nodes.get(at).map_or(Left::default(), |n| n.left)
