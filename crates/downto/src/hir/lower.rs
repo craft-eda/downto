@@ -771,7 +771,11 @@ impl<'a> Lower<'a> {
                 self.tree.decls[d.0 as usize].signature = signature_marks(node);
             }
             K::PackageDeclaration => {
-                let generic = child(node, K::GenericClause).is_some();
+                // One whose header maps its generics is no uninstantiated
+                // package: its declarations are elaborated where it is (LRM
+                // 4.7, 14.4.2.9).
+                let generic = child(node, K::GenericClause).is_some()
+                    && child(node, K::GenericMapAspect).is_none();
                 let d = self.decl(
                     region,
                     defining_name(node),

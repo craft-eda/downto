@@ -601,6 +601,7 @@ pub enum DeclKind {
         generic: bool,
     },
     Package {
+        /// Uninstantiated: a generic list, and no generic map in the header.
         generic: bool,
     },
     PackageBody,

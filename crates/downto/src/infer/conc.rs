@@ -981,7 +981,8 @@ impl Engine<'_> {
                         key: f.key.clone(),
                         kind: f.kind.clone(),
                     };
-                    self.package_actual(None, &formal, x);
+                    let at = ty::Associating::Map(actuals.map.clone());
+                    self.package_actual(at, &formal, x);
                     if let Some(Res::Def(def)) = self.res.get(&x).cloned()
                         && let Some(c) = crate::resolve::container_of(self.db, self.project, &def)
                     {

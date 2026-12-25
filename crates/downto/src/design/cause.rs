@@ -99,7 +99,9 @@ impl<'a> Causes<'a> {
         // error on the way there did not stop the evaluation.
         let warned = matches!(
             stop,
-            Stop::NotStatic(Why::DeferredConstant | Why::Cycle | Why::Local | Why::Endless)
+            Stop::NotStatic(
+                Why::DeferredConstant | Why::Cycle | Why::Parts | Why::Local | Why::Endless
+            )
         );
         if warned && !self.stops.0.is_empty() {
             let mut search = Search::new(self.db, self.project);

@@ -81,9 +81,9 @@ pub(crate) struct Library {
     /// What `needs` names, to find each once.
     pub(crate) needed: std::cell::RefCell<crate::base::FastSet<Target>>,
     /// The reads and calls of the declaration being elaborated that close
-    /// a cycle no order resolves, each with whether it is reported: they
-    /// have no value when it is evaluated again.
-    pub(crate) give_up: std::cell::RefCell<Vec<(Target, bool)>>,
+    /// a cycle no order resolves: they are reported and have no value when
+    /// it is evaluated again.
+    pub(crate) give_up: std::cell::RefCell<Vec<Target>>,
     /// How many reads and calls were reported as closing a cycle.
     pub(crate) reports: std::cell::Cell<u32>,
     /// How many reads of declarations, and reads and calls checked
@@ -163,9 +163,6 @@ pub(crate) enum Access {
     /// It needs a declaration not elaborated yet: the declaration being
     /// evaluated waits for it and is evaluated again once it is.
     Need,
-    /// It closes a cycle on which no part waits for a body, and has no
-    /// value, silently.
-    Silent,
     /// It closes a cycle: it is reported, and has no value.
     Report,
 }
@@ -186,6 +183,12 @@ impl Library {
             self.state(need.of),
             Some(Part::Waiting | Part::Running | Part::Paused)
         )
+    }
+
+    /// Whether the declaration `k` of the part `u` being elaborated is not
+    /// elaborated yet.
+    pub(crate) fn unfinished(&self, u: UnitSource, k: &DeclKey) -> bool {
+        self.current.get() == Some(u) && !self.elaborated.borrow().contains(k)
     }
 
     /// The part to elaborate next for `need`: a body after its declaration
@@ -225,14 +228,10 @@ impl Library {
         if !faulty {
             // It stays given up for every read of the declaration being
             // elaborated: an instance may be elaborated again for it.
-            let give_up = self.give_up.borrow();
-            if let Some(&(_, report)) = give_up.iter().find(|(t, _)| *t == need.target) {
+            if self.give_up.borrow().contains(&need.target) {
                 self.given.set(self.given.get() + 1);
-                if report {
-                    self.reports.set(self.reports.get() + 1);
-                    return Access::Report;
-                }
-                return Access::Silent;
+                self.reports.set(self.reports.get() + 1);
+                return Access::Report;
             }
         }
         if settled || Some(self.part_for(&need)) == self.current.get() {
@@ -507,9 +506,15 @@ pub(crate) fn left_to_elaboration(v: &DeclVal) -> bool {
 /// for what [`needs_instance`] names, or for a deferred constant, which
 /// has the value of its full declaration once its package body is
 /// elaborated (LRM 4.8, 14.2), or one that reads a package instance of a
-/// subprogram or one without end, which elaboration reports.
+/// subprogram or one without end, which elaboration reports, or one of
+/// library packages whose static evaluation leads back to them.
 pub(crate) fn needs_elaboration(v: &DeclVal) -> bool {
-    let open = |w: &Why| matches!(w, Why::DeferredConstant | Why::Local | Why::Endless);
+    let open = |w: &Why| {
+        matches!(
+            w,
+            Why::DeferredConstant | Why::Local | Why::Endless | Why::Parts
+        )
+    };
     let deferred = |s: &Stop| matches!(s, Stop::NotStatic(w) if open(w));
     needs_instance(v)
         || match v {
@@ -712,7 +717,7 @@ impl<'a> Ev<'a> {
                 let view = self.external_view(subtype, &c.sub)?;
                 self.convert_to(e, c.value, &view).map(|(v, _)| v)
             }
-            Some(ExtWhat::Decl(k)) => match self.decl_val(&k) {
+            Some(ExtWhat::Decl(k)) => match self.decl_val_at(&k, e) {
                 DeclVal::Constant(Ok(c)) => {
                     let view = self.external_view(subtype, &c.sub)?;
                     self.convert_to(e, c.value, &view).map(|(v, _)| v)
@@ -833,7 +838,7 @@ impl<'a> Ev<'a> {
                     self.external_view(subtype, &c.sub).map(Some)
                 }
                 Some(ExtWhat::Constant(_)) => Ok(None),
-                Some(ExtWhat::Decl(k)) => match self.decl_val(&k) {
+                Some(ExtWhat::Decl(k)) => match self.decl_val_at(&k, e) {
                     DeclVal::Constant(Ok(c)) if constants => {
                         self.external_view(subtype, &c.sub).map(Some)
                     }
@@ -853,7 +858,7 @@ impl<'a> Ev<'a> {
                     return Ok(Some(s.clone()));
                 }
                 // A constant is an expression, whose value is checked.
-                match self.decl_val(&k) {
+                match self.decl_val_at(&k, e) {
                     DeclVal::Object(s) => s.map(Some),
                     DeclVal::Constant(c) if constants => c.map(|c| Some(c.sub)),
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),

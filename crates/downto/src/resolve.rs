@@ -62,7 +62,7 @@ pub use imports::{
     exported_query, exports_query, generic_unit_query, region_imports_query,
 };
 pub(crate) use imports::{imports_before, uninstantiated_unit};
-pub use instances::{instance_cycles_query, instantiated_packages_query};
+pub use instances::{holding_cycles_query, instance_cycles_query, instantiated_packages_query};
 pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, cycle_ids, decl_span, dependencies,
     describe, is_primary, report, report_with, resolved, shortest_cycles, unit_report,
@@ -78,6 +78,7 @@ pub use scope::{
 };
 pub(crate) use table::overloadable;
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
+pub use through::header_package_query;
 pub use visible::{
     Imported, Visible, alias_index_query, alias_members_query, candidates_at, decl_kind_query,
     imported_query, providers_index_query, providers_query, resolve_name_at_query,
