@@ -641,6 +641,7 @@ impl Ev<'_> {
             .register(seen.clone(), Arc::new(info.clone()), parent, None);
         ev.inst.root = root;
         ev.inst.cur = root;
+        ev.give_enclosing();
         for (d, v) in &info.values {
             if !matches!(open_stop(v), Some(w) if w != Why::Limit) {
                 ev.set_own(*d, v.clone());
@@ -825,6 +826,7 @@ fn instance_part(
         .register(seen.clone(), info.clone(), parent, half.clone());
     ev.inst.root = root;
     ev.inst.cur = root;
+    ev.give_enclosing();
     let mut parts = Vec::new();
     for i in 0..n {
         let Some(k) = &keys[i] else { continue };

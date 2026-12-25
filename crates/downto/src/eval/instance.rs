@@ -248,6 +248,7 @@ fn info(db: &dyn Db, project: Project, site: &Container) -> Option<InstanceInfo>
     let root = ev.inst.register(site.clone(), provisional, parent, None);
     ev.inst.root = root;
     ev.inst.cur = root;
+    ev.give_enclosing();
     let at_cx = at.cx.clone();
     for (i, f) in types.formals.iter().enumerate() {
         let Some(d) = ev.root_cx.table_find(&f.key) else {
@@ -608,6 +609,7 @@ fn actuals_evaluator<'a>(
     let root = at.inst.register(o.clone(), info.clone(), parent, None);
     at.inst.root = root;
     at.inst.cur = root;
+    at.give_enclosing();
     at
 }
 
@@ -741,6 +743,7 @@ fn values_with(
     let root = ev.inst.register(site, info.clone(), parent, None);
     ev.inst.root = root;
     ev.inst.cur = root;
+    ev.give_enclosing();
     for &d in &todo {
         let _ = ev.own_decl(d);
     }
@@ -910,6 +913,21 @@ impl Scopes {
         id.checked_sub(1)
             .and_then(|i| self.list.get(i as usize))
             .cloned()
+    }
+
+    /// Whether the root instance is declared in the instance `id`, or its
+    /// uninstantiated package is, directly or through others.
+    fn around_root(&self, id: u32) -> bool {
+        let mut at = self.root;
+        while let Some(s) = self.get(at)
+            && s.parent < at
+        {
+            if s.parent == id {
+                return id != 0;
+            }
+            at = s.parent;
+        }
+        false
     }
 
     /// Whether what `k` denotes depends on the current instance: it is a
@@ -1144,6 +1162,12 @@ impl Ev<'_> {
                 if let Some(v) = self.nested_decl(sc, arena, d) {
                     return v;
                 }
+                // The values of an instance around the root one may read the
+                // root one in turn: what the root reads of it is evaluated
+                // here, as what lies outside an uninstantiated package is.
+                if arena == self.root_arena() && self.inst.around_root(s) {
+                    return self.own_decl(d);
+                }
                 instance_values(self.db, self.project, sc.site.clone(), arena)
             }
         };
@@ -1203,6 +1227,23 @@ impl Ev<'_> {
             .extend(nested.into_iter().map(|(c, a, v)| (c, Some((a, v)))));
         self.inst.nested.insert(site.clone(), values.clone());
         values
+    }
+
+    /// Give the generics of the instances around the root one that are
+    /// declared in the evaluator's own arena their values.
+    pub(super) fn give_enclosing(&mut self) {
+        let mut at = self.inst.root;
+        while let Some(s) = self.inst.get(at)
+            && s.parent < at
+        {
+            at = s.parent;
+            let Some(s) = self.inst.get(at) else { break };
+            if s.shape().is_some_and(|x| x.spec == self.root_arena()) {
+                for (d, v) in &s.info.values {
+                    self.set_own(*d, v.clone());
+                }
+            }
+        }
     }
 
     /// Give the declaration `d` of the evaluator's own arena its value.
@@ -1709,6 +1750,7 @@ pub(crate) fn elaborated_instance(
     let root = ev.inst.register(site.clone(), info.clone(), parent, None);
     ev.inst.root = root;
     ev.inst.cur = root;
+    ev.give_enclosing();
     for (d, v) in &info.values {
         if !left_to_elaboration(v) {
             ev.set_own(*d, v.clone());

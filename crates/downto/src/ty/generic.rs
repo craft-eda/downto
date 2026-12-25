@@ -699,6 +699,11 @@ pub(crate) struct Subst<'a> {
     /// for a subprogram instance, whose profile alone is substituted.
     mark: Option<(Arc<Instance>, Arena, Arc<[RegionSeg]>)>,
     actuals: Arc<InstanceTypes>,
+    /// For an instance whose uninstantiated package is itself declared in
+    /// an instance, as `new i.y` or one written in the generic package
+    /// around both, the substitution of that one: the declarations of the
+    /// package around the uninstantiated one are seen through it (LRM 4.9).
+    around: Option<Box<Subst<'a>>>,
 }
 
 impl<'a> Subst<'a> {
@@ -707,11 +712,22 @@ impl<'a> Subst<'a> {
         let depth = (instance.depth as usize).min(seen.region.len());
         let prefix: Arc<[RegionSeg]> = Arc::from(&seen.region[..depth]);
         let actuals = instance_types(db, project, instance.container.clone());
+        // Each step leaves one enclosing package, so there are as many as
+        // the region path of the declaration is long.
+        let around = match &actuals.of {
+            Some(Uninstantiated::Package(Container::Decl(p)))
+                if p.instance.as_ref().is_some_and(|i| i.depth < instance.depth) =>
+            {
+                Self::through(db, project, p).map(Box::new)
+            }
+            _ => None,
+        };
         Some(Self {
             db,
             project,
             mark: Some((instance, seen.arena, prefix)),
             actuals,
+            around,
         })
     }
 
@@ -721,6 +737,7 @@ impl<'a> Subst<'a> {
             project,
             mark: None,
             actuals,
+            around: None,
         }
     }
 
@@ -734,20 +751,28 @@ impl<'a> Subst<'a> {
             }
     }
 
+    /// The substitution of the innermost instance whose uninstantiated
+    /// package declares the unmarked key `k`: this one or one around it.
+    fn of(&self, k: &DeclKey) -> Option<&Self> {
+        let mut at = Some(self);
+        while let Some(s) = at {
+            if s.inside(k) {
+                return Some(s);
+            }
+            at = s.around.as_deref();
+        }
+        None
+    }
+
     /// The actual of a generic this substitution replaces.
     fn actual(&self, k: &DeclKey) -> Option<&Actual> {
-        if !self.inside(k) {
-            return None;
-        }
-        self.actuals.actual(k)
+        self.of(k)?.actuals.actual(k)
     }
 
     fn key(&self, k: &mut DeclKey) {
         match &k.instance {
             None => {
-                if let Some((instance, ..)) = &self.mark
-                    && self.inside(k)
-                {
+                if let Some((instance, ..)) = self.of(k).and_then(|s| s.mark.as_ref()) {
                     k.instance = Some(instance.clone());
                 }
             }

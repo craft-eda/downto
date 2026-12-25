@@ -269,6 +269,9 @@ pub(crate) struct Typer<'a> {
     issues: Vec<Issue>,
     /// The declaration being typed, innermost first.
     current: Option<DeclId>,
+    /// The types of declarations of this arena seen through instances of
+    /// generic packages declared in it.
+    seen: FastMap<DeclKey, DeclTy>,
 }
 
 impl<'a> Typer<'a> {
@@ -300,6 +303,7 @@ impl<'a> Typer<'a> {
             out: Memo::Sparse(FastMap::default(), FastSet::default()),
             issues: Vec::new(),
             current: None,
+            seen: FastMap::default(),
         }
     }
     pub(super) fn arena(&self) -> Arena {
@@ -441,15 +445,49 @@ impl<'a> Typer<'a> {
         t
     }
 
-    /// The type of a declaration of any arena.
+    /// The type of a declaration of any arena. One of this arena seen
+    /// through an instance of a generic package declared here is typed here
+    /// too: the types of the whole arena, which this typer may be computing,
+    /// are not needed for it, only what the declaration and the actuals of
+    /// the instance name.
     fn of_key(&mut self, k: &DeclKey) -> DeclTy {
-        if k.arena == self.arena
-            && k.instance.is_none()
-            && let Some(d) = self.table.find(k)
-        {
-            return self.get(d);
+        if k.arena != self.arena {
+            return decl_type(self.db, self.project, k);
         }
-        decl_type(self.db, self.project, k)
+        if k.instance.is_none() {
+            return match self.table.find(k) {
+                Some(d) => self.get(d),
+                None => decl_type(self.db, self.project, k),
+            };
+        }
+        let Some(d) = self.table.find(&k.uninstantiated()) else {
+            return DeclTy::Untyped(Untyped::Unresolved);
+        };
+        if let Some(t) = self.seen.get(k) {
+            return t.clone();
+        }
+        let mut t = self.get(d);
+        if t == DeclTy::Untyped(Untyped::Cycle) {
+            return t;
+        }
+        super::generic::seen_through(self.db, self.project, &mut t, k);
+        self.seen.insert(k.clone(), t.clone());
+        t
+    }
+
+    /// Whether `k` is declared in this arena or seen through an instance
+    /// declared in it.
+    fn here(&self, k: &DeclKey) -> bool {
+        let mut k = k;
+        loop {
+            if k.arena == self.arena {
+                return true;
+            }
+            match k.instance.as_ref().map(|i| &i.container) {
+                Some(resolve::Container::Decl(c)) => k = c,
+                _ => return false,
+            }
+        }
     }
 
     /// The predefined operations of a type. Those of a type of another
@@ -457,7 +495,7 @@ impl<'a> Typer<'a> {
     /// the declarations being typed.
     fn implicit_ops_of(&mut self, ty: &Ty) -> Arc<[super::model::ImplicitOp]> {
         match ty {
-            Ty::Decl(k) if k.arena == self.arena && k.instance.is_none() => {
+            Ty::Decl(k) if self.here(k) => {
                 let lang = self.lang.clone();
                 implicit::ops(self, &lang, ty).into()
             }

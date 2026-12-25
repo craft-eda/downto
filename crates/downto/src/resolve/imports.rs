@@ -77,9 +77,10 @@ pub fn exported_query(
         // The instance's exports are those of its uninstantiated package,
         // seen through it: look the name up there and mark what it finds.
         ExportSource::Through(inner, instance) => {
-            let found = exported_query(db, project, inner, item, name);
+            let view = View::new(inner, instance);
+            let found = exported_query(db, project, view.of.clone(), item, name);
             let mut defs = found.to_vec();
-            mark_instance(&mut defs, &instance);
+            view.mark(&mut defs);
             return Arc::from(defs);
         }
         ExportSource::Alias(inner) => return exported_query(db, project, inner, item, name),
@@ -152,15 +153,16 @@ fn compute_exports(db: &dyn Db, project: Project, c: &Container) -> Option<Expor
         ExportSource::Broken => broken(),
         ExportSource::Region(arena, region, instance) => {
             let e = region_exports(db, project, arena, region);
-            Some(match &instance {
-                Some(i) => seen_through(e, i),
-                None => e,
+            Some(match (c, instance) {
+                (Container::Decl(k), Some(i)) => View::declared_in(k, i).exports(e),
+                _ => e,
             })
         }
-        ExportSource::Through(inner, instance) => Some(seen_through(
-            (*exports(db, project, inner)).clone(),
-            &instance,
-        )),
+        ExportSource::Through(inner, instance) => {
+            let view = View::new(inner, instance);
+            let e = (*exports(db, project, view.of.clone())).clone();
+            Some(view.exports(e))
+        }
         ExportSource::Alias(inner) => Some((*exports(db, project, inner)).clone()),
     }
 }
@@ -307,28 +309,76 @@ pub fn generic_unit_query(
     })
 }
 
-/// Mark the declarations of an uninstantiated package as seen through an
-/// instance.
-fn seen_through(mut e: Exports, instance: &Arc<super::Instance>) -> Exports {
-    for defs in e.names.values_mut() {
-        mark_instance(defs, instance);
-    }
-    for extra in e.extras.values_mut() {
-        for defs in extra.values_mut() {
-            mark_instance(defs, instance);
-        }
-    }
-    e
+/// How the declarations a package exports are seen through an instance of
+/// it (LRM 4.9): its own through that instance, and those of the package
+/// around it, when it is itself declared in an instance, through that one.
+struct View {
+    /// The uninstantiated package, seen through no instance.
+    of: Container,
+    /// The instances, each with the arena and the region path of its
+    /// uninstantiated package, the innermost package first.
+    seen: Vec<(Arena, Vec<super::RegionSeg>, Arc<super::Instance>)>,
 }
 
-/// Mark declarations of an uninstantiated package as seen through an
-/// instance.
-fn mark_instance(defs: &mut [Def], instance: &Arc<super::Instance>) {
-    for d in defs {
-        if let Def::Decl(k) | Def::Implicit(k) = d
-            && k.instance.is_none()
-        {
-            k.instance = Some(instance.clone());
+impl View {
+    /// The package `inner` seen through its instance `instance`. When
+    /// `inner` is named through another instance, as `i.y`, it is a package
+    /// of that instance.
+    fn new(inner: Container, instance: Arc<super::Instance>) -> Self {
+        match inner {
+            Container::Unit(u) => Self {
+                seen: vec![(Arena::Unit(u), Vec::new(), instance)],
+                of: Container::Unit(u),
+            },
+            Container::Decl(k) => {
+                let mut path = k.region.to_vec();
+                path.push(super::RegionSeg::Decl(k.name.clone(), k.which.clone()));
+                let mut seen = vec![(k.arena, path, instance)];
+                if let Some(outer) = &k.instance {
+                    seen.extend(Self::declared_in(&k, outer.clone()).seen);
+                }
+                Self {
+                    of: Container::Decl(k.uninstantiated()),
+                    seen,
+                }
+            }
+        }
+    }
+
+    /// The declaration `k` of a package seen through its instance
+    /// `instance`.
+    fn declared_in(k: &super::DeclKey, instance: Arc<super::Instance>) -> Self {
+        let depth = (instance.depth as usize).min(k.region.len());
+        Self {
+            of: Container::Decl(k.uninstantiated()),
+            seen: vec![(k.arena, k.region[..depth].to_vec(), instance)],
+        }
+    }
+
+    fn exports(&self, mut e: Exports) -> Exports {
+        for defs in e.names.values_mut() {
+            self.mark(defs);
+        }
+        for extra in e.extras.values_mut() {
+            for defs in extra.values_mut() {
+                self.mark(defs);
+            }
+        }
+        e
+    }
+
+    /// Mark each declaration with the instance it is seen through. One
+    /// declared elsewhere, as a literal that an alias of a type of another
+    /// package declares with it (LRM 6.6.3), belongs to none.
+    fn mark(&self, defs: &mut [Def]) {
+        for d in defs {
+            if let Def::Decl(k) | Def::Implicit(k) = d
+                && k.instance.is_none()
+                && let Some((.., i)) = (self.seen.iter())
+                    .find(|(a, path, _)| *a == k.arena && k.region.starts_with(path))
+            {
+                k.instance = Some(i.clone());
+            }
         }
     }
 }
