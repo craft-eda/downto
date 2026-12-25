@@ -1904,7 +1904,11 @@ pub(crate) fn instance_issues(db: &dyn Db, project: Project, arena: Arena) -> Ve
                 }
             }
             if !waits && shape.subprogram.is_none() {
-                held_issues(db, project, shape, &mut add);
+                let held = super::held::held(db, project, site.clone());
+                for (a, issue) in &held.issues {
+                    add(*a, issue);
+                }
+                found.extend(held.over_limit(name));
             }
         }
         if waits {
@@ -1979,31 +1983,6 @@ fn instance_declarations(db: &dyn Db, arena: Arena) -> Vec<(usize, DeclKey)> {
         }
     }
     out
-}
-
-/// Give `add` the failures of the instances declared in the package of the
-/// instance `shape`, and of those declared in theirs, each seen through the
-/// instance around it, with the arena each is in. Each is evaluated after the
-/// instance around it, so a chain of them does not nest.
-fn held_issues(db: &dyn Db, project: Project, shape: &Shape, add: &mut impl FnMut(Arena, &Issue)) {
-    let mut todo = vec![shape.clone()];
-    while let Some(shape) = todo.pop() {
-        for (arena, site) in instances_in(db, project, &shape) {
-            let info = instance_info(db, project, site.clone());
-            for issue in &info.issues {
-                add(arena, issue);
-            }
-            let Some(inner) = &info.shape else { continue };
-            for a in std::iter::once(inner.spec).chain(inner.body) {
-                for issue in &instance_values(db, project, site.clone(), a).issues {
-                    add(a, issue);
-                }
-            }
-            if inner.subprogram.is_none() {
-                todo.push(inner.clone());
-            }
-        }
-    }
 }
 
 /// The declarations of the package instance `site`, declared in the arena

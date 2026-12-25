@@ -37,8 +37,8 @@ pub(super) enum Step {
     Info(Container),
     /// The declarations of an instance in an arena of its package.
     Values(Container, Arena),
-    /// What an instance and those declared in it leave to elaboration.
-    Left(Container),
+    /// The instances an instance holds.
+    Held(Container),
 }
 
 /// How many evaluations deep the next one is prepared first.
@@ -140,13 +140,13 @@ fn reads(db: &dyn Db, project: Project, step: &Step) -> Vec<Step> {
         Step::Values(c, a) => {
             r.values(c, *a);
         }
-        Step::Left(c) => r.left(c),
+        Step::Held(c) => r.held(c),
     }
     let mut once = FastSet::default();
     r.out.retain(|x| {
         let arena = match x {
             Step::Arena(a) | Step::Values(_, a) => Some(*a),
-            Step::Info(_) | Step::Left(_) => None,
+            Step::Info(_) | Step::Held(_) => None,
         };
         x != step && once.insert(x.clone()) && arena.is_none_or(|a| !bundled(db, a))
     });
@@ -277,15 +277,12 @@ impl Reads<'_> {
         self.trees(arena, roots, Some(c), false)
     }
 
-    /// The declarations of the instance `c`, and the same of those declared
-    /// in it.
-    fn left(&mut self, c: &Container) {
+    /// The declarations of the instance `c`: those of the instances it holds
+    /// are evaluated in turn.
+    fn held(&mut self, c: &Container) {
         let Some(shape) = self.shape(c) else { return };
         for a in std::iter::once(shape.spec).chain(shape.body) {
             self.out.push(Step::Values(c.clone(), a));
-        }
-        for (_, x) in super::instance::instances_in(self.db, self.project, &shape) {
-            self.out.push(Step::Left(x));
         }
     }
 
@@ -581,8 +578,8 @@ fn prepare(db: &dyn Db, project: Project, root: Step) {
                     Step::Values(c, a) => {
                         let _ = super::instance_values_query(db, project, c, a);
                     }
-                    Step::Left(c) => {
-                        let _ = super::instance_left_query(db, project, c);
+                    Step::Held(c) => {
+                        let _ = super::held_query(db, project, c);
                     }
                 }
             }

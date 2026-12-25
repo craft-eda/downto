@@ -20,10 +20,8 @@
 use super::direct::{Cx, Ev, Own, Slot};
 use super::env::{Env, needs_elaboration, waits_for_object};
 use super::instance::{
-    InNested, InstanceInfo, closed, instance_info, instance_values, instances_in, subprogram_site,
-    unknown_info,
+    InNested, InstanceInfo, closed, instance_info, instance_values, subprogram_site, unknown_info,
 };
-use super::order::{self, Step};
 use super::{ArenaValues, Const, DeclVal, Loc, Stop, Why};
 use crate::db::{Db, Project};
 use crate::hir::{Actual as HirActual, DeclData, DeclId, DeclKind, ExprId};
@@ -310,7 +308,7 @@ pub(super) fn generic_unit(db: &dyn Db, project: Project, u: crate::index::UnitS
 }
 
 /// Whether elaboration may give a value static evaluation left out.
-fn waits(v: &DeclVal) -> bool {
+pub(super) fn waits(v: &DeclVal) -> bool {
     needs_elaboration(v)
         || waits_for_object(v)
         || matches!(
@@ -633,7 +631,7 @@ impl Ev<'_> {
         }) {
             return info.shape.is_some();
         }
-        let left = instance_left(self.db, self.project, site.clone());
+        let left = super::held::instance_left(self.db, self.project, site);
         left.values || left.packages && env.is_some_and(|e| e.has_packages())
     }
 
@@ -790,70 +788,6 @@ fn open_stop(v: &DeclVal) -> Option<Why> {
     }
 }
 
-/// What static evaluation leaves to the elaboration of an instance and of
-/// those declared in it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Left {
-    /// Whether a generic or a declaration waits for a value.
-    values: bool,
-    /// Whether one declared in it has a generic package, whose actual the
-    /// environment may elaborate.
-    packages: bool,
-}
-
-pub(super) fn instance_left(db: &dyn Db, project: Project, site: Container) -> Left {
-    order::before(db, project, || Step::Left(site.clone()));
-    instance_left_query(db, project, site)
-}
-
-#[salsa::tracked(returns(copy))]
-pub(crate) fn instance_left_query(db: &dyn Db, project: Project, site: Container) -> Left {
-    db.note_execution("instance_left");
-    let _active = order::Active::enter(Step::Left(site.clone()));
-    let out = left(db, project, &site).unwrap_or_default();
-    order::evaluated(db, Step::Left(site));
-    out
-}
-
-fn left(db: &dyn Db, project: Project, site: &Container) -> Option<Left> {
-    let info = instance_info(db, project, site.clone());
-    if info.recursive {
-        return Some(Left {
-            values: true,
-            packages: false,
-        });
-    }
-    let shape = info.shape.as_ref()?;
-    let values = info.values.iter().any(|(_, v)| waits(v))
-        || std::iter::once(shape.spec).chain(shape.body).any(|a| {
-            let values = instance_values(db, project, site.clone(), a);
-            let (file, ast, key) = crate::infer::split(a);
-            let table = crate::resolve::table_query(db, file, ast, key);
-            let nested = InNested::new(db, project, a, shape);
-            // None on a cycle of evaluations.
-            values.decls.is_empty()
-                || values.decls.iter().enumerate().any(|(i, v)| {
-                    waits(v)
-                        && !nested.has(i)
-                        && !matches!(v, DeclVal::Deferred(_))
-                        && table.key(DeclId(i as u32)).is_some_and(|k| shape.inside(k))
-                })
-        });
-    let mut out = Left {
-        values,
-        packages: false,
-    };
-    for (_, x) in instances_in(db, project, shape) {
-        if out.values {
-            break;
-        }
-        let inner = instance_left(db, project, x.clone());
-        out.values |= inner.values;
-        out.packages |= inner.packages || !instance_info(db, project, x).packages.is_empty();
-    }
-    Some(out)
-}
-
 /// Add the failures `found` in `arena` of an instance to `issues`, at the
 /// name `at` of its uninstantiated package.
 fn relate(issues: &mut Vec<super::Issue>, found: Vec<super::Issue>, arena: Arena, at: ExprId) {
@@ -933,6 +867,7 @@ fn instance_part(
     ev.inst.cur = root;
     ev.give_enclosing();
     let mut parts = Vec::new();
+    let many = super::held::instance_left(db, project, seen).many;
     for i in 0..n {
         let Some(k) = &keys[i] else { continue };
         if nested.has(i) {
@@ -940,6 +875,9 @@ fn instance_part(
         }
         let d = DeclId(i as u32);
         if ev.root_cx.tree().decl(d).kind == DeclKind::PackageInstance {
+            if many {
+                continue;
+            }
             // Elaborated with it, where it is declared (LRM 14.4.2.9): its
             // code sees the declarations of this instance before it.
             let site = Container::Decl(k.clone());

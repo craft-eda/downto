@@ -212,7 +212,7 @@ impl Default for Database {
                 .ingredient::<crate::eval::generic_depths_query>()
                 .ingredient::<crate::eval::leads_to_query>()
                 .ingredient::<crate::eval::instance_values_query>()
-                .ingredient::<crate::eval::instance_left_query>()
+                .ingredient::<crate::eval::held_query>()
                 .ingredient::<crate::eval::generated_processes_query>()
                 .ingredient::<crate::eval::arena_names_query>()
                 .ingredient::<crate::eval::arena_externals_query>()
