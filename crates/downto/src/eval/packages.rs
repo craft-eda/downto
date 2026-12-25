@@ -1,0 +1,1000 @@
+//! Package instances elaborated where they are declared (LRM 1076-2008
+//! 4.9, 14.4.2.9), and the instances generic packages denote (6.5.5,
+//! 14.3.3.5).
+//!
+//! Static evaluation gives an instance what its actuals give it without a
+//! hierarchy ([`super::instance`]). Elaboration knows the generics of the
+//! enclosing block, the package each generic package denotes and the value
+//! of each deferred constant, so an instance that waits for one of them is
+//! elaborated again there: its generics in turn, then its declarations,
+//! then those of its body, each that static evaluation gave a value
+//! keeping it. The result, an [`ElabPackage`], is bound in the environment
+//! of the block by the name of the instance.
+//!
+//! A generic package of a design entity or block denotes the instance its
+//! actual names. An instance of a library package is passed by name, any
+//! other as its [`ElabPackage`]: the names of the enclosing design entity
+//! mean nothing in the header of another, or something else in one that
+//! instantiates itself, so its parts are named through the generic package
+//! instead ([`place`]).
+use super::direct::{Cx, Ev, Own, Slot};
+use super::env::{Env, needs_elaboration, waits_for_object};
+use super::instance::{
+    InNested, InstanceInfo, closed, instance_info, instance_values, subprogram_site,
+};
+use super::{ArenaValues, Const, DeclVal, Loc, Stop, Why};
+use crate::db::{Db, Project};
+use crate::hir::{Actual as HirActual, DeclData, DeclId, DeclKind, ExprId};
+use crate::index::UnitKind;
+use crate::resolve::{Arena, Container, DeclKey, Instance};
+use crate::ty::{self, Shape, association, generic_map};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// The package a generic package denotes, or a package instance bound in
+/// an environment.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum PackageActual {
+    /// One whose name means the same everywhere and whose values static
+    /// evaluation gives.
+    Named(Container),
+    Elaborated(Arc<ElabPackage>),
+}
+
+/// A package instance elaborated with the values its actuals have where it
+/// is declared.
+#[derive(Debug)]
+pub(crate) struct ElabPackage {
+    hash: u64,
+    /// The instance, with the values elaboration gave its generics.
+    pub(super) info: Arc<InstanceInfo>,
+    spec: Arc<ArenaValues>,
+    body: Option<Arc<ArenaValues>>,
+    /// The packages that belong to it: the actuals of its generic packages,
+    /// where they are passed with it, and the instances declared in it.
+    parts: Vec<(DeclKey, Arc<ElabPackage>)>,
+    /// Whether its code reads declarations of a block it is passed out of,
+    /// so that none of its subprograms runs elsewhere.
+    pub(super) opaque: bool,
+    /// Whether it was passed out of the block that declares it.
+    carried: bool,
+}
+
+impl PartialEq for ElabPackage {
+    fn eq(&self, o: &Self) -> bool {
+        std::ptr::eq(self, o)
+            || self.hash == o.hash
+                && self.info == o.info
+                && self.spec == o.spec
+                && self.body == o.body
+                && self.parts == o.parts
+                && self.opaque == o.opaque
+                && self.carried == o.carried
+    }
+}
+
+impl Eq for ElabPackage {}
+
+impl std::hash::Hash for ElabPackage {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl ElabPackage {
+    fn new(
+        info: Arc<InstanceInfo>,
+        spec: Arc<ArenaValues>,
+        body: Option<Arc<ArenaValues>>,
+        parts: Vec<(DeclKey, Arc<ElabPackage>)>,
+        opaque: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self::of(info, spec, body, parts, opaque))
+    }
+
+    fn of(
+        info: Arc<InstanceInfo>,
+        spec: Arc<ArenaValues>,
+        body: Option<Arc<ArenaValues>>,
+        parts: Vec<(DeclKey, Arc<ElabPackage>)>,
+        opaque: bool,
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (&info, &spec, &body, &parts, opaque).hash(&mut h);
+        Self {
+            hash: h.finish(),
+            info,
+            spec,
+            body,
+            parts,
+            opaque,
+            carried: false,
+        }
+    }
+
+    /// Whether the subprogram `k`, the actual of one of its generic
+    /// subprograms, runs where the package is.
+    pub(super) fn runs(&self, db: &dyn Db, k: &DeclKey) -> bool {
+        !self.carried || library_key(db, k)
+    }
+
+    /// The values of `arena`, the arena of its declaration or its body.
+    pub(super) fn values(&self, arena: Arena) -> Option<&Arc<ArenaValues>> {
+        let shape = self.info.shape.as_ref()?;
+        if arena == shape.spec {
+            Some(&self.spec)
+        } else if Some(arena) == shape.body {
+            self.body.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// How many declarations it has.
+    pub(super) fn size(&self) -> usize {
+        let of = |v: &ArenaValues| v.decls.len();
+        let parts: usize = self.parts.iter().map(|(_, p)| p.size()).sum();
+        of(&self.spec) + self.body.as_deref().map_or(0, of) + parts
+    }
+
+    /// The package that belongs to it as `k`.
+    fn part(&self, k: &DeclKey) -> Option<&Arc<ElabPackage>> {
+        self.parts.iter().find(|(p, _)| p == k).map(|(_, e)| e)
+    }
+}
+
+/// `p` named `site`, and each package that belongs to it, named through
+/// `site`.
+fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<ElabPackage>)>) {
+    let Some(shape) = &p.info.shape else {
+        return;
+    };
+    if shape.inst.container == *site {
+        out.push((site.clone(), p.clone()));
+        for (k, part) in &p.parts {
+            place(part, &through(k, &shape.inst), out);
+        }
+        return;
+    }
+    let old = Some(&shape.inst.container);
+    let inst = Arc::new(Instance::new(site.clone(), shape.inst.depth));
+    let mut info = (*p.info).clone();
+    for (f, c) in &mut info.packages {
+        if p.part(f).is_some() {
+            *c = through(f, &inst);
+        }
+    }
+    info.shape = Some(Shape {
+        inst: inst.clone(),
+        ..shape.clone()
+    });
+    let at = out.len();
+    let mut parts = Vec::with_capacity(p.parts.len());
+    for (k, part) in &p.parts {
+        // An instance declared in this one is seen through it. `within` is
+        // the instance its uninstantiated package is seen through: a key
+        // does not hold it, so names seen through such an instance have no
+        // value yet (defect 4 of issue 223).
+        let mut inner = (*part.info).clone();
+        for o in [&mut inner.outer, &mut inner.within] {
+            if o.as_ref() == old {
+                *o = Some(site.clone());
+            }
+        }
+        let part = Arc::new(ElabPackage {
+            hash: part.hash,
+            info: Arc::new(inner),
+            spec: part.spec.clone(),
+            body: part.body.clone(),
+            parts: part.parts.clone(),
+            opaque: part.opaque,
+            carried: part.carried,
+        });
+        let first = out.len();
+        place(&part, &through(k, &inst), out);
+        if let Some((_, placed)) = out.get(first) {
+            parts.push((k.clone(), placed.clone()));
+        }
+    }
+    let mut placed = ElabPackage::of(
+        Arc::new(info),
+        p.spec.clone(),
+        p.body.clone(),
+        parts,
+        p.opaque,
+    );
+    placed.carried = p.carried;
+    out.insert(at, (site.clone(), Arc::new(placed)));
+}
+
+/// The declaration `k` of an uninstantiated package seen through `inst`.
+fn through(k: &DeclKey, inst: &Arc<Instance>) -> Container {
+    Container::Decl(DeclKey {
+        instance: Some(inst.clone()),
+        ..k.clone()
+    })
+}
+
+/// Whether the declarations of `arena` belong to a library package, so
+/// that their names mean the same in every block.
+pub(super) fn library_arena(db: &dyn Db, arena: Arena) -> bool {
+    crate::resolve::unit_id(db, arena.unit()).is_some_and(|i| {
+        matches!(
+            i.kind,
+            UnitKind::Package | UnitKind::PackageBody | UnitKind::PackageInstance
+        )
+    })
+}
+
+fn library_key(db: &dyn Db, k: &DeclKey) -> bool {
+    library_arena(db, k.arena)
+        && k.instance
+            .as_ref()
+            .is_none_or(|j| library_level(db, &j.container))
+}
+
+/// Whether `c` is a library package or is declared in one.
+pub(super) fn library_level(db: &dyn Db, c: &Container) -> bool {
+    match c {
+        Container::Unit(_) => true,
+        Container::Decl(k) => library_key(db, k),
+    }
+}
+
+/// Whether the package or package body `u` is uninstantiated.
+pub(super) fn generic_unit(db: &dyn Db, project: Project, u: crate::index::UnitSource) -> bool {
+    use crate::index::{Expect, UnitLookup, lookup_unit};
+    let Some(id) = crate::resolve::unit_id(db, u) else {
+        return false;
+    };
+    if id.kind != UnitKind::PackageBody {
+        return crate::resolve::uninstantiated_unit(db, u);
+    }
+    match lookup_unit(
+        db,
+        project,
+        id.library,
+        Expect::PackageLike,
+        id.primary,
+        None,
+    ) {
+        UnitLookup::Found(_, p) => crate::resolve::uninstantiated_unit(db, p),
+        _ => false,
+    }
+}
+
+/// Whether elaboration may give a value static evaluation left out.
+fn waits(v: &DeclVal) -> bool {
+    needs_elaboration(v)
+        || waits_for_object(v)
+        || matches!(
+            v,
+            // A package that declares only subprograms may have nothing else
+            // that waits for a constant of the subprogram that declares the
+            // instance.
+            DeclVal::Constant(Err(Stop::NotStatic(
+                Why::Instance | Why::Generate | Why::Subprogram
+            ))) | DeclVal::Subtype(Err(Stop::NotStatic(
+                Why::Instance | Why::Generate | Why::Subprogram
+            ))) | DeclVal::Object(Err(Stop::NotStatic(Why::Generate)))
+        )
+}
+
+impl Env {
+    /// Whether any package is bound here or in an enclosing block.
+    pub(super) fn has_packages(&self) -> bool {
+        let mut env = self;
+        loop {
+            if !env.packages.is_empty() {
+                return true;
+            }
+            match env.parent.as_deref() {
+                Some(p) => env = p,
+                None => return false,
+            }
+        }
+    }
+
+    /// What the package `c` is bound to, here or in an enclosing block.
+    pub(super) fn package(&self, c: &Container) -> Option<&PackageActual> {
+        let mut env = self;
+        loop {
+            if let Some(p) = env.packages.get(c) {
+                return Some(p);
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
+
+    /// Bind the package `site`, and what belongs to it, to `actual`.
+    pub(crate) fn bind_package(&mut self, site: Container, actual: &PackageActual) {
+        match actual {
+            PackageActual::Named(_) => {
+                self.packages.insert(site, actual.clone());
+            }
+            PackageActual::Elaborated(p) => {
+                let mut out = Vec::new();
+                place(p, &site, &mut out);
+                self.packages.extend(
+                    out.into_iter()
+                        .map(|(c, p)| (c, PackageActual::Elaborated(p))),
+                );
+            }
+        }
+    }
+}
+
+/// The actual of the generic package `c` of a package instance that `env`
+/// binds, seen through that instance.
+fn formal_actual(env: &Env, c: &Container) -> Option<Container> {
+    let Container::Decl(k) = c else {
+        return None;
+    };
+    let j = k.instance.as_ref()?;
+    let Some(PackageActual::Elaborated(p)) = env.package(&j.container) else {
+        return None;
+    };
+    let formal = k.uninstantiated();
+    p.info
+        .packages
+        .iter()
+        .find(|(f, _)| *f == formal)
+        .map(|(_, actual)| actual.clone())
+}
+
+impl Ev<'_> {
+    /// The package `c` denotes where the code being evaluated is: that of
+    /// a generic package, of the environment, is its actual (LRM 6.5.5).
+    pub(super) fn denoted(&self, c: &Container) -> Container {
+        let Some(env) = self.env.as_ref().filter(|e| e.has_packages()) else {
+            return c.clone();
+        };
+        fn walk(env: &Env, c: &Container) -> Container {
+            // An instance bound with its parts is named by its own name.
+            if matches!(env.package(c), Some(PackageActual::Elaborated(_))) {
+                return c.clone();
+            }
+            let c = match c {
+                Container::Decl(k) => match &k.instance {
+                    Some(j) => {
+                        let outer = walk(env, &j.container);
+                        if outer == j.container {
+                            c.clone()
+                        } else {
+                            Container::Decl(DeclKey {
+                                instance: Some(Arc::new(Instance::new(outer, j.depth))),
+                                ..k.clone()
+                            })
+                        }
+                    }
+                    None => c.clone(),
+                },
+                Container::Unit(_) => c.clone(),
+            };
+            match env.package(&c) {
+                Some(PackageActual::Named(n)) => n.clone(),
+                Some(PackageActual::Elaborated(_)) => c,
+                // A generic package of an instance bound here is the actual
+                // it has there (LRM 6.5.5, 8.3).
+                None => match formal_actual(env, &c) {
+                    Some(actual) => walk(env, &actual),
+                    None => c,
+                },
+            }
+        }
+        walk(env, c)
+    }
+
+    /// The package instance `site`, elaborated, when elaboration gives it
+    /// values static evaluation does not: one bound in the environment, or
+    /// a library instance that waits for a deferred constant.
+    pub(super) fn elaborated_package(&self, site: &Container) -> Option<Arc<ElabPackage>> {
+        let env = self.env.as_ref()?;
+        if let Some(PackageActual::Elaborated(p)) = env.package(site) {
+            return Some(p.clone());
+        }
+        if !library_level(self.db, site) {
+            return None;
+        }
+        if let Container::Decl(k) = site
+            && let Some(j) = &k.instance
+        {
+            let outer = self.elaborated_package(&j.container)?;
+            return outer.part(&k.uninstantiated()).cloned();
+        }
+        if let Some(table) = env.instances() {
+            return table.read(site);
+        }
+        if let Some(library) = &self.library {
+            return library
+                .instances
+                .read_by_part(self.db, self.project, library, site);
+        }
+        match env.lib_values() {
+            Some(lib) => lib.instances.packages.get(site).cloned(),
+            None => super::library_instance_query(self.db, self.project, site.clone()),
+        }
+    }
+
+    /// The package instance `site`, declared in a subprogram, elaborated in
+    /// the environment of the block, when that gives it values static
+    /// evaluation does not. Each call elaborates it (LRM 14.6); what depends
+    /// on the call has no value here. The instances of one subprogram are
+    /// elaborated together, in the order of the text. None while library
+    /// packages are elaborated: an instance that no name reads could make a
+    /// part wait for another.
+    pub(super) fn elaborated_in_subprogram(
+        &mut self,
+        site: &Container,
+    ) -> Option<Arc<ElabPackage>> {
+        let env = self.env.as_ref()?;
+        let Container::Decl(k) = site else {
+            return None;
+        };
+        if self.library.is_some() || env.package(site).is_some() {
+            return None;
+        }
+        // One declared in such an instance is elaborated with it.
+        if let Some(j) = &k.instance {
+            let outer = self.elaborated_in_subprogram(&j.container)?;
+            return outer.part(&k.uninstantiated()).cloned();
+        }
+        if !subprogram_site(site) {
+            return None;
+        }
+        if !self.inst.called.contains_key(&k.arena) {
+            let found = self.subprogram_instances(k.arena, env.clone());
+            self.inst.called.insert(k.arena, found);
+        }
+        let called = self.inst.called.get(&k.arena)?;
+        called
+            .iter()
+            .find(|(c, _)| c == site)
+            .map(|(_, p)| p.clone())
+    }
+
+    fn subprogram_instances(
+        &mut self,
+        arena: Arena,
+        env: Rc<Env>,
+    ) -> Vec<(Container, Arc<ElabPackage>)> {
+        let mut at = Ev::lazy(self.db, self.project, arena);
+        let tree = at.root_cx.tree();
+        let nested = InNested::of(self.db, self.project, arena);
+        let sites: Vec<Container> = (0..tree.decls.len())
+            .map(|i| DeclId(i as u32))
+            .filter(|&d| {
+                tree.decl(d).kind == DeclKind::PackageInstance && !nested.has(d.0 as usize)
+            })
+            .filter_map(|d| at.root_cx.table_key(d).map(Container::Decl))
+            .collect();
+        // Its constants and subtypes that need no parameter or variable.
+        for (i, c) in at.conditional.iter_mut().enumerate() {
+            if matches!(
+                tree.decls[i].kind,
+                DeclKind::Constant { .. } | DeclKind::Subtype | DeclKind::Type(_)
+            ) {
+                *c = None;
+            }
+        }
+        let mut env = Env::inside(env);
+        env.decls.extend(self.evaluated());
+        // One that a call made here reaches again, before it is elaborated,
+        // has its static values.
+        for s in &sites {
+            env.packages
+                .insert(s.clone(), PackageActual::Named(s.clone()));
+        }
+        at.replace_env(Some(Rc::new(env)));
+        let mut out = Vec::new();
+        let mut issues = Vec::new();
+        for site in sites {
+            if let Some((p, found)) = at.elaborate_package(&site) {
+                issues.extend(found);
+                at.bind_package(&site, &PackageActual::Elaborated(p.clone()));
+                out.push((site, p));
+            }
+        }
+        issues.append(&mut at.issues);
+        // What needs the call is reported where the subprogram reads it.
+        issues.retain(|i| {
+            i.code != super::ops::code::NOT_ELABORATED
+                || i.message.contains(super::instance::ENDLESS)
+        });
+        self.call_issues(arena, issues);
+        out
+    }
+
+    /// Report the failures `found` in the arena of a subprogram at the call
+    /// under way, with a note at the place.
+    fn call_issues(&mut self, arena: Arena, found: Vec<super::Issue>) {
+        let Some(call) = &self.run.site else { return };
+        for i in found {
+            let i = super::Issue {
+                expr: call.expr,
+                message: format!("{}, in the call of {}", i.message, call.callee),
+                related: i.related.or(Some((arena, Loc::Expr(i.expr)))),
+                ..i
+            };
+            if !self.issues.contains(&i) {
+                self.issues.push(i);
+            }
+        }
+    }
+
+    /// The package the name `c` of a package denotes, as a generic package
+    /// of another block has it for its actual (LRM 14.3.3.5).
+    pub(crate) fn package_actual(&self, c: &Container) -> PackageActual {
+        let c = self.denoted(c);
+        match self.env.as_ref().and_then(|e| e.package(&c)) {
+            Some(PackageActual::Elaborated(p)) => PackageActual::Elaborated(self.carry(p, None)),
+            _ => PackageActual::Named(c),
+        }
+    }
+
+    /// `p` as it is passed out of this block, with the packages it uses;
+    /// `outer` is the instance it is passed with, if any.
+    fn carry(&self, p: &Arc<ElabPackage>, outer: Option<&Container>) -> Arc<ElabPackage> {
+        let db = self.db;
+        let mut info = (*p.info).clone();
+        let site = info.shape.as_ref().map(|s| s.inst.container.clone());
+        let mut parts: Vec<_> = p
+            .parts
+            .iter()
+            .map(|(k, e)| (k.clone(), self.carry(e, site.as_ref())))
+            .collect();
+        for (f, c) in &mut info.packages {
+            if parts.iter().any(|(k, _)| k == f) {
+                continue;
+            }
+            match self.package_actual(c) {
+                PackageActual::Named(n) => *c = n,
+                PackageActual::Elaborated(e) => parts.push((f.clone(), e)),
+            }
+        }
+        let local = |c: &Option<Container>| {
+            c.as_ref()
+                .is_some_and(|c| Some(c) != outer && !library_level(db, c))
+        };
+        // `within`: see [`place`] and defect 4 of issue 223.
+        let opaque = local(&info.outer)
+            || local(&info.within)
+            || info
+                .shape
+                .as_ref()
+                .is_some_and(|s| !library_arena(db, s.spec));
+        let mut out = ElabPackage::of(
+            Arc::new(info),
+            p.spec.clone(),
+            p.body.clone(),
+            parts,
+            opaque,
+        );
+        out.carried = true;
+        Arc::new(out)
+    }
+
+    /// Whether elaboration gives the instance `site`, as the code being
+    /// evaluated sees it, values static evaluation does not.
+    fn package_waits(&self, info: &InstanceInfo, site: &Container) -> bool {
+        let Some(shape) = &info.shape else {
+            return false;
+        };
+        let env = self.env.as_ref();
+        info.values.iter().any(|(_, v)| waits(v))
+            || info.packages.iter().any(|(_, c)| {
+                let d = self.denoted(c);
+                d != *c || env.is_some_and(|e| e.package(&d).is_some())
+            })
+            || std::iter::once(shape.spec).chain(shape.body).any(|a| {
+                let values = instance_values(self.db, self.project, site.clone(), a);
+                let (file, ast, key) = crate::infer::split(a);
+                let table = crate::resolve::table_query(self.db, file, ast, key);
+                let nested = InNested::new(self.db, self.project, a, shape);
+                values.decls.iter().enumerate().any(|(i, v)| {
+                    waits(v)
+                        && !nested.has(i)
+                        && !matches!(v, DeclVal::Deferred(_))
+                        && table.key(DeclId(i as u32)).is_some_and(|k| shape.inside(k))
+                })
+            })
+    }
+
+    /// The package instance declared as `site` in the arena being
+    /// evaluated, elaborated here (LRM 14.4.2.9), with the failures found,
+    /// at the instantiation. None when static evaluation gave it every
+    /// value it has.
+    pub(crate) fn elaborate_package(
+        &mut self,
+        site: &Container,
+    ) -> Option<(Arc<ElabPackage>, Vec<super::Issue>)> {
+        let (db, project) = (self.db, self.project);
+        let seen = self.seen(site);
+        let info = instance_info(db, project, seen.clone());
+        let shape = info.shape.clone()?;
+        if !self.package_waits(&info, &seen) {
+            return None;
+        }
+        let (arena, name, map) = generic_map(db, site)?;
+        if arena != self.arena() {
+            return None;
+        }
+        db.note_steps("elab package instance", 1);
+        self.bind_own();
+        let mut info = (*info).clone();
+        for (_, c) in &mut info.packages {
+            *c = self.denoted(c);
+        }
+        // The generics in turn (LRM 14.3.2, 14.3.3): those static
+        // evaluation gave a value keep it.
+        let types = ty::instance_types(db, project, seen.clone());
+        let cx = Rc::new(Cx::new(db, project, shape.spec));
+        let n = cx.tree().decls.len();
+        let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(vec![Slot::Todo; n]));
+        ev.global_subtypes = vec![false; n];
+        ev.elaborate_inside(&shape);
+        ev.replace_env(self.env.clone());
+        let parent = ev.parent_scope(&info);
+        let root = ev
+            .inst
+            .register(seen.clone(), Arc::new(info.clone()), parent, None);
+        ev.inst.root = root;
+        ev.inst.cur = root;
+        for (d, v) in &info.values {
+            if !matches!(open_stop(v), Some(w) if w != Why::Limit) {
+                ev.set_own(*d, v.clone());
+            }
+        }
+        let mut issues = Vec::new();
+        for (i, f) in types.formals.iter().enumerate() {
+            let Some(d) = ev.root_cx.table_find(&f.key) else {
+                continue;
+            };
+            let Some(slot) = info.values.iter_mut().find(|(x, _)| *x == d) else {
+                continue;
+            };
+            if !matches!(open_stop(&slot.1), Some(w) if w != Why::Limit) {
+                continue;
+            }
+            let actual = {
+                let cx = &self.cx;
+                match association(|f| cx.res_of(f).cloned(), &map, i, &f.key) {
+                    Some(HirActual::Expr(x)) => Some(*x),
+                    _ => None,
+                }
+            };
+            let v = match (&f.kind, actual) {
+                (DeclKind::InterfaceType, Some(x)) => DeclVal::Subtype(self.indication(x)),
+                (DeclKind::InterfaceType, None) => continue,
+                _ => {
+                    let Some(DeclData::Object { subtype, init }) = ev.decl_data(d) else {
+                        continue;
+                    };
+                    super::direct::kept(DeclVal::Constant(
+                        self.generic_value(&mut ev, subtype, init, actual),
+                    ))
+                }
+            };
+            ev.set_own(d, v.clone());
+            slot.1 = v;
+        }
+        // A default that fails is reported at the instantiation, with a
+        // note at the default.
+        relate(
+            &mut issues,
+            std::mem::take(&mut ev.issues),
+            shape.spec,
+            name,
+        );
+        let info = Arc::new(info);
+        let env = self.env.clone().unwrap_or_default();
+        let (spec, mut parts, found) =
+            instance_part(db, project, &seen, shape.spec, &info, &env, None);
+        relate(&mut issues, found, shape.spec, name);
+        let spec = Arc::new(spec);
+        // Then its body (LRM 14.4.2.9), whose declarations read those.
+        let body = shape.body.map(|b| {
+            let half = ElabPackage::new(info.clone(), spec.clone(), None, parts.clone(), false);
+            let (values, more, found) =
+                instance_part(db, project, &seen, b, &info, &env, Some(half));
+            relate(&mut issues, found, b, name);
+            parts.extend(more);
+            Arc::new(values)
+        });
+        Some((ElabPackage::new(info, spec, body, parts, false), issues))
+    }
+
+    /// The value of a generic constant of the instance `ev` evaluates, with
+    /// the subtype indication and default given: that of `actual`,
+    /// evaluated here, or the default (LRM 6.5.6.2, 14.3.3.1).
+    fn generic_value(
+        &mut self,
+        ev: &mut Ev<'_>,
+        subtype: ExprId,
+        default: Option<ExprId>,
+        actual: Option<ExprId>,
+    ) -> Result<Const, Stop> {
+        let sub = ev.indication(subtype)?;
+        // A formal whose subtype leaves an index range open takes it from
+        // its value (LRM 5.3.2.2 c), as `convert_to` gives it.
+        let (value, sub) = match actual {
+            Some(x) => {
+                let v = self.expr_in(x, Some(&sub))?;
+                self.convert_to(x, v, &sub)?
+            }
+            None => {
+                let x = default.ok_or(Stop::NotStatic(Why::Typing))?;
+                let v = ev.expr_in(x, Some(&sub))?;
+                ev.convert_to(x, v, &sub)?
+            }
+        };
+        debug_assert!(closed(&sub), "a generic constant keeps an open subtype");
+        Ok(Const {
+            value,
+            sub,
+            global: true,
+        })
+    }
+}
+
+/// Why static evaluation gave a generic no value, if it did not fail.
+fn open_stop(v: &DeclVal) -> Option<Why> {
+    match v {
+        DeclVal::Constant(Err(Stop::NotStatic(w))) | DeclVal::Subtype(Err(Stop::NotStatic(w))) => {
+            Some(*w)
+        }
+        _ => None,
+    }
+}
+
+/// Add the failures `found` in `arena` of an instance to `issues`, at the
+/// name `at` of its uninstantiated package.
+fn relate(issues: &mut Vec<super::Issue>, found: Vec<super::Issue>, arena: Arena, at: ExprId) {
+    issues.extend(found.into_iter().map(|i| super::Issue {
+        related: i.related.or(Some((arena, Loc::Expr(i.expr)))),
+        expr: at,
+        ..i
+    }));
+}
+
+/// The declarations of `arena`, the declaration or the body of the package
+/// instance `seen`, elaborated in the environment `env` with the generics
+/// `info` gives; for the body, `half` is the elaborated declaration. With
+/// the instances declared in it, and the failures found.
+#[allow(clippy::type_complexity)]
+fn instance_part(
+    db: &dyn Db,
+    project: Project,
+    seen: &Container,
+    arena: Arena,
+    info: &Arc<InstanceInfo>,
+    env: &Rc<Env>,
+    half: Option<Arc<ElabPackage>>,
+) -> (
+    ArenaValues,
+    Vec<(DeclKey, Arc<ElabPackage>)>,
+    Vec<super::Issue>,
+) {
+    let statics = instance_values(db, project, seen.clone(), arena);
+    let Some(shape) = &info.shape else {
+        return Default::default();
+    };
+    let cx = Rc::new(Cx::new(db, project, arena));
+    let n = cx.tree().decls.len();
+    let keys: Vec<Option<DeclKey>> = (0..n)
+        .map(|i| cx.table_key(DeclId(i as u32)).filter(|k| shape.inside(k)))
+        .collect();
+    let nested = InNested::new(db, project, arena, shape);
+    let mut todo = vec![false; n];
+    let slots = (0..n)
+        .map(|i| {
+            if arena == shape.spec
+                && let Some((_, v)) = info.values.iter().find(|(x, _)| x.0 as usize == i)
+            {
+                return Slot::Done(v.clone());
+            }
+            let v = statics.decls.get(i).cloned().unwrap_or_default();
+            let inside = keys[i].is_some();
+            // What lies outside the package is evaluated when it is read.
+            // So is a declaration of a generic package declared in it.
+            let apart = !inside || nested.has(i);
+            if waits(&v) || apart && matches!(v, DeclVal::None) {
+                todo[i] = !apart;
+                Slot::Todo
+            } else {
+                Slot::Done(v)
+            }
+        })
+        .collect();
+    let mut ev = Ev::with_cx(db, project, cx, Own::Lazy(slots));
+    ev.global_subtypes = statics.global_subtypes.clone();
+    ev.global_subtypes.resize(n, false);
+    ev.inst.outside = keys.iter().map(Option::is_none).collect();
+    ev.elaborate_inside(shape);
+    ev.replace_env(Some(Rc::new(Env::inside(env.clone()))));
+    if let Some(h) = &half {
+        for (k, p) in &h.parts {
+            let at = through(k, &shape.inst);
+            ev.bind_package(&at, &PackageActual::Elaborated(p.clone()));
+        }
+    }
+    let parent = ev.parent_scope(info);
+    let root = ev
+        .inst
+        .register(seen.clone(), info.clone(), parent, half.clone());
+    ev.inst.root = root;
+    ev.inst.cur = root;
+    let mut parts = Vec::new();
+    for i in 0..n {
+        let Some(k) = &keys[i] else { continue };
+        if nested.has(i) {
+            continue;
+        }
+        let d = DeclId(i as u32);
+        if ev.root_cx.tree().decl(d).kind == DeclKind::PackageInstance {
+            // Elaborated with it, where it is declared (LRM 14.4.2.9): its
+            // code sees the declarations of this instance before it.
+            let site = Container::Decl(k.clone());
+            let at = ev.seen(&site);
+            if !ev.package_waits(&instance_info(db, project, at.clone()), &at) {
+                continue;
+            }
+            let so_far = Arc::new(ArenaValues {
+                decls: ev.own_values(n),
+                global_subtypes: ev.global_subtypes.clone(),
+                ..ArenaValues::default()
+            });
+            let partial = match &half {
+                Some(h) => ElabPackage::new(
+                    info.clone(),
+                    h.spec.clone(),
+                    Some(so_far),
+                    Vec::new(),
+                    false,
+                ),
+                None => ElabPackage::new(info.clone(), so_far, None, Vec::new(), false),
+            };
+            ev.bind_package(seen, &PackageActual::Elaborated(partial));
+            if let Some((p, issues)) = ev.elaborate_package(&site) {
+                ev.issues.extend(issues);
+                ev.bind_package(&at, &PackageActual::Elaborated(p.clone()));
+                parts.push((k.clone(), p));
+            }
+        } else if todo[i] {
+            let _ = ev.own_decl(d);
+        }
+    }
+    let values = ArenaValues {
+        decls: ev.own_values(n),
+        global_subtypes: std::mem::take(&mut ev.global_subtypes),
+        ..ArenaValues::default()
+    };
+    (values, parts, std::mem::take(&mut ev.issues))
+}
+
+impl<'a> Ev<'a> {
+    /// An evaluator of the interface of a component declared in the
+    /// package instance `site`, in `arena` of the uninstantiated package,
+    /// whose generics and ports are `formals`: they are evaluated with the
+    /// values of that instance (LRM 4.9), as the environment `env` has it.
+    /// None when evaluation does not follow the instance.
+    pub(crate) fn in_instance(
+        db: &'a dyn Db,
+        project: Project,
+        site: &Container,
+        arena: Arena,
+        formals: &[DeclId],
+        env: Rc<Env>,
+        contexts: &mut super::env::Contexts,
+    ) -> Option<Self> {
+        let cx = contexts.get(db, project, arena);
+        let n = cx.tree().decls.len();
+        let mut ev = Self::with_cx(db, project, cx, Own::Lazy(vec![Slot::Shared; n]));
+        ev.replace_env(Some(env));
+        let s = ev.scope_id(site)?;
+        let scope = ev.inst.get(s)?;
+        let values = match scope.elab.as_ref().and_then(|p| p.values(arena)) {
+            Some(v) => v.clone(),
+            None => instance_values(db, project, scope.site.clone(), arena),
+        };
+        ev.global_subtypes = values.global_subtypes.clone();
+        ev.global_subtypes.resize(n, false);
+        ev.shared = Some(values);
+        ev.inst.root = s;
+        ev.inst.cur = s;
+        ev.forget(formals);
+        Some(ev)
+    }
+}
+
+impl Ev<'_> {
+    /// Evaluate the declarations of the uninstantiated package of `shape`
+    /// also where they are in a generate statement or a subprogram: the
+    /// instance evaluated is elaborated in the block or call that declares
+    /// it (LRM 14.4.2.9).
+    pub(super) fn elaborate_inside(&mut self, shape: &Shape) {
+        if self.conditional.iter().all(Option::is_none) {
+            return;
+        }
+        for i in 0..self.conditional.len() {
+            if self
+                .root_cx
+                .table_key(DeclId(i as u32))
+                .is_some_and(|k| shape.inside(&k))
+            {
+                self.conditional[i] = None;
+            }
+        }
+    }
+
+    /// The package declared as `site` in the arena being evaluated, as the
+    /// current instance sees it.
+    fn seen(&self, site: &Container) -> Container {
+        self.map_container(site)
+    }
+
+    /// Bind the package `site`, and what belongs to it, in the environment.
+    pub(crate) fn bind_package(&mut self, site: &Container, actual: &PackageActual) {
+        let mut env = self.env.take().unwrap_or_default();
+        if Rc::strong_count(&env) > 1 {
+            self.db.note_steps("elab environment copy", env.decls.len());
+        }
+        Rc::make_mut(&mut env).bind_package(site.clone(), actual);
+        self.replace_env(Some(env));
+    }
+
+    /// Bind the declarations of the block evaluated so far in the
+    /// environment, where the subprograms of the block that a package
+    /// instance calls read them (LRM 6.5.6.2, 14.3.3.4). Those of an
+    /// instance are read through it, those of a library part in the values
+    /// of the library.
+    fn bind_own(&mut self) {
+        if self.inst.root != 0 || self.library.is_some() || self.journal.is_empty() {
+            return;
+        }
+        let evaluated = self.evaluated();
+        self.journal.clear();
+        let mut env = self.env.take().unwrap_or_default();
+        Rc::make_mut(&mut env).decls.extend(evaluated);
+        self.replace_env(Some(env));
+    }
+
+    /// The declarations of the block evaluated since they were last bound
+    /// in the environment, with their values.
+    fn evaluated(&self) -> Vec<(DeclKey, DeclVal)> {
+        let Own::Lazy(slots) = &self.own else {
+            return Vec::new();
+        };
+        if self.inst.root != 0 {
+            return Vec::new();
+        }
+        self.journal
+            .iter()
+            .filter_map(
+                |&i| match (slots.get(i as usize), self.root_cx.table_key(DeclId(i))) {
+                    (Some(Slot::Done(v)), Some(k))
+                        if !super::left_to_elaboration(v)
+                            && !matches!(v, DeclVal::None | DeclVal::Deferred(_)) =>
+                    {
+                        Some((k.clone(), v.clone()))
+                    }
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
+    /// The values of the evaluator's own declarations evaluated so far.
+    fn own_values(&self, n: usize) -> Vec<DeclVal> {
+        match &self.own {
+            Own::Lazy(slots) => (0..n)
+                .map(|i| match slots.get(i) {
+                    Some(Slot::Done(v)) => v.clone(),
+                    _ => DeclVal::None,
+                })
+                .collect(),
+            Own::Done(v) => v.decls.clone(),
+        }
+    }
+}

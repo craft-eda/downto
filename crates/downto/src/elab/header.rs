@@ -29,7 +29,10 @@
 //! generic map or, for a bound component, its local generic type; the header
 //! keeps that subtype and its resolution, for the sources of its signals.
 //!
-//! Not elaborated: generic subprograms and packages,
+//! A generic package denotes the instance its actual names (6.5.5,
+//! 14.3.3.5), elaborated where it is declared.
+//!
+//! Not elaborated: generic subprograms,
 //! individual associations of a formal by its parts (5.3.2.2 e 2), and
 //! conversions in a formal part. Whatever depends on them is unknown and is
 //! never diagnosed.
@@ -37,7 +40,7 @@ use super::block::{Generic, mode_word};
 use super::show::Show;
 use super::{ElabIssue, code};
 use crate::db::{Db, Project};
-use crate::eval::{Const, DeclVal, Ev, Severity, Stop, Sub, Why, fill};
+use crate::eval::{Const, DeclVal, Ev, PackageActual, Severity, Stop, Sub, Why, fill};
 use crate::hir::{
     self, Actual, Assoc, DeclData, DeclId, DeclKind, Expr, ExprId, ItemTree, ListKind, Mode,
     ObjectClass, Owner, RegionId,
@@ -472,6 +475,15 @@ pub(super) fn elaborate(
         else {
             // A generic type denotes the subtype of its actual (LRM 6.5.3),
             // which the generics and ports after it may name.
+            // A generic package denotes the instance its actual names (LRM
+            // 6.5.5, 14.3.3.5), whose declarations they may name too.
+            if matches!(decl.kind, DeclKind::InterfacePackage { .. })
+                && let Some(p) = package_actual(db, project, slot, &mut actuals)
+            {
+                ev.bind_package(&crate::resolve::Container::Decl(k.clone()), &p);
+                out_generics.push((k.clone(), Generic::Package(p)));
+                continue;
+            }
             let actual = match decl.kind {
                 DeclKind::InterfaceType => type_actual(db, project, slot, &mut actuals),
                 _ => None,
@@ -964,6 +976,32 @@ fn signal_actual(
         }
     }
     Ok(formal.clone())
+}
+
+/// The package the actual of a generic package names: that of the map,
+/// where the map is, or that of the local generic package of a component.
+fn package_actual(
+    db: &dyn Db,
+    project: Project,
+    slot: &Slot,
+    actuals: &mut Actuals<'_, '_>,
+) -> Option<PackageActual> {
+    match (slot, actuals) {
+        (Slot::Whole(x), Actuals::Map { ev, res, .. }) => match res.get(x)? {
+            Res::Def(def) => {
+                let c = crate::resolve::container_of(db, project, def)?;
+                Some(ev.package_actual(&c))
+            }
+            _ => None,
+        },
+        (Slot::Local(i), Actuals::Bound { locals, .. }) => {
+            match &locals.generics.get(*i)?.generic {
+                Some(Generic::Package(p)) => Some(p.clone()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The subtype the actual of a generic type denotes, and how it is

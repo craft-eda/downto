@@ -16,6 +16,8 @@
 -- CHECK-NEXT:     constant r3_c1 : integer = 19
 -- CHECK-NEXT:     constant r0_c1 : integer = 6
 -- CHECK-NEXT: t.vhd:476..487: error[DT0413]: f0 is called before its body is elaborated: the body is in the body of package pk1, whose elaboration waits, before it reaches the body, for the part that calls it, so the parts wait for each other (LRM 14.2, 14.4.2.1) (in package @work.pk2)
+-- CHECK-NEXT: t.vhd:1144..1155: warning[DT0470]: the deferred constant c1 is read, but elaboration gives its full declaration no value, so what depends on it is not known (LRM 4.8), in the call of f0 (in package @work.pk2)
+-- CHECK-NEXT: t.vhd:1256..1267: note: reported here
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity cell is generic (g : integer := 1); end entity;

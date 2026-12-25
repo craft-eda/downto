@@ -248,6 +248,15 @@ impl Run {
         self.designated.clear();
     }
 
+    /// Forget what the calls of subprograms of instances run, as the
+    /// instances their names denote change.
+    pub(super) fn rebind(&mut self) {
+        self.callees.clear();
+        self.scoped_callees.clear();
+        self.sites.clear();
+        self.forget();
+    }
+
     /// Start evaluating root declaration `d`, apart from any call that
     /// asked for its value.
     pub(super) fn enter_decl(&mut self, d: DeclId) -> Saved {
@@ -457,8 +466,54 @@ impl Ev<'_> {
         self.elaborated(at, key, found)
     }
 
+    /// Whether what is evaluated is the interface of a component, which is
+    /// elaborated with each instance of it and not with its declaration
+    /// (LRM 14.4.2.8, 14.5.4): every body of the package or declarative
+    /// part that declares the component is elaborated then. The header of
+    /// an instance evaluates defaults outside any declaration.
+    fn in_component(&self) -> bool {
+        let Some(&d) = self.run.decls.last() else {
+            return self.env.is_some() && self.library.is_none();
+        };
+        let tree = self.root_cx.tree();
+        tree.regions.iter().any(|list| {
+            matches!(list.owner, hir::Owner::Interface(_))
+                && list.parent.is_some_and(|r| {
+                    matches!(tree.region(r).owner, hir::Owner::Decl(o)
+                        if tree.decl(o).kind == hir::DeclKind::Component)
+                })
+                && list
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e.kind, hir::EntryKind::Decl(x) if x == d))
+        })
+    }
+
     /// The body `found` if it is elaborated when the call at `at` runs.
     fn elaborated(&mut self, at: ExprId, key: &DeclKey, found: R<Callee>) -> R<(BodyId, Link)> {
+        if matches!(found, Err(Stop::NotStatic(Why::Endless)))
+            && self.env.is_some()
+            && self.library.as_ref().is_none_or(|l| !l.probing())
+        {
+            self.without_end(key, at);
+        }
+        if matches!(found, Err(Stop::NotStatic(Why::Instance)))
+            && self.env.is_some()
+            && self.library.as_ref().is_none_or(|l| !l.probing())
+        {
+            self.report(
+                Some(Loc::Expr(at)),
+                Fault::new(
+                    code::NOT_ELABORATED,
+                    format!(
+                        "{} is not called: it belongs to a package instance whose subprograms \
+                         need the block that declares the instance, so the value is not known",
+                        key.name
+                    ),
+                ),
+                Severity::Warning,
+            );
+        }
         let (b, decl, in_own_body, in_instance, link) = found?;
         let later = matches!(
             (self.run.decls.last(), decl),
@@ -498,6 +553,9 @@ impl Ev<'_> {
                     );
                 }
             }
+        }
+        if (in_own_body || later || in_instance) && self.in_component() {
+            return Ok((b, link));
         }
         if in_own_body || later {
             let what = if in_own_body {
