@@ -4510,7 +4510,7 @@ file work foreign-choice/beyond_range.vhd
 top work digit_mux
 defect foreign-choice/beyond_range.vhd 17
 seeded       when 4 => anode <= "0000";
-fix 17       when 4 to 3 => anode <= "0000";
+fix 17       when others => anode <= "0000";
 reject nvc analyse
 reject ghdl analyse
 expect nvc case choice index 4 outside of NATURAL range 0 to 3
