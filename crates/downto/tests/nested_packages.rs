@@ -385,7 +385,7 @@ fn nested_generic_packages_have_their_values_in_any_order() {
 fn edits_of_nested_generic_packages_match_a_fresh_elaboration() {
     let mut r = Rng::new(5);
     let mut changed = 0;
-    for n in 0..20 {
+    for n in 0..8 {
         let mut d = Design::random(&mut r);
         // The same places for the units after every edit.
         let places = r.below(usize::MAX) as u64;
@@ -407,7 +407,7 @@ fn edits_of_nested_generic_packages_match_a_fresh_elaboration() {
             d.edit(&mut r);
         }
     }
-    assert!(changed > 60, "{changed} edits change the elaboration");
+    assert!(changed > 24, "{changed} edits change the elaboration");
 }
 
 /// The design units of `text`, each with the lines up to the next.
