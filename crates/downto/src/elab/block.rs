@@ -932,12 +932,20 @@ fn process<'a>(
                 evs.entry(arena)
                     .or_insert_with(|| Ev::elaborating(db, project, arena, cx.env.clone(), cx.cxs))
             };
+            // The implicit signals of the signal the name goes on with. No
+            // target of a driver has any.
+            let (e, implicit) = if written {
+                ev.implicit_signals(e)
+            } else {
+                (e, Vec::new())
+            };
             let p = ev.signal_place(e);
             let name = match &p {
                 Some(p) if written && p.lo >= p.hi => ev.written_place(e),
                 _ => None,
             };
-            (p, name)
+            let suffix = implicit_parts(ev, cx.show, p.as_ref(), &implicit);
+            (p, name, suffix)
         };
     let mut drives: Vec<super::drivers::Drive> = Vec::new();
     let mut remote: Vec<(std::sync::Arc<str>, u64, u64, Option<Sub>)> = Vec::new();
@@ -1011,33 +1019,28 @@ fn process<'a>(
                 .source(d.root, d.lo, d.hi, by, (carena, crate::eval::Loc::Stmt(s)));
         }
     }
+    // The names of the scalars, parts and implicit signals a static signal
+    // name denotes.
     let mut render = |l: &super::process::Lsp, cev: &mut Ev<'a>, cx: &mut ProcCx<'_, 'a>| {
-        let attribute = l
-            .attribute
-            .as_ref()
-            .map_or_else(String::new, |a| format!("'{a}"));
-        match place(l.arena, l.expr, true, cev, cx) {
+        let (p, name, suffix) = place(l.arena, l.expr, true, cev, cx);
+        match (p, name) {
             // A name of a part with no scalar is printed as written, with
             // its index values: the sensitivity list names it (LRM 11.3).
             (Some(_), Some((key, steps))) => {
-                vec![format!(
-                    "{}{}{attribute}",
-                    key.name,
-                    written(cx.show, &steps)
-                )]
+                vec![format!("{}{}{suffix}", key.name, written(cx.show, &steps))]
             }
             (Some(p), None) => super::drivers::parts(cx.show, &p.whole, p.lo, p.hi)
                 .into_iter()
                 .map(|part| {
                     format!(
-                        "{}{part}{attribute}",
+                        "{}{part}{suffix}",
                         p.ext
                             .as_deref()
                             .map_or_else(|| p.key.name.to_string(), str::to_owned)
                     )
                 })
                 .collect::<Vec<_>>(),
-            (None, _) => vec![format!("{UNKNOWN}{attribute}")],
+            (None, _) => vec![format!("{UNKNOWN}{suffix}")],
         }
     };
     use super::process::Sens;
@@ -1080,6 +1083,41 @@ fn process<'a>(
         drives: merged,
         remote: remote_lines,
     }
+}
+
+/// What follows the name of a signal in the name of a part of an implicit
+/// signal of it: each attribute of `signals`, then the part of its signal the
+/// name goes on with, as `'delayed(3)`; `at` is the part of the signal that
+/// is the prefix of the first attribute, where it is known. The expression
+/// after an attribute is left out.
+fn implicit_parts(
+    ev: &mut Ev<'_>,
+    show: &Show<'_>,
+    at: Option<&crate::eval::SignalPlace>,
+    signals: &[crate::eval::Implicit],
+) -> String {
+    let mut out = String::new();
+    let mut at = at.cloned();
+    for s in signals {
+        out.push('\'');
+        out.push_str(s.attribute.as_str());
+        at = at.take().and_then(|p| s.signal(p));
+        if s.parts.is_empty() {
+            continue;
+        }
+        let part = at.as_ref().and_then(|w| ev.implicit_part(w, &s.parts));
+        match &part {
+            // A part with no scalar is printed as written.
+            Some(p) if p.lo >= p.hi => {
+                let steps = at.take().and_then(|w| ev.written_steps(w, &s.parts));
+                out.push_str(&steps.map_or_else(|| "(?)".to_owned(), |x| written(show, &x)));
+            }
+            Some(p) => out.extend(super::drivers::parts(show, &p.whole, p.lo, p.hi)),
+            None => out.push_str("(?)"),
+        }
+        at = part;
+    }
+    out
 }
 
 /// The steps of a name after its prefix: `.f`, `(3)`, `(5 downto 6)`.

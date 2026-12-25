@@ -1,9 +1,10 @@
 -- The set a process sensitive to all signals waits on takes in the signals
 -- its subprograms read, without their formal signal parameters and members
--- of those (LRM 11.3): f and g are left out, and the signals in their
--- index expressions are not.
+-- of those (LRM 11.3): f and g are left out, and i in the index expression
+-- of the indexed name f(i) is not. The selected name g(k).v adds its longest
+-- static prefix alone (10.2), which is g, so k is not in the set.
 -- RUN: downto elab --top work.e t.vhd 2>&1 | FileCheck %s
--- CHECK:     sensitivity all: s, c, i, k, t(0)
+-- CHECK:     sensitivity all: s, c, i, t(0)
 -- CHECK-NOT: error
 -- FILE: t.vhd
 entity e is end entity;
