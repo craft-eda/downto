@@ -1,7 +1,7 @@
 //! Long chains of names. The prefix of an indexed name, a slice, a selected
-//! name or a call is a name itself (LRM 8.1), so `c(1 to 6)(1 to 6)...` and
-//! `p.nxt.all.nxt...` are trees as deep as they have links, written without
-//! parentheses. As [`super::chain`] does for operators, the passes of
+//! name, a call or an attribute name is a name itself (LRM 8.1), so
+//! `c(1 to 6)(1 to 6)...`, `p.nxt.all.nxt...` and `s'delayed'delayed...` are
+//! trees as deep as they have links, written without parentheses. As [`super::chain`] does for operators, the passes of
 //! typing walk the prefixes of such a tree with a stack of their own, so
 //! that a chain of any length is typed with the stack of one link, in work
 //! linear in its links:
@@ -14,6 +14,7 @@
 //!   that is no link runs the one, checks the prefix and runs the other; a
 //!   chain keeps the second halves on an explicit stack.
 use super::*;
+use crate::infer::attr::Info;
 
 /// What remains of typing a link once its prefix is checked.
 pub(super) enum Rest {
@@ -31,8 +32,11 @@ pub(super) enum Rest {
     NoElement(Set, Name),
     /// Elements of these types, none of the required type.
     ElementMismatch(Set),
-    /// Elements of several interpretations of the prefix fit.
-    Ambiguous,
+    /// Several interpretations of the prefix, of these types, fit alike.
+    Ambiguous(Vec<Ty>),
+    /// The interpretation of the prefix is not told from another, and what
+    /// was found wrong is told there.
+    Undecided,
     /// An indexed name.
     Index {
         args: Rc<[Assoc]>,
@@ -44,6 +48,13 @@ pub(super) enum Rest {
         args: Rc<[Assoc]>,
         array: Ty,
         index: Option<Ty>,
+    },
+    /// The attribute name `a`, with the expressions after it, of a prefix
+    /// that is a value.
+    Attribute {
+        a: ExprId,
+        args: Rc<[Assoc]>,
+        info: Info,
     },
 }
 
@@ -62,7 +73,7 @@ impl Engine<'_> {
     /// Whether `e` is a link: a name whose prefix is typed with it.
     fn link(&self, e: ExprId) -> bool {
         match self.src.expr(e) {
-            Expr::Apply { .. } | Expr::Selected { all: true, .. } => true,
+            Expr::Apply { .. } | Expr::Selected { all: true, .. } | Expr::Attribute { .. } => true,
             Expr::Selected {
                 suffix: Some(_), ..
             } => matches!(self.res.get(&e), Some(Res::Deferred(Defer::Field))),
@@ -70,16 +81,37 @@ impl Engine<'_> {
         }
     }
 
+    /// The prefix of the predefined attribute name `a`, unless it denotes a
+    /// subtype, whose attributes nest by a rule and with a limit of their
+    /// own ([`Engine::subtype_attribute`]).
+    fn attribute_prefix(&self, a: ExprId) -> Option<ExprId> {
+        let Expr::Attribute { prefix, .. } = self.src.expr(a) else {
+            return None;
+        };
+        let subtype = matches!(self.src.expr(*prefix), Expr::Attribute { designator: Some(d), .. }
+            if matches!(d.as_str(), "base" | "subtype" | "element"));
+        (!subtype && matches!(self.res.get(&a), Some(Res::PredefinedAttribute))).then_some(*prefix)
+    }
+
     /// The prefix the interpretations of link `e` depend on, when it is a
     /// link itself, and whether it depends on it only if `prefix` selects
     /// a record element: a method selected from an object is applied as a
-    /// name of its own (LRM 8.3).
+    /// name of its own (LRM 8.3). An expression after an attribute belongs
+    /// to one link with it, whose prefix is that of the attribute.
     fn below(&self, e: ExprId) -> Option<(ExprId, bool)> {
+        let method = |p: ExprId| matches!(self.src.expr(p), Expr::Selected { all: false, .. });
         let (prefix, applied) = match self.src.expr(e) {
-            Expr::Apply { prefix, .. } => (
-                *prefix,
-                matches!(self.src.expr(*prefix), Expr::Selected { all: false, .. }),
-            ),
+            Expr::Attribute { .. } => {
+                let p = self.attribute_prefix(e)?;
+                (p, method(p))
+            }
+            Expr::Apply { prefix, .. }
+                if matches!(self.src.expr(*prefix), Expr::Attribute { .. }) =>
+            {
+                let p = self.attribute_prefix(*prefix)?;
+                (p, method(p))
+            }
+            Expr::Apply { prefix, .. } => (*prefix, method(*prefix)),
             Expr::Selected { prefix, .. } if self.link(e) => (*prefix, false),
             _ => return None,
         };
@@ -237,7 +269,8 @@ impl Engine<'_> {
         }
     }
 
-    /// Type the indexed name, slice, call, conversion or selected name `e`
+    /// Type the indexed name, slice, call, conversion, selected name or
+    /// attribute name `e`
     /// in a context requiring `want`, inside a complete context: each link
     /// of a chain as [`Engine::check`] types it, with a stack of the links
     /// that wait for their prefixes.
@@ -290,6 +323,7 @@ impl Engine<'_> {
                 self.open_element(e, prefix, suffix, want)
             }
             Expr::Apply { prefix, args } => self.open_apply(e, prefix, &args, want),
+            Expr::Attribute { .. } => self.open_attribute(e, e, &[], want),
             _ => Step::Done(self.name(e, want)),
         }
     }
@@ -342,10 +376,16 @@ impl Engine<'_> {
                 self.mismatch(e, &s, want);
                 None
             }
-            Rest::Ambiguous => {
+            Rest::Ambiguous(types) => {
+                self.set_fact(e, Fact::Deferred(Deferral::Context));
+                self.ambiguous_prefix(e, types);
+                None
+            }
+            Rest::Undecided => {
                 self.set_fact(e, Fact::Deferred(Deferral::Context));
                 None
             }
+            Rest::Attribute { a, args, info } => self.close_attribute(e, a, &args, &info, want),
             Rest::Index {
                 args,
                 indices,
@@ -386,18 +426,14 @@ impl Engine<'_> {
                 }
             }
         }
-        match (fitting.pop(), fitting.is_empty()) {
-            (Some((a, d)), true) => Step::Prefix {
-                prefix,
-                want: Want::Ty(a),
-                rest: Box::new(Rest::Dereference(d)),
-            },
-            _ => Step::Prefix {
+        if p.any || fitting.is_empty() {
+            return Step::Prefix {
                 prefix,
                 want: Want::Unknown,
                 rest: Box::new(Rest::NoDereference { prefix: p, none }),
-            },
+            };
         }
+        self.open_one_of(prefix, fitting, want, Rest::Dereference)
     }
 
     /// A record element selected from a value (LRM 8.3).
@@ -425,29 +461,133 @@ impl Engine<'_> {
             return unknown(Rest::Unknown(Deferral::Protected));
         }
         let found = self.elements(&p, &name);
-        let mut fitting = found.iter().filter(|(_, t)| self.fits(t, want));
-        match (fitting.next(), fitting.next()) {
-            (Some((record, t)), None) => Step::Prefix {
-                prefix,
-                want: Want::Ty(record.clone()),
-                rest: Box::new(Rest::Element(name, t.clone())),
-            },
-            (Some(_), Some(_)) => unknown(Rest::Ambiguous),
-            (None, _) if found.is_empty() => unknown(Rest::NoElement(p, name)),
-            (None, _) => {
-                let mut s = Set::default();
-                for (_, t) in &found {
-                    self.add(&mut s, t);
-                }
-                unknown(Rest::ElementMismatch(s))
-            }
+        if found.is_empty() {
+            return unknown(Rest::NoElement(p, name));
         }
+        let mut fitting = found.clone();
+        fitting.retain(|(_, t)| self.fits(t, want));
+        if fitting.is_empty() {
+            let mut s = Set::default();
+            for (_, t) in &found {
+                self.add(&mut s, t);
+            }
+            return unknown(Rest::ElementMismatch(s));
+        }
+        self.open_one_of(prefix, fitting, want, |t| Rest::Element(name, t))
+    }
+
+    /// The first half of a selected name each of whose `fitting` types of
+    /// the prefix gives a name of a type that fits `want`, listed with it:
+    /// the interpretation of the prefix is the one legal one among them, as
+    /// [`Engine::select`] chooses among those of a call (LRM 9.3.6, 12.5).
+    fn open_one_of(
+        &mut self,
+        prefix: ExprId,
+        mut fitting: Vec<(Ty, Ty)>,
+        want: &Want,
+        rest: impl FnOnce(Ty) -> Rest,
+    ) -> Step {
+        let chosen = if fitting.len() == 1 {
+            Ok(0)
+        } else {
+            let types: Vec<Ty> = fitting.iter().map(|(p, _)| p.clone()).collect();
+            self.select_type(prefix, &types, want)
+        };
+        let rest = match chosen {
+            Ok(k) => {
+                let (p, t) = fitting.swap_remove(k);
+                return Step::Prefix {
+                    prefix,
+                    want: Want::Ty(p),
+                    rest: Box::new(rest(t)),
+                };
+            }
+            // A context that is not known has its own report.
+            Err(Fail::Ambiguous(which)) if *want != Want::Unknown => {
+                Rest::Ambiguous(which.into_iter().map(|k| fitting[k].0.clone()).collect())
+            }
+            Err(Fail::Disputed) => {
+                self.dispute(prefix);
+                Rest::Undecided
+            }
+            Err(_) => Rest::Undecided,
+        };
+        Step::Prefix {
+            prefix,
+            want: Want::Unknown,
+            rest: Box::new(rest),
+        }
+    }
+
+    /// The first half of an attribute name, `a`, with the expressions after
+    /// it: a prefix that is a value is typed as one.
+    fn open_attribute(&mut self, e: ExprId, a: ExprId, args: &[Assoc], want: &Want) -> Step {
+        let info = self.info(a, args);
+        match (info.typed_prefix(), self.src.expr(a)) {
+            (Some(t), Expr::Attribute { prefix, .. }) => Step::Prefix {
+                prefix: *prefix,
+                want: Want::Ty(t),
+                rest: Box::new(Rest::Attribute {
+                    a,
+                    args: args.into(),
+                    info,
+                }),
+            },
+            _ => Step::Done(self.attr_check(e, a, args, &info, want)),
+        }
+    }
+
+    /// Report the prefix of the selected name `e` ambiguous: as a value of
+    /// one of `types` it has several interpretations. They are reported at
+    /// the name or call they are interpretations of, at the root of the
+    /// prefix.
+    fn ambiguous_prefix(&mut self, e: ExprId, types: Vec<Ty>) {
+        let (mut x, mut types) = (e, types);
+        // The first prefix, then the types each link asks of the next.
+        if let Expr::Selected { prefix, .. } = self.src.expr(e) {
+            x = *prefix;
+        }
+        while let Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } = *self.src.expr(x) {
+            self.db.note_steps("typing name link", 1);
+            let mut next: Vec<Ty> = Vec::new();
+            if self.link(x) {
+                for t in &types {
+                    for a in self.asked(x, prefix, t) {
+                        if !next.contains(&a) {
+                            next.push(a);
+                        }
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            (x, types) = (prefix, next);
+        }
+        let i = self.interps.get(&x).cloned().unwrap_or_default();
+        let args = self.node_args(x);
+        let mut which: Vec<usize> = Vec::new();
+        for t in &types {
+            let ranked = self.rank(x, &i.list, &args, &Want::Ty(t.clone()));
+            which.extend(ranked.iter().map(|r| r.index));
+        }
+        which.sort_unstable();
+        which.dedup();
+        let what = match self.src.expr(x) {
+            Expr::Apply { prefix, .. } => self.what_words(What::Applied(*prefix)),
+            Expr::Name(n)
+            | Expr::Selected {
+                suffix: Some(n), ..
+            } => format!("name {n}"),
+            _ => "prefix".into(),
+        };
+        self.failed(x, Fail::Ambiguous(which), &i.list, &args, &what, &Want::Any);
     }
 
     /// An applied name: a call, an indexed name, a slice or a conversion.
     fn open_apply(&mut self, e: ExprId, prefix: ExprId, args: &[Assoc], want: &Want) -> Step {
         if let Expr::Attribute { .. } = self.src.expr(prefix) {
-            return Step::Done(self.attr_check(e, prefix, args, want));
+            return self.open_attribute(e, prefix, args, want);
         }
         self.cands(e);
         let step = self.open_call(e, args, What::Applied(prefix), want);

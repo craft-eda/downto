@@ -14,7 +14,8 @@
 //! static; otherwise the longest of its prefixes that is. An index name is
 //! static when its prefix is and every index expression is a static
 //! expression (9.4), a slice name when its discrete range is static, a
-//! selected name of a record element when its prefix is. A class that the
+//! selected name of a record element when its prefix is, and the name of an
+//! implicit signal, as `s'delayed(1 ns)`, when its prefix is. A class that the
 //! static stage leaves unknown counts as static here: elaboration then
 //! evaluates the expression, and a value it cannot compute ends the prefix
 //! there.
@@ -31,13 +32,12 @@ use crate::resolve::{Arena, Def, Defer, Res, Site};
 use crate::ty::Overload;
 use std::sync::Arc;
 
-/// The longest static prefix of a name in an arena; with `attribute`, the
-/// implicit signal that attribute of the prefix denotes (LRM 10.2).
+/// The longest static prefix of a name in an arena, which can be, or be a
+/// part of, the implicit signal an attribute name denotes (LRM 8.1, 10.2).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Lsp {
     pub arena: Arena,
     pub expr: ExprId,
-    pub attribute: Option<Name>,
 }
 
 /// The sensitivity of a process.
@@ -218,7 +218,7 @@ pub fn process_shape_query(
         Some(Sensitivity::All) => Sens::All(dedup(all)),
         Some(Sensitivity::List(list)) => {
             let mut an = Analyser::new(db, project, Arena::Body(id));
-            Sens::List(dedup(list.iter().filter_map(|e| an.listed(*e)).collect()))
+            Sens::List(dedup(list.iter().filter_map(|e| an.lsp(*e)).collect()))
         }
     };
     Arc::new(Shape {
@@ -237,6 +237,21 @@ fn dedup(v: Vec<Lsp>) -> Vec<Lsp> {
 
 /// The attributes whose name denotes an implicit signal (LRM 16.2.4).
 const SIGNAL_ATTRIBUTES: [&str; 4] = ["delayed", "stable", "quiet", "transaction"];
+
+/// A name taken apart.
+struct Chain {
+    /// The name, then each prefix of it, down to the one at its root.
+    links: Vec<ExprId>,
+    root: Root,
+}
+
+impl Chain {
+    /// The expression at the root: no element, slice, record element or
+    /// implicit signal of a prefix.
+    fn end(&self) -> ExprId {
+        *self.links.last().expect("a chain holds its name")
+    }
+}
 
 /// What is at the root of a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,102 +319,108 @@ impl<'a> Analyser<'a> {
         matches!(self.via(e), Some(Via::Overload(_)))
     }
 
-    /// The signal a name denotes at its root, if it is one: the root name
-    /// and the object.
-    fn signal_root(&self, e: ExprId) -> Option<crate::infer::Denotes> {
-        let mut e = e;
-        loop {
-            self.db.note_steps("signal root", 1);
-            match self.expr(e) {
-                Expr::Paren(x) => e = *x,
-                Expr::Apply { prefix, .. }
-                    if matches!(self.via(e), Some(Via::Index | Via::Slice)) =>
-                {
-                    e = *prefix
-                }
-                Expr::Selected { prefix, .. }
-                    if matches!(self.res.get(&e), Some(Res::Deferred(Defer::Field))) =>
-                {
-                    e = *prefix
-                }
-                // The object of an external signal name (LRM 8.7), which
-                // elaboration binds.
-                Expr::External {
-                    class: crate::hir::ExternalClass::Signal,
-                    ..
-                } => {
-                    return Some(crate::infer::external_denotes(
-                        crate::hir::ExternalClass::Signal,
-                    ));
-                }
-                Expr::Name(_) | Expr::Selected { .. } => {
-                    let Some(Res::Def(Def::Decl(k))) = self.res.get(&e) else {
-                        return None;
-                    };
-                    let d = decl_denotes(self.db, self.project, k);
-                    return match &d {
-                        Denotes::Object(o) if o.class == ObjClass::Signal => Some(d),
-                        _ => None,
-                    };
-                }
-                _ => return None,
+    /// The prefix of the attribute name `e` that denotes an implicit signal,
+    /// with the expression after the attribute, if there is one.
+    fn implicit_signal(&self, e: ExprId) -> Option<ExprId> {
+        let a = match self.expr(e) {
+            Expr::Apply { prefix, .. } => *prefix,
+            _ => e,
+        };
+        match self.expr(a) {
+            Expr::Attribute {
+                prefix,
+                designator: Some(n),
+                ..
+            } if SIGNAL_ATTRIBUTES.contains(&n.as_str())
+                && matches!(self.res.get(&a), Some(Res::PredefinedAttribute)) =>
+            {
+                Some(*prefix)
             }
+            _ => None,
+        }
+    }
+
+    /// The prefix of the name `e` that denotes a part of the object the
+    /// prefix denotes, the object it designates or an implicit signal of it.
+    fn prefix(&self, e: ExprId) -> Option<ExprId> {
+        match self.expr(e) {
+            Expr::Paren(x) => Some(*x),
+            Expr::Apply { prefix, .. } if matches!(self.via(e), Some(Via::Index | Via::Slice)) => {
+                Some(*prefix)
+            }
+            Expr::Selected {
+                prefix, all: true, ..
+            } => Some(*prefix),
+            Expr::Selected { prefix, .. }
+                if matches!(self.res.get(&e), Some(Res::Deferred(Defer::Field))) =>
+            {
+                Some(*prefix)
+            }
+            Expr::Apply { .. } | Expr::Attribute { .. } => self.implicit_signal(e),
+            _ => None,
+        }
+    }
+
+    /// The name `e` with all its prefixes, and what is at the root of it.
+    fn chain(&self, e: ExprId) -> Chain {
+        let mut links = vec![e];
+        let mut x = e;
+        while let Some(p) = self.prefix(x) {
+            links.push(p);
+            x = p;
+        }
+        self.db.note_steps("signal root", links.len());
+        let root = match self.signal(x) {
+            Some(Origin::Parameter) if self.skip_parameters => Root::Skipped,
+            Some(_) => Root::Signal,
+            None => Root::Other,
+        };
+        Chain { links, root }
+    }
+
+    /// Whether `e`, at the root of a name, is a signal, and where it is
+    /// declared.
+    fn signal(&self, e: ExprId) -> Option<Origin> {
+        let d = match self.expr(e) {
+            // The object of an external signal name (LRM 8.7), which
+            // elaboration binds.
+            Expr::External {
+                class: crate::hir::ExternalClass::Signal,
+                ..
+            } => crate::infer::external_denotes(crate::hir::ExternalClass::Signal),
+            Expr::Name(_) | Expr::Selected { .. } => {
+                let Some(Res::Def(Def::Decl(k))) = self.res.get(&e) else {
+                    return None;
+                };
+                decl_denotes(self.db, self.project, k)
+            }
+            _ => return None,
+        };
+        match d {
+            Denotes::Object(o) if o.class == ObjClass::Signal => Some(o.origin),
+            _ => None,
         }
     }
 
     /// The longest static prefix of `e`, a name whose root is a signal
     /// (LRM 8.1); None for any other expression and, with
     /// `skip_parameters`, for a formal parameter.
-    fn lsp(&mut self, e: ExprId) -> Option<ExprId> {
-        match self.root(e) {
-            Root::Signal => self.static_prefix(e),
-            Root::Skipped | Root::Other => None,
-        }
+    fn lsp(&mut self, e: ExprId) -> Option<Lsp> {
+        let chain = self.chain(e);
+        (chain.root == Root::Signal).then(|| self.static_prefix(&chain))
     }
 
-    /// What is at the root of the name `e`, and of every prefix of it.
-    fn root(&self, e: ExprId) -> Root {
-        match self.signal_root(e) {
-            Some(Denotes::Object(o)) => {
-                if self.skip_parameters && o.origin == Origin::Parameter {
-                    Root::Skipped
-                } else {
-                    Root::Signal
-                }
-            }
-            Some(_) => Root::Skipped,
-            None => Root::Other,
-        }
-    }
-
-    /// The longest static prefix of `e`, a name whose root is a signal.
-    fn static_prefix(&mut self, e: ExprId) -> Option<ExprId> {
-        // The chain from the name to its root.
-        let mut chain = vec![e];
-        let mut x = e;
-        loop {
-            let next = match self.expr(x) {
-                Expr::Paren(p) => *p,
-                Expr::Apply { prefix, .. }
-                    if matches!(self.via(x), Some(Via::Index | Via::Slice)) =>
-                {
-                    *prefix
-                }
-                Expr::Selected { prefix, .. }
-                    if matches!(self.res.get(&x), Some(Res::Deferred(Defer::Field))) =>
-                {
-                    *prefix
-                }
-                _ => break,
-            };
-            chain.push(next);
-            x = next;
-        }
+    /// The longest static prefix of a name whose root is a signal.
+    fn static_prefix(&mut self, chain: &Chain) -> Lsp {
         // From the root outwards, the longest prefix all of whose index
         // expressions and discrete ranges are static.
-        let mut best = *chain.last()?;
-        for &step in chain.iter().rev().skip(1) {
+        let mut best = chain.end();
+        for &step in chain.links.iter().rev().skip(1) {
             let ok = match self.expr(step).clone() {
+                // The expression after the attribute of an implicit signal
+                // is static (LRM 16.2.4) and no part of the rule for static
+                // names (8.1).
+                Expr::Apply { .. } if self.implicit_signal(step).is_some() => true,
                 Expr::Apply { args, .. } => {
                     let slice = matches!(self.via(step), Some(Via::Slice));
                     args.iter().all(|a| match a.actual {
@@ -421,119 +442,84 @@ impl<'a> Analyser<'a> {
             }
             best = step;
         }
-        Some(best)
-    }
-
-    fn at(&self, expr: ExprId, attribute: Option<Name>) -> Lsp {
         Lsp {
             arena: self.arena,
-            expr,
-            attribute,
-        }
-    }
-
-    /// A name of a sensitivity list: a signal or an implicit signal of an
-    /// attribute (LRM 10.2, 11.3).
-    fn listed(&mut self, e: ExprId) -> Option<Lsp> {
-        let (prefix, designator) = match self.expr(e).clone() {
-            Expr::Attribute {
-                prefix, designator, ..
-            } => (prefix, designator),
-            Expr::Apply { prefix: p, .. } => match self.expr(p).clone() {
-                Expr::Attribute {
-                    prefix, designator, ..
-                } => (prefix, designator),
-                _ => return self.lsp(e).map(|l| self.at(l, None)),
-            },
-            _ => return self.lsp(e).map(|l| self.at(l, None)),
-        };
-        match designator {
-            Some(n) if SIGNAL_ATTRIBUTES.contains(&n.as_str()) => {
-                self.lsp(prefix).map(|l| self.at(l, Some(n)))
-            }
-            _ => None,
+            expr: best,
         }
     }
 
     /// The rule of LRM 10.2 that constructs a sensitivity set from an
     /// expression.
+    ///
+    /// A name of a signal gives its longest static prefix, and by its own
+    /// form: an indexed name also what the rule gives for every expression in
+    /// it, those of its prefixes included, and a slice name for those of its
+    /// discrete range only. A selected name, and an attribute name that
+    /// denotes an implicit signal, give nothing else, whatever expressions
+    /// their prefixes hold. The rule has no form for a name of another
+    /// object or of the result of a function call: the expressions in it are
+    /// primaries of the expression like any other, and the rule is applied to
+    /// each.
     fn rule(&mut self, e: ExprId, out: &mut Vec<Lsp>) {
-        // Each expression with what is at its root, where the name it is the
-        // prefix of told: walking to the root again from each prefix would
-        // take work that grows with the square of the links.
-        let mut stack = vec![(e, None)];
-        while let Some((e, root)) = stack.pop() {
+        let mut stack = vec![e];
+        // The expressions the rule goes on with, in the order of the text.
+        let mut next: Vec<ExprId> = Vec::new();
+        while let Some(e) = stack.pop() {
             self.db.note_steps("sensitivity rule", 1);
-            let expr = self.expr(e).clone();
-            match &expr {
-                Expr::Name(_) | Expr::Selected { .. } | Expr::External { .. } => {
-                    let root = root.unwrap_or_else(|| self.root(e));
-                    if root == Root::Signal {
-                        if let Some(l) = self.static_prefix(e) {
-                            out.push(self.at(l, None));
-                        }
-                    } else if let Expr::Selected { prefix, .. } = &expr
-                        && matches!(self.res.get(&e), Some(Res::Deferred(Defer::Field)))
-                    {
-                        // A field of a function result.
-                        stack.push((*prefix, Some(root)));
-                    }
-                }
-                Expr::Attribute {
-                    prefix, designator, ..
-                } => match designator {
-                    Some(n) if SIGNAL_ATTRIBUTES.contains(&n.as_str()) => {
-                        if let Some(l) = self.lsp(*prefix) {
-                            out.push(self.at(l, Some(n.clone())));
-                        }
-                    }
-                    _ => stack.push((*prefix, None)),
-                },
-                Expr::Apply { prefix, args } => {
-                    match self.via(e) {
-                        Some(Via::Index | Via::Slice) => {
-                            match root.unwrap_or_else(|| self.root(e)) {
-                                Root::Signal => {
-                                    if let Some(l) = self.static_prefix(e) {
-                                        out.push(self.at(l, None));
-                                    }
-                                }
-                                Root::Skipped => {}
-                                Root::Other => stack.push((*prefix, Some(Root::Other))),
-                            }
-                        }
-                        _ => {
-                            // A call, a conversion or an attribute with an
-                            // argument: the prefix of an attribute as an
-                            // attribute name, the actuals as expressions.
-                            if let Expr::Attribute { .. } = self.expr(*prefix) {
-                                stack.push((*prefix, None));
-                            }
-                        }
-                    }
-                    for a in args {
-                        if let Actual::Expr(x) | Actual::Inertial(x) = a.actual {
-                            stack.push((x, None));
-                        }
-                    }
-                }
-                Expr::Aggregate(elements) => {
-                    for el in elements {
-                        stack.push((el.value, None));
-                    }
-                }
-                Expr::Qualified { operand, .. } => stack.push((*operand, None)),
-                Expr::Paren(x) => stack.push((*x, None)),
-                Expr::Unary { operand, .. } => stack.push((*operand, None)),
-                Expr::Binary { lhs, rhs, .. } => {
-                    stack.push((*rhs, None));
-                    stack.push((*lhs, None));
-                }
-                Expr::Range { left, right, .. } => {
-                    stack.push((*right, None));
-                    stack.push((*left, None));
-                }
+            match self.expr(e).clone() {
+                Expr::Name(_)
+                | Expr::Selected { .. }
+                | Expr::External { .. }
+                | Expr::Attribute { .. }
+                | Expr::Apply { .. } => self.name_rule(e, &mut next, out),
+                Expr::Aggregate(elements) => next.extend(elements.iter().map(|el| el.value)),
+                Expr::Qualified { operand, .. } | Expr::Unary { operand, .. } => next.push(operand),
+                Expr::Paren(x) => next.push(x),
+                Expr::Binary { lhs, rhs, .. } => next.extend([lhs, rhs]),
+                // A discrete range, of a slice or a loop.
+                Expr::Range { left, right, .. } => next.extend([left, right]),
+                Expr::Subtype(hir::SubtypeIndication {
+                    constraint: Some(hir::Constraint::Range(r)),
+                    ..
+                }) => next.push(r),
                 _ => {}
+            }
+            stack.extend(next.drain(..).rev());
+        }
+    }
+
+    /// [`Self::rule`] for the name or call `e`: what it adds to the set, and
+    /// in `next` the expressions the rule is applied to in turn.
+    fn name_rule(&mut self, e: ExprId, next: &mut Vec<ExprId>, out: &mut Vec<Lsp>) {
+        let chain = self.chain(e);
+        if chain.root == Root::Signal {
+            let l = self.static_prefix(&chain);
+            out.push(l);
+        }
+        let links = match (chain.root, self.via(e)) {
+            (Root::Other, _) | (_, Some(Via::Index)) => chain.links.as_slice(),
+            (_, Some(Via::Slice)) => &chain.links[..1],
+            _ => &[],
+        };
+        if chain.root == Root::Other {
+            // The actuals of a call, a conversion or an attribute that is a
+            // function (LRM 8.6), and the prefix of an attribute.
+            let end = chain.end();
+            let a = match self.expr(end) {
+                Expr::Apply { prefix, .. } => *prefix,
+                _ => end,
+            };
+            if let Expr::Attribute { prefix, .. } = self.expr(a) {
+                next.push(*prefix);
+            }
+        }
+        for &x in links.iter().rev() {
+            self.db.note_steps("sensitivity rule", 1);
+            if let Expr::Apply { args, .. } = self.expr(x) {
+                next.extend(args.iter().filter_map(|a| match a.actual {
+                    Actual::Expr(x) | Actual::Inertial(x) => Some(x),
+                    _ => None,
+                }));
             }
         }
     }
@@ -801,9 +787,7 @@ impl<'a> Analyser<'a> {
             }
             Expr::Paren(x) => self.target(x, out),
             _ => {
-                if let Some(l) = self.lsp(e) {
-                    out.push(self.at(l, None));
-                }
+                out.extend(self.lsp(e));
             }
         }
     }

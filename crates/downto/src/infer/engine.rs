@@ -2059,6 +2059,12 @@ impl<'a> Engine<'a> {
 
     /// The interpretations of `x` as a value of one of `types`.
     fn alternatives(&mut self, x: ExprId, types: &[Ty]) -> Option<Sum> {
+        let ranked = self.ranked_types(x, types);
+        self.total(&ranked)
+    }
+
+    /// The types among `types` that `x` has an interpretation of.
+    fn ranked_types(&mut self, x: ExprId, types: &[Ty]) -> Vec<Ranked> {
         let mut ranked = Vec::new();
         for (index, t) in types.iter().enumerate() {
             if let Some(s) = self.sum(x, t) {
@@ -2069,7 +2075,7 @@ impl<'a> Engine<'a> {
                 });
             }
         }
-        self.total(&ranked)
+        ranked
     }
 
     /// A value of the set as a value of type `t`: a convertible universal
@@ -2249,7 +2255,37 @@ impl<'a> Engine<'a> {
                 _ => Err(Fail::None),
             };
         }
-        let least = self.total(&ranked).map_or(0, |s| conv_len(&s.conv));
+        let declared: Vec<bool> = list
+            .iter()
+            .map(|i| matches!(i, Interp::Call(c, _) if matches!(c.ov, Overload::Decl(_))))
+            .collect();
+        self.legal(e, &ranked, &declared, want)
+    }
+
+    /// Choose the type of `e` among `types`, each of which the context
+    /// `want` of the name `e` is the prefix of admits, by the interpretations
+    /// of `e` as a value of each.
+    fn select_type(&mut self, e: ExprId, types: &[Ty], want: &Want) -> Result<usize, Fail> {
+        let ranked = self.ranked_types(e, types);
+        if ranked.is_empty() {
+            // Its operands report why they do not fit.
+            return Err(Fail::None);
+        }
+        // Interpretations of one name or call: of declared subprograms.
+        self.legal(e, &ranked, &vec![true; types.len()], want)
+    }
+
+    /// The one legal interpretation of `ranked`, whose conversions are those
+    /// every interpretation applies; `declared` tells which are calls of
+    /// declared subprograms.
+    fn legal(
+        &mut self,
+        e: ExprId,
+        ranked: &[Ranked],
+        declared: &[bool],
+        want: &Want,
+    ) -> Result<usize, Fail> {
+        let least = self.total(ranked).map_or(0, |s| conv_len(&s.conv));
         let legal: Vec<&Ranked> = ranked
             .iter()
             .filter(|r| conv_len(&r.conv) == least)
@@ -2269,8 +2305,7 @@ impl<'a> Engine<'a> {
         // A case selector has no type to convert to: the tools choose among
         // its interpretations differently whatever they convert.
         let settled = *want != Want::Any
-            && matches!(legal.as_slice(), [r] if r.count == 1
-            && !matches!(&list[r.index], Interp::Call(c, _) if matches!(c.ov, Overload::Decl(_))));
+            && matches!(legal.as_slice(), [r] if r.count == 1 && !declared[r.index]);
         if ranked.len() > 1 && !settled && self.family(e) {
             return Err(Fail::Disputed);
         }
@@ -2526,8 +2561,9 @@ impl<'a> Engine<'a> {
                 }
             },
             Expr::Name(_) => self.name(e, want),
-            Expr::Selected { .. } | Expr::Apply { .. } => self.link_check(e, want),
-            Expr::Attribute { .. } => self.attr_check(e, e, &[], want),
+            Expr::Selected { .. } | Expr::Apply { .. } | Expr::Attribute { .. } => {
+                self.link_check(e, want)
+            }
             Expr::External { subtype, path, .. } => match self.mark(subtype) {
                 Some(t) => {
                     // The index of a generate statement's pathname element

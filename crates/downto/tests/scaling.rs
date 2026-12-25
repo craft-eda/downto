@@ -1286,6 +1286,112 @@ fn sensitivity_is_linear_in_the_selected_elements_of_a_name() {
     });
 }
 
+/// The name of the implicit signal `n` signal attributes and the elements
+/// and slices between them give, from the signal `s` of type string(1 to 6);
+/// what the elaboration dump prints for it.
+fn nested_signals(n: usize) -> (String, String) {
+    let links = [
+        ("'delayed", "'delayed"),
+        ("'delayed(1 ns)", "'delayed"),
+        ("(2 to 5)'delayed(1 ns)", "(2 to 5)'delayed"),
+        ("(3 to 4)'delayed'delayed(1 ns)", "(3 to 4)'delayed'delayed"),
+    ];
+    let mut name = String::from("s");
+    let mut shown = String::from("s");
+    for (i, (x, y)) in links.iter().enumerate() {
+        let k = if i < 2 { n / 2 } else { 1 };
+        name += &x.repeat(k);
+        shown += &y.repeat(k);
+    }
+    (name, shown)
+}
+
+/// The attributes of implicit signals nest without parentheses (LRM 8.1,
+/// 16.2.4): such a name of any length is typed, classified, evaluated and
+/// elaborated on a small stack in work linear in its attributes, as a value,
+/// as the prefix of any other attribute, in a sensitivity list and in the
+/// sets of `all` and of the concurrent statements (issues 238 and 239).
+#[test]
+fn nested_signal_attributes_run_on_a_small_stack() {
+    on_a_small_stack(|| {
+        assert_linear_in_links("nested signal attributes", |n| {
+            let (name, shown) = nested_signals(n);
+            let source = format!(
+                "entity top is end entity;\narchitecture a of top is\n  \
+                 signal s : string(1 to 6);\n  signal t : string(1 to 2);\n  \
+                 signal u : character;\n  signal b, c, d : boolean;\n  signal v : integer;\nbegin\n  \
+                 c1 : t <= {name};\n  c2 : u <= {name}(3);\n  \
+                 c3 : b <= {name}'stable(1 ns)'quiet'delayed;\n  \
+                 c4 : c <= {name}'event and {name}'last_value = \"ab\";\n  \
+                 c5 : v <= {name}'length;\n  c6 : assert {name}'transaction = '0';\n  \
+                 c7 : process ({name}) begin end process;\n  \
+                 c8 : process (all) begin\n    for i in {name}'range loop\n      \
+                 d <= {name}(i) = 'a';\n    end loop;\n  end process;\nend architecture;\n"
+            );
+            let s = session(&[("top.vhd", "work", &source)]);
+            let exprs = downto::dump::exprs(&s.exprs(false, &[]), None);
+            assert!(!exprs.contains("deferred"), "a name is deferred");
+            let statics = s.statics();
+            assert!(statics.types.diagnostics.is_empty());
+            let report = s.eval(false);
+            assert!(report.exprs.types.diagnostics.is_empty());
+            let elab = s
+                .elab(&downto::api::ElabRequest::new("work", "top"))
+                .expect("root");
+            assert!(elab.diagnostics.is_empty(), "{}", elab.diagnostics.len());
+            let text = downto::dump::elab(&elab);
+            for (head, tail) in [
+                ("c1: assignment\n    sensitivity ", ""),
+                ("c2: assignment\n    sensitivity ", "(3)"),
+                ("c3: assignment\n    sensitivity ", "'stable'quiet'delayed"),
+                ("c4: assignment\n    sensitivity ", ""),
+                ("c5: assignment\n    sensitivity ", ""),
+                ("c6: assertion\n    sensitivity ", "'transaction"),
+                ("c7: process\n    sensitivity ", ""),
+                ("c8: process\n    sensitivity all: ", ""),
+            ] {
+                let line = format!("  {head}{shown}{tail}\n");
+                assert!(text.contains(&line), "no line {head}...{tail}");
+            }
+            s.take_steps().values().sum()
+        });
+    });
+}
+
+/// A name with an index at each of its links gives the signals of every
+/// index expression (LRM 10.2) in work linear in the links, for a signal,
+/// a formal signal parameter and another object.
+#[test]
+fn sensitivity_is_linear_in_the_index_expressions_of_a_name() {
+    assert_linear("indices", 60, |n| {
+        let types: String = (1..=n)
+            .map(|i| format!("  type t{i} is array (0 to 1) of t{};\n", i - 1))
+            .collect();
+        let signals: String = (1..=n)
+            .map(|i| format!("  signal i{i} : integer range 0 to 1;\n"))
+            .collect();
+        let name: String = (1..=n).map(|i| format!("(i{i})")).collect();
+        let all: String = (1..=n).map(|i| format!(", i{i}")).collect();
+        let source = format!(
+            "entity top is end entity;\narchitecture a of top is\n  subtype t0 is bit;\n{types}{signals}  \
+             signal y : bit;\nbegin\n  process (all)\n    variable v : t{n};\n  begin\n    \
+             y <= v{name};\n  end process;\n  process (all)\n    \
+             procedure p(signal q : in t{n}) is\n      variable b : bit;\n    begin\n      \
+             b := q{name};\n    end procedure;\n  begin\n  end process;\nend architecture;\n",
+        );
+        let s = session(&[("top.vhd", "work", &source)]);
+        let elab = s
+            .elab(&downto::api::ElabRequest::new("work", "top"))
+            .expect("root");
+        assert!(elab.diagnostics.is_empty(), "{}", elab.diagnostics.len());
+        let text = downto::dump::elab(&elab);
+        let line = format!("sensitivity all: {}\n", &all[2..]);
+        assert_eq!(text.matches(&line).count(), 2, "{text}");
+        let steps = s.take_steps();
+        steps["signal root"] + steps["sensitivity rule"]
+    });
+}
+
 /// A chain of names in an illegal expression is typed and reported once, on
 /// a small stack.
 #[test]
