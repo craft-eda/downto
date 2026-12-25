@@ -371,7 +371,7 @@ impl<'a> Ev<'a> {
                 }
                 (Expr::Selected { .. }, Some(Via::Dereference)) => {
                     let class = classes.as_deref_mut().map(|c| c.object(e));
-                    break Some((class, Ok(None)));
+                    break Some((class, self.name_sub(e)));
                 }
                 (Expr::External { subtype, .. }, _) if classes.is_some() => {
                     let class = classes.as_deref_mut().map(|c| c.object(e));

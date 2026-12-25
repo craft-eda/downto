@@ -141,6 +141,46 @@ impl<'a> Ev<'a> {
         self.in_outer(key.arena, |ev| ev.own_decl(d)).unwrap_or(v)
     }
 
+    /// [`Ev::object_sub`], where the object an access value designates has
+    /// the designated subtype of the access type: every object that a value
+    /// of the type can designate belongs to it (LRM 5.4.1).
+    pub(super) fn opened_object_sub(
+        &mut self,
+        e: ExprId,
+        constants: bool,
+    ) -> Result<Option<Sub>, Stop> {
+        let mut links = Vec::new();
+        let (mut root, parts) = self.parts(e);
+        links.extend(parts.into_iter().rev());
+        while let (Expr::Selected { prefix, .. }, Some(Via::Dereference)) =
+            (self.expr(root), self.via_ref(root))
+        {
+            links.push(root);
+            let (r, parts) = self.parts(prefix);
+            links.extend(parts.into_iter().rev());
+            root = r;
+        }
+        let mut sub = self.part_sub_of(root, constants, None);
+        for x in links.into_iter().rev() {
+            let (Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. }) = self.expr(x) else {
+                return Ok(None);
+            };
+            if !matches!(
+                sub,
+                Ok(Some(Sub::Array(_) | Sub::Record(_))) | Err(Stop::Failed)
+            ) && let Some(ty) = self.type_of(prefix)
+                && self.class_of(&ty) == Some(ty::Class::Access)
+            {
+                sub = self.designated_sub(&ty).map(Some);
+            }
+            sub = match self.via_ref(x) {
+                Some(Via::Dereference) => sub,
+                _ => self.part_sub_of(x, constants, sub?),
+            };
+        }
+        sub
+    }
+
     /// The subtype the alias `key` of an object views it with, where this
     /// evaluator reads declarations as if elaborated.
     pub(super) fn opened_alias(&mut self, key: &DeclKey) -> Option<Sub> {
@@ -1000,6 +1040,9 @@ impl<'a> Walk<'a> {
         let Some(ty) = self.ev.type_of(e) else {
             return;
         };
+        if self.fits_any(target, &ty) {
+            return;
+        }
         let scalar = match self.ev.first_subtype(&ty) {
             Ok(Sub::Scalar(_)) => true,
             Ok(Sub::Array(_) | Sub::Record(_)) => false,
@@ -1037,6 +1080,54 @@ impl<'a> Walk<'a> {
             );
             self.collect(Some((e, clause)));
         }
+    }
+
+    /// Whether every value of the enumeration type `ty` belongs to the
+    /// subtype of `target`, as its declaration writes it, without a range.
+    fn fits_any(&self, target: ExprId, ty: &ty::Ty) -> bool {
+        let (db, project) = (self.db, self.project);
+        if !matches!(
+            ty::type_def(db, project, ty).map(|t| t.kind),
+            Some(ty::TypeKind::Enumeration { .. })
+        ) {
+            return false;
+        }
+        let mut subtype = match (self.body.expr(target), self.ev.via_ref(target)) {
+            (Expr::Name(_) | Expr::Selected { .. }, Some(Via::Value)) => {
+                let Some(k) = self.ev.name_ref(target) else {
+                    return false;
+                };
+                match ty::decl_type(db, project, k) {
+                    DeclTy::Object(s) => s,
+                    _ => return false,
+                }
+            }
+            (Expr::Apply { prefix, .. }, Some(Via::Index)) => {
+                let array = self.ev.type_of(*prefix);
+                match array
+                    .and_then(|t| ty::type_def(db, project, &t))
+                    .map(|t| t.kind)
+                {
+                    Some(ty::TypeKind::Array { element, .. }) => element,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        for _ in 0..ALIASES {
+            if subtype.constraint.is_some() {
+                return false;
+            }
+            let Some(m) = subtype.mark else {
+                return false;
+            };
+            match ty::decl_type(db, project, &m) {
+                DeclTy::Type(_) => return true,
+                DeclTy::Subtype(s) => subtype = s,
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// The subtype of the target of an assignment; what evaluating its name

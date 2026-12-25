@@ -1412,16 +1412,26 @@ impl<'a> Stat<'a> {
                     Fact::Typed(t) => Some(t.via.clone()),
                     _ => None,
                 };
-                let (_, elements) = self.object_shape(prefix);
+                let (_, mut elements) = self.object_shape(prefix);
+                // The object an access value designates (LRM 8.1).
+                if elements.list.is_none()
+                    && let Some(s) = self.designated(prefix)
+                {
+                    elements = s.elements;
+                }
+                let (class, open) = elements.first();
+                if open != Open::Closed {
+                    return unknown;
+                }
                 match via {
                     Some(Via::Slice) => {
-                        let mut c = elements.first().0;
+                        let mut c = class;
                         for r in args.iter().filter_map(|a| actual(&a.actual)) {
                             c = c.min(self.range(r));
                         }
                         (c, elements)
                     }
-                    Some(Via::Index) => (elements.first().0, elements.inner()),
+                    Some(Via::Index) => (class, elements.inner()),
                     _ => unknown,
                 }
             }

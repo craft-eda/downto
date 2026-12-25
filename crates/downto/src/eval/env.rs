@@ -814,6 +814,9 @@ impl<'a> Ev<'a> {
 
     /// [`Ev::actual_sub`], or [`Ev::name_sub`] with `constants`.
     pub(super) fn object_sub(&mut self, e: ExprId, constants: bool) -> R<Option<Sub>> {
+        if self.open.is_some() {
+            return self.opened_object_sub(e, constants);
+        }
         let (root, links) = self.parts(e);
         let mut sub = self.part_sub_of(root, constants, None)?;
         for x in links {
@@ -824,7 +827,12 @@ impl<'a> Ev<'a> {
 
     /// The subtype of the object the name `e` denotes, given the subtype
     /// `whole` of the object its prefix denotes.
-    fn part_sub_of(&mut self, e: ExprId, constants: bool, whole: Option<Sub>) -> R<Option<Sub>> {
+    pub(super) fn part_sub_of(
+        &mut self,
+        e: ExprId,
+        constants: bool,
+        whole: Option<Sub>,
+    ) -> R<Option<Sub>> {
         let via = match self.fact(e) {
             Some(t) => t.via.clone(),
             None => return Err(self.untyped(e)),
