@@ -37,7 +37,7 @@ pub const FORMAT: &str = "downto-design";
 
 /// The version of the format. It grows with every change to what a reader
 /// of the version before relies on (DS-1).
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// Diagnostic codes of the design stage.
 pub mod code {
@@ -370,6 +370,10 @@ impl<'a> Places<'a> {
             Place::Label(arena, s) => (
                 arena.unit().file,
                 crate::resolve::label_span(db, &self.nodes, *arena, *s),
+            ),
+            Place::Stmt(arena, s) => (
+                arena.unit().file,
+                crate::elab::place(db, *arena, crate::eval::Loc::Stmt(*s)),
             ),
             Place::Expr(arena, x) => (
                 arena.unit().file,

@@ -7,10 +7,11 @@ use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
 use downto::design::{
     BaseType, Binding, BlackBoxGenericKind, Bounds, Design, DesignUnit, ExprId, ExprKind, Generic,
     GenericKind, IndexRange, Init, Known, Object, ObjectKind, PackageActual, Part, Reason,
-    RegionKind, Resolution, SpanId, SubprogramActual, TypeId, TypeKind, Unit, UnitId, UnknownId, Value, code,
+    RegionKind, Resolution, SpanId, SubprogramActual, TypeId, TypeKind, Unit, UnitId, UnknownId, Value, code, Choice, DynamicRange, Delay,
+    GlobalOrigin, ProcessOrigin, Sensitivity, StmtId, StmtKind,
 };
 use downto::dump;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -294,6 +295,83 @@ fn facts(design: &Design) -> Vec<String> {
     out
 }
 
+/// The signal assignments of a design with the signals each is sensitive
+/// to, the instances of a unit written out.
+fn assignments(design: &Design) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack: Vec<UnitId> = design.top.into_iter().collect();
+    while let Some(id) = stack.pop() {
+        let DesignUnit { unit: u, children, .. } = &design.units[id.index()];
+        stack.extend(children);
+        for p in &u.processes {
+            assert_eq!(p.origin, ProcessOrigin::Assignment);
+            let Sensitivity::Inferred(names) = &p.sensitivity else {
+                panic!("{p:?}");
+            };
+            let names = names.iter().map(|&x| root(u, x)).collect();
+            out.push(sensitive(p.postponed, names));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn sensitive(postponed: bool, names: BTreeSet<String>) -> String {
+    let word = if postponed { "postponed assignment" } else { "assignment" };
+    format!("{word} {names:?}")
+}
+
+/// The name of the object that `x` is of.
+fn root(u: &Unit, mut x: ExprId) -> String {
+    loop {
+        x = match &u.exprs[x.index()].kind {
+            ExprKind::Object(o) => return u.objects[o.index()].name.to_string(),
+            ExprKind::Global(g) => {
+                let GlobalOrigin::Package(d) = u.globals[g.index()].origin else {
+                    panic!("an external object");
+                };
+                let name = u.expanded_name(d);
+                return name.rsplit('.').next().unwrap().to_owned();
+            }
+            ExprKind::Index { prefix, .. }
+            | ExprKind::Slice { prefix, .. }
+            | ExprKind::Field { prefix, .. }
+            | ExprKind::Convert(prefix)
+            | ExprKind::Attribute { prefix, .. } => *prefix,
+            ExprKind::Unknown(_) => return "?".to_owned(),
+            other => panic!("{other:?} is no name"),
+        }
+    }
+}
+
+/// The same of the dump of `elab`, which names an alias where the source
+/// does.
+fn assignments_of(dump: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut lines = dump.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(before) = line.strip_suffix("assignment") else {
+            continue;
+        };
+        let names = lines
+            .next_if(|l| l.trim_start().starts_with("sensitivity "))
+            .map_or("", |l| l.trim_start().trim_start_matches("sensitivity "));
+        // The commas between names, not those between indexes.
+        let mut depth = 0;
+        let names = names.split(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth == 0 && c == ','
+        });
+        let names = names.map(str::trim).filter(|n| !n.is_empty()).map(|n| {
+            let end = n.find(['.', '(', '\'']).unwrap_or(n.len());
+            n[..end].to_owned()
+        });
+        out.push(sensitive(before.ends_with("postponed "), names.collect()));
+    }
+    out.sort();
+    out
+}
+
 /// Whether a fact of `elab` is among those of [`facts`].
 fn compared(fact: &str) -> bool {
     let mut words = fact.split(' ');
@@ -384,6 +462,14 @@ fn unused(text: &str, id: &str, len: usize) -> Vec<usize> {
         }
     }
     (0..len).filter(|i| !named[*i]).collect()
+}
+
+/// The expressions of a range that is not static.
+fn ends(r: &DynamicRange) -> Vec<ExprId> {
+    match r {
+        DynamicRange::Bounds { left, right, .. } => vec![*left, *right],
+        DynamicRange::Attribute { prefix, .. } => vec![*prefix],
+    }
 }
 
 fn check_unit(d: &DesignUnit) {
@@ -529,13 +615,85 @@ fn check_unit(d: &DesignUnit) {
                 indexes.iter().for_each(&mut operand);
             }
             ExprKind::Slice { prefix, range } => {
-                assert!(matches!(range, Bounds::Static(_)));
                 operand(prefix);
+                if let Bounds::Dynamic(r) = range {
+                    ends(r).iter().for_each(&mut operand);
+                }
             }
             ExprKind::Field { prefix, .. } | ExprKind::Convert(prefix) => operand(prefix),
+            ExprKind::Qualify(x) => operand(x),
+            ExprKind::Attribute { prefix, argument, .. } => {
+                operand(prefix);
+                argument.iter().for_each(&mut operand);
+            }
+            ExprKind::Call(c) => {
+                assert!(c.object.is_none(), "no method is lowered yet");
+                c.arguments.iter().flatten().for_each(&mut operand);
+            }
+            ExprKind::Aggregate(list) => {
+                for a in list {
+                    for c in &a.choices {
+                        match c {
+                            Choice::Expr(x) => operand(x),
+                            Choice::Dynamic(r) => ends(r).iter().for_each(&mut operand),
+                            _ => {}
+                        }
+                    }
+                    operand(&a.value);
+                }
+            }
             other => panic!("{other:?} is not lowered yet"),
         }
     }
+    let mut shared = HashSet::new();
+    let mut run = vec![0; u.stmts.len()];
+    for p in &u.processes {
+        at(p.span);
+        assert!(p.region.index() < u.regions.len());
+        p.body.iter().for_each(|s| run[s.index()] += 1);
+        if let Sensitivity::Inferred(names) = &p.sensitivity {
+            names.iter().for_each(|x| used[x.index()] += 1);
+        }
+    }
+    for (i, s) in u.stmts.iter().enumerate() {
+        at(s.span);
+        let mut within = |list: &[StmtId]| {
+            for s in list {
+                assert!(s.index() < i, "a statement after the one around it");
+                run[s.index()] += 1;
+            }
+        };
+        match &s.kind {
+            StmtKind::SignalAssign { target, delay, waveform } => {
+                let mut once = |x: ExprId| used[x.index()] += usize::from(shared.insert(x));
+                once(*target);
+                if let Delay::Inertial { reject: Some(x) } = delay {
+                    once(*x);
+                }
+                for x in waveform.iter().flat_map(|w| [w.value, w.after]).flatten() {
+                    used[x.index()] += 1;
+                }
+            }
+            StmtKind::If { branches, otherwise } => {
+                for b in branches {
+                    used[b.condition.index()] += 1;
+                    within(&b.body);
+                }
+                within(otherwise);
+            }
+            StmtKind::Case { selector, alternatives, .. } => {
+                used[selector.index()] += 1;
+                for a in alternatives {
+                    let dynamic = |c: &Choice| matches!(c, Choice::Expr(_) | Choice::Dynamic(_));
+                    assert!(!a.choices.is_empty() && !a.choices.iter().any(dynamic));
+                    within(&a.body);
+                }
+            }
+            StmtKind::Unknown(_) => {}
+            other => panic!("{other:?} is not lowered yet"),
+        }
+    }
+    assert!(run.iter().all(|n| *n == 1), "each statement has one user: {run:?}");
     assert!(used.iter().all(|n| *n == 1), "each expression has one user: {used:?}");
     let text = format!("{u:?}");
     for (id, len) in [
@@ -560,7 +718,8 @@ fn corpus_tops_have_designs() {
     let results = pool::map(&designs, |d| d.name.clone(), Reused::new, |r, design| {
         let s = r.load(&files_of(&design.files));
         let mut problems = Vec::new();
-        let mut counts = [0usize; 5];
+        let mut counts = [0usize; 6];
+        let mut processes = 0;
         for (n, top) in design.tops.iter().enumerate() {
             let req = request(top, ArchDefault::LastInFileOrder);
             let name = format!("{} {}", design.name, n + 1);
@@ -579,7 +738,7 @@ fn corpus_tops_have_designs() {
                 problems.push(format!("{name}: the JSON is not canonical"));
             }
             let text = dump::design(&report);
-            if !text.starts_with("downto-design 2\ntop: ")
+            if !text.starts_with("downto-design 3\ntop: ")
                 || text.matches("not yet emitted: ").count() != 3 * report.design.units.len()
             {
                 problems.push(format!("{name}: {text}"));
@@ -596,6 +755,25 @@ fn corpus_tops_have_designs() {
             }
             for f in shown.difference(&seen) {
                 problems.push(format!("{name}: only the design has {f}"));
+            }
+            // `elab` names an alias where the design has the object.
+            let (mut seen, mut shown) =
+                (assignments_of(&dump::elab(&elab)), assignments(&report.design));
+            processes += shown.len();
+            assert_eq!(seen.len(), shown.len(), "{name}");
+            let all: HashSet<String> = shown.iter().cloned().collect();
+            let before: HashSet<String> = seen.iter().cloned().collect();
+            seen.retain(|s| !all.contains(s));
+            shown.retain(|s| !before.contains(s));
+            let object = |n: &str| {
+                let units = report.design.units.iter().flat_map(|u| &u.unit.objects);
+                units.into_iter().any(|o| o.name.as_str() == n)
+            };
+            for a in &seen {
+                let alias = a.split('"').skip(1).step_by(2).any(|n| !object(n));
+                if !alias {
+                    problems.push(format!("{name}: {a} of elab is not among {shown:?}"));
+                }
             }
             let unit = &report.design.units[report.design.top.unwrap().index()];
             let (seen, shown) = (header(&dump::elab(&elab)), header_of(unit));
@@ -618,9 +796,10 @@ fn corpus_tops_have_designs() {
                 problems.push(format!("{name}: a warning is of no unknown"));
             }
         }
+        counts[5] = processes;
         (problems, counts)
     });
-    let mut total = [0usize; 5];
+    let mut total = [0usize; 6];
     let mut failures = Vec::new();
     for (problems, counts) in results {
         failures.extend(problems);
@@ -628,9 +807,9 @@ fn corpus_tops_have_designs() {
             *t += c;
         }
     }
-    let [tops, generics, ports, types, unknowns] = total;
+    let [tops, generics, ports, types, unknowns, assignments] = total;
     println!(
-        "design: {tops} tops, {generics} generics, {ports} ports, {types} types, {unknowns} unknowns"
+        "design: {tops} tops, {generics} generics, {ports} ports, {types} types, {assignments} assignments, {unknowns} unknowns"
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(tops > 400 && ports > 0 && generics > 0);

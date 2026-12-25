@@ -140,7 +140,7 @@ macro_rules! table {
 #[test]
 fn a_table_is_null_while_its_part_is_pending() {
     let head = concat!(
-        r#"{"format":"downto-design","version":2,"files":[{"path":"a.vhd","library":"work"}],"#,
+        r#"{"format":"downto-design","version":3,"files":[{"path":"a.vhd","library":"work"}],"#,
         r#""configuration":"cfg","top":0,"units":[{"library":"work","entity":"top","#,
         r#""architecture":"rtl","entity_span":[0,1,2],"architecture_span":[0,1,2],"#,
         r#""declarations":[],"types":[],"unknowns":[],"generics":[],"ports":[],"objects":[],"#,
@@ -861,6 +861,10 @@ fn expressions_have_a_json_form() {
         operation(Operation::Unary(UnaryOp::Condition)),
         operation(Operation::Binary(BinaryOp::MatchEq)),
         operation(Operation::Predefined(name("minimum"))),
+        operation(Operation::Attribute {
+            of: TypeId(2),
+            attribute: name("pos"),
+        }),
         operation(Operation::Package {
             declaration: DeclarationId(0),
             parameters: vec![DeclarationId(1)],
@@ -900,6 +904,7 @@ fn expressions_have_a_json_form() {
         {"type":0,"kind":{"call":{"callee":{"operation":{"unary":"condition"}},"object":null,"arguments":[0]}},"span":[0,1,2]}
         {"type":0,"kind":{"call":{"callee":{"operation":{"binary":"match_eq"}},"object":null,"arguments":[0]}},"span":[0,1,2]}
         {"type":0,"kind":{"call":{"callee":{"operation":{"predefined":"minimum"}},"object":null,"arguments":[0]}},"span":[0,1,2]}
+        {"type":0,"kind":{"call":{"callee":{"operation":{"attribute":{"of":2,"attribute":"pos"}}},"object":null,"arguments":[0]}},"span":[0,1,2]}
         {"type":0,"kind":{"call":{"callee":{"operation":{"package":{"declaration":0,"parameters":[1],"result":2}}},"object":null,"arguments":[0]}},"span":[0,1,2]}
         {"type":0,"kind":{"aggregate":[{"choices":[{"field":0},{"expr":0},{"dynamic":{"bounds":{"left":0,"direction":"to","right":1}}}],"value":1}]},"span":[0,1,2]}
         {"type":0,"kind":{"convert":0},"span":[0,1,2]}

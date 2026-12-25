@@ -2232,7 +2232,7 @@ impl<'a> Ev<'a> {
 
     /// Apply the predefined operation `i` of type `ty` to `args`: a generic
     /// subprogram whose actual is a predefined operator (LRM 6.5.6.2).
-    pub(super) fn apply_implicit(
+    pub(crate) fn apply_implicit(
         &mut self,
         e: ExprId,
         ty: &Ty,

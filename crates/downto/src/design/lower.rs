@@ -7,6 +7,8 @@
 //! with what it kept of each (`crate::elab::Typed`).
 mod actual;
 mod block;
+mod expr;
+mod process;
 
 use super::model::{self, *};
 use crate::base::{FastMap, FastSet, Name};
@@ -36,6 +38,8 @@ pub enum Place {
     Decl(DeclKey),
     /// The label of a statement.
     Label(Arena, hir::StmtId),
+    /// A statement without a label.
+    Stmt(Arena, hir::StmtId),
     Expr(Arena, hir::ExprId),
     /// The first, or the second where the source has nothing at the first:
     /// an actual that is missing after its formal part has no text.
@@ -291,10 +295,10 @@ fn unit(
         globals: b.globals,
         regions: b.regions,
         instances: b.instances,
-        processes: Vec::new(),
+        processes: b.processes,
         subprograms: Vec::new(),
         exprs: b.exprs,
-        stmts: Vec::new(),
+        stmts: b.stmts,
         attributes: Vec::new(),
         pending: PENDING.to_vec(),
     };
@@ -407,6 +411,7 @@ struct Source {
 type SubKey = (usize, usize, Subtype);
 
 /// The lengths of the tables of a unit at some time.
+#[derive(Clone, Copy)]
 struct Mark {
     places: usize,
     unknowns: usize,
@@ -415,7 +420,17 @@ struct Mark {
     subtypes: usize,
     globals: usize,
     exprs: usize,
+    log: usize,
 }
+
+/// An entry made while expressions are lowered, to take out with them.
+enum Logged {
+    Mark(Box<MarkKey>),
+    Callee(DeclKey),
+}
+
+/// The generic types visible, by address, and a type or type mark.
+type MarkKey = (usize, Subtype);
 
 /// The tables of a unit while it is lowered.
 struct Build<'a> {
@@ -438,11 +453,28 @@ struct Build<'a> {
     /// The object of each declaration, in the block being lowered and those
     /// around it.
     named: FastMap<DeclKey, ObjectId>,
+    /// The entry of each type and type mark an expression has, with the
+    /// generic types that keep the address in its key alive.
+    marks: FastMap<MarkKey, (Option<Arc<TypeScope>>, TypeId)>,
+    /// Why each subprogram is no callee.
+    callees: FastMap<DeclKey, UnknownId>,
+    /// The keys of `marks` and `callees`, in the order they came.
+    log: Vec<Logged>,
+    /// The static classes and the conditions that take the condition
+    /// operator, of each arena with expressions.
+    classes: FastMap<Arena, crate::infer::Classes<'a>>,
+    conditions: FastMap<Arena, Rc<FastMap<hir::ExprId, ty::Overload>>>,
     globals: Vec<Global>,
     global: FastMap<DeclKey, GlobalId>,
     regions: Vec<Region>,
     instances: Vec<model::Instance>,
+    processes: Vec<Process>,
+    /// The sensitivity of the concurrent statements of the architecture.
+    shapes: Option<Arc<crate::elab::process::Shapes>>,
+    /// The disconnection specifications of each declarative part asked for.
+    disconnections: FastMap<(UnitSource, hir::RegionId), Rc<process::Disconnections>>,
     exprs: Vec<Expr>,
+    stmts: Vec<Stmt>,
     places: Vec<Place>,
     gaps: Vec<(Gap, Within)>,
     steps: Vec<Step>,
@@ -473,6 +505,9 @@ struct Build<'a> {
     instantiated: u32,
     /// The block being lowered.
     region: RegionId,
+    /// Whether the statements of a process are lowered: what they evaluate
+    /// is evaluated when the design runs.
+    running: bool,
     /// The evaluators of the block being lowered.
     replay: Option<Replay<'a>>,
     maps: Option<Rc<Maps>>,
@@ -503,11 +538,20 @@ impl<'a> Build<'a> {
             unknowns: Vec::new(),
             objects: Vec::new(),
             named: FastMap::default(),
+            marks: FastMap::default(),
+            callees: FastMap::default(),
+            log: Vec::new(),
+            classes: FastMap::default(),
+            conditions: FastMap::default(),
             globals: Vec::new(),
             global: FastMap::default(),
             regions: Vec::new(),
             instances: Vec::new(),
+            processes: Vec::new(),
+            shapes: None,
+            disconnections: FastMap::default(),
             exprs: Vec::new(),
+            stmts: Vec::new(),
             places: Vec::new(),
             gaps: Vec::new(),
             steps: Vec::new(),
@@ -523,6 +567,7 @@ impl<'a> Build<'a> {
             packages: FastMap::default(),
             instantiated: 0,
             region: RegionId(0),
+            running: false,
             replay: None,
             maps: None,
             cut: Cut::default(),
@@ -594,11 +639,22 @@ impl<'a> Build<'a> {
             subtypes: self.kept.len(),
             globals: self.globals.len(),
             exprs: self.exprs.len(),
+            log: self.log.len(),
         }
     }
 
     /// Take out what the tables got since `m`, which nothing refers to.
     fn undo(&mut self, m: &Mark) {
+        for l in self.log.drain(m.log..) {
+            match l {
+                Logged::Mark(k) => {
+                    self.marks.remove(&k);
+                }
+                Logged::Callee(k) => {
+                    self.callees.remove(&k);
+                }
+            }
+        }
         for k in self.kept.drain(m.subtypes..) {
             self.subtypes.remove(&k);
         }

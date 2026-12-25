@@ -51,7 +51,7 @@ mod drivers;
 mod external;
 mod generate;
 mod header;
-mod process;
+pub(crate) mod process;
 mod show;
 
 pub use block::elab_block_query;
@@ -65,6 +65,7 @@ pub(crate) use header::{Slot, interface};
 pub use process::{process_shape_query, shapes_query};
 pub(crate) use typed::{
     BoundPort, Component, Cut, Node, Outer, Replay, SubActual, TypeActual, TypeScope, Typed,
+    denoted,
 };
 
 use crate::base::{Diagnostic, Name, Span};

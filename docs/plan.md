@@ -27,7 +27,8 @@ Each slice delivers the requirements below for the constructs it names, and remo
 |---|---|---|
 | D1 | DS-1, DS-3, DS-12, DS-13; DS-2 and DS-4 for the root | The data model, the query, `downto design` in text and JSON, and the root with its generics and ports |
 | D2 | DS-2, DS-4, DS-5, DS-6, DS-7 | One unit per specialisation, port defaults, declared objects with their values, blocks, instances with bindings and connections, black boxes for components bound to no design entity |
-| D3 | DS-5, DS-8, DS-9 | Processes, concurrent statements, sequential statements and expressions, in port maps too; the user-defined attributes, whose values can be any expression |
+| D3a | DS-8, DS-9 | Expressions as typed trees, in port maps and guard conditions too, and concurrent signal assignments as their equivalent processes |
+| D3b | DS-5, DS-8, DS-9 | Process statements, concurrent procedure calls and assertions, and sequential statements; the user-defined attributes, whose values can be any expression |
 | D4 | DS-10 | Subprograms, one per call shape |
 | D5 | DS-11 | Identity of predefined operations and of the functions of the IEEE packages |
 | D6 | DS-14 | Limits of the stage and cancellation from another thread |

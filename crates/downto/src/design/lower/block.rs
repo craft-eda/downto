@@ -543,6 +543,8 @@ impl<'a> Build<'a> {
     /// The instances in the block `top` of the design entity and the blocks
     /// within it. With `dead`, elaboration did not enter it.
     pub(super) fn statements(&mut self, top: &elab::Region, dead: Option<UnknownId>) -> R<()> {
+        let body = self.maps().body.clone();
+        self.processes(&body.top, hir::ItemTree::ROOT, dead)?;
         let mut steps = vec![Step::Children(top, 0, RegionId(0))];
         while let Some(step) = steps.pop() {
             match step {
@@ -764,7 +766,7 @@ impl<'a> Build<'a> {
             generic_map,
             port_map,
             region,
-            ..
+            body,
         } = &maps.body.stmt(c.stmt).kind
         else {
             return broken(format!("{} is no block statement", c.label));
@@ -816,6 +818,7 @@ impl<'a> Build<'a> {
             ports,
             connections,
         };
+        self.processes(body, *region, None)?;
         steps.push(Step::Children(r, 0, id));
         debug_assert!(self.regions[id.index()].parent == Some(around));
         Ok(())
@@ -836,7 +839,7 @@ impl<'a> Build<'a> {
         };
         let arena = self.statement_arena();
         let what = "the guard condition";
-        let condition = self.actual(x, None, None, what)?;
+        let condition = self.condition(x, what)?;
         // The signal has no text of its own.
         let span = self.at_expr(arena, x, self.label);
         let Some(d) = self.indication(key) else {
@@ -930,6 +933,21 @@ impl<'a> Build<'a> {
             (None, None) => return broken(format!("a block of {} has no parameter", c.label)),
         };
         self.declared(t)?;
+        let maps = self.maps();
+        let body = match (&maps.body.stmt(c.stmt).kind, &g.alternative) {
+            (StmtKind::ForGenerate { body, .. }, _) => Some(body),
+            (StmtKind::IfGenerate { alternatives }, Some((_, n))) => {
+                alternatives.get(*n - 1).map(|a| &a.2)
+            }
+            (StmtKind::CaseGenerate { alternatives, .. }, Some((_, n))) => {
+                alternatives.get(*n - 1).map(|a| &a.2)
+            }
+            _ => None,
+        };
+        let Some(body) = body else {
+            return broken(format!("a block of {} has no statements", c.label));
+        };
+        self.processes(body, t.region, None)?;
         steps.push(Step::Children(&g.region, 0, id));
         Ok(())
     }

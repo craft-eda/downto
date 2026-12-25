@@ -824,7 +824,12 @@ impl<'a> Ev<'a> {
 
     /// The subtype of the object the name `e` denotes, given the subtype
     /// `whole` of the object its prefix denotes.
-    fn part_sub_of(&mut self, e: ExprId, constants: bool, whole: Option<Sub>) -> R<Option<Sub>> {
+    pub(crate) fn part_sub_of(
+        &mut self,
+        e: ExprId,
+        constants: bool,
+        whole: Option<Sub>,
+    ) -> R<Option<Sub>> {
         let via = match self.fact(e) {
             Some(t) => t.via.clone(),
             None => return Err(self.untyped(e)),
