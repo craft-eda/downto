@@ -186,6 +186,68 @@ fn fully_constrained_at(
     }
 }
 
+/// How many element and record element subtypes [`given`] reads.
+const GIVEN: u32 = 256;
+
+/// The index ranges that `s`, the subtypes it names and its element
+/// subtypes give, at any depth, as one constraint, or None where they give
+/// none: what a subtype has beyond the base type of its type (LRM 5.3.2.1,
+/// 5.3.3).
+pub(super) fn given(
+    s: &Subtype,
+    of_key: &mut dyn FnMut(&DeclKey) -> DeclTy,
+) -> Option<ConstraintShape> {
+    given_at(s, of_key, &mut 0)
+}
+
+fn given_at(
+    s: &Subtype,
+    of_key: &mut dyn FnMut(&DeclKey) -> DeclTy,
+    read: &mut u32,
+) -> Option<ConstraintShape> {
+    *read += 1;
+    if *read > GIVEN {
+        return None;
+    }
+    let mut index = false;
+    match walk(s, of_key, |c| {
+        index |= matches!(
+            c,
+            Some(
+                ConstraintShape::Attribute
+                    | ConstraintShape::Array {
+                        indices: Some(_),
+                        ..
+                    }
+            )
+        );
+    })? {
+        TypeKind::Array {
+            indices,
+            constrained,
+            ..
+        } => {
+            let indices = (index || constrained).then_some(indices.len() as u32);
+            let element = element_subtype(s, of_key).and_then(|e| given_at(&e, of_key, read));
+            (indices.is_some() || element.is_some()).then(|| ConstraintShape::Array {
+                indices,
+                element: element.map(Box::new),
+            })
+        }
+        TypeKind::Record { fields } => {
+            let given: Vec<_> = fields
+                .iter()
+                .filter_map(|(n, _)| {
+                    let f = field_subtype(s, n, of_key)?;
+                    Some((n.clone(), given_at(&f, of_key, read)?))
+                })
+                .collect();
+            (!given.is_empty()).then_some(ConstraintShape::Record(given))
+        }
+        _ => None,
+    }
+}
+
 /// Walk `s` and the marks it names to the type definition, noting each
 /// constraint on the way, outermost first. A subtype without a mark is the
 /// base type itself, whose definition is [`base_kind`] of the declared one.

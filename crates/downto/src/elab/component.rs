@@ -21,7 +21,7 @@ use super::block::{ChildKind, Elab, Through, component_of};
 use super::config::{CompItem, Conf};
 use super::header::{self, Actuals, Local, Locals, Slot};
 use super::{ElabIssue, code};
-use crate::base::Name;
+use crate::base::{FastMap, Name};
 use crate::db::Db;
 use crate::eval::{Env, Ev, Severity};
 use crate::hir::{
@@ -123,6 +123,48 @@ enum Form {
     Unknown,
 }
 
+/// The configuration specifications of a declarative region, in order.
+#[derive(Default)]
+pub(super) struct Specs {
+    of: Vec<SpecAt>,
+    /// Those whose instantiation list names a label, by label.
+    listed: FastMap<Name, Vec<usize>>,
+    /// Those for `all` or `others`, by the component they name.
+    rest: FastMap<DeclKey, Vec<usize>>,
+}
+
+struct SpecAt {
+    decl: DeclId,
+    /// The component its name denotes, through aliases or not.
+    component: Option<DeclKey>,
+    others: bool,
+}
+
+impl Specs {
+    /// The specifications that apply to the instance `label` of `comp`, in
+    /// order: `others` stands for the labels that no specification before it
+    /// names (LRM 7.3.1).
+    fn applying(&self, label: &Name, comp: &DeclKey) -> Vec<DeclId> {
+        let listed = self.listed.get(label).map_or(&[][..], Vec::as_slice);
+        let named = listed.first().copied();
+        let rest = self
+            .rest
+            .get(comp)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&i| !(self.of[i].others && named.is_some_and(|n| n < i)));
+        let mut at: Vec<usize> = listed
+            .iter()
+            .copied()
+            .filter(|&i| self.of[i].component.as_ref() == Some(comp))
+            .chain(rest)
+            .collect();
+        at.sort_unstable();
+        at.into_iter().map(|i| self.of[i].decl).collect()
+    }
+}
+
 /// The instance being bound: its label, component, locals, the name of
 /// its component and the component configuration that applies to it.
 struct InstanceAt<'x> {
@@ -150,7 +192,7 @@ impl<'a> Elab<'a> {
         port_map: Option<&[hir::Assoc]>,
         issues: &mut Vec<ElabIssue>,
     ) -> ChildKind {
-        let Some(comp) = component_of(self.db, &self.res, name) else {
+        let Some(comp) = component_of(self.db, self.project, &self.res, name) else {
             return ChildKind::Failed;
         };
         let Some(locals) = self.locals(&comp, name, generic_map, port_map, issues) else {
@@ -424,42 +466,24 @@ impl<'a> Elab<'a> {
     /// the label. A second one that applies binds the label again, an
     /// error of its elaboration (7.3.1).
     fn specification(
-        &self,
+        &mut self,
         label: &Name,
         comp: &DeclKey,
         region: RegionId,
         issues: &mut Vec<ElabIssue>,
     ) -> Result<Option<Spec>, ()> {
-        let mut named = false;
+        let specs = self.region_specs(region);
+        if specs.of.is_empty() {
+            return Ok(None);
+        }
         let mut first: Option<Spec> = None;
-        for e in &self.tree.region(region).entries {
-            let EntryKind::Decl(d) = e.kind else {
-                continue;
-            };
-            let DeclKind::ConfigurationSpec { instances } = &self.tree.decl(d).kind else {
-                continue;
-            };
+        for d in specs.applying(label, comp) {
+            self.db.note_steps("applied specification", 1);
             let Some(DeclData::ConfigurationSpec { component, binding }) =
                 self.data.decls.get(d.0 as usize)
             else {
                 continue;
             };
-            let same = matches!(
-                self.unit_res.get(component),
-                Some(Res::Def(Def::Decl(k))) if k == comp
-            );
-            let applies = match instances {
-                hir::Instances::List(labels) => {
-                    let here = labels.iter().any(|l| l.as_ref() == Some(label));
-                    named |= here;
-                    here && same
-                }
-                hir::Instances::All => same,
-                hir::Instances::Others => same && !named,
-            };
-            if !applies {
-                continue;
-            }
             if first.is_some() {
                 issues.push(ElabIssue {
                     arena: Arena::Unit(self.arch),
@@ -481,6 +505,56 @@ impl<'a> Elab<'a> {
             });
         }
         Ok(first)
+    }
+
+    /// The configuration specifications of `region`, collected once for all
+    /// its instances.
+    fn region_specs(&mut self, region: RegionId) -> Rc<Specs> {
+        if let Some(s) = self.specs.get(&region) {
+            return s.clone();
+        }
+        let mut out = Specs::default();
+        let entries = &self.tree.region(region).entries;
+        self.db.note_steps("specification search", entries.len());
+        for e in entries {
+            let EntryKind::Decl(d) = e.kind else {
+                continue;
+            };
+            let DeclKind::ConfigurationSpec { instances } = &self.tree.decl(d).kind else {
+                continue;
+            };
+            let Some(DeclData::ConfigurationSpec { component, .. }) =
+                self.data.decls.get(d.0 as usize)
+            else {
+                continue;
+            };
+            let i = out.of.len();
+            let component = component_of(self.db, self.project, &self.unit_res, *component);
+            match instances {
+                hir::Instances::List(labels) => {
+                    for l in labels.iter().flatten() {
+                        let at = out.listed.entry(l.clone()).or_default();
+                        // A label written twice in one list.
+                        if at.last() != Some(&i) {
+                            at.push(i);
+                        }
+                    }
+                }
+                hir::Instances::All | hir::Instances::Others => {
+                    if let Some(k) = &component {
+                        out.rest.entry(k.clone()).or_default().push(i);
+                    }
+                }
+            }
+            out.of.push(SpecAt {
+                decl: d,
+                component,
+                others: matches!(instances, hir::Instances::Others),
+            });
+        }
+        let out = Rc::new(out);
+        self.specs.insert(region, out.clone());
+        out
     }
 
     /// The library unit the name `e` of an entity aspect in `unit` denotes.

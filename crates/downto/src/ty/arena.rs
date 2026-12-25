@@ -315,6 +315,9 @@ impl<'a> Typer<'a> {
             owners: OnceCell::new(),
         }
     }
+    pub(super) fn arena(&self) -> Arena {
+        self.arena
+    }
     pub(super) fn db(&self) -> &'a dyn Db {
         self.db
     }
@@ -412,7 +415,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    fn expr(&self, id: ExprId) -> Expr {
+    pub(super) fn expr(&self, id: ExprId) -> Expr {
         let exprs = match &self.holder {
             Holder::Unit(_, e) => &e.exprs,
             Holder::Body(b) => &b.exprs,
@@ -420,7 +423,7 @@ impl<'a> Typer<'a> {
         exprs.get(id.0 as usize).cloned().unwrap_or(Expr::Missing)
     }
 
-    fn data(&self, d: DeclId) -> DeclData {
+    pub(super) fn data(&self, d: DeclId) -> DeclData {
         let data = match &self.holder {
             Holder::Unit(_, e) => &e.decls,
             Holder::Body(b) => &b.decl_data,
@@ -2427,7 +2430,7 @@ impl<'a> Typer<'a> {
 
     /// The subtype of a name of an object, an element of one or a slice
     /// of one, where the prefixes' types tell without overload resolution.
-    fn object_subtype(&mut self, e: ExprId) -> Option<Subtype> {
+    pub(super) fn object_subtype(&mut self, e: ExprId) -> Option<Subtype> {
         // The innermost prefix, then its parts from the outermost inwards.
         let mut links = Vec::new();
         let mut x = e;
@@ -2519,22 +2522,7 @@ impl<'a> Typer<'a> {
                 else {
                     return None;
                 };
-                let slice = args.len() == 1
-                    && match &args[0].actual {
-                        hir::Actual::Expr(x) => match self.expr(*x) {
-                            Expr::Range { .. } | Expr::Subtype(_) => true,
-                            Expr::Attribute {
-                                designator: Some(d),
-                                ..
-                            } => matches!(d.as_str(), "range" | "reverse_range"),
-                            Expr::Name(_) | Expr::Selected { .. } => {
-                                matches!(self.index.res.get(x), Some(Res::Def(Def::Decl(k))) if self.is_type_like(k))
-                            }
-                            _ => false,
-                        },
-                        _ => false,
-                    };
-                if slice {
+                if self.is_slice(&args) {
                     Some(Subtype::of(p.base))
                 } else if args.len() == indices.len() {
                     Some(element)
@@ -2543,6 +2531,31 @@ impl<'a> Typer<'a> {
                 }
             }
             _ => None,
+        }
+    }
+
+    /// Whether the arguments of a name of an array are the discrete range
+    /// of a slice.
+    pub(super) fn is_slice(&self, args: &[hir::Assoc]) -> bool {
+        let [
+            hir::Assoc {
+                actual: hir::Actual::Expr(x),
+                ..
+            },
+        ] = args
+        else {
+            return false;
+        };
+        match self.expr(*x) {
+            Expr::Range { .. } | Expr::Subtype(_) => true,
+            Expr::Attribute {
+                designator: Some(d),
+                ..
+            } => matches!(d.as_str(), "range" | "reverse_range"),
+            Expr::Name(_) | Expr::Selected { .. } => {
+                matches!(self.index.res.get(x), Some(Res::Def(Def::Decl(k))) if self.is_type_like(k))
+            }
+            _ => false,
         }
     }
 

@@ -1557,3 +1557,134 @@ fn expressions_nested_to_the_limit_have_their_values() {
         .join()
         .unwrap();
 }
+
+/// `n` generic packages, the body of each instantiating the next.
+fn instantiated_chain(n: usize) -> String {
+    let mut src = String::new();
+    for i in 0..=n {
+        src.push_str(&format!(
+            "package p{i} is\n  generic (k : integer);\nend package;\n"
+        ));
+    }
+    for i in 0..n {
+        src.push_str(&format!(
+            "package body p{i} is\n  package i is new work.p{} generic map (k => 1);\nend package body;\n",
+            i + 1
+        ));
+    }
+    src
+}
+
+/// Packages whose instances hold instances of each other are searched for
+/// once, over each instantiation once, and in strict mode only, which alone
+/// reports them (DT0916, LRM 4.9).
+#[test]
+fn packages_instantiating_each_other_are_searched_for_once_and_in_strict_mode() {
+    let run = |n: usize, strict: bool| {
+        let src = instantiated_chain(n);
+        let mut s = session(&[("t.vhd", "work", &src)]);
+        s.set_strict(strict);
+        let report = s.resolve(false);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let runs = s.take_executions();
+        let of = |what: &str| runs.get(what).copied().unwrap_or(0);
+        (
+            of("instance cycles"),
+            of("instantiated packages"),
+            s.take_steps().get("instance edges").copied().unwrap_or(0),
+        )
+    };
+    for n in [10, 200] {
+        assert_eq!(run(n, false), (0, 0, 0), "{n} packages");
+        assert_eq!(run(n, true), (1, n + 1, n), "{n} packages, strict");
+    }
+    assert_linear("a chain of instantiated packages", 50, |n| {
+        bind_work(&[("t.vhd", "work", &instantiated_chain(n))])
+    });
+}
+
+/// `n` instances of a component, one in two bound by a configuration
+/// specification for its label and the others by one for `all` of theirs.
+fn bound_instances(n: usize) -> String {
+    let mut src = String::from(
+        "entity leaf is end entity;\narchitecture a of leaf is begin end architecture;\n\
+         entity top is end entity;\narchitecture rtl of top is\n  component leaf is end component;\n  \
+         component other is end component;\n  for all : other use entity work.leaf(a);\n",
+    );
+    for i in 0..n {
+        src.push_str(&format!("  for u{i} : leaf use entity work.leaf(a);\n"));
+    }
+    src.push_str("begin\n");
+    for i in 0..n {
+        src.push_str(&format!("  u{i} : leaf;\n  v{i} : other;\n"));
+    }
+    src.push_str("end architecture;\n");
+    src
+}
+
+/// The declarations of a region are searched for configuration
+/// specifications once for all its instances, and an instance examines only
+/// those that apply to it (LRM 7.3.1).
+#[test]
+fn configuration_specifications_are_collected_once_for_a_region() {
+    for n in [10, 200] {
+        let s = session(&[("t.vhd", "work", &bound_instances(n))]);
+        let report = s
+            .elab(&downto::api::ElabRequest::new("work", "top"))
+            .expect("root");
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.metrics.instances, 2 * n + 1);
+        let steps = s.take_steps();
+        let of = |what: &str| steps.get(what).copied().unwrap_or(0);
+        // Two components, the specifications and the 2 n labels.
+        assert_eq!(of("specification search"), 3 + n + 2 * n, "{n} instances");
+        assert_eq!(of("applied specification"), 2 * n, "{n} instances");
+    }
+}
+
+/// The types dump finds the object of the alias of a slice from the name
+/// itself, not by reading every name of the unit.
+#[test]
+fn the_object_of_a_slice_alias_is_found_from_its_name() {
+    let steps = |n: usize| {
+        let mut src = String::from(
+            "package p is\n  type mem is array (natural range <>) of bit_vector;\n  \
+             signal m : mem(0 to 3)(1 downto 0);\n",
+        );
+        for i in 0..n {
+            src.push_str(&format!("  alias a{i} is m(0 to 1);\n"));
+        }
+        src.push_str("end package;\n");
+        let s = session(&[("p.vhd", "work", &src)]);
+        let report = s.types(false, &[]);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        s.take_steps().get("sliced object").copied().unwrap_or(0)
+    };
+    assert_eq!((steps(10), steps(200)), (10, 200));
+}
+
+/// The constraint an object gives the elements of a slice of it is found
+/// through a long name, on a small stack, in work linear in its links (LRM
+/// 5.3.2.1, 8.5).
+#[test]
+fn the_object_of_a_slice_alias_is_found_through_a_long_name() {
+    on_a_small_stack(|| {
+        assert_linear_in_links("alias of slices", |n| {
+            let src = format!(
+                "package p is\n  type mem is array (natural range <>) of bit_vector;\n  \
+                 signal m : mem(0 to 3)(1 downto 0);\n  alias a is m{};\n  \
+                 alias b is a(0 to 1);\nend package;\n",
+                "(0 to 1)".repeat(n)
+            );
+            let s = session(&[("p.vhd", "work", &src)]);
+            let report = s.types(false, &[]);
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            let text = downto::dump::types(&report, None);
+            for name in ["a", "b"] {
+                let line = format!("alias work.p.{name} : object work.p.mem(0 to 1)(_)");
+                assert!(text.contains(&line), "{n} links: {text}");
+            }
+            s.take_steps().get("sliced object").copied().unwrap_or(0)
+        });
+    });
+}

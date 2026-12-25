@@ -25,6 +25,7 @@
 //! denotes, and every check of a generic map, is expression typing's.
 use super::arena::Typer;
 use super::model::*;
+use crate::base::FastSet;
 use crate::db::{Db, Project};
 use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId, ItemTree};
 use crate::hir::{EntryKind, ListKind, Owner, RegionData, RegionId};
@@ -295,7 +296,14 @@ fn uninstantiated_subprogram(
         Some(Res::Overloaded(ds)) => ds.to_vec(),
         _ => return None,
     };
+    // An alias with a signature denotes the subprogram itself (LRM 6.6.3).
     let subprograms: Vec<DeclKey> = defs
+        .into_iter()
+        .map(|d| match d {
+            Def::Decl(k) => Def::Decl(aliased_subprogram(t, &k).unwrap_or(k)),
+            d => d,
+        })
+        .collect::<Vec<Def>>()
         .into_iter()
         .filter_map(|d| match d {
             Def::Decl(k)
@@ -318,6 +326,9 @@ fn uninstantiated_subprogram(
         .filter(|k| is_uninstantiated_subprogram(t.db(), k))
         .cloned()
         .collect();
+    // The same one named by several aliases is one subprogram.
+    let mut met: FastSet<DeclKey> = FastSet::default();
+    found.retain(|k| met.insert(k.clone()));
     // A name of ordinary subprograms only: the instantiation is checked
     // against the first, which has no generics to instantiate (LRM 4.4).
     if found.is_empty() {
@@ -333,6 +344,30 @@ fn uninstantiated_subprogram(
         [one] => Some(one.clone()),
         _ => None,
     }
+}
+
+/// The declared subprogram that the alias `k` denotes, if it is one of a
+/// subprogram.
+fn aliased_subprogram(t: &mut Typer<'_>, k: &DeclKey) -> Option<DeclKey> {
+    let mut seen: FastSet<DeclKey> = FastSet::default();
+    let mut at = k.clone();
+    // Through any number of aliases; one of itself is reported there.
+    while matches!(
+        crate::resolve::decl_kind_query(t.db(), at.arena.unit().file, at.uninstantiated()),
+        Some(DeclKind::Alias { .. })
+    ) {
+        if !seen.insert(at.clone()) {
+            return None;
+        }
+        match t.type_of(&at) {
+            DeclTy::Alias(AliasTy::Subprogram {
+                target: Overload::Decl(target),
+                ..
+            }) => at = target,
+            _ => return None,
+        }
+    }
+    Some(at)
 }
 
 /// Whether a declaration is an uninstantiated subprogram: one with a

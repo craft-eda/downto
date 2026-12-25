@@ -39,9 +39,11 @@ mod data;
 mod deferred;
 mod header_map;
 mod imports;
+mod instances;
 mod report;
 mod scope;
 mod table;
+mod through;
 mod visible;
 mod walk;
 
@@ -60,6 +62,7 @@ pub use imports::{
     exported_query, exports_query, generic_unit_query, region_imports_query,
 };
 pub(crate) use imports::{imports_before, uninstantiated_unit};
+pub use instances::{instance_cycles_query, instantiated_packages_query};
 pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, cycle_ids, decl_span, dependencies,
     describe, is_primary, report, report_with, resolved, shortest_cycles, unit_report,
@@ -79,7 +82,7 @@ pub use visible::{
     imported_query, providers_index_query, providers_query, resolve_name_at_query,
     resolve_name_query, subtype_mark_query, text_name_query,
 };
-pub(crate) use visible::{container_of, name_chain};
+pub(crate) use visible::{component_of, container_of, name_chain};
 pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};
 
 use crate::base::Name;

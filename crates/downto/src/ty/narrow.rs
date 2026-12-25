@@ -56,7 +56,7 @@ pub fn unit_bind_report_query(
 ) -> Arc<UnitReport> {
     db.note_execution("unit bind report");
     let unit = UnitSource { file, ast };
-    Arc::new(resolve::unit_report_with(db, unit, &|a| {
+    Arc::new(resolve::unit_report_with(db, project, unit, &|a| {
         narrowed(db, project, a)
     }))
 }

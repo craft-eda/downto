@@ -20,6 +20,6 @@ Consequences:
 - New fixtures under `bind`, `bind/strict`, `types`, `types/strict` and `static` give each rule a positive and a negative case; no existing expectation changes. The second generator of the incremental tests now writes header generic maps of library and nested packages.
 - The corpus and the bundled libraries have no diagnostic in the default mode.
 - The text leaves open whether an entity designator of an attribute specification is a use of the name it designates; downto reads it as one for both rules, and reports only under `--strict`.
-- An alias of a component declaration named in a configuration specification or a component instantiation is legal by LRM 6.6.1 and 7.3.1, but downto still reports it (DT0218); following such aliases through binding, typing, elaboration and navigation is left open.
+- An alias of a component declaration named in a configuration specification or a component instantiation is legal by LRM 6.6.1 and 7.3.1; binding, typing, elaboration and navigation follow it by [0057](0057-component-aliases-self-instances-and-header-map-choices.md).
 - Revert path: the change alters no stored data, so reverting the commit restores the earlier behaviour.
 - The number of this record is provisional and is the next free one when it merges.

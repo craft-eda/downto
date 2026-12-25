@@ -44,7 +44,7 @@
 -- CHECK-NEXT:     implicit "mod" [work.p.r, work.p.r return work.p.r]
 -- CHECK-NEXT:     implicit "rem" [work.p.r, work.p.r return work.p.r]
 -- CHECK-NEXT:     implicit "**" [work.p.r, std.standard.integer return work.p.r]
--- CHECK-NEXT:   subtype work.p.s : work.p.i.st (base work.p.a)
+-- CHECK-NEXT:   subtype work.p.s : work.p.i.st (base work.p.a'base)
 -- CHECK-NEXT:   type work.p.r2 : integer range 0 to s'length
 -- CHECK-NEXT:     implicit "=" [work.p.r2, work.p.r2 return std.standard.boolean]
 -- CHECK-NEXT:     implicit "/=" [work.p.r2, work.p.r2 return std.standard.boolean]

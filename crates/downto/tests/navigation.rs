@@ -9,7 +9,7 @@ mod common;
 use common::lsp;
 use common::pool;
 use downto::api::{Category, Target};
-use downto::resolve::{Def, Res};
+use downto::resolve::{Def, Res, ResolvedUse};
 use downto::serve::lines::LineIndex;
 use downto::serve::{self, Config, ProjectFile, Server};
 use serde_json::{Value, json};
@@ -183,6 +183,26 @@ fn check(name: &str, files: &[(String, String, String)]) -> Counts {
             None => t,
         }
     };
+    // The use that names the declaration at the end of a chain of aliases:
+    // the last name before the semicolon of each alias declaration.
+    let denoted_component = |first: &ResolvedUse| -> ResolvedUse {
+        let mut at = first.clone();
+        while at.text.ends_with("@alias") {
+            let span = at.target.clone().expect("a declared alias");
+            let f = file_of(span.source);
+            let rest = &files[f].2[span.range.end..];
+            let end = span.range.end + rest.find(';').expect("a whole alias declaration");
+            at = report
+                .units
+                .iter()
+                .filter(|unit| file_of(unit.file) == f)
+                .flat_map(|unit| &unit.uses)
+                .find(|u| u.range.end == end)
+                .expect("the name of the alias declaration")
+                .clone();
+        }
+        at
+    };
     for unit in &report.units {
         let f = file_of(unit.file);
         for u in &unit.uses {
@@ -232,12 +252,18 @@ fn check(name: &str, files: &[(String, String, String)]) -> Counts {
                         (t, _) => assert_eq!(*t, want, "{what}"),
                     }
                     // An instance of a component also names the entity of
-                    // its default binding, which has the component's name.
+                    // its default binding, which has the component's name;
+                    // so does one that names the component by an alias,
+                    // whatever the alias is called.
                     if let [_, entity] = found[0].targets.as_slice() {
                         counts.defaults += 1;
-                        assert!(u.text.ends_with("@component"), "{what}");
                         let text = session.describe_target(entity, "");
-                        assert!(text.ends_with(&format!(".{}@entity", u.name.as_str())), "{what}: {text}");
+                        let component = denoted_component(u);
+                        assert!(component.text.ends_with("@component"), "{what}: {component:?}");
+                        assert!(
+                            text.ends_with(&format!(".{}@entity", component.name.as_str())),
+                            "{what}: {text}"
+                        );
                     } else {
                         assert_eq!(found[0].targets.len(), 1, "{what}");
                     }

@@ -311,6 +311,9 @@ pub(super) struct Elab<'a> {
     /// the declarations of the blocks the enclosing block configurations
     /// configure are not visible there (3.4.2).
     pub(super) outside: bool,
+    /// The configuration specifications of each region that holds an
+    /// instance of a component.
+    pub(super) specs: FastMap<RegionId, Rc<super::component::Specs>>,
     pub(super) conf_units: FastMap<UnitSource, Rc<super::config::ConfUnit>>,
     pub(super) conf_items: FastMap<super::config::Conf, Rc<super::config::Items>>,
     pub(super) conf_evs: FastMap<UnitSource, Ev<'a>>,
@@ -661,6 +664,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
         conf: h.config,
         scope: h.config.or(h.place),
         outside: h.config.is_none() && h.place.is_some(),
+        specs: FastMap::default(),
         conf_units: FastMap::default(),
         conf_items: FastMap::default(),
         conf_evs: FastMap::default(),
@@ -1098,23 +1102,17 @@ fn written(show: &Show<'_>, steps: &[crate::eval::NameStep]) -> String {
 }
 
 /// The component declaration a name of a component instantiation
-/// denotes.
+/// denotes, itself or through aliases (LRM 6.6.1, 11.7.1).
 pub(super) fn component_of(
     db: &dyn Db,
+    project: Project,
     res: &FastMap<hir::ExprId, Res>,
     e: hir::ExprId,
 ) -> Option<DeclKey> {
-    let Some(Res::Def(Def::Decl(k))) = res.get(&e) else {
-        return None;
-    };
-    let (file, ast, key) = crate::infer::split(k.arena);
-    let table = resolve::table_query(db, file, ast, key);
-    let d = table.find(k)?;
-    let kind = match k.arena {
-        Arena::Unit(u) => hir::item_tree(db, u).decl(d).kind.clone(),
-        Arena::Body(b) => hir::body(db, b).locals.decl(d).kind.clone(),
-    };
-    matches!(kind, DeclKind::Component).then(|| k.clone())
+    match res.get(&e) {
+        Some(Res::Def(d)) => resolve::component_of(db, project, d),
+        _ => None,
+    }
 }
 
 /// What the declarations of a region add to the environment of its block:
@@ -1771,7 +1769,7 @@ impl<'a> Elab<'a> {
                     crate::eval::Loc::Expr(*name),
                 ),
                 StmtKind::InstanceOrCall(e) => {
-                    if component_of(self.db, &self.res, *e).is_some() {
+                    if component_of(self.db, self.project, &self.res, *e).is_some() {
                         (
                             self.component_instance(&label, *e, region, None, None, &mut issues),
                             crate::eval::Loc::Expr(*e),
@@ -1953,7 +1951,7 @@ impl<'a> Elab<'a> {
                 },
                 _,
             ) => {
-                let Some(c) = component_of(self.db, &self.res, *name) else {
+                let Some(c) = component_of(self.db, self.project, &self.res, *name) else {
                     return Vec::new();
                 };
                 let Arena::Unit(u) = c.arena else {

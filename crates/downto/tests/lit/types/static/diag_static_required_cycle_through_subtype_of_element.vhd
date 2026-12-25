@@ -13,7 +13,7 @@
 -- CHECK-NEXT:     implicit "&" [work.p.a, work.p.b return work.p.b]
 -- CHECK-NEXT:     implicit "&" [work.p.a, work.p.a return work.p.b]
 -- CHECK-NEXT:   subtype work.p.s : work.p.a
--- CHECK-NEXT:   type work.p.a : array (0 to 1 : std.standard.integer) of work.p.s (base work.p.a)
+-- CHECK-NEXT:   type work.p.a : array (0 to 1 : std.standard.integer) of work.p.s (base work.p.a'base)
 -- CHECK-NEXT:     implicit "=" [work.p.a, work.p.a return std.standard.boolean]
 -- CHECK-NEXT:     implicit "/=" [work.p.a, work.p.a return std.standard.boolean]
 -- CHECK-NEXT:     implicit "&" [work.p.a, work.p.a return work.p.a]
