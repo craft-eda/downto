@@ -6,8 +6,8 @@
 -- CHECK-NEXT:   unknown 1: the subtype of port d: unsupported, DT0600 at
 -- CHECK-NEXT:   generic n : type {{[0-9]+}} = unknown 0 at
 -- CHECK-NEXT:   port d : in unknown 1, unresolved at
--- CHECK: warning[DT0600]: the value of generic n is not evaluated
 -- CHECK: warning[DT0470]: k is not known
+-- CHECK: warning[DT0600]: the value of generic n is not evaluated
 -- CHECK-NOT: error
 -- FILE: t.vhd
 package a is
