@@ -628,6 +628,17 @@ fn apart(site: &Container) -> Option<crate::index::UnitSource> {
     }
 }
 
+/// Whether the evaluation that gives `v` found an error.
+fn fails(v: &DeclVal) -> bool {
+    matches!(
+        v,
+        DeclVal::Constant(Err(Stop::Failed))
+            | DeclVal::Subtype(Err(Stop::Failed))
+            | DeclVal::Object(Err(Stop::Failed))
+            | DeclVal::Unit(Err(Stop::Failed))
+    )
+}
+
 /// Whether evaluation left the value `v` out.
 fn unknown(v: &DeclVal) -> bool {
     matches!(
@@ -680,8 +691,8 @@ fn values_with(
     }
     // A library package and its body are arenas of their own, evaluated
     // apart from any instance: a declaration whose value there does not
-    // wait for a generic keeps it, and its failures are reported there
-    // once. The uninstantiated unit of an instance declared in a
+    // wait for a generic keeps it, unless it fails, which is an error of
+    // the instance (LRM 14.4.2.9). The uninstantiated unit of an instance declared in a
     // declarative part shares its arena with the code that may use the
     // instance, whose evaluation must not wait on this one: there every
     // declaration of the unit is evaluated here, and the others of the
@@ -709,7 +720,7 @@ fn values_with(
         match &base {
             Some(b) => {
                 let v = b.decls.get(i).cloned().unwrap_or_default();
-                if inside && needs_instance(&v) {
+                if inside && (needs_instance(&v) || fails(&v)) {
                     slots.push(Slot::Todo);
                     if !nested.has(i) {
                         todo.push(d);

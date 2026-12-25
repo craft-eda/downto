@@ -1321,9 +1321,9 @@ fn container_depth(db: &dyn Db, project: Project, def: &Def, depth: u32) -> Opti
             DeclKind::Package { .. } | DeclKind::PackageInstance => {
                 Some(Container::Decl(k.clone()))
             }
-            DeclKind::InterfacePackage { .. } => Some(
-                header_package(db, project, k).unwrap_or_else(|| Container::Decl(k.clone())),
-            ),
+            DeclKind::InterfacePackage { .. } => {
+                Some(header_package(db, project, k).unwrap_or_else(|| Container::Decl(k.clone())))
+            }
             DeclKind::Alias {
                 signature: false, ..
             } => {

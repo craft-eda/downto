@@ -133,6 +133,10 @@ pub enum Why {
     /// A declaration of a package instance that leads to an instance of the
     /// package it is declared in: the instances have no end (LRM 4.9).
     Endless,
+    /// A declaration of a library unit whose static evaluation leads back
+    /// to that unit through the bodies it calls: the elaboration of the
+    /// library packages gives it its value (LRM 14.2).
+    Parts,
     /// While library packages are elaborated, a read or call that needs a
     /// part not elaborated yet, or a value an earlier statement left
     /// unknown for that reason: the declaration being elaborated is
@@ -164,6 +168,7 @@ impl Why {
             Why::Dangling => "dangling",
             Why::Local => "local-instance",
             Why::Endless => "endless-instance",
+            Why::Parts => "package-cycle",
             Why::External => "external",
             Why::Need => "need",
         }
@@ -292,6 +297,9 @@ pub fn arena_values_query(
         }
     }
     let mut issues = std::mem::take(&mut ev.issues);
+    if issues.iter().any(|i| i.severity == Severity::Error) {
+        issues = of_generic_packages(db, project, arena, issues);
+    }
     issues.extend(limits::typing_limits(db, project, arena));
     order::evaluated(db, arena);
     Arc::new(ArenaValues {
@@ -301,6 +309,50 @@ pub fn arena_values_query(
         shapes,
         effects: std::mem::take(&mut ev.effects),
     })
+}
+
+/// The issues found in evaluating `arena`, with those of declarations of
+/// uninstantiated packages as warnings: the elaboration of such a package
+/// makes only its name available, and its declarations are elaborated with
+/// each instance, where the error is reported (LRM 14.4.2.9).
+fn of_generic_packages(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    issues: Vec<Issue>,
+) -> Vec<Issue> {
+    let warn = |i: Issue| match i.severity {
+        Severity::Error => Issue {
+            severity: Severity::Warning,
+            message: format!(
+                "{}; each instance of the generic package that declares this has this error (LRM \
+                 14.4.2.9)",
+                i.message
+            ),
+            ..i
+        },
+        _ => i,
+    };
+    if matches!(arena, Arena::Unit(u) if packages::generic_unit(db, project, u)) {
+        return issues.into_iter().map(warn).collect();
+    }
+    let nested = instance::InNested::of(db, project, arena);
+    let mut ev = Ev::lazy(db, project, arena);
+    let n = ev.decl_count();
+    if !(0..n).any(|i| nested.has(i)) {
+        return issues;
+    }
+    // The others first, so that what is found after them belongs to a
+    // generic package.
+    for i in (0..n).filter(|&i| !nested.has(i)) {
+        let _ = ev.own_decl(DeclId(i as u32));
+    }
+    let mut out = std::mem::take(&mut ev.issues);
+    for i in (0..n).filter(|&i| nested.has(i)) {
+        let _ = ev.own_decl(DeclId(i as u32));
+    }
+    out.extend(std::mem::take(&mut ev.issues).into_iter().map(warn));
+    out
 }
 
 /// The value of the declaration `d` of an arena by itself, for an evaluation
@@ -512,6 +564,19 @@ pub(crate) fn waits_for_deferred(
         .decls
         .iter()
         .any(waits)
+}
+
+/// Whether static evaluation gave the declarations of `unit` no values
+/// because evaluating one of them leads back to `unit`.
+pub(crate) fn on_static_cycle(
+    db: &dyn Db,
+    project: Project,
+    unit: crate::index::UnitSource,
+) -> bool {
+    arena_values(db, project, Arena::Unit(unit))
+        .decls
+        .is_empty()
+        && !crate::hir::item_tree(db, unit).decls.is_empty()
 }
 
 /// The full declaration of the deferred constant `key` of a package: the

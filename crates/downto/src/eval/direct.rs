@@ -362,6 +362,9 @@ pub(crate) struct Ev<'a> {
     /// a time: that of an instantiation in a subprogram, which the
     /// evaluation of the arena that declares the subprogram may call.
     pub(super) apart: Option<crate::index::UnitSource>,
+    /// The declaration last asked for, when its value was given up because
+    /// it closes a cycle of library parts, until the read is reported.
+    early: Option<DeclKey>,
     /// Values of left operands of declared operators on a chain, computed
     /// before the call that reads them (`direct/chain.rs`), by arena and
     /// expression.
@@ -415,6 +418,7 @@ impl<'a> Ev<'a> {
             library: None,
             journal: Vec::new(),
             apart: None,
+            early: None,
             given: Vec::new(),
         }
     }
@@ -638,24 +642,79 @@ impl<'a> Ev<'a> {
         // cycle of the units; the access fails when it closes a cycle.
         if super::left_to_elaboration(&v)
             && let Some(u) = library_unit(key)
-            && library.access(
+        {
+            let why = match library.access(
                 u,
                 super::env::NeedKind::Decl,
                 super::env::Target::Decl(key.clone()),
-            ) == super::env::Access::Need
-        {
-            // It lacks the value the part gives.
-            self.lack();
-            let need = Stop::NotStatic(Why::Need);
+            ) {
+                super::env::Access::Free => return v,
+                // It lacks the value the part gives.
+                super::env::Access::Need => {
+                    self.lack();
+                    Why::Need
+                }
+                super::env::Access::Report => {
+                    self.early = Some(key.clone());
+                    Why::Order
+                }
+            };
+            let stop = Stop::NotStatic(why);
             return match v {
-                DeclVal::Constant(_) => DeclVal::Constant(Err(need)),
-                DeclVal::Subtype(_) => DeclVal::Subtype(Err(need)),
-                DeclVal::Object(_) => DeclVal::Object(Err(need)),
-                DeclVal::Unit(_) => DeclVal::Unit(Err(need)),
-                _ => DeclVal::Deferred(Why::Need),
+                DeclVal::Constant(_) => DeclVal::Constant(Err(stop)),
+                DeclVal::Subtype(_) => DeclVal::Subtype(Err(stop)),
+                DeclVal::Object(_) => DeclVal::Object(Err(stop)),
+                DeclVal::Unit(_) => DeclVal::Unit(Err(stop)),
+                _ => DeclVal::Deferred(why),
             };
         }
         v
+    }
+
+    /// [`Self::decl_val`] for the name at `e`, where a read that has no
+    /// value because it closes a cycle of library parts is reported.
+    pub(super) fn decl_val_at(&mut self, key: &DeclKey, e: ExprId) -> DeclVal {
+        let v = self.decl_val(key);
+        self.early_read(e);
+        v
+    }
+
+    /// Report the read at `e` that closes a cycle of library parts, if the
+    /// last value asked for is one: the declaration read is elaborated
+    /// after the one that reads it in every order of the packages, or the
+    /// other way round for another read of the cycle (LRM 14.2, 14.4.2.1),
+    /// so the object read has no defined value (LRM 14.4.1).
+    #[inline]
+    fn early_read(&mut self, e: ExprId) {
+        if let Some(k) = self.early.take() {
+            self.early_declaration(&k, e);
+        }
+    }
+
+    #[cold]
+    fn early_declaration(&mut self, k: &DeclKey, e: ExprId) {
+        let message = if k.arena == self.root_arena() {
+            format!(
+                "{} is read by the evaluation of its own declaration, so the read has no value \
+                 (LRM 14.4.1, 14.4.2.1)",
+                k.name
+            )
+        } else {
+            let package = crate::resolve::unit_id(self.db, k.arena.unit())
+                .map_or_else(|| "?".to_string(), |id| id.primary.to_string());
+            format!(
+                "{} is read before its declaration, in package {package}, is elaborated: the \
+                 elaboration of that package waits, before it reaches the declaration, for the \
+                 part that reads it, so the parts wait for each other and the read has no value \
+                 (LRM 14.2, 14.4.1, 14.4.2.1)",
+                k.name
+            )
+        };
+        self.report(
+            Some(super::Loc::Expr(e)),
+            Fault::new(code::DEFERRED_EARLY, message),
+            super::Severity::Warning,
+        );
     }
 
     /// The value of declaration `key` apart from the environment and the
@@ -686,6 +745,18 @@ impl<'a> Ev<'a> {
             let Some(d) = self.root_cx.table.find(key) else {
                 return DeclVal::Deferred(Why::Typing);
             };
+            // A declaration that a subprogram it calls reads before it has
+            // its value (LRM 14.4.1, 14.4.2.1).
+            if let Own::Lazy(slots) = &self.own
+                && matches!(slots.get(d.0 as usize), Some(Slot::Busy))
+                && !self.run.frames.is_empty()
+            {
+                if let Some(library) = &self.library {
+                    library.reports.set(library.reports.get() + 1);
+                }
+                self.early = Some(key.clone());
+                return DeclVal::Deferred(Why::Order);
+            }
             let v = self.own_decl(d);
             let global = match &self.own {
                 Own::Done(values) => values.global_subtypes.get(d.0 as usize),
@@ -723,15 +794,17 @@ impl<'a> Ev<'a> {
                     .decls
                     .get(d.0 as usize)
                     .cloned()
-                    .unwrap_or(DeclVal::Deferred(Why::Typing));
+                    .unwrap_or(DeclVal::Deferred(Why::Parts));
                 // During elaboration a deferred constant of a library
                 // package has the value of its full declaration, which the
                 // package body elaborated before any block that uses the
                 // package (LRM 4.8, 14.2). That holds as well where typing
                 // gave the deferred constant no value, as when the units
                 // of the package depend on it through a package body.
-                if matches!(v, DeclVal::Deferred(Why::DeferredConstant | Why::Typing))
-                    && self.env.is_some()
+                if matches!(
+                    v,
+                    DeclVal::Deferred(Why::DeferredConstant | Why::Typing | Why::Parts)
+                ) && self.env.is_some()
                     && let Some((body, full)) =
                         super::deferred_full_query(self.db, self.project, key.clone())
                 {
@@ -841,6 +914,17 @@ impl<'a> Ev<'a> {
         let run = self.run.enter_decl(d);
         let failures = self.issues.len();
         let v = kept(self.compute_decl(d));
+        // A read without a name of its own, as of the type of a value, is
+        // reported at the declaration.
+        if let Some(k) = self.early.take() {
+            let at = match self.cx.src.data(d) {
+                Some(DeclData::Object { init: Some(e), .. })
+                | Some(DeclData::Object { subtype: e, .. })
+                | Some(DeclData::Subtype(e)) => *e,
+                _ => ExprId(u32::MAX),
+            };
+            self.early_declaration(&k, at);
+        }
         if self.inst.outside.get(i) == Some(&true) {
             self.issues.truncate(failures);
         }
@@ -996,7 +1080,7 @@ impl<'a> Ev<'a> {
     fn sub_of_expr(&mut self, e: ExprId) -> R<Option<Sub>> {
         match self.expr(e) {
             Expr::Name(_) | Expr::Selected { .. } => match self.decl_of(e) {
-                Some(k) => match self.decl_val(&k) {
+                Some(k) => match self.decl_val_at(&k, e) {
                     DeclVal::Constant(c) => Ok(Some(c?.sub)),
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
                     _ => Ok(None),
@@ -1330,7 +1414,7 @@ impl<'a> Ev<'a> {
                     _ => match ty::decl_type(self.db, self.project, &k) {
                         // An alias of a type or subtype denotes it.
                         DeclTy::Alias(ty::AliasTy::Type { subtype, .. }) => match subtype.mark {
-                            Some(m) => match self.decl_val(&m) {
+                            Some(m) => match self.decl_val_at(&m, e) {
                                 DeclVal::Subtype(s) => s,
                                 _ => Err(Stop::NotStatic(Why::Alias)),
                             },
@@ -1786,7 +1870,7 @@ impl<'a> Ev<'a> {
 
     fn unit_pos(&mut self, unit: ExprId) -> R<i64> {
         let k = self.decl_of(unit).ok_or(Stop::NotStatic(Why::Typing))?;
-        match self.decl_val(&k) {
+        match self.decl_val_at(&k, unit) {
             DeclVal::Unit(u) => u,
             DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
             _ => Err(Stop::NotStatic(Why::Typing)),
@@ -1798,8 +1882,8 @@ impl<'a> Ev<'a> {
     /// holds its full declaration gives, before that body is elaborated:
     /// None when the read may go on; otherwise it has no value: it waits
     /// for that body (a stop for [`Why::Need`]), or it closes a cycle of
-    /// parts that wait for each other, and is reported unless it reads a
-    /// declaration, as the result is not defined (LRM 4.8, 14.2).
+    /// parts that wait for each other, and is reported, as the result is not
+    /// defined (LRM 4.8, 14.2).
     fn early_deferred(&self, key: &DeclKey) -> Option<(Why, Option<Fault>)> {
         let library = self.library.as_ref()?;
         if key.instance.is_some() || library.live.borrow().contains_key(key) {
@@ -1831,7 +1915,6 @@ impl<'a> Ev<'a> {
                 self.lack();
                 return Some((Why::Need, None));
             }
-            super::env::Access::Silent => return Some((Why::Order, None)),
             super::env::Access::Report => {}
         }
         let package = crate::resolve::unit_id(self.db, key.arena.unit())
@@ -1939,6 +2022,7 @@ impl<'a> Ev<'a> {
     /// give a value but does not ([`Ev::without_value`]).
     #[inline]
     fn deferred_without_value(&mut self, k: &DeclKey, v: &DeclVal, e: ExprId) {
+        self.early_read(e);
         if let DeclVal::Deferred(w)
         | DeclVal::Constant(Err(Stop::NotStatic(w)))
         | DeclVal::Subtype(Err(Stop::NotStatic(w)))
@@ -2972,6 +3056,17 @@ impl<'a> Ev<'a> {
     }
 
     fn prefix_sub_of(&mut self, p: ExprId) -> R<Sub> {
+        // An element or a slice of an object, whose subtype follows from
+        // that of the object (LRM 8.3 to 8.5).
+        if matches!(
+            self.fact(p).map(|t| &t.via),
+            Some(Via::Element(_) | Via::Index | Via::Slice)
+        ) {
+            self.constant_class(p);
+            return self
+                .object_sub(p, true)?
+                .ok_or(Stop::NotStatic(Why::Attribute));
+        }
         match self.expr(p) {
             Expr::Name(_) | Expr::Selected { .. } => {
                 let Some(k) = self.decl_of(p) else {
@@ -2998,6 +3093,23 @@ impl<'a> Ev<'a> {
                 .object_sub(p, true)?
                 .ok_or(Stop::NotStatic(Why::Attribute)),
             _ => Err(Stop::NotStatic(Why::Attribute)),
+        }
+    }
+
+    /// Note the class of the constant that `p` is a part of: what depends on
+    /// a globally static one is globally static (LRM 9.4.3).
+    fn constant_class(&mut self, p: ExprId) {
+        let mut at = p;
+        while let Some(Via::Element(_) | Via::Index | Via::Slice) = self.fact(at).map(|t| &t.via) {
+            at = match self.expr(at) {
+                Expr::Selected { prefix, .. } | Expr::Apply { prefix, .. } => prefix,
+                _ => return,
+            };
+        }
+        if let Some(k) = self.decl_of(at)
+            && let DeclVal::Constant(Ok(c)) = self.decl_val(&k)
+        {
+            self.global |= c.global;
         }
     }
 

@@ -41,6 +41,16 @@ pub(crate) enum PackageActual {
     Elaborated(Arc<ElabPackage>),
 }
 
+impl PackageActual {
+    /// The package instance it is.
+    pub(crate) fn container(&self) -> Option<Container> {
+        match self {
+            Self::Named(c) => Some(c.clone()),
+            Self::Elaborated(p) => p.origin.clone(),
+        }
+    }
+}
+
 /// A package instance elaborated with the values its actuals have where it
 /// is declared.
 #[derive(Debug)]
@@ -58,6 +68,9 @@ pub(crate) struct ElabPackage {
     pub(super) opaque: bool,
     /// Whether it was passed out of the block that declares it.
     carried: bool,
+    /// The instance it is where it is declared, whatever name it is bound
+    /// to since.
+    origin: Option<Container>,
 }
 
 impl PartialEq for ElabPackage {
@@ -70,6 +83,7 @@ impl PartialEq for ElabPackage {
                 && self.parts == o.parts
                 && self.opaque == o.opaque
                 && self.carried == o.carried
+                && self.origin == o.origin
     }
 }
 
@@ -102,6 +116,7 @@ impl ElabPackage {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
         (&info, &spec, &body, &parts, opaque).hash(&mut h);
+        let origin = info.shape.as_ref().map(|s| s.inst.container.clone());
         Self {
             hash: h.finish(),
             info,
@@ -110,6 +125,7 @@ impl ElabPackage {
             parts,
             opaque,
             carried: false,
+            origin,
         }
     }
 
@@ -190,6 +206,7 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
             parts: part.parts.clone(),
             opaque: part.opaque,
             carried: part.carried,
+            origin: part.origin.clone(),
         });
         let first = out.len();
         place(&part, &through(k, &inst), out);
@@ -205,6 +222,7 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
         p.opaque,
     );
     placed.carried = p.carried;
+    placed.origin = p.origin.clone();
     out.insert(at, (site.clone(), Arc::new(placed)));
 }
 
@@ -572,6 +590,7 @@ impl Ev<'_> {
             opaque,
         );
         out.carried = true;
+        out.origin = p.origin.clone();
         Arc::new(out)
     }
 

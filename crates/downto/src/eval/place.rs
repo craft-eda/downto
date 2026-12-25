@@ -77,7 +77,7 @@ impl Ev<'_> {
                 };
                 let sub = match self.env.as_ref().and_then(|env| env.alias(&key)) {
                     Some(s) => s.clone(),
-                    None => match self.decl_val(&key) {
+                    None => match self.decl_val_at(&key, e) {
                         DeclVal::Object(Ok(s)) => s,
                         _ => return Ok(None),
                     },

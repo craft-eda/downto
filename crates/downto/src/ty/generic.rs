@@ -716,7 +716,9 @@ impl<'a> Subst<'a> {
         // the region path of the declaration is long.
         let around = match &actuals.of {
             Some(Uninstantiated::Package(Container::Decl(p)))
-                if p.instance.as_ref().is_some_and(|i| i.depth < instance.depth) =>
+                if p.instance
+                    .as_ref()
+                    .is_some_and(|i| i.depth < instance.depth) =>
             {
                 Self::through(db, project, p).map(Box::new)
             }

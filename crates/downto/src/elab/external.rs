@@ -2200,14 +2200,19 @@ fn view_mismatch(db: &dyn Db, project: Project, view: &Sub, object: &Sub) -> Opt
 
 /// The packages of the project, outside the bundled libraries, whose
 /// elaboration gives values static evaluation does not: those whose
-/// declarations or bodies hold an external name (LRM 8.7), and those with
-/// a declaration that reads a deferred constant (4.8).
+/// declarations or bodies hold an external name (LRM 8.7), those with a
+/// declaration that reads a deferred constant (4.8), and those that static
+/// evaluation leaves without values because their declarations wait for
+/// each other through the bodies they call.
 #[salsa::tracked(returns(clone))]
 pub fn external_packages_query(db: &dyn Db, project: Project) -> Arc<[UnitSource]> {
     let mut out = Vec::new();
     let externals = *crate::eval::project_externals_query(db, project);
     let deferred = *deferred_constants_query(db, project);
-    if !externals && !deferred {
+    // Only a call of a body, or a deferred constant, leads back from a
+    // package to one that depends on it (LRM 13.5).
+    let bodies = package_bodies_query(db, project);
+    if !externals && bodies.is_empty() {
         return Arc::from(out);
     }
     for &file in project.files(db).iter() {
@@ -2219,8 +2224,7 @@ pub fn external_packages_query(db: &dyn Db, project: Project) -> Arc<[UnitSource
             if s.kind != crate::index::UnitKind::Package {
                 continue;
             }
-            let units =
-                || std::iter::once(u).chain(package_bodies_query(db, project).get(&u).copied());
+            let units = || std::iter::once(u).chain(bodies.get(&u).copied());
             if externals
                 && units()
                     .flat_map(|x| crate::eval::unit_arenas(db, x))
@@ -2228,6 +2232,9 @@ pub fn external_packages_query(db: &dyn Db, project: Project) -> Arc<[UnitSource
                 || deferred
                     && !crate::resolve::uninstantiated_unit(db, u)
                     && units().any(|x| crate::eval::waits_for_deferred(db, project, x))
+                || !bodies.is_empty()
+                    && !crate::resolve::uninstantiated_unit(db, u)
+                    && units().any(|x| crate::eval::on_static_cycle(db, project, x))
             {
                 out.push(u);
             }
@@ -2810,9 +2817,8 @@ struct LibraryFrame<'a> {
     part: LibraryPart<'a>,
     /// What the declaration at its cursor waits for, in the order met.
     pending: std::collections::VecDeque<crate::eval::Need>,
-    /// The reads and calls of that declaration that close a cycle, each
-    /// with whether it is reported.
-    give_up: Vec<(crate::eval::Target, bool)>,
+    /// The reads and calls of that declaration that close a cycle.
+    give_up: Vec<crate::eval::Target>,
     /// The progress of elaboration and the needs when it last waited.
     last: Option<(usize, Vec<crate::eval::Need>)>,
     /// The needs given up for the declaration it waits at, and that
@@ -2980,8 +2986,8 @@ fn set_aside<'a>(
 /// the first set aside, that waits for a deferred constant or a subprogram
 /// body gives up that need; on a cycle where each part waits for a
 /// declaration, the highest gives up its read. The read or call has no
-/// value when it is evaluated again, and is reported unless it reads a
-/// declaration (LRM 4.8, 14.4.1, 14.4.2.1).
+/// value when it is evaluated again, and is reported (LRM 4.8, 14.4.1,
+/// 14.4.2.1).
 /// Whether a need was given up.
 fn cycle<'a>(
     library: &crate::eval::Library,
@@ -3096,7 +3102,6 @@ fn cycle<'a>(
             };
             drop_met(library, &mut f.pending);
             if let Some(x) = f.pending.pop_front() {
-                let report = x.kind != crate::eval::NeedKind::Decl;
                 if f.gave_at != f.part.at {
                     f.gave.clear();
                     f.gave_at = f.part.at;
@@ -3105,8 +3110,8 @@ fn cycle<'a>(
                 if new {
                     f.gave.push(x.target.clone());
                 }
-                if !f.give_up.iter().any(|(t, _)| *t == x.target) {
-                    f.give_up.push((x.target.clone(), report));
+                if !f.give_up.contains(&x.target) {
+                    f.give_up.push(x.target);
                 }
                 given = new;
             }

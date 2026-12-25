@@ -534,7 +534,6 @@ impl Ev<'_> {
                     self.lack();
                     return Err(Stop::NotStatic(Why::Need));
                 }
-                super::env::Access::Silent => return Err(Stop::NotStatic(Why::Order)),
                 super::env::Access::Report => {
                     let package = crate::resolve::unit_id(self.db, b.unit())
                         .map_or_else(|| "?".to_string(), |id| id.primary.to_string());
