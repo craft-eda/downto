@@ -14,7 +14,7 @@ use crate::eval::{self, DeclVal, Kind, Num, Stop, Sub};
 use crate::hir::{DeclId, DeclKind};
 use crate::index::{UnitKind, UnitSource};
 use crate::resolve::{self, Arena, Container, DeclKey, Instance, RegionSeg, Table};
-use crate::ty::{self, DeclTy, ResolutionInd, Subtype, Ty, Uninstantiated};
+use crate::ty::{self, AliasTy, DeclTy, ResolutionInd, Subtype, Ty, Uninstantiated};
 use std::sync::Arc;
 
 /// What this version leaves out of every unit.
@@ -93,22 +93,8 @@ fn unit(db: &dyn Db, project: Project, h: &Header, open: &OpenPorts) -> R<Lowere
     ) else {
         return broken("the design entity has no name");
     };
-    let arena = Arena::Unit(h.entity);
-    let mut b = Build {
-        db,
-        project,
-        tree: crate::hir::item_tree(db, h.entity),
-        table: table(db, arena),
-        statics: eval::arena_values(db, project, arena),
-        declared: FastMap::default(),
-        declarations: Vec::new(),
-        interned: FastMap::default(),
-        types: Vec::new(),
-        unknowns: Vec::new(),
-        objects: Vec::new(),
-        places: vec![Place::Unit(h.entity), Place::Unit(h.arch)],
-        gaps: Vec::new(),
-    };
+    let mut b = Build::new(db, project, h.entity);
+    b.places = vec![Place::Unit(h.entity), Place::Unit(h.arch)];
     let (entity_span, architecture_span) = (SpanId(0), SpanId(1));
     let generics = h
         .generics
@@ -157,6 +143,27 @@ fn unit(db: &dyn Db, project: Project, h: &Header, open: &OpenPorts) -> R<Lowere
     })
 }
 
+/// The expanded names of the named declarations of a design unit, in order:
+/// an attribute specification has the name of the attribute and declares none.
+#[cfg(test)]
+pub(crate) fn declaration_names(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<String> {
+    let table = table(db, Arena::Unit(unit));
+    let mut b = Build::new(db, project, unit);
+    let ids: Vec<DeclarationId> = table
+        .keys
+        .iter()
+        .flatten()
+        .filter(|k| {
+            let kind = ty::decl_kind(db, k);
+            !matches!(kind, Some(DeclKind::AttributeSpec { .. }))
+        })
+        .map(|k| b.declaration(k).unwrap())
+        .collect();
+    ids.into_iter()
+        .map(|d| expanded_name(&b.declarations, d))
+        .collect()
+}
+
 fn table(db: &dyn Db, arena: Arena) -> Arc<Table> {
     let (file, ast, key) = crate::infer::split(arena);
     resolve::table_query(db, file, ast, key)
@@ -195,7 +202,27 @@ struct Build<'a> {
     gaps: Vec<Gap>,
 }
 
-impl Build<'_> {
+impl<'a> Build<'a> {
+    /// Empty tables for a unit of the design entity `entity`.
+    fn new(db: &'a dyn Db, project: Project, entity: UnitSource) -> Self {
+        let arena = Arena::Unit(entity);
+        Self {
+            db,
+            project,
+            tree: crate::hir::item_tree(db, entity),
+            table: table(db, arena),
+            statics: eval::arena_values(db, project, arena),
+            declared: FastMap::default(),
+            declarations: Vec::new(),
+            interned: FastMap::default(),
+            types: Vec::new(),
+            unknowns: Vec::new(),
+            objects: Vec::new(),
+            places: Vec::new(),
+            gaps: Vec::new(),
+        }
+    }
+
     fn span(&mut self, key: &DeclKey) -> SpanId {
         self.places.push(Place::Decl(key.clone()));
         SpanId((self.places.len() - 1) as u32)
@@ -678,7 +705,7 @@ impl Build<'_> {
 
     /// The way to a declaration from its library: through the package
     /// instance it is seen through, if any, and then the regions around it.
-    fn path(&self, k: &DeclKey) -> R<(Name, Vec<Segment>)> {
+    fn path(&mut self, k: &DeclKey) -> R<(Name, Vec<Segment>)> {
         let ((library, mut path), from) = match (&k.instance, k.arena) {
             (Some(i), _) => {
                 let outer = match &i.container {
@@ -691,22 +718,98 @@ impl Build<'_> {
             // No slice yet names a declaration of a process or subprogram.
             (None, Arena::Body(_)) => return broken(format!("{} is local to a body", k.name)),
         };
-        let table = table(self.db, k.arena);
-        let segment = |d: Option<DeclId>, name: &Name| match d {
-            Some(d) => Ok(Segment::Name {
-                name: name.clone(),
-                ordinal: table.ordinals[d.0 as usize],
-            }),
-            None => broken(format!("{name} is not declared")),
-        };
+        // The regions around the declaration, then the declaration, each as
+        // the uninstantiated package declares it.
         for (i, seg) in k.region.iter().enumerate().skip(from) {
             let RegionSeg::Decl(name, which) = seg else {
                 return broken(format!("{} is local to a statement", k.name));
             };
-            path.push(segment(table.find_at(&k.region[..i], name, which), name)?);
+            path.push(self.segment(&DeclKey {
+                arena: k.arena,
+                region: k.region[..i].into(),
+                name: name.clone(),
+                which: which.clone(),
+                instance: None,
+            })?);
         }
-        path.push(segment(table.find(k), &k.name)?);
+        path.push(self.segment(&k.uninstantiated())?);
         Ok((library, path))
+    }
+
+    /// The step to the declaration `k`, of no instance, from the region
+    /// that declares it.
+    fn segment(&mut self, k: &DeclKey) -> R<Segment> {
+        let table = table(self.db, k.arena);
+        if table.find(k).is_none() {
+            return broken(format!("{} is not declared", k.name));
+        }
+        let profile = self.profile(k);
+        // The declarations of one name are few, those of a region many.
+        let homograph = if table.homograph_count(&k.region, &k.name) < 2 {
+            0
+        } else {
+            let of = table.keys.iter().flatten();
+            of.filter(|o| o.name == k.name && o.region == k.region)
+                .take_while(|o| *o != k)
+                .filter(|o| self.profile(o) == profile)
+                .count() as u32
+        };
+        let signature = match profile {
+            None => None,
+            Some(None) => Some(Signature::Unknown),
+            Some(Some((parameters, result))) => Some(Signature::Types {
+                parameters: parameters
+                    .into_iter()
+                    .map(|t| self.signature_type(t))
+                    .collect::<R<_>>()?,
+                result: result.map(|t| self.signature_type(t)).transpose()?,
+            }),
+        };
+        Ok(Segment::Name {
+            name: k.name.clone(),
+            signature,
+            homograph,
+        })
+    }
+
+    /// The types that tell an overloadable declaration from others of its
+    /// name (LRM 4.5.3): none for any other declaration, and none within
+    /// where typing gives it no profile.
+    fn profile(&self, k: &DeclKey) -> Option<Option<Profile>> {
+        if !resolve::overloadable(&ty::decl_kind(self.db, k)?) {
+            return None;
+        }
+        let signature = match ty::decl_type(self.db, self.project, k) {
+            DeclTy::Subprogram(p) | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => {
+                p.signature()
+            }
+            DeclTy::Literal(t) => ty::Signature {
+                params: Vec::new(),
+                result: Some(t),
+            },
+            _ => return Some(None),
+        };
+        let of = |t: Ty| match t {
+            Ty::Error => None,
+            t => Some(match own_type(&t, k) {
+                Some(path) => ProfileType::Own(path),
+                None => ProfileType::Other(t),
+            }),
+        };
+        let parameters: Option<Vec<ProfileType>> = signature.params.into_iter().map(of).collect();
+        let result = match signature.result.map(of) {
+            Some(None) => return Some(None),
+            r => r.flatten(),
+        };
+        Some(parameters.map(|p| (p, result)))
+    }
+
+    fn signature_type(&mut self, t: ProfileType) -> R<SignatureType> {
+        match t {
+            ProfileType::Own(path) => Ok(SignatureType::Generic(path)),
+            ProfileType::Other(Ty::Decl(t)) => Ok(SignatureType::Declared(self.declaration(&t)?)),
+            ProfileType::Other(_) => broken("a signature has a type without a declaration"),
+        }
     }
 
     fn unit_path(&self, u: UnitSource) -> R<(Name, Vec<Segment>)> {
@@ -715,7 +818,8 @@ impl Build<'_> {
         };
         let mut path = vec![Segment::Name {
             name: id.primary,
-            ordinal: 0,
+            signature: None,
+            homograph: 0,
         }];
         match (id.kind, id.secondary) {
             (_, Some(a)) => path.push(Segment::Architecture(a)),
@@ -802,6 +906,53 @@ impl Build<'_> {
             _ => Ok(None),
         }
     }
+}
+
+/// The parameter types and the result type of a [`Signature`].
+type Profile = (Vec<ProfileType>, Option<ProfileType>);
+
+/// A type of a [`Profile`]: one of the generic list of the subprogram, by
+/// its path from there, or another.
+#[derive(PartialEq)]
+enum ProfileType {
+    Own(Vec<Name>),
+    Other(Ty),
+}
+
+/// The names that lead from the subprogram `k` to the type `t`, where its
+/// own generic list declares `t` or the generic package `t` is seen through.
+fn own_type(t: &Ty, k: &DeclKey) -> Option<Vec<Name>> {
+    let Ty::Decl(t) = t else {
+        return None;
+    };
+    // The names after the region of `k`, of what a declaration is seen
+    // through first.
+    fn names(t: &DeclKey, k: &DeclKey) -> Option<Vec<Name>> {
+        let (mut names, from) = match &t.instance {
+            Some(i) => match &i.container {
+                Container::Decl(c) => (names(c, k)?, i.depth as usize),
+                Container::Unit(_) => return None,
+            },
+            None => {
+                let inside = t.arena == k.arena
+                    && t.region.starts_with(&k.region)
+                    && matches!(t.region.get(k.region.len()),
+                        Some(RegionSeg::Decl(n, w)) if *n == k.name && *w == k.which);
+                if !inside {
+                    return None;
+                }
+                (Vec::new(), k.region.len() + 1)
+            }
+        };
+        let around = t.region.iter().skip(from).map(|s| match s {
+            RegionSeg::Decl(n, _) => Some(n.clone()),
+            _ => None,
+        });
+        names.extend(around.collect::<Option<Vec<_>>>()?);
+        names.push(t.name.clone());
+        Some(names)
+    }
+    names(t, k)
 }
 
 /// The definition of the type a resolution indication applies to, where

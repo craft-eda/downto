@@ -1,10 +1,10 @@
 //! The `design` dumps: the typed design as text for people and as JSON for
 //! programs. Both begin with the name and version of the format.
 use crate::design::{
-    ArrayValue, BaseType, Bounds, Callee, Declaration, DeclarationId, Design, DesignReport,
-    DesignUnit, Direction, DynamicRange, Elements, ExprId, FORMAT, GenericKind, IndexRange, Init,
-    Known, Mode, ObjectId, ObjectKind, PackageActual, Range, Real, Resolution, Segment, SourceSpan,
-    Type, TypeId, TypeKind, UnknownId, VERSION, Value,
+    ArrayValue, BaseType, Bounds, Callee, DeclarationId, Design, DesignReport, DesignUnit,
+    Direction, DynamicRange, Elements, ExprId, FORMAT, GenericKind, IndexRange, Init, Known, Mode,
+    ObjectId, ObjectKind, PackageActual, Range, Real, Resolution, Segment, SourceSpan, Type,
+    TypeId, TypeKind, UnknownId, VERSION, Value,
 };
 use std::fmt::Write as _;
 
@@ -77,22 +77,6 @@ fn direction(d: Direction) -> &'static str {
     }
 }
 
-/// The expanded name of a declaration. The second and later declarations of
-/// one name in a region have their number, as in `work.p.f[2]`.
-fn declared(d: &Declaration) -> String {
-    let mut text = d.library.to_string();
-    for s in &d.path {
-        let _ = match s {
-            Segment::Name { name, ordinal: 0 } => write!(text, ".{name}"),
-            Segment::Name { name, ordinal } => write!(text, ".{name}[{}]", ordinal + 1),
-            Segment::Architecture(a) => write!(text, "({a})"),
-            Segment::Body => write!(text, "(body)"),
-            Segment::Unlabelled(n) => write!(text, ".<unlabelled {n}>"),
-        };
-    }
-    text
-}
-
 /// The text dump of one unit.
 struct Text<'a> {
     design: &'a Design,
@@ -153,7 +137,7 @@ impl Text<'_> {
     }
 
     fn name(&self, d: DeclarationId) -> String {
-        declared(&self.unit.unit.declarations[d.index()])
+        self.unit.unit.expanded_name(d)
     }
 
     /// What a generic is and denotes.

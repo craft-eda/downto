@@ -22,6 +22,7 @@
 //! purpose: a consumer that matches them learns of a new form when it
 //! compiles.
 use crate::base::{FileId, Name};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 macro_rules! ids {
@@ -144,7 +145,7 @@ pub struct Unit {
     pub architecture_span: SpanId,
     /// The declarations outside the unit's own tables that it names: of
     /// types, subtypes, subprograms, packages and components. Two entries
-    /// are two declarations.
+    /// are two declarations. Each stands after those its path names.
     pub declarations: Vec<Declaration>,
     /// The subtypes of the unit, each after the subtypes it is made of.
     pub types: Vec<Type>,
@@ -184,6 +185,16 @@ impl Unit {
     /// not known is still in [`Unit::unknowns`].
     pub fn is_complete(&self) -> bool {
         self.pending.is_empty()
+    }
+
+    /// The library and path of a declaration written out, such as
+    /// `work.p.f[std.standard.bit return std.standard.bit]`: the identity of
+    /// the declaration as a text that means the same in every unit and
+    /// design. A type of the generic list of a subprogram is `<t>` in its
+    /// signature, a signature that is not known `[?]`, and a homograph after
+    /// the first has its number, as in `f[?]#2`.
+    pub fn expanded_name(&self, id: DeclarationId) -> String {
+        expanded_name(&self.declarations, id)
     }
 }
 
@@ -284,8 +295,16 @@ impl Reason {
 /// A declaration a unit names. It is identified by the way to it from its
 /// library, through the package instances it is seen through: the
 /// declarations of two instances of one package are distinct (LRM 4.9, 6.2).
-/// Library and path are equal in two units, or two designs, exactly when
-/// the declaration is the same.
+/// An overloaded declaration has its signature in the path (LRM 4.5.3).
+///
+/// Two declarations of one unit are the same exactly when they are one
+/// entry. Across units and designs, [`Unit::expanded_name`] writes the path
+/// out: equal names are the same declaration in every design of the same
+/// sources. The name survives an edit that adds, removes or moves other
+/// declarations, overloads included, with the exception
+/// [`Segment::Name::homograph`] describes. It changes when the declaration,
+/// something around it, or the base type of a parameter or result is
+/// renamed or moved to another region.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Declaration {
     pub library: Name,
@@ -297,15 +316,73 @@ pub struct Declaration {
     pub span: SpanId,
 }
 
+/// See [`Unit::expanded_name`].
+pub(super) fn expanded_name(declarations: &[Declaration], id: DeclarationId) -> String {
+    let d = &declarations[id.index()];
+    let mut text = d.library.to_string();
+    for s in &d.path {
+        let _ = match s {
+            Segment::Name {
+                name,
+                signature,
+                homograph,
+            } => {
+                let _ = write!(text, ".{name}");
+                if let Some(s) = signature {
+                    write_signature(declarations, s, &mut text);
+                }
+                match homograph {
+                    0 => Ok(()),
+                    n => write!(text, "#{}", n + 1),
+                }
+            }
+            Segment::Architecture(a) => write!(text, "({a})"),
+            Segment::Body => write!(text, "(body)"),
+            Segment::Unlabelled(n) => write!(text, ".<unlabelled {n}>"),
+        };
+    }
+    text
+}
+
+fn write_signature(declarations: &[Declaration], s: &Signature, text: &mut String) {
+    let Signature::Types { parameters, result } = s else {
+        text.push_str("[?]");
+        return;
+    };
+    let of = |t: &SignatureType| match t {
+        SignatureType::Declared(d) => expanded_name(declarations, *d),
+        SignatureType::Generic(path) => {
+            let path: Vec<&str> = path.iter().map(|n| n.as_str()).collect();
+            format!("<{}>", path.join("."))
+        }
+    };
+    let list: Vec<String> = parameters.iter().map(of).collect();
+    let _ = write!(text, "[{}", list.join(", "));
+    if let Some(r) = result {
+        let gap = if list.is_empty() { "" } else { " " };
+        let _ = write!(text, "{gap}return {}", of(r));
+    }
+    text.push(']');
+}
+
 /// One step of the path of a declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Segment {
     /// A design unit, or a declaration or label in the region before it.
     Name {
         name: Name,
-        /// Which of the declarations of the name in the region it is, from
-        /// 0: overloaded declarations share a name (LRM 4.5, 12.3).
-        ordinal: u32,
+        /// What tells overloaded declarations of the name apart: of a
+        /// subprogram, an enumeration literal or an alias of one of these.
+        /// None for any other declaration, whose name is its own in the
+        /// region (LRM 12.3).
+        signature: Option<Signature>,
+        /// Which of the declarations with this name and signature in the
+        /// region it is, from 0 in the order of the source. It is above 0
+        /// only where an error declares one twice or leaves the signatures
+        /// unknown, and for generic subprograms that differ in nothing but
+        /// their own generic types. Only there does a declaration added
+        /// before it change the identity of this one.
+        homograph: u32,
     },
     /// An architecture of the entity before it.
     Architecture(Name),
@@ -314,6 +391,34 @@ pub enum Segment {
     /// A process, block or loop without a label, by its position among
     /// those in the region before it, from 0.
     Unlabelled(u32),
+}
+
+/// The parameter and result types of an overloaded declaration (LRM 4.5.3).
+/// Those of a declaration of a package instance are the types the
+/// uninstantiated package declares it with: two generic types that tell two
+/// subprograms apart can have the same actual (LRM 12.3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Signature {
+    Types {
+        /// The base type of each parameter; none for a literal.
+        parameters: Vec<SignatureType>,
+        /// The base type of the result; none for a procedure.
+        result: Option<SignatureType>,
+    },
+    /// The declaration has no profile, because the type of a parameter or
+    /// of the result is not known.
+    Unknown,
+}
+
+/// A type in a [`Signature`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SignatureType {
+    /// A type, by an entry before the one the signature belongs to.
+    Declared(DeclarationId),
+    /// A type the generic list of the subprogram itself declares, by the
+    /// names that lead to it from the subprogram: a generic type, or a type
+    /// of a generic package (LRM 4.2.1, 6.5.3, 6.5.5).
+    Generic(Vec<Name>),
 }
 
 /// A subtype with its evaluated constraints (LRM 5, 6.3). Entries that are

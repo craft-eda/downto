@@ -5,7 +5,7 @@
 use downto::{SourceId, base::Severity};
 use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
 use downto::design::{
-    DesignUnit, GenericKind, Init, Known, Object, Part, Reason, TypeKind, Value, code,
+    DesignUnit, GenericKind, Init, Known, Object, ObjectKind, Part, Reason, Resolution, TypeKind, Value, code,
 };
 use downto::dump;
 use std::collections::HashSet;
@@ -465,6 +465,45 @@ fn moving_text_keeps_the_unit() {
     assert_ne!(changed.units[0].unit, before.units[0].unit);
     let fresh = session(&[("t.vhd", "work", &edited)]).design(&req).unwrap();
     assert_eq!(changed, fresh.design);
+}
+
+/// The identity of an overloaded declaration survives an edit that declares
+/// another of its name before it, and tells it from that one (DS-3).
+#[test]
+fn a_new_overload_keeps_the_identity_of_the_others() {
+    const PACKAGE: &str = "package p is
+  function f (v : bit_vector) return bit;
+end package;
+";
+    const PORT: &str = "entity top is port (d : in work.p.f bit); end entity;
+architecture rtl of top is begin end architecture;
+";
+    let resolved_by = |s: &Session| {
+        let design = s.design(&ElabRequest::new("work", "top")).unwrap().design;
+        let unit = &design.units[0].unit;
+        let ObjectKind::Port {
+            resolution: Resolution::Function(f),
+        } = unit.objects[0].kind
+        else {
+            panic!("{:?}", unit.objects);
+        };
+        unit.expanded_name(f)
+    };
+    let mut s = session(&[("p.vhd", "work", PACKAGE), ("t.vhd", "work", PORT)]);
+    let before = resolved_by(&s);
+    assert_eq!(
+        before,
+        "work.p.f[std.standard.bit_vector return std.standard.bit]"
+    );
+    let overload = "  function f (v : boolean_vector) return boolean;\n  function f (v";
+    let edited = PACKAGE.replacen("  function f (v", overload, 1);
+    s.set_file(SourceId(0), "p.vhd", "work", edited.as_str());
+    assert_eq!(resolved_by(&s), before);
+    s.set_file(SourceId(1), "t.vhd", "work", PORT.replace("bit)", "boolean)"));
+    assert_eq!(
+        resolved_by(&s),
+        "work.p.f[std.standard.boolean_vector return std.standard.boolean]"
+    );
 }
 
 /// A root that does not exist, no root and a format of another action are

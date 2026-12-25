@@ -15,6 +15,8 @@ mod cause;
 mod lower;
 mod model;
 
+#[cfg(test)]
+pub(crate) use lower::declaration_names;
 pub(crate) use lower::design_unit_query;
 pub use model::*;
 

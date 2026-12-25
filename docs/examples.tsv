@@ -332,6 +332,9 @@ DS-1	a_design_is_typed_data
 DS-2	lit::design
 DS-3	lit::design
 DS-3	a_design_is_typed_data
+DS-3	a_new_overload_keeps_the_identity_of_the_others
+DS-3	names_identify_the_declarations_of_the_bundled_packages
+DS-3	overloaded_declarations_are_named_by_signature
 DS-4	lit::design
 DS-12	lit::design
 DS-12	corpus_tops_have_designs

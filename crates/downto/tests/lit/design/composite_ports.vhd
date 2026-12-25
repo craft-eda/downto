@@ -11,7 +11,7 @@
 -- CHECK-NEXT:   generic rows : type {{[0-9]+}} = ("00000001" (7 downto 0), "11111111" (7 downto 0)) (0 to 1) at
 -- CHECK-NEXT:   generic grid : type {{[0-9]+}} = (1, 2, 3, 4) (0 to 1) (2 downto 1) at
 -- CHECK-NEXT:   port head : in type [[HEAD]], unresolved at
--- CHECK-NEXT:   port link : inout type {{[0-9]+}}, fields (resolved by ieee.std_logic_1164.resolved; unresolved) at
+-- CHECK-NEXT:   port link : inout type {{[0-9]+}}, fields (resolved by ieee.std_logic_1164.resolved[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic]; unresolved) at
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

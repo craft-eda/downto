@@ -9,11 +9,11 @@
 -- CHECK:   type [[SGN:[0-9]+]]: ieee.numeric_std.unresolved_signed array (type {{[0-9]+}} range 0 to 15) of type
 -- CHECK:   generic width : type {{[0-9]+}} = 16 at
 -- CHECK-NEXT:   generic reset : type {{[0-9]+}} = "10XZ" (0 to 3) at
--- CHECK-NEXT:   port clk : in type [[LOGIC]], resolved by ieee.std_logic_1164.resolved at
+-- CHECK-NEXT:   port clk : in type [[LOGIC]], resolved by ieee.std_logic_1164.resolved[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic] at
 -- CHECK-NEXT:   port raw : in type {{[0-9]+}}, unresolved at
--- CHECK-NEXT:   port data : in type [[VEC]], elements resolved by ieee.std_logic_1164.resolved at
--- CHECK-NEXT:   port count : out type [[UNS]], elements resolved by ieee.std_logic_1164.resolved at
--- CHECK-NEXT:   port offset : out type [[SGN]], elements resolved by ieee.std_logic_1164.resolved at
+-- CHECK-NEXT:   port data : in type [[VEC]], elements resolved by ieee.std_logic_1164.resolved[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic] at
+-- CHECK-NEXT:   port count : out type [[UNS]], elements resolved by ieee.std_logic_1164.resolved[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic] at
+-- CHECK-NEXT:   port offset : out type [[SGN]], elements resolved by ieee.std_logic_1164.resolved[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic] at
 -- FILE: t.vhd
 library ieee;
 use ieee.std_logic_1164.all;

@@ -4,13 +4,16 @@
 //! search starts at the declaration that is not known and follows the names
 //! in it, as navigation resolves them, to the declarations it depends on,
 //! nearest first. A name that is not visible because a context clause has an
-//! error leads to that clause.
+//! error leads to that clause, and one that denotes nothing because packages
+//! depend on each other to the error that says so.
 use super::Files;
 use super::lower::Gap;
 use crate::base::{Diagnostic, FastMap, FastSet, FileId, Severity, Span};
 use crate::db::{Db, Project, SourceFile};
+use crate::eval::ops::code::NOT_ELABORATED;
 use crate::eval::{Stop, Why};
-use crate::hir::{BodyId, DeclData, Src};
+use crate::hir::{BodyId, DeclData, DeclKind, Src};
+use crate::index::code::DEPENDENCY_CYCLE;
 use crate::index::{UnitKind, UnitSource};
 use crate::nav::Target;
 use crate::resolve::{Arena, Container, DeclKey, Def, Res, Site, Table};
@@ -18,29 +21,57 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// The errors of a report, sorted by place.
+/// The diagnostics of a report that can explain why something is not known.
 pub struct Causes<'a> {
     db: &'a dyn Db,
     project: Project,
-    errors: Vec<(SourceFile, &'a Diagnostic)>,
+    errors: Sorted<'a>,
+    /// The warnings that elaboration gives something no value (DT0470).
+    stops: Sorted<'a>,
+}
+
+/// Diagnostics sorted by place.
+struct Sorted<'a>(Vec<Found<'a>>);
+
+type Found<'a> = (SourceFile, &'a Diagnostic);
+
+impl<'a> Sorted<'a> {
+    fn new(mut list: Vec<Found<'a>>) -> Self {
+        list.sort_by_key(|(_, d)| (d.span.source, d.span.range.start, d.span.range.end));
+        Self(list)
+    }
+
+    /// The first one within a place.
+    fn within(&self, file: FileId, range: &Range<usize>) -> Option<Found<'a>> {
+        let from = self
+            .0
+            .partition_point(|(_, d)| (d.span.source, d.span.range.start) < (file, range.start));
+        self.0[from..]
+            .iter()
+            .take_while(|(_, d)| d.span.source == file && d.span.range.start <= range.end)
+            .find(|(_, d)| d.span.range.end <= range.end)
+            .copied()
+    }
 }
 
 impl<'a> Causes<'a> {
     /// Look among the errors of `diagnostics`. Deviations the strict mode
     /// reports explain nothing: they change no value.
     pub fn new(files: &Files<'a>, diagnostics: &'a [(Arc<str>, Diagnostic)]) -> Self {
-        let mut errors: Vec<(SourceFile, &Diagnostic)> = diagnostics
-            .iter()
-            .filter_map(|(_, d)| Some((*files.all.get(&d.span.source)?, d)))
-            .filter(|(_, d)| {
-                d.severity == Severity::Error && crate::base::strict::row(d.code).is_none()
-            })
-            .collect();
-        errors.sort_by_key(|(_, d)| (d.span.source, d.span.range.start, d.span.range.end));
+        let those = |f: fn(&Diagnostic) -> bool| {
+            let placed = diagnostics
+                .iter()
+                .filter(|(_, d)| f(d))
+                .filter_map(|(_, d)| Some((*files.all.get(&d.span.source)?, d)));
+            Sorted::new(placed.collect())
+        };
         Self {
             db: files.db,
             project: files.project,
-            errors,
+            errors: those(|d| {
+                d.severity == Severity::Error && crate::base::strict::row(d.code).is_none()
+            }),
+            stops: those(|d| d.code == NOT_ELABORATED),
         }
     }
 
@@ -52,92 +83,177 @@ impl<'a> Causes<'a> {
         // What the tool does not do stops evaluation without any error.
         let own_limit = matches!(
             stop,
-            Stop::NotStatic(Why::Generic | Why::Limit | Why::Unsupported)
+            Stop::NotStatic(Why::Generic | Why::Limit | Why::Unsupported | Why::Endless)
         );
-        if own_limit || self.errors.is_empty() {
+        if own_limit || self.errors.0.is_empty() {
             return None;
         }
-        let mut search = Search {
-            db: self.db,
-            project: self.project,
-            queue: VecDeque::new(),
-            seen: FastSet::default(),
-            units: Vec::new(),
-            instances: FastMap::default(),
-        };
         let own = if *subtype {
             subtype_range(self.db, key)
         } else {
             None
         };
-        search.declaration(key, own);
-        if let Some(d) = self.nearest(&mut search) {
-            return Some(d);
+        // What gives something no value has a warning where it is read. An
+        // error on the way there did not stop the evaluation.
+        let warned = matches!(
+            stop,
+            Stop::NotStatic(Why::DeferredConstant | Why::Cycle | Why::Instance | Why::Local)
+        );
+        if warned && !self.stops.0.is_empty() {
+            let mut search = Search::new(self.db, self.project);
+            search.declaration(key, own.clone());
+            if let Some(d) = nearest(&mut search, |p| self.at(&self.stops, p)) {
+                return self.behind(d);
+            }
         }
-        if !matches!(stop, Stop::Failed | Stop::NotStatic(Why::Typing)) {
-            return None;
+        let mut search = Search::new(self.db, self.project);
+        search.declaration(key, own);
+        if let Some(d) = nearest(&mut search, |p| self.error(p)) {
+            return Some(d);
         }
         let mut next = 0;
         while let Some(&unit) = search.units.get(next) {
             next += 1;
             search.context(unit);
-            if let Some(d) = self.nearest(&mut search) {
+            if let Some(d) = nearest(&mut search, |p| self.error(p)) {
                 return Some(d);
             }
         }
         None
     }
 
-    /// The first error in the places of the search, nearest place first.
-    fn nearest(&self, search: &mut Search<'_>) -> Option<(SourceFile, &'a Diagnostic)> {
-        while let Some((file, range)) = search.queue.pop_front() {
-            if let Some(d) = self.within(file.id(self.db), &range) {
+    /// The error that is the reason of the warning `stop`, if one is: one in
+    /// the deferred constant the name at the warning denotes, as where it has
+    /// no full declaration, or behind another such warning there.
+    fn behind(&self, (mut file, mut stop): Found<'a>) -> Option<Found<'a>> {
+        let mut search = Search::new(self.db, self.project);
+        loop {
+            search.queue.clear();
+            search.deferred(file, &stop.span.range);
+            let places: Vec<Place> = search.queue.drain(..).collect();
+            if let Some(d) = places.iter().find_map(|p| self.error(p)) {
                 return Some(d);
             }
+            (file, stop) = places.iter().find_map(|p| self.at(&self.stops, p))?;
+        }
+    }
+
+    /// The error of a place.
+    fn error(&self, place: &Place) -> Option<Found<'a>> {
+        match place {
+            Place::Text(..) => self.at(&self.errors, place),
+            Place::Cycle(unit) => {
+                let peers =
+                    crate::resolve::cycle_peers_query(self.db, self.project, unit.file, unit.ast);
+                std::iter::once(unit).chain(peers.iter()).find_map(|u| {
+                    let range = whole_unit(self.db, *u)?;
+                    let id = u.file.id(self.db);
+                    self.errors
+                        .0
+                        .iter()
+                        .find(|(_, d)| {
+                            d.code == DEPENDENCY_CYCLE
+                                && d.span.source == id
+                                && range.start <= d.span.range.start
+                                && d.span.range.end <= range.end
+                        })
+                        .copied()
+                })
+            }
+        }
+    }
+
+    fn at(&self, list: &Sorted<'a>, place: &Place) -> Option<Found<'a>> {
+        match place {
+            Place::Text(file, range) => list.within(file.id(self.db), range),
+            Place::Cycle(_) => None,
+        }
+    }
+}
+
+/// What `look` finds in the places of the search, nearest place first.
+fn nearest<'a>(
+    search: &mut Search<'_>,
+    look: impl Fn(&Place) -> Option<Found<'a>>,
+) -> Option<Found<'a>> {
+    while let Some(place) = search.queue.pop_front() {
+        if let Some(d) = look(&place) {
+            return Some(d);
+        }
+        if let Place::Text(file, range) = place {
             search.names(file, &range);
         }
-        None
     }
+    None
+}
 
-    fn within(&self, file: FileId, range: &Range<usize>) -> Option<(SourceFile, &'a Diagnostic)> {
-        let from = self
-            .errors
-            .partition_point(|(_, d)| (d.span.source, d.span.range.start) < (file, range.start));
-        self.errors[from..]
-            .iter()
-            .take_while(|(_, d)| d.span.source == file && d.span.range.start <= range.end)
-            .find(|(_, d)| d.span.range.end <= range.end)
-            .copied()
-    }
+/// Where the error behind something can be.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Place {
+    /// A text, and what its names denote.
+    Text(SourceFile, Range<usize>),
+    /// The report that a unit depends on itself through others.
+    Cycle(UnitSource),
 }
 
 struct Search<'a> {
     db: &'a dyn Db,
     project: Project,
-    queue: VecDeque<(SourceFile, Range<usize>)>,
-    seen: FastSet<(FileId, usize, usize)>,
-    /// The design units of the places met, in that order.
+    queue: VecDeque<Place>,
+    seen: FastSet<Place>,
+    /// The design units with a name met that denotes nothing, in that order:
+    /// a context clause with an error can be why.
     units: Vec<UnitSource>,
-    /// What [`through`] gives for the files met, sorted by place.
-    instances: FastMap<FileId, Arc<[(usize, Container)]>>,
+    /// What [`uses`] gives for the files met, sorted by place.
+    uses: FastMap<FileId, Arc<[(usize, Use)]>>,
 }
 
-impl Search<'_> {
-    fn push(&mut self, file: SourceFile, range: Range<usize>) {
-        if self.seen.insert((file.id(self.db), range.start, range.end)) {
-            self.queue.push_back((file, range));
+impl<'a> Search<'a> {
+    fn new(db: &'a dyn Db, project: Project) -> Self {
+        Self {
+            db,
+            project,
+            queue: VecDeque::new(),
+            seen: FastSet::default(),
+            units: Vec::new(),
+            uses: FastMap::default(),
         }
+    }
+
+    fn push(&mut self, place: Place) {
+        if self.seen.insert(place.clone()) {
+            self.queue.push_back(place);
+        }
+    }
+
+    fn text(&mut self, file: SourceFile, range: Range<usize>) {
+        self.push(Place::Text(file, range));
+    }
+
+    /// Look for the report that `unit`, which declares a package instance,
+    /// depends on itself: the instance then has no values.
+    fn cycle(&mut self, unit: UnitSource) {
+        if crate::resolve::depends_on_itself(self.db, self.project, unit) {
+            self.push(Place::Cycle(unit));
+        }
+    }
+
+    /// Whether the design unit at a place and `target` depend on each other:
+    /// what the one names in the other denotes nothing (LRM 13.5).
+    fn on_cycle(&self, file: SourceFile, at: usize, target: UnitSource) -> bool {
+        let peers =
+            crate::resolve::cycle_peers_query(self.db, self.project, target.file, target.ast);
+        peers.iter().any(|u| {
+            u.file == file && whole_unit(self.db, *u).is_some_and(|r| r.start <= at && at < r.end)
+        })
     }
 
     /// Look at a declaration, or at `part` of it, and at the body of a subprogram or the full
     /// declaration of a deferred constant (LRM 4.8).
     fn declaration(&mut self, key: &DeclKey, part: Option<Range<usize>>) {
         let unit = key.arena.unit();
-        if !self.units.contains(&unit) {
-            self.units.push(unit);
-        }
         if let Some(r) = part.or_else(|| declaration_range(self.db, key)) {
-            self.push(unit.file, r);
+            self.text(unit.file, r);
         }
         let plain = key.uninstantiated();
         // The query gives a constant that is not deferred itself.
@@ -152,59 +268,104 @@ impl Search<'_> {
             crate::ir::subprogram_body_query(self.db, self.project, plain)
             && let Some(p) = crate::index::ast_id_map(self.db, u.file).ptr(ast)
         {
-            self.push(u.file, p.range.clone());
+            self.text(u.file, p.range.clone());
         }
     }
 
     fn unit(&mut self, unit: UnitSource) {
         if let Some(node) = super::unit_node(self.db, unit) {
-            self.push(unit.file, node.text_range());
+            self.text(unit.file, node.text_range());
         }
     }
 
     /// Look at what the names in a range denote, and at the package
-    /// instances they are seen through, which navigation leaves out.
+    /// instances they are seen through, which navigation leaves out. Take
+    /// note of the units with names that denote nothing.
     fn names(&mut self, file: SourceFile, range: &Range<usize>) {
-        let instances = self.instances.entry(file.id(self.db)).or_insert_with(|| {
-            let mut all = through(self.db, self.project, file);
+        let uses = self.uses.entry(file.id(self.db)).or_insert_with(|| {
+            let mut all = uses(self.db, self.project, file);
             all.sort_by_key(|(at, _)| *at);
             all.into()
         });
-        let instances = instances.clone();
-        let from = instances.partition_point(|(at, _)| *at < range.start);
-        for (_, c) in instances[from..]
-            .iter()
-            .take_while(|(at, _)| *at < range.end)
-        {
-            match c {
-                Container::Unit(u) => self.unit(*u),
-                Container::Decl(k) => self.declaration(k, None),
+        let uses = uses.clone();
+        let from = uses.partition_point(|(at, _)| *at < range.start);
+        for (_, u) in uses[from..].iter().take_while(|(at, _)| *at < range.end) {
+            match u {
+                Use::Through(Container::Unit(u)) => {
+                    self.unit(*u);
+                    self.cycle(*u);
+                }
+                Use::Through(Container::Decl(k)) => {
+                    self.declaration(k, None);
+                    self.cycle(k.arena.unit());
+                }
+                Use::Nothing(unit) => {
+                    // The context clause of a primary unit applies to its
+                    // secondary units too (LRM 12.2, 12.4).
+                    let primary = crate::resolve::unit_id(self.db, *unit).and_then(|i| {
+                        crate::resolve::extended_unit(self.db, self.project, *unit, i.kind)
+                    });
+                    for u in std::iter::once(*unit).chain(primary) {
+                        if !self.units.contains(&u) {
+                            self.units.push(u);
+                        }
+                    }
+                }
             }
         }
+        self.targets(file, range, |search, t| match t {
+            // A package here is the prefix of a name, which does not depend
+            // on what else it declares.
+            Target::Def(Def::Decl(k)) => {
+                let kind = crate::ty::decl_kind(search.db, k);
+                if !matches!(kind, Some(DeclKind::Package { .. })) {
+                    search.declaration(k, None);
+                }
+            }
+            // The generic map of a package instance, and the context a
+            // context reference names.
+            Target::Def(Def::Unit(u)) => {
+                if search.on_cycle(file, range.start, *u) {
+                    search.push(Place::Cycle(*u));
+                }
+                let kind = crate::resolve::unit_id(search.db, *u).map(|i| i.kind);
+                if matches!(kind, Some(UnitKind::PackageInstance | UnitKind::Context)) {
+                    search.unit(*u);
+                }
+            }
+            _ => {}
+        });
+    }
+
+    /// Look at the deferred constants the names in a range denote.
+    fn deferred(&mut self, file: SourceFile, range: &Range<usize>) {
+        self.targets(file, range, |search, t| {
+            if let Target::Def(Def::Decl(k)) = t
+                && let Some(DeclKind::Constant { deferred: true }) =
+                    crate::ty::decl_kind(search.db, k)
+            {
+                search.declaration(k, None);
+            }
+        });
+    }
+
+    /// Give what each name in a range denotes to `look`.
+    fn targets(
+        &mut self,
+        file: SourceFile,
+        range: &Range<usize>,
+        mut look: impl FnMut(&mut Self, &Target),
+    ) {
         let marks = crate::nav::file_marks(self.db, self.project, file);
         let from = marks
             .occurrences
             .partition_point(|o| o.range.start < range.start);
-        for o in marks.occurrences[from..]
+        marks.occurrences[from..]
             .iter()
             .take_while(|o| o.range.start < range.end)
             .filter(|o| !o.declaration)
-        {
-            for t in &o.targets {
-                match t {
-                    Target::Def(Def::Decl(k)) => self.declaration(k, None),
-                    // The generic map of a package instance, and the
-                    // context a context reference names.
-                    Target::Def(Def::Unit(u)) => {
-                        let kind = crate::resolve::unit_id(self.db, *u).map(|i| i.kind);
-                        if matches!(kind, Some(UnitKind::PackageInstance | UnitKind::Context)) {
-                            self.unit(*u);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
+            .flat_map(|o| &o.targets)
+            .for_each(|t| look(self, t));
     }
 
     /// Look at the context clause of a unit.
@@ -213,32 +374,53 @@ impl Search<'_> {
             && let Some(whole) = node.parent()
         {
             let start = whole.text_range().start;
-            self.push(unit.file, start..node.text_range().start);
+            self.text(unit.file, start..node.text_range().start);
         }
     }
 }
 
-/// The package instance each name of a file is seen through, if any, with
-/// the place of the name.
-fn through(db: &dyn Db, project: Project, file: SourceFile) -> Vec<(usize, Container)> {
+/// What navigation does not tell of a name.
+enum Use {
+    /// The package instance the name is seen through.
+    Through(Container),
+    /// The name, in this unit, denotes nothing.
+    Nothing(UnitSource),
+}
+
+/// The names of a file seen through a package instance and those that
+/// denote nothing, with their places.
+fn uses(db: &dyn Db, project: Project, file: SourceFile) -> Vec<(usize, Use)> {
     let mut out = Vec::new();
     for s in crate::index::file_units(db, file).units() {
-        for arena in crate::infer::arenas(db, UnitSource { file, ast: s.ast }) {
+        let unit = UnitSource { file, ast: s.ast };
+        for arena in crate::infer::arenas(db, unit) {
             let map = match arena {
                 Arena::Unit(u) => crate::hir::decl_exprs_with_source_map(db, u).1,
                 Arena::Body(b) => crate::hir::body_with_source_map(db, b).1,
             };
             for u in &crate::ty::narrowed(db, project, arena).uses {
-                if let (Site::Expr(_, e), Res::Def(Def::Decl(k))) = (&u.site, &u.res)
-                    && let Some(i) = &k.instance
+                let what = match &u.res {
+                    Res::Def(Def::Decl(k)) => {
+                        let instance = k.instance.as_ref();
+                        instance.map(|i| Use::Through(i.container.clone()))
+                    }
+                    Res::Unresolved => Some(Use::Nothing(unit)),
+                    _ => None,
+                };
+                if let (Site::Expr(_, e), Some(what)) = (&u.site, what)
                     && let Some((start, ..)) = map.expr_node(*e)
                 {
-                    out.push((start, i.container.clone()));
+                    out.push((start, what));
                 }
             }
         }
     }
     out
+}
+
+/// The text of a design unit with its context clause.
+fn whole_unit(db: &dyn Db, unit: UnitSource) -> Option<Range<usize>> {
+    Some(super::unit_node(db, unit)?.parent()?.text_range())
 }
 
 fn table_of(db: &dyn Db, arena: Arena) -> Arc<Table> {

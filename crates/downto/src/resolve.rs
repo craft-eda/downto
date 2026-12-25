@@ -73,6 +73,7 @@ pub(crate) use scope::primary_entity;
 pub use scope::{
     Frame, arena_depth, body_parent, chain, decl_depth, enclosing, extends, region_path, same_part,
 };
+pub(crate) use table::overloadable;
 pub use table::{Item, ItemDef, RTable, RegionSeg, Table, table_query};
 pub use visible::{
     Imported, Visible, alias_index_query, alias_members_query, candidates_at, decl_kind_query,

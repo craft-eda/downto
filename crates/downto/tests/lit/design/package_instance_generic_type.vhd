@@ -8,7 +8,7 @@
 -- CHECK-NEXT:   type [[B:[0-9]+]]: bit = std.standard.bit enumeration
 -- CHECK-NEXT:   type [[BP:[0-9]+]]: pair_t = work.bit_words.row_t array (type {{[0-9]+}} range 1 downto 0) of type [[B]]
 -- CHECK-NEXT:   type [[BR:[0-9]+]]: work.bit_words.row_t array (type {{[0-9]+}} range 3 to 4) of type [[B]]
--- CHECK-NEXT:   port l : in type [[LP]], elements resolved by ieee.std_logic_1164.resolved at
+-- CHECK-NEXT:   port l : in type [[LP]], elements resolved by ieee.std_logic_1164.resolved[ieee.std_logic_1164.std_ulogic_vector return ieee.std_logic_1164.std_ulogic] at
 -- CHECK-NEXT:   port b : in type [[BP]], unresolved at
 -- CHECK-NEXT:   port o : in type [[BR]], unresolved at
 -- FILE: t.vhd

@@ -459,7 +459,9 @@ enums! {
         PortDefaults, DeclaredObjects, Regions, Instances, Processes, Subprograms, Attributes;;
     }
     Reason { Error, Unconstrained, Unsupported;; }
-    Segment { Body; Architecture, Unlabelled; Name { name, ordinal } }
+    Segment { Body; Architecture, Unlabelled; Name { name, signature, homograph } }
+    Signature { Unknown;; Types { parameters, result } }
+    SignatureType {; Declared, Generic; }
     BaseType { UniversalInteger, UniversalReal; Declared; }
     TypeKind {
         Protected;;

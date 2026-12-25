@@ -836,3 +836,92 @@ architecture rtl of top is begin end architecture;
     assert_eq!(init(n), Some(six));
     assert!(matches!(init(bad), Some(Init::Value(Known::Unknown(_)))));
 }
+
+/// The names that identify the declarations of the design unit `name`.
+fn names_of(s: &Session, name: &str) -> Vec<String> {
+    let files = s.project.files(&s.db);
+    let units = files.iter().flat_map(|&file| {
+        let units = file_units(&s.db, file);
+        let units: Vec<UnitSource> = units
+            .units()
+            .iter()
+            .map(|u| UnitSource { file, ast: u.ast })
+            .collect();
+        units
+    });
+    let is =
+        |u: &UnitSource| crate::resolve::unit_id(&s.db, *u).is_some_and(|i| i.to_string() == name);
+    let unit = units.into_iter().find(is).unwrap();
+    crate::design::declaration_names(&s.db, s.project, unit)
+}
+
+/// Every overloadable declaration has its signature in its identity (LRM
+/// 4.5.3), with the types its own generic list declares by their place there.
+#[test]
+fn overloaded_declarations_are_named_by_signature() {
+    let text = "package of_type is
+  generic (type t);
+  type vec is array (natural range <>) of t;
+end package;
+package p is
+  type color is (red, green);
+  type light is (red, amber);
+  function f (c : color) return light;
+  procedure f (c : color; n : natural);
+  alias g is f[color return light];
+  function h generic (type t; package v is new work.of_type generic map (t => t))
+    parameter (x : v.vec; n : positive) return t;
+  function h generic (type t; type u) parameter (x : t) return t;
+  function h generic (type u; type t) parameter (x : t) return t;
+  function f (c : missing) return light;
+  function f (c : color; d : missing) return light;
+end package;
+";
+    let mut s = Session::default();
+    s.set_file(FileId(0), "t.vhd", "work", text);
+    let names = names_of(&s, "work.p");
+    let own: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| n.matches('.').count() < 3 || n.contains('['))
+        .filter(|n| !n.contains("].") && !n.contains("]#2."))
+        .collect();
+    let expected = [
+        "work.p.color",
+        "work.p.red[return work.p.color]",
+        "work.p.green[return work.p.color]",
+        "work.p.light",
+        "work.p.red[return work.p.light]",
+        "work.p.amber[return work.p.light]",
+        "work.p.f[work.p.color return work.p.light]",
+        "work.p.f[work.p.color, std.standard.integer]",
+        "work.p.g[work.p.color return work.p.light]",
+        "work.p.h[<v.vec>, std.standard.integer return <t>]",
+        "work.p.h[<t> return <t>]",
+        "work.p.h[<t> return <t>]#2",
+        "work.p.f[?]",
+        "work.p.f[?]#2",
+    ];
+    assert_eq!(own, expected);
+}
+
+/// The declarations of the bundled packages, which hold many overloads, have
+/// distinct identities, and none needs a number.
+#[test]
+fn names_identify_the_declarations_of_the_bundled_packages() {
+    let s = Session::default();
+    for unit in [
+        "std.standard",
+        "std.textio",
+        "ieee.std_logic_1164",
+        "ieee.numeric_std",
+        "ieee.fixed_generic_pkg",
+    ] {
+        let names = names_of(&s, unit);
+        let distinct: std::collections::HashSet<&String> = names.iter().collect();
+        assert_eq!(names.len(), distinct.len(), "{unit}");
+        let numbered: Vec<&String> = names.iter().filter(|n| n.contains("]#")).collect();
+        assert!(numbered.is_empty(), "{unit}: {numbered:?}");
+        assert!(names.len() > 20, "{unit}");
+    }
+}

@@ -178,21 +178,32 @@ fn declarations_and_types_have_a_json_form() {
         uninstantiated,
         span: AT,
     };
-    let step = |s, ordinal| Segment::Name {
+    let overload = |s, signature, homograph| Segment::Name {
         name: name(s),
-        ordinal,
+        signature,
+        homograph,
+    };
+    let step = |s| overload(s, None, 0);
+    let signature = Signature::Types {
+        parameters: vec![
+            SignatureType::Declared(DeclarationId(0)),
+            SignatureType::Generic(vec![name("v"), name("t")]),
+        ],
+        result: None,
     };
     table!(
         declarations = vec![
-            declaration(vec![step("p", 0), Segment::Body, step("f", 2)], None),
+            declaration(vec![step("p"), Segment::Body, overload("f", Some(signature), 0)], None),
+            declaration(vec![overload("f", Some(Signature::Unknown), 2)], None),
             declaration(
-                vec![step("e", 0), Segment::Architecture(name("rtl")), Segment::Unlabelled(1)],
+                vec![step("e"), Segment::Architecture(name("rtl")), Segment::Unlabelled(1)],
                 Some(DeclarationId(0))
             ),
         ],
         r#"
-        {"library":"lib","path":[{"name":{"name":"p","ordinal":0}},"body",{"name":{"name":"f","ordinal":2}}],"uninstantiated":null,"span":[0,1,2]}
-        {"library":"lib","path":[{"name":{"name":"e","ordinal":0}},{"architecture":"rtl"},{"unlabelled":1}],"uninstantiated":0,"span":[0,1,2]}
+        {"library":"lib","path":[{"name":{"name":"p","signature":null,"homograph":0}},"body",{"name":{"name":"f","signature":{"types":{"parameters":[{"declared":0},{"generic":["v","t"]}],"result":null}},"homograph":0}}],"uninstantiated":null,"span":[0,1,2]}
+        {"library":"lib","path":[{"name":{"name":"f","signature":"unknown","homograph":2}}],"uninstantiated":null,"span":[0,1,2]}
+        {"library":"lib","path":[{"name":{"name":"e","signature":null,"homograph":0}},{"architecture":"rtl"},{"unlabelled":1}],"uninstantiated":0,"span":[0,1,2]}
         "#
     );
     table!(
