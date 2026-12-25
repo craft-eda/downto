@@ -2104,7 +2104,7 @@ impl<'a> Ev<'a> {
         }
         // Library packages that wait for each other are reported where they
         // do (DT0468).
-        if !matches!(why, Why::DeferredConstant | Why::Cycle)
+        if !matches!(why, Why::DeferredConstant | Why::Cycle | Why::Parts)
             || !matches!(
                 ty::decl_kind(self.db, k),
                 Some(DeclKind::Constant { deferred: true })
