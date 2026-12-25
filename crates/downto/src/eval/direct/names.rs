@@ -24,7 +24,7 @@ impl Ev<'_> {
     /// The object or value that the elements, slices and record elements of
     /// `e` are parts of, and the names of those parts, the outermost part
     /// first. Parentheses are left out.
-    pub(in crate::eval) fn parts(&self, e: ExprId) -> (ExprId, Vec<ExprId>) {
+    pub(crate) fn parts(&self, e: ExprId) -> (ExprId, Vec<ExprId>) {
         let mut links = Vec::new();
         let mut x = e;
         while let Some(t) = self.fact(x) {

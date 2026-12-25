@@ -52,6 +52,7 @@ use std::sync::Arc;
 
 impl Engine<'_> {
     /// An aggregate in a context requiring `want`.
+    #[inline(never)]
     pub(super) fn aggregate(
         &mut self,
         e: ExprId,

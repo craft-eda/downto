@@ -38,16 +38,18 @@
 //! never diagnosed.
 use super::block::{Generic, mode_word};
 use super::show::Show;
+use super::typed::{Names, Scope, SubActual, TypeActual, TypeScope};
 use super::{ElabIssue, code};
 use crate::db::{Db, Project};
 use crate::eval::{Const, DeclVal, Ev, PackageActual, Severity, Stop, Sub, Why, fill};
 use crate::hir::{
     self, Actual, Assoc, DeclData, DeclId, DeclKind, Expr, ExprId, ItemTree, ListKind, Mode,
-    ObjectClass, Owner, RegionId,
+    ObjectClass, Owner, RegionId, SubprogramDefault,
 };
 use crate::index::UnitSource;
 use crate::ir::FastMap;
-use crate::resolve::{Arena, DeclKey, Def, Res, Table};
+use crate::resolve::{Arena, Container, DeclKey, Def, Res, Table};
+use std::sync::Arc;
 
 type R<T> = Result<T, Stop>;
 
@@ -62,6 +64,8 @@ pub(super) enum Actuals<'x, 'a> {
         res: &'x FastMap<ExprId, Res>,
         /// The resolutions of the generic types in scope where the map is.
         types: &'x FastMap<DeclKey, super::drivers::Res>,
+        /// What the generic types and subprograms in scope there denote.
+        scope: Scope<'x>,
         generic_map: Option<&'x [Assoc]>,
         port_map: Option<&'x [Assoc]>,
     },
@@ -89,6 +93,9 @@ pub(super) struct Local {
     /// Where the local is declared: its subtype indication.
     pub arena: Arena,
     pub at: ExprId,
+    /// For a package that a binding indication names: what its generics
+    /// denote as they are seen through the generic package it is for.
+    pub names: Option<Names>,
 }
 
 /// The locals of a component instance (LRM 11.7.2).
@@ -96,11 +103,13 @@ pub(super) struct Local {
 pub(super) struct Locals {
     pub generics: Vec<Local>,
     pub ports: Vec<Local>,
+    /// What the local generic types denote.
+    pub types: Option<Arc<TypeScope>>,
 }
 
 /// How one formal is associated.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Slot {
+pub(crate) enum Slot {
     /// Not associated, or associated with `open`.
     Open,
     /// As a whole, with this actual.
@@ -118,7 +127,7 @@ pub(super) enum Slot {
 /// The formals of the interface lists of `region` of `tree`, in order: the
 /// root region of an entity, a block statement's region, or the region of
 /// a component declaration.
-pub(super) fn interface(
+pub(crate) fn interface(
     tree: &ItemTree,
     table: &Table,
     region: RegionId,
@@ -182,6 +191,11 @@ fn root_formal(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option<
             _ => return None,
         }
     }
+}
+
+/// The formal a formal part names, as a whole or not.
+pub(super) fn formal_of(exprs: &[Expr], res: &FastMap<ExprId, Res>, f: ExprId) -> Option<DeclKey> {
+    whole_formal(exprs, res, f).or_else(|| root_formal(exprs, res, f))
 }
 
 /// The formal of `formals` whose simple name a formal part left to
@@ -397,6 +411,8 @@ fn const_of(v: crate::eval::Value, sub: Sub, global: bool) -> Result<Const, Stop
 pub(super) struct Elaborated {
     pub generics: Vec<(DeclKey, Generic)>,
     pub ports: Vec<(DeclKey, R<Sub>)>,
+    /// What the generic types denote, as typing names it.
+    pub types: Names,
     /// The subtype of each port of the root that leaves an index range open
     /// (LRM 5.3.2.2), which `ports` does not have.
     pub open: Vec<(DeclKey, Sub)>,
@@ -466,6 +482,7 @@ pub(super) fn elaborate(
     let bound = matches!(actuals, Actuals::Bound { .. });
     let show = Show::new(db, project);
     let mut out_generics = Vec::with_capacity(generics.len());
+    let mut out_types = Names::default();
     for (i, ((d, k), slot)) in generics.iter().zip(&gslots).enumerate() {
         // Each generic has a place of its own in the order of elaboration
         // (LRM 14.3.2), as each port after them.
@@ -481,10 +498,32 @@ pub(super) fn elaborate(
             // A generic package denotes the instance its actual names (LRM
             // 6.5.5, 14.3.3.5), whose declarations they may name too.
             if matches!(decl.kind, DeclKind::InterfacePackage { .. })
-                && let Some(p) = package_actual(db, project, slot, &mut actuals)
+                && let Some((p, types)) = package_actual(db, project, k, slot, &mut actuals)
             {
+                out_types.extend(types);
                 ev.bind_package(&crate::resolve::Container::Decl(k.clone()), &p);
                 out_generics.push((k.clone(), Generic::Package(p)));
+                continue;
+            }
+            // A generic subprogram denotes the subprogram of its actual or
+            // default (LRM 6.5.4, 14.3.3.4).
+            if let DeclKind::InterfaceSubprogram { default, .. } = decl.kind {
+                let actual = match (slot, &actuals) {
+                    (Slot::Open, Actuals::Host(_)) if default != SubprogramDefault::Name => None,
+                    (Slot::Local(i), Actuals::Bound { locals, .. }) => {
+                        match &locals.generics[*i].generic {
+                            Some(Generic::Subprogram(s)) => Some(s.clone()),
+                            _ => None,
+                        }
+                    }
+                    (Slot::Open, _) if default == SubprogramDefault::Name => {
+                        default_subprogram(db, project, k, &out_generics, &out_types)
+                    }
+                    (_, Actuals::Map { scope, .. }) => scope.chosen(db, project, k),
+                    _ => None,
+                };
+                let actual = actual.map_or(Generic::Other, Generic::Subprogram);
+                out_generics.push((k.clone(), actual));
                 continue;
             }
             let actual = match decl.kind {
@@ -492,9 +531,10 @@ pub(super) fn elaborate(
                 _ => None,
             };
             match actual {
-                Some((sub, res)) => {
+                Some((sub, res, ty)) => {
                     ev.bind_instance(k.clone(), DeclVal::Subtype(Ok(sub.clone())));
                     out_generics.push((k.clone(), Generic::Type { sub, res }));
+                    out_types.types.extend(ty.map(|t| (k.clone(), t)));
                 }
                 None => out_generics.push((k.clone(), Generic::Other)),
             }
@@ -829,6 +869,7 @@ pub(super) fn elaborate(
     Ok(Elaborated {
         generics: out_generics,
         ports: out_ports,
+        types: out_types,
         open: out_open,
     })
 }
@@ -985,24 +1026,39 @@ fn signal_actual(
 }
 
 /// The package the actual of a generic package names: that of the map,
-/// where the map is, or that of the local generic package of a component.
+/// where the map is, or that of the local generic package of a component;
+/// and what its generic types and subprograms denote as they are seen through the generic
+/// package `k`.
 fn package_actual(
     db: &dyn Db,
     project: Project,
+    k: &DeclKey,
     slot: &Slot,
     actuals: &mut Actuals<'_, '_>,
-) -> Option<PackageActual> {
+) -> Option<(PackageActual, Names)> {
+    let names = |site: &Container, scope: Option<&Arc<TypeScope>>, subs: &_| {
+        super::typed::package_names(db, project, k, site, scope, subs)
+    };
     match (slot, actuals) {
-        (Slot::Whole(x), Actuals::Map { ev, res, .. }) => match res.get(x)? {
+        (Slot::Whole(x), Actuals::Map { ev, res, scope, .. }) => match res.get(x)? {
             Res::Def(def) => {
                 let c = crate::resolve::container_of(db, project, def)?;
-                Some(ev.package_actual(&c))
+                Some((ev.package_actual(&c), names(&c, scope.types, scope.subs)))
             }
             _ => None,
         },
         (Slot::Local(i), Actuals::Bound { locals, .. }) => {
-            match &locals.generics.get(*i)?.generic {
-                Some(Generic::Package(p)) => Some(p.clone()),
+            let local = locals.generics.get(*i)?;
+            match &local.generic {
+                Some(Generic::Package(p)) => {
+                    if let Some(n) = &local.names {
+                        return Some((p.clone(), n.clone()));
+                    }
+                    let site = Container::Decl(local.key.clone());
+                    // The scope of the component names those of its packages.
+                    let none = FastMap::default();
+                    Some((p.clone(), names(&site, locals.types.as_ref(), &none)))
+                }
                 _ => None,
             }
         }
@@ -1010,33 +1066,65 @@ fn package_actual(
     }
 }
 
-/// The subtype the actual of a generic type denotes, and how it is
-/// resolved: from an actual subtype indication of the map, evaluated in the
-/// enclosing block, or from the local generic type of a component.
+/// The subprogram the generic subprogram `k` denotes by its default
+/// subprogram name (LRM 6.5.4), read where it is declared: after the
+/// generics `before`, where generics denote `names`.
+fn default_subprogram(
+    db: &dyn Db,
+    project: Project,
+    k: &DeclKey,
+    before: &[(DeclKey, Generic)],
+    names: &Names,
+) -> Option<SubActual> {
+    let typed = crate::infer::infer_arena(db, project, k.arena);
+    let (_, o) = typed.default_subprograms.iter().find(|(d, _)| d == k)?;
+    let subs = before
+        .iter()
+        .filter_map(|(k, g)| match g {
+            Generic::Subprogram(s) => Some((k.clone(), s.clone())),
+            _ => None,
+        })
+        .collect();
+    let types = TypeScope::new(names.clone(), None);
+    super::typed::denoted(db, project, o, types.as_ref(), &subs)
+}
+
+/// The subtype the actual of a generic type denotes, how it is resolved
+/// and how typing names it: from an actual subtype indication of the map,
+/// evaluated in the enclosing block, or from the local generic type of a
+/// component.
 fn type_actual(
     db: &dyn Db,
     project: Project,
     slot: &Slot,
     actuals: &mut Actuals<'_, '_>,
-) -> Option<(Sub, super::drivers::Res)> {
+) -> Option<(Sub, super::drivers::Res, Option<TypeActual>)> {
     match (slot, actuals) {
         (
             Slot::Whole(x),
             Actuals::Map {
                 ev,
+                arena,
                 exprs,
                 res,
                 types,
+                scope,
                 ..
             },
         ) => {
             let sub = ev.indication(*x).ok()?;
             let r = super::drivers::actual_resolution(db, project, types, exprs, res, *x);
-            Some((sub, r))
+            let named = crate::ty::type_actual(db, project, *arena, *x).0;
+            let named = named.map(|s| super::typed::type_actual(db, s, scope.types));
+            Some((sub, r, named))
         }
         (Slot::Local(i), Actuals::Bound { locals, .. }) => {
             match &locals.generics.get(*i)?.generic {
-                Some(Generic::Type { sub, res }) => Some((sub.clone(), res.clone())),
+                Some(Generic::Type { sub, res }) => {
+                    let named = locals.types.as_ref();
+                    let named = named.and_then(|t| t.get(&locals.generics[*i].key));
+                    Some((sub.clone(), res.clone(), named.cloned()))
+                }
                 _ => None,
             }
         }

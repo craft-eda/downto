@@ -14,10 +14,11 @@
 //! statement are ([`crate::eval::choices`]); a value of the expression that
 //! no choice gives is an error whatever the domain.
 use super::block::{ChildKind, Elab, Generated, Item, ItemKind, Region};
+use super::typed::Typed;
 use super::{ElabIssue, code};
 use crate::base::{FastSet, Name};
 use crate::eval::choices::{Domain, Form, Selection};
-use crate::eval::{Const, DeclVal, GenChoice, Severity, Stop, Sub, Value};
+use crate::eval::{Const, DeclVal, GenChoice, Severity, Stop, Sub, Value, Why};
 use crate::hir::{self, Choice, DeclData, DeclId, ExprId, RegionId, StmtId};
 use crate::resolve::Arena;
 
@@ -53,7 +54,7 @@ impl Elab<'_> {
     fn unknown(s: Stop) -> ChildKind {
         match s {
             Stop::Failed => ChildKind::Failed,
-            _ => ChildKind::Pending("generate"),
+            s => ChildKind::Pending("generate", s),
         }
     }
 
@@ -83,7 +84,7 @@ impl Elab<'_> {
             Err(s) => return Self::unknown(s),
         };
         let Some(b) = scalar.range.bounds() else {
-            return ChildKind::Pending("generate");
+            return Self::unknown(Stop::NotStatic(Why::Typing));
         };
         let n = b.len();
         // A range that alone has more values than the limit allows is
@@ -101,7 +102,7 @@ impl Elab<'_> {
         // The block configurations of the statement and the values each
         // applies to (LRM 3.4.2).
         let Some(confs) = self.for_specs(label, &scalar, issues) else {
-            return ChildKind::Pending("configuration");
+            return ChildKind::Pending("configuration", Stop::NotStatic(Why::Unsupported));
         };
         let mut reported = FastSet::default();
         let mark = super::show::Show::ty_name(&scalar.ty);
@@ -127,14 +128,12 @@ impl Elab<'_> {
             }
             let value = Value::Int(v);
             let mut env = self.copy_env();
-            env.decls.insert(
-                key.clone(),
-                DeclVal::Constant(Ok(Const {
-                    value: value.clone(),
-                    sub: sub.clone(),
-                    global: true,
-                })),
-            );
+            let constant = DeclVal::Constant(Ok(Const {
+                value: value.clone(),
+                sub: sub.clone(),
+                global: true,
+            }));
+            env.decls.insert(key.clone(), constant.clone());
             // The constant that holds the parameter's value is the first
             // declaration of the block (14.5.3 b).
             let index = self.show.bound(v, Some(&scalar));
@@ -145,6 +144,10 @@ impl Elab<'_> {
                     text: format!(": {mark} = {index}"),
                     fact: None,
                     bounds: None,
+                }],
+                typed: vec![Typed {
+                    decls: vec![(key.clone(), constant)],
+                    ..Typed::new(self.arch, region)
                 }],
                 ..Region::default()
             };
@@ -271,7 +274,7 @@ impl Elab<'_> {
                 None => Ok(true),
                 Some(c) => {
                     if !self.cev.is_typed(*c) {
-                        return ChildKind::Pending("generate");
+                        return Self::unknown(Stop::NotStatic(Why::Typing));
                     }
                     self.cev.global = false;
                     // BOOLEAN is (FALSE, TRUE): TRUE is position 1.
@@ -308,7 +311,7 @@ impl Elab<'_> {
         issues: &mut Vec<ElabIssue>,
     ) -> ChildKind {
         if !self.cev.is_typed(selector) {
-            return ChildKind::Pending("generate");
+            return Self::unknown(Stop::NotStatic(Why::Typing));
         }
         self.cev.global = false;
         let value = self.cev.expr_in(selector, None);

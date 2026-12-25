@@ -140,7 +140,7 @@ macro_rules! table {
 #[test]
 fn a_table_is_null_while_its_part_is_pending() {
     let head = concat!(
-        r#"{"format":"downto-design","version":1,"files":[{"path":"a.vhd","library":"work"}],"#,
+        r#"{"format":"downto-design","version":2,"files":[{"path":"a.vhd","library":"work"}],"#,
         r#""configuration":"cfg","top":0,"units":[{"library":"work","entity":"top","#,
         r#""architecture":"rtl","entity_span":[0,1,2],"architecture_span":[0,1,2],"#,
         r#""declarations":[],"types":[],"unknowns":[],"generics":[],"ports":[],"objects":[],"#,
@@ -199,11 +199,25 @@ fn declarations_and_types_have_a_json_form() {
                 vec![step("e"), Segment::Architecture(name("rtl")), Segment::Unlabelled(1)],
                 Some(DeclarationId(0))
             ),
+            declaration(
+                vec![
+                    Segment::Alternative {
+                        label: Some(name("wide")),
+                        position: 0,
+                    },
+                    Segment::Alternative {
+                        label: None,
+                        position: 1,
+                    },
+                ],
+                None
+            ),
         ],
         r#"
         {"library":"lib","path":[{"name":{"name":"p","signature":null,"homograph":0}},"body",{"name":{"name":"f","signature":{"types":{"parameters":[{"declared":0},{"generic":["v","t"]}],"result":null}},"homograph":0}}],"uninstantiated":null,"span":[0,1,2]}
         {"library":"lib","path":[{"name":{"name":"f","signature":"unknown","homograph":2}}],"uninstantiated":null,"span":[0,1,2]}
         {"library":"lib","path":[{"name":{"name":"e","signature":null,"homograph":0}},{"architecture":"rtl"},{"unlabelled":1}],"uninstantiated":0,"span":[0,1,2]}
+        {"library":"lib","path":[{"alternative":{"label":"wide","position":0}},{"alternative":{"label":null,"position":1}}],"uninstantiated":null,"span":[0,1,2]}
         "#
     );
     table!(
@@ -300,7 +314,12 @@ fn objects_and_values_have_a_json_form() {
         generics = [
             GenericKind::Constant(ObjectId(0)),
             GenericKind::Type(known(TypeId(0))),
-            GenericKind::Subprogram(Callee::Subprogram(SubprogramId(0))),
+            GenericKind::Subprogram(known(SubprogramActual::Declared(DeclarationId(0)))),
+            GenericKind::Subprogram(known(SubprogramActual::Predefined {
+                of: BaseType::Declared(DeclarationId(1)),
+                operation: Operation::Binary(BinaryOp::Eq),
+            })),
+            GenericKind::Subprogram(unknown()),
             GenericKind::Package(known(PackageActual::Library(DeclarationId(0)))),
             GenericKind::Package(known(PackageActual::Local {
                 package: DeclarationId(1),
@@ -320,7 +339,9 @@ fn objects_and_values_have_a_json_form() {
         r#"
         {"name":"g","kind":{"constant":0},"span":[0,1,2]}
         {"name":"g","kind":{"type":0},"span":[0,1,2]}
-        {"name":"g","kind":{"subprogram":{"subprogram":0}},"span":[0,1,2]}
+        {"name":"g","kind":{"subprogram":{"declared":0}},"span":[0,1,2]}
+        {"name":"g","kind":{"subprogram":{"predefined":{"of":{"declared":1},"operation":{"binary":"eq"}}}},"span":[0,1,2]}
+        {"name":"g","kind":{"subprogram":{"unknown":0}},"span":[0,1,2]}
         {"name":"g","kind":{"package":{"library":0}},"span":[0,1,2]}
         {"name":"g","kind":{"package":{"local":{"package":1,"generics":[{"name":"n","kind":{"constant":2},"span":[0,1,2]}]}}},"span":[0,1,2]}
         "#
@@ -346,6 +367,7 @@ fn objects_and_values_have_a_json_form() {
         ty: known(TypeId(0)),
         init,
         region: RegionId(0),
+        package: None,
         span: AT,
     };
     let array = |elements| {
@@ -390,7 +412,10 @@ fn objects_and_values_have_a_json_form() {
             ),
             object(ObjectKind::LoopParameter, Some(Init::Value(unknown()))),
             object(ObjectKind::Parameter, Some(Init::Expr(e(4)))),
-            object(ObjectKind::File { open: None }, None),
+            Object {
+                package: Some(DeclarationId(1)),
+                ..object(ObjectKind::File { open: None }, None)
+            },
             object(
                 ObjectKind::File {
                     open: Some(FileOpen {
@@ -402,15 +427,15 @@ fn objects_and_values_have_a_json_form() {
             ),
         ],
         r#"
-        {"name":"o","kind":{"port":{"resolution":"unresolved"}},"type":0,"init":null,"region":0,"span":[0,1,2]}
-        {"name":"o","kind":{"signal":{"resolution":{"fields":[{"function":0},{"elements":{"unknown":0}}]},"guarded":"bus"}},"type":0,"init":{"value":{"array":{"ranges":[[3,"downto",0]],"elements":[0,1]}}},"region":0,"span":[0,1,2]}
-        {"name":"o","kind":{"signal":{"resolution":"unresolved","guarded":"register"}},"type":0,"init":{"value":{"array":{"ranges":[[3,"downto",0]],"elements":[-9223372036854775808,9223372036854775807]}}},"region":0,"span":[0,1,2]}
-        {"name":"o","kind":"constant","type":0,"init":{"value":{"array":{"ranges":[[3,"downto",0]],"elements":[{"real":"1.5"}]}}},"region":0,"span":[0,1,2]}
-        {"name":"o","kind":{"variable":{"shared":false}},"type":0,"init":{"value":{"array":{"ranges":[[3,"downto",0]],"elements":[{"record":[1,{"real":"1.5"}]},"null"]}}},"region":0,"span":[0,1,2]}
-        {"name":"o","kind":"loop_parameter","type":0,"init":{"value":{"unknown":0}},"region":0,"span":[0,1,2]}
-        {"name":"o","kind":"parameter","type":0,"init":{"expr":4},"region":0,"span":[0,1,2]}
-        {"name":"o","kind":{"file":{"open":null}},"type":0,"init":null,"region":0,"span":[0,1,2]}
-        {"name":"o","kind":{"file":{"open":{"logical_name":0,"kind":1}}},"type":0,"init":null,"region":0,"span":[0,1,2]}
+        {"name":"o","kind":{"port":{"resolution":"unresolved"}},"type":0,"init":null,"region":0,"package":null,"span":[0,1,2]}
+        {"name":"o","kind":{"signal":{"resolution":{"fields":[{"function":0},{"elements":{"unknown":0}}]},"guarded":"bus"}},"type":0,"init":{"value":{"array":{"ranges":[[3,"downto",0]],"elements":[0,1]}}},"region":0,"package":null,"span":[0,1,2]}
+        {"name":"o","kind":{"signal":{"resolution":"unresolved","guarded":"register"}},"type":0,"init":{"value":{"array":{"ranges":[[3,"downto",0]],"elements":[-9223372036854775808,9223372036854775807]}}},"region":0,"package":null,"span":[0,1,2]}
+        {"name":"o","kind":"constant","type":0,"init":{"value":{"array":{"ranges":[[3,"downto",0]],"elements":[{"real":"1.5"}]}}},"region":0,"package":null,"span":[0,1,2]}
+        {"name":"o","kind":{"variable":{"shared":false}},"type":0,"init":{"value":{"array":{"ranges":[[3,"downto",0]],"elements":[{"record":[1,{"real":"1.5"}]},"null"]}}},"region":0,"package":null,"span":[0,1,2]}
+        {"name":"o","kind":"loop_parameter","type":0,"init":{"value":{"unknown":0}},"region":0,"package":null,"span":[0,1,2]}
+        {"name":"o","kind":"parameter","type":0,"init":{"expr":4},"region":0,"package":null,"span":[0,1,2]}
+        {"name":"o","kind":{"file":{"open":null}},"type":0,"init":null,"region":0,"package":1,"span":[0,1,2]}
+        {"name":"o","kind":{"file":{"open":{"logical_name":0,"kind":1}}},"type":0,"init":null,"region":0,"package":null,"span":[0,1,2]}
         "#
     );
     let global = |origin, init| Global {
@@ -441,6 +466,7 @@ fn the_structure_has_a_json_form() {
         parent: Some(RegionId(0)),
         label: Some(name("b")),
         kind,
+        undeclared: Some(UnknownId(1)),
         span: AT,
     };
     let connection = Connection {
@@ -468,10 +494,14 @@ fn the_structure_has_a_json_form() {
                 parent: None,
                 label: None,
                 kind: RegionKind::DesignEntity,
+                undeclared: None,
                 span: AT
             },
             region(RegionKind::Block {
-                guard: Some(e(0)),
+                guard: Some(Guard {
+                    signal: ObjectId(1),
+                    condition: e(0),
+                }),
                 generics: vec![],
                 ports: vec![Port {
                     object: ObjectId(0),
@@ -486,12 +516,14 @@ fn the_structure_has_a_json_form() {
                 label: None,
                 position: 1
             }),
+            region(RegionKind::Unknown(UnknownId(0))),
         ],
         r#"
-        {"parent":null,"label":null,"kind":"design_entity","span":[0,1,2]}
-        {"parent":0,"label":"b","kind":{"block":{"guard":0,"generics":[],"ports":[{"object":0,"mode":"in"}],"connections":[{"port":1,"part":[],"conversions":[],"actual":null}]}},"span":[0,1,2]}
-        {"parent":0,"label":"b","kind":{"for_generate":{"parameter":0}},"span":[0,1,2]}
-        {"parent":0,"label":"b","kind":{"alternative":{"label":null,"position":1}},"span":[0,1,2]}
+        {"parent":null,"label":null,"kind":"design_entity","undeclared":null,"span":[0,1,2]}
+        {"parent":0,"label":"b","kind":{"block":{"guard":{"signal":1,"condition":0},"generics":[],"ports":[{"object":0,"mode":"in"}],"connections":[{"port":1,"part":[],"conversions":[],"actual":null}]}},"undeclared":1,"span":[0,1,2]}
+        {"parent":0,"label":"b","kind":{"for_generate":{"parameter":0}},"undeclared":1,"span":[0,1,2]}
+        {"parent":0,"label":"b","kind":{"alternative":{"label":null,"position":1}},"undeclared":1,"span":[0,1,2]}
+        {"parent":0,"label":"b","kind":{"unknown":0},"undeclared":1,"span":[0,1,2]}
         "#
     );
     let instance = |binding, connections| Instance {
@@ -514,12 +546,21 @@ fn the_structure_has_a_json_form() {
             instance(
                 Binding::BlackBox {
                     component: DeclarationId(0),
-                    generics: vec![BlackBoxGeneric {
+                    generics: [
+                        BlackBoxGenericKind::Constant {
+                            ty: known(TypeId(0)),
+                            value: integer(1),
+                        },
+                        BlackBoxGenericKind::Type(known(TypeId(0))),
+                        BlackBoxGenericKind::Subprogram(unknown()),
+                        BlackBoxGenericKind::Package(known(DeclarationId(1))),
+                    ]
+                    .map(|kind| BlackBoxGeneric {
                         name: name("g"),
-                        ty: known(TypeId(0)),
-                        value: integer(1),
+                        kind,
                         span: AT,
-                    }],
+                    })
+                    .to_vec(),
                     ports: vec![BlackBoxPort {
                         name: name("p"),
                         mode: Mode::Out,
@@ -534,7 +575,7 @@ fn the_structure_has_a_json_form() {
         ],
         r#"
         {"label":"u","region":0,"binding":{"unit":{"unit":0,"component":0,"configuration":null}},"connections":[{"port":0,"part":[{"index":[1,-2]},{"slice":[3,"downto",0]},{"field":1}],"conversions":[{"type":0},{"function":{"unknown":0}}],"actual":0},{"port":1,"part":[],"conversions":[],"actual":null}],"span":[0,1,2]}
-        {"label":"u","region":0,"binding":{"black_box":{"component":0,"generics":[{"name":"g","type":0,"value":1,"span":[0,1,2]}],"ports":[{"name":"p","mode":"out","type":{"unknown":0},"default":0,"span":[0,1,2]}]}},"connections":[],"span":[0,1,2]}
+        {"label":"u","region":0,"binding":{"black_box":{"component":0,"generics":[{"name":"g","kind":{"constant":{"type":0,"value":1}},"span":[0,1,2]},{"name":"g","kind":{"type":0},"span":[0,1,2]},{"name":"g","kind":{"subprogram":{"unknown":0}},"span":[0,1,2]},{"name":"g","kind":{"package":1},"span":[0,1,2]}],"ports":[{"name":"p","mode":"out","type":{"unknown":0},"default":0,"span":[0,1,2]}]}},"connections":[],"span":[0,1,2]}
         {"label":"u","region":0,"binding":{"unknown":0},"connections":[],"span":[0,1,2]}
         "#
     );

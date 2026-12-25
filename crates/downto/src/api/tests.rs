@@ -772,13 +772,25 @@ entity top is
   generic (package w is new work.word generic map (<>));
 end entity;
 architecture rtl of top is begin end architecture;
+entity around is end entity;
+architecture rtl of around is
+begin
+  u : entity work.top generic map (w => work.w6);
+end architecture;
 ";
     let mut s = Session::default();
     s.set_file(FileId(0), "t.vhd", "work", text);
-    let req = crate::elab::ElabRequest::new("work", "top");
-    let root = crate::elab::report(&s.db, s.project, &req).unwrap().root;
-    let header = root.unwrap().header;
-    assert_eq!(header.generics[0].1, Generic::Other);
+    let req = crate::elab::ElabRequest::new("work", "around");
+    let root = crate::elab::report_with(&s.db, s.project, &req, true)
+        .unwrap()
+        .root;
+    let root = root.unwrap();
+    let header = root.nodes[1].header.clone();
+    let limits = crate::design::Limits {
+        policy: req.arch_default,
+        instances: req.max_instances,
+    };
+    assert!(matches!(header.generics[0].1, Generic::Package(_)));
     let file = header.entity.file;
     let site = crate::index::file_units(&s.db, file)
         .units()
@@ -794,7 +806,14 @@ architecture rtl of top is begin end architecture;
             generics: generics.into(),
             ..header.clone()
         };
-        let lowered = design_unit_query(&s.db, s.project, header, Vec::new().into());
+        let lowered = design_unit_query(
+            &s.db,
+            s.project,
+            header,
+            Vec::new().into(),
+            crate::elab::Cut::default(),
+            limits,
+        );
         lowered.unwrap().unit.clone()
     };
     let path = |unit: &Unit, d: crate::design::DeclarationId| -> Vec<String> {
@@ -826,8 +845,11 @@ architecture rtl of top is begin end architecture;
     let [data, n, bad] = generics.as_slice() else {
         panic!("{generics:?}");
     };
-    // What a generic type denotes is not elaborated yet, and says so.
-    assert!(matches!(data.kind, GenericKind::Type(Known::Unknown(_))));
+    let GenericKind::Type(Known::Known(t)) = data.kind else {
+        panic!("{data:?}");
+    };
+    let mark = local.types[t.index()].mark.unwrap();
+    assert_eq!(local.expanded_name(mark), "std.standard.bit");
     let init = |g: &crate::design::Generic| match g.kind {
         GenericKind::Constant(o) => local.objects[o.index()].init.clone(),
         _ => None,
@@ -991,4 +1013,55 @@ fn names_identify_the_declarations_of_the_bundled_packages() {
         assert!(numbered.is_empty(), "{unit}: {numbered:?}");
         assert!(names.len() > 20, "{unit}");
     }
+}
+
+/// Each level of an expression costs typing a bounded part of the stack. A
+/// test that types what the limit accepts on a small stack only fails once
+/// nothing is left; this one fails when the margin shrinks. The bounds are a
+/// tenth above what a level takes. A form of expression that needs large
+/// locals keeps them in a function of its own, as in `Engine::check_inner`,
+/// instead of in the frame of every level.
+#[test]
+fn typing_an_expression_keeps_a_stack_margin() {
+    let deep = 60;
+    // The bytes for each level that typing recurses, one or two of them for
+    // each level of the source.
+    let forms: [(&str, &str, &str, usize); 7] = [
+        ("parentheses", "(", ")", 2760),
+        ("sign", "-(", ")", 3630),
+        ("operand", "1 + (", ")", 3630),
+        ("call", "f(", ")", 5900),
+        ("qualified", "integer'(", ")", 2760),
+        ("conversion", "integer(", ")", 6400),
+        ("aggregate", "r'(a => 1, b => ", ").b", 3700),
+    ];
+    let mut over = Vec::new();
+    for (form, open, close, most) in forms {
+        let x = open.repeat(deep) + "1" + &close.repeat(deep);
+        let text = format!(
+            "package p is
+  type r is record a, b : integer; end record;
+  function f (x : integer) return integer;
+  constant c : integer := {x};
+end package;
+"
+        );
+        let typed = move || {
+            let mut s = Session::default();
+            s.set_file(FileId(0), "p.vhd", "work", text);
+            crate::infer::stack::take();
+            s.exprs(false, &[]);
+            crate::infer::stack::take()
+        };
+        let thread = std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(typed);
+        let (bytes, depth) = thread.unwrap().join().unwrap().expect("typing recurses");
+        assert!(depth as usize >= deep, "{form}: typed {depth} levels deep");
+        println!("{form}: {bytes} bytes for each of {depth} levels");
+        if bytes > most {
+            over.push(format!("{form}: {bytes} bytes, at most {most}"));
+        }
+    }
+    assert!(over.is_empty(), "for each level: {over:?}");
 }

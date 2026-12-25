@@ -67,7 +67,7 @@ pub(crate) use instance::{
 };
 pub(crate) use instances::left_unknown;
 pub(crate) use instances::{library_instance_query, library_instances_query};
-pub(crate) use packages::PackageActual;
+pub(crate) use packages::{PackageActual, library_key};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
 use crate::db::{Db, Project, SourceFile};

@@ -43,6 +43,7 @@ pub use element::{
     constrains_field, constrains_something, element_subtype, field_subtype, fully_constrained,
     merge as merge_constraint, unconstrained,
 };
+pub(crate) use generic::seen_overload;
 pub use generic::{
     Actual, Associating, Formal, InstanceTypes, Uninstantiated, classless_generic, formal_type,
     generics, instance_types, instance_types_query, instantiated_subprogram,

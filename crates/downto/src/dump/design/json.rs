@@ -433,12 +433,13 @@ structs! {
     ArrayValue { ranges, elements }
     Generic { name, kind, span }
     Port { object, mode }
-    Object { name, kind, ty, init, region, span }
+    Object { name, kind, ty, init, region, package, span }
     FileOpen { logical_name, kind }
     Global { origin, kind, ty, init, span }
-    Region { parent, label, kind, span }
+    Region { parent, label, kind, undeclared, span }
+    Guard { signal, condition }
     Instance { label, region, binding, connections, span }
-    BlackBoxGeneric { name, ty, value, span }
+    BlackBoxGeneric { name, kind, span }
     BlackBoxPort { name, mode, ty, default, span }
     Connection { port, part, conversions, actual }
     Process { label, region, origin, postponed, sensitivity, locals, body, span }
@@ -459,7 +460,11 @@ enums! {
         PortDefaults, DeclaredObjects, Regions, Instances, Processes, Subprograms, Attributes;;
     }
     Reason { Error, Unconstrained, Unsupported;; }
-    Segment { Body; Architecture, Unlabelled; Name { name, signature, homograph } }
+    Segment {
+        Body;
+        Architecture, Unlabelled;
+        Name { name, signature, homograph }, Alternative { label, position }
+    }
     Signature { Unknown;; Types { parameters, result } }
     SignatureType {; Declared, Generic; }
     BaseType { UniversalInteger, UniversalReal; Declared; }
@@ -475,7 +480,9 @@ enums! {
     IndexRange { Open; Static, Dynamic, Unknown; }
     Resolution { Unresolved; Function, Elements, Fields, Unknown; }
     GenericKind {; Constant, Type, Subprogram, Package; }
+    SubprogramActual {; Declared; Predefined { of, operation } }
     PackageActual {; Library; Local { package, generics } }
+    BlackBoxGenericKind {; Type, Subprogram, Package; Constant { ty, value } }
     Mode { In, Out, Inout, Buffer, Linkage;; }
     Init {; Value, Expr; }
     ObjectKind {
@@ -485,7 +492,8 @@ enums! {
     SignalKind { Register, Bus;; }
     GlobalOrigin {; Package, External; }
     RegionKind {
-        DesignEntity;;
+        DesignEntity;
+        Unknown;
         Block { guard, generics, ports, connections }, ForGenerate { parameter },
         Alternative { label, position }
     }

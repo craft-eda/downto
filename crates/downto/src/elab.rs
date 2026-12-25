@@ -54,16 +54,18 @@ mod header;
 mod process;
 mod show;
 
-#[cfg(test)]
-pub(crate) use block::ChildKind;
 pub use block::elab_block_query;
-pub(crate) use block::{Generic, Header};
+pub(crate) use block::{Child, ChildKind, Generic, Header, Maps, Region};
 pub use config::configuration_rejected_query;
 pub use external::{
     deferred_constants_query, external_packages_query, external_sites_query, package_bodies_query,
     unit_packages_query,
 };
+pub(crate) use header::{Slot, interface};
 pub use process::{process_shape_query, shapes_query};
+pub(crate) use typed::{
+    BoundPort, Component, Cut, Node, Outer, Replay, SubActual, TypeActual, TypeScope, Typed,
+};
 
 use crate::base::{Diagnostic, Name, Span};
 use crate::db::{Db, Project};
@@ -296,6 +298,9 @@ pub(crate) struct RootUnit {
     pub open: OpenPorts,
     /// The configuration declaration that is the root, if one is.
     pub configuration: Option<Name>,
+    /// The instances of the hierarchy, each before those within it and the
+    /// root first; empty unless the design stage asked for them.
+    pub nodes: Vec<Node>,
 }
 
 /// The library unit an elaboration starts from.
@@ -329,6 +334,17 @@ fn root_unit(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<Root, S
 /// root is missing or is not an entity or configuration, or a host
 /// generic names no generic or gives no value of its subtype.
 pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabReport, String> {
+    report_with(db, project, req, false)
+}
+
+/// [`report`], with the instances of the hierarchy in its root when `nodes`
+/// asks for them.
+pub(crate) fn report_with(
+    db: &dyn Db,
+    project: Project,
+    req: &ElabRequest,
+    nodes: bool,
+) -> Result<ElabReport, String> {
     let root = root_unit(db, project, req)?;
     let eval = crate::validate::report(db, project, false);
     // The hierarchy is walked once, and again while binding its external
@@ -363,6 +379,7 @@ pub fn report(db: &dyn Db, project: Project, req: &ElabRequest) -> Result<ElabRe
         round += 1;
         let mut walk = walk::Walk::new(db, project, req);
         walk.inputs = std::mem::take(&mut inputs);
+        walk.nodes = nodes.then(Vec::new);
         // The library packages are elaborated, each part after those it
         // depends on, and read the values they were elaborated with (LRM
         // 14.2).
@@ -475,15 +492,8 @@ impl ElabIssue {
 
     /// The diagnostic, with the path of the instance it belongs to.
     fn diagnostic(&self, db: &dyn Db, path: &str) -> (Arc<str>, Diagnostic) {
-        let map = source_map(db, self.arena);
         let unit = self.arena.unit();
-        let node = match self.at {
-            eval::Loc::Expr(x) => map.expr_node(x),
-            eval::Loc::Stmt(s) => map.stmt_node(s),
-            eval::Loc::Region(r) => region_node(db, unit, r),
-            eval::Loc::Decl(d) => decl_node(db, unit, d),
-        };
-        let range = node.map_or(0..0, |(s, e, _)| s..e);
+        let range = place(db, self.arena, self.at).unwrap_or(0..0);
         let mut d = Diagnostic::error(
             self.code,
             Span {
@@ -499,18 +509,11 @@ impl ElabIssue {
         d.severity = self.severity;
         let more = self.more.iter().map(|n| (n.arena, n.at, n.count));
         for (at, loc, count) in self.related.map(|(a, l)| (a, l, 1)).into_iter().chain(more) {
-            let m = source_map(db, at);
-            let node = match loc {
-                eval::Loc::Expr(x) => m.expr_node(x),
-                eval::Loc::Stmt(s) => m.stmt_node(s),
-                eval::Loc::Region(r) => region_node(db, at.unit(), r),
-                eval::Loc::Decl(d) => decl_node(db, at.unit(), d),
-            };
-            if let Some((s, e, _)) = node {
+            if let Some(range) = place(db, at, loc) {
                 d.related.push((
                     Span {
                         source: at.unit().file.id(db),
-                        range: s..e,
+                        range,
                     },
                     if self.code == code::MULTIPLE_SOURCES {
                         if count == 1 {
@@ -530,6 +533,30 @@ impl ElabIssue {
         }
         (unit.file.path(db), d)
     }
+}
+
+/// The message of a diagnostic of elaboration as its issue has it, and the
+/// path of the instance or block that it belongs to; none for any other
+/// diagnostic, and for one of a library package.
+pub(crate) fn issue_path(d: &Diagnostic) -> Option<(&str, &str)> {
+    let (message, path) = d.message.rsplit_once(" (in instance ")?;
+    Some((message, path.strip_suffix(')')?))
+}
+
+/// The path of a root design entity.
+pub(crate) fn root_path(entity: &Name) -> String {
+    format!(":{}", walk::segment(entity))
+}
+
+/// The text at `at` of `arena`, in the file of its design unit.
+pub(crate) fn place(db: &dyn Db, arena: Arena, at: eval::Loc) -> Option<std::ops::Range<usize>> {
+    let node = match at {
+        eval::Loc::Expr(x) => source_map(db, arena).expr_node(x),
+        eval::Loc::Stmt(s) => source_map(db, arena).stmt_node(s),
+        eval::Loc::Region(r) => region_node(db, arena.unit(), r),
+        eval::Loc::Decl(d) => decl_node(db, arena.unit(), d),
+    };
+    node.map(|(start, end, _)| start..end)
 }
 
 /// The block or component specification of the configuration item whose
@@ -583,4 +610,5 @@ fn source_map(db: &dyn Db, arena: Arena) -> Arc<crate::hir::SourceMap> {
     }
 }
 
+mod typed;
 mod walk;

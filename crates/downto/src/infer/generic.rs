@@ -682,7 +682,13 @@ impl Engine<'_> {
         if candidates.iter().any(|(_, c)| self.profile_unknown(c)) {
             return;
         }
-        if !candidates.iter().any(|(_, c)| conforms(&p, c)) {
+        let mut fits = candidates.iter().filter(|(_, c)| conforms(&p, c));
+        let (first, second) = (fits.next(), fits.next());
+        if let (Some((o, _)), None) = (first, second) {
+            let o = o.clone();
+            self.out.default_subprograms.push((key.clone(), o));
+        }
+        if first.is_none() {
             self.issue(
                 code::GENERIC_ACTUAL,
                 e,
