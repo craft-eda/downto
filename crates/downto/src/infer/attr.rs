@@ -56,8 +56,13 @@ enum Prefix {
     Named,
     /// A prefix whose type is not known here.
     Unknown,
-    /// A chain of attribute prefixes nested deeper than typing follows.
-    Deep,
+    /// A name, call or attribute name that no interpretation fits, which is
+    /// reported where it is typed.
+    Illegal,
+    /// A prefix that typing left at one of its limits: a chain of attribute
+    /// prefixes nested deeper than it follows, or an expression that is, or
+    /// that exceeds the budget of candidate checks.
+    Limit(Deferral),
     /// An attribute prefix that is itself illegal, with the reason.
     Error(String),
 }
@@ -81,7 +86,7 @@ enum Of {
 
 /// What an attribute name yields.
 #[derive(Debug, Clone)]
-enum Yields {
+pub(super) enum Yields {
     /// A value of this type, universal for `'LENGTH` and `'POS`.
     Value(Ty),
     /// A range of this index or scalar type, when known.
@@ -90,14 +95,18 @@ enum Yields {
     /// (LRM 16.2.2, 16.2.3), a discrete range but no value.
     Subtype(Option<Ty>),
     Defer,
-    /// A prefix nested deeper than typing follows: deferred as `depth`.
-    Deep,
+    /// A prefix that typing left at a limit: deferred as `depth` or
+    /// `budget`.
+    Limit(Deferral),
+    /// An attribute name whose prefix is illegal and reported itself.
+    IllegalPrefix,
     /// An illegal attribute name, with the message; None when an earlier
     /// stage reported it.
     Error(Option<String>),
 }
 
-struct Info {
+#[derive(Debug, Clone)]
+pub(super) struct Info {
     yields: Yields,
     /// What the first argument must be.
     argument: Option<Want>,
@@ -119,6 +128,20 @@ impl Info {
     }
     fn error(message: String) -> Self {
         Self::of(Yields::Error(Some(message)))
+    }
+
+    /// The type the prefix of an attribute name that is a value is typed
+    /// with, when it is one itself.
+    pub(super) fn typed_prefix(&self) -> Option<Ty> {
+        match self.yields {
+            Yields::Value(_) => self.prefix_value.clone(),
+            _ => None,
+        }
+    }
+
+    /// Whether the prefix is illegal and has the report.
+    pub(super) fn illegal_prefix(&self) -> bool {
+        matches!(self.yields, Yields::IllegalPrefix)
     }
 }
 
@@ -271,10 +294,23 @@ impl Engine<'_> {
                 Meaning::Callees { .. } | Meaning::Field => {}
             }
         }
+        // A range is neither a type nor an object.
+        if self.attribute_value(p) && self.is_range(p) {
+            return Prefix::Error(
+                "the prefix of an attribute cannot be a range (LRM 8.6, 16.2)".into(),
+            );
+        }
         let s: Set = self.cands(p);
         match s.single() {
             Some(t) if !self.unknown(&t) => Prefix::Value(t),
             _ if s.is_empty() && named => Prefix::Named,
+            _ if s.is_empty() => Prefix::Illegal,
+            // Unknown because typing met a limit in it: so is the attribute.
+            _ if s.any
+                && let Some(d @ (Deferral::Depth | Deferral::Budget)) = self.opaque(p) =>
+            {
+                Prefix::Limit(d)
+            }
             _ => Prefix::Unknown,
         }
     }
@@ -288,14 +324,15 @@ impl Engine<'_> {
         // Each attribute of a chain is one level: beyond a limit of its own,
         // apart from the nesting of the expression, the chain is deferred.
         if self.prefix_depth > super::engine::MAX_PREFIX_DEPTH {
-            return Prefix::Deep;
+            return Prefix::Limit(Deferral::Depth);
         }
         self.prefix_depth += 1;
         let inner = self.prefix_of(prefix);
         self.prefix_depth -= 1;
         match (d.as_str(), inner) {
             (_, Prefix::Unknown) => Prefix::Unknown,
-            (_, Prefix::Deep) => Prefix::Deep,
+            (_, Prefix::Illegal) => Prefix::Illegal,
+            (_, Prefix::Limit(d)) => Prefix::Limit(d),
             (_, Prefix::Error(m)) => Prefix::Error(m),
             ("base", Prefix::Type { ty, .. }) => {
                 if self.unknown(&ty) {
@@ -422,7 +459,10 @@ impl Engine<'_> {
                             Meaning::Object(_) | Meaning::Field => prefix,
                             _ => return Signal::Unknown,
                         },
-                        Expr::Attribute { .. } => return Signal::Unknown,
+                        Expr::Attribute { .. } => {
+                            p = prefix;
+                            break;
+                        }
                         _ => prefix,
                     }
                 }
@@ -465,8 +505,12 @@ impl Engine<'_> {
                 designator: Some(d),
                 ..
             } => match d.as_str() {
-                "delayed" | "stable" | "quiet" | "transaction" => Signal::Yes(None),
-                _ => Signal::Unknown,
+                "delayed" | "stable" | "quiet" | "transaction"
+                    if matches!(self.res.get(&p), Some(Res::PredefinedAttribute)) =>
+                {
+                    Signal::Yes(None)
+                }
+                _ => Signal::No("the value of an attribute"),
             },
             Expr::External { class, .. } => match class {
                 ExternalClass::Signal => Signal::Yes(None),
@@ -582,7 +626,7 @@ impl Engine<'_> {
         Ok(self.index_of(t, n).flatten())
     }
 
-    fn info(&mut self, a: ExprId, args: &[Assoc]) -> Info {
+    pub(super) fn info(&mut self, a: ExprId, args: &[Assoc]) -> Info {
         let defer = Info::of(Yields::Defer);
         let Expr::Attribute {
             prefix,
@@ -617,7 +661,8 @@ impl Engine<'_> {
         let p = self.prefix_of(prefix);
         let t = match &p {
             Prefix::Unknown => return defer,
-            Prefix::Deep => return Info::of(Yields::Deep),
+            Prefix::Illegal => return Info::of(Yields::IllegalPrefix),
+            Prefix::Limit(d) => return Info::of(Yields::Limit(*d)),
             Prefix::Error(m) => return Info::error(m.clone()),
             Prefix::Type { ty, .. } | Prefix::Value(ty) => Some(ty.clone()),
             Prefix::Named => None,
@@ -1231,13 +1276,16 @@ impl Engine<'_> {
             Yields::Value(t) | Yields::Range(Some(t)) if self.unknown(&t) => {
                 Some(Deferral::Generic)
             }
-            Yields::Value(_) | Yields::Range(Some(_)) | Yields::Error(_) => None,
+            Yields::Value(_)
+            | Yields::Range(Some(_))
+            | Yields::Error(_)
+            | Yields::IllegalPrefix => None,
             Yields::Subtype(Some(t)) if self.unknown(&t) => Some(Deferral::Generic),
             Yields::Subtype(Some(_)) => None,
             Yields::Range(None) | Yields::Subtype(None) | Yields::Defer => {
                 Some(Deferral::Attribute)
             }
-            Yields::Deep => Some(Deferral::Depth),
+            Yields::Limit(d) => Some(d),
         }
     }
 
@@ -1256,14 +1304,16 @@ impl Engine<'_> {
         match self.info(a, args).yields {
             Yields::Value(t) => self.of(&t),
             // An illegal attribute name fits nothing and taints its parent.
-            Yields::Error(_) | Yields::Subtype(_) => Set::default(),
-            Yields::Range(_) | Yields::Defer | Yields::Deep => Set {
+            Yields::Error(_) | Yields::IllegalPrefix | Yields::Subtype(_) => Set::default(),
+            Yields::Range(_) | Yields::Defer | Yields::Limit(_) => Set {
                 any: true,
                 ..Set::default()
             },
         }
     }
 
+    /// Type the prefix of an attribute name, if it is a value, and the
+    /// expression after it.
     fn attr_parts(&mut self, a: ExprId, args: &[Assoc], info: &Info) {
         if let (
             true,
@@ -1284,6 +1334,11 @@ impl Engine<'_> {
             let t = t.clone();
             self.check(prefix, &Want::Ty(t));
         }
+        self.attr_argument(args, info);
+    }
+
+    /// Type the expression after an attribute.
+    fn attr_argument(&mut self, args: &[Assoc], info: &Info) {
         match (&info.argument, args) {
             (
                 Some(w),
@@ -1337,11 +1392,19 @@ impl Engine<'_> {
                     "attribute 'base is allowed only as the prefix of another attribute".into(),
                 ),
                 Prefix::Error(m) => Some(m),
-                Prefix::Unknown | Prefix::Deep => None,
+                Prefix::Illegal => {
+                    self.check(prefix, &Want::Unknown);
+                    None
+                }
+                Prefix::Unknown | Prefix::Limit(_) => None,
                 _ => Some("the prefix of 'base must be a type or subtype".into()),
             },
             "subtype" | "element" => match self.subtype_attribute(mark, prefix, &d) {
                 Prefix::Error(m) => Some(m),
+                Prefix::Illegal => {
+                    self.check(prefix, &Want::Unknown);
+                    None
+                }
                 _ => None,
             },
             _ => None,
@@ -1353,7 +1416,13 @@ impl Engine<'_> {
 
     /// Report an illegal attribute name at `a` and type its value prefix
     /// and arguments without a required type, for their own errors.
-    fn attr_error(&mut self, e: ExprId, a: ExprId, args: &[Assoc], message: Option<String>) {
+    pub(super) fn attr_error(
+        &mut self,
+        e: ExprId,
+        a: ExprId,
+        args: &[Assoc],
+        message: Option<String>,
+    ) {
         match message {
             Some(m) => self.issue(code::ATTRIBUTE, a, m),
             None => self.set_fact(a, Fact::Error),
@@ -1376,28 +1445,49 @@ impl Engine<'_> {
         }
     }
 
+    /// Type an attribute name with a value once its prefix is: `e` and `a`
+    /// as [`Self::attr_check`] has them.
+    pub(super) fn close_attribute(
+        &mut self,
+        e: ExprId,
+        a: ExprId,
+        args: &[Assoc],
+        info: &Info,
+        want: &Want,
+    ) -> Option<Ty> {
+        self.attr_argument(args, info);
+        self.attr_value(e, a, info, want)
+    }
+
+    fn attr_value(&mut self, e: ExprId, a: ExprId, info: &Info, want: &Want) -> Option<Ty> {
+        let Yields::Value(t) = info.yields.clone() else {
+            return None;
+        };
+        let name = self.attr_name(a);
+        if self.fits(&t, want) {
+            self.typed(e, t, want, Via::Attribute(name))
+        } else {
+            let s = self.of(&t);
+            self.mismatch(e, &s, want);
+            None
+        }
+    }
+
     /// Type an attribute name in a value position. `e` is the expression
-    /// that gets the fact: the attribute name, or the applied name around
-    /// it.
+    /// that gets the fact: the attribute name `a`, or the applied name
+    /// around it; `info` is what `a` yields.
     pub(super) fn attr_check(
         &mut self,
         e: ExprId,
         a: ExprId,
         args: &[Assoc],
+        info: &Info,
         want: &Want,
     ) -> Option<Ty> {
-        let info = self.info(a, args);
         match info.yields.clone() {
-            Yields::Value(t) => {
-                self.attr_parts(a, args, &info);
-                let name = self.attr_name(a);
-                if self.fits(&t, want) {
-                    self.typed(e, t, want, Via::Attribute(name))
-                } else {
-                    let s = self.of(&t);
-                    self.mismatch(e, &s, want);
-                    None
-                }
+            Yields::Value(_) => {
+                self.attr_parts(a, args, info);
+                self.attr_value(e, a, info, want)
             }
             Yields::Range(_) => {
                 self.attr_range(e, a, args);
@@ -1416,15 +1506,27 @@ impl Engine<'_> {
                 self.defer_tree(e, Deferral::Attribute);
                 None
             }
-            Yields::Deep => {
-                self.defer_tree(e, Deferral::Depth);
+            Yields::Limit(d) => {
+                self.defer_tree(e, d);
                 None
             }
             Yields::Error(m) => {
                 self.attr_error(e, a, args, m);
                 None
             }
+            Yields::IllegalPrefix => {
+                self.illegal_prefix(e, a, args);
+                None
+            }
         }
+    }
+
+    /// Type the attribute name `a` of an illegal prefix, which reports it.
+    fn illegal_prefix(&mut self, e: ExprId, a: ExprId, args: &[Assoc]) {
+        if let Expr::Attribute { prefix, .. } = *self.src.expr(a) {
+            self.check(prefix, &Want::Unknown);
+        }
+        self.attr_error(e, a, args, None);
     }
 
     /// Type a range attribute; its type, when known.
@@ -1452,8 +1554,12 @@ impl Engine<'_> {
                 self.attr_error(e, a, args, m);
                 None
             }
-            Yields::Deep => {
-                self.defer_tree(e, Deferral::Depth);
+            Yields::IllegalPrefix => {
+                self.illegal_prefix(e, a, args);
+                None
+            }
+            Yields::Limit(d) => {
+                self.defer_tree(e, d);
                 None
             }
             _ => {
