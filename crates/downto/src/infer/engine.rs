@@ -48,6 +48,8 @@ mod chain;
 #[cfg(test)]
 pub(crate) mod contagion;
 mod names;
+#[cfg(test)]
+pub(crate) mod stack;
 mod tys;
 use chain::{ConvSet, Convs, conv_len};
 use names::{Step, What};
@@ -2503,6 +2505,8 @@ impl<'a> Engine<'a> {
             return None;
         }
         self.depth += 1;
+        #[cfg(test)]
+        stack::note(self.depth);
         let r = self.check_inner(e, want);
         self.depth -= 1;
         r
