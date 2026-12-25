@@ -862,7 +862,7 @@ impl<'a> Ev<'a> {
                     DeclVal::Object(s) => s.map(Some),
                     DeclVal::Constant(c) if constants => c.map(|c| Some(c.sub)),
                     DeclVal::Deferred(w) => Err(Stop::NotStatic(w)),
-                    _ => Ok(None),
+                    _ => Ok(self.opened_alias(&k)),
                 }
             }
             (Expr::Selected { .. }, Via::Element(name)) => match whole {

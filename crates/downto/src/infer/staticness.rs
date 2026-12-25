@@ -358,6 +358,26 @@ impl<'a> Classes<'a> {
     pub(crate) fn range(&mut self, e: ExprId) -> Static {
         self.0.range(e)
     }
+
+    /// The class of the subtype of the object that name `e` denotes.
+    pub(crate) fn object(&mut self, e: ExprId) -> Static {
+        self.0.object_shape(e).0
+    }
+
+    /// The class of the subtype that type mark `e` denotes.
+    pub(crate) fn mark(&mut self, e: ExprId) -> Static {
+        self.0.mark(e)
+    }
+
+    /// The class of the subtype that the type or subtype declaration `k`
+    /// declares.
+    pub(crate) fn declared(&mut self, k: &DeclKey) -> Static {
+        let s = self.0.decl(k);
+        match s.open {
+            Open::Closed => s.subtype,
+            _ => Static::None,
+        }
+    }
 }
 
 /// Classify every expression and declaration of an arena.

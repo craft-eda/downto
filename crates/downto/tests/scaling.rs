@@ -1688,3 +1688,165 @@ fn the_object_of_a_slice_alias_is_found_through_a_long_name() {
         });
     });
 }
+
+/// The steps of checking the statements of `src` and its diagnostics.
+fn statement_steps(src: &str) -> (std::collections::BTreeMap<&'static str, usize>, Vec<String>) {
+    let s = session(&[("t.vhd", "work", src)]);
+    let report = s.eval(false);
+    let found = report
+        .exprs
+        .types
+        .diagnostics
+        .iter()
+        .map(|(_, d)| format!("{}: {}", d.code, d.message))
+        .collect();
+    (s.take_steps().into_iter().collect(), found)
+}
+
+/// An architecture with one case statement over `ty`.
+fn one_case(ty: &str, question: &str, choices: impl Iterator<Item = String>) -> String {
+    let mut src = format!(
+        "library ieee;\nuse ieee.std_logic_1164.all;\nentity e is\n  port (s : in {ty});\nend entity;\n\
+         architecture a of e is\nbegin\n  process (s)\n    variable v : natural;\n  begin\n    case{question} s is\n"
+    );
+    for (i, c) in choices.enumerate() {
+        src.push_str(&format!("      when {c} => v := {i};\n"));
+    }
+    src.push_str(&format!(
+        "    end case{question};\n  end process;\nend architecture;\n"
+    ));
+    src
+}
+
+/// The coverage of choices takes work in the number of choices and of
+/// their elements, not in the number of values they stand for: ranges that
+/// cover INTEGER, and choices of a thousand elements.
+#[test]
+fn choice_coverage_is_linear_in_the_choices() {
+    let (small, large) = if cfg!(debug_assertions) {
+        (20, 200)
+    } else {
+        (400, 4000)
+    };
+    // The last value is missing, so the whole domain is examined.
+    let ranges = |n: usize| {
+        let width = (1u64 << 32) / n as u64;
+        let low = |i: usize| i as i64 * width as i64 + i64::from(i32::MIN);
+        let src = one_case(
+            "integer",
+            "",
+            (0..n).map(|i| {
+                let last = i64::from(i32::MAX) - 1;
+                let high = if i + 1 == n { last } else { low(i + 1) - 1 };
+                if i == 0 {
+                    format!("integer'low to {high}")
+                } else {
+                    format!("{} to {high}", low(i))
+                }
+            }),
+        );
+        let (steps, found) = statement_steps(&src);
+        assert_eq!(
+            found,
+            [
+                "DT0438: value 2147483647 of the subtype integer of this expression is given by no choice (LRM 10.9)"
+            ]
+        );
+        steps["choice value"]
+    };
+    assert_eq!((ranges(small), ranges(large)), (small, large));
+    let bits = 1024;
+    let arrays = |n: usize| {
+        let word = |i: usize| format!("\"{:0>bits$}\"", format!("{i:b}"));
+        let src = one_case(
+            &format!("bit_vector(1 to {bits})"),
+            "",
+            (0..n).map(word).chain([word(n - 1)]),
+        );
+        let (steps, found) = statement_steps(&src);
+        assert_eq!(
+            found,
+            ["DT0439: this value is given by more than one choice of this case statement (LRM 10.9)"]
+        );
+        steps["choice element"]
+    };
+    assert_eq!(
+        (arrays(small / 4), arrays(large / 4)),
+        ((small / 4 + 1) * bits, (large / 4 + 1) * bits)
+    );
+}
+
+/// The choices of a matching case statement are compared by hashing: with
+/// one set of `-` positions the work grows with the choices, and with as
+/// many sets as choices no value is visited.
+#[test]
+fn matching_choices_are_compared_by_their_common_elements() {
+    let (small, large) = if cfg!(debug_assertions) {
+        (16, 128)
+    } else {
+        (256, 4096)
+    };
+    let one_mask = |n: usize| {
+        let src = one_case(
+            "std_logic_vector(1 to 200)",
+            "?",
+            (0..n)
+                .map(|i| format!("\"{:0>100}{}\"", format!("{i:b}"), "-".repeat(100)))
+                .chain(["others".to_owned()]),
+        );
+        let (steps, found) = statement_steps(&src);
+        assert!(found.is_empty(), "{found:?}");
+        steps["choice pattern"]
+    };
+    assert_eq!((one_mask(small), one_mask(large)), (small, large));
+    // A priority encoder: "1---", "01--", "001-", ..., "000-".
+    let n = if cfg!(debug_assertions) { 40 } else { 600 };
+    let src = one_case(
+        &format!("std_logic_vector(1 to {n})"),
+        "?",
+        (0..n)
+            .map(|i| format!("\"{}1{}\"", "0".repeat(i), "-".repeat(n - i - 1)))
+            .chain(["others".to_owned()]),
+    );
+    let (steps, found) = statement_steps(&src);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(steps["choice pattern"], n + n * (n - 1));
+}
+
+/// Statements are checked once each, whatever they are nested in, and a
+/// chain of short-circuit operators once per operand, on a small stack.
+#[test]
+fn statements_are_checked_once() {
+    on_a_small_stack(|| {
+        let work = |n: usize| {
+            let mut src = String::from(
+                "entity e is\n  port (s : in bit_vector(7 downto 0));\nend entity;\n\
+                 architecture a of e is\nbegin\n  process (s)\n    variable v : bit;\n  begin\n",
+            );
+            let chain = vec!["s(1) = '1'"; n].join(" and ");
+            src.push_str(&format!("    if {chain} then v := '1'; end if;\n"));
+            for _ in 0..40 {
+                src.push_str("    if s(0) = '1' then\n");
+            }
+            for i in 0..n {
+                src.push_str(&format!("    v := s({});\n", i % 8));
+            }
+            src.push_str(&"    end if;\n".repeat(40));
+            src.push_str("  end process;\nend architecture;\n");
+            let (steps, found) = statement_steps(&src);
+            assert!(found.is_empty(), "{found:?}");
+            (steps["statement check"], steps.values().sum::<usize>())
+        };
+        let (small, large) = if cfg!(debug_assertions) {
+            (50, 400)
+        } else {
+            (500, 4000)
+        };
+        let ((a, all_a), (b, all_b)) = (work(small), work(large));
+        assert_eq!(b - a, large - small, "one check per statement");
+        assert!(
+            all_b < all_a * (large / small) + 1000,
+            "{all_a} steps for {small} statements, {all_b} for {large}"
+        );
+    });
+}

@@ -10,49 +10,16 @@
 //! the alternative one of whose choices gives that value, `others` standing
 //! for every value the other alternatives do not give.
 //!
-//! The choices of a case generate statement must give each value once and
-//! only once and no other value (11.8): the values of the subtype of the
-//! expression when it is the name of an object, of an element or a slice
-//! of one, or of an alias, or a qualified expression or a type conversion,
-//! with parentheses or not; else the values of its type.
-//! For a one-dimensional array of characters every choice has the length
-//! of the others and of the expression, unless the only choice is `others`.
-//! The choices of a function call, whose domain is the subtype of its
-//! return type mark, are not checked against it; a value of the expression
-//! that no choice gives is an error whatever the domain.
+//! The choices of a case generate statement are checked as those of a case
+//! statement are ([`crate::eval::choices`]); a value of the expression that
+//! no choice gives is an error whatever the domain.
 use super::block::{ChildKind, Elab, Generated, Item, ItemKind, Region};
 use super::{ElabIssue, code};
 use crate::base::{FastSet, Name};
-use crate::eval::subtype::Scalar;
-use crate::eval::value::ArrayData;
+use crate::eval::choices::{Domain, Form, Selection};
 use crate::eval::{Const, DeclVal, GenChoice, Severity, Stop, Sub, Value};
-use crate::hir::{self, Choice, DeclData, DeclId, Expr, ExprId, RegionId, StmtId};
-use crate::infer::Via;
+use crate::hir::{self, Choice, DeclData, DeclId, ExprId, RegionId, StmtId};
 use crate::resolve::Arena;
-
-type R<T> = Result<T, Stop>;
-
-/// What a case generate expression must be covered by (LRM 11.8).
-enum Domain {
-    /// The values of this scalar subtype or type.
-    Scalar(Scalar, &'static str),
-    /// Arrays of this length, or of any length when None, whose elements
-    /// take this many values.
-    Array(Option<u128>, u128),
-    /// Not known: no check.
-    Unknown,
-}
-
-/// The elements of a one-dimensional array value, as positions.
-fn elements(v: &Value) -> Option<Vec<i64>> {
-    let Value::Array(a) = v else {
-        return None;
-    };
-    match &a.data {
-        ArrayData::Bytes(b) => Some(b.iter().map(|&i| i64::from(i)).collect()),
-        d => d.iter().map(|x| x.int()).collect(),
-    }
-}
 
 impl Elab<'_> {
     fn limit_issue(&mut self, arena: Arena, at: ExprId, n: u128, issues: &mut Vec<ElabIssue>) {
@@ -330,65 +297,6 @@ impl Elab<'_> {
         }
     }
 
-    /// The subtype whose values the choices of a case generate statement
-    /// with expression `e` must give (LRM 11.8): that of an object it
-    /// names, or of the type mark of a qualified expression or type
-    /// conversion; or, for any other form, the values of its type.
-    fn domain(&mut self, e: ExprId, top: ExprId) -> R<Domain> {
-        let expr = self.cev.expr_of(e);
-        let via = self.cev.fact_via(e);
-        let named: Option<Sub> = match (&expr, via) {
-            (Expr::Paren(x), _) => return self.domain(*x, top),
-            // A name of an object, or of an element or a slice of one, is
-            // the name of an object (LRM 6.4.1).
-            (Expr::Name(_) | Expr::Selected { .. }, Some(Via::Value | Via::Element(_)))
-            | (Expr::Apply { .. }, Some(Via::Index | Via::Slice)) => self.cev.name_sub(e)?,
-            (Expr::Qualified { mark, .. }, _) => Some(self.cev.indication(*mark)?),
-            (Expr::Apply { prefix, .. }, Some(Via::Conversion)) => {
-                Some(self.cev.indication(*prefix)?)
-            }
-            // A function call: the subtype its return type mark denotes,
-            // which is not evaluated here (see the module documentation).
-            // An operator is no function call in form, so its domain is
-            // the type.
-            (
-                Expr::Apply { .. } | Expr::Name(_) | Expr::Selected { .. },
-                Some(Via::Overload(_)),
-            ) => {
-                return Ok(Domain::Unknown);
-            }
-            _ => None,
-        };
-        let ty = self.cev.type_of(top);
-        match named {
-            Some(Sub::Scalar(s)) => Ok(Domain::Scalar((*s).clone(), "subtype")),
-            Some(Sub::Array(a)) => {
-                let len = a.bounds.as_ref().and_then(|b| b.first()).map(|b| b.len());
-                let Sub::Scalar(el) = &a.element else {
-                    return Ok(Domain::Unknown);
-                };
-                Ok(Domain::Array(len, scalar_len(el)))
-            }
-            Some(_) => Ok(Domain::Unknown),
-            None => {
-                let Some(ty) = ty else {
-                    return Ok(Domain::Unknown);
-                };
-                match self.cev.first_subtype(&ty)? {
-                    Sub::Scalar(_) => Ok(Domain::Scalar(self.cev.base_scalar(&ty)?, "type")),
-                    Sub::Array(a) => {
-                        let Sub::Scalar(el) = &a.element else {
-                            return Ok(Domain::Unknown);
-                        };
-                        let base = self.cev.base_scalar(&el.ty)?;
-                        Ok(Domain::Array(None, scalar_len(&base)))
-                    }
-                    _ => Ok(Domain::Unknown),
-                }
-            }
-        }
-    }
-
     /// A case generate statement: the block of the alternative whose
     /// choices give the value of its expression (14.5.3), after the checks
     /// of its choices (11.8).
@@ -404,35 +312,16 @@ impl Elab<'_> {
         }
         self.cev.global = false;
         let value = self.cev.expr_in(selector, None);
-        let mut choices: Vec<(usize, ExprId, GenChoice)> = Vec::new();
-        let mut others = None;
-        let mut stop = None;
-        for (i, (list, _, _)) in alternatives.iter().enumerate() {
-            for c in list {
-                match c {
-                    Choice::Others => others = Some(i),
-                    Choice::Expr(x) => {
-                        if !self.cev.is_typed(*x) {
-                            stop = Some(Stop::NotStatic(crate::eval::Why::Typing));
-                            continue;
-                        }
-                        self.cev.global = false;
-                        match self.cev.generate_choice(*x) {
-                            Ok(v) => choices.push((i, *x, v)),
-                            Err(s) => {
-                                stop = Some(match (stop, s) {
-                                    (Some(Stop::Failed), _) | (_, Stop::Failed) => Stop::Failed,
-                                    (_, s) => s,
-                                })
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let domain = self.domain(selector, selector);
+        let sel = Selection::new(
+            Form::Generate,
+            false,
+            selector,
+            alternatives.iter().map(|(c, _, _)| c),
+        );
+        let choices = self.cev.choice_values(&sel);
+        let domain = self.cev.choice_domain(selector, None);
         self.take_issues(issues);
-        let value = match (value, stop) {
+        let value = match (value, choices.stop) {
             (Err(Stop::Failed), _) | (_, Some(Stop::Failed)) => return ChildKind::Failed,
             (Err(s), _) | (_, Some(s)) => return Self::unknown(s),
             (Ok(v), None) => v,
@@ -442,32 +331,24 @@ impl Elab<'_> {
             Err(Stop::Failed) => return ChildKind::Failed,
             Err(_) => Domain::Unknown,
         };
-        let faults = match &domain {
-            Domain::Scalar(s, what) => {
-                self.scalar_coverage(selector, s, what, &choices, others.is_some(), issues)
-            }
-            Domain::Array(len, values) => self.array_coverage(
-                selector,
-                &value,
-                *len,
-                *values,
-                &choices,
-                others.is_some(),
-                issues,
-            ),
-            Domain::Unknown => false,
-        };
+        let faults = self.cev.choice_coverage(&sel, &domain, &choices);
+        let faults = self
+            .cev
+            .choice_value_length(&sel, &domain, &choices, &value)
+            || faults != Ok(false);
+        self.take_issues(issues);
         if faults {
             return ChildKind::Failed;
         }
         let chosen = choices
+            .values
             .iter()
             .find(|(_, _, c)| match c {
                 GenChoice::Value(w) => crate::eval::ops::equal(&value, w),
                 GenChoice::Range(r) => r.contains(&value),
             })
             .map(|(i, _, _)| *i)
-            .or(others);
+            .or(sel.others);
         match chosen {
             Some(i) => {
                 let labels: Vec<Option<Name>> = alternatives
@@ -511,246 +392,5 @@ impl Elab<'_> {
             related: None,
             more: Vec::new(),
         });
-    }
-
-    /// The choices of a case generate statement whose expression is of a
-    /// discrete type: each value of `s` once and only once, and no other
-    /// (11.8). Whether a fault was reported.
-    fn scalar_coverage(
-        &self,
-        selector: ExprId,
-        s: &Scalar,
-        what: &str,
-        choices: &[(usize, ExprId, GenChoice)],
-        others: bool,
-        issues: &mut Vec<ElabIssue>,
-    ) -> bool {
-        let (Some(lo), Some(hi)) = (s.range.low().value().int(), s.range.high().value().int())
-        else {
-            return false;
-        };
-        let name = if what == "type" {
-            super::show::Show::ty_name(&s.ty)
-        } else {
-            self.show.sub(&Sub::of_scalar(s.clone()))
-        };
-        let shown = |v: i64| self.show.bound(v, Some(s));
-        let mut faults = false;
-        // Each choice as the interval of values it gives, with its order in
-        // the source.
-        let mut spans: Vec<(i64, i64, usize, ExprId)> = Vec::new();
-        for (order, (_, x, c)) in choices.iter().enumerate() {
-            let (a, b) = match c {
-                GenChoice::Value(v) => match v.int() {
-                    Some(v) => (v, v),
-                    None => continue,
-                },
-                GenChoice::Range(r) => {
-                    if r.is_null() {
-                        continue;
-                    }
-                    match (r.low().value().int(), r.high().value().int()) {
-                        (Some(a), Some(b)) => (a, b),
-                        _ => continue,
-                    }
-                }
-            };
-            if a < lo || b > hi {
-                let v = if a < lo { a } else { b };
-                self.report(
-                    issues,
-                    *x,
-                    code::CHOICE_OUTSIDE,
-                    format!(
-                        "choice value {} is not a value of the {what} {name} of the expression of this case generate statement (LRM 11.8)",
-                        shown(v)
-                    ),
-                );
-                faults = true;
-            }
-            spans.push((a, b, order, *x));
-        }
-        spans.sort_by_key(|&(a, b, order, _)| (a, b, order));
-        // The span reaching furthest so far.
-        let mut reach: Option<(i64, usize)> = None;
-        let mut twice: FastSet<usize> = FastSet::default();
-        for &(a, b, order, x) in &spans {
-            if let Some((end, first)) = reach
-                && a <= end
-            {
-                // Report at whichever of the two comes later in the source.
-                let (later, at) = if order > first {
-                    (order, x)
-                } else {
-                    (
-                        first,
-                        spans.iter().find(|s| s.2 == first).map_or(x, |s| s.3),
-                    )
-                };
-                if twice.insert(later) {
-                    self.report(
-                        issues,
-                        at,
-                        code::CHOICE_TWICE,
-                        format!(
-                            "value {} is given by more than one choice of this case generate statement (LRM 11.8)",
-                            shown(a.max(lo).min(end))
-                        ),
-                    );
-                    faults = true;
-                }
-            }
-            reach = match reach {
-                Some((end, first)) if end >= b => Some((end, first)),
-                _ => Some((b, order)),
-            };
-        }
-        if !others && lo <= hi {
-            // The first values of the domain no choice gives.
-            let (lo, hi) = (i128::from(lo), i128::from(hi));
-            let mut next = lo;
-            let mut gap = None;
-            for &(a, b, _, _) in &spans {
-                let (a, b) = (i128::from(a), i128::from(b));
-                if a > next {
-                    gap = Some((next, (a - 1).min(hi)));
-                    break;
-                }
-                next = next.max(b + 1);
-                if next > hi {
-                    break;
-                }
-            }
-            if gap.is_none() && next <= hi {
-                gap = Some((next, hi));
-            }
-            if let Some((a, b)) = gap {
-                let (a, b) = (a as i64, b as i64);
-                let values = if a == b {
-                    format!("value {}", shown(a))
-                } else {
-                    format!("values {} to {}", shown(a), shown(b))
-                };
-                self.report(
-                    issues,
-                    selector,
-                    code::CHOICE_MISSING,
-                    format!(
-                        "{values} of the {what} {name} of this expression {} given by no choice (LRM 11.8)",
-                        if a == b { "is" } else { "are" }
-                    ),
-                );
-                faults = true;
-            }
-        }
-        faults
-    }
-
-    /// The choices of a case generate statement whose expression is a
-    /// one-dimensional array of characters (11.8). Whether a fault was
-    /// reported.
-    #[allow(clippy::too_many_arguments)]
-    fn array_coverage(
-        &self,
-        selector: ExprId,
-        value: &Value,
-        len: Option<u128>,
-        element_values: u128,
-        choices: &[(usize, ExprId, GenChoice)],
-        others: bool,
-        issues: &mut Vec<ElabIssue>,
-    ) -> bool {
-        let mut faults = false;
-        let mut seen: FastSet<Vec<i64>> = FastSet::default();
-        let mut length: Option<usize> = len.map(|l| l as usize);
-        for (_, x, c) in choices {
-            let GenChoice::Value(v) = c else {
-                continue;
-            };
-            let Some(e) = elements(v) else {
-                continue;
-            };
-            match (len, length) {
-                (Some(l), _) if e.len() as u128 != l => {
-                    self.report(
-                        issues,
-                        *x,
-                        code::CHOICE_OUTSIDE,
-                        format!(
-                            "this choice has {} elements, so it is no value of the subtype of the expression, which has {l} (LRM 11.8)",
-                            e.len()
-                        ),
-                    );
-                    faults = true;
-                    continue;
-                }
-                (None, Some(l)) if e.len() != l => {
-                    self.report(
-                        issues,
-                        *x,
-                        code::CHOICE_LENGTH,
-                        format!(
-                            "this choice has {} elements and the first choice {l}; the choices of a case generate statement have one length (LRM 11.8)",
-                            e.len()
-                        ),
-                    );
-                    faults = true;
-                    continue;
-                }
-                (None, None) => length = Some(e.len()),
-                _ => {}
-            }
-            if !seen.insert(e) {
-                self.report(
-                    issues,
-                    *x,
-                    code::CHOICE_TWICE,
-                    "this value is given by more than one choice of this case generate statement (LRM 11.8)".to_owned(),
-                );
-                faults = true;
-            }
-        }
-        if let (Some(e), Some(l)) = (elements(value), length)
-            && len.is_none()
-            && e.len() != l
-            && !choices.is_empty()
-        {
-            self.report(
-                issues,
-                selector,
-                code::CHOICE_LENGTH,
-                format!(
-                    "the value of this expression has {} elements and the choices {l} (LRM 11.8)",
-                    e.len()
-                ),
-            );
-            faults = true;
-        }
-        if !others && !faults {
-            let l = length.unwrap_or(0) as u32;
-            let all = element_values.checked_pow(l);
-            if all.is_none_or(|n| (seen.len() as u128) < n) {
-                let all = all.map_or_else(|| format!("{element_values}**{l}"), |n| n.to_string());
-                self.report(
-                    issues,
-                    selector,
-                    code::CHOICE_MISSING,
-                    format!(
-                        "the choices give {} of the {all} values of length {l} of this expression, without others (LRM 11.8)",
-                        seen.len()
-                    ),
-                );
-                faults = true;
-            }
-        }
-        faults
-    }
-}
-
-/// The number of values of a scalar subtype.
-fn scalar_len(s: &Scalar) -> u128 {
-    match (s.range.low().value().int(), s.range.high().value().int()) {
-        (Some(a), Some(b)) if a <= b => (i128::from(b) - i128::from(a) + 1) as u128,
-        _ => 0,
     }
 }
