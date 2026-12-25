@@ -6,12 +6,15 @@
 -- CHECK: unit 0: work.leaf(rtl)
 -- CHECK: unknown 0: the subtype of port mask: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of port mask is not evaluated (unsupported) (in work.leaf(rtl))
 -- CHECK-NEXT: port mask : in unknown 0, unresolved = unknown 0 at
--- CHECK: unit 1: work.top(rtl)
+-- CHECK: unit 1: work.leaf(rtl)
+-- CHECK: unknown 0: the subtype of port mask: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of port mask is not evaluated (unsupported) (in work.leaf(rtl))
+-- CHECK-NEXT: port mask : in unknown 0, unresolved = unknown 0 at
+-- CHECK: unit 2: work.top(rtl)
 -- CHECK: unknown 0: the subtype of port mask of component leaf: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of port mask of component leaf is not evaluated (unsupported) (in work.top(rtl))
 -- CHECK-NEXT: unknown 1: the subtype of port mask of component ip: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the subtype of port mask of component ip is not evaluated (unsupported) (in work.top(rtl))
 -- CHECK-NEXT: instance a in block 0: unit 0 at
 -- CHECK-NEXT: port 0 => open
--- CHECK-NEXT: instance b in block 0: unit 0 [component work.top(rtl).leaf] at
+-- CHECK-NEXT: instance b in block 0: unit 1 [component work.top(rtl).leaf] at
 -- CHECK-NEXT: port 0 => unknown 0
 -- CHECK-NEXT: instance c in block 0: black box work.top(rtl).ip at
 -- CHECK-NEXT: port mask : in unknown 1 = unknown 1

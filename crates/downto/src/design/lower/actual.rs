@@ -439,6 +439,18 @@ impl Build<'_> {
             at: vec![(arena, Loc::Expr(x))],
             around,
             stop,
+            limit: None,
+        }
+    }
+
+    /// The same where a legal expression is not lowered, for which it says
+    /// this.
+    fn not_lowered(&self, arena: Arena, x: hir::ExprId, why: Why, limit: &'static str) -> Gap {
+        Gap::Read {
+            at: vec![(arena, Loc::Expr(x))],
+            around: None,
+            stop: Stop::NotStatic(why),
+            limit: Some(limit),
         }
     }
 
@@ -861,7 +873,8 @@ impl Build<'_> {
                 let gap = match stop {
                     // What it reads has no value before the design runs.
                     Stop::NotStatic(Why::Object) => {
-                        Gap::Unsupported("is an expression of signals, which is not lowered")
+                        let limit = "is an expression of signals, which is not lowered";
+                        self.not_lowered(arena, x, Why::Object, limit)
                     }
                     stop => self.read(arena, x, stop, around),
                 };
@@ -883,7 +896,8 @@ impl Build<'_> {
             let ev = self.replay()?.ev(arena);
             let (root, links) = ev.parts(x);
             if matches!(ev.expr_of(root), HirExpr::External { .. }) {
-                let gap = Gap::Unsupported("is an external name, which is not lowered");
+                let limit = "is an external name, which is not lowered";
+                let gap = self.not_lowered(arena, root, Why::External, limit);
                 return Ok(self.unknown_expr(gap, what.to_owned(), span));
             }
             let Some(key) = ev.denotes(root) else {
@@ -1184,36 +1198,24 @@ fn has_default(kind: &DeclKind) -> bool {
 }
 
 /// Whether an unknown generic or port of the unit with the header `h` can
-/// differ from that of another instance of equal content. One with its
-/// default, or with that of the component `c`, does not.
+/// differ from that of another instance of equal content. One with the
+/// default of the design entity does not. One of the component `c` can, even
+/// with its default there: the interface of a component is elaborated with
+/// each instance (LRM 14.5.4), where it can read a generic of the design
+/// entity around it and other generics of the component.
 fn lacks_differ(h: &Header, c: Option<&Component>, lacks: &[Lack]) -> bool {
     let Some(c) = c else {
         return lacks.iter().any(|l| !matches!(l.from, Origin::Library(..)));
     };
-    let given: FastSet<&DeclKey> = lacks.iter().map(|l| &l.key).collect();
     let unknown =
         |g: &elab::Generic| matches!(g, elab::Generic::Value(Err(_)) | elab::Generic::Other);
-    let differs = |b: Option<&BoundPort>, local: &dyn Fn(usize) -> Option<bool>| match b {
-        Some(BoundPort::Local(i)) => local(*i as usize) != Some(true),
-        Some(BoundPort::Other(_)) => true,
-        Some(BoundPort::Open) | None => false,
-    };
-    let generic = |i: usize| {
-        c.generics
-            .get(i)
-            .map(|(k, g)| unknown(g) && !given.contains(k))
-    };
-    let port = |i: usize| {
-        c.ports
-            .get(i)
-            .map(|(k, s)| s.is_err() && !given.contains(k))
-    };
+    let given = |b: Option<&BoundPort>| !matches!(b, Some(BoundPort::Open) | None);
     let packages = lacks.iter().any(|l| matches!(l.from, Origin::Package(..)));
     let mut generics = h.generics.iter().zip(0..).filter(|((_, g), _)| unknown(g));
     let mut ports = h.ports.iter().zip(0..).filter(|((_, s), _)| s.is_err());
     packages
-        || generics.any(|(_, i)| differs(c.bound_generics.get(i), &generic))
-        || ports.any(|(_, i)| differs(c.bound.get(i), &port))
+        || generics.any(|(_, i)| given(c.bound_generics.get(i)))
+        || ports.any(|(_, i)| given(c.bound.get(i)))
 }
 
 fn actual_of(port: &DeclKey, holder: &str) -> String {

@@ -12,10 +12,10 @@
 -- CHECK-NEXT: unknown 0: the value of constant n: unsupported, DT0600 at t.vhd:{{[0-9.]+}}: the value of constant n is not evaluated (deferred-constant) (in work.top(a))
 -- CHECK-NEXT: constant w of work.top(a).lib : type 0 = 7 at
 -- CHECK-NEXT: constant total of work.top(a).lib : type 0 = 14 at
--- CHECK-NEXT: constant parts of work.top(a).lib : type 3 = (7, 7) (1 to 2) at
+-- CHECK-NEXT: constant parts of work.top(a).lib(body) : type 3 = (7, 7) (1 to 2) at
 -- CHECK-NEXT: constant w of work.top(a).own : type 0 = 9 at
 -- CHECK-NEXT: constant n of work.top(a).own.nest : type 0 = unknown 0 at
--- CHECK-NEXT: constant first of work.top(a).own : type 4 = busy at
+-- CHECK-NEXT: constant first of work.top(a).own(body) : type 4 = busy at
 -- CHECK-NEXT: constant n of work.top(a).own(body).nest : type 0 = 9 at
 -- FILE: t.vhd
 package g is

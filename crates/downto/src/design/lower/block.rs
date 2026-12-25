@@ -14,9 +14,19 @@ struct Declaring {
     region: hir::RegionId,
     next: usize,
     /// The package or package body it is, or lies in.
-    package: Option<DeclKey>,
+    package: Option<Package>,
     /// The package instance it is seen through.
     instance: Option<Arc<Instance>>,
+}
+
+/// What an object of a package names as its package.
+#[derive(Clone)]
+enum Package {
+    /// A package, package body or package instance.
+    Declared(DeclKey),
+    /// The body of this package instance, which is that of its
+    /// uninstantiated package.
+    InstanceBody(DeclKey, Container),
 }
 
 /// What is left to do in the blocks entered.
@@ -111,15 +121,21 @@ impl<'a> Build<'a> {
                         ));
                     }
                     let init = inits.get(&key).copied();
-                    let package = package.map(|p| self.declaration(&p)).transpose()?;
+                    let package = match package {
+                        Some(Package::Declared(p)) => Some(self.declaration(&p)?),
+                        Some(Package::InstanceBody(i, body)) => {
+                            Some(self.instance_body(&i, &body)?)
+                        }
+                        None => None,
+                    };
                     self.declare(&key, &decl.kind, init, package)?;
                 }
                 (DeclKind::Package { generic: false }, Some(r)) => {
-                    let within = inside(r, Some(key));
+                    let within = inside(r, Some(Package::Declared(key)));
                     stack.push(within);
                 }
                 (DeclKind::PackageBody, Some(r)) if !self.of_generic_package(&source, d) => {
-                    let within = inside(r, Some(key));
+                    let within = inside(r, Some(Package::Declared(key)));
                     stack.push(within);
                 }
                 (DeclKind::PackageInstance, _) if self.instantiated == MAX_PACKAGES => {
@@ -189,6 +205,24 @@ impl<'a> Build<'a> {
                 ));
             };
             let source = self.source(unit);
+            // The package or package body at the path.
+            let (at, is_body) = match path.split_last() {
+                Some((RegionSeg::Decl(name, which), around)) => {
+                    let k = DeclKey {
+                        arena,
+                        region: around.into(),
+                        name: name.clone(),
+                        which: which.clone(),
+                        instance: None,
+                    };
+                    let is_body = matches!(ty::decl_kind(self.db, &k), Some(DeclKind::PackageBody));
+                    (Container::Decl(k), is_body)
+                }
+                _ => {
+                    let kind = resolve::unit_id(self.db, unit).map(|u| u.kind);
+                    (Container::Unit(unit), kind == Some(UnitKind::PackageBody))
+                }
+            };
             let region = match path.split_last() {
                 None => hir::ItemTree::ROOT,
                 Some((RegionSeg::Decl(name, which), around)) => {
@@ -205,7 +239,10 @@ impl<'a> Build<'a> {
                 source,
                 region,
                 next: 0,
-                package: Some(key.clone()),
+                package: Some(match is_body {
+                    true => Package::InstanceBody(key.clone(), at),
+                    false => Package::Declared(key.clone()),
+                }),
                 instance: Some(shape.inst.clone()),
             });
         }
@@ -691,6 +728,7 @@ impl<'a> Build<'a> {
             at,
             around: None,
             stop,
+            limit: None,
         }
     }
 

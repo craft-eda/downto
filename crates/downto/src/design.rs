@@ -450,6 +450,9 @@ fn why(gap: &Gap) -> (Reason, String) {
             "is an expression of a binding indication, which is not lowered".to_owned(),
         ),
         Gap::Unsupported(why) => (Reason::Unsupported, (*why).to_owned()),
+        Gap::Read {
+            limit: Some(why), ..
+        } => (Reason::Unsupported, (*why).to_owned()),
         Gap::Stopped { stop, .. } | Gap::Read { stop, .. } => {
             (Reason::Unsupported, evaluated(stop))
         }

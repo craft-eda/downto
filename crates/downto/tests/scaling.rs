@@ -1692,12 +1692,22 @@ fn the_object_of_a_slice_alias_is_found_through_a_long_name() {
 /// The query executions and steps of lowering the design of `text`, whose
 /// root is `work.top`, which has no diagnostic.
 fn design_work(text: &str) -> usize {
+    let (work, unknowns, diagnostics) = design_work_and_unknowns(text);
+    assert_eq!((unknowns, diagnostics), (0, 0));
+    work
+}
+
+/// The same for a design with unknowns, with their number and that of the
+/// diagnostics.
+fn design_work_and_unknowns(text: &str) -> (usize, usize, usize) {
     let s = session(&[("t.vhd", "work", text)]);
     let mut req = downto::api::ElabRequest::new("work", "top");
     req.max_depth = 1 << 20;
     let report = s.design(&req).expect("root");
-    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
-    s.take_executions().values().sum::<usize>() + s.take_steps().values().sum::<usize>()
+    let units = report.design.units.iter();
+    let unknowns = units.map(|u| u.unit.unknowns.len()).sum();
+    let work = s.take_executions().values().sum::<usize>() + s.take_steps().values().sum::<usize>();
+    (work, unknowns, report.diagnostics.len())
 }
 
 const LEAF: &str = "entity leaf is
@@ -1775,6 +1785,83 @@ fn design_blocks(n: usize) -> String {
         )
     };
     top("", &(0..n).map(block).collect::<String>())
+}
+
+/// `n` instances with a generic of their own that is not known, because of an
+/// error of its own or because it is not evaluated.
+fn design_unknown_generics(n: usize, error: bool) -> String {
+    let actual = |i: usize| match error {
+        true => format!("nosuch{i}"),
+        false => format!("s'level + {i}"),
+    };
+    let line = |i: usize| {
+        format!(
+            "  u{i} : entity work.leaf generic map ({}) port map (d => s);\n",
+            actual(i)
+        )
+    };
+    top(
+        "  signal s : bit;\n  attribute level : integer;\n  attribute level of s : signal is 7;\n",
+        &(0..n).map(line).collect::<String>(),
+    )
+}
+
+/// A chain of `n` design entities that hand on a generic with an error, each
+/// with a constant that reads it.
+fn design_unknown_levels(n: usize) -> String {
+    let unit = |i: usize| {
+        let name = if i == n { "top".to_owned() } else { format!("e{i}") };
+        let inner = match i.checked_sub(1) {
+            Some(j) => format!("  u : entity work.e{j} generic map (n);\n"),
+            None => String::new(),
+        };
+        format!(
+            "entity {name} is\n  generic (n : integer := nosuch{i});\nend entity;\n\
+             architecture rtl of {name} is\n  constant c : integer := n + 1;\nbegin\n{inner}\
+             end architecture;\n"
+        )
+    };
+    (0..=n).map(unit).collect()
+}
+
+/// A chain of `n` constants from one with an error or one that is not
+/// evaluated beside an error, each the generic of an instance too.
+fn design_unknown_chain(n: usize, error: bool) -> String {
+    let first = if error { "nosuch" } else { "s'level" };
+    let mut declarations = format!(
+        "  signal s : bit;\n  attribute level : integer;\n  attribute level of s : signal is 7;\n  \
+         signal wrong : bit_vector(nosuch'range);\n  constant c0 : integer := {first};\n"
+    );
+    let mut statements = String::new();
+    for i in 1..=n {
+        let before = i - 1;
+        declarations.push_str(&format!("  constant c{i} : integer := c{before} + 1;\n"));
+        statements.push_str(&format!(
+            "  u{i} : entity work.leaf generic map (c{i}) port map (d => s);\n"
+        ));
+    }
+    top(&declarations, &statements)
+}
+
+/// The reason of each unknown is found in work linear in the size of the
+/// design: for the instances of one design entity, for the levels of a
+/// hierarchy and for declarations that depend on one another, where an error
+/// is the reason and where none is (DS-12, DS-14).
+#[test]
+fn causes_are_found_in_linear_work() {
+    let n = if cfg!(debug_assertions) { 40 } else { 1_000 };
+    let linear = |what: &str, text: &dyn Fn(usize) -> String| {
+        assert_linear(what, n, |n| {
+            let (work, unknowns, _) = design_work_and_unknowns(&text(n));
+            assert!(unknowns >= n, "{what}: {unknowns} unknowns");
+            work
+        });
+    };
+    linear("generics with an error", &|n| design_unknown_generics(n, true));
+    linear("generics not evaluated", &|n| design_unknown_generics(n, false));
+    linear("levels without a generic", &design_unknown_levels);
+    linear("a chain with an error", &|n| design_unknown_chain(n, true));
+    linear("a chain not evaluated", &|n| design_unknown_chain(n, false));
 }
 
 /// Lowering a design is linear in its size in each direction it grows in

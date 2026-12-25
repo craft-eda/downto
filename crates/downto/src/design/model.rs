@@ -730,8 +730,9 @@ pub struct Object {
     /// The block that declares it, or that holds the process or subprogram
     /// that does.
     pub region: RegionId,
-    /// The package or package instance of the unit it is declared in, itself
-    /// declared in that block; none for an object declared in the block.
+    /// The package or package instance of the unit it is declared in, or the
+    /// body of one, itself declared in that block; none for an object declared
+    /// in the block.
     pub package: Option<DeclarationId>,
     pub span: SpanId,
 }

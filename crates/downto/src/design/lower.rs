@@ -65,6 +65,8 @@ pub enum Gap {
         at: Vec<(Arena, Loc)>,
         around: Option<Around>,
         stop: Stop,
+        /// What to say where no error is the reason, in place of the stop.
+        limit: Option<&'static str>,
     },
     /// A binding indication associates a port with this expression.
     Binding { arena: Arena, at: Loc },
@@ -423,6 +425,8 @@ struct Build<'a> {
     entity: Option<UnitSource>,
     sources: FastMap<UnitSource, Rc<Source>>,
     declared: FastMap<Container, DeclarationId>,
+    /// The entries of the bodies of package instances with objects.
+    bodies: FastMap<DeclKey, DeclarationId>,
     declarations: Vec<Declaration>,
     interned: FastMap<Type, TypeId>,
     types: Vec<Type>,
@@ -490,6 +494,7 @@ impl<'a> Build<'a> {
             entity: None,
             sources: FastMap::default(),
             declared: FastMap::default(),
+            bodies: FastMap::default(),
             declarations: Vec::new(),
             interned: FastMap::default(),
             types: Vec::new(),
@@ -1366,6 +1371,27 @@ impl<'a> Build<'a> {
             span,
         });
         self.declared.insert(c.clone(), id);
+        Ok(id)
+    }
+
+    /// The entry of the body of the package instance `k`, that of its
+    /// uninstantiated package being `body`. It is where the instance is.
+    fn instance_body(&mut self, k: &DeclKey, body: &Container) -> R<DeclarationId> {
+        if let Some(&id) = self.bodies.get(k) {
+            return Ok(id);
+        }
+        let (library, mut path) = self.path(k)?;
+        path.push(Segment::Body);
+        let uninstantiated = Some(self.container(body)?);
+        let span = self.span(k);
+        let id = DeclarationId(self.declarations.len() as u32);
+        self.declarations.push(Declaration {
+            library,
+            path,
+            uninstantiated,
+            span,
+        });
+        self.bodies.insert(k.clone(), id);
         Ok(id)
     }
 

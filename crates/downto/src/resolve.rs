@@ -85,6 +85,7 @@ pub use visible::{
     resolve_name_query, subtype_mark_query, text_name_query,
 };
 pub(crate) use visible::{component_of, container_of, name_chain};
+pub(crate) use walk::predefined_attribute;
 pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};
 
 use crate::base::Name;

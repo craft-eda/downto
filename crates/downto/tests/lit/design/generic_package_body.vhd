@@ -9,8 +9,8 @@
 -- CHECK-NEXT: type 3: std.standard.bit_vector array (type 0 range 8 downto 0) of type 1
 -- CHECK-NEXT: constant n of work.top(a).p : type 0 = 3 at
 -- CHECK-NEXT: constant spec of work.top(a).p : type 0 = 8 at
--- CHECK-NEXT: constant inner of work.top(a).p : type 0 = 4 at
--- CHECK-NEXT: signal hidden of work.top(a).p : type 2, unresolved at
+-- CHECK-NEXT: constant inner of work.top(a).p(body) : type 0 = 4 at
+-- CHECK-NEXT: signal hidden of work.top(a).p(body) : type 2, unresolved at
 -- CHECK-NEXT: signal s : type 3, unresolved at
 -- FILE: t.vhd
 package gp is

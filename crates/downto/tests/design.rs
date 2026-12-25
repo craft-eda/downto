@@ -1116,3 +1116,146 @@ end architecture;\n";
     let ExprKind::Unknown(x) = actual(1).kind else { panic!("{:?}", actual(1)) };
     assert_eq!(what(x).0, "the object s");
 }
+
+/// A declaration with a fault in it, as the text without the fault and the
+/// text with it.
+struct Fault {
+    right: &'static str,
+    wrong: &'static str,
+    /// The part of the declaration they stand for `@` in.
+    declaration: &'static str,
+}
+
+const fn fault(declaration: &'static str, right: &'static str, wrong: &'static str) -> Fault {
+    Fault { right, wrong, declaration }
+}
+
+/// Faults that stop evaluation as something it does not do stops it, or as
+/// an error does.
+const FAULTS: &[Fault] = &[
+    fault("signal z : bit_vector(@);", "v'range", "nosuch'range"),
+    fault("signal z : bit_vector(@);", "v'range", "x'range"),
+    fault("signal z : bit_vector(@);", "v'range", "v'nosuch"),
+    fault("signal z : bit_vector(@);", "v'length downto 0", "nosuch'length downto 0"),
+    fault("signal z : bit_vector(@);", "v'range(1)", "v'range(nosuch)"),
+    fault("signal z : bit_vector(@);", "natural range 0 to 3", "nosuch range 0 to 3"),
+    fault("signal z : bit_vector(@);", "3 downto 0", "3 0"),
+    fault("signal z : bit_vector(@);", "3 downto 0", "v downto 0"),
+    fault("signal z : integer range @;", "0 to 3", "0 3"),
+    fault("signal z : integer range @;", "0 to 3", "0 to"),
+    fault("signal z : integer range @;", "0 to 3", "nosuch'range"),
+    fault("signal z : integer range @;", "0 to 3", "0 to nosuch'high"),
+    fault("signal z : @;", "v'subtype", "nosuch'subtype"),
+    fault("signal z : @;", "v'element", "x'element"),
+    fault("signal z : @;", "integer", "nosuch"),
+    fault("constant z : integer := @;", "v'length", "nosuch'length"),
+    fault("constant z : integer := @;", "v'length", "x'length"),
+    fault("constant z : integer := @;", "v'left", "v'left(2)"),
+    fault("constant z : integer := @;", "integer'high", "nosuch'high"),
+    fault("constant z : integer := @;", "integer'pos(3)", "integer'pos(nosuch)"),
+    fault("constant z : bit_vector := @;", "(v'range => '0')", "(nosuch'range => '0')"),
+    fault("constant z : bit_vector := @;", "(0 to 3 => '0')", "(v to 3 => '0')"),
+    fault("constant z : bit_vector := @;", "\"0101\"", "nosuch(3 downto 0)"),
+    fault("function f return integer @; constant z : integer := f;", "is begin return 3; end", ""),
+    fault("function g return integer is begin return 3; end; function f return integer @; constant z : integer := g + f;", "is begin return 3; end", ""),
+    // Beside what is not evaluated for a reason of its own.
+    fault("signal w : bit_vector(@); attribute level of w : signal is 7; constant own1 : integer := w'level; signal z : bit_vector(w'range);", "3 downto 0", "nosuch'range"),
+    fault("constant w : integer := @; attribute level of w : constant is 7; constant own1 : integer := w'level; constant z : integer := w;", "3", "nosuch'length"),
+    fault("signal w : bit_vector(3 downto 0) := @; constant own1 : bit_vector := w; constant z : bit_vector := @;", "x\"3\"", "nosuch'path_name"),
+    fault("signal w : integer := @; constant own1 : integer := w; constant z : integer := @;", "3", "nosuch'length"),
+    fault("signal own1 : bit_vector(b8'level downto 0) := @; constant z : bit_vector := @;", "x\"3\"", "(nosuch'range => '0')"),
+    fault("constant w : bit_vector(b8'level downto 0) := (@ => '0'); constant own1 : integer := w'length; constant own2 : integer := own1; constant z : bit_vector := (@ => '0');", "7 downto 0", "nosuch'range"),
+    fault("package lp is constant own2 : integer := b8'level; constant z : integer := @; end package; constant own1 : integer := lp.own2;", "3", "nosuch'length"),
+    fault("function g return integer is variable a : integer := @; begin return a; end; signal w : integer := g; constant own1 : integer := w; constant z : integer := g;", "3", "nosuch'length"),
+    fault("function f return integer @; signal w : integer := f; constant own1 : integer := w; constant z : integer := f;", "is begin return 3; end", ""),
+    fault("alias l is x; constant own1 : integer := l; alias m is v(@); constant z : bit_vector(m'range) := \"00\";", "2 downto 1", "7 downto 6"),
+    fault("function f return integer is begin return @; end; constant z : integer := f;", "3", "nosuch"),
+    fault("function f return integer is begin return @; end; constant z : integer := f;", "v'length", "nosuch'length"),
+    fault("function f return integer is variable a : bit_vector(@); begin return a'length; end; constant z : integer := f;", "3 downto 0", "nosuch'range"),
+    fault("function f (a : integer) return integer is begin return a; end; constant z : integer := f(@);", "3", "nosuch"),
+    fault("function f (a : integer) return integer is begin return a; end; constant z : integer := f(@);", "v'length", "nosuch'length"),
+    fault("function f (a : integer := @) return integer is begin return a; end; constant z : integer := f;", "3", "nosuch'length"),
+    fault("constant w : bit_vector(3 downto 0) := \"0011\"; type t is array (1 to @) of bit; signal z : t;", "3", "w"),
+    fault("signal w : bit_vector(3 downto 0); type t is array (1 to @) of bit; signal z : t;", "3", "w"),
+    fault("type t is record a : bit_vector(@); end record; signal z : t;", "3 downto 0", "nosuch'range"),
+    fault("subtype t is bit_vector(@); signal z : t;", "3 downto 0", "nosuch'range"),
+    fault("signal w : bit_vector(@); signal z : bit_vector(w'range);", "3 downto 0", "nosuch'range"),
+    fault("signal w : bit_vector(@); signal z : w'subtype;", "3 downto 0", "x'range"),
+    fault("signal w : bit_vector(@); alias l : bit_vector is w; signal z : bit_vector(l'range);", "3 downto 0", "x'range"),
+    fault("signal w : bit_vector(3 downto 0); alias l : bit_vector(@) is w; signal z : bit_vector(l'range);", "3 downto 0", "x'range"),
+    fault("signal w : bit_vector(3 downto 0); alias l is w(@); signal z : bit_vector(l'range);", "2 downto 1", "7 downto 1"),
+    fault("constant w : bit_vector(3 downto 0) := \"0011\"; alias l is w(@); constant z : bit_vector := l;", "2 downto 1", "7 downto 1"),
+    fault("alias t is @; signal z : t;", "integer", "nosuch"),
+    fault("constant z : integer := << constant .top.@ : integer >>;", "k6", "k7"),
+    fault("constant z : bit_vector := << constant .top.@ : bit_vector >>;", "k8", "k6"),
+    fault("alias l is << constant .top.@ : integer >>; constant z : integer := l;", "k6", "k7"),
+    fault("alias l is << signal .top.@ : bit_vector >>; signal z : bit_vector(l'range);", "v", "u"),
+    fault("signal z : bit_vector(<< signal .top.@ : bit_vector >>'range);", "v", "u"),
+    fault("package lp is constant z : integer := << constant .top.@ : integer >>; end package;", "k6", "k7"),
+    fault("package lp is constant w : integer := @; end package; constant z : integer := lp.w;", "3", "nosuch'length"),
+    fault("package lp is constant w : integer := v'length; end package; constant z : integer := lp.@;", "w", "nosuch"),
+    fault("type t is (a, b); constant z : integer := t'pos(@);", "a", "c"),
+    fault("type t is range 0 to @; signal z : t;", "3", "nosuch'length"),
+    fault("type t is range 0 to @; signal z : t;", "3", "x"),
+];
+
+/// The facts a design with these declarations does not know: what each is,
+/// with the reason and the diagnostic.
+fn unknown_facts(declarations: &str) -> (Vec<(String, Reason, String)>, Vec<String>) {
+    let text = format!(
+        "package pack is
+  constant b8 : bit_vector(7 downto 0) := x\"5a\";
+  attribute level : integer;
+  attribute level of b8 : constant is 7;
+end package;
+use work.pack.all;
+entity top is
+end entity;
+architecture a of top is
+  constant k6 : integer := 6;
+  constant k8 : bit_vector(3 downto 0) := x\"5\";
+  signal v : bit_vector(3 downto 0);
+  signal x : integer;
+  constant own : integer := b8'level;
+  {declarations}
+begin
+end architecture;
+"
+    );
+    let s = session(&[("t.vhd", "work", &text)]);
+    let report = s.design(&ElabRequest::new("work", "top")).unwrap();
+    let mut out = Vec::new();
+    for u in &report.design.units {
+        for (x, e) in u.unit.unknowns.iter().zip(&u.explanations) {
+            out.push((x.what.clone(), e.reason, e.message.clone()));
+        }
+    }
+    let errors = report.diagnostics.iter().filter(|(_, d)| d.severity == Severity::Error);
+    (out, errors.map(|(_, d)| format!("{} {}", d.code, d.message)).collect())
+}
+
+/// What a fault leaves unknown cites its error, and what is unknown without
+/// the fault as well does not (DS-12).
+#[test]
+fn faults_are_cited_where_they_are_the_cause() {
+    let mut problems = Vec::new();
+    for f in FAULTS {
+        let of = |t: &str| unknown_facts(&f.declaration.replace('@', t));
+        let ((before, right), (after, wrong)) = (of(f.right), of(f.wrong));
+        let name = f.declaration.replace('@', f.wrong);
+        if !right.is_empty() || wrong.is_empty() {
+            problems.push(format!("{name}: errors {right:?}, {wrong:?}"));
+        }
+        for (what, reason, message) in &after {
+            let expected = if what.contains("constant own") || what.contains("signal own") { Reason::Unsupported } else { Reason::Error };
+            if *reason != expected {
+                problems.push(format!("{name}: {what}: {message} {wrong:?}"));
+            }
+        }
+        let own = before.iter().filter(|b| b.0.contains(" own")).count();
+        if after.len() == own {
+            problems.push(format!("{name}: nothing unknown, {wrong:?}"));
+        }
+    }
+    assert!(problems.is_empty(), "{} problems\n{}", problems.len(), problems.join("\n"));
+}
