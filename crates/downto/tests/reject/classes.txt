@@ -63,6 +63,7 @@ generic-package-misuse        types  an illegal instantiation or use of a generi
 
 missing-choice                eval   case choices that do not cover the expression subtype
 duplicate-choice              eval   case choices that overlap
+foreign-choice                eval   a case choice whose value is not one of those the expression can have, or of another length
 non-static-choice             eval   a case choice that is not locally static
 non-static-required           eval   an expression that must be static but is not
 static-range-violation        eval   a static value outside its subtype, independent of any instance's generics

@@ -74,6 +74,7 @@ fn all_facts() -> Vec<Fact> {
             for (i, f) in downto_stdlib::std_2008()
                 .iter()
                 .chain(downto_stdlib::ieee_2008())
+                .chain(downto_stdlib::ieee_contexts_2008())
                 .enumerate()
             {
                 s.set_file(SourceId(i as u32), f.path, f.library, f.text);

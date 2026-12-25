@@ -70,6 +70,7 @@ fn eval_diagnostics(db: &dyn Db, project: Project, unit: UnitSource) -> Vec<Diag
         let values = arena_values(db, project, arena);
         let mut issues = values.issues.clone();
         issues.extend(eval::instance_issues(db, project, arena));
+        issues.extend(eval::statement_issues(db, project, arena).iter().cloned());
         issues.extend(obligations(db, project, arena, &values, &mut metrics));
         if issues.is_empty() {
             continue;

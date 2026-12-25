@@ -101,19 +101,7 @@ pub mod code {
     pub const DEPTH: &str = "DT0434";
     /// The hierarchy has more instances than the limit.
     pub const INSTANCES: &str = "DT0435";
-    /// A value of the subtype or type of the expression of a case generate
-    /// statement that no choice gives, or the value of the expression when
-    /// no choice gives it (LRM 11.8).
-    pub const CHOICE_MISSING: &str = "DT0438";
-    /// A value that more than one choice of a case generate statement
-    /// gives (LRM 11.8).
-    pub const CHOICE_TWICE: &str = "DT0439";
-    /// A choice of a case generate statement whose value is not of the
-    /// subtype or type the choices must cover (LRM 11.8).
-    pub const CHOICE_OUTSIDE: &str = "DT0440";
-    /// Choices of a case generate statement over arrays of characters of
-    /// different lengths, or an expression of another length (LRM 11.8).
-    pub const CHOICE_LENGTH: &str = "DT0441";
+    pub use crate::eval::choices::code::CHOICE_MISSING;
     /// A local of a component without a formal of the same simple name in
     /// the entity of the binding, which has formals of that kind (LRM
     /// 7.3.3).

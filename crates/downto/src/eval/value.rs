@@ -51,6 +51,13 @@ impl Dir {
             Dir::Downto => "downto",
         }
     }
+
+    pub fn reversed(self) -> Self {
+        match self {
+            Dir::To => Dir::Downto,
+            Dir::Downto => Dir::To,
+        }
+    }
 }
 
 /// A discrete range of position numbers: the index range of one dimension

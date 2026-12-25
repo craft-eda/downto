@@ -4,8 +4,10 @@
 //! parse or analyse.
 //! [`std_2008`] returns the project-authored STD packages and [`ieee_2008`]
 //! the IEEE packages vendored unmodified under the Apache License 2.0 in
-//! `vendor/ieee`. Both are embedded at build time. [`load_ieee_2008`] reads
-//! the same IEEE files from a directory supplied by the host instead.
+//! `vendor/ieee`. [`ieee_contexts_2008`] returns the project-authored context
+//! declarations of library IEEE. All are embedded at build time.
+//! [`load_ieee_2008`] reads the vendored IEEE files from a directory supplied
+//! by the host instead.
 //! [`content_hash`] gives later stages a stable source identity.
 //!
 //! Each embedded file also carries a manifest, [`StdSource::units`]: the
@@ -78,6 +80,14 @@ const fn instance(name: &'static str) -> DesignUnit {
     }
 }
 
+const fn context(name: &'static str) -> DesignUnit {
+    DesignUnit {
+        kind: UnitKind::Context,
+        name,
+        entity: None,
+    }
+}
+
 /// One standard library design file read from the host's directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedSource {
@@ -112,6 +122,31 @@ static STD_2008: [StdSource; 3] = [
 /// STD.STANDARD, STD.TEXTIO and STD.ENV for VHDL-2008, in analysis order.
 pub fn std_2008() -> &'static [StdSource] {
     &STD_2008
+}
+
+macro_rules! context_source {
+    ($name:literal) => {
+        StdSource {
+            library: "ieee",
+            name: $name,
+            path: concat!("ieee/2008/", $name, ".vhd"),
+            text: include_str!(concat!("../ieee/2008/", $name, ".vhd")),
+            units: &[context($name)],
+        }
+    };
+}
+
+static CONTEXTS_2008: [StdSource; 2] = [
+    context_source!("ieee_bit_context"),
+    context_source!("ieee_std_context"),
+];
+
+/// The standard context declarations IEEE.IEEE_BIT_CONTEXT and
+/// IEEE.IEEE_STD_CONTEXT (LRM 16.9), written by the project because the
+/// upstream of [`ieee_2008`] publishes none. They name packages of
+/// [`ieee_2008`], so they follow them in analysis order.
+pub fn ieee_contexts_2008() -> &'static [StdSource] {
+    &CONTEXTS_2008
 }
 
 macro_rules! ieee_files {
@@ -255,6 +290,15 @@ mod tests {
             content_hash(std_2008()[1].text),
             content_hash(std_2008()[2].text)
         );
+    }
+
+    #[test]
+    fn contexts_are_units_of_library_ieee() {
+        for s in ieee_contexts_2008() {
+            assert_eq!(s.library, "ieee");
+            assert!(s.path.ends_with(&format!("{}.vhd", s.name)));
+            assert_eq!(s.units, [context(s.name)]);
+        }
     }
 
     #[test]

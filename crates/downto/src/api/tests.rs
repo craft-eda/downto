@@ -145,7 +145,7 @@ end package body;
 fn bundled_manifests_match_the_parsed_units() {
     let s = Session::default();
     let db = &s.db;
-    assert_eq!(s.bundled.len(), 25);
+    assert_eq!(s.bundled.len(), 27);
     for &file in &s.bundled {
         let path = file.path(db);
         let manifest = file.manifest(db).unwrap();

@@ -68,8 +68,8 @@
 8.1	covered	-	lit/types/statements/diag_signal_name_not_static.vhd lit/types/diag_dereference_of_non_access.vhd	-
 8.2	covered	-	reject/undeclared-name/counter_next.vhd reject/undeclared-name/signal_type.vhd	-
 8.3	covered	-	lit/bind/name_diag_suffix_not_in_package.vhd lit/bind/name_expanded_package_alias.vhd reject/missing-selected-item/package_constant_pkg.vhd	-
-8.4	partial	#250	lit/eval/diag_index.vhd reject/bad-indexing/three_indices.vhd	a static index out of range in a statement is unreported
-8.5	partial	#243 #250	lit/eval/diag_index.vhd reject/bad-indexing/slice_of_record.vhd	a static slice out of range in a statement is unreported; attributes of slices have no value
+8.4	partial	#250	lit/eval/diag_index_in_statements.vhd lit/eval/diag_index.vhd reject/bad-indexing/three_indices.vhd	an index out of range in a statement is unreported where a generic decides it
+8.5	partial	#243 #250	lit/eval/diag_index_in_statements.vhd lit/eval/diag_slice_direction_without_bounds.vhd reject/bad-indexing/slice_of_record.vhd	a slice out of range in a statement is unreported where a generic decides it, and one against its prefix where no declaration writes the direction; attributes of slices have no value
 8.6	partial	#245	lit/exprs/attributes/signature_selects_prefix.vhd lit/exprs/attributes/diag_user_attribute_of_element.vhd	a range as the parameter of an attribute is accepted
 8.7	covered	-	lit/elab/external_absolute_paths.vhd lit/elab/diag_external_object.vhd lit/elab/diag_external_region.vhd	-
 9.1	covered	-	lit/tree/expr_shift_not_associative.vhd lit/bind/rule_value_positions_need_values.vhd	-
@@ -87,14 +87,14 @@
 10.2	partial	#253 #260	lit/types/statements/diag_wait_not_allowed.vhd lit/elab/sensitivity_of_index_expressions.vhd	a negative timeout is unreported; some attribute prefixes add nothing to the sensitivity
 10.3	covered	-	lit/eval/diag_calls.vhd lit/tree/seq_assertion_report_severity.vhd	-
 10.4	covered	-	lit/eval/quiet_severities.vhd lit/tree/seq_report_statement.vhd	-
-10.5	partial	#248 #250 #253	lit/types/statements/stmt_assignment_targets.vhd lit/types/statements/diag_driver_outside_process.vhd lit/types/statements/diag_null_waveform_unguarded.vhd	see 10.5.2 and 10.5.4
-10.5.2	partial	#250 #253	lit/types/statements/diag_driver_outside_process.vhd lit/types/statements/stmt_force_modes.vhd	static delays, lengths and values out of range are unreported
+10.5	partial	#250 #253	lit/types/statements/stmt_assignment_targets.vhd lit/types/statements/diag_driver_outside_process.vhd lit/types/statements/diag_null_waveform_unguarded.vhd	see 10.5.2
+10.5.2	partial	#250 #253	lit/eval/diag_assignment_in_statements.vhd lit/types/statements/diag_driver_outside_process.vhd lit/types/statements/stmt_force_modes.vhd	static delays are unchecked; lengths and values out of range are unreported where a generic decides them
 10.5.3	covered	-	lit/hir/body_conditional_assignments.vhd	-
-10.5.4	gap	#248	reject/duplicate-choice/selected_dup.vhd	choices are neither complete nor distinct by any check
-10.6	partial	#248 #250	lit/types/statements/diag_variable_assignment_to_signal.vhd lit/types/statements/diag_variable_assignment_of_protected.vhd	choices of the selected form and static values out of range are unreported
+10.5.4	covered	-	lit/eval/diag_selected_choices.vhd reject/duplicate-choice/selected_dup.vhd	-
+10.6	partial	#250	lit/eval/diag_assignment_in_statements.vhd lit/eval/diag_selected_choices.vhd lit/types/statements/diag_variable_assignment_to_signal.vhd lit/types/statements/diag_variable_assignment_of_protected.vhd	lengths and values out of range are unreported where a generic decides them
 10.7	covered	-	lit/types/statements/stmt_procedure_actuals.vhd lit/types/statements/diag_actual_of_wrong_class.vhd	-
 10.8	covered	-	lit/hir/body_if.vhd reject/type-mismatch/integer_condition.vhd	-
-10.9	gap	#248 #259	lit/types/statements/diag_case_selector_type.vhd reject/duplicate-choice/fsm_twice.vhd	missing, repeated and foreign choices and a range of array values are accepted
+10.9	partial	#259	lit/eval/diag_case_choices.vhd lit/eval/diag_case_array_choices.vhd lit/eval/diag_matching_case_choices.vhd lit/types/statements/diag_case_selector_type.vhd reject/duplicate-choice/fsm_twice.vhd	a range of array values is accepted as a choice
 10.10	covered	-	lit/types/object_loop_parameter_typed_by_range.vhd reject/out-of-scope/loop_parameter.vhd	-
 10.11	covered	-	lit/bind/rule_exit_and_next_need_an_enclosing_loop.vhd reject/loop-label-misuse/next_if_label.vhd	-
 10.12	covered	-	lit/bind/rule_exit_names_a_loop_that_does_not_enclose_it.vhd reject/loop-label-misuse/exit_outside_loop.vhd	-
@@ -105,7 +105,7 @@
 11.3	partial	#155 #253	lit/types/statements/diag_sensitivity_not_signal.vhd lit/elab/sensitivity_of_subprogram_signal_parameters.vhd	the set of all leaves out signals read by subprograms declared outside the process
 11.4	covered	-	lit/hir/body_concurrent_assertions_and_calls.vhd lit/types/concurrent/diag_passive.vhd	-
 11.5	partial	#251	lit/tree/conc_assertion.vhd lit/tree/conc_vhdl_assert_not_psl.vhd lit/tree/conc_psl_assert_directive.vhd	PSL directives are rejected although legal
-11.6	partial	#248	lit/types/concurrent/diag_guard.vhd lit/types/concurrent/diag_guarded_target.vhd lit/types/concurrent/diag_concurrent_null.vhd	choices of the selected form are unchecked
+11.6	covered	-	lit/types/concurrent/diag_guard.vhd lit/types/concurrent/diag_guarded_target.vhd lit/types/concurrent/diag_concurrent_null.vhd lit/eval/diag_selected_choices.vhd	-
 11.7	covered	-	lit/types/concurrent/instance_maps.vhd lit/elab/hierarchy.vhd lit/bind/cfg_missing_component_with_map.vhd	-
 11.8	covered	-	lit/elab/generate_for.vhd lit/elab/generate_case.vhd lit/elab/diag_case_choices.vhd	-
 12.1	covered	-	lit/bind/scope_secondary_declarative_part_sees_primary_declarations.vhd lit/bind/scope_diag_duplicate_signal.vhd	-
@@ -148,7 +148,7 @@
 16.6	covered	-	lit/eval/intrinsic_math_real.vhd lit/eval/intrinsic_math_real_definition.vhd	-
 16.7	covered	-	lit/eval/intrinsic_logic.vhd lit/units/ieee_std_logic_1164_resolves_to_the_bundled_package.vhd	-
 16.8	covered	-	lit/eval/intrinsic_numeric.vhd	-
-16.9	gap	#249	-	the context declarations of library IEEE are missing
+16.9	covered	-	lit/units/ieee_contexts_are_bundled.vhd lit/bind/use_ieee_std_context.vhd lit/elab/ieee_contexts.vhd	-
 16.10	covered	-	lit/eval/fixed_pkg.vhd lit/eval/diag_fixed_float_reports.vhd	-
 16.11	covered	-	lit/eval/float_pkg.vhd lit/eval/diag_fixed_float_reports.vhd	-
 17.1	out-of-scope	-	-	foreign interface

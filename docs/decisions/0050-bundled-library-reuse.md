@@ -21,7 +21,7 @@ Consequences:
 - Instructions retired, release build, `xtask bench-child`, before → after: corpus `bind` 11,371 M → 8,994 M (−20.9 %), `types` 19,518 M → 17,129 M (−12.2 %), `eval` 22,178 M → 19,662 M (−11.3 %), `elab` 36,177 M → 33,486 M (−7.4 %); bundled sources `hir` 1,020 M → 894 M (−12.4 %). Lexing runs at about 63 instructions per byte instead of 88, and the `parse` entry point at about 391 instead of 467.
 - `downto eval` of a small design that uses NUMERIC_STD retires about 155 M instructions instead of 184 M, and `downto units` of a design without libraries about 37 M instead of 51 M.
 - Every dump, diagnostic and exit status is unchanged on every lit fixture, corpus design, corpus top, reject case and twin, and the bundled sources, for every analysing action in both modes and with and without intrinsics.
-- A process keeps the lowering of the bundled units it reached until it ends, at most that of the 25 bundled files.
+- A process keeps the lowering of the bundled units it reached until it ends, at most that of the 27 bundled files.
 - Resolution, typing and evaluation of bundled units remain per session. The first call into a bundled package body parses that body's whole file, once per process. Dropping a session still costs about a tenth of a cold corpus run; hosts that create many sessions pay it.
 
 This record refines 0011 and 0017 and supersedes no decision.
