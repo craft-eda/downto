@@ -1,5 +1,5 @@
 //! The design stage: the elaborated design handed to a consumer as typed,
-//! versioned data (DS-1 to DS-14, decision 0059).
+//! versioned data (DS-1 to DS-14, decisions 0059 and 0062).
 //!
 //! [`Session::design`](crate::api::Session::design) returns a
 //! [`DesignReport`], whose [`Design`] is the data described in the `model`
@@ -187,6 +187,7 @@ fn units<'a>(
     first.given = Some(places.causes.enter_blocks(FastMap::default(), blocks));
     let mut stack = vec![first];
     while let Some(top) = stack.last() {
+        db.note_steps("design walk", 1);
         if let Some(&kid) = top.lowered.kids.get(top.children.len()) {
             let node = root.nodes[top.node].kids.get(kid as usize).copied();
             let Some(node) = node.flatten() else {

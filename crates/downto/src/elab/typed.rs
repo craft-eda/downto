@@ -56,13 +56,15 @@ impl Typed {
     }
 }
 
-/// What the generic types of a header denote (LRM 6.5.3).
+/// What the generic types of a header denote (LRM 6.5.3), and the generic
+/// subprograms of its generic packages.
 #[derive(Debug)]
 pub struct TypeScope {
     /// Of the rest, so that the headers of a deep hierarchy are hashed at
     /// the cost of their own generics.
     hash: u64,
     actuals: Vec<(DeclKey, TypeActual)>,
+    subprograms: Vec<(DeclKey, SubActual)>,
     /// For a block statement, the scope around it, whose generic types are
     /// visible in the block.
     around: Option<Arc<TypeScope>>,
@@ -79,7 +81,11 @@ pub struct TypeActual {
 
 impl PartialEq for TypeScope {
     fn eq(&self, o: &Self) -> bool {
-        if self.hash != o.hash || self.actuals.len() != o.actuals.len() || self.around != o.around {
+        if self.hash != o.hash
+            || self.actuals.len() != o.actuals.len()
+            || self.subprograms != o.subprograms
+            || self.around != o.around
+        {
             return false;
         }
         // The actuals of one map share their scope, which is compared once.
@@ -110,20 +116,19 @@ impl Hash for TypeScope {
 }
 
 impl TypeScope {
-    /// The scope of a header with `actuals` within `around`: that itself
-    /// when the header has no generic types.
-    pub fn new(
-        actuals: Vec<(DeclKey, TypeActual)>,
-        around: Option<&Arc<TypeScope>>,
-    ) -> Option<Arc<Self>> {
-        if actuals.is_empty() {
+    /// The scope of a header with `names` within `around`: that itself when
+    /// the header has no such generics.
+    pub(super) fn new(names: Names, around: Option<&Arc<TypeScope>>) -> Option<Arc<Self>> {
+        let Names { types, subprograms } = names;
+        if types.is_empty() && subprograms.is_empty() {
             return around.cloned();
         }
         let mut h = std::hash::DefaultHasher::new();
-        (&actuals, around).hash(&mut h);
+        (&types, &subprograms, around).hash(&mut h);
         Some(Arc::new(Self {
             hash: h.finish(),
-            actuals,
+            actuals: types,
+            subprograms,
             around: around.cloned(),
         }))
     }
@@ -137,6 +142,32 @@ impl TypeScope {
             }
             scope = scope.around.as_deref()?;
         }
+    }
+
+    /// What the generic subprogram `k` of a generic package denotes.
+    pub fn subprogram(&self, k: &DeclKey) -> Option<&SubActual> {
+        let mut scope = self;
+        loop {
+            if let Some((_, a)) = scope.subprograms.iter().find(|(x, _)| x == k) {
+                return Some(a);
+            }
+            scope = scope.around.as_deref()?;
+        }
+    }
+}
+
+/// What generics that have no value denote, by generic.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Names {
+    pub(super) types: Vec<(DeclKey, TypeActual)>,
+    /// Those of generic packages alone: the header lists its own.
+    pub(super) subprograms: Vec<(DeclKey, SubActual)>,
+}
+
+impl Names {
+    pub(super) fn extend(&mut self, more: Self) {
+        self.types.extend(more.types);
+        self.subprograms.extend(more.subprograms);
     }
 }
 
@@ -167,22 +198,24 @@ pub(super) fn type_actual(db: &dyn Db, s: Subtype, scope: Option<&Arc<TypeScope>
     }
 }
 
-/// What the generic types of the package that the generic package `formal`
-/// denotes are, as they are seen through `formal`, those of the generic
-/// packages of that package included. The actual is the package `site`,
-/// named where `scope` is visible (LRM 6.5.5, 14.3.3.5).
-pub(super) fn package_types(
+/// What the generic types and subprograms of the package that the generic
+/// package `formal` denotes are, as they are seen through `formal`, those of
+/// the generic packages of that package included. The actual is the package
+/// `site`, named where `scope` and the generic subprograms `subs` are
+/// visible (LRM 6.5.5, 14.3.3.5).
+pub(super) fn package_names(
     db: &dyn Db,
     project: Project,
     formal: &DeclKey,
     site: &Container,
     scope: Option<&Arc<TypeScope>>,
-) -> Vec<(DeclKey, TypeActual)> {
+    subs: &FastMap<DeclKey, SubActual>,
+) -> Names {
     let through = |c: &Container, types: &ty::InstanceTypes| {
         let shape = ty::shape(db, project, c, types.of.as_ref()?)?;
         Some(Arc::new(Instance::new(c.clone(), shape.inst.depth)))
     };
-    let mut out = Vec::new();
+    let mut out = Names::default();
     // Nesting ends with that of the declarations.
     let mut todo = vec![(Container::Decl(formal.clone()), site.clone())];
     while let Some((formal, site)) = todo.pop() {
@@ -198,12 +231,18 @@ pub(super) fn package_types(
             };
             match (&f.kind, given.actual(&f.key)) {
                 (DeclKind::InterfaceType, Some(ty::Actual::Type(t))) => {
-                    out.push((seen(&inst), type_actual(db, (**t).clone(), scope)));
+                    let a = type_actual(db, (**t).clone(), scope);
+                    out.types.push((seen(&inst), a));
                 }
                 // The site is a generic package itself.
                 (DeclKind::InterfaceType, _) => {
                     let a = scope.and_then(|s| s.get(&seen(&from)));
-                    out.extend(a.map(|a| (seen(&inst), a.clone())));
+                    out.types.extend(a.map(|a| (seen(&inst), a.clone())));
+                }
+                (DeclKind::InterfaceSubprogram { .. }, _) => {
+                    let o = Overload::Decl(seen(&from));
+                    let s = denoted(db, project, &o, scope, subs);
+                    out.subprograms.extend(s.map(|s| (seen(&inst), s)));
                 }
                 (DeclKind::InterfacePackage { .. }, a) => {
                     let site = match a {
@@ -320,8 +359,9 @@ impl Scope<'_> {
 }
 
 /// The subprogram `o` denotes where the generic types and subprograms of
-/// `types` and `subs` are visible: through aliases and generic subprograms.
-/// None where a generic subprogram denotes none that is known.
+/// `types` and `subs` are visible: through aliases and generic subprograms,
+/// those of package instances included. None where a generic subprogram
+/// denotes none that is known.
 pub(super) fn denoted(
     db: &dyn Db,
     project: Project,
@@ -330,25 +370,48 @@ pub(super) fn denoted(
     subs: &FastMap<DeclKey, SubActual>,
 ) -> Option<SubActual> {
     let mut o = o.clone();
-    // An alias stands after what it names, so the chain ends.
-    while let Overload::Decl(k) = &o
-        && let DeclTy::Alias(AliasTy::Subprogram { target, .. }) = ty::decl_type(db, project, k)
-    {
-        o = target;
-    }
-    match o {
-        Overload::Decl(k) => match ty::decl_kind(db, &k) {
-            Some(DeclKind::InterfaceSubprogram { .. }) => subs.get(&k).cloned(),
-            _ => Some(SubActual::Declared(k)),
-        },
-        Overload::Implicit(t, i) => {
-            let ops = ty::implicit_ops(db, project, &t);
-            let op = ops.get(i as usize)?;
-            Some(SubActual::Predefined {
-                of: base(&t, types),
-                name: op.name.clone(),
-                params: op.params.len() as u32,
-            })
+    let mut met = crate::base::FastSet::default();
+    loop {
+        let k = match o {
+            Overload::Decl(k) => k,
+            Overload::Implicit(t, i) => {
+                let ops = ty::implicit_ops(db, project, &t);
+                let op = ops.get(i as usize)?;
+                return Some(SubActual::Predefined {
+                    of: base(&t, types),
+                    name: op.name.clone(),
+                    params: op.params.len() as u32,
+                });
+            }
+        };
+        // An alias stands after what it names.
+        if let DeclTy::Alias(AliasTy::Subprogram { target, .. }) = ty::decl_type(db, project, &k) {
+            o = target;
+            continue;
+        }
+        if !matches!(
+            ty::decl_kind(db, &k),
+            Some(DeclKind::InterfaceSubprogram { .. })
+        ) {
+            return Some(SubActual::Declared(k));
+        }
+        let known = subs.get(&k);
+        if let Some(s) = known.or_else(|| types?.subprogram(&k)) {
+            return Some(s.clone());
+        }
+        // A generic of a package instance: what typing chose where that is
+        // declared, which is before what names it unless the declarations
+        // have an error.
+        let site = &k.instance.as_ref()?.container;
+        if !met.insert(k.clone()) {
+            return None;
+        }
+        let info = crate::eval::instance_info_query(db, project, site.clone());
+        let generic = k.uninstantiated();
+        let (_, next) = info.subprograms.iter().find(|(f, _)| *f == generic)?;
+        o = next.clone();
+        if let Container::Decl(site) = site {
+            ty::seen_overload(db, project, site, &mut o);
         }
     }
 }

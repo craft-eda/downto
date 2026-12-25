@@ -363,3 +363,13 @@ DS-12	a_table_is_null_while_its_part_is_pending
 DS-12	errors_explain_the_unknowns_of_rejected_designs
 DS-13	files_are_listed_by_path
 DS-4	a_generic_package_has_its_actual_in_the_design
+DS-2	instances_share_the_units_of_a_tree
+DS-5	lit::design
+DS-6	lit::design
+DS-7	lit::design
+DS-5	corpus_tops_have_designs
+DS-6	corpus_tops_have_designs
+DS-7	corpus_tops_have_designs
+DS-13	an_edit_lowers_the_units_of_its_entity_alone
+DS-14	designs_are_lowered_in_linear_work
+DS-14	deep_and_wide_designs_are_lowered_on_a_small_stack

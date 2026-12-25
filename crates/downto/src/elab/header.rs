@@ -38,7 +38,7 @@
 //! never diagnosed.
 use super::block::{Generic, mode_word};
 use super::show::Show;
-use super::typed::{Scope, SubActual, TypeActual, TypeScope};
+use super::typed::{Names, Scope, SubActual, TypeActual, TypeScope};
 use super::{ElabIssue, code};
 use crate::db::{Db, Project};
 use crate::eval::{Const, DeclVal, Ev, PackageActual, Severity, Stop, Sub, Why, fill};
@@ -93,6 +93,9 @@ pub(super) struct Local {
     /// Where the local is declared: its subtype indication.
     pub arena: Arena,
     pub at: ExprId,
+    /// For a package that a binding indication names: what its generics
+    /// denote as they are seen through the generic package it is for.
+    pub names: Option<Names>,
 }
 
 /// The locals of a component instance (LRM 11.7.2).
@@ -409,7 +412,7 @@ pub(super) struct Elaborated {
     pub generics: Vec<(DeclKey, Generic)>,
     pub ports: Vec<(DeclKey, R<Sub>)>,
     /// What the generic types denote, as typing names it.
-    pub types: Vec<(DeclKey, TypeActual)>,
+    pub types: Names,
     /// The subtype of each port of the root that leaves an index range open
     /// (LRM 5.3.2.2), which `ports` does not have.
     pub open: Vec<(DeclKey, Sub)>,
@@ -479,7 +482,7 @@ pub(super) fn elaborate(
     let bound = matches!(actuals, Actuals::Bound { .. });
     let show = Show::new(db, project);
     let mut out_generics = Vec::with_capacity(generics.len());
-    let mut out_types = Vec::new();
+    let mut out_types = Names::default();
     for (i, ((d, k), slot)) in generics.iter().zip(&gslots).enumerate() {
         // Each generic has a place of its own in the order of elaboration
         // (LRM 14.3.2), as each port after them.
@@ -531,7 +534,7 @@ pub(super) fn elaborate(
                 Some((sub, res, ty)) => {
                     ev.bind_instance(k.clone(), DeclVal::Subtype(Ok(sub.clone())));
                     out_generics.push((k.clone(), Generic::Type { sub, res }));
-                    out_types.extend(ty.map(|t| (k.clone(), t)));
+                    out_types.types.extend(ty.map(|t| (k.clone(), t)));
                 }
                 None => out_generics.push((k.clone(), Generic::Other)),
             }
@@ -1024,7 +1027,7 @@ fn signal_actual(
 
 /// The package the actual of a generic package names: that of the map,
 /// where the map is, or that of the local generic package of a component;
-/// and what its generic types denote as they are seen through the generic
+/// and what its generic types and subprograms denote as they are seen through the generic
 /// package `k`.
 fn package_actual(
     db: &dyn Db,
@@ -1032,15 +1035,15 @@ fn package_actual(
     k: &DeclKey,
     slot: &Slot,
     actuals: &mut Actuals<'_, '_>,
-) -> Option<(PackageActual, Vec<(DeclKey, TypeActual)>)> {
-    let types = |site: &Container, scope: Option<&Arc<TypeScope>>| {
-        super::typed::package_types(db, project, k, site, scope)
+) -> Option<(PackageActual, Names)> {
+    let names = |site: &Container, scope: Option<&Arc<TypeScope>>, subs: &_| {
+        super::typed::package_names(db, project, k, site, scope, subs)
     };
     match (slot, actuals) {
         (Slot::Whole(x), Actuals::Map { ev, res, scope, .. }) => match res.get(x)? {
             Res::Def(def) => {
                 let c = crate::resolve::container_of(db, project, def)?;
-                Some((ev.package_actual(&c), types(&c, scope.types)))
+                Some((ev.package_actual(&c), names(&c, scope.types, scope.subs)))
             }
             _ => None,
         },
@@ -1048,8 +1051,13 @@ fn package_actual(
             let local = locals.generics.get(*i)?;
             match &local.generic {
                 Some(Generic::Package(p)) => {
+                    if let Some(n) = &local.names {
+                        return Some((p.clone(), n.clone()));
+                    }
                     let site = Container::Decl(local.key.clone());
-                    Some((p.clone(), types(&site, locals.types.as_ref())))
+                    // The scope of the component names those of its packages.
+                    let none = FastMap::default();
+                    Some((p.clone(), names(&site, locals.types.as_ref(), &none)))
                 }
                 _ => None,
             }
@@ -1060,13 +1068,13 @@ fn package_actual(
 
 /// The subprogram the generic subprogram `k` denotes by its default
 /// subprogram name (LRM 6.5.4), read where it is declared: after the
-/// generics `before`, whose types denote `types`.
+/// generics `before`, where generics denote `names`.
 fn default_subprogram(
     db: &dyn Db,
     project: Project,
     k: &DeclKey,
     before: &[(DeclKey, Generic)],
-    types: &[(DeclKey, TypeActual)],
+    names: &Names,
 ) -> Option<SubActual> {
     let typed = crate::infer::infer_arena(db, project, k.arena);
     let (_, o) = typed.default_subprograms.iter().find(|(d, _)| d == k)?;
@@ -1077,7 +1085,7 @@ fn default_subprogram(
             _ => None,
         })
         .collect();
-    let types = TypeScope::new(types.to_vec(), None);
+    let types = TypeScope::new(names.clone(), None);
     super::typed::denoted(db, project, o, types.as_ref(), &subs)
 }
 

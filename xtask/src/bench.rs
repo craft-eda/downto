@@ -24,7 +24,7 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 /// What a stage does with one input set; it returns the number of
-/// diagnostics, which is 0 on both sets, so that a stage that silently does
+/// diagnostics, which is 0 on both sets but for the design stage, so that a stage that silently does
 /// no work is visible.
 #[derive(Clone, Copy)]
 enum Work {
@@ -82,6 +82,21 @@ const STAGES: &[Stage] = &[
                 req.generics = top.generics.clone();
                 req.arch_default = ArchDefault::LastInFileOrder;
                 n += s.elab(&req).map_or(1, |r| r.diagnostics.len());
+            }
+            n
+        }),
+    },
+    // The same tops; the diagnostics are the warnings about what a design
+    // lacks.
+    Stage {
+        name: "design",
+        work: Work::Project(|s, tops| {
+            let mut n = s.eval(false).exprs.types.diagnostics.len();
+            for top in tops {
+                let mut req = ElabRequest::new(&top.library, &top.unit);
+                req.generics = top.generics.clone();
+                req.arch_default = ArchDefault::LastInFileOrder;
+                n += s.design(&req).map_or(1, |r| r.diagnostics.len());
             }
             n
         }),

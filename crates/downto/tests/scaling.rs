@@ -1688,3 +1688,132 @@ fn the_object_of_a_slice_alias_is_found_through_a_long_name() {
         });
     });
 }
+
+/// The query executions and steps of lowering the design of `text`, whose
+/// root is `work.top`, which has no diagnostic.
+fn design_work(text: &str) -> usize {
+    let s = session(&[("t.vhd", "work", text)]);
+    let mut req = downto::api::ElabRequest::new("work", "top");
+    req.max_depth = 1 << 20;
+    let report = s.design(&req).expect("root");
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    s.take_executions().values().sum::<usize>() + s.take_steps().values().sum::<usize>()
+}
+
+const LEAF: &str = "entity leaf is
+  generic (n : natural := 0);
+  port (d : in bit; q : out bit_vector(n downto 0));
+end entity;
+architecture rtl of leaf is
+begin
+end architecture;
+";
+
+/// A design entity `top` with the declarations and statements given.
+fn top(declarations: &str, statements: &str) -> String {
+    format!(
+        "{LEAF}entity top is\nend entity;\narchitecture rtl of top is\n{declarations}\
+         begin\n{statements}end architecture;\n"
+    )
+}
+
+/// `n` instances, each with generics of its own when they are `distinct`.
+fn design_instances(n: usize, distinct: bool) -> String {
+    let line = |i: usize| {
+        let g = if distinct { i } else { i % 4 };
+        format!("  u{i} : entity work.leaf generic map ({g}) port map (d => s({i}));\n")
+    };
+    let s = format!("  signal s : bit_vector(0 to {n});\n");
+    top(&s, &(0..n).map(line).collect::<String>())
+}
+
+/// An instance with `n` ports, each with a default and an actual.
+fn design_ports(n: usize) -> String {
+    let list = |f: &dyn Fn(usize) -> String, by: &str| (0..n).map(f).collect::<Vec<_>>().join(by);
+    let ports = list(
+        &|i| format!("p{i} : in bit_vector({} downto 0) := (others => '0')", i % 8),
+        ";\n",
+    );
+    let maps = list(&|i| format!("p{i} => p{i}"), ",\n");
+    format!(
+        "entity wide is\n  port (\n{ports});\nend entity;\n\
+         architecture rtl of wide is\nbegin\nend architecture;\n\
+         entity top is\n  port (\n{ports});\nend entity;\n\
+         architecture rtl of top is\nbegin\n\
+         u : entity work.wide port map (\n{maps});\nend architecture;\n"
+    )
+}
+
+/// A design entity that instantiates itself, `n` levels deep.
+fn design_levels(n: usize) -> String {
+    format!(
+        "entity top is\n  generic (n : natural := {n});\n  port (d : in bit := '0');\nend entity;\n\
+         architecture rtl of top is\nbegin\n  more : if n > 0 generate\n    \
+         u : entity work.top generic map (n - 1) port map (d);\n  \
+         end generate;\nend architecture;\n"
+    )
+}
+
+/// `n` blocks of a generate statement, each with declarations and an
+/// instance.
+fn design_iterations(n: usize) -> String {
+    top(
+        &format!("  signal s : bit_vector(1 to {n});\n"),
+        "  g : for i in s'range generate\n    signal t : bit_vector(i mod 8 downto 0);\n    \
+         constant c : natural := i;\n  begin\n    \
+         u : entity work.leaf port map (d => s(i));\n  end generate;\n",
+    )
+}
+
+/// `n` block statements with headers.
+fn design_blocks(n: usize) -> String {
+    let block = |i: usize| {
+        format!(
+            "  b{i} : block is\n    generic (g : natural);\n    generic map (g => {i});\n    \
+             port (p : in bit := '0');\n    signal s : bit_vector(g downto 0);\n  \
+             begin\n  end block;\n"
+        )
+    };
+    top("", &(0..n).map(block).collect::<String>())
+}
+
+/// Lowering a design is linear in its size in each direction it grows in
+/// (DS-14).
+#[test]
+fn designs_are_lowered_in_linear_work() {
+    let n = if cfg!(debug_assertions) { 40 } else { 1_000 };
+    assert_linear("instances of shared units", n, |n| {
+        design_work(&design_instances(n, false))
+    });
+    assert_linear("instances of distinct units", n, |n| {
+        design_work(&design_instances(n, true))
+    });
+    assert_linear("ports", n, |n| design_work(&design_ports(n)));
+    assert_linear("levels", n / 2, |n| design_work(&design_levels(n)));
+    assert_linear("generated blocks", n, |n| {
+        design_work(&design_iterations(n))
+    });
+    assert_linear("block statements", n, |n| design_work(&design_blocks(n)));
+}
+
+/// A deep hierarchy, a chain of nested blocks and a composite default of
+/// many elements are lowered on a small stack (DS-14).
+#[test]
+fn deep_and_wide_designs_are_lowered_on_a_small_stack() {
+    let n = if cfg!(debug_assertions) { 300 } else { 20_000 };
+    on_a_small_stack(move || {
+        design_work(&design_levels(n));
+    });
+    on_a_small_stack(|| {
+        let deep = 60;
+        let open = |i: usize| format!("b{i} : block is\n  signal s : bit;\nbegin\n");
+        let blocks: String = (0..deep).map(open).collect();
+        design_work(&top("", &(blocks + &"end block;\n".repeat(deep))));
+    });
+    on_a_small_stack(|| {
+        design_work(&top(
+            "  signal s : bit_vector(1 to 1000000) := (others => '1');\n",
+            "",
+        ));
+    });
+}

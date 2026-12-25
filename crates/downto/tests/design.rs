@@ -699,6 +699,9 @@ fn errors_explain_the_unknowns_of_rejected_designs() {
             let Ok(report) = s.design(&req) else {
                 continue;
             };
+            // No fault of the tool is among them.
+            let faults = report.diagnostics.iter().filter(|(_, d)| d.code == code::INTERNAL);
+            problems.extend(faults.map(|(_, d)| format!("{}: {}", c.name, d.message)));
             let errors: HashSet<_> = report
                 .diagnostics
                 .iter()
@@ -829,6 +832,108 @@ architecture rtl of top is begin end architecture;
         resolved_by(&s),
         "work.p.f[std.standard.boolean_vector return std.standard.boolean]"
     );
+}
+
+const LEAVES: &str = "entity one is
+  generic (n : natural);
+  port (d : in bit_vector);
+end entity;
+architecture rtl of one is
+  constant k : natural := 1;
+begin
+end architecture;
+entity two is
+end entity;
+architecture rtl of two is
+  constant k : natural := 2;
+begin
+end architecture;
+";
+
+const TREE: &str = "entity top is
+end entity;
+architecture rtl of top is
+  signal s : bit_vector(3 downto 0);
+begin
+  a : entity work.one generic map (n => 1) port map (d => s);
+  b : entity work.one generic map (n => 1) port map (d => s);
+  c : entity work.one generic map (n => 2) port map (d => s);
+  g : for i in 0 to 1 generate
+    t : entity work.two;
+  end generate;
+end architecture;
+";
+
+/// The path, unit and expanded name of the entity of every instance, as a
+/// consumer walks the tree.
+fn tree(design: &Design) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut open = vec![("top".to_owned(), design.top.unwrap())];
+    while let Some((path, id)) = open.pop() {
+        let of = &design.units[id.index()];
+        out.push(format!("{path} {} {}", id.index(), of.unit.entity));
+        for i in &of.unit.instances {
+            let Binding::Unit { unit, .. } = i.binding else {
+                panic!("{:?}", i.binding);
+            };
+            let mut at = format!("{path}.{}", i.label);
+            let region = &of.unit.regions[i.region.index()];
+            if let RegionKind::ForGenerate { parameter } = region.kind {
+                let i = &of.unit.objects[parameter.index()];
+                let Some(Init::Value(Known::Known(Value::Integer(n)))) = i.init else {
+                    panic!("{i:?}");
+                };
+                at = format!("{at}({n})");
+            }
+            open.push((at, of.children[unit.index()]));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The hierarchy is a tree over shared units: instances that agree in their
+/// generics and port subtypes have one, which comes before those that
+/// instantiate it (DS-2).
+#[test]
+fn instances_share_the_units_of_a_tree() {
+    let s = session(&[("l.vhd", "work", LEAVES), ("t.vhd", "work", TREE)]);
+    let design = s.design(&ElabRequest::new("work", "top")).unwrap().design;
+    assert_eq!(
+        tree(&design),
+        [
+            "top 3 top",
+            "top.a 0 one",
+            "top.b 0 one",
+            "top.c 1 one",
+            "top.t(0) 2 two",
+            "top.t(1) 2 two",
+        ]
+    );
+}
+
+/// An edit of one design entity lowers its units again and no other: the
+/// rest of the design is in the same allocations (DS-13).
+#[test]
+fn an_edit_lowers_the_units_of_its_entity_alone() {
+    let mut s = session(&[("l.vhd", "work", LEAVES), ("t.vhd", "work", TREE)]);
+    let req = ElabRequest::new("work", "top");
+    let lowered = |s: &Session| s.take_executions().get("design_unit").copied().unwrap_or(0);
+    let before = s.design(&req).unwrap().design;
+    assert_eq!(lowered(&s), 4);
+    let same = |a: &Design, b: &Design| -> Vec<bool> {
+        let pairs = a.units.iter().zip(&b.units);
+        pairs.map(|(a, b)| Arc::ptr_eq(&a.unit, &b.unit)).collect()
+    };
+    assert_eq!(s.design(&req).unwrap().design, before);
+    assert_eq!(lowered(&s), 0);
+
+    let edited = LEAVES.replace(":= 2", ":= 22");
+    s.set_file(SourceId(0), "l.vhd", "work", edited.as_str());
+    let after = s.design(&req).unwrap().design;
+    assert_eq!(same(&before, &after), [true, true, false, true]);
+    let fresh = session(&[("l.vhd", "work", &edited), ("t.vhd", "work", TREE)]);
+    assert_eq!(after, fresh.design(&req).unwrap().design);
 }
 
 /// A root that does not exist, no root and a format of another action are

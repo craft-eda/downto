@@ -189,11 +189,12 @@ fn unit(
         span: architecture_span,
     });
     let generics = b.generics(&h.generics)?;
+    let open: FastMap<&DeclKey, &Sub> = open.iter().map(|(k, s)| (k, s)).collect();
     let ports = h
         .ports
         .iter()
         .map(|(k, s)| {
-            let open = open.iter().find(|(o, _)| o == k).map(|(_, s)| s);
+            let open = open.get(k).copied();
             b.port(k, open.map_or(s.as_ref(), Ok).map_err(|e| *e))
         })
         .collect::<R<_>>()?;
@@ -313,7 +314,7 @@ impl Holder {
 enum Actual<'a> {
     Value(&'a Result<eval::Const, Stop>),
     Package(&'a eval::PackageActual),
-    Type(&'a Sub, TypeActual),
+    Type(&'a Sub, Box<TypeActual>),
     Subprogram(&'a SubActual),
     NotElaborated,
 }
@@ -545,7 +546,7 @@ impl<'a> Build<'a> {
                         key.name
                     ));
                 };
-                Actual::Type(sub, a.clone())
+                Actual::Type(sub, Box::new(a.clone()))
             }
             elab::Generic::Subprogram(s) => Actual::Subprogram(s),
             elab::Generic::Other => Actual::NotElaborated,
@@ -559,7 +560,7 @@ impl<'a> Build<'a> {
         let kind = match (kind, actual) {
             (_, Actual::Value(v)) => GenericKind::Constant(self.constant(key, v, span)?),
             (_, Actual::Package(p)) => GenericKind::Package(Known::Known(self.package(key, p)?)),
-            (_, Actual::Type(s, a)) => GenericKind::Type(self.actual_type(key, s, a, span)?),
+            (_, Actual::Type(s, a)) => GenericKind::Type(self.actual_type(key, s, *a, span)?),
             (_, Actual::Subprogram(s)) => {
                 GenericKind::Subprogram(Known::Known(self.subprogram_actual(s)?))
             }
@@ -651,12 +652,17 @@ impl<'a> Build<'a> {
         let mut generics = Vec::with_capacity(types.formals.len());
         for f in &types.formals {
             let nested = p.generic_package(&f.key);
-            let typed = self.scope.as_ref().and_then(|s| s.get(&seen(&f.key)));
+            let scope = self.scope.clone();
+            let typed = scope.as_ref().and_then(|s| s.get(&seen(&f.key)));
+            let chosen = scope.as_ref().and_then(|s| s.subprogram(&seen(&f.key)));
             let actual = match (p.generic(self.db, &f.key), &nested, typed) {
                 (Some(DeclVal::Constant(v)), ..) => Actual::Value(v),
                 (_, Some(p), _) => Actual::Package(p),
-                (Some(DeclVal::Subtype(Ok(s))), _, Some(t)) => Actual::Type(s, t.clone()),
-                _ => Actual::NotElaborated,
+                (Some(DeclVal::Subtype(Ok(s))), _, Some(t)) => Actual::Type(s, Box::new(t.clone())),
+                _ => match chosen {
+                    Some(s) => Actual::Subprogram(s),
+                    None => Actual::NotElaborated,
+                },
             };
             generics.push(self.generic_as(&seen(&f.key), &f.kind, actual)?);
         }

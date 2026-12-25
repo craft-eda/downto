@@ -681,10 +681,12 @@ pub enum SubprogramActual {
 /// The package instance a generic package denotes (LRM 6.5.5, 14.3.3.5).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PackageActual {
-    /// An instance of a library, or one declared in a library package.
+    /// An instance whose declarations are the same wherever the unit is
+    /// instantiated: one of a library or of a library package, or one of a
+    /// design entity whose generic map reads nothing of its instance.
     Library(DeclarationId),
-    /// An instance declared in a design entity around the unit. Instances
-    /// whose generics have equal values share the unit, so it does not say
+    /// Any other instance declared in a design entity around the unit.
+    /// Instances whose generics are equal share the unit, so it does not say
     /// which one: its declarations are named through the generic package.
     Local {
         /// The uninstantiated package.
@@ -932,7 +934,8 @@ pub struct Connection {
     pub conversions: Vec<Conversion>,
     /// The actual, with the conversions of the actual parts around it; none
     /// for an open or unassociated port, which has its default. Where a
-    /// port of the component is open and has a default, that value.
+    /// port of the component of mode `in` is open and has a default, that
+    /// value.
     pub actual: Option<ExprId>,
 }
 

@@ -690,6 +690,14 @@ pub(super) fn seen_through(db: &dyn Db, project: Project, t: &mut DeclTy, seen: 
     }
 }
 
+/// The subprogram `o`, written in an uninstantiated package, as the
+/// declaration `through` of an instance of the package sees it.
+pub(crate) fn seen_overload(db: &dyn Db, project: Project, through: &DeclKey, o: &mut Overload) {
+    if let Some(s) = Subst::through(db, project, through) {
+        s.overload(o);
+    }
+}
+
 /// A substitution of generics by actuals.
 pub(crate) struct Subst<'a> {
     db: &'a dyn Db,

@@ -188,8 +188,12 @@ impl Build<'_> {
                 list.flat_map(|a| a.formal.into_iter().chain(of(a)))
                     .collect()
             };
+            let position: FastMap<&Name, usize> = (0..)
+                .zip(&formals)
+                .map(|(i, (_, k))| (&k.name, i))
+                .collect();
             let mut lack = |key: &DeclKey, stop: Stop| {
-                let i = formals.iter().position(|(_, k)| k.name == key.name);
+                let i = position.get(&key.name).copied();
                 let from = match i.map(|i| (slots[i], &formals[i].1)) {
                     Some((Slot::Whole(x) | Slot::Inertial(x), _)) => Some(Origin::Actual(x)),
                     Some((_, k)) if h.component.is_some() => Some(Origin::Local(k.clone())),
@@ -311,7 +315,7 @@ impl Build<'_> {
                 BlackBoxGenericKind::Constant { ty, value }
             }
             (Actual::Type(s, a), _) => {
-                BlackBoxGenericKind::Type(self.actual_type(key, s, a, span)?)
+                BlackBoxGenericKind::Type(self.actual_type(key, s, *a, span)?)
             }
             (Actual::Subprogram(s), _) => {
                 BlackBoxGenericKind::Subprogram(Known::Known(self.subprogram_actual(s)?))

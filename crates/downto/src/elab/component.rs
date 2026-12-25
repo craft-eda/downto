@@ -477,6 +477,7 @@ impl<'a> Elab<'a> {
                         port: None,
                         arena,
                         at: e,
+                        names: None,
                     }
                 })
                 .collect(),
@@ -492,6 +493,7 @@ impl<'a> Elab<'a> {
                         port: Some(s),
                         arena,
                         at: e,
+                        names: None,
                     }
                 })
                 .collect(),
@@ -661,9 +663,22 @@ impl<'a> Elab<'a> {
                 out.push(s);
                 continue;
             };
-            let generic = match self.binding_package(unit, x) {
-                Some(p) => super::block::Generic::Package(p),
-                None => super::block::Generic::Value(self.binding_actual(unit, x, issues)),
+            let (generic, names) = match self.binding_package(unit, x) {
+                Some((p, site)) => {
+                    let names = super::typed::package_names(
+                        self.db,
+                        self.project,
+                        k,
+                        &site,
+                        self.typing.types.as_ref(),
+                        &self.typing.subs,
+                    );
+                    (super::block::Generic::Package(p), Some(names))
+                }
+                None => {
+                    let v = self.binding_actual(unit, x, issues);
+                    (super::block::Generic::Value(v), None)
+                }
             };
             out.push(Slot::Local(locals.generics.len() + extra.len()));
             extra.push(Local {
@@ -673,18 +688,19 @@ impl<'a> Elab<'a> {
                 port: None,
                 arena: Arena::Unit(unit),
                 at: x,
+                names,
             });
         }
         out
     }
 
     /// The package the actual `x` of a binding indication of `unit` names,
-    /// if it names one.
+    /// if it names one, and that name.
     fn binding_package(
         &mut self,
         unit: UnitSource,
         x: ExprId,
-    ) -> Option<crate::eval::PackageActual> {
+    ) -> Option<(crate::eval::PackageActual, resolve::Container)> {
         let def = if unit == self.arch {
             self.unit_res.get(&x).cloned()
         } else {
@@ -701,7 +717,7 @@ impl<'a> Elab<'a> {
         } else {
             self.conf_ev(unit)
         };
-        Some(ev.package_actual(&c))
+        Some((ev.package_actual(&c), c))
     }
 
     /// The value of the actual `x` of a binding indication of `unit`.
