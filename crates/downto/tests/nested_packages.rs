@@ -409,3 +409,75 @@ fn edits_of_nested_generic_packages_match_a_fresh_elaboration() {
     }
     assert!(changed > 60, "{changed} edits change the elaboration");
 }
+
+/// The design units of `text`, each with the lines up to the next.
+fn units(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in text.split_inclusive('\n') {
+        let starts = ["package ", "entity ", "architecture "];
+        if out.is_empty() || starts.iter().any(|s| l.starts_with(s)) {
+            out.push(String::new());
+        }
+        out.last_mut().expect("a unit").push_str(l);
+    }
+    out
+}
+
+/// Designs with a package instance named in a subtype of its own declarative
+/// part (LRM 4.9), a cycle of declarations of library packages (LRM 14.2),
+/// an interface package mapped in its own header (LRM 4.7), and faults of
+/// generic packages (LRM 14.4.2.9): what elaboration gives does not depend on
+/// the order of the design units, and after each edit, and after taking it
+/// back, a session agrees with a fresh one.
+#[test]
+fn package_designs_do_not_depend_on_order_or_history() {
+    let designs: [(&str, &[(&str, &str)]); 4] = [
+        (
+            "package g is\n  generic (x : natural; function f(x : natural) return natural);\n  constant y : natural := f(x) + 1;\nend package;\nentity top is end entity;\narchitecture a of top is\n  function tw(x : natural) return natural is begin return 2 * x; end function;\n  package li is new work.g generic map (x => 4, f => tw);\n  constant m : natural := 2;\n  signal s : bit_vector(0 to li.y);\n  signal t : bit_vector(0 to m);\n  constant c : natural := s'length;\nbegin end architecture;\n",
+            &[("x => 4", "x => m"), ("f(x) + 1", "f(x)"), ("2 * x", "3 * x"), ("m : natural", "n : natural")],
+        ),
+        (
+            "package p0 is\n  function f return integer;\nend package;\npackage p1 is\n  constant a : integer := 4 + work.p0.f;\n  constant b : integer := 3;\nend package;\npackage p3 is\n  constant a : integer := 5 + work.p1.b;\nend package;\npackage body p0 is\n  function f return integer is begin return 1 + work.p3.a; end function;\nend package body;\nentity top is end entity;\narchitecture a of top is\n  constant c3 : integer := work.p3.a;\n  constant c1 : integer := work.p1.a;\n  constant c2 : integer := work.p1.b;\nbegin end architecture;\n",
+            &[("1 + work.p3.a", "1"), ("work.p1.b;\nend", "work.p1.a;\nend"), (":= 3", ":= 8")],
+        ),
+        (
+            "package gp is\n  generic (k : integer);\n  type t is (lo, hi);\n  constant n : integer := k;\nend package;\npackage i1 is new work.gp generic map (k => 1);\npackage i2 is new work.gp generic map (k => 2);\npackage m is\n  generic (package ip is new work.gp generic map (<>));\n  generic map (ip => work.i1);\n  subtype s is ip.t;\n  constant v : integer := ip.n;\nend package;\nentity top is end entity;\narchitecture a of top is\n  constant c : integer := work.m.v;\n  signal x : work.i1.t;\n  signal y : work.m.s;\nbegin\n  x <= y;\nend architecture;\n",
+            &[("ip => work.i1", "ip => work.i2"), ("k => 1", "k => 7"), ("n : integer := k", "n : integer := k * 2")],
+        ),
+        (
+            "package g is\n  generic (v : integer);\n  constant z : integer := 10 / v;\nend package;\npackage h is\n  generic (n : integer);\n  package j is new work.g generic map (v => n);\n  constant r : integer := j.z;\nend package;\npackage o is new work.h generic map (n => 2);\npackage b is new work.h generic map (n => 0);\nentity top is end entity;\narchitecture a of top is\n  constant c : integer := work.o.r;\nbegin end architecture;\n",
+            &[("n => 0", "n => 1"), ("n => 2", "n => 0"), ("10 / v", "10 / (5 - 5)"), ("v => n", "v => 0")],
+        ),
+    ];
+    for (text, edits) in designs {
+        let base = units(text);
+        let first = fresh(&base);
+        let mut s = Session::default();
+        for (i, t) in base.iter().enumerate() {
+            set(&mut s, i, t);
+        }
+        for (old, new) in edits {
+            let edited = text.replacen(old, new, 1);
+            assert_ne!(edited, text, "{old}");
+            let edited = units(&edited);
+            assert_eq!(edited.len(), base.len());
+            let want = fresh(&edited);
+            assert_ne!(want, first, "{old} to {new} changes the elaboration");
+            for (files, want) in [(&edited, &want), (&base, &first)] {
+                for (i, t) in files.iter().enumerate() {
+                    set(&mut s, i, t);
+                }
+                assert_eq!(&elaborate(&s), want, "{old} to {new}");
+            }
+            for k in 1..edited.len() {
+                let mut s = Session::default();
+                for i in 0..edited.len() {
+                    let i = (i + k) % edited.len();
+                    let i = if k % 2 == 0 { edited.len() - 1 - i } else { i };
+                    set(&mut s, i, &edited[i]);
+                }
+                assert_eq!(elaborate(&s), want, "{old} to {new}, order {k}");
+            }
+        }
+    }
+}

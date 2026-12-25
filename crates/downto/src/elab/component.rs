@@ -963,7 +963,7 @@ impl<'a> Elab<'a> {
             spec.binding.port_map.is_none(),
         );
         let packages = self.formal_packages(entity, locals, Some(spec));
-        if self.default_map_faults(comp, entity, locals, &packages, which, at.name, issues) {
+        if self.default_map_faults(comp, (entity, &packages), locals, which, at.name, issues) {
             return ChildKind::Failed;
         }
         let etree = hir::item_tree(self.db, entity);
@@ -1134,9 +1134,8 @@ impl<'a> Elab<'a> {
         let packages = self.formal_packages(entity, locals, None);
         if self.default_map_faults(
             comp,
-            entity,
+            (entity, &packages),
             locals,
-            &packages,
             (true, true),
             at.name,
             issues,
@@ -1285,14 +1284,13 @@ impl<'a> Elab<'a> {
     /// `comp` to `entity`, for the generic map when `which.0` and the port
     /// map when `which.1`: each local needs a formal of its simple name,
     /// both constants, of one base type where each generic package denotes
-    /// its actual (6.5.5), and for a port of a mode the
-    /// association allows (7.3.3, 6.5.6.3). Whether one failed.
+    /// its actual (6.5.5), those of the entity as given, and for a port of a
+    /// mode the association allows (7.3.3, 6.5.6.3). Whether one failed.
     fn default_map_faults(
         &self,
         comp: &DeclKey,
-        entity: UnitSource,
+        (entity, packages): (UnitSource, &[(DeclKey, resolve::Container)]),
         locals: &Locals,
-        packages: &[(DeclKey, resolve::Container)],
         which: (bool, bool),
         name: ExprId,
         issues: &mut Vec<ElabIssue>,

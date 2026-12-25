@@ -128,6 +128,56 @@ fn mark_done(db: &dyn Db, site: &Container) {
     });
 }
 
+/// The instances whose generics have the classes those of `site` are computed
+/// from: those it is seen through, and those of the declarations its generic
+/// map names, directly or through other declarations of its arena.
+fn instances_read(db: &dyn Db, project: Project, site: &Container) -> Vec<Container> {
+    let outer = match site {
+        Container::Decl(k) => k.instance.as_ref().map(|i| i.container.clone()),
+        Container::Unit(_) => None,
+    };
+    let mut out: Vec<Container> = outer.iter().cloned().collect();
+    let Some((arena, _, map)) = instance_generic_map(db, site) else {
+        return out;
+    };
+    // An instance the package of `outer` declares is seen through it.
+    let around = outer.as_ref().and_then(|o| {
+        let of = ty::instance_types(db, project, o.clone()).of.clone()?;
+        instance_shape(db, project, o, &of)
+    });
+    let at = Stat::lazy(db, project, arena);
+    let mut keys = Vec::new();
+    let mut names = map
+        .iter()
+        .filter_map(|a| match a.actual {
+            HirActual::Expr(x) => Some(x),
+            _ => None,
+        })
+        .collect();
+    at.keys_in(&mut names, &mut keys);
+    let mut seen = FastSet::default();
+    while let Some(k) = keys.pop() {
+        match &k.instance {
+            Some(i) => {
+                let mut c = i.container.clone();
+                if let (Container::Decl(c), Some(s)) = (&mut c, &around)
+                    && s.inside(c)
+                {
+                    c.instance = Some(s.inst.clone());
+                }
+                out.push(c);
+            }
+            None if k.arena == arena && seen.insert(k.clone()) => {
+                if let Some(d) = at.table.find(&k) {
+                    keys.extend(at.link_keys(d));
+                }
+            }
+            None => {}
+        }
+    }
+    out
+}
+
 /// Classify the generics of the instances the generic map of `site` reads,
 /// deepest first and with a stack of its own, so that a chain of instances,
 /// each with an actual declared in the next, does not nest.
@@ -143,7 +193,7 @@ fn prepare(db: &dyn Db, project: Project, site: &Container) {
             continue;
         }
         todo.push((c.clone(), true));
-        for x in crate::eval::instances_read(db, project, &c) {
+        for x in instances_read(db, project, &c) {
             if !is_done(db, &x) && seen.insert(x.clone()) {
                 todo.push((x, false));
             }

@@ -189,10 +189,8 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
     let at = out.len();
     let mut parts = Vec::with_capacity(p.parts.len());
     for (k, part) in &p.parts {
-        // An instance declared in this one is seen through it. `within` is
-        // the instance its uninstantiated package is seen through: a key
-        // does not hold it, so names seen through such an instance have no
-        // value yet (defect 4 of issue 223).
+        // An instance declared in this one is seen through it, and so is
+        // one whose uninstantiated package this one declares (LRM 4.9).
         let mut inner = (*part.info).clone();
         for o in [&mut inner.outer, &mut inner.within] {
             if o.as_ref() == old {
@@ -576,7 +574,8 @@ impl Ev<'_> {
             c.as_ref()
                 .is_some_and(|c| Some(c) != outer && !library_level(db, c))
         };
-        // `within`: see [`place`] and defect 4 of issue 223.
+        // Code of the instance may read what is around it: the instance that
+        // declares it, and the one its uninstantiated package is seen through.
         let opaque = local(&info.outer)
             || local(&info.within)
             || info

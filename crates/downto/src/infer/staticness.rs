@@ -2230,6 +2230,12 @@ impl<'a> Stat<'a> {
             _ => Vec::new(),
         };
         let mut out = Vec::new();
+        self.keys_in(&mut todo, &mut out);
+        out
+    }
+
+    /// Add to `out` the declarations named in the expressions `todo`.
+    fn keys_in(&self, todo: &mut Vec<ExprId>, out: &mut Vec<DeclKey>) {
         let mut steps = 0;
         while let Some(e) = todo.pop() {
             steps += 1;
@@ -2239,9 +2245,8 @@ impl<'a> Stat<'a> {
             if let Some(k) = self.res_decl(e) {
                 out.push(k);
             }
-            stat_all_children(&self.src, e, &mut todo);
+            stat_all_children(&self.src, e, todo);
         }
-        out
     }
 
     /// Whether declaration `d` of this arena is on a cycle of the

@@ -153,18 +153,6 @@ fn reads(db: &dyn Db, project: Project, step: &Step) -> Vec<Step> {
     r.out
 }
 
-/// The instances whose generics those of the instance `site` are computed
-/// from: those its generic map reads, and those it is seen through.
-pub(crate) fn instances_read(db: &dyn Db, project: Project, site: &Container) -> Vec<Container> {
-    reads(db, project, &Step::Info(site.clone()))
-        .into_iter()
-        .filter_map(|s| match s {
-            Step::Info(c) | Step::Values(c, _) => Some(c),
-            Step::Arena(_) | Step::Left(_) => None,
-        })
-        .collect()
-}
-
 struct Reads<'a> {
     db: &'a dyn Db,
     project: Project,

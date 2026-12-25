@@ -59,7 +59,6 @@ pub(crate) use instance::{
     instance_issues, instance_values_query, leads_to_query, same_ty,
 };
 pub(crate) use instances::{library_instance_query, library_instances_query};
-pub(crate) use order::instances_read;
 pub(crate) use packages::{PackageActual, instance_left_query};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
 
