@@ -21,6 +21,7 @@ pub(crate) mod agree;
 mod direct;
 mod env;
 mod held;
+mod implicit;
 mod instance;
 mod instances;
 mod interp;
@@ -56,6 +57,7 @@ pub(crate) use env::{
     waits_for_object,
 };
 pub(crate) use held::held_query;
+pub(crate) use implicit::Implicit;
 pub(crate) use instance::{
     Nested, elaborated_instance, generic_depths_query, held_instances_query, instance_info_query,
     instance_issues, instance_values_query, leads_to_query, same_ty,

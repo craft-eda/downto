@@ -2,7 +2,8 @@
 -- through every prefix between them (LRM 12.5): f is the function whose
 -- result has elements of the type required, for k and for n. The
 -- interpretations of g and of h give a name of one type each, so no
--- context tells them apart, and none of them is chosen.
+-- context tells them apart: each name is ambiguous (12.5), and is reported
+-- at g and at h, which have the interpretations.
 -- RUN: not downto exprs t.vhd 2>&1 | FileCheck %s
 -- CHECK:   477..492 f(1)(1 to 3)(2) : std.standard.character index
 -- CHECK-NEXT:   477..489 f(1)(1 to 3) : std.standard.string slice
@@ -14,18 +15,22 @@
 -- CHECK:   573..587 g.s(1 to 2)(1) : std.standard.character index
 -- CHECK-NEXT:   573..584 g.s(1 to 2) : std.standard.string slice
 -- CHECK-NEXT:   573..576 g.s : deferred (context)
--- CHECK-NEXT:   573..574 g : deferred (context)
+-- CHECK-NEXT:   573..574 g : error
 -- CHECK:   682..700 h.all.s(1 to 2)(1) : std.standard.character index
 -- CHECK-NEXT:   682..697 h.all.s(1 to 2) : std.standard.string slice
 -- CHECK-NEXT:   682..689 h.all.s : std.standard.string element s
--- CHECK-NEXT:   682..687 h.all : error
--- CHECK-NEXT:   682..683 h : deferred (context)
+-- CHECK-NEXT:   682..687 h.all : deferred (context)
+-- CHECK-NEXT:   682..683 h : error
 -- CHECK:   711..721 h.all.s(1) : std.standard.character index
 -- CHECK-NEXT:   711..718 h.all.s : std.standard.string element s
--- CHECK-NEXT:   711..716 h.all : error
--- CHECK-NEXT:   711..712 h : deferred (context)
+-- CHECK-NEXT:   711..716 h.all : deferred (context)
+-- CHECK-NEXT:   711..712 h : error
 -- CHECK-NOT: via work.p.g
 -- CHECK-NOT: via work.p.h
+-- CHECK-NOT: DT0302
+-- CHECK: t.vhd:573..574: error[DT0305]: ambiguous name g: 2 interpretations fit: work.p.g[1] [return r1]; work.p.g[2] [return r2]
+-- CHECK: t.vhd:682..683: error[DT0305]: ambiguous name h: 2 interpretations fit: work.p.h[1] [return a1]; work.p.h[2] [return a2]
+-- CHECK: t.vhd:711..712: error[DT0305]: ambiguous name h: 2 interpretations fit
 -- FILE: t.vhd
 package p is
   type iv is array (natural range <>) of integer;

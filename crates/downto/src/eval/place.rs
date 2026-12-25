@@ -67,8 +67,22 @@ impl Ev<'_> {
 
     fn signal_place_of(&mut self, e: ExprId) -> Result<Option<SignalPlace>, Stop> {
         let (root, links) = self.parts(e);
-        let mut p = self.signal_root(root)?;
-        for x in links {
+        match self.signal_root(root)? {
+            Some(p) => self.signal_parts(p, &links),
+            None => Ok(None),
+        }
+    }
+
+    /// The part of the part `p` that the last of the names `links` denotes,
+    /// each an element, slice or record element of the one before it and the
+    /// first of `p`.
+    pub(super) fn signal_parts(
+        &mut self,
+        p: SignalPlace,
+        links: &[ExprId],
+    ) -> Result<Option<SignalPlace>, Stop> {
+        let mut p = Some(p);
+        for &x in links {
             let Some(whole) = p else {
                 return Ok(None);
             };
@@ -79,11 +93,14 @@ impl Ev<'_> {
 
     /// The part the name `e` of a whole signal, port or alias denotes.
     fn signal_root(&mut self, e: ExprId) -> Result<Option<SignalPlace>, Stop> {
-        let Some(via) = self.fact(e).map(|t| t.via.clone()) else {
+        let via = self.fact(e).map(|t| t.via.clone());
+        // The prefix of an attribute whose value does not depend on that of
+        // the prefix is not typed, nor is a name below one that is deferred.
+        if via.is_none() && self.reported_or_undecided(e) {
             return Ok(None);
-        };
+        }
         match (self.expr(e), via) {
-            (Expr::Name(_) | Expr::Selected { .. }, Via::Value) => {
+            (Expr::Name(_) | Expr::Selected { .. }, Some(Via::Value) | None) => {
                 let Some(key) = self.decl_of(e) else {
                     return Ok(None);
                 };
@@ -109,7 +126,7 @@ impl Ev<'_> {
             // The signal an external name denotes, viewed with the name's
             // subtype (LRM 8.7), whose scalars match the object's from the
             // left.
-            (Expr::External { subtype, .. }, _) => {
+            (Expr::External { subtype, .. }, Some(_)) => {
                 let Some(b) = self.external_bind(e) else {
                     return Ok(None);
                 };
@@ -275,10 +292,19 @@ impl Ev<'_> {
 
     fn written_place_of(&mut self, e: ExprId) -> Option<(DeclKey, Vec<NameStep>)> {
         let (root, links) = self.parts(e);
-        let mut at = self.signal_root(root).ok().flatten();
-        let key = at.as_ref()?.key.clone();
+        let at = self.signal_root(root).ok().flatten()?;
+        Some((at.key.clone(), self.written_steps(at, &links)?))
+    }
+
+    /// The steps `links` of a name, evaluated, from the part `at` on.
+    pub(crate) fn written_steps(
+        &mut self,
+        at: SignalPlace,
+        links: &[ExprId],
+    ) -> Option<Vec<NameStep>> {
+        let mut at = Some(at);
         let mut steps = Vec::new();
-        for x in links {
+        for &x in links {
             let via = self.fact(x).map(|t| t.via.clone())?;
             let whole = at.take();
             // The index subtypes of the prefix, for the values of its
@@ -310,6 +336,6 @@ impl Ev<'_> {
                 _ => return None,
             });
         }
-        Some((key, steps))
+        Some(steps)
     }
 }

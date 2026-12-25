@@ -21,7 +21,7 @@ use crate::hir::{
     self, Actual, Assoc, BinaryOp, Constraint, DeclData, DeclId, DeclKind, Direction, Expr, ExprId,
     ItemTree, Literal, TypeDef as HirTypeDef, UnaryOp,
 };
-use crate::infer::{Fact, Inferred, Typed, Via, infer_arena};
+use crate::infer::{Deferral, Fact, Inferred, Typed, Via, infer_arena};
 use crate::ir::FastMap;
 use crate::resolve::{Arena, DeclKey, Def, Res, Site, Table, table_query};
 use crate::ty::{self, DeclTy, Lang, LangItems, Overload, Ty, TypeDef, TypeKind};
@@ -508,6 +508,15 @@ impl<'a> Ev<'a> {
 
     pub(super) fn expr(&self, e: ExprId) -> Expr {
         self.cx.src.expr(e).clone()
+    }
+
+    /// Whether typing reported `e`, or left it undecided for a reason other
+    /// than an attribute it does not type.
+    pub(super) fn reported_or_undecided(&self, e: ExprId) -> bool {
+        !matches!(
+            self.cx.infer.fact(e),
+            None | Some(Fact::None | Fact::Deferred(Deferral::Attribute))
+        )
     }
 
     pub(super) fn fact(&self, e: ExprId) -> Option<&Typed> {

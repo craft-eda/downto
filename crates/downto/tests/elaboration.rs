@@ -1105,6 +1105,67 @@ end architecture;
     }
 }
 
+/// An edit of an index expression in the prefix of a name, and one of the
+/// attributes of an implicit signal, give the process the sensitivity a new
+/// session finds (LRM 10.2), and compute again the shape of that process
+/// alone.
+#[test]
+fn an_edit_of_an_index_expression_updates_the_sensitivity_of_its_process_alone() {
+    let source = |x: &str, y: &str| {
+        format!(
+            "entity top is
+end entity;
+architecture a of top is
+  type vec is array (0 to 1) of bit_vector(0 to 1);
+  signal m : vec;
+  signal i, j, k : integer range 0 to 1;
+  signal p, q : bit;
+begin
+  one : process (all) is
+  begin
+    p <= {x};
+  end process;
+  two : process (all) is
+  begin
+    q <= {y};
+  end process;
+end architecture;
+"
+        )
+    };
+    let req = ElabRequest::new("work", "top");
+    let nested = "m(0)(1)'delayed(1 ns)'delayed(1 ns)";
+    let mut s = session(&[("top.vhd", "work", &source("m(i)(j)", nested))]);
+    let first = downto::dump::elab(&s.elab(&req).expect("root"));
+    for line in [
+        "sensitivity all: m, i, j\n",
+        "sensitivity all: m(0)(1)'delayed'delayed\n",
+    ] {
+        assert!(first.contains(line), "no {line:?} in\n{first}");
+    }
+    s.take_executions();
+    for (x, y, line) in [
+        ("m(k)(j)", nested, "sensitivity all: m, k, j\n"),
+        (
+            "m(k)(j)",
+            "m(0)(1)'delayed(1 ns)'transaction",
+            "sensitivity all: m(0)(1)'delayed'transaction\n",
+        ),
+    ] {
+        let text = source(x, y);
+        s.set_file(SourceId(0), "top.vhd", "work", text.clone());
+        let edited = downto::dump::elab(&s.elab(&req).expect("root"));
+        assert!(edited.contains(line), "no {line:?} in\n{edited}");
+        let runs = s.take_executions();
+        assert_eq!(runs.get("process_shape").copied(), Some(1), "{runs:?}");
+        let fresh = session(&[("top.vhd", "work", &text)]);
+        assert_eq!(
+            edited,
+            downto::dump::elab(&fresh.elab(&req).expect("root"))
+        );
+    }
+}
+
 /// A root whose environment holds a generic, with `n` processes that each
 /// drive one element of a signal through an object alias.
 fn aliased_processes(n: usize) -> String {
