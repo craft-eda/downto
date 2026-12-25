@@ -466,6 +466,7 @@ fn the_structure_has_a_json_form() {
         parent: Some(RegionId(0)),
         label: Some(name("b")),
         kind,
+        undeclared: Some(UnknownId(1)),
         span: AT,
     };
     let connection = Connection {
@@ -493,6 +494,7 @@ fn the_structure_has_a_json_form() {
                 parent: None,
                 label: None,
                 kind: RegionKind::DesignEntity,
+                undeclared: None,
                 span: AT
             },
             region(RegionKind::Block {
@@ -517,11 +519,11 @@ fn the_structure_has_a_json_form() {
             region(RegionKind::Unknown(UnknownId(0))),
         ],
         r#"
-        {"parent":null,"label":null,"kind":"design_entity","span":[0,1,2]}
-        {"parent":0,"label":"b","kind":{"block":{"guard":{"signal":1,"condition":0},"generics":[],"ports":[{"object":0,"mode":"in"}],"connections":[{"port":1,"part":[],"conversions":[],"actual":null}]}},"span":[0,1,2]}
-        {"parent":0,"label":"b","kind":{"for_generate":{"parameter":0}},"span":[0,1,2]}
-        {"parent":0,"label":"b","kind":{"alternative":{"label":null,"position":1}},"span":[0,1,2]}
-        {"parent":0,"label":"b","kind":{"unknown":0},"span":[0,1,2]}
+        {"parent":null,"label":null,"kind":"design_entity","undeclared":null,"span":[0,1,2]}
+        {"parent":0,"label":"b","kind":{"block":{"guard":{"signal":1,"condition":0},"generics":[],"ports":[{"object":0,"mode":"in"}],"connections":[{"port":1,"part":[],"conversions":[],"actual":null}]}},"undeclared":1,"span":[0,1,2]}
+        {"parent":0,"label":"b","kind":{"for_generate":{"parameter":0}},"undeclared":1,"span":[0,1,2]}
+        {"parent":0,"label":"b","kind":{"alternative":{"label":null,"position":1}},"undeclared":1,"span":[0,1,2]}
+        {"parent":0,"label":"b","kind":{"unknown":0},"undeclared":1,"span":[0,1,2]}
         "#
     );
     let instance = |binding, connections| Instance {

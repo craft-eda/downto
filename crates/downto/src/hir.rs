@@ -43,7 +43,8 @@ pub use expr::{
     SubtypeIndication, TypeDef, UnaryOp,
 };
 pub use expr::{
-    Malformed, applied_constraint, apply_groups, expr_children, is_record_group, record_element,
+    Malformed, applied_constraint, apply_groups, expr_children, expr_trees, is_record_group,
+    record_element,
 };
 pub use literal::{Literal, Real};
 pub use lower::code;

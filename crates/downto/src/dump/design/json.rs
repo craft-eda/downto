@@ -436,7 +436,7 @@ structs! {
     Object { name, kind, ty, init, region, package, span }
     FileOpen { logical_name, kind }
     Global { origin, kind, ty, init, span }
-    Region { parent, label, kind, span }
+    Region { parent, label, kind, undeclared, span }
     Guard { signal, condition }
     Instance { label, region, binding, connections, span }
     BlackBoxGeneric { name, kind, span }

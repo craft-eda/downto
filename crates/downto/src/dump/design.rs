@@ -145,6 +145,9 @@ impl Text<'_> {
             for o in &declared[i] {
                 self.object(o, indent, out);
             }
+            if let Some(u) = r.undeclared {
+                let _ = writeln!(out, "{indent}further declarations: {}", unknown(u));
+            }
         }
         for (i, g) in u.globals.iter().enumerate() {
             let origin = match &g.origin {

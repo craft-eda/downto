@@ -20,6 +20,7 @@ mod aggregate;
 pub(crate) mod agree;
 mod direct;
 mod env;
+mod held;
 mod instance;
 mod instances;
 mod interp;
@@ -54,10 +55,12 @@ pub(crate) use env::{
     Need, NeedKind, Part, Target, fill, left_to_elaboration, needs_elaboration, needs_instance,
     waits_for_object,
 };
+pub(crate) use held::held_query;
 pub(crate) use instance::{
     Nested, elaborated_instance, generic_depths_query, held_instances_query, instance_info_query,
     instance_issues, instance_values_query, leads_to_query, same_ty,
 };
+pub(crate) use instances::left_unknown;
 pub(crate) use instances::{library_instance_query, library_instances_query};
 pub(crate) use packages::{PackageActual, library_key};
 pub(crate) use place::{NameStep, SignalPlace, scalars};
@@ -133,6 +136,10 @@ pub enum Why {
     /// A declaration of a package instance that leads to an instance of the
     /// package it is declared in: the instances have no end (LRM 4.9).
     Endless,
+    /// A declaration of a library unit whose static evaluation leads back
+    /// to that unit through the bodies it calls: the elaboration of the
+    /// library packages gives it its value (LRM 14.2).
+    Parts,
     /// While library packages are elaborated, a read or call that needs a
     /// part not elaborated yet, or a value an earlier statement left
     /// unknown for that reason: the declaration being elaborated is
@@ -164,6 +171,7 @@ impl Why {
             Why::Dangling => "dangling",
             Why::Local => "local-instance",
             Why::Endless => "endless-instance",
+            Why::Parts => "package-cycle",
             Why::External => "external",
             Why::Need => "need",
         }
@@ -255,7 +263,7 @@ pub struct ArenaValues {
 
 /// Evaluate the declarations of an arena.
 pub fn arena_values(db: &dyn Db, project: Project, arena: Arena) -> Arc<ArenaValues> {
-    order::before(db, project, arena);
+    order::before(db, project, || order::Step::Arena(arena));
     let (file, ast, key) = crate::infer::split(arena);
     arena_values_query(db, project, file, ast, key)
 }
@@ -270,7 +278,7 @@ pub fn arena_values_query(
 ) -> Arc<ArenaValues> {
     db.note_execution("arena_values");
     let arena = join(file, unit_ast, key);
-    let _active = order::Active::enter(arena);
+    let _active = order::Active::enter(order::Step::Arena(arena));
     let mut ev = Ev::lazy(db, project, arena);
     let decls: Vec<DeclVal> = (0..ev.decl_count())
         .map(|i| ev.own_decl(DeclId(i as u32)))
@@ -292,8 +300,11 @@ pub fn arena_values_query(
         }
     }
     let mut issues = std::mem::take(&mut ev.issues);
+    if issues.iter().any(|i| i.severity == Severity::Error) {
+        issues = of_generic_packages(db, project, arena, issues);
+    }
     issues.extend(limits::typing_limits(db, project, arena));
-    order::evaluated(db, arena);
+    order::evaluated(db, order::Step::Arena(arena));
     Arc::new(ArenaValues {
         decls,
         global_subtypes: std::mem::take(&mut ev.global_subtypes),
@@ -301,6 +312,60 @@ pub fn arena_values_query(
         shapes,
         effects: std::mem::take(&mut ev.effects),
     })
+}
+
+/// The issues found in evaluating `arena`, with those of declarations of
+/// uninstantiated packages as warnings: the elaboration of such a package
+/// makes only its name available, and its declarations are elaborated with
+/// each instance, where the error is reported (LRM 14.4.2.9).
+fn of_generic_packages(
+    db: &dyn Db,
+    project: Project,
+    arena: Arena,
+    issues: Vec<Issue>,
+) -> Vec<Issue> {
+    if matches!(arena, Arena::Unit(u) if packages::generic_unit(db, project, u)) {
+        return issues.into_iter().map(unless_instantiated).collect();
+    }
+    let nested = instance::InNested::of(db, project, arena);
+    let mut ev = Ev::lazy(db, project, arena);
+    let n = ev.decl_count();
+    if !(0..n).any(|i| nested.has(i)) {
+        return issues;
+    }
+    // The others first, so that what is found after them belongs to a
+    // generic package.
+    for i in (0..n).filter(|&i| !nested.has(i)) {
+        let _ = ev.own_decl(DeclId(i as u32));
+    }
+    let mut out = std::mem::take(&mut ev.issues);
+    for i in (0..n).filter(|&i| nested.has(i)) {
+        let _ = ev.own_decl(DeclId(i as u32));
+    }
+    out.extend(
+        std::mem::take(&mut ev.issues)
+            .into_iter()
+            .map(unless_instantiated),
+    );
+    out
+}
+
+/// `issue`, met in a declaration of a generic package, where that package is
+/// declared: only the elaboration of an instance elaborates the declaration
+/// (LRM 14.4.2.9), and the instance reports the error.
+fn unless_instantiated(issue: Issue) -> Issue {
+    match issue.severity {
+        Severity::Error => Issue {
+            severity: Severity::Warning,
+            message: format!(
+                "{}; each instance of the generic package that declares this has this error (LRM \
+                 14.4.2.9)",
+                issue.message
+            ),
+            ..issue
+        },
+        _ => issue,
+    }
 }
 
 /// The value of the declaration `d` of an arena by itself, for an evaluation
@@ -418,6 +483,18 @@ pub(crate) fn deferred(v: &DeclVal) -> bool {
     )
 }
 
+/// Whether evaluation gave a declaration no value, left or failed.
+pub(crate) fn unknown(v: &DeclVal) -> bool {
+    deferred(v)
+        || matches!(
+            v,
+            DeclVal::Constant(Err(Stop::Failed))
+                | DeclVal::Subtype(Err(Stop::Failed))
+                | DeclVal::Object(Err(Stop::Failed))
+                | DeclVal::Unit(Err(Stop::Failed))
+        )
+}
+
 /// Whether the expressions of an arena hold an external name (LRM 8.7),
 /// whose object elaboration binds.
 pub fn arena_externals(db: &dyn Db, arena: Arena) -> bool {
@@ -512,6 +589,25 @@ pub(crate) fn waits_for_deferred(
         .decls
         .iter()
         .any(waits)
+}
+
+/// Whether static evaluation gave the declarations of `unit` no values
+/// because evaluating one of them leads back to `unit`, or gave one of them
+/// none because it reads a library package instance on such a cycle.
+pub(crate) fn on_static_cycle(
+    db: &dyn Db,
+    project: Project,
+    unit: crate::index::UnitSource,
+) -> bool {
+    let values = arena_values(db, project, Arena::Unit(unit));
+    let parts = |s: &Stop| *s == Stop::NotStatic(Why::Parts);
+    values.decls.is_empty() && !crate::hir::item_tree(db, unit).decls.is_empty()
+        || values.decls.iter().any(|v| match v {
+            DeclVal::Constant(Err(s)) | DeclVal::Subtype(Err(s)) | DeclVal::Object(Err(s)) => {
+                parts(s)
+            }
+            _ => false,
+        })
 }
 
 /// The full declaration of the deferred constant `key` of a package: the

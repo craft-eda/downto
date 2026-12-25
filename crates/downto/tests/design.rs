@@ -7,7 +7,7 @@ use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
 use downto::design::{
     BaseType, Binding, BlackBoxGenericKind, Bounds, Design, DesignUnit, ExprId, ExprKind, Generic,
     GenericKind, IndexRange, Init, Known, Object, ObjectKind, PackageActual, Part, Reason,
-    RegionKind, Resolution, SpanId, SubprogramActual, TypeId, TypeKind, Unit, UnitId, Value, code,
+    RegionKind, Resolution, SpanId, SubprogramActual, TypeId, TypeKind, Unit, UnitId, UnknownId, Value, code,
 };
 use downto::dump;
 use std::collections::HashSet;
@@ -1063,4 +1063,53 @@ fn design_usage_errors_print_no_design() {
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert_eq!(stderr, format!("downto: {message}\n"));
     }
+}
+
+/// Packages that hold two instances of the next one each have more objects
+/// than any memory holds. The unit has those of the first 65,536 instances
+/// and an unknown for the rest, in the block and for a name (DS-14).
+#[test]
+fn package_instances_without_number_are_unknown_beyond_a_limit() {
+    let mut text = String::from(
+        "package g0 is generic (z : natural); signal s : bit; end package;
+package h is generic (z : natural); signal s : bit; end package;\n",
+    );
+    for i in 1..40 {
+        let p = i - 1;
+        text += &format!(
+            "package g{i} is
+  generic (z : natural);
+  package a is new work.g{p} generic map (z => z);
+  package b is new work.g{p} generic map (z => z);
+end package;\n"
+        );
+    }
+    text += "entity leaf is port (d : in bit); end entity;
+architecture a of leaf is begin end architecture;
+entity top is end entity;
+architecture a of top is
+  package first is new work.h generic map (z => 1);
+  package many is new work.g39 generic map (z => 1);
+  package last is new work.h generic map (z => 1);
+begin
+  u : entity work.leaf port map (d => first.s);
+  v : entity work.leaf port map (d => last.s);
+end architecture;\n";
+    let s = session(&[("t.vhd", "work", &text)]);
+    let report = s.design(&ElabRequest::new("work", "top")).unwrap();
+    check_tables(&report.design);
+    let codes: Vec<&str> = report.diagnostics.iter().map(|(_, d)| d.code).collect();
+    assert_eq!(codes, [code::UNKNOWN, code::UNKNOWN], "{:?}", report.diagnostics);
+    let top = &report.design.units[report.design.top.unwrap().index()];
+    let u = &*top.unit;
+    let what = |u: UnknownId| (top.unit.unknowns[u.index()].what.as_str(), &top.explanations[u.index()]);
+    let (of, why) = what(u.regions[0].undeclared.expect("the limit is passed"));
+    assert!(of.starts_with("what package instance ") && of.ends_with(" and any after it declare"));
+    assert_eq!((why.reason, why.code), (Reason::Unsupported, code::UNKNOWN));
+    let signals = u.objects.iter().filter(|o| matches!(o.kind, ObjectKind::Signal { .. }));
+    assert!((30_000..65_536).contains(&signals.count()));
+    let actual = |i: usize| &u.exprs[u.instances[i].connections[0].actual.unwrap().index()];
+    assert!(matches!(actual(0).kind, ExprKind::Object(_)));
+    let ExprKind::Unknown(x) = actual(1).kind else { panic!("{:?}", actual(1)) };
+    assert_eq!(what(x).0, "the object s");
 }

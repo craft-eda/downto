@@ -1,6 +1,6 @@
 //! The instances of a unit with their associations, and the expressions
 //! these are made of: names of objects and values (LRM 6.5.7, 7.3.3, 8).
-use super::block::{Formals, default_value};
+use super::block::{Formals, MAX_PACKAGES, default_value};
 use super::*;
 use crate::elab::{BoundPort, Child, ChildKind, Component, Slot};
 use crate::hir::{Actual as HirActual, Assoc, Expr as HirExpr, StmtKind};
@@ -935,18 +935,23 @@ impl Build<'_> {
     fn object_name(&mut self, key: &DeclKey, span: SpanId) -> R<Named> {
         let (ty, kind) = match self.named.get(key) {
             Some(&o) => (self.objects[o.index()].ty, ExprKind::Object(o)),
-            None => {
-                let g = self.global(key)?;
-                (self.globals[g.index()].ty, ExprKind::Global(g))
-            }
+            None => match self.global(key)? {
+                Some(g) => (self.globals[g.index()].ty, ExprKind::Global(g)),
+                None => {
+                    let gap = Gap::Unsupported("is of a package instance beyond a limit");
+                    let u = self.unknown(gap, format!("the object {}", key.name), span);
+                    (Known::Unknown(u), ExprKind::Unknown(u))
+                }
+            },
         };
         let expr = self.expr(ty, kind, span);
         Ok(Named { expr, ty })
     }
 
     /// The entry of an object outside the unit: of a package, or of the
-    /// package instance a generic package denotes.
-    fn global(&mut self, key: &DeclKey) -> R<GlobalId> {
+    /// package instance a generic package denotes. None for one of the unit
+    /// that is beyond the limit on package instances.
+    fn global(&mut self, key: &DeclKey) -> R<Option<GlobalId>> {
         let canonical = key.instance.as_ref().and_then(|i| {
             let Container::Decl(c) = &i.container else {
                 return None;
@@ -964,7 +969,14 @@ impl Build<'_> {
         let through = canonical.is_none() && key.instance.is_some();
         let key = canonical.as_ref().unwrap_or(key);
         if let Some(&g) = self.global.get(key) {
-            return Ok(g);
+            return Ok(Some(g));
+        }
+        if self.instantiated == MAX_PACKAGES
+            && self.regions.iter().any(|r| r.undeclared.is_some())
+            && canonical.is_none()
+            && !eval::library_key(self.db, key)
+        {
+            return Ok(None);
         }
         if !through && !eval::library_key(self.db, key) {
             return broken(format!("the object {} is not of the unit", key.name));
@@ -984,7 +996,7 @@ impl Build<'_> {
             span,
         });
         self.global.insert(key.clone(), id);
-        Ok(id)
+        Ok(Some(id))
     }
 
     /// The object `n` as the alias `key` views it: with the index ranges of

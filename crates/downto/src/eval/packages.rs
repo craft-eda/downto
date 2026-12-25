@@ -20,7 +20,7 @@
 use super::direct::{Cx, Ev, Own, Slot};
 use super::env::{Env, needs_elaboration, waits_for_object};
 use super::instance::{
-    InNested, InstanceInfo, closed, instance_info, instance_values, subprogram_site,
+    InNested, InstanceInfo, closed, instance_info, instance_values, subprogram_site, unknown_info,
 };
 use super::{ArenaValues, Const, DeclVal, Loc, Stop, Why};
 use crate::db::{Db, Project};
@@ -41,6 +41,16 @@ pub(crate) enum PackageActual {
     Elaborated(Arc<ElabPackage>),
 }
 
+impl PackageActual {
+    /// The package instance it is.
+    pub(crate) fn container(&self) -> Option<Container> {
+        match self {
+            Self::Named(c) => Some(c.clone()),
+            Self::Elaborated(p) => p.origin.clone(),
+        }
+    }
+}
+
 /// A package instance elaborated with the values its actuals have where it
 /// is declared.
 #[derive(Debug)]
@@ -58,6 +68,9 @@ pub(crate) struct ElabPackage {
     pub(super) opaque: bool,
     /// Whether it was passed out of the block that declares it.
     carried: bool,
+    /// The instance it is where it is declared, whatever name it is bound
+    /// to since.
+    origin: Option<Container>,
 }
 
 impl PartialEq for ElabPackage {
@@ -70,6 +83,7 @@ impl PartialEq for ElabPackage {
                 && self.parts == o.parts
                 && self.opaque == o.opaque
                 && self.carried == o.carried
+                && self.origin == o.origin
     }
 }
 
@@ -102,6 +116,7 @@ impl ElabPackage {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
         (&info, &spec, &body, &parts, opaque).hash(&mut h);
+        let origin = info.shape.as_ref().map(|s| s.inst.container.clone());
         Self {
             hash: h.finish(),
             info,
@@ -110,6 +125,7 @@ impl ElabPackage {
             parts,
             opaque,
             carried: false,
+            origin,
         }
     }
 
@@ -129,6 +145,15 @@ impl ElabPackage {
         } else {
             None
         }
+    }
+
+    /// Whether a declaration of it, or of a package that belongs to it, has no
+    /// value.
+    pub(super) fn lacks_values(&self) -> bool {
+        let of = |v: &ArenaValues| v.decls.iter().any(super::instance::lacking);
+        of(&self.spec)
+            || self.body.as_deref().is_some_and(of)
+            || self.parts.iter().any(|(_, p)| p.lacks_values())
     }
 
     /// The instance as the block that declares it names it, or as the
@@ -196,10 +221,8 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
     let at = out.len();
     let mut parts = Vec::with_capacity(p.parts.len());
     for (k, part) in &p.parts {
-        // An instance declared in this one is seen through it. `within` is
-        // the instance its uninstantiated package is seen through: a key
-        // does not hold it, so names seen through such an instance have no
-        // value yet (defect 4 of issue 223).
+        // An instance declared in this one is seen through it, and so is
+        // one whose uninstantiated package this one declares (LRM 4.9).
         let mut inner = (*part.info).clone();
         for o in [&mut inner.outer, &mut inner.within] {
             if o.as_ref() == old {
@@ -214,6 +237,7 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
             parts: part.parts.clone(),
             opaque: part.opaque,
             carried: part.carried,
+            origin: part.origin.clone(),
         });
         let first = out.len();
         place(&part, &through(k, &inst), out);
@@ -229,6 +253,7 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
         p.opaque,
     );
     placed.carried = p.carried;
+    placed.origin = p.origin.clone();
     out.insert(at, (site.clone(), Arc::new(placed)));
 }
 
@@ -290,7 +315,7 @@ pub(super) fn generic_unit(db: &dyn Db, project: Project, u: crate::index::UnitS
 }
 
 /// Whether elaboration may give a value static evaluation left out.
-fn waits(v: &DeclVal) -> bool {
+pub(super) fn waits(v: &DeclVal) -> bool {
     needs_elaboration(v)
         || waits_for_object(v)
         || matches!(
@@ -582,7 +607,8 @@ impl Ev<'_> {
             c.as_ref()
                 .is_some_and(|c| Some(c) != outer && !library_level(db, c))
         };
-        // `within`: see [`place`] and defect 4 of issue 223.
+        // Code of the instance may read what is around it: the instance that
+        // declares it, and the one its uninstantiated package is seen through.
         let opaque = local(&info.outer)
             || local(&info.within)
             || info
@@ -597,33 +623,22 @@ impl Ev<'_> {
             opaque,
         );
         out.carried = true;
+        out.origin = p.origin.clone();
         Arc::new(out)
     }
 
     /// Whether elaboration gives the instance `site`, as the code being
-    /// evaluated sees it, values static evaluation does not.
+    /// evaluated sees it, or an instance declared in it, values static
+    /// evaluation does not.
     fn package_waits(&self, info: &InstanceInfo, site: &Container) -> bool {
-        let Some(shape) = &info.shape else {
-            return false;
-        };
         let env = self.env.as_ref();
-        info.values.iter().any(|(_, v)| waits(v))
-            || info.packages.iter().any(|(_, c)| {
-                let d = self.denoted(c);
-                d != *c || env.is_some_and(|e| e.package(&d).is_some())
-            })
-            || std::iter::once(shape.spec).chain(shape.body).any(|a| {
-                let values = instance_values(self.db, self.project, site.clone(), a);
-                let (file, ast, key) = crate::infer::split(a);
-                let table = crate::resolve::table_query(self.db, file, ast, key);
-                let nested = InNested::new(self.db, self.project, a, shape);
-                values.decls.iter().enumerate().any(|(i, v)| {
-                    waits(v)
-                        && !nested.has(i)
-                        && !matches!(v, DeclVal::Deferred(_))
-                        && table.key(DeclId(i as u32)).is_some_and(|k| shape.inside(k))
-                })
-            })
+        if info.packages.iter().any(|(_, c)| {
+            let d = self.denoted(c);
+            d != *c || env.is_some_and(|e| e.package(&d).is_some())
+        }) {
+            return info.shape.is_some();
+        }
+        super::held::instance_left(self.db, self.project, site).values
     }
 
     /// The package instance declared as `site` in the arena being
@@ -636,7 +651,10 @@ impl Ev<'_> {
     ) -> Option<(Arc<ElabPackage>, Vec<super::Issue>)> {
         let (db, project) = (self.db, self.project);
         let seen = self.seen(site);
-        let info = instance_info(db, project, seen.clone());
+        let mut info = instance_info(db, project, seen.clone());
+        if info.recursive {
+            info = Arc::new(unknown_info(db, project, &seen)?);
+        }
         let shape = info.shape.clone()?;
         if !self.package_waits(&info, &seen) {
             return None;
@@ -666,6 +684,7 @@ impl Ev<'_> {
             .register(seen.clone(), Arc::new(info.clone()), parent, None);
         ev.inst.root = root;
         ev.inst.cur = root;
+        ev.give_enclosing();
         for (d, v) in &info.values {
             if !matches!(open_stop(v), Some(w) if w != Why::Limit) {
                 ev.set_own(*d, v.clone());
@@ -701,6 +720,8 @@ impl Ev<'_> {
                     ))
                 }
             };
+            // A read without a name of its own is reported at the actual.
+            self.early_read(actual.unwrap_or(name));
             ev.set_own(d, v.clone());
             slot.1 = v;
         }
@@ -819,7 +840,7 @@ fn instance_part(
             {
                 return Slot::Done(v.clone());
             }
-            let v = statics.decls.get(i).cloned().unwrap_or_default();
+            let v = (statics.decls.get(i).cloned()).unwrap_or(DeclVal::Deferred(Why::Parts));
             let inside = keys[i].is_some();
             // What lies outside the package is evaluated when it is read.
             // So is a declaration of a generic package declared in it.
@@ -850,7 +871,9 @@ fn instance_part(
         .register(seen.clone(), info.clone(), parent, half.clone());
     ev.inst.root = root;
     ev.inst.cur = root;
+    ev.give_enclosing();
     let mut parts = Vec::new();
+    let many = super::held::instance_left(db, project, seen).many;
     for i in 0..n {
         let Some(k) = &keys[i] else { continue };
         if nested.has(i) {
@@ -858,6 +881,9 @@ fn instance_part(
         }
         let d = DeclId(i as u32);
         if ev.root_cx.tree().decl(d).kind == DeclKind::PackageInstance {
+            if many {
+                continue;
+            }
             // Elaborated with it, where it is declared (LRM 14.4.2.9): its
             // code sees the declarations of this instance before it.
             let site = Container::Decl(k.clone());

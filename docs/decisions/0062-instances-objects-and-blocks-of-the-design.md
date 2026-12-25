@@ -60,13 +60,17 @@ Alternatives for an instance, block or generate statement that elaboration stopp
 
 An expression that is neither a name nor a value needs the lowering of expressions, which arrives with the statements. Until then it is unknown with a warning, not left to a pending part alone: a consumer finds it where it is.
 
+## Package instances without number
+
+A package that holds two instances of another, which holds two of a third, has as many instances as two to the power of the steps. Elaboration takes each different one once, but each has objects of its own, which the unit lists (DS-5). Alternatives: list all, whatever memory it takes; list only the objects something names, which hides declared signals and depends on statements; or list those of the first 65,536 instances, with an unknown in the block for the rest. Decision: the third, the number elaboration allows for instances that wait for the hierarchy ([0060](0060-packages-in-package-instances.md)). `Region::undeclared` holds the unknown.
+
 ## Reasons
 
 What a unit lacks can be given wrongly far above it. The stage looks for the error at the actual, at the default of the component, in the map, in the binding, and at the statement, and carries what it finds down the hierarchy, so each unit cites the error and none adds a warning. Elaboration reports the errors of an instance with its path, so the search takes only those of the instance, block or statement in question.
 
 An error close by is not a reason. Alternatives for something without a reason of its own: cite any error of the same statement, which reads well when there is one fault and is wrong when there are two; or look only where the value comes from, and give a DT0600 warning when nothing is there. Decision: the second. What says that evaluation stopped (`Stop`) tells which errors can be the reason: none at all for what the tool does not do, unless a generic it reads is not given; and one in the map around an actual only where typing has no type for it.
 
-A call into a package instance whose subprograms need the block that declares it stops with DT0470. That is a limit of the tool with a warning of its own, so an error elsewhere on the way is not its reason. Neither is one behind package instances without end, except that a package is instantiated inside itself (DT0218).
+A call into a package instance whose subprograms need the block that declares it stops with DT0470. That is a limit of the tool with a warning of its own, so an error elsewhere on the way is not its reason. Neither is one behind package instances without end, except that a package is instantiated inside itself (DT0218). A read of a declaration before its elaboration ([0060](0060-packages-in-package-instances.md)) has a report of its own as well: the reason in strict mode, where it is an error (DT0917), and a warning otherwise, so that the unknown has a DT0600.
 
 ## Sources with errors
 

@@ -209,7 +209,9 @@ architecture a of leaf is
   constant c : integer := n + 1;
   constant k : positive := m;
   constant bits : bit_vector(7 downto 0) := x"5a";
-  constant h : integer := bits(7 downto 0)'high + n;
+  attribute level : integer;
+  attribute level of bits : constant is 7;
+  constant h : integer := bits'level + n;
 begin
 end architecture;
 entity mid is

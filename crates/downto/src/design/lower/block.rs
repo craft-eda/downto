@@ -37,6 +37,11 @@ pub(super) struct Described {
     pub init: Option<Init>,
 }
 
+/// The package instances of one unit whose declarations are lowered. Packages
+/// that hold two instances of the next one each make their number double at
+/// every step, where elaboration takes each different one once.
+pub(super) const MAX_PACKAGES: u32 = 1 << 16;
+
 impl<'a> Build<'a> {
     /// The objects of the declarative part `t` of the block being lowered,
     /// and of the packages in it (LRM 14.4.2).
@@ -117,7 +122,22 @@ impl<'a> Build<'a> {
                     let within = inside(r, Some(key));
                     stack.push(within);
                 }
+                (DeclKind::PackageInstance, _) if self.instantiated == MAX_PACKAGES => {
+                    if self.regions[self.region.index()].undeclared.is_none() {
+                        let span = self.span(&key);
+                        let what = format!(
+                            "what package instance {} and any after it declare",
+                            key.name
+                        );
+                        let gap = Gap::Unsupported(
+                            "is beyond the limit of 65536 package instances in a design unit",
+                        );
+                        let u = self.unknown(gap, what, span);
+                        self.regions[self.region.index()].undeclared = Some(u);
+                    }
+                }
                 (DeclKind::PackageInstance, _) => {
+                    self.instantiated += 1;
                     let parts = self.instance_parts(&key)?;
                     // An instance that leads to another of its own package
                     // has no end; its values are not known (LRM 4.9).
@@ -680,6 +700,7 @@ impl<'a> Build<'a> {
             parent: Some(self.region),
             label: Some(c.label.clone()),
             kind,
+            undeclared: None,
             span,
         });
         self.steps.push(lower::Step {

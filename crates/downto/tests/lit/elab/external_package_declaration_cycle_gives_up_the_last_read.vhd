@@ -2,7 +2,7 @@
 -- each declaration waits for a declaration of the other package, and no
 -- part waits for a body or a deferred constant. The hierarchy reads pk3
 -- first, so pk3 waits for pk1, whose read of pk3.c1 closes the cycle and
--- is given up silently: r1_c1 has no value, and pk3.c1 is 5 + 7 = 12.
+-- is given up and reported: r1_c1 has no value, and pk3.c1 is 5 + 7 = 12.
 -- Whole units agree: pk1 comes before pk3, which reads it (LRM 14.2), so
 -- in every such order the call in pk1.c1 reads pk3.c1 before it is
 -- elaborated (14.4.1, 14.4.2.1).
@@ -15,6 +15,8 @@
 -- CHECK-NEXT:     constant r3_c1 : integer = 12
 -- CHECK-NEXT:     constant r1_c1 : ?
 -- CHECK-NEXT:     constant r1_c2 : integer = 7
+-- CHECK-NEXT: t.vhd:303..314: warning[DT0917]: c1 is read before its declaration, in package pk3, is elaborated: the elaboration of that package waits, before it reaches the declaration, for the part that reads it, so the parts wait for each other and the read has no value (LRM 14.2, 14.4.1, 14.4.2.1), in the call of f1 (in package @work.pk1)
+-- CHECK-NEXT: t.vhd:521..532: note: reported here
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 entity cell is

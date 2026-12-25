@@ -66,6 +66,8 @@
 -- FILE: t.vhd
 package pack is
   constant c : bit_vector(7 downto 0) := x"5a";
+  attribute level : integer;
+  attribute level of c : constant is 7;
 end package;
 use work.pack.all;
 entity leaf is
@@ -87,16 +89,16 @@ architecture a of top is
     port (i, j : in bit);
   end component;
   for u4 : bound use entity work.leaf
-    generic map (n => c(7 downto 0)'high) port map (i => i, j => nosuch4);
+    generic map (n => c'level) port map (i => i, j => nosuch4);
   signal b : bit;
 begin
-  u1 : entity work.leaf generic map (n => c(7 downto 0)'high) port map (i => b, j => nosuch1);
-  u2 : entity work.leaf port map (i => nosuch2, j => b, k => c(7 downto 0)'high);
-  u3 : box generic map (n => c(7 downto 0)'high) port map (i => b, j => nosuch3);
+  u1 : entity work.leaf generic map (n => c'level) port map (i => b, j => nosuch1);
+  u2 : entity work.leaf port map (i => nosuch2, j => b, k => c'level);
+  u3 : box generic map (n => c'level) port map (i => b, j => nosuch3);
   u4 : bound port map (i => b, j => b);
   u5 : block
     generic (n : integer := 1);
-    generic map (n => c(7 downto 0)'high);
+    generic map (n => c'level);
     port (i : in bit);
     port map (i => nosuch5);
   begin

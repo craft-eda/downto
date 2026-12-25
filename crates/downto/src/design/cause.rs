@@ -14,9 +14,10 @@
 //! instance or block explains nothing in another one.
 use super::Files;
 use super::lower::{Around, Gap, Given, Lack, Lowered, Origin, Within};
+use crate::base::strict::EARLY_READ;
 use crate::base::{Diagnostic, FastMap, FastSet, FileId, Severity, Span};
 use crate::db::{Db, Project, SourceFile};
-use crate::eval::ops::code::NOT_ELABORATED;
+use crate::eval::ops::code::{DEFERRED_EARLY, NOT_ELABORATED};
 use crate::eval::{Loc, Stop, Why};
 use crate::hir::{
     self, Actual, BodyId, DeclData, DeclKind, EntityAspect, Expr, ExprId, ItemTree, RegionData,
@@ -43,6 +44,9 @@ pub struct Causes<'a> {
     errors: Sorted<'a>,
     /// The warnings that elaboration gives something no value (DT0470).
     stops: Sorted<'a>,
+    /// The reports of a read before the declaration read is elaborated
+    /// (DT0468, DT0917), at the read and at the call it is in.
+    early: Sorted<'a>,
     /// The formals of the maps of an arena without an actual, with the
     /// errors that say so.
     missing: RefCell<FastMap<Arena, Rc<Missing>>>,
@@ -193,16 +197,21 @@ impl<'a> Spot<'a> {
 }
 
 impl<'a> Sorted<'a> {
-    fn new(mut list: Vec<Found<'a>>) -> Self {
-        let key = |d: &Diagnostic| (d.span.source, d.span.range.start, d.span.range.end);
-        list.sort_by_key(|(_, d)| key(d));
+    fn new(list: Vec<Found<'a>>) -> Self {
+        Self::at(list.into_iter().map(|f| (&f.1.span, f)).collect())
+    }
+
+    /// Those of a list, each with the place to find it at.
+    fn at(mut list: Vec<(&'a Span, Found<'a>)>) -> Self {
+        let key = |s: &Span| (s.source, s.range.start, s.range.end);
+        list.sort_by_key(|(at, _)| key(at));
         let mut out: Vec<Spot<'a>> = Vec::new();
-        for (i, (file, d)) in list.into_iter().enumerate() {
+        for (i, (at, (file, d))) in list.into_iter().enumerate() {
             let last = out.last().map(|s| (s.source, s.range.start, s.range.end));
-            if last != Some(key(d)) {
+            if last != Some(key(at)) {
                 out.push(Spot {
-                    source: d.span.source,
-                    range: d.span.range.clone(),
+                    source: at.source,
+                    range: at.range.clone(),
                     all: Vec::new(),
                     of: FastMap::default(),
                 });
@@ -266,7 +275,8 @@ struct About<'s, 'a> {
 
 impl<'a> Causes<'a> {
     /// Look among the errors of `diagnostics`. Deviations the strict mode
-    /// reports explain nothing: they change no value.
+    /// reports explain nothing, for they change no value, but for a read of
+    /// what is not elaborated yet.
     pub fn new(files: &'a Files<'a>, diagnostics: &'a [(Arc<str>, Diagnostic)]) -> Self {
         let those = |f: fn(&Diagnostic) -> bool| {
             let placed = diagnostics
@@ -275,10 +285,20 @@ impl<'a> Causes<'a> {
                 .filter_map(|(_, d)| Some((*files.all.get(&d.span.source)?, d)));
             Sorted::new(placed.collect())
         };
+        let mut early = Vec::new();
+        for (_, d) in diagnostics {
+            if matches!(d.code, DEFERRED_EARLY | EARLY_READ)
+                && let Some(file) = files.all.get(&d.span.source)
+            {
+                let call = d.related.iter().map(|(at, _)| at);
+                early.extend(call.chain([&d.span]).map(|at| (at, (*file, d))));
+            }
+        }
         Self {
             db: files.db,
             project: files.project,
             files: &files.all,
+            early: Sorted::at(early),
             errors: those(|d| {
                 d.severity == Severity::Error && crate::base::strict::row(d.code).is_none()
             }),
@@ -445,7 +465,7 @@ impl<'a> Causes<'a> {
     /// not give its component, unit or block.
     fn formals(&self, g: &Given) -> Rc<Scope<'a>> {
         let scope = Scope::within(&self.unit.scope);
-        if !self.errors.0.is_empty() {
+        if !self.none() {
             for l in &g.lacks {
                 if let Some(d) = self.lack(g, l, &scope) {
                     scope.own.borrow_mut().insert(l.key.clone(), (d, l.stop));
@@ -707,7 +727,7 @@ impl<'a> Causes<'a> {
     /// question, if one is, and whether that is so in every instance of
     /// every unit with the gap.
     pub fn of(&self, gap: &Gap, within: &Within) -> (Option<Found<'a>>, bool) {
-        if self.errors.0.is_empty() {
+        if self.none() {
             return (None, true);
         }
         self.of_instance.set(false);
@@ -836,6 +856,15 @@ impl<'a> Causes<'a> {
             start(&mut search);
             search
         };
+        // What gives something no value has a report where it is read. An
+        // error on the way there did not stop the evaluation.
+        let warned = without_value(stop);
+        if (warned || read_early(stop))
+            && !(self.stops.0.is_empty() && self.early.0.is_empty())
+            && let Some(d) = nearest(&mut search(), |p| self.warning(p, stop, about.within))
+        {
+            return self.behind(d, stop, about);
+        }
         // What the tool does not do stops evaluation without any error, but
         // for one behind what the unit is not given: that stops what reads
         // it in the same way. A generic that is not known at all stops it as
@@ -858,15 +887,6 @@ impl<'a> Causes<'a> {
                 }
                 _ => None,
             });
-        }
-        // What gives something no value has a warning where it is read. An
-        // error on the way there did not stop the evaluation.
-        let warned = without_value(stop);
-        if warned
-            && !self.stops.0.is_empty()
-            && let Some(d) = nearest(&mut search(), |p| self.at(&self.stops, p, about.within))
-        {
-            return self.behind(d, stop, about);
         }
         let mut search = search();
         let error = |p: &Place| self.error(p, stop, about);
@@ -943,6 +963,12 @@ impl<'a> Causes<'a> {
     ) -> Option<Found<'a>> {
         let mut search = Search::new(self.db, self.project, about.scope.clone());
         loop {
+            // A read of what is not elaborated yet is an error in strict mode
+            // only, and nothing is behind it.
+            if matches!(warning.1.code, DEFERRED_EARLY | EARLY_READ) {
+                let strict = warning.1.code == EARLY_READ && self.project.strict(self.db);
+                return strict.then_some(warning);
+            }
             let (file, read) = self.read(warning)?;
             if let Some(d) = self.find(file, &read, about.within, |d| can_stop(stop, d)) {
                 return Some(d);
@@ -954,8 +980,21 @@ impl<'a> Causes<'a> {
                 return Some(d);
             }
             let mut stops = places.iter();
-            warning = stops.find_map(|p| self.at(&self.stops, p, about.within))?;
+            warning = stops.find_map(|p| self.warning(p, stop, about.within))?;
         }
+    }
+
+    /// Whether the report has no error that can be a reason.
+    fn none(&self) -> bool {
+        self.errors.0.is_empty() && (self.early.0.is_empty() || !self.project.strict(self.db))
+    }
+
+    /// What says at a place that evaluation stopped as in `stop`.
+    fn warning(&self, place: &Place, stop: Stop, within: &Within) -> Option<Found<'a>> {
+        let early = || self.at(&self.early, place, within);
+        let stops = || self.at(&self.stops, place, within);
+        let early = read_early(stop).then(early).flatten();
+        early.or_else(|| without_value(stop).then(stops).flatten())
     }
 
     /// Where the warning `stop` read something without a value: a warning in a
@@ -1014,9 +1053,10 @@ fn can_stop(stop: Stop, d: &Diagnostic) -> bool {
 }
 
 /// Whether evaluation stopped at what the tool does not do. A part with an
-/// error stops it as that part is stopped.
+/// error stops it as that part is stopped. Packages that wait for each other
+/// are legal by themselves: a report where one is read says otherwise.
 fn own_limit(stop: Stop) -> bool {
-    !by_error(stop) && !without_value(stop)
+    !by_error(stop) && (!without_value(stop) || stop == Stop::NotStatic(Why::Parts))
 }
 
 /// Whether evaluation stopped at what elaboration gives no value.
@@ -1024,8 +1064,23 @@ fn without_value(stop: Stop) -> bool {
     matches!(
         stop,
         Stop::NotStatic(
-            Why::DeferredConstant | Why::Cycle | Why::Local | Why::Endless | Why::Instance
+            Why::DeferredConstant
+                | Why::Cycle
+                | Why::Parts
+                | Why::Local
+                | Why::Endless
+                | Why::Instance
         )
+    )
+}
+
+/// Whether evaluation can have stopped at a read of a declaration that is not
+/// elaborated yet.
+fn read_early(stop: Stop) -> bool {
+    use Why::{Cycle, DeferredConstant, Order, Parts};
+    matches!(
+        stop,
+        Stop::NotStatic(DeferredConstant | Cycle | Order | Parts)
     )
 }
 

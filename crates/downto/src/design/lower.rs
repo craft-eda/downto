@@ -252,6 +252,7 @@ fn unit(
         parent: None,
         label: None,
         kind: RegionKind::DesignEntity,
+        undeclared: None,
         span: architecture_span,
     });
     b.steps.push(Step {
@@ -464,6 +465,8 @@ struct Build<'a> {
     component: Option<u32>,
     /// The package instance each generic package denotes.
     packages: FastMap<DeclKey, Container>,
+    /// The package instances whose declarations were met so far.
+    instantiated: u32,
     /// The block being lowered.
     region: RegionId,
     /// The evaluators of the block being lowered.
@@ -513,6 +516,7 @@ impl<'a> Build<'a> {
             seen: None,
             component: None,
             packages: FastMap::default(),
+            instantiated: 0,
             region: RegionId(0),
             replay: None,
             maps: None,

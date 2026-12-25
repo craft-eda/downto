@@ -537,7 +537,14 @@ impl Printer<'_> {
             }
             DeclKind::Package { generic } => {
                 let _ = write!(out, "package {name}");
-                if *generic {
+                let mapped = matches!(
+                    data,
+                    DeclData::Package {
+                        generic_map: Some(_),
+                        ..
+                    }
+                );
+                if *generic || mapped {
                     out.push_str(" generic");
                 }
                 if let DeclData::Package { generic_map, .. } = data {

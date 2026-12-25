@@ -687,6 +687,52 @@ fn groups_constraint(
     Ok(Constraint::Array { index, element })
 }
 
+/// The expressions of the trees rooted at `roots`, subtype indications and
+/// their constraints included. Each expression is visited once, so the work
+/// is linear in the size of the trees.
+pub fn expr_trees(
+    expr: impl Fn(ExprId) -> Expr,
+    roots: Vec<ExprId>,
+) -> crate::base::FastSet<ExprId> {
+    let mut seen = crate::base::FastSet::default();
+    let mut stack = roots;
+    let mut constraints: Vec<Constraint> = Vec::new();
+    while let Some(e) = stack.pop() {
+        if !seen.insert(e) {
+            continue;
+        }
+        match expr(e) {
+            Expr::Subtype(si) => {
+                stack.push(si.mark);
+                constraints.extend(si.constraint);
+            }
+            Expr::Apply { prefix, args } => {
+                stack.push(prefix);
+                for a in args.iter() {
+                    stack.extend(a.formal);
+                    if let Actual::Expr(v) | Actual::Inertial(v) = a.actual {
+                        stack.push(v);
+                    }
+                }
+            }
+            ref other => expr_children(other, &mut stack),
+        }
+        while let Some(c) = constraints.pop() {
+            match c {
+                Constraint::Range(r) => stack.push(r),
+                Constraint::Array { index, element } => {
+                    stack.extend(index.into_iter().flatten());
+                    constraints.extend(element.map(|b| *b));
+                }
+                Constraint::Record(list) => {
+                    constraints.extend(list.into_iter().filter_map(|(_, c)| c));
+                }
+            }
+        }
+    }
+    seen
+}
+
 /// The direct children of an expression, in reverse source order.
 pub fn expr_children(e: &Expr, out: &mut Vec<ExprId>) {
     match e {

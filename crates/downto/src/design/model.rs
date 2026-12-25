@@ -814,6 +814,9 @@ pub struct Region {
     /// The label; none for region 0.
     pub label: Option<Name>,
     pub kind: RegionKind,
+    /// What package instances of the block declare that is beyond the limit
+    /// on package instances (DS-14), and so not among the objects.
+    pub undeclared: Option<UnknownId>,
     pub span: SpanId,
 }
 
