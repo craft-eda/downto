@@ -1,7 +1,8 @@
 -- What the tool gives up on is unsupported, also where the unknown depends
 -- on something else that has an error: a deferred constant without a value,
 -- read in place (a) or in a function called (b), a package instance without
--- end (c), a limit of evaluation (d), a generic without a value (e, f).
+-- end (c), a limit of evaluation (d), a generic without a value (e, f), a
+-- package instance of a function called by a constant of a package (g).
 -- The error in h is in a statement no call reaches (DS-12).
 -- RUN: not downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unknown 0: what generic type t denotes: unsupported, DT0600 at
@@ -17,6 +18,8 @@
 -- CHECK-SAME: is not evaluated (generic)
 -- CHECK-NEXT: unknown 6: the subtype of port f: unsupported, DT0600 at
 -- CHECK-SAME: is not evaluated (generic)
+-- CHECK-NEXT: unknown 7: the subtype of port g: unsupported, DT0600 at
+-- CHECK-SAME: is not evaluated (local-instance)
 -- CHECK: error[DT0302]
 -- CHECK-NOT: error[
 -- FILE: t.vhd
@@ -75,6 +78,30 @@ package mapped is
   generic map (w => 1);
   constant k : natural := work.r.h(1) + w;
 end package;
+package g is
+  generic (w : natural);
+  constant k : natural := w + 2;
+end package;
+package zz is
+  constant o : natural;
+end package;
+package body zz is
+  constant o : natural := 5;
+end package body;
+package l is
+  function f return natural;
+end package;
+package body l is
+  function f return natural is
+    constant z : natural := work.zz.o + 1;
+    package q is new work.g generic map (w => z);
+  begin
+    return work.r.h(1) + q.k;
+  end function;
+end package body;
+package c is
+  constant k : natural := work.l.f;
+end package;
 entity top is
   generic (
     type t);
@@ -84,7 +111,8 @@ entity top is
     c : in bit_vector(work.p.endless downto 0);
     d : in bit_vector(work.p.steps downto 0);
     e : in t;
-    f : in bit_vector(work.mapped.k downto 0));
+    f : in bit_vector(work.mapped.k downto 0);
+    g : in bit_vector(work.c.k downto 0));
 end entity;
 architecture rtl of top is
 begin

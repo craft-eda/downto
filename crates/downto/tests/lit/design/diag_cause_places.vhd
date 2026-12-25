@@ -1,7 +1,7 @@
 -- An error is found in the body of a function that is called, in the generic
 -- map of a package instance that is a library unit, in the name of its
--- uninstantiated package, and in the context clause of a primary unit for a
--- name in its body (DS-12, LRM 4.9, 12.4).
+-- uninstantiated package, and in the clauses before a package declaration for a
+-- name in the package body (DS-12, LRM 4.9, 12.4).
 -- RUN: not downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unknown 0: the subtype of port a: error, DT0206 at t.vhd:{{[0-9.]+}}: actual is not declared
 -- CHECK-NEXT: unknown 1: the subtype of port b: error, DT0202 at t.vhd:{{[0-9.]+}}: no design unit work.uninstantiated

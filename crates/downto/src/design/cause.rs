@@ -17,7 +17,7 @@ use crate::index::code::DEPENDENCY_CYCLE;
 use crate::index::{UnitKind, UnitSource};
 use crate::nav::Target;
 use crate::resolve::{Arena, Container, DeclKey, Def, Res, Site, Table};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -25,6 +25,7 @@ use std::sync::Arc;
 pub struct Causes<'a> {
     db: &'a dyn Db,
     project: Project,
+    files: &'a BTreeMap<FileId, SourceFile>,
     errors: Sorted<'a>,
     /// The warnings that elaboration gives something no value (DT0470).
     stops: Sorted<'a>,
@@ -57,7 +58,7 @@ impl<'a> Sorted<'a> {
 impl<'a> Causes<'a> {
     /// Look among the errors of `diagnostics`. Deviations the strict mode
     /// reports explain nothing: they change no value.
-    pub fn new(files: &Files<'a>, diagnostics: &'a [(Arc<str>, Diagnostic)]) -> Self {
+    pub fn new(files: &'a Files<'a>, diagnostics: &'a [(Arc<str>, Diagnostic)]) -> Self {
         let those = |f: fn(&Diagnostic) -> bool| {
             let placed = diagnostics
                 .iter()
@@ -68,6 +69,7 @@ impl<'a> Causes<'a> {
         Self {
             db: files.db,
             project: files.project,
+            files: &files.all,
             errors: those(|d| {
                 d.severity == Severity::Error && crate::base::strict::row(d.code).is_none()
             }),
@@ -83,7 +85,7 @@ impl<'a> Causes<'a> {
         // What the tool does not do stops evaluation without any error.
         let own_limit = matches!(
             stop,
-            Stop::NotStatic(Why::Generic | Why::Limit | Why::Unsupported | Why::Endless)
+            Stop::NotStatic(Why::Generic | Why::Limit | Why::Unsupported)
         );
         if own_limit || self.errors.0.is_empty() {
             return None;
@@ -97,7 +99,7 @@ impl<'a> Causes<'a> {
         // error on the way there did not stop the evaluation.
         let warned = matches!(
             stop,
-            Stop::NotStatic(Why::DeferredConstant | Why::Cycle | Why::Instance | Why::Local)
+            Stop::NotStatic(Why::DeferredConstant | Why::Cycle | Why::Local | Why::Endless)
         );
         if warned && !self.stops.0.is_empty() {
             let mut search = Search::new(self.db, self.project);
@@ -122,19 +124,33 @@ impl<'a> Causes<'a> {
         None
     }
 
-    /// The error that is the reason of the warning `stop`, if one is: one in
-    /// the deferred constant the name at the warning denotes, as where it has
-    /// no full declaration, or behind another such warning there.
-    fn behind(&self, (mut file, mut stop): Found<'a>) -> Option<Found<'a>> {
+    /// The error that is the reason of the warning `stop`, if one is: at the
+    /// name read, as where a deferred constant is named too early, or in what
+    /// has no value there, as a constant without a full declaration or an
+    /// instance of the package around it, or behind another such warning.
+    fn behind(&self, mut stop: Found<'a>) -> Option<Found<'a>> {
         let mut search = Search::new(self.db, self.project);
         loop {
+            let (file, read) = self.read(stop)?;
+            if let Some(d) = self.errors.within(file.id(self.db), &read) {
+                return Some(d);
+            }
             search.queue.clear();
-            search.deferred(file, &stop.span.range);
+            search.without_value(file, &read);
             let places: Vec<Place> = search.queue.drain(..).collect();
             if let Some(d) = places.iter().find_map(|p| self.error(p)) {
                 return Some(d);
             }
-            (file, stop) = places.iter().find_map(|p| self.at(&self.stops, p))?;
+            stop = places.iter().find_map(|p| self.at(&self.stops, p))?;
+        }
+    }
+
+    /// Where the warning `stop` read something without a value: a warning in a
+    /// call or a package instance is at that and notes the place of the name.
+    fn read(&self, (file, stop): Found<'a>) -> Option<(SourceFile, Range<usize>)> {
+        match stop.related.first() {
+            Some((span, _)) => Some((*self.files.get(&span.source)?, span.range.clone())),
+            None => Some((file, stop.span.range.clone())),
         }
     }
 
@@ -278,31 +294,45 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Look at what the names in a range denote, and at the package
-    /// instances they are seen through, which navigation leaves out. Take
-    /// note of the units with names that denote nothing.
-    fn names(&mut self, file: SourceFile, range: &Range<usize>) {
-        let uses = self.uses.entry(file.id(self.db)).or_insert_with(|| {
+    /// Look at the instantiation of a package.
+    fn container(&mut self, c: &Container) {
+        match c {
+            Container::Unit(u) => self.unit(*u),
+            Container::Decl(k) => self.declaration(k, None),
+        }
+    }
+
+    /// What navigation does not tell of the names in a range.
+    fn uses(&mut self, file: SourceFile, range: &Range<usize>) -> Vec<Use> {
+        let all = self.uses.entry(file.id(self.db)).or_insert_with(|| {
             let mut all = uses(self.db, self.project, file);
             all.sort_by_key(|(at, _)| *at);
             all.into()
         });
-        let uses = uses.clone();
-        let from = uses.partition_point(|(at, _)| *at < range.start);
-        for (_, u) in uses[from..].iter().take_while(|(at, _)| *at < range.end) {
+        let from = all.partition_point(|(at, _)| *at < range.start);
+        let within = all[from..].iter().take_while(|(at, _)| *at < range.end);
+        within.map(|(_, u)| u.clone()).collect()
+    }
+
+    /// Look at what the names in a range denote, and at the package
+    /// instances they are seen through, which navigation leaves out. Take
+    /// note of the units with names that denote nothing.
+    fn names(&mut self, file: SourceFile, range: &Range<usize>) {
+        for u in self.uses(file, range) {
             match u {
-                Use::Through(Container::Unit(u)) => self.unit(*u),
-                Use::Through(Container::Decl(k)) => {
-                    self.declaration(k, None);
-                    self.cycle(k.arena.unit());
+                Use::Through(c) => {
+                    self.container(&c);
+                    if let Container::Decl(k) = &c {
+                        self.cycle(k.arena.unit());
+                    }
                 }
                 Use::Nothing(unit) => {
-                    // The context clause of a primary unit applies to its
-                    // secondary units too (LRM 12.2, 12.4).
-                    let primary = crate::resolve::unit_id(self.db, *unit).and_then(|i| {
-                        crate::resolve::extended_unit(self.db, self.project, *unit, i.kind)
+                    // A body or architecture also sees what the clauses before
+                    // its package or entity make visible (LRM 12.2, 12.4).
+                    let primary = crate::resolve::unit_id(self.db, unit).and_then(|i| {
+                        crate::resolve::extended_unit(self.db, self.project, unit, i.kind)
                     });
-                    for u in std::iter::once(*unit).chain(primary) {
+                    for u in std::iter::once(unit).chain(primary) {
                         if !self.units.contains(&u) {
                             self.units.push(u);
                         }
@@ -334,8 +364,15 @@ impl<'a> Search<'a> {
         });
     }
 
-    /// Look at the deferred constants the names in a range denote.
-    fn deferred(&mut self, file: SourceFile, range: &Range<usize>) {
+    /// Look at what the warning that a name in a range has no value can be
+    /// about: the package instance the name is seen through and the deferred
+    /// constant it denotes.
+    fn without_value(&mut self, file: SourceFile, range: &Range<usize>) {
+        for u in self.uses(file, range) {
+            if let Use::Through(c) = u {
+                self.container(&c);
+            }
+        }
         self.targets(file, range, |search, t| {
             if let Target::Def(Def::Decl(k)) = t
                 && let Some(DeclKind::Constant { deferred: true }) =
@@ -377,6 +414,7 @@ impl<'a> Search<'a> {
 }
 
 /// What navigation does not tell of a name.
+#[derive(Debug, Clone)]
 enum Use {
     /// The package instance the name is seen through.
     Through(Container),

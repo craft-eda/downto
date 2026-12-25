@@ -286,10 +286,14 @@ fn corpus_tops_have_designs() {
 }
 
 /// The text, the JSON and the diagnostics of a design are the same in every
-/// order the host adds the files in, and so under other ids.
+/// order the host adds the files in, and so under other ids: of every design
+/// in a release build, of every fourth in a debug build, as each needs three
+/// sessions of its own.
 #[test]
 fn designs_do_not_depend_on_file_order() {
-    let designs = designs();
+    let stride = if cfg!(debug_assertions) { 4 } else { 1 };
+    let designs: Vec<_> = designs().into_iter().step_by(stride).collect();
+    assert!(designs.len() >= 120 / stride, "{} designs", designs.len());
     let render = |report: &DesignReport| {
         let mut out = dump::design(report) + &dump::design_json(report);
         for (path, d) in &report.diagnostics {

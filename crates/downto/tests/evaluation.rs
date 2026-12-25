@@ -962,7 +962,8 @@ fn no_kept_value_holds_an_object() {
     let mut paths = Vec::new();
     walk(&root, &mut paths);
     assert!(paths.len() > 100);
-    for path in &paths {
+    let name = |p: &std::path::PathBuf| p.display().to_string();
+    pool::map(&paths, name, Reused::new, |r, path| {
         let text = std::fs::read_to_string(path).unwrap();
         let mut parts: Vec<_> = lit_files(&text)
             .into_iter()
@@ -971,17 +972,15 @@ fn no_kept_value_holds_an_object() {
         if parts.is_empty() {
             parts.push(("input.vhd".to_owned(), text));
         }
-        let mut s = Session::default();
-        for (i, (name, body)) in parts.iter().enumerate() {
-            s.set_file(SourceId(i as u32), name, "work", body.as_str());
-        }
+        let files: Vec<_> = parts.iter().map(|(n, b)| (n.as_str(), "work", b.as_str())).collect();
+        let s = r.load(&files);
         let report = s.eval(false);
         let dump = downto::dump::eval(&report, None);
         if path.ends_with("eval/diag_access_constant.vhd") {
             assert!(dump.contains("bad_c : deferred (typing)"), "{dump}");
             assert!(dump.contains("bad_read : deferred (typing)"), "{dump}");
         }
-    }
+    });
 }
 
 const GENERIC_PKG: &str = "package gp is

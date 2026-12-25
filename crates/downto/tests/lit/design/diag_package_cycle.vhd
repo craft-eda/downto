@@ -1,7 +1,8 @@
 -- What packages that depend on each other declare through one another is
 -- unknown because of that error, whichever of them a port names, and so are
 -- the values of a package instance one of them declares. Another error in
--- such a package is the cause of what depends on it alone (DS-12, LRM 13.5).
+-- such a package is the cause of what depends on it alone, and one that is
+-- not on the way explains nothing, also where it comes first (DS-12, LRM 13.5).
 -- RUN: not downto design --top work.top t.vhd 2>&1 | FileCheck %s
 -- CHECK: unknown 0: the subtype of port x: error, DT0211 at t.vhd:[[AT:[0-9.]+]]: circular dependency
 -- CHECK-NEXT: unknown 1: the subtype of port y: error, DT0211 at t.vhd:[[AT]]: circular dependency
@@ -14,6 +15,7 @@ package g is
   subtype v is bit_vector(n downto 0);
 end package;
 package a is
+  constant aside : bit := 5;
   package i is new work.g generic map (n => 3);
   subtype t is work.b.t;
 end package;
