@@ -748,3 +748,180 @@ end architecture;
     );
     assert!(found.iter().all(|d| !d.starts_with("DT0468")), "{found:?}");
 }
+
+/// A generic package of a unit denotes a library instance by its
+/// declaration, and an instance declared within a design entity by its
+/// uninstantiated package and generics (LRM 6.5.5, 14.3.3.5). The request
+/// gives the root neither, so the header is made here.
+#[test]
+fn a_generic_package_has_its_actual_in_the_design() {
+    use crate::design::{
+        GenericKind, Init, Known, PackageActual as Shown, Segment, Unit, Value, design_unit_query,
+    };
+    use crate::elab::{Generic, Header};
+    use crate::eval::PackageActual;
+    use crate::resolve::{Container, unit_id};
+    let text = "package late is constant c : integer; end package;
+package body late is constant c : integer := 6; end package body;
+package word is
+  generic (type data_t; n : integer; bad : positive := 0);
+  subtype t is bit_vector(n - 1 downto 0);
+end package;
+package w6 is new work.word generic map (data_t => bit, n => work.late.c);
+entity top is
+  generic (package w is new work.word generic map (<>));
+end entity;
+architecture rtl of top is begin end architecture;
+";
+    let mut s = Session::default();
+    s.set_file(FileId(0), "t.vhd", "work", text);
+    let req = crate::elab::ElabRequest::new("work", "top");
+    let root = crate::elab::report(&s.db, s.project, &req).unwrap().root;
+    let header = root.unwrap().header;
+    assert_eq!(header.generics[0].1, Generic::Other);
+    let file = header.entity.file;
+    let site = crate::index::file_units(&s.db, file)
+        .units()
+        .iter()
+        .map(|u| crate::index::UnitSource { file, ast: u.ast })
+        .find(|u| unit_id(&s.db, *u).is_some_and(|i| i.primary.as_str() == "w6"))
+        .map(Container::Unit)
+        .unwrap();
+    let unit = |actual| {
+        let mut generics = header.generics.to_vec();
+        generics[0].1 = Generic::Package(actual);
+        let header = Header {
+            generics: generics.into(),
+            ..header.clone()
+        };
+        let lowered = design_unit_query(&s.db, s.project, header, Vec::new().into());
+        lowered.unwrap().unit.clone()
+    };
+    let path = |unit: &Unit, d: crate::design::DeclarationId| -> Vec<String> {
+        let path = &unit.declarations[d.index()].path;
+        path.iter()
+            .map(|s| match s {
+                Segment::Name { name, .. } => name.to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    };
+
+    let library = unit(PackageActual::Named(site.clone()));
+    let GenericKind::Package(Known::Known(Shown::Library(d))) = &library.generics[0].kind else {
+        panic!("{:?}", library.generics);
+    };
+    assert_eq!(path(&library, *d), ["w6"]);
+
+    // The instance waits for a deferred constant, so elaboration gives it
+    // its values as it does for an instance of a block.
+    let instance = crate::eval::library_instance_query(&s.db, s.project, site).unwrap();
+    let local = unit(PackageActual::Elaborated(instance));
+    let GenericKind::Package(Known::Known(Shown::Local { package, generics })) =
+        &local.generics[0].kind
+    else {
+        panic!("{:?}", local.generics);
+    };
+    assert_eq!(path(&local, *package), ["word"]);
+    let [data, n, bad] = generics.as_slice() else {
+        panic!("{generics:?}");
+    };
+    // What a generic type denotes is not elaborated yet, and says so.
+    assert!(matches!(data.kind, GenericKind::Type(Known::Unknown(_))));
+    let init = |g: &crate::design::Generic| match g.kind {
+        GenericKind::Constant(o) => local.objects[o.index()].init.clone(),
+        _ => None,
+    };
+    let six = Init::Value(Known::Known(Value::Integer(6)));
+    assert_eq!(init(n), Some(six));
+    assert!(matches!(init(bad), Some(Init::Value(Known::Unknown(_)))));
+}
+
+/// The names that identify the declarations of the design unit `name`.
+fn names_of(s: &Session, name: &str) -> Vec<String> {
+    let files = s.project.files(&s.db);
+    let units = files.iter().flat_map(|&file| {
+        let units = file_units(&s.db, file);
+        let units: Vec<UnitSource> = units
+            .units()
+            .iter()
+            .map(|u| UnitSource { file, ast: u.ast })
+            .collect();
+        units
+    });
+    let is =
+        |u: &UnitSource| crate::resolve::unit_id(&s.db, *u).is_some_and(|i| i.to_string() == name);
+    let unit = units.into_iter().find(is).unwrap();
+    crate::design::declaration_names(&s.db, s.project, unit)
+}
+
+/// Every overloadable declaration has its signature in its identity (LRM
+/// 4.5.3), with the types its own generic list declares by their place there.
+#[test]
+fn overloaded_declarations_are_named_by_signature() {
+    let text = "package of_type is
+  generic (type t);
+  type vec is array (natural range <>) of t;
+end package;
+package p is
+  type color is (red, green);
+  type light is (red, amber);
+  function f (c : color) return light;
+  procedure f (c : color; n : natural);
+  alias g is f[color return light];
+  function h generic (type t; package v is new work.of_type generic map (t => t))
+    parameter (x : v.vec; n : positive) return t;
+  function h generic (type t; type u) parameter (x : t) return t;
+  function h generic (type u; type t) parameter (x : t) return t;
+  function f (c : missing) return light;
+  function f (c : color; d : missing) return light;
+end package;
+";
+    let mut s = Session::default();
+    s.set_file(FileId(0), "t.vhd", "work", text);
+    let names = names_of(&s, "work.p");
+    let own: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| n.matches('.').count() < 3 || n.contains('['))
+        .filter(|n| !n.contains("].") && !n.contains("]#2."))
+        .collect();
+    let expected = [
+        "work.p.color",
+        "work.p.red[return work.p.color]",
+        "work.p.green[return work.p.color]",
+        "work.p.light",
+        "work.p.red[return work.p.light]",
+        "work.p.amber[return work.p.light]",
+        "work.p.f[work.p.color return work.p.light]",
+        "work.p.f[work.p.color, std.standard.integer]",
+        "work.p.g[work.p.color return work.p.light]",
+        "work.p.h[<v.vec>, std.standard.integer return <t>]",
+        "work.p.h[<t> return <t>]",
+        "work.p.h[<t> return <t>]#2",
+        "work.p.f[?]",
+        "work.p.f[?]#2",
+    ];
+    assert_eq!(own, expected);
+}
+
+/// The declarations of the bundled packages, which hold many overloads, have
+/// distinct identities, and none needs a number.
+#[test]
+fn names_identify_the_declarations_of_the_bundled_packages() {
+    let s = Session::default();
+    for unit in [
+        "std.standard",
+        "std.textio",
+        "ieee.std_logic_1164",
+        "ieee.numeric_std",
+        "ieee.fixed_generic_pkg",
+    ] {
+        let names = names_of(&s, unit);
+        let distinct: std::collections::HashSet<&String> = names.iter().collect();
+        assert_eq!(names.len(), distinct.len(), "{unit}");
+        let numbered: Vec<&String> = names.iter().filter(|n| n.contains("]#")).collect();
+        assert!(numbered.is_empty(), "{unit}: {numbered:?}");
+        assert!(names.len() > 20, "{unit}");
+    }
+}

@@ -235,6 +235,7 @@ impl Default for Database {
                 .ingredient::<crate::elab::deferred_constants_query>()
                 .ingredient::<crate::elab::unit_packages_query>()
                 .ingredient::<crate::elab::package_bodies_query>()
+                .ingredient::<crate::design::design_unit_query>()
                 .ingredient::<crate::nav::unit_marks_query>()
                 .ingredient::<crate::nav::file_marks_query>()
                 .ingredient::<crate::nav::file_symbols_query>()
@@ -862,6 +863,26 @@ impl Session {
         self.mode_types(&mut r.eval.exprs.types);
         self.mode(&mut [&mut r.diagnostics]);
         Ok(r)
+    }
+}
+
+pub use crate::design::DesignReport;
+
+impl Session {
+    /// Elaborate the design hierarchy under the root `req` names, as
+    /// [`Session::elab`] does, and hand it over as typed data: see
+    /// [`crate::design`]. The diagnostics are those of [`Session::elab`]
+    /// and one warning (DT0600) for each thing the design does not know
+    /// that none of them explains. An error is a usage error.
+    ///
+    /// Two calls give equal designs unless an edit between them changed the
+    /// design or the places it names. After an edit that only moves text, a
+    /// unit is the same [`Arc`] as before. After any other edit an equal
+    /// unit can be another `Arc`, because lowering is repeated when anything
+    /// in the elaborated header changed, such as a value the unit does not
+    /// name: compare units, not pointers.
+    pub fn design(&self, req: &ElabRequest) -> Result<DesignReport, String> {
+        crate::design::report(&self.db, self.project, req)
     }
 }
 
