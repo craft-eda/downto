@@ -267,7 +267,7 @@ The command fails if either tool accepts a case, crashes, rejects it at another 
 
 All repository tooling is Rust, in the `xtask` crate; the repository holds no Python or shell scripts, and a test enforces that. `cargo xtask --help` lists the commands:
 
-- `cargo xtask report` checks [docs/examples.tsv](docs/examples.tsv) against the specification and the test list and prints the requirement-to-example table; CI appends it to the job summary. An entry names a test by its full name or, when one test alone has it, by the last part of its name.
+- `cargo xtask report` checks [docs/examples.tsv](docs/examples.tsv) against the specification and the test list and prints the requirement-to-example table; CI appends it to the job summary. An entry names a test by its full name or, when one test alone has it, by the last part of its name. It also checks the clause coverage table [docs/clauses.tsv](docs/clauses.tsv) and prints the number of its rows per status.
 - `cargo xtask test-time [--budget SECONDS] [--log PATH|-]` runs `cargo test --workspace --locked`, or reads the output of an earlier run such as a CI log, and prints the build time and the seconds of each test binary, slowest first. It fails when a binary fails or the binaries take longer than the budget together, 240 s by default (see [docs/plan.md](docs/plan.md)).
 - `cargo xtask corpus`, `cargo xtask reject` and `cargo xtask fetch-ieee` are described above.
 - `cargo xtask bind-crosscheck [FIXTURE ...]` analyses the `bind` lit fixtures with NVC and GHDL and lists the fixtures where a tool's verdict differs from the fixture's.

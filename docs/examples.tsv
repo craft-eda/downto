@@ -372,3 +372,4 @@ DS-12	a_table_is_null_while_its_part_is_pending
 DS-12	errors_explain_the_unknowns_of_rejected_designs
 DS-13	files_are_listed_by_path
 DS-4	a_generic_package_has_its_actual_in_the_design
+DT-06	a_table_of_every_clause_is_counted_by_status

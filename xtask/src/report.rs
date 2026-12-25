@@ -1,10 +1,13 @@
-//! `cargo xtask report`: validate the acceptance index and summarise the
-//! executed Rust integration tests as Markdown.
+//! `cargo xtask report`: validate the acceptance index and the clause
+//! coverage table, and summarise the executed Rust integration tests as
+//! Markdown.
 //!
 //! Every line of `docs/examples.tsv` maps a requirement of `docs/spec.md` to
 //! a test that `cargo test --workspace --locked --tests -- --list` lists, by
 //! its full name or by the last part of the name of one test in a module. An
-//! unknown requirement or test, or an empty index, fails with exit status 1.
+//! unknown requirement or test, or an empty index, fails with exit status 1,
+//! and so does a fault of `docs/clauses.tsv` (see [`crate::clauses`]).
+use crate::clauses;
 use crate::util::root;
 use std::collections::BTreeSet;
 use std::process::{Command, Stdio};
@@ -44,6 +47,10 @@ fn report() -> Result<(), String> {
     let read =
         |path: &str| std::fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"));
     let requirements = requirements(&read("docs/spec.md")?);
+    let fixtures = root.join("crates/downto/tests");
+    let is_fixture = |path: &str| path.ends_with(".vhd") && fixtures.join(path).is_file();
+    let coverage = clauses::check(&read("docs/clauses.tsv")?, &requirements, &is_fixture)
+        .map_err(|faults| format!("docs/clauses.tsv:\n{faults}"))?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let output = Command::new(cargo)
         .args(["test", "--workspace", "--locked", "--tests", "--", "--list"])
@@ -86,6 +93,7 @@ fn report() -> Result<(), String> {
     };
     println!("\nRequirements without indexed examples: {missing}");
     println!("\nAn index entry indicates an example exists. It does not establish conformance.");
+    println!("\n{coverage}");
     Ok(())
 }
 
