@@ -1,9 +1,11 @@
 //! The `design` dumps: the typed design as text for people and as JSON for
 //! programs. Both begin with the name and version of the format.
 use crate::design::{
-    ArrayValue, BaseType, Bounds, Callee, DeclarationId, Design, DesignReport, DesignUnit,
-    Direction, DynamicRange, Elements, ExprId, FORMAT, GenericKind, IndexRange, Init, Known, Mode,
-    ObjectId, ObjectKind, PackageActual, Range, Real, Resolution, Segment, SourceSpan, Type,
+    ArrayValue, BaseType, Binding, BlackBoxGenericKind, Bounds, Connection, Conversion,
+    DeclarationId, Design, DesignReport, DesignUnit, Direction, DynamicRange, Elements, ExprId,
+    ExprKind, FORMAT, FileOpen, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Instance,
+    Known, Mode, Object, ObjectId, ObjectKind, Operation, PackageActual, Port, Range, Real, Region,
+    RegionKind, Resolution, Segment, Selector, SignalKind, SourceSpan, SubprogramActual, Type,
     TypeId, TypeKind, UnknownId, VERSION, Value,
 };
 use std::fmt::Write as _;
@@ -33,7 +35,11 @@ const LITERALS: usize = 32;
 ///   type 2: std.standard.bit_vector array (type 0 range 3 downto 0) of type 1
 ///   generic n : type 0 = 4 at t.vhd:23..24
 ///   port d : in type 2, unresolved at t.vhd:50..51
-///   not yet emitted: instances (DS-7)
+///   signal s : type 2, unresolved = "0000" (3 downto 0) at t.vhd:90..91
+///   block 1 g in 0: for generate, i : type 0 = 2 at t.vhd:120..121
+///   instance u in block 1: unit 0 [component work.top(rtl).leaf] at t.vhd:150..151
+///     port 0 => s(2)
+///   not yet emitted: processes (DS-8)
 /// ```
 pub fn design(report: &DesignReport) -> String {
     let d = &report.design;
@@ -103,28 +109,61 @@ impl Text<'_> {
                 e.message,
             );
         }
-        for g in &u.generics {
+        self.interface(&u.generics, &u.ports, "  ", out);
+        // The objects each block declares, without those of its header.
+        let mut shown = vec![false; u.objects.len()];
+        let mut lists: Vec<&[Generic]> = vec![&u.generics];
+        for r in &u.regions {
+            match &r.kind {
+                RegionKind::Block { generics, .. } => lists.push(generics),
+                RegionKind::ForGenerate { parameter } => shown[parameter.index()] = true,
+                _ => {}
+            }
+        }
+        while let Some(list) = lists.pop() {
+            for g in list {
+                match &g.kind {
+                    GenericKind::Constant(o) => shown[o.index()] = true,
+                    GenericKind::Package(Known::Known(PackageActual::Local {
+                        generics, ..
+                    })) => lists.push(generics),
+                    _ => {}
+                }
+            }
+        }
+        let mut declared: Vec<Vec<&Object>> = vec![Vec::new(); u.regions.len()];
+        for (o, shown) in u.objects.iter().zip(shown) {
+            if !shown && !matches!(o.kind, ObjectKind::Port { .. }) {
+                declared[o.region.index()].push(o);
+            }
+        }
+        for (i, r) in u.regions.iter().enumerate() {
+            let indent = if i == 0 { "  " } else { "    " };
+            if i > 0 {
+                self.region(i, r, out);
+            }
+            for o in &declared[i] {
+                self.object(o, indent, out);
+            }
+            if let Some(u) = r.undeclared {
+                let _ = writeln!(out, "{indent}further declarations: {}", unknown(u));
+            }
+        }
+        for (i, g) in u.globals.iter().enumerate() {
+            let origin = match &g.origin {
+                GlobalOrigin::Package(d) => self.name(*d),
+                GlobalOrigin::External(Known::Known(p)) => p.to_string(),
+                GlobalOrigin::External(Known::Unknown(x)) => unknown(*x),
+            };
             let _ = writeln!(
                 out,
-                "  generic {} : {} at {}",
-                g.name,
-                self.generic(&g.kind),
+                "  global {i} {origin} : {} at {}",
+                self.object_text(&g.kind, &g.ty, &g.init),
                 place(g.span)
             );
         }
-        for p in &u.ports {
-            let o = &u.objects[p.object.index()];
-            let _ = write!(
-                out,
-                "  port {} : {} {}",
-                o.name,
-                mode(p.mode),
-                type_ref(&o.ty)
-            );
-            if let ObjectKind::Port { resolution } = &o.kind {
-                let _ = write!(out, ", {}", self.resolved(resolution));
-            }
-            let _ = writeln!(out, " at {}", place(o.span));
+        for i in &u.instances {
+            self.instance(i, out);
         }
         for p in &u.pending {
             let _ = writeln!(out, "  not yet emitted: {} ({})", p.word(), p.requirement());
@@ -140,12 +179,295 @@ impl Text<'_> {
         self.unit.unit.expanded_name(d)
     }
 
+    /// The generics and ports of the unit or of a block statement.
+    fn interface(&self, generics: &[Generic], ports: &[Port], indent: &str, out: &mut String) {
+        let place = |id| self.place(self.unit.span(id));
+        for g in generics {
+            let _ = writeln!(
+                out,
+                "{indent}generic {} : {} at {}",
+                g.name,
+                self.generic(&g.kind),
+                place(g.span)
+            );
+        }
+        for p in ports {
+            let o = &self.unit.unit.objects[p.object.index()];
+            let _ = writeln!(
+                out,
+                "{indent}port {} : {} {} at {}",
+                o.name,
+                mode(p.mode),
+                self.object_text(&o.kind, &o.ty, &o.init),
+                place(o.span)
+            );
+        }
+    }
+
+    fn object(&self, o: &Object, indent: &str, out: &mut String) {
+        let word = match &o.kind {
+            ObjectKind::Port { .. } => "port",
+            ObjectKind::Signal { .. } => "signal",
+            ObjectKind::Constant => "constant",
+            ObjectKind::Variable { shared: true } => "shared variable",
+            ObjectKind::Variable { shared: false } => "variable",
+            ObjectKind::File { .. } => "file",
+            ObjectKind::LoopParameter => "loop parameter",
+            ObjectKind::Parameter => "parameter",
+        };
+        let name = match o.package {
+            Some(p) => format!("{} of {}", o.name, self.name(p)),
+            None => o.name.to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "{indent}{word} {name} : {} at {}",
+            self.object_text(&o.kind, &o.ty, &o.init),
+            self.place(self.unit.span(o.span))
+        );
+    }
+
+    /// The subtype, resolution and initial value of an object.
+    fn object_text(&self, kind: &ObjectKind, ty: &Known<TypeId>, init: &Option<Init>) -> String {
+        let mut text = type_ref(ty);
+        match kind {
+            ObjectKind::Port { resolution } => {
+                let _ = write!(text, ", {}", self.resolved(resolution));
+            }
+            ObjectKind::Signal {
+                resolution,
+                guarded,
+            } => {
+                let _ = write!(text, ", {}", self.resolved(resolution));
+                match guarded {
+                    Some(SignalKind::Register) => text.push_str(", register"),
+                    Some(SignalKind::Bus) => text.push_str(", bus"),
+                    None => {}
+                }
+            }
+            ObjectKind::File {
+                open: Some(FileOpen { logical_name, kind }),
+            } => {
+                let _ = write!(text, ", open {}", self.expr(*logical_name));
+                if let Some(k) = kind {
+                    let _ = write!(text, " in {}", self.expr(*k));
+                }
+            }
+            _ => {}
+        }
+        match init {
+            Some(Init::Value(v)) => {
+                let _ = write!(text, " = {}", self.known(v, ty));
+            }
+            Some(Init::Expr(e)) => {
+                let _ = write!(text, " = {}", self.expr(*e));
+            }
+            None => {}
+        }
+        text
+    }
+
+    fn region(&self, i: usize, r: &Region, out: &mut String) {
+        let label = r.label.as_ref().map_or("?", |l| l.as_str());
+        let parent = r.parent.map_or(0, |p| p.0);
+        let kind = match &r.kind {
+            RegionKind::DesignEntity => "design entity".to_owned(),
+            RegionKind::Block { guard: None, .. } => "block".to_owned(),
+            RegionKind::Block { guard: Some(g), .. } => {
+                format!("block guarded by {}", self.expr(g.condition))
+            }
+            RegionKind::ForGenerate { parameter } => {
+                let o = &self.unit.unit.objects[parameter.index()];
+                format!("for generate, {} : {}", o.name, self.constant(*parameter))
+            }
+            RegionKind::Alternative {
+                label: Some(l),
+                position,
+            } => format!("alternative {position} {l}"),
+            RegionKind::Alternative {
+                label: None,
+                position,
+            } => format!("alternative {position}"),
+            RegionKind::Unknown(u) => unknown(*u),
+        };
+        let place = self.place(self.unit.span(r.span));
+        let _ = writeln!(out, "  block {i} {label} in {parent}: {kind} at {place}");
+        if let RegionKind::Block {
+            generics,
+            ports,
+            connections,
+            ..
+        } = &r.kind
+        {
+            self.interface(generics, ports, "    ", out);
+            self.connections(connections, out);
+        }
+    }
+
+    fn instance(&self, i: &Instance, out: &mut String) {
+        let mut text = format!("instance {} in block {}: ", i.label, i.region.0);
+        let mut below = String::new();
+        match &i.binding {
+            Binding::Unit {
+                unit,
+                component,
+                configuration,
+            } => {
+                let _ = write!(text, "unit {}", self.unit.children[unit.index()].0);
+                if let Some(c) = component {
+                    let _ = write!(text, " [component {}]", self.name(*c));
+                }
+                if let Some(c) = configuration {
+                    let _ = write!(text, " [configuration {}]", self.name(*c));
+                }
+            }
+            Binding::BlackBox {
+                component,
+                generics,
+                ports,
+            } => {
+                let _ = write!(text, "black box {}", self.name(*component));
+                for g in generics {
+                    let kind = match &g.kind {
+                        BlackBoxGenericKind::Constant { ty, value } => {
+                            format!("{} = {}", type_ref(ty), self.known(value, ty))
+                        }
+                        BlackBoxGenericKind::Type(t) => format!("type is {}", type_ref(t)),
+                        BlackBoxGenericKind::Subprogram(s) => self.subprogram(s),
+                        BlackBoxGenericKind::Package(Known::Known(p)) => {
+                            format!("package is {}", self.name(*p))
+                        }
+                        BlackBoxGenericKind::Package(Known::Unknown(u)) => {
+                            format!("package is {}", unknown(*u))
+                        }
+                    };
+                    let _ = writeln!(below, "    generic {} : {kind}", g.name);
+                }
+                for p in ports {
+                    let _ = write!(
+                        below,
+                        "    port {} : {} {}",
+                        p.name,
+                        mode(p.mode),
+                        type_ref(&p.ty)
+                    );
+                    if let Some(v) = &p.default {
+                        let _ = write!(below, " = {}", self.known(v, &p.ty));
+                    }
+                    below.push('\n');
+                }
+            }
+            Binding::Unknown(u) => text.push_str(&unknown(*u)),
+        }
+        let place = self.place(self.unit.span(i.span));
+        let _ = writeln!(out, "  {text} at {place}");
+        out.push_str(&below);
+        self.connections(&i.connections, out);
+    }
+
+    /// One line for each association, with the port by its position.
+    fn connections(&self, list: &[Connection], out: &mut String) {
+        for c in list {
+            let mut formal = format!("port {}", c.port);
+            for s in &c.part {
+                match s {
+                    Selector::Index(v) => {
+                        let v: Vec<String> = v.iter().map(i64::to_string).collect();
+                        let _ = write!(formal, "({})", v.join(", "));
+                    }
+                    Selector::Slice(r) => {
+                        let _ = write!(formal, "({})", static_range(r, i64::to_string));
+                    }
+                    Selector::Field(f) => {
+                        let _ = write!(formal, ".{f}");
+                    }
+                }
+            }
+            for c in &c.conversions {
+                formal = match c {
+                    Conversion::Type(t) => format!("type {}({formal})", t.0),
+                    Conversion::Function(f) => format!("{f:?}({formal})"),
+                };
+            }
+            let actual = c.actual.map_or_else(|| "open".to_owned(), |e| self.expr(e));
+            let _ = writeln!(out, "    {formal} => {actual}");
+        }
+    }
+
+    /// An expression that is a name or a value; of any other, its number.
+    fn expr(&self, id: ExprId) -> String {
+        let unit = &self.unit.unit;
+        let mut after = Vec::new();
+        let mut id = id;
+        let mut text = loop {
+            let e = &unit.exprs[id.index()];
+            id = match &e.kind {
+                ExprKind::Value(v) => break self.value(v, e.ty.known().copied()),
+                ExprKind::Object(o) => break unit.objects[o.index()].name.to_string(),
+                ExprKind::Global(g) => break format!("global {}", g.0),
+                ExprKind::Unknown(u) => break unknown(*u),
+                ExprKind::Index { prefix, indexes } => {
+                    let list: Vec<String> = indexes.iter().map(|i| self.expr(*i)).collect();
+                    after.push(format!("({})", list.join(", ")));
+                    *prefix
+                }
+                ExprKind::Slice { prefix, range } => {
+                    after.push(format!("({})", bounds(range, i64::to_string)));
+                    *prefix
+                }
+                ExprKind::Field { prefix, field } => {
+                    let of = unit.exprs[prefix.index()].ty.known();
+                    after.push(match of.map(|t| &self.entry(*t).kind) {
+                        Some(TypeKind::Record { fields }) => {
+                            format!(".{}", fields[*field as usize].name)
+                        }
+                        _ => format!(".{field}"),
+                    });
+                    *prefix
+                }
+                ExprKind::Convert(x) => {
+                    after.push(format!(" as {}", type_ref(&e.ty)));
+                    *x
+                }
+                _ => break expr(id),
+            };
+        };
+        text.extend(after.into_iter().rev());
+        text
+    }
+
+    /// What a generic subprogram denotes.
+    fn subprogram(&self, s: &Known<SubprogramActual>) -> String {
+        let of = match s {
+            Known::Known(SubprogramActual::Declared(d)) => self.name(*d),
+            Known::Known(SubprogramActual::Predefined { of, operation }) => {
+                let operation = match operation {
+                    Operation::Unary(o) => format!("unary {o:?}"),
+                    Operation::Binary(o) => format!("binary {o:?}"),
+                    Operation::Predefined(n) => n.to_string(),
+                    Operation::Package { declaration, .. } => self.name(*declaration),
+                };
+                format!("predefined {operation} of {}", self.base(of))
+            }
+            Known::Unknown(u) => unknown(*u),
+        };
+        format!("subprogram is {of}")
+    }
+
+    fn base(&self, t: &BaseType) -> String {
+        match t {
+            BaseType::Declared(d) => self.name(*d),
+            BaseType::UniversalInteger => "universal_integer".into(),
+            BaseType::UniversalReal => "universal_real".into(),
+        }
+    }
+
     /// What a generic is and denotes.
     fn generic(&self, kind: &GenericKind) -> String {
         match kind {
             GenericKind::Constant(o) => self.constant(*o),
             GenericKind::Type(ty) => format!("type is {}", type_ref(ty)),
-            GenericKind::Subprogram(c) => format!("subprogram is {}", callee(c)),
+            GenericKind::Subprogram(s) => self.subprogram(s),
             GenericKind::Package(Known::Unknown(x)) => format!("package is {}", unknown(*x)),
             GenericKind::Package(Known::Known(PackageActual::Library(p))) => {
                 format!("package is {}", self.name(*p))
@@ -167,25 +489,11 @@ impl Text<'_> {
     /// The subtype of a constant and its value.
     fn constant(&self, id: ObjectId) -> String {
         let o = &self.unit.unit.objects[id.index()];
-        let mut text = type_ref(&o.ty);
-        match &o.init {
-            Some(Init::Value(v)) => {
-                let _ = write!(text, " = {}", self.known(v, &o.ty));
-            }
-            Some(Init::Expr(e)) => {
-                let _ = write!(text, " = {}", expr(*e));
-            }
-            None => {}
-        }
-        text
+        self.object_text(&o.kind, &o.ty, &o.init)
     }
 
     fn ty(&self, t: &Type) -> String {
-        let base = match t.base {
-            BaseType::Declared(d) => self.name(d),
-            BaseType::UniversalInteger => "universal_integer".into(),
-            BaseType::UniversalReal => "universal_real".into(),
-        };
+        let base = self.base(&t.base);
         let mut text = match t.mark {
             Some(m) => {
                 let path = &self.unit.unit.declarations[m.index()].path;
@@ -364,15 +672,6 @@ fn type_ref(t: &Known<TypeId>) -> String {
     match t {
         Known::Known(t) => format!("type {}", t.0),
         Known::Unknown(u) => unknown(*u),
-    }
-}
-
-/// What a generic subprogram denotes.
-fn callee(c: &Callee) -> String {
-    match c {
-        Callee::Subprogram(s) => format!("subprogram {}", s.0),
-        Callee::Operation(o) => format!("operation {o:?}"),
-        Callee::Unknown(u) => unknown(*u),
     }
 }
 

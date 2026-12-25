@@ -20,6 +20,7 @@
 use super::block::{ChildKind, Elab, Through, component_of};
 use super::config::{CompItem, Conf};
 use super::header::{self, Actuals, Local, Locals, Slot};
+use super::typed::{BoundPort, Component, TypeScope};
 use super::{ElabIssue, code};
 use crate::base::{FastMap, Name};
 use crate::db::Db;
@@ -32,6 +33,7 @@ use crate::index::UnitSource;
 use crate::resolve::{self, Arena, DeclKey, Def, Frame, Pos, Res};
 use crate::ty::{DeclTy, Ty};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The kind of the declaration `k`.
 fn decl_kind(db: &dyn Db, k: &DeclKey) -> Option<DeclKind> {
@@ -127,6 +129,29 @@ struct Spec {
     unit: UnitSource,
 }
 
+impl Spec {
+    /// The places of its names and expressions.
+    fn places(&self) -> impl Iterator<Item = (Arena, crate::eval::Loc)> {
+        let aspect = match &self.binding.aspect {
+            Some(EntityAspect::Entity { name: x, .. } | EntityAspect::Configuration(x)) => Some(*x),
+            Some(EntityAspect::Open) | None => None,
+        };
+        let maps = [&self.binding.generic_map, &self.binding.port_map];
+        let maps = maps.into_iter().flatten().flatten().flat_map(|a| {
+            let actual = match a.actual {
+                hir::Actual::Expr(x) | hir::Actual::Inertial(x) => Some(x),
+                _ => None,
+            };
+            a.formal.into_iter().chain(actual)
+        });
+        let arena = Arena::Unit(self.unit);
+        aspect
+            .into_iter()
+            .chain(maps)
+            .map(move |x| (arena, crate::eval::Loc::Expr(x)))
+    }
+}
+
 /// The component configuration that applies to an instance (LRM 3.4.3).
 struct Cc {
     /// The block configuration that holds it.
@@ -215,6 +240,8 @@ struct InstanceAt<'x> {
     comp: &'x DeclKey,
     locals: &'x Locals,
     name: ExprId,
+    /// The component as the design stage reads it, not bound yet.
+    component: Component,
     cc: Option<&'x Cc>,
     /// The place within a configuration declaration of the component
     /// configuration of the instance, explicit or implicit, which holds the
@@ -279,11 +306,17 @@ impl<'a> Elab<'a> {
                 unit: c.conf.unit,
             })
         });
+        self.bindings.extend(implied.iter().flat_map(Spec::places));
+        // The architecture a nested block configuration names (LRM 3.4.2).
+        let nested = cc.as_ref().and_then(Cc::block);
+        self.bindings
+            .extend(nested.map(|c| (Arena::Unit(c.unit), crate::eval::Loc::Region(c.region))));
         let at = InstanceAt {
             label,
             comp: &comp,
             locals: &locals,
             name,
+            component: component(&comp, &locals),
             cc: cc.as_ref(),
             place: cc.as_ref().map(|c| c.conf).or(self.scope),
         };
@@ -385,6 +418,7 @@ impl<'a> Elab<'a> {
                     exprs: &body.exprs,
                     res: &self.res,
                     types: &self.sigs.types,
+                    scope: self.typing.scope(Some(name)),
                     generic_map,
                     port_map,
                 },
@@ -406,6 +440,7 @@ impl<'a> Elab<'a> {
                     exprs: &body.exprs,
                     res: &self.res,
                     types: &self.sigs.types,
+                    scope: self.typing.scope(Some(name)),
                     generic_map,
                     port_map,
                 },
@@ -446,6 +481,7 @@ impl<'a> Elab<'a> {
                     exprs: &body.exprs,
                     res: &self.res,
                     types: &self.sigs.types,
+                    scope: self.typing.scope(Some(name)),
                     generic_map,
                     port_map,
                 },
@@ -469,7 +505,9 @@ impl<'a> Elab<'a> {
                 _ => (mode, carena, name),
             }
         };
+        let types = TypeScope::new(elaborated.types, None);
         Some(Locals {
+            types,
             generics: elaborated
                 .generics
                 .into_iter()
@@ -482,6 +520,7 @@ impl<'a> Elab<'a> {
                         port: None,
                         arena,
                         at: e,
+                        names: None,
                     }
                 })
                 .collect(),
@@ -497,6 +536,7 @@ impl<'a> Elab<'a> {
                         port: Some(s),
                         arena,
                         at: e,
+                        names: None,
                     }
                 })
                 .collect(),
@@ -522,6 +562,8 @@ impl<'a> Elab<'a> {
         let mut first: Option<Spec> = None;
         for d in specs.applying(label, comp) {
             self.db.note_steps("applied specification", 1);
+            self.bindings
+                .push((Arena::Unit(self.arch), crate::eval::Loc::Decl(d)));
             let Some(DeclData::ConfigurationSpec { component, binding }) =
                 self.data.decls.get(d.0 as usize)
             else {
@@ -664,9 +706,22 @@ impl<'a> Elab<'a> {
                 out.push(s);
                 continue;
             };
-            let generic = match self.binding_package(unit, x) {
-                Some(p) => super::block::Generic::Package(p),
-                None => super::block::Generic::Value(self.binding_actual(unit, x, issues)),
+            let (generic, names) = match self.binding_package(unit, x) {
+                Some((p, site)) => {
+                    let names = super::typed::package_names(
+                        self.db,
+                        self.project,
+                        k,
+                        &site,
+                        self.typing.types.as_ref(),
+                        &self.typing.subs,
+                    );
+                    (super::block::Generic::Package(p), Some(names))
+                }
+                None => {
+                    let v = self.binding_actual(unit, x, issues);
+                    (super::block::Generic::Value(v), None)
+                }
             };
             out.push(Slot::Local(locals.generics.len() + extra.len()));
             extra.push(Local {
@@ -676,18 +731,19 @@ impl<'a> Elab<'a> {
                 port: None,
                 arena: Arena::Unit(unit),
                 at: x,
+                names,
             });
         }
         out
     }
 
     /// The package the actual `x` of a binding indication of `unit` names,
-    /// if it names one.
+    /// if it names one, and that name.
     fn binding_package(
         &mut self,
         unit: UnitSource,
         x: ExprId,
-    ) -> Option<crate::eval::PackageActual> {
+    ) -> Option<(crate::eval::PackageActual, resolve::Container)> {
         let def = if unit == self.arch {
             self.unit_res.get(&x).cloned()
         } else {
@@ -704,7 +760,7 @@ impl<'a> Elab<'a> {
         } else {
             self.conf_ev(unit)
         };
-        Some(ev.package_actual(&c))
+        Some((ev.package_actual(&c), c))
     }
 
     /// The value of the actual `x` of a binding indication of `unit`.
@@ -921,7 +977,7 @@ impl<'a> Elab<'a> {
                     ));
                 }
                 return ChildKind::Unbound {
-                    component: comp.name.clone(),
+                    component: at.component.clone(),
                 };
             }
             Some(EntityAspect::Configuration(e)) => {
@@ -943,8 +999,7 @@ impl<'a> Elab<'a> {
                 let Some(c) = super::config::configured(self.db, self.project, cfg) else {
                     return ChildKind::Failed;
                 };
-                let name = resolve::unit_id(self.db, cfg).map(|i| i.primary);
-                (c.entity, c.arch, *e, name, c.conf)
+                (c.entity, c.arch, *e, Some(cfg), c.conf)
             }
             // A configuration specification needs an entity aspect
             // (7.3.2.1), which typing reports; the instance has no binding.
@@ -983,9 +1038,11 @@ impl<'a> Elab<'a> {
             }
             None => by_name(&fg, &locals.generics),
         };
+        // The actuals of the binding's port maps other than locals.
+        let mut others = vec![None; fp.len()];
         let mut ports = match &spec.binding.port_map {
             Some(m) => match self.bind_slots(spec.unit, &fp, m, &locals.ports) {
-                Some(s) => ports_of(s),
+                Some(s) => ports_of(s, spec.unit, &mut others),
                 None => return ChildKind::Failed,
             },
             None => by_name(&fp, &locals.ports),
@@ -1006,7 +1063,7 @@ impl<'a> Elab<'a> {
                 let Some(s) = self.bind_slots(inc.unit, &fp, m, &locals.ports) else {
                     return ChildKind::Failed;
                 };
-                let s = ports_of(s);
+                let s = ports_of(s, inc.unit, &mut others);
                 let mut rebound = false;
                 for (j, x) in s.into_iter().enumerate() {
                     if matches!(x, Slot::Open) {
@@ -1030,6 +1087,18 @@ impl<'a> Elab<'a> {
                 }
             }
         }
+        // An actual that is no local comes after the locals, with its place.
+        let of_component = locals.generics.len();
+        let bound_generics: Arc<[BoundPort]> = associated(&generics, &[])
+            .iter()
+            .map(|g| match g {
+                BoundPort::Local(i) if *i as usize >= of_component => {
+                    let actual = extra.get(*i as usize - of_component);
+                    BoundPort::Other(actual.map(|l| (l.arena.unit(), l.at)))
+                }
+                g => *g,
+            })
+            .collect();
         let with_actuals;
         let locals = if extra.is_empty() {
             locals
@@ -1045,7 +1114,7 @@ impl<'a> Elab<'a> {
             architecture.as_ref(),
             (Arena::Unit(spec.unit), aspect_at),
             Through {
-                component: Some(comp.name.clone()),
+                component: Some(bound(&at.component, &ports, &others, bound_generics)),
                 configuration,
                 conf,
                 place: at.place,
@@ -1122,7 +1191,7 @@ impl<'a> Elab<'a> {
                 ));
             }
             return ChildKind::Unbound {
-                component: comp.name.clone(),
+                component: at.component.clone(),
             };
         };
         if let Some(cc) = at.cc
@@ -1149,6 +1218,7 @@ impl<'a> Elab<'a> {
         let fp = header::interface(&etree, &etable, ItemTree::ROOT, ListKind::Port);
         let generics = by_name(&fg, &locals.generics);
         let ports = by_name(&fp, &locals.ports);
+        let bound_generics = associated(&generics, &[]);
         let carena = self.carena;
         self.bound_ports = Some(bound_locals(&ports));
         self.bind_entity(
@@ -1156,7 +1226,7 @@ impl<'a> Elab<'a> {
             None,
             (carena, at.name),
             Through {
-                component: Some(comp.name.clone()),
+                component: Some(bound(&at.component, &ports, &[], bound_generics)),
                 configuration: None,
                 conf: nested,
                 place: at.place,
@@ -1226,9 +1296,9 @@ impl<'a> Elab<'a> {
                     Some(super::block::Generic::Package(p)) => p.container(),
                     _ => None,
                 },
-                (Slot::Whole(x), Some((unit, _))) => {
-                    self.binding_package(unit, x).and_then(|p| p.container())
-                }
+                (Slot::Whole(x), Some((unit, _))) => self
+                    .binding_package(unit, x)
+                    .and_then(|(p, _)| p.container()),
                 _ => None,
             };
             out.extend(package.map(|c| (k, c)));
@@ -1470,12 +1540,20 @@ fn by_name(formals: &[(DeclId, DeclKey)], locals: &[Local]) -> Vec<Slot> {
 }
 
 /// The slots of a binding's port map: an actual other than a local leaves
-/// the formal unknown.
-fn ports_of(slots: Vec<Slot>) -> Vec<Slot> {
+/// the formal unknown, and is kept in `others` with the unit it is in.
+fn ports_of(
+    slots: Vec<Slot>,
+    unit: UnitSource,
+    others: &mut [Option<(UnitSource, ExprId)>],
+) -> Vec<Slot> {
     slots
         .into_iter()
-        .map(|s| match s {
-            Slot::Whole(_) => Slot::Parts,
+        .zip(others)
+        .map(|(s, other)| match s {
+            Slot::Whole(x) => {
+                *other = Some((unit, x));
+                Slot::Parts
+            }
             s => s,
         })
         .collect()
@@ -1491,4 +1569,54 @@ fn bound_locals(ports: &[Slot]) -> Vec<Option<usize>> {
             _ => None,
         })
         .collect()
+}
+
+/// The component `key` with the locals of an instance of it, not bound.
+fn component(key: &DeclKey, locals: &Locals) -> Component {
+    let other = || super::block::Generic::Other;
+    let unknown = || Err(crate::eval::Stop::NotStatic(crate::eval::Why::Unsupported));
+    Component {
+        key: key.clone(),
+        generics: locals
+            .generics
+            .iter()
+            .map(|l| (l.key.clone(), l.generic.clone().unwrap_or_else(other)))
+            .collect(),
+        ports: locals
+            .ports
+            .iter()
+            .map(|l| (l.key.clone(), l.port.clone().unwrap_or_else(unknown)))
+            .collect(),
+        types: locals.types.clone(),
+        bound: Arc::default(),
+        bound_generics: Arc::default(),
+    }
+}
+
+/// How the slots of a binding associate the formals of a design entity,
+/// with the actuals in `others` that are no local.
+fn associated(slots: &[Slot], others: &[Option<(UnitSource, ExprId)>]) -> Arc<[BoundPort]> {
+    let of = |(i, s): (usize, &Slot)| match s {
+        Slot::Open => BoundPort::Open,
+        Slot::Local(i) => BoundPort::Local(*i as u32),
+        Slot::Whole(_) | Slot::Inertial(_) | Slot::Parts => {
+            BoundPort::Other(others.get(i).copied().flatten())
+        }
+    };
+    slots.iter().enumerate().map(of).collect()
+}
+
+/// The component `c` bound to a design entity with ports associated so,
+/// with the actuals in `others` that are no local, and with generics.
+fn bound(
+    c: &Component,
+    ports: &[Slot],
+    others: &[Option<(UnitSource, ExprId)>],
+    generics: Arc<[BoundPort]>,
+) -> Component {
+    Component {
+        bound: associated(ports, others),
+        bound_generics: generics,
+        ..c.clone()
+    }
 }

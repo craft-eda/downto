@@ -2,6 +2,7 @@
 //! source order, under the limits of the request.
 use super::block::{self, Block, ChildKind, Generic, Header, ItemKind, Region, elab_block_query};
 use super::header::{self, Actuals};
+use super::typed::{Cut, Node};
 use super::{ElabIssue, ElabMetrics, ElabReport, ElabRequest, Line, code};
 use crate::base::{Diagnostic, FastSet, Name};
 use crate::db::{Db, Project};
@@ -50,6 +51,9 @@ pub(super) struct Walk<'a> {
     root_header: Option<Header>,
     /// The subtypes of the root's ports that leave an index range open.
     root_open: super::OpenPorts,
+    /// The instances met, each before those within it, for the design stage;
+    /// none when it does not ask for them.
+    pub(super) nodes: Option<Vec<Node>>,
 }
 
 /// The most reports of the limits on depth and instances (DT0434, DT0435)
@@ -85,6 +89,8 @@ struct Visit {
     key: Vec<u32>,
     /// The external names of its header, which the instance above bound.
     externals: Vec<super::external::ExtLine>,
+    /// Its place among the instances of the node above.
+    kid: Option<(u32, u32)>,
 }
 
 /// The declared signals the ports of an instance are associated with.
@@ -201,6 +207,7 @@ impl<'a> Walk<'a> {
             root_name: None,
             root_header: None,
             root_open: Arc::default(),
+            nodes: None,
         }
     }
 
@@ -270,7 +277,7 @@ impl<'a> Walk<'a> {
         let mut issues = Vec::new();
         // The external names of the root's generic and port clauses, bound
         // as the walk bound them (LRM 8.7).
-        let path = format!(":{}", segment(&id.primary));
+        let path = super::root_path(&id.primary);
         let mut env = Env::default();
         if let Some(i) = self.inputs.get(path.as_str()) {
             let map: crate::eval::ExtMap = i
@@ -304,6 +311,7 @@ impl<'a> Walk<'a> {
         let header = Header {
             entity,
             arch,
+            types: None,
             generics: Arc::from(h.generics),
             ports: Arc::from(h.ports),
             config,
@@ -318,6 +326,7 @@ impl<'a> Walk<'a> {
         self.visit(Visit {
             header,
             path,
+            kid: None,
             depth: 0,
             level: 0,
             label: segment(&id.primary),
@@ -446,6 +455,17 @@ impl<'a> Walk<'a> {
             if v.level == 0 {
                 self.root_header = Some(header.clone());
             }
+            if let Some(nodes) = &mut self.nodes {
+                let id = nodes.len() as u32;
+                nodes.push(Node {
+                    header: header.clone(),
+                    cut: Cut::default(),
+                    kids: Vec::new(),
+                });
+                if let Some((above, i)) = v.kid {
+                    nodes[above as usize].kids[i as usize] = Some(id);
+                }
+            }
             let b: Arc<Block> = elab_block_query(
                 self.db,
                 self.project,
@@ -496,6 +516,8 @@ impl<'a> Walk<'a> {
             }
             let carena = Arena::Body(BodyId::Concurrent(v.header.arch));
             let mut next = Vec::new();
+            let admitted = self.admitted;
+            let open = !self.stopped;
             let inst = InstCx {
                 path: &v.path,
                 roots: &b.roots,
@@ -511,8 +533,28 @@ impl<'a> Walk<'a> {
                 &inst,
                 &mut next,
             );
+            if let Some(n) = self.nodes.as_mut().and_then(|n| n.last_mut()) {
+                n.cut = Cut {
+                    deep: v.level + 1 > self.req.max_depth,
+                    admitted: self.stopped.then_some(if open {
+                        (self.admitted - admitted) as u32
+                    } else {
+                        0
+                    }),
+                };
+            }
             stack.extend(next.into_iter().rev());
         }
+    }
+
+    /// Note an instance of the node being walked, which is visited or
+    /// refused: its place there.
+    fn kid(&mut self) -> Option<(u32, u32)> {
+        let nodes = self.nodes.as_mut()?;
+        let above = nodes.len() as u32 - 1;
+        let kids = &mut nodes.last_mut()?.kids;
+        kids.push(None);
+        Some((above, kids.len() as u32 - 1))
     }
 
     /// The items of a block: its generics, ports, signals and constants.
@@ -611,6 +653,7 @@ impl<'a> Walk<'a> {
                     component,
                     configuration,
                 } => {
+                    let kid = self.kid();
                     if level > self.req.max_depth {
                         self.limit(
                             carena,
@@ -651,15 +694,16 @@ impl<'a> Walk<'a> {
                         segment(entity),
                         segment(arch)
                     );
-                    let mut note = component
-                        .as_ref()
-                        .map_or_else(String::new, |c| format!(" [component {}]", segment(c)));
-                    if let Some(c) = configuration {
-                        note.push_str(&format!(" [configuration {}]", segment(c)));
+                    let mut note = component.as_ref().map_or_else(String::new, |c| {
+                        format!(" [component {}]", segment(&c.key.name))
+                    });
+                    if let Some(c) = configuration.and_then(|c| unit_id_of(self.db, c)) {
+                        note.push_str(&format!(" [configuration {}]", segment(&c.primary)));
                     }
                     out.push(Work::Visit(Box::new(Visit {
                         header: header.clone(),
                         path: cpath,
+                        kid,
                         depth,
                         level,
                         label,
@@ -679,7 +723,10 @@ impl<'a> Walk<'a> {
                     self.facts.push(format!("instance {cpath} unbound"));
                     out.push(Work::Line(
                         depth,
-                        format!("{label}: unbound [component {}]", segment(component)),
+                        format!(
+                            "{label}: unbound [component {}]",
+                            segment(&component.key.name)
+                        ),
                     ));
                 }
                 ChildKind::Block(inner) => {
@@ -774,7 +821,7 @@ impl<'a> Walk<'a> {
                         self.index.kid(path, &c.label, kid);
                     }
                 }
-                ChildKind::Pending(kind) => {
+                ChildKind::Pending(kind, _) => {
                     self.index.kid(path, &c.label, super::external::Kid::Gone);
                     self.pending(&cpath, kind);
                     out.push(Work::Line(depth, format!("{label}: pending {kind}")));
@@ -975,6 +1022,7 @@ impl<'a> Walk<'a> {
                 header,
                 open: self.root_open,
                 configuration: None,
+                nodes: self.nodes.unwrap_or_default(),
             }),
         }
     }

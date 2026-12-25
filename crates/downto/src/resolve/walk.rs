@@ -60,6 +60,11 @@ pub(crate) const PREDEFINED_ATTRIBUTES: &[&str] = &[
     "value",
 ];
 
+/// Whether an attribute of this designator, in lower case, is predefined.
+pub(crate) fn predefined_attribute(designator: &str) -> bool {
+    PREDEFINED_ATTRIBUTES.contains(&designator)
+}
+
 /// Resolve the context clause, declarations and configuration items of a
 /// design unit. Bodies are resolved separately by [`resolve_body_query`].
 #[salsa::tracked(returns(clone))]

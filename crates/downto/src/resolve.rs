@@ -68,7 +68,7 @@ pub use report::{
     describe, is_primary, report, report_with, resolved, shortest_cycles, unit_report,
     unit_report_query, unit_report_with, used_units,
 };
-pub(crate) use report::{Nodes, def_span, locate};
+pub(crate) use report::{Nodes, def_span, label_span, locate};
 pub(crate) use scope::extended_unit;
 #[cfg(test)]
 pub(crate) use scope::in_external_configuration;
@@ -85,6 +85,7 @@ pub use visible::{
     resolve_name_query, subtype_mark_query, text_name_query,
 };
 pub(crate) use visible::{component_of, container_of, name_chain};
+pub(crate) use walk::predefined_attribute;
 pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};
 
 use crate::base::Name;

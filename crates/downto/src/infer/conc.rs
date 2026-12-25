@@ -743,6 +743,8 @@ impl Engine<'_> {
         formal: &Iface,
         message: String,
     ) {
+        let missing = (formal.key.uninstantiated(), code, message.clone());
+        self.out.missing.push(missing);
         match self.conc_anchor(map, slot, owner) {
             Some(at) => self.conc_issue(code, at, message),
             None => self.out.key_issues.push(KeyIssue {
@@ -974,7 +976,7 @@ impl Engine<'_> {
                     }
                 }
                 (DeclKind::InterfaceSubprogram { .. }, Part::Whole) => {
-                    self.conc_subprogram_actual(f, x, actuals)
+                    self.conc_subprogram_actual(f, x, owner, actuals)
                 }
                 (DeclKind::InterfacePackage { .. }, Part::Whole) => {
                     let formal = ty::Formal {
@@ -1045,7 +1047,7 @@ impl Engine<'_> {
                     SubprogramDefault::Name => false,
                     SubprogramDefault::Box => {
                         if let Some(at) = self.conc_anchor(map, open, owner) {
-                            self.conc_box_default(f, at, actuals);
+                            self.conc_box_default(f, at, owner, actuals);
                         }
                         false
                     }
@@ -1069,7 +1071,7 @@ impl Engine<'_> {
     /// The actual of a generic subprogram: a subprogram of a profile
     /// conforming to the formal's, with the generic types of the instance
     /// replaced by their actuals (LRM 6.5.7.2, 4.10).
-    fn conc_subprogram_actual(&mut self, f: &Iface, x: ExprId, actuals: &Actuals) {
+    fn conc_subprogram_actual(&mut self, f: &Iface, x: ExprId, owner: Owner, actuals: &Actuals) {
         let DeclTy::Subprogram(p) = ty::decl_type(self.db, self.project, &f.key) else {
             return;
         };
@@ -1092,13 +1094,28 @@ impl Engine<'_> {
             key: f.key.clone(),
             kind: f.kind.clone(),
         };
-        self.choose(x, &p, &candidates, &shown, &formal, false);
+        let chosen = self.choose(x, &p, &candidates, &shown, &formal, false);
+        self.conc_chosen(owner, f, chosen);
+    }
+
+    /// Keep the subprogram the generic subprogram `f` of the map of `owner`
+    /// denotes.
+    fn conc_chosen(&mut self, owner: Owner, f: &Iface, chosen: Option<ty::Overload>) {
+        let at = match owner {
+            Owner::Instance(name) => Some(name),
+            Owner::Block => None,
+        };
+        if let Some(o) = chosen {
+            self.out
+                .map_subprograms
+                .push((at, f.key.uninstantiated(), o));
+        }
     }
 
     /// An unassociated generic subprogram with `is <>`: the subprogram of
     /// its designator with a conforming profile directly visible at the
     /// instance (LRM 6.5.6.2).
-    fn conc_box_default(&mut self, f: &Iface, at: ExprId, actuals: &Actuals) {
+    fn conc_box_default(&mut self, f: &Iface, at: ExprId, owner: Owner, actuals: &Actuals) {
         let DeclTy::Subprogram(p) = ty::decl_type(self.db, self.project, &f.key) else {
             return;
         };
@@ -1114,7 +1131,13 @@ impl Engine<'_> {
             key: f.key.clone(),
             kind: f.kind.clone(),
         };
-        self.choose(at, &p, &candidates, &shown, &formal, true);
+        let before = self.out.issues.len();
+        let chosen = self.choose(at, &p, &candidates, &shown, &formal, true);
+        if let Some(i) = self.out.issues.get(before) {
+            let missing = (f.key.uninstantiated(), i.code, i.message.clone());
+            self.out.missing.push(missing);
+        }
+        self.conc_chosen(owner, f, chosen);
     }
 
     // Port maps.

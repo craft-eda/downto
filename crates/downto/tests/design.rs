@@ -5,7 +5,9 @@
 use downto::{SourceId, base::Severity};
 use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
 use downto::design::{
-    DesignUnit, GenericKind, Init, Known, Object, ObjectKind, Part, Reason, Resolution, TypeKind, Value, code,
+    BaseType, Binding, BlackBoxGenericKind, Bounds, Design, DesignUnit, ExprId, ExprKind, Generic,
+    GenericKind, IndexRange, Init, Known, Object, ObjectKind, PackageActual, Part, Reason,
+    RegionKind, Resolution, SpanId, SubprogramActual, TypeId, TypeKind, Unit, UnitId, UnknownId, Value, code,
 };
 use downto::dump;
 use std::collections::HashSet;
@@ -36,6 +38,7 @@ fn request(top: &downto_testdata::Top, arch_default: ArchDefault) -> ElabRequest
 /// which is all the canonical form fixes.
 enum Json {
     Null,
+    Bool(bool),
     Number(String),
     String(String),
     List(Vec<Json>),
@@ -104,6 +107,12 @@ impl Parser<'_> {
         } else if rest.starts_with("null") {
             self.at += 4;
             Json::Null
+        } else if rest.starts_with("true") {
+            self.at += 4;
+            Json::Bool(true)
+        } else if rest.starts_with("false") {
+            self.at += 5;
+            Json::Bool(false)
         } else {
             let len = rest
                 .find(|c: char| !c.is_ascii_digit() && c != '-')
@@ -119,6 +128,7 @@ impl Parser<'_> {
 fn write(json: &Json, out: &mut String) {
     match json {
         Json::Null => out.push_str("null"),
+        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Json::Number(n) => out.push_str(n),
         Json::String(s) => out.push_str(&serde_json::to_string(s).unwrap()),
         Json::List(items) => {
@@ -206,8 +216,342 @@ fn header_of(unit: &DesignUnit) -> Vec<String> {
     out
 }
 
-/// Every top of the corpus gives one unit, the root `elab` shows with its
-/// generics and ports, with the diagnostics of `elab`
+/// The hierarchy of a design as `elab` prints it as facts: its blocks,
+/// instances, generics, ports and signals with their index ranges, each with
+/// the path of its block. The instances of a unit are written out.
+fn facts(design: &Design) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(top) = design.top else {
+        return out;
+    };
+    let name = &design.units[top.index()].unit.entity;
+    let mut stack = vec![(top, format!(":{name}"))];
+    while let Some((id, path)) = stack.pop() {
+        let DesignUnit { unit: u, children, .. } = &design.units[id.index()];
+        out.push(format!("instance {path} {}({})", u.entity, u.architecture));
+        let mut paths = vec![path.clone()];
+        for r in &u.regions[1..] {
+            let parent = &paths[r.parent.unwrap().index()];
+            let label = r.label.as_ref().unwrap();
+            let index = match r.kind {
+                RegionKind::ForGenerate { parameter } => {
+                    let o = &u.objects[parameter.index()];
+                    let Some(Init::Value(Known::Known(Value::Integer(v)))) = o.init else {
+                        panic!("{o:?}");
+                    };
+                    format!("({})", position(u, o.ty.known(), v))
+                }
+                _ => String::new(),
+            };
+            let path = format!("{parent}:{label}{index}");
+            if let RegionKind::Alternative { label: Some(l), .. } = &r.kind {
+                out.push(format!("alternative {path} {l}"));
+            }
+            paths.push(path);
+        }
+        for (r, path) in u.regions.iter().zip(&paths) {
+            if !matches!(r.kind, RegionKind::Unknown(_)) {
+                out.push(format!("scope {path}"));
+            }
+            // `elab` gives no facts of the header of a block statement.
+            if r.kind != RegionKind::DesignEntity {
+                continue;
+            }
+            for g in &u.generics {
+                if let GenericKind::Constant(o) = g.kind
+                    && let Some(v) = integer(u, &u.objects[o.index()])
+                {
+                    out.push(format!("generic {path} {} {v}", g.name));
+                }
+            }
+            for p in &u.ports {
+                let o = &u.objects[p.object.index()];
+                let mode = format!("{:?}", p.mode).to_lowercase();
+                out.push(format!("port {path} {} {mode}", o.name));
+                out.push(format!("bounds {path} {} {}", o.name, ranges(u, &o.ty)));
+            }
+        }
+        for o in &u.objects {
+            if let ObjectKind::Signal { .. } = o.kind
+                && o.package.is_none()
+                && o.name.as_str() != "guard"
+            {
+                let path = &paths[o.region.index()];
+                out.push(format!("signal {path} {}", o.name));
+                out.push(format!("bounds {path} {} {}", o.name, ranges(u, &o.ty)));
+            }
+        }
+        for i in &u.instances {
+            let path = format!("{}:{}", paths[i.region.index()], i.label);
+            match &i.binding {
+                Binding::Unit { unit, .. } => stack.push((children[unit.index()], path)),
+                Binding::BlackBox { .. } => out.push(format!("instance {path} unbound")),
+                Binding::Unknown(_) => {}
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Whether a fact of `elab` is among those of [`facts`].
+fn compared(fact: &str) -> bool {
+    let mut words = fact.split(' ');
+    match words.next() {
+        Some("instance" | "scope" | "alternative" | "signal" | "port" | "bounds") => true,
+        // The value is compared where it is an integer.
+        Some("generic") => words.next_back().is_some_and(|v| v.parse::<i64>().is_ok()),
+        _ => false,
+    }
+}
+
+/// The value of an object of an integer type.
+fn integer(u: &Unit, o: &Object) -> Option<i64> {
+    let kind = &u.types[o.ty.known()?.index()].kind;
+    match (kind, &o.init) {
+        (TypeKind::Integer { .. }, Some(Init::Value(Known::Known(Value::Integer(v))))) => Some(*v),
+        _ => None,
+    }
+}
+
+/// The value `v` of a discrete type, or its literal.
+fn position(u: &Unit, t: Option<&TypeId>, v: i64) -> String {
+    match t.map(|t| &u.types[t.index()].kind) {
+        Some(TypeKind::Enumeration { literals, .. }) => literals[v as usize].to_string(),
+        _ => v.to_string(),
+    }
+}
+
+/// The index ranges of an array subtype and those of its elements.
+fn ranges(u: &Unit, t: &Known<TypeId>) -> String {
+    let mut out = String::new();
+    let Known::Known(mut t) = *t else {
+        return "?".to_owned();
+    };
+    while let Some(TypeKind::Array { indexes, element }) = u.types.get(t.index()).map(|t| &t.kind) {
+        let one = |i: &downto::design::Index| match i.range {
+            IndexRange::Static(r) => {
+                let at = |v| position(u, Some(&i.ty), v);
+                let word = format!("{:?}", r.direction).to_lowercase();
+                format!("{} {word} {}", at(r.left), at(r.right))
+            }
+            _ => "?".to_owned(),
+        };
+        let list: Vec<String> = indexes.iter().map(one).collect();
+        let _ = write!(out, "({})", list.join(", "));
+        t = *element;
+    }
+    if let Some(TypeKind::Record { .. }) = u.types.get(t.index()).map(|t| &t.kind) {
+        out.push_str("record");
+    }
+    if out.is_empty() { "-".to_owned() } else { out }
+}
+
+/// What holds of the tables of every design: each reference is to an entry
+/// that is there, and before the entry that names it where the model says
+/// so; each place is named; a declaration, subtype and unit is listed once.
+fn check_tables(design: &Design) {
+    // One that is not given all it needs, or something its instance can
+    // declare, is of one instance (DS-2).
+    let shared = design.units.iter().filter(|u| {
+        let values = |g: &Generic| matches!(g.kind, GenericKind::Constant(_));
+        u.unit.unknowns.is_empty() && u.unit.generics.iter().all(values)
+    });
+    let units: HashSet<_> = shared.clone().map(|u| (&u.unit, &u.children)).collect();
+    assert_eq!(units.len(), shared.count(), "a unit is listed twice");
+    let mut named = vec![false; design.units.len()];
+    named[design.top.map_or(0, UnitId::index)] = true;
+    for (i, d) in design.units.iter().enumerate() {
+        for c in &d.children {
+            assert!(c.index() < i, "unit {i} instantiates {c:?}");
+            named[c.index()] = true;
+        }
+        check_unit(d);
+    }
+    assert!(named.iter().all(|n| *n), "a unit has no instance");
+}
+
+/// The entries of a table of `len` whose `id` nothing in a unit, written as
+/// `text`, has.
+fn unused(text: &str, id: &str, len: usize) -> Vec<usize> {
+    let mut named = vec![false; len];
+    for (at, found) in text.match_indices(id) {
+        // Not the end of a longer name.
+        let whole = !text[..at].ends_with(|c: char| c.is_ascii_alphanumeric());
+        let n = text[at + found.len()..].strip_prefix('(').filter(|_| whole);
+        if let Some((n, _)) = n.and_then(|n| n.split_once(')')) {
+            named[n.parse::<usize>().unwrap()] = true;
+        }
+    }
+    (0..len).filter(|i| !named[*i]).collect()
+}
+
+fn check_unit(d: &DesignUnit) {
+    let u = &*d.unit;
+    let mut placed = vec![false; d.spans.len()];
+    let mut at = |s: SpanId| placed[s.index()] = true;
+    let known = |t: &Known<TypeId>| match t {
+        Known::Known(t) => assert!(t.index() < u.types.len()),
+        Known::Unknown(x) => assert!(x.index() < u.unknowns.len()),
+    };
+    at(u.entity_span);
+    at(u.architecture_span);
+    let paths: HashSet<_> = u.declarations.iter().map(|d| (&d.library, &d.path)).collect();
+    assert_eq!(paths.len(), u.declarations.len(), "a declaration is listed twice");
+    u.declarations.iter().for_each(|d| at(d.span));
+    u.unknowns.iter().for_each(|x| at(x.span));
+    assert_eq!(d.explanations.len(), u.unknowns.len());
+    let types: HashSet<_> = u.types.iter().collect();
+    assert_eq!(types.len(), u.types.len(), "a subtype is listed twice");
+    for (i, t) in u.types.iter().enumerate() {
+        if let BaseType::Declared(d) = t.base {
+            assert!(d.index() < u.declarations.len());
+        }
+        match &t.kind {
+            TypeKind::Array { indexes, element } => {
+                assert!(element.index() < i && indexes.iter().all(|x| x.ty.index() < i));
+            }
+            TypeKind::Record { fields } => assert!(fields.iter().all(|f| f.ty.index() < i)),
+            _ => {}
+        }
+    }
+    let mut lists: Vec<&[Generic]> = vec![&u.generics];
+    let mut ports = vec![(&u.ports, 0)];
+    let mut used = vec![0; u.exprs.len()];
+    for (i, r) in u.regions.iter().enumerate() {
+        at(r.span);
+        assert_eq!(r.parent.is_none(), i == 0);
+        assert!(r.parent.is_none_or(|p| p.index() < i));
+        match &r.kind {
+            RegionKind::Block { guard, generics, ports: list, connections } => {
+                lists.push(generics);
+                ports.push((list, i));
+                assert_eq!(connections.len(), list.len());
+                connections.iter().filter_map(|c| c.actual).for_each(|x| used[x.index()] += 1);
+                if let Some(g) = guard {
+                    used[g.condition.index()] += 1;
+                    assert_eq!(u.objects[g.signal.index()].region.index(), i);
+                }
+            }
+            RegionKind::ForGenerate { parameter } => {
+                let o = &u.objects[parameter.index()];
+                assert!(o.kind == ObjectKind::Constant && o.region.index() == i);
+            }
+            RegionKind::DesignEntity => assert_eq!(i, 0),
+            RegionKind::Alternative { .. } | RegionKind::Unknown(_) => {}
+        }
+    }
+    while let Some(list) = lists.pop() {
+        for g in list {
+            at(g.span);
+            match &g.kind {
+                GenericKind::Constant(o) => {
+                    assert_eq!(u.objects[o.index()].kind, ObjectKind::Constant);
+                }
+                GenericKind::Type(t) => known(t),
+                GenericKind::Package(Known::Known(PackageActual::Local { generics, .. })) => {
+                    lists.push(generics);
+                }
+                GenericKind::Subprogram(Known::Known(SubprogramActual::Declared(d))) => {
+                    assert!(u.declarations[d.index()].path.len() > 1);
+                }
+                GenericKind::Package(_) | GenericKind::Subprogram(_) => {}
+            }
+        }
+    }
+    for (list, region) in ports {
+        for p in list {
+            let o = &u.objects[p.object.index()];
+            assert!(matches!(o.kind, ObjectKind::Port { .. }) && o.region.index() == region);
+        }
+    }
+    let object = |ty: &Known<TypeId>, kind: &ObjectKind, init: &Option<Init>| {
+        known(ty);
+        if let ObjectKind::File { open: Some(o) } = kind {
+            return [Some(o.logical_name), o.kind];
+        }
+        assert!(!matches!(init, Some(Init::Expr(_))));
+        // The value of a constant is there, or the reason it is not.
+        assert!(*kind != ObjectKind::Constant || init.is_some());
+        [None, None]
+    };
+    for o in &u.objects {
+        at(o.span);
+        assert!(o.region.index() < u.regions.len());
+        for x in object(&o.ty, &o.kind, &o.init).into_iter().flatten() {
+            used[x.index()] += 1;
+        }
+    }
+    for g in &u.globals {
+        at(g.span);
+        object(&g.ty, &g.kind, &g.init);
+    }
+    let mut child = 0;
+    for i in &u.instances {
+        at(i.span);
+        assert!(i.region.index() < u.regions.len());
+        i.connections.iter().filter_map(|c| c.actual).for_each(|x| used[x.index()] += 1);
+        match &i.binding {
+            Binding::Unit { unit, .. } => {
+                assert_eq!(unit.index(), child);
+                child += 1;
+            }
+            Binding::BlackBox { generics, ports, .. } => {
+                for g in generics {
+                    at(g.span);
+                    if let BlackBoxGenericKind::Constant { ty, .. } = &g.kind {
+                        known(ty);
+                    }
+                }
+                for p in ports {
+                    at(p.span);
+                    known(&p.ty);
+                }
+                assert_eq!(i.connections.len(), ports.len());
+            }
+            Binding::Unknown(_) => assert!(i.connections.is_empty()),
+        }
+    }
+    assert_eq!(child, d.children.len());
+    for (i, x) in u.exprs.iter().enumerate() {
+        at(x.span);
+        known(&x.ty);
+        let mut operand = |e: &ExprId| {
+            assert!(e.index() < i, "an operand after its expression");
+            used[e.index()] += 1;
+        };
+        match &x.kind {
+            ExprKind::Value(_) | ExprKind::Unknown(_) => {}
+            ExprKind::Object(o) => assert!(o.index() < u.objects.len()),
+            ExprKind::Global(g) => assert!(g.index() < u.globals.len()),
+            ExprKind::Index { prefix, indexes } => {
+                operand(prefix);
+                indexes.iter().for_each(&mut operand);
+            }
+            ExprKind::Slice { prefix, range } => {
+                assert!(matches!(range, Bounds::Static(_)));
+                operand(prefix);
+            }
+            ExprKind::Field { prefix, .. } | ExprKind::Convert(prefix) => operand(prefix),
+            other => panic!("{other:?} is not lowered yet"),
+        }
+    }
+    assert!(used.iter().all(|n| *n == 1), "each expression has one user: {used:?}");
+    let text = format!("{u:?}");
+    for (id, len) in [
+        ("DeclarationId", u.declarations.len()),
+        ("TypeId", u.types.len()),
+        ("UnknownId", u.unknowns.len()),
+        ("GlobalId", u.globals.len()),
+    ] {
+        let unused = unused(&text, id, len);
+        assert!(unused.is_empty(), "nothing names {id} {unused:?}");
+    }
+    assert!(placed.iter().all(|p| *p), "a place is of nothing");
+}
+
+/// Every top of the corpus gives the hierarchy of `elab` with the root it
+/// shows, with the diagnostics of `elab`
 /// and no more than warnings of this stage beside them, the parts this
 /// version leaves out listed, and JSON that is canonical.
 #[test]
@@ -235,37 +579,44 @@ fn corpus_tops_have_designs() {
                 problems.push(format!("{name}: the JSON is not canonical"));
             }
             let text = dump::design(&report);
-            if !text.starts_with("downto-design 1\ntop: ")
-                || text.matches("not yet emitted: ").count() != 7
+            if !text.starts_with("downto-design 2\ntop: ")
+                || text.matches("not yet emitted: ").count() != 3 * report.design.units.len()
             {
                 problems.push(format!("{name}: {text}"));
             }
-            let [unit] = report.design.units.as_slice() else {
-                problems.push(format!("{name}: {} units", report.design.units.len()));
-                continue;
-            };
+            check_tables(&report.design);
+            let shown: HashSet<String> = facts(&report.design).into_iter().collect();
+            let seen: HashSet<String> = dump::elab_facts(&elab)
+                .lines()
+                .filter(|f| compared(f))
+                .map(str::to_owned)
+                .collect();
+            for f in seen.difference(&shown) {
+                problems.push(format!("{name}: only elab has {f}"));
+            }
+            for f in shown.difference(&seen) {
+                problems.push(format!("{name}: only the design has {f}"));
+            }
+            let unit = &report.design.units[report.design.top.unwrap().index()];
             let (seen, shown) = (header(&dump::elab(&elab)), header_of(unit));
             if seen != shown {
                 problems.push(format!("{name}: elab {seen:?}, design {shown:?}"));
             }
-            let u = &unit.unit;
-            let entries = u.ports.len() + u.generics.len() + u.declarations.len() + 2;
-            assert_eq!(unit.spans.len(), entries);
-            let paths: HashSet<_> = u.declarations.iter().map(|d| (&d.library, &d.path)).collect();
-            assert_eq!(paths.len(), u.declarations.len(), "{name}: a declaration is listed twice");
-            for (u, e) in unit.unit.unknowns.iter().zip(&unit.explanations) {
-                println!("{name}: {}: {}: {}", u.what, e.reason.word(), e.message);
-            }
-            let explained = unit.explanations.len() == unit.unit.unknowns.len()
-                && own.len() <= unit.explanations.len();
-            if !explained {
-                problems.push(format!("{name}: an unknown has no diagnostic"));
-            }
+            let mut explained = 0;
             counts[0] += 1;
-            counts[1] += unit.unit.generics.len();
-            counts[2] += unit.unit.ports.len();
-            counts[3] += unit.unit.types.len();
-            counts[4] += unit.unit.unknowns.len();
+            for unit in &report.design.units {
+                for (u, e) in unit.unit.unknowns.iter().zip(&unit.explanations) {
+                    println!("{name}: {}: {}: {}", u.what, e.reason.word(), e.message);
+                }
+                explained += unit.explanations.len();
+                counts[1] += unit.unit.generics.len();
+                counts[2] += unit.unit.ports.len();
+                counts[3] += unit.unit.types.len();
+                counts[4] += unit.unit.unknowns.len();
+            }
+            if own.len() > explained {
+                problems.push(format!("{name}: a warning is of no unknown"));
+            }
         }
         (problems, counts)
     });
@@ -379,6 +730,9 @@ fn errors_explain_the_unknowns_of_rejected_designs() {
             let Ok(report) = s.design(&req) else {
                 continue;
             };
+            // No fault of the tool is among them.
+            let faults = report.diagnostics.iter().filter(|(_, d)| d.code == code::INTERNAL);
+            problems.extend(faults.map(|(_, d)| format!("{}: {}", c.name, d.message)));
             let errors: HashSet<_> = report
                 .diagnostics
                 .iter()
@@ -390,15 +744,16 @@ fn errors_explain_the_unknowns_of_rejected_designs() {
                     count += usize::from(e.reason == Reason::Error);
                     let path = &report.design.files[e.span.file as usize].path;
                     let cited = (path, e.code, &e.message, e.span.start, e.span.end);
-                    // A port left open, and what a generic type, subprogram
-                    // or package of the root denotes, is unknown whatever
-                    // else the design has.
+                    // A port left open, what a generic type, subprogram or
+                    // package of the root denotes, and an expression that is
+                    // not lowered is unknown whatever else the design has.
                     let explained = match e.reason {
                         Reason::Error => errors.contains(&cited),
                         Reason::Unconstrained => true,
                         Reason::Unsupported => {
                             e.message.contains(" denotes is not elaborated")
                                 || e.message.contains(" is not evaluated (generic)")
+                                || e.message.contains(" not lowered")
                         }
                     };
                     if !explained {
@@ -414,6 +769,72 @@ fn errors_explain_the_unknowns_of_rejected_designs() {
     println!("design: {unknowns} unknowns in the reject corpus");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(unknowns >= 20);
+}
+
+/// Fixtures with random faults give a design with the diagnostics of `elab`,
+/// whose tables hold together, whatever the fault is: an error in the source
+/// is never one of the tool (DT0601, DS-12). `DESIGN_SEED` and
+/// `DESIGN_MUTATIONS`, a number for each fixture, run others.
+#[test]
+fn mutated_fixtures_have_designs() {
+    let number = |name: &str, default: u64| {
+        std::env::var(name).map_or(default, |v| v.parse().unwrap())
+    };
+    let mut paths = Vec::new();
+    for stage in ["design", "elab"] {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lit");
+        common::edits::lit_fixtures(&dir.join(stage), &mut paths);
+    }
+    paths.sort();
+    let stride = if cfg!(debug_assertions) { 7 } else { 1 };
+    let inputs: Vec<String> = paths
+        .iter()
+        .step_by(stride)
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    let per_input = number("DESIGN_MUTATIONS", if cfg!(debug_assertions) { 3 } else { 12 });
+    let failures = std::sync::Mutex::new(Vec::new());
+    let (total, _) = common::mutate::each_mutation(
+        &inputs,
+        number("DESIGN_SEED", 0x0246_D2D2_0000_0001),
+        per_input as usize,
+        Session::default,
+        |s, text| {
+            s.set_file(SourceId(0), "m.vhd", "work", text);
+            for mut req in roots(&[("m.vhd", "work", text)]) {
+                // A fault can turn a tree with a limit into one without.
+                req.max_instances = 4096;
+                // A generic type made of that of the instance around, in an
+                // instantiation without end, doubles at each level.
+                req.max_depth = 12;
+                let (Ok(elab), Ok(report)) = (s.elab(&req), s.design(&req)) else {
+                    continue;
+                };
+                let of = |code: &str| report.diagnostics.iter().find(|(_, d)| d.code == code);
+                let earlier = report.diagnostics.iter().filter(|(_, d)| d.code != code::UNKNOWN);
+                let problem = match of(code::INTERNAL) {
+                    Some((_, d)) => d.message.clone(),
+                    None if !earlier.eq(&elab.diagnostics) => "other diagnostics than elab".to_owned(),
+                    None => {
+                        let check = || check_tables(&report.design);
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
+                            Ok(()) => continue,
+                            Err(e) => format!(
+                                "tables: {:?}",
+                                e.downcast_ref::<String>().map(String::as_str)
+                                    .or(e.downcast_ref::<&str>().copied())
+                            ),
+                        }
+                    }
+                };
+                failures.lock().unwrap().push(format!("{}: {problem}\n{text}", req.unit));
+            }
+        },
+    );
+    let failures = failures.into_inner().unwrap();
+    println!("design: {total} mutated fixtures");
+    assert!(failures.is_empty(), "{} faults\n{}", failures.len(), failures.join("\n----\n"));
+    assert!(total >= inputs.len());
 }
 
 const TOP: &str = "entity top is
@@ -510,6 +931,108 @@ architecture rtl of top is begin end architecture;
     );
 }
 
+const LEAVES: &str = "entity one is
+  generic (n : natural);
+  port (d : in bit_vector);
+end entity;
+architecture rtl of one is
+  constant k : natural := 1;
+begin
+end architecture;
+entity two is
+end entity;
+architecture rtl of two is
+  constant k : natural := 2;
+begin
+end architecture;
+";
+
+const TREE: &str = "entity top is
+end entity;
+architecture rtl of top is
+  signal s : bit_vector(3 downto 0);
+begin
+  a : entity work.one generic map (n => 1) port map (d => s);
+  b : entity work.one generic map (n => 1) port map (d => s);
+  c : entity work.one generic map (n => 2) port map (d => s);
+  g : for i in 0 to 1 generate
+    t : entity work.two;
+  end generate;
+end architecture;
+";
+
+/// The path, unit and expanded name of the entity of every instance, as a
+/// consumer walks the tree.
+fn tree(design: &Design) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut open = vec![("top".to_owned(), design.top.unwrap())];
+    while let Some((path, id)) = open.pop() {
+        let of = &design.units[id.index()];
+        out.push(format!("{path} {} {}", id.index(), of.unit.entity));
+        for i in &of.unit.instances {
+            let Binding::Unit { unit, .. } = i.binding else {
+                panic!("{:?}", i.binding);
+            };
+            let mut at = format!("{path}.{}", i.label);
+            let region = &of.unit.regions[i.region.index()];
+            if let RegionKind::ForGenerate { parameter } = region.kind {
+                let i = &of.unit.objects[parameter.index()];
+                let Some(Init::Value(Known::Known(Value::Integer(n)))) = i.init else {
+                    panic!("{i:?}");
+                };
+                at = format!("{at}({n})");
+            }
+            open.push((at, of.children[unit.index()]));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The hierarchy is a tree over shared units: instances that agree in their
+/// generics and port subtypes have one, which comes before those that
+/// instantiate it (DS-2).
+#[test]
+fn instances_share_the_units_of_a_tree() {
+    let s = session(&[("l.vhd", "work", LEAVES), ("t.vhd", "work", TREE)]);
+    let design = s.design(&ElabRequest::new("work", "top")).unwrap().design;
+    assert_eq!(
+        tree(&design),
+        [
+            "top 3 top",
+            "top.a 0 one",
+            "top.b 0 one",
+            "top.c 1 one",
+            "top.t(0) 2 two",
+            "top.t(1) 2 two",
+        ]
+    );
+}
+
+/// An edit of one design entity lowers its units again and no other: the
+/// rest of the design is in the same allocations (DS-13).
+#[test]
+fn an_edit_lowers_the_units_of_its_entity_alone() {
+    let mut s = session(&[("l.vhd", "work", LEAVES), ("t.vhd", "work", TREE)]);
+    let req = ElabRequest::new("work", "top");
+    let lowered = |s: &Session| s.take_executions().get("design_unit").copied().unwrap_or(0);
+    let before = s.design(&req).unwrap().design;
+    assert_eq!(lowered(&s), 4);
+    let same = |a: &Design, b: &Design| -> Vec<bool> {
+        let pairs = a.units.iter().zip(&b.units);
+        pairs.map(|(a, b)| Arc::ptr_eq(&a.unit, &b.unit)).collect()
+    };
+    assert_eq!(s.design(&req).unwrap().design, before);
+    assert_eq!(lowered(&s), 0);
+
+    let edited = LEAVES.replace(":= 2", ":= 22");
+    s.set_file(SourceId(0), "l.vhd", "work", edited.as_str());
+    let after = s.design(&req).unwrap().design;
+    assert_eq!(same(&before, &after), [true, true, false, true]);
+    let fresh = session(&[("l.vhd", "work", &edited), ("t.vhd", "work", TREE)]);
+    assert_eq!(after, fresh.design(&req).unwrap().design);
+}
+
 /// A root that does not exist, no root and a format of another action are
 /// usage errors: exit status 2 with no design, as for `downto elab`.
 #[test]
@@ -543,4 +1066,204 @@ fn design_usage_errors_print_no_design() {
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert_eq!(stderr, format!("downto: {message}\n"));
     }
+}
+
+/// Packages that hold two instances of the next one each have more objects
+/// than any memory holds. The unit has those of the first 65,536 instances
+/// and an unknown for the rest, in the block and for a name (DS-14).
+#[test]
+fn package_instances_without_number_are_unknown_beyond_a_limit() {
+    let mut text = String::from(
+        "package g0 is generic (z : natural); signal s : bit; end package;
+package h is generic (z : natural); signal s : bit; end package;\n",
+    );
+    for i in 1..40 {
+        let p = i - 1;
+        text += &format!(
+            "package g{i} is
+  generic (z : natural);
+  package a is new work.g{p} generic map (z => z);
+  package b is new work.g{p} generic map (z => z);
+end package;\n"
+        );
+    }
+    text += "entity leaf is port (d : in bit); end entity;
+architecture a of leaf is begin end architecture;
+entity top is end entity;
+architecture a of top is
+  package first is new work.h generic map (z => 1);
+  package many is new work.g39 generic map (z => 1);
+  package last is new work.h generic map (z => 1);
+begin
+  u : entity work.leaf port map (d => first.s);
+  v : entity work.leaf port map (d => last.s);
+end architecture;\n";
+    let s = session(&[("t.vhd", "work", &text)]);
+    let report = s.design(&ElabRequest::new("work", "top")).unwrap();
+    check_tables(&report.design);
+    let codes: Vec<&str> = report.diagnostics.iter().map(|(_, d)| d.code).collect();
+    assert_eq!(codes, [code::UNKNOWN, code::UNKNOWN], "{:?}", report.diagnostics);
+    let top = &report.design.units[report.design.top.unwrap().index()];
+    let u = &*top.unit;
+    let what = |u: UnknownId| (top.unit.unknowns[u.index()].what.as_str(), &top.explanations[u.index()]);
+    let (of, why) = what(u.regions[0].undeclared.expect("the limit is passed"));
+    assert!(of.starts_with("what package instance ") && of.ends_with(" and any after it declare"));
+    assert_eq!((why.reason, why.code), (Reason::Unsupported, code::UNKNOWN));
+    let signals = u.objects.iter().filter(|o| matches!(o.kind, ObjectKind::Signal { .. }));
+    assert!((30_000..65_536).contains(&signals.count()));
+    let actual = |i: usize| &u.exprs[u.instances[i].connections[0].actual.unwrap().index()];
+    assert!(matches!(actual(0).kind, ExprKind::Object(_)));
+    let ExprKind::Unknown(x) = actual(1).kind else { panic!("{:?}", actual(1)) };
+    assert_eq!(what(x).0, "the object s");
+}
+
+/// A declaration with a fault in it, as the text without the fault and the
+/// text with it.
+struct Fault {
+    right: &'static str,
+    wrong: &'static str,
+    /// The part of the declaration they stand for `@` in.
+    declaration: &'static str,
+}
+
+const fn fault(declaration: &'static str, right: &'static str, wrong: &'static str) -> Fault {
+    Fault { right, wrong, declaration }
+}
+
+/// Faults that stop evaluation as something it does not do stops it, or as
+/// an error does.
+const FAULTS: &[Fault] = &[
+    fault("signal z : bit_vector(@);", "v'range", "nosuch'range"),
+    fault("signal z : bit_vector(@);", "v'range", "x'range"),
+    fault("signal z : bit_vector(@);", "v'range", "v'nosuch"),
+    fault("signal z : bit_vector(@);", "v'length downto 0", "nosuch'length downto 0"),
+    fault("signal z : bit_vector(@);", "v'range(1)", "v'range(nosuch)"),
+    fault("signal z : bit_vector(@);", "natural range 0 to 3", "nosuch range 0 to 3"),
+    fault("signal z : bit_vector(@);", "3 downto 0", "3 0"),
+    fault("signal z : bit_vector(@);", "3 downto 0", "v downto 0"),
+    fault("signal z : integer range @;", "0 to 3", "0 3"),
+    fault("signal z : integer range @;", "0 to 3", "0 to"),
+    fault("signal z : integer range @;", "0 to 3", "nosuch'range"),
+    fault("signal z : integer range @;", "0 to 3", "0 to nosuch'high"),
+    fault("signal z : @;", "v'subtype", "nosuch'subtype"),
+    fault("signal z : @;", "v'element", "x'element"),
+    fault("signal z : @;", "integer", "nosuch"),
+    fault("constant z : integer := @;", "v'length", "nosuch'length"),
+    fault("constant z : integer := @;", "v'length", "x'length"),
+    fault("constant z : integer := @;", "v'left", "v'left(2)"),
+    fault("constant z : integer := @;", "integer'high", "nosuch'high"),
+    fault("constant z : integer := @;", "integer'pos(3)", "integer'pos(nosuch)"),
+    fault("constant z : bit_vector := @;", "(v'range => '0')", "(nosuch'range => '0')"),
+    fault("constant z : bit_vector := @;", "(0 to 3 => '0')", "(v to 3 => '0')"),
+    fault("constant z : bit_vector := @;", "\"0101\"", "nosuch(3 downto 0)"),
+    fault("function f return integer @; constant z : integer := f;", "is begin return 3; end", ""),
+    fault("function g return integer is begin return 3; end; function f return integer @; constant z : integer := g + f;", "is begin return 3; end", ""),
+    fault("function f return bit_vector @; constant w : bit_vector := f; constant z : integer := w'length;", "is begin return \"00\"; end", ""),
+    // Beside what is not evaluated for a reason of its own.
+    fault("function f return integer @; constant own1 : integer := b8'level + f; constant z : integer := f + b8'level;", "is begin return 3; end", ""),
+    fault("alias l is v(@); constant own1 : integer := b8'level + l'length; constant z : integer := l'length;", "2 downto 1", "7 downto 1"),
+    fault("signal w : bit_vector(@); constant own1 : integer := b8'level + w'length; constant z : integer := w'length;", "3 downto 0", "v to 3"),
+    fault("signal y : bit_vector(b8'level downto @); signal z : bit_vector(3 downto @);", "0", "v"),
+    fault("signal w : bit_vector(@); attribute level of w : signal is 7; constant own1 : integer := w'level; signal z : bit_vector(w'range);", "3 downto 0", "nosuch'range"),
+    fault("constant w : integer := @; attribute level of w : constant is 7; constant own1 : integer := w'level; constant z : integer := w;", "3", "nosuch'length"),
+    fault("signal w : bit_vector(3 downto 0) := @; constant own1 : bit_vector := w; constant z : bit_vector := @;", "x\"3\"", "nosuch'path_name"),
+    fault("signal w : integer := @; constant own1 : integer := w; constant z : integer := @;", "3", "nosuch'length"),
+    fault("signal own1 : bit_vector(b8'level downto 0) := @; constant z : bit_vector := @;", "x\"3\"", "(nosuch'range => '0')"),
+    fault("constant w : bit_vector(b8'level downto 0) := (@ => '0'); constant own1 : integer := w'length; constant own2 : integer := own1; constant z : bit_vector := (@ => '0');", "7 downto 0", "nosuch'range"),
+    fault("package lp is constant own2 : integer := b8'level; constant z : integer := @; end package; constant own1 : integer := lp.own2;", "3", "nosuch'length"),
+    fault("function g return integer is variable a : integer := @; begin return a; end; signal w : integer := g; constant own1 : integer := w; constant z : integer := g;", "3", "nosuch'length"),
+    fault("function f return integer @; signal w : integer := f; constant own1 : integer := w; constant z : integer := f;", "is begin return 3; end", ""),
+    fault("alias l is x; constant own1 : integer := l; alias m is v(@); constant z : bit_vector(m'range) := \"00\";", "2 downto 1", "7 downto 6"),
+    fault("function f return integer is begin return @; end; constant z : integer := f;", "3", "nosuch"),
+    fault("function f return integer is begin return @; end; constant z : integer := f;", "v'length", "nosuch'length"),
+    fault("function f return integer is variable a : bit_vector(@); begin return a'length; end; constant z : integer := f;", "3 downto 0", "nosuch'range"),
+    fault("function f (a : integer) return integer is begin return a; end; constant z : integer := f(@);", "3", "nosuch"),
+    fault("function f (a : integer) return integer is begin return a; end; constant z : integer := f(@);", "v'length", "nosuch'length"),
+    fault("function f (a : integer := @) return integer is begin return a; end; constant z : integer := f;", "3", "nosuch'length"),
+    fault("constant w : bit_vector(3 downto 0) := \"0011\"; type t is array (1 to @) of bit; signal z : t;", "3", "w"),
+    fault("signal w : bit_vector(3 downto 0); type t is array (1 to @) of bit; signal z : t;", "3", "w"),
+    fault("type t is record a : bit_vector(@); end record; signal z : t;", "3 downto 0", "nosuch'range"),
+    fault("subtype t is bit_vector(@); signal z : t;", "3 downto 0", "nosuch'range"),
+    fault("signal w : bit_vector(@); signal z : bit_vector(w'range);", "3 downto 0", "nosuch'range"),
+    fault("signal w : bit_vector(@); signal z : w'subtype;", "3 downto 0", "x'range"),
+    fault("signal w : bit_vector(@); alias l : bit_vector is w; signal z : bit_vector(l'range);", "3 downto 0", "x'range"),
+    fault("signal w : bit_vector(3 downto 0); alias l : bit_vector(@) is w; signal z : bit_vector(l'range);", "3 downto 0", "x'range"),
+    fault("signal w : bit_vector(3 downto 0); alias l is w(@); signal z : bit_vector(l'range);", "2 downto 1", "7 downto 1"),
+    fault("constant w : bit_vector(3 downto 0) := \"0011\"; alias l is w(@); constant z : bit_vector := l;", "2 downto 1", "7 downto 1"),
+    fault("alias l : @ is v; constant z : integer := l'length;", "bit_vector", "integer"),
+    fault("alias l : @ is x; constant z : integer := l;", "integer", "bit"),
+    fault("alias l : integer range @ is x; constant z : integer := l;", "0 to 3", "0 3"),
+    fault("alias t is @; signal z : t;", "integer", "nosuch"),
+    fault("constant z : integer := << constant .top.@ : integer >>;", "k6", "k7"),
+    fault("constant z : bit_vector := << constant .top.@ : bit_vector >>;", "k8", "k6"),
+    fault("alias l is << constant .top.@ : integer >>; constant z : integer := l;", "k6", "k7"),
+    fault("alias l is << signal .top.@ : bit_vector >>; signal z : bit_vector(l'range);", "v", "u"),
+    fault("signal z : bit_vector(<< signal .top.@ : bit_vector >>'range);", "v", "u"),
+    fault("package lp is constant z : integer := << constant .top.@ : integer >>; end package;", "k6", "k7"),
+    fault("package lp is constant w : integer := @; end package; constant z : integer := lp.w;", "3", "nosuch'length"),
+    fault("package lp is constant w : integer := v'length; end package; constant z : integer := lp.@;", "w", "nosuch"),
+    fault("type t is (a, b); constant z : integer := t'pos(@);", "a", "c"),
+    fault("type t is range 0 to @; signal z : t;", "3", "nosuch'length"),
+    fault("type t is range 0 to @; signal z : t;", "3", "x"),
+];
+
+/// The facts a design with these declarations does not know: what each is,
+/// with the reason and the diagnostic.
+fn unknown_facts(declarations: &str) -> (Vec<(String, Reason, String)>, Vec<String>) {
+    let text = format!(
+        "package pack is
+  constant b8 : bit_vector(7 downto 0) := x\"5a\";
+  attribute level : integer;
+  attribute level of b8 : constant is 7;
+end package;
+use work.pack.all;
+entity top is
+end entity;
+architecture a of top is
+  constant k6 : integer := 6;
+  constant k8 : bit_vector(3 downto 0) := x\"5\";
+  signal v : bit_vector(3 downto 0);
+  signal x : integer;
+  constant own : integer := b8'level;
+  {declarations}
+begin
+end architecture;
+"
+    );
+    let s = session(&[("t.vhd", "work", &text)]);
+    let report = s.design(&ElabRequest::new("work", "top")).unwrap();
+    let mut out = Vec::new();
+    for u in &report.design.units {
+        for (x, e) in u.unit.unknowns.iter().zip(&u.explanations) {
+            out.push((x.what.clone(), e.reason, e.message.clone()));
+        }
+    }
+    let errors = report.diagnostics.iter().filter(|(_, d)| d.severity == Severity::Error);
+    (out, errors.map(|(_, d)| format!("{} {}", d.code, d.message)).collect())
+}
+
+/// What a fault leaves unknown cites its error, and what is unknown without
+/// the fault as well does not (DS-12).
+#[test]
+fn faults_are_cited_where_they_are_the_cause() {
+    let mut problems = Vec::new();
+    for f in FAULTS {
+        let of = |t: &str| unknown_facts(&f.declaration.replace('@', t));
+        let ((before, right), (after, wrong)) = (of(f.right), of(f.wrong));
+        let name = f.declaration.replace('@', f.wrong);
+        if !right.is_empty() || wrong.is_empty() {
+            problems.push(format!("{name}: errors {right:?}, {wrong:?}"));
+        }
+        for (what, reason, message) in &after {
+            let expected = if what.contains("constant own") || what.contains("signal own") { Reason::Unsupported } else { Reason::Error };
+            if *reason != expected {
+                problems.push(format!("{name}: {what}: {message} {wrong:?}"));
+            }
+        }
+        let own = before.iter().filter(|b| b.0.contains(" own")).count();
+        if after.len() == own {
+            problems.push(format!("{name}: nothing unknown, {wrong:?}"));
+        }
+    }
+    assert!(problems.is_empty(), "{} problems\n{}", problems.len(), problems.join("\n"));
 }
