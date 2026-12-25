@@ -14,6 +14,8 @@
 -- CHECK-NEXT:   type [[R2:[0-9]+]]: r_t = work.i2.r_t record (kind : type [[E2]]; data : type [[A2]])
 -- CHECK:   type [[A3:[0-9]+]]: a_t = work.holder.i3.a_t array (type [[E3]] range a to b) of type
 -- CHECK-NEXT:   type [[R3:[0-9]+]]: r_t = work.holder.i3.r_t record (kind : type [[E3]]; data : type [[A3]])
+-- CHECK-NEXT:   type [[I2:[0-9]+]]: work.i2.e_t enumeration (a, b) range a to b
+-- CHECK-NEXT:   type [[Q2:[0-9]+]]: q_t = work.i2.q_t array (type [[I2]] range a to b) of type
 -- CHECK-NEXT:   type [[N1:[0-9]+]]: n_t = work.i1.inner.n_t range 0 to 9
 -- CHECK-NEXT:   type [[N2:[0-9]+]]: n_t = work.i2.inner.n_t range 0 to 9
 -- CHECK-NEXT:   port p1 : in type [[E1]], unresolved at
@@ -22,6 +24,7 @@
 -- CHECK-NEXT:   port r1 : in type [[R1]], unresolved at
 -- CHECK-NEXT:   port r2 : in type [[R2]], unresolved at
 -- CHECK-NEXT:   port r3 : in type [[R3]], unresolved at
+-- CHECK-NEXT:   port q2 : in type [[Q2]], unresolved at
 -- CHECK-NEXT:   port n1 : in type [[N1]], unresolved at
 -- CHECK-NEXT:   port n2 : in type [[N2]], unresolved at
 -- FILE: t.vhd
@@ -29,6 +32,7 @@ package gp is
   generic (size : positive);
   type e_t is (a, b);
   type a_t is array (e_t) of bit_vector(size - 1 downto 0);
+  type q_t is array (a to b) of bit;
   type r_t is record
     kind : e_t;
     data : a_t;
@@ -50,6 +54,7 @@ entity top is
     r1 : in work.i1.r_t;
     r2 : in work.i2.r_t;
     r3 : in work.holder.i3.r_t;
+    q2 : in work.i2.q_t;
     n1 : in work.i1.inner.n_t;
     n2 : in work.i2.inner.n_t);
 end entity;

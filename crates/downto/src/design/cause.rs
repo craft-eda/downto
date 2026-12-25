@@ -7,13 +7,13 @@
 //! error leads to that clause.
 use super::Files;
 use super::lower::Gap;
-use crate::base::{Diagnostic, FastSet, FileId, Severity, Span};
+use crate::base::{Diagnostic, FastMap, FastSet, FileId, Severity, Span};
 use crate::db::{Db, Project, SourceFile};
 use crate::eval::{Stop, Why};
 use crate::hir::{BodyId, DeclData, Src};
 use crate::index::{UnitKind, UnitSource};
 use crate::nav::Target;
-use crate::resolve::{Arena, Container, DeclKey, Def, Table};
+use crate::resolve::{Arena, Container, DeclKey, Def, Res, Site, Table};
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
@@ -63,6 +63,7 @@ impl<'a> Causes<'a> {
             queue: VecDeque::new(),
             seen: FastSet::default(),
             units: Vec::new(),
+            instances: FastMap::default(),
         };
         let own = if *subtype {
             subtype_range(self.db, key)
@@ -117,6 +118,8 @@ struct Search<'a> {
     seen: FastSet<(FileId, usize, usize)>,
     /// The design units of the places met, in that order.
     units: Vec<UnitSource>,
+    /// What [`through`] gives for the files met, sorted by place.
+    instances: FastMap<FileId, Arc<[(usize, Container)]>>,
 }
 
 impl Search<'_> {
@@ -126,8 +129,7 @@ impl Search<'_> {
         }
     }
 
-    /// Look at a declaration, or at `part` of it, at the package instance
-    /// it is seen through, and at the body of a subprogram or the full
+    /// Look at a declaration, or at `part` of it, and at the body of a subprogram or the full
     /// declaration of a deferred constant (LRM 4.8).
     fn declaration(&mut self, key: &DeclKey, part: Option<Range<usize>>) {
         let unit = key.arena.unit();
@@ -136,11 +138,6 @@ impl Search<'_> {
         }
         if let Some(r) = part.or_else(|| declaration_range(self.db, key)) {
             self.push(unit.file, r);
-        }
-        match key.instance.as_ref().map(|i| &i.container) {
-            Some(Container::Unit(u)) => self.unit(*u),
-            Some(Container::Decl(k)) => self.declaration(k, None),
-            None => {}
         }
         let plain = key.uninstantiated();
         // The query gives a constant that is not deferred itself.
@@ -165,8 +162,25 @@ impl Search<'_> {
         }
     }
 
-    /// Look at what the names in a range denote.
+    /// Look at what the names in a range denote, and at the package
+    /// instances they are seen through, which navigation leaves out.
     fn names(&mut self, file: SourceFile, range: &Range<usize>) {
+        let instances = self.instances.entry(file.id(self.db)).or_insert_with(|| {
+            let mut all = through(self.db, self.project, file);
+            all.sort_by_key(|(at, _)| *at);
+            all.into()
+        });
+        let instances = instances.clone();
+        let from = instances.partition_point(|(at, _)| *at < range.start);
+        for (_, c) in instances[from..]
+            .iter()
+            .take_while(|(at, _)| *at < range.end)
+        {
+            match c {
+                Container::Unit(u) => self.unit(*u),
+                Container::Decl(k) => self.declaration(k, None),
+            }
+        }
         let marks = crate::nav::file_marks(self.db, self.project, file);
         let from = marks
             .occurrences
@@ -202,6 +216,29 @@ impl Search<'_> {
             self.push(unit.file, start..node.text_range().start);
         }
     }
+}
+
+/// The package instance each name of a file is seen through, if any, with
+/// the place of the name.
+fn through(db: &dyn Db, project: Project, file: SourceFile) -> Vec<(usize, Container)> {
+    let mut out = Vec::new();
+    for s in crate::index::file_units(db, file).units() {
+        for arena in crate::infer::arenas(db, UnitSource { file, ast: s.ast }) {
+            let map = match arena {
+                Arena::Unit(u) => crate::hir::decl_exprs_with_source_map(db, u).1,
+                Arena::Body(b) => crate::hir::body_with_source_map(db, b).1,
+            };
+            for u in &crate::ty::narrowed(db, project, arena).uses {
+                if let (Site::Expr(_, e), Res::Def(Def::Decl(k))) = (&u.site, &u.res)
+                    && let Some(i) = &k.instance
+                    && let Some((start, ..)) = map.expr_node(*e)
+                {
+                    out.push((start, i.container.clone()));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn table_of(db: &dyn Db, arena: Arena) -> Arc<Table> {
