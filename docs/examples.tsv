@@ -360,6 +360,7 @@ DS-4	lit::design
 DS-12	lit::design
 DS-12	corpus_tops_have_designs
 DS-12	mutated_fixtures_have_designs
+DS-12	renamed_fixtures_have_designs
 DS-12	faults_are_cited_where_they_are_the_cause
 DS-13	corpus_tops_have_designs
 DS-13	designs_do_not_depend_on_file_order
@@ -387,4 +388,11 @@ DS-14	designs_are_lowered_in_linear_work
 DS-14	causes_are_found_in_linear_work
 DS-14	deep_and_wide_designs_are_lowered_on_a_small_stack
 DS-14	package_instances_without_number_are_unknown_beyond_a_limit
+DS-8	lit::design
+DS-8	corpus_tops_have_designs
+DS-9	lit::design
+DS-9	corpus_tops_have_designs
+DS-11	lit::design
+DS-14	assignments_are_lowered_in_linear_work
+DS-14	long_expressions_are_lowered_on_a_small_stack
 DT-06	a_table_of_every_clause_is_counted_by_status

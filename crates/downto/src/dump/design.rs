@@ -3,14 +3,16 @@
 use crate::design::{
     ArrayValue, BaseType, Binding, BlackBoxGenericKind, Bounds, Connection, Conversion,
     DeclarationId, Design, DesignReport, DesignUnit, Direction, DynamicRange, Elements, ExprId,
-    ExprKind, FORMAT, FileOpen, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Instance,
-    Known, Mode, Object, ObjectId, ObjectKind, Operation, PackageActual, Port, Range, Real, Region,
-    RegionKind, Resolution, Segment, Selector, SignalKind, SourceSpan, SubprogramActual, Type,
-    TypeId, TypeKind, UnknownId, VERSION, Value,
+    FORMAT, FileOpen, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Instance, Known, Mode,
+    Object, ObjectId, ObjectKind, Operation, PackageActual, Port, Range, Real, Region, RegionKind,
+    Resolution, Segment, Selector, SignalKind, SourceSpan, SubprogramActual, Type, TypeId,
+    TypeKind, UnknownId, VERSION, Value,
 };
 use std::fmt::Write as _;
 
+mod expr;
 mod json;
+mod stmt;
 
 pub use json::design_json;
 
@@ -25,7 +27,7 @@ const LITERALS: usize = 32;
 /// the diagnostic that explains it.
 ///
 /// ```text
-/// downto-design 1
+/// downto-design 3
 /// top: work.top(rtl)
 /// unit 0: work.top(rtl)
 ///   entity t.vhd:7..10
@@ -39,6 +41,8 @@ const LITERALS: usize = 32;
 ///   block 1 g in 0: for generate, i : type 0 = 2 at t.vhd:120..121
 ///   instance u in block 1: unit 0 [component work.top(rtl).leaf] at t.vhd:150..151
 ///     port 0 => s(2)
+///   process p in block 0: assignment on s at t.vhd:180..181
+///     q <= s(0) after 1 ns
 ///   not yet emitted: processes (DS-8)
 /// ```
 pub fn design(report: &DesignReport) -> String {
@@ -165,6 +169,9 @@ impl Text<'_> {
         for i in &u.instances {
             self.instance(i, out);
         }
+        for p in &u.processes {
+            self.process(p, out);
+        }
         for p in &u.pending {
             let _ = writeln!(out, "  not yet emitted: {} ({})", p.word(), p.requirement());
         }
@@ -274,7 +281,7 @@ impl Text<'_> {
             RegionKind::DesignEntity => "design entity".to_owned(),
             RegionKind::Block { guard: None, .. } => "block".to_owned(),
             RegionKind::Block { guard: Some(g), .. } => {
-                format!("block guarded by {}", self.expr(g.condition))
+                format!("block guarded by {}", self.typed(g.condition))
             }
             RegionKind::ForGenerate { parameter } => {
                 let o = &self.unit.unit.objects[parameter.index()];
@@ -389,51 +396,11 @@ impl Text<'_> {
                     Conversion::Function(f) => format!("{f:?}({formal})"),
                 };
             }
-            let actual = c.actual.map_or_else(|| "open".to_owned(), |e| self.expr(e));
+            let actual = c
+                .actual
+                .map_or_else(|| "open".to_owned(), |e| self.typed(e));
             let _ = writeln!(out, "    {formal} => {actual}");
         }
-    }
-
-    /// An expression that is a name or a value; of any other, its number.
-    fn expr(&self, id: ExprId) -> String {
-        let unit = &self.unit.unit;
-        let mut after = Vec::new();
-        let mut id = id;
-        let mut text = loop {
-            let e = &unit.exprs[id.index()];
-            id = match &e.kind {
-                ExprKind::Value(v) => break self.value(v, e.ty.known().copied()),
-                ExprKind::Object(o) => break unit.objects[o.index()].name.to_string(),
-                ExprKind::Global(g) => break format!("global {}", g.0),
-                ExprKind::Unknown(u) => break unknown(*u),
-                ExprKind::Index { prefix, indexes } => {
-                    let list: Vec<String> = indexes.iter().map(|i| self.expr(*i)).collect();
-                    after.push(format!("({})", list.join(", ")));
-                    *prefix
-                }
-                ExprKind::Slice { prefix, range } => {
-                    after.push(format!("({})", bounds(range, i64::to_string)));
-                    *prefix
-                }
-                ExprKind::Field { prefix, field } => {
-                    let of = unit.exprs[prefix.index()].ty.known();
-                    after.push(match of.map(|t| &self.entry(*t).kind) {
-                        Some(TypeKind::Record { fields }) => {
-                            format!(".{}", fields[*field as usize].name)
-                        }
-                        _ => format!(".{field}"),
-                    });
-                    *prefix
-                }
-                ExprKind::Convert(x) => {
-                    after.push(format!(" as {}", type_ref(&e.ty)));
-                    *x
-                }
-                _ => break expr(id),
-            };
-        };
-        text.extend(after.into_iter().rev());
-        text
     }
 
     /// What a generic subprogram denotes.
@@ -445,6 +412,7 @@ impl Text<'_> {
                     Operation::Unary(o) => format!("unary {o:?}"),
                     Operation::Binary(o) => format!("binary {o:?}"),
                     Operation::Predefined(n) => n.to_string(),
+                    Operation::Attribute { of, attribute } => format!("type {}'{attribute}", of.0),
                     Operation::Package { declaration, .. } => self.name(*declaration),
                 };
                 format!("predefined {operation} of {}", self.base(of))

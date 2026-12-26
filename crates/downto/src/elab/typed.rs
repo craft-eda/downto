@@ -373,7 +373,7 @@ impl Scope<'_> {
 /// `types` and `subs` are visible: through aliases and generic subprograms,
 /// those of package instances included. None where a generic subprogram
 /// denotes none that is known.
-pub(super) fn denoted(
+pub(crate) fn denoted(
     db: &dyn Db,
     project: Project,
     o: &Overload,

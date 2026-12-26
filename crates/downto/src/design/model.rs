@@ -173,7 +173,9 @@ pub struct Unit {
     /// The subprograms the unit calls, one per call shape, each after those
     /// it calls unless they call each other.
     pub subprograms: Vec<Subprogram>,
-    /// The expressions, each after its operands. Each has one user.
+    /// The expressions, each after its operands. Each has one user, but for
+    /// the target and the pulse rejection limit of a conditional, selected
+    /// or guarded assignment, which every assignment it consists of has.
     pub exprs: Vec<Expr>,
     /// The statements, each after the statements within it. Each has one
     /// user.
@@ -217,7 +219,8 @@ pub enum Part {
     Regions,
     Instances,
     /// Processes and the statements equivalent to them, with their
-    /// expressions.
+    /// expressions. Those of concurrent signal assignments are there while
+    /// the part is pending.
     Processes,
     Subprograms,
     Attributes,
@@ -998,7 +1001,7 @@ pub enum Sensitivity {
     /// The names of a sensitivity list.
     List(Vec<ExprId>),
     /// The names `all` stands for, or those of the equivalent process of a
-    /// concurrent statement.
+    /// concurrent statement. A process with none is never resumed.
     Inferred(Vec<ExprId>),
 }
 
@@ -1233,6 +1236,9 @@ pub enum Operation {
     /// Another predefined function or procedure, such as `minimum` (LRM
     /// 5.2.6, 5.3.2.4), `deallocate` (LRM 5.4.3) or `file_open` (LRM 5.5.2).
     Predefined(Name),
+    /// A predefined attribute that is a function of the scalar subtype `of`,
+    /// such as `pos` (LRM 16.2.2).
+    Attribute { of: TypeId, attribute: Name },
     /// A subprogram of a bundled IEEE package (LRM 16.7, 16.8).
     Package {
         declaration: DeclarationId,

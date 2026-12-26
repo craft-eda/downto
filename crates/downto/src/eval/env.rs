@@ -827,7 +827,7 @@ impl<'a> Ev<'a> {
 
     /// The subtype of the object the name `e` denotes, given the subtype
     /// `whole` of the object its prefix denotes.
-    pub(super) fn part_sub_of(
+    pub(crate) fn part_sub_of(
         &mut self,
         e: ExprId,
         constants: bool,
