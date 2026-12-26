@@ -349,8 +349,11 @@ fn check(outer: Outer, steps: &[(At, At)], out: &mut Found) {
     }
 }
 
-fn check_all(cases: &[(Outer, Vec<(At, At)>)]) {
-    let parts: Vec<&[(Outer, Vec<(At, At)>)]> = cases.chunks(16).collect();
+/// Where the outermost package is, and where each next one and its instance are.
+type Case = (Outer, Vec<(At, At)>);
+
+fn check_all(cases: &[Case]) {
+    let parts: Vec<&[Case]> = cases.chunks(16).collect();
     let all = pool::map(&parts, |c| format!("{:?}", c[0]), || (), |(), part| {
         let mut f = Found::default();
         part.iter().for_each(|(o, steps)| check(*o, steps, &mut f));
