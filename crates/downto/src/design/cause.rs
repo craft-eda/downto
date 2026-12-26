@@ -302,6 +302,9 @@ struct About<'s, 'a> {
     /// The errors behind what is not given there.
     scope: &'s Rc<Scope<'a>>,
     within: &'s Within,
+    /// Whether an error of choices can be the reason: a case generate statement
+    /// with one generates nothing.
+    choices: bool,
 }
 
 impl<'a> Causes<'a> {
@@ -535,6 +538,7 @@ impl<'a> Causes<'a> {
         let about = About {
             scope,
             within: &g.within,
+            choices: false,
         };
         // The generic of a package seen through an instance.
         let of = |c: &Container, generic: &DeclKey| {
@@ -588,6 +592,7 @@ impl<'a> Causes<'a> {
         About {
             scope: &self.unit.scope,
             within: &g.within,
+            choices: false,
         }
     }
 
@@ -639,6 +644,7 @@ impl<'a> Causes<'a> {
                 let about = About {
                     scope,
                     within: &g.within,
+                    choices: false,
                 };
                 self.stopped(stop, about, |s| s.declaration(key, None))
             }
@@ -779,6 +785,7 @@ impl<'a> Causes<'a> {
         let unit = About {
             scope: &self.unit.scope,
             within,
+            choices: false,
         };
         let statement = |maps: &Option<u32>| maps.and_then(|m| self.formals_of(m));
         match gap {
@@ -800,13 +807,21 @@ impl<'a> Causes<'a> {
                     true => object_range(self.db, key, |o| Some(o.subtype)),
                     false => None,
                 };
-                let about = About { scope, within };
+                let about = About {
+                    scope,
+                    within,
+                    choices: false,
+                };
                 self.stopped(*stop, about, |s| s.declaration(key, part.clone()))
             }
             Gap::Read {
                 at, around, stop, ..
             } => {
-                let found = self.stopped(*stop, unit, |search| {
+                let about = About {
+                    choices: matches!(around, Some(Around::CaseGenerate)),
+                    ..unit
+                };
+                let found = self.stopped(*stop, about, |search| {
                     for (arena, at) in at {
                         // One of several architectures of the same name.
                         if *at == Loc::Region(ItemTree::ROOT) {
@@ -849,6 +864,7 @@ impl<'a> Causes<'a> {
                         let r = start..end.max(start);
                         self.syntax(arena.unit().file, &r, r.start, within)
                     }
+                    Around::CaseGenerate => None,
                     Around::Declaration(key) => {
                         let r = declaration_range(self.db, key)?;
                         self.syntax(arena.unit().file, &r, r.start, within)
@@ -928,7 +944,7 @@ impl<'a> Causes<'a> {
                     let (d, by) = about.scope.entry(k)?;
                     (by == stop || stop == Stop::NotStatic(Why::Generic)).then_some(d)
                 }
-                Place::Text(file, range, _) => self.construct(*file, range, stop, about.within),
+                Place::Text(file, range, _) => self.construct(*file, range, stop, about),
                 Place::Subprogram(file, range) => {
                     let no_body = |d: &Diagnostic| d.code == MISSING_COMPLETION;
                     let called = stop == Stop::NotStatic(Why::Call);
@@ -1114,7 +1130,7 @@ impl<'a> Causes<'a> {
         file: SourceFile,
         range: &Range<usize>,
         stop: Stop,
-        within: &Within,
+        about: About<'_, 'a>,
     ) -> Option<Found<'a>> {
         let kinds: &[Construct] = match stop {
             // A range that is not complete is read as a subtype.
@@ -1126,16 +1142,16 @@ impl<'a> Causes<'a> {
             _ => return None,
         };
         // Most texts have no error.
-        self.find(file, range, within, |_| true)?;
+        self.find(file, range, about.within, |_| true)?;
         let names = self.index.names(file);
         kinds.iter().find_map(|&kind| {
             let mut parts = names.constructs(kind, range);
             parts.find_map(|r| {
-                self.find(file, &r, within, |d| match kind {
+                self.find(file, &r, about.within, |d| match kind {
                     Construct::Attribute
                     | Construct::Name
                     | Construct::Range
-                    | Construct::External => can_stop(stop, d),
+                    | Construct::External => can_stop(stop, about, d),
                     Construct::Subtype => is_syntax(d),
                 })
             })
@@ -1161,7 +1177,7 @@ impl<'a> Causes<'a> {
                 return strict.then_some(warning);
             }
             let (file, read) = self.read(warning)?;
-            if let Some(d) = self.find(file, &read, about.within, |d| can_stop(stop, d)) {
+            if let Some(d) = self.find(file, &read, about.within, |d| can_stop(stop, about, d)) {
                 return Some(d);
             }
             search.queue.clear();
@@ -1201,7 +1217,7 @@ impl<'a> Causes<'a> {
     fn error(&self, place: &Place, stop: Stop, about: About<'_, 'a>) -> Option<Found<'a>> {
         match place {
             Place::Text(file, range, _) => {
-                self.find(*file, range, about.within, |d| can_stop(stop, d))
+                self.find(*file, range, about.within, |d| can_stop(stop, about, d))
             }
             Place::Given(k) => about.scope.get(k),
             // Their texts are places as well.
@@ -1245,14 +1261,16 @@ fn is_syntax(d: &Diagnostic) -> bool {
 }
 
 /// Whether an error can be the reason of a stop: package instances have no
-/// end only where a package is instantiated inside itself.
-fn can_stop(stop: Stop, d: &Diagnostic) -> bool {
-    (stop != Stop::NotStatic(Why::Endless) || d.code == WRONG_KIND) && !is_of_choices(d)
+/// end only where a package is instantiated inside itself, and an error of
+/// choices matters to a case generate statement alone.
+fn can_stop(stop: Stop, about: About<'_, '_>, d: &Diagnostic) -> bool {
+    (stop != Stop::NotStatic(Why::Endless) || d.code == WRONG_KIND)
+        && (about.choices || !is_of_choices(d))
 }
 
-/// Whether an error is one of a case statement or selected assignment that
-/// stands at its selector or at a choice: of the choices together, or of the
-/// type a selector may have. It stops the evaluation of neither.
+/// Whether an error is one of the choices together, or of the type a selector
+/// may have. It stands at the selector or a choice, but stops the evaluation of
+/// neither.
 fn is_of_choices(d: &Diagnostic) -> bool {
     use crate::eval::choices::code::*;
     matches!(

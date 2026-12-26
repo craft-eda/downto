@@ -99,6 +99,8 @@ pub enum Around {
     /// the actual of this formal there, or else a guard condition.
     Statement(u32, Option<DeclKey>),
     Declaration(DeclKey),
+    /// A case generate statement, of which it is the selector or a choice.
+    CaseGenerate,
     /// The text of a statement of a body after the first and before the
     /// second of the statements in it, where there are such.
     Within(Arena, hir::StmtId, Option<hir::StmtId>, Option<hir::StmtId>),

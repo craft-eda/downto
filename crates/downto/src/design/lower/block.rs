@@ -843,9 +843,10 @@ impl<'a> Build<'a> {
                 at.extend_from_slice(&c.bindings);
             }
         }
+        let generate = matches!(stmt, StmtKind::CaseGenerate { .. });
         Gap::Read {
             at,
-            around: None,
+            around: generate.then_some(Around::CaseGenerate),
             stop,
             limit: None,
         }
