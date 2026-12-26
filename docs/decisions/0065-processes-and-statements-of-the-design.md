@@ -26,7 +26,7 @@ Three things are written out that the source leaves to a rule, because a consume
 
 - The names a wait statement without a sensitivity clause waits on (LRM 10.2) stand where those of the clause would. They are the same rule as for `all`, and `elab` computes both.
 - `next` and `exit` count the loops between them and the one they leave. Alternatives were its label, which is optional and can be hidden by that of an inner loop, or the number of the statement, which comes after its own body in the table and so is not known there.
-- A force or release without a mode has the one the declaration of its target decides (LRM 10.5.2.1).
+- A force or release without a mode has the one the declaration of its target decides (LRM 10.5.2.1). An external name, and an alias of one, denotes an object that can be a port (LRM 6.6.2, 8.7). Which one it is is not followed, so there the statement is unknown.
 
 Defaults that are fixed by the language and read nothing stay out: the message and severity of an assertion or report, and the condition and timeout of a wait statement.
 

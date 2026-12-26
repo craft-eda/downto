@@ -1135,7 +1135,7 @@ impl<'a> Causes<'a> {
                     Construct::Attribute
                     | Construct::Name
                     | Construct::Range
-                    | Construct::External => true,
+                    | Construct::External => can_stop(stop, d),
                     Construct::Subtype => is_syntax(d),
                 })
             })
@@ -1247,7 +1247,22 @@ fn is_syntax(d: &Diagnostic) -> bool {
 /// Whether an error can be the reason of a stop: package instances have no
 /// end only where a package is instantiated inside itself.
 fn can_stop(stop: Stop, d: &Diagnostic) -> bool {
-    stop != Stop::NotStatic(Why::Endless) || d.code == WRONG_KIND
+    (stop != Stop::NotStatic(Why::Endless) || d.code == WRONG_KIND) && !is_of_choices(d)
+}
+
+/// Whether an error is one of a case statement or selected assignment that
+/// stands at its selector or at a choice: of the choices together, or of the
+/// type a selector may have. It stops the evaluation of neither.
+fn is_of_choices(d: &Diagnostic) -> bool {
+    use crate::eval::choices::code::*;
+    matches!(
+        d.code,
+        crate::infer::code::SELECTOR
+            | CHOICE_MISSING
+            | CHOICE_TWICE
+            | CHOICE_OUTSIDE
+            | CHOICE_LENGTH
+    )
 }
 
 /// Whether evaluation stopped at what the tool does not do. A part with an

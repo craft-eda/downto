@@ -734,7 +734,9 @@ impl<'a> Build<'a> {
             Some(Denotes::Object(o)) if matches!(o.origin, From::Port | From::Parameter) => {
                 Ok(o.mode == Some(hir::Mode::In))
             }
-            Some(Denotes::Object(_)) => Ok(true),
+            // Without a declaration it is what an external name denotes, also
+            // through an alias, which can be a port (LRM 6.6.2, 8.7).
+            Some(Denotes::Object(o)) if o.key.is_some() => Ok(true),
             _ => Err(Gap::Unsupported(
                 "is not lowered where the target has no declaration that gives the force mode",
             )),
