@@ -2240,6 +2240,20 @@ fn design_work_and_unknowns(text: &str) -> (usize, usize, usize) {
     (work, unknowns, report.diagnostics.len())
 }
 
+/// The work of the design stage alone, after the elaboration of `top`, and the
+/// unknowns.
+fn design_stage_work(text: &str) -> (usize, usize) {
+    let s = session(&[("t.vhd", "work", text)]);
+    let mut req = downto::api::ElabRequest::new("work", "top");
+    req.max_depth = 1 << 20;
+    s.elab(&req).expect("root");
+    s.take_executions();
+    s.take_steps();
+    let report = s.design(&req).expect("root");
+    let work = s.take_executions().values().sum::<usize>() + s.take_steps().values().sum::<usize>();
+    (work, report.design.units.iter().map(|u| u.unit.unknowns.len()).sum())
+}
+
 const LEAF: &str = "entity leaf is
   generic (n : natural := 0);
   port (d : in bit; q : out bit_vector(n downto 0));
@@ -2898,6 +2912,39 @@ fn design_subprograms() -> Vec<Growing> {
             );
             functions(1, "i", |_| ("x : integer".into(), body.clone()))
         }),
+        ("functions that a process declares", |n| {
+            let declared = joined(n, "", |k| {
+                format!(
+                    "    function f{k}(x : integer) return integer is\n    begin\n      \
+                     return x + {k};\n    end function;\n"
+                )
+            });
+            let calls = joined(n, "", |k| format!("    y := f{k}(y);\n"));
+            let process = format!(
+                "  process (i)\n    variable y : integer;\n{declared}  begin\n{calls}    m <= y;\n  \
+                 end process;\n"
+            );
+            top(SIGNALS, &process)
+        }),
+        ("functions with an attribute FOREIGN each", |n| {
+            let declared = joined(n, "", |k| {
+                format!(
+                    "  function f{k}(x : integer) return integer is\n  begin\n    return x;\n  \
+                     end function;\n  attribute foreign of f{k} : function is \"f{k}\";\n"
+                )
+            });
+            let calls = joined(n, "", |k| format!("    y := f{k}(y);\n"));
+            let process = format!(
+                "  process (i)\n    variable y : integer;\n  begin\n{calls}    m <= y;\n  \
+                 end process;\n"
+            );
+            top(&(SIGNALS.to_owned() + &declared), &process)
+        }),
+        ("aliases of the one before", |n| aliases(n, |_| "bit_vector(7 downto 0)".into())),
+        ("aliases with the length of the one before", |n| {
+            aliases(n, |k| format!("bit_vector(a{k}'length - 1 downto 0)"))
+        }),
+        ("aliases without a subtype", |n| aliases(n, |_| String::new())),
         ("subprograms of processes", |n| {
             let one = "  process (all)\n    procedure p is\n    begin\n      m <= i;\n    \
                        end procedure;\n  begin\n    p;\n  end process;\n";
@@ -2953,14 +3000,41 @@ fn design_subprograms() -> Vec<Growing> {
     ]
 }
 
+/// A function with a chain of `n` aliases, each of the subtype that `of` gives
+/// for the one before and read once.
+fn aliases(n: usize, of: impl Fn(usize) -> String) -> String {
+    let declared = joined(n, "", |k| {
+        let subtype = match of(k) {
+            s if s.is_empty() => s,
+            s => format!(" : {s}"),
+        };
+        format!("    alias a{}{subtype} is a{k};\n", k + 1)
+    });
+    let reads = joined(n, "", |k| format!("    y := a{}(0) xor y;\n", k + 1));
+    let declared = format!(
+        "  function f(a0 : bit_vector) return bit is\n    variable y : bit;\n{declared}  begin\n\
+         {reads}    return y;\n  end function;\n  signal byte : bit_vector(7 downto 0);\n"
+    );
+    top(&(SIGNALS.to_owned() + &declared), "  q <= f(byte);\n")
+}
+
 /// Subprograms are lowered in work linear in their size and number, however
 /// they call each other (DS-10, DS-14).
 #[test]
 fn subprograms_are_lowered_in_linear_work() {
     let n = if cfg!(debug_assertions) { 20 } else { 1_000 };
     for (what, text) in design_subprograms() {
+        // The stages before resolve these names in more steps than linear.
+        let earlier = what.starts_with("aliases") || what.contains("FOREIGN");
+        if !earlier {
+            assert_linear(what, n, |n| {
+                let (work, unknowns, _) = design_work_and_unknowns(&text(n));
+                assert_eq!(unknowns, 0, "{what}: unknowns");
+                work
+            });
+        }
         assert_linear(what, n, |n| {
-            let (work, unknowns, _) = design_work_and_unknowns(&text(n));
+            let (work, unknowns) = design_stage_work(&text(n));
             assert_eq!(unknowns, 0, "{what}: unknowns");
             work
         });
@@ -2990,10 +3064,73 @@ fn chains_of_calls_are_lowered_on_a_small_stack() {
         top(&(SIGNALS.to_owned() + &declared), "  q <= f(wide);\n")
     };
     let work = |n: usize| design_work_and_unknowns(&shorter(n)).0;
+    // A chain of aliases of which the body reads the last alone.
+    on_a_small_stack(move || {
+        let chain = joined(n, "", |k| {
+            format!("    alias a{} : bit_vector(a{k}'length - 1 downto 0) is a{k};\n", k + 1)
+        });
+        let declared = format!(
+            "  function f(a0 : bit_vector) return bit is\n{chain}  begin\n    \
+             return a{n}(0);\n  end function;\n  signal byte : bit_vector(7 downto 0);\n"
+        );
+        design_work(&top(&(SIGNALS.to_owned() + &declared), "  q <= f(byte);\n"));
+    });
     // Beyond the limit a longer argument has no more callees.
     let (some, more) = (work(300), work(3_000));
     assert!(more < some + some / 10, "{some} steps for 300 bits, {more} for 3000");
     on_a_small_stack(move || {
         design_work(&shorter(n));
     });
+}
+
+/// Functions declared in each other, each of which calls itself with another
+/// value at every level: their callees are linear in the number of functions,
+/// not a power of it (DS-14).
+#[test]
+fn nested_recursive_functions_have_callees_in_linear_number() {
+    let nested = |depth: usize| {
+        let mut body = String::from("return 0");
+        for k in (0..depth).rev() {
+            let (inner, call) = match k + 1 == depth {
+                true => (String::new(), String::new()),
+                false => (body, format!(" + f{}(n, x)", k + 1)),
+            };
+            body = format!(
+                "  function f{k}(n : natural; x : bit) return integer is\n    \
+                 variable v : bit_vector(n downto 0);\n{inner}  begin\n    \
+                 v(n) := x;\n    return f{k}(n + 1, v(n)){call};\n  end function;\n"
+            );
+        }
+        let text = top(&(SIGNALS.to_owned() + &body), "  m <= f0(1, '0');\n");
+        let s = session(&[("t.vhd", "work", &text)]);
+        let report = s.design(&downto::api::ElabRequest::new("work", "top")).expect("root");
+        let units = &report.design.units;
+        assert_eq!(units.iter().map(|u| u.unit.unknowns.len()).sum::<usize>(), 0);
+        units.iter().map(|u| u.unit.subprograms.len()).sum::<usize>()
+    };
+    for depth in [1, 2, 3, 6] {
+        // One shape comes from the statement; one more takes nothing from a
+        // call.
+        let count = nested(depth);
+        assert!(count > 256, "{count} callees");
+        assert!(count <= depth * (256 + 1 + 1), "{count} callees at depth {depth}");
+    }
+}
+
+/// The value of an argument that doubles with each call is no part of a
+/// callee once it is large (DS-14).
+#[test]
+fn values_that_double_with_each_call_end() {
+    let text = top(
+        "  signal q : integer;\n  function f(s : string; x : bit) return integer is\n    \
+         variable v : bit_vector(1 to s'length);\n    \
+         variable w : bit_vector(1 to character'pos(s(s'left)));\n  begin\n    \
+         if x = '1' then\n      return 0;\n    end if;\n    return f(s & s, x);\n  \
+         end function;\n",
+        "  q <= f(\"ab\", '0');\n",
+    );
+    let s = session(&[("t.vhd", "work", &text)]);
+    let report = s.design(&downto::api::ElabRequest::new("work", "top")).expect("root");
+    let count = report.design.units.iter().map(|u| u.unit.subprograms.len()).sum::<usize>();
+    assert!((10..=64).contains(&count), "{count} callees");
 }

@@ -239,6 +239,7 @@ impl Text<'_> {
             ObjectKind::Variable { shared: false } => "variable",
             ObjectKind::File { .. } => "file",
             ObjectKind::LoopParameter => "loop parameter",
+            ObjectKind::Bound => "bound",
             ObjectKind::Parameter => "parameter",
         };
         let name = match o.package {

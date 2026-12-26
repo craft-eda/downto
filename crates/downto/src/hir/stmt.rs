@@ -28,7 +28,7 @@ impl BodyId {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, PartialEq, Eq, Hash)]
 pub struct Body {
     /// Local declarations. The root region has owner [`super::Owner::Body`];
     /// for loops add child regions. Empty for a concurrent body, whose

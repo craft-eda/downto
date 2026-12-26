@@ -181,6 +181,15 @@ fn shaped(name: &str) -> Shaped {
     }
 }
 
+/// What an alias names.
+#[derive(Clone)]
+pub(super) struct AliasEnd {
+    /// The alias that views it, where one gives it other index ranges.
+    view: Option<DeclKey>,
+    arena: Arena,
+    name: Hir,
+}
+
 impl<'a> Build<'a> {
     /// The expression `x`, which has no value, as the tree of its parts.
     pub(super) fn tree(
@@ -959,9 +968,34 @@ impl<'a> Build<'a> {
         self.intern(ty)
     }
 
+    /// Take out the types that came after `before`: what they were made for has
+    /// others in their place.
+    pub(super) fn drop_types(&mut self, before: &Mark) {
+        if self.types.len() == before.types {
+            return;
+        }
+        self.differ.clear();
+        for t in self.types.drain(before.types..) {
+            self.interned.remove(&t);
+        }
+        for k in self.kept.drain(before.subtypes..) {
+            self.subtypes.remove(&k);
+        }
+        let later = self.log.split_off(before.log);
+        for l in later {
+            match l {
+                Logged::Mark(k) => {
+                    self.marks.remove(&k);
+                    self.own_marks.remove(&k);
+                }
+                l => self.log.push(l),
+            }
+        }
+    }
+
     /// Take out the entry `t` if it came last and after `before`: what it was
     /// made for has another in its place.
-    pub(super) fn drop_last(&mut self, before: &Mark, t: TypeId) {
+    fn drop_last(&mut self, before: &Mark, t: TypeId) {
         if t.index() >= before.types && t.index() + 1 == self.types.len() {
             self.differ.clear();
             if let Some(old) = self.types.pop() {
@@ -1031,7 +1065,7 @@ impl<'a> Build<'a> {
     ) -> R<()> {
         // The parts of each name, the outermost name first, and the alias
         // that is its prefix.
-        let mut aliases: Vec<(Arena, Vec<Hir>, DeclKey)> = Vec::new();
+        let mut aliases: Vec<(Arena, Vec<Hir>, Option<DeclKey>)> = Vec::new();
         let (mut arena, mut x, whole) = (arena, x, (arena, x));
         let (root, links) = loop {
             let ev = self.replay()?.ev(arena);
@@ -1062,23 +1096,28 @@ impl<'a> Build<'a> {
             if !matches!(ty::decl_kind(self.db, &key), Some(DeclKind::Alias { .. })) {
                 break (Ok(key), links);
             }
+            self.db.note_steps("design alias", 1);
             if key.instance.is_some() {
                 let gap =
                     Gap::Unsupported("is an alias of a package instance, which is not followed");
                 self.stop(t, f, gap);
                 return Ok(());
             }
-            let (source, d) = self.declaration_of(&key)?;
-            let Some(DeclData::Alias { target, .. }) = source.data().get(d.0 as usize) else {
-                return broken(format!("alias {} names nothing", key.name));
+            let end = match self.is_inside() {
+                true => self.alias_end(&key)?,
+                false => AliasEnd {
+                    view: Some(key.clone()),
+                    arena: key.arena,
+                    name: self.alias_target(&key)?.1,
+                },
             };
-            aliases.push((arena, links, key.clone()));
-            (arena, x) = (key.arena, *target);
+            aliases.push((arena, links, end.view));
+            (arena, x) = (end.arena, end.name);
         };
         let mut ops: Vec<Task> = Vec::with_capacity(links.len());
         ops.extend(links.into_iter().map(|l| Task::Part(f, arena, l, tries)));
         while let Some((arena, links, alias)) = aliases.pop() {
-            ops.push(Task::View(f, alias));
+            ops.extend(alias.map(|a| Task::View(f, a)));
             ops.extend(links.into_iter().map(|l| Task::Part(f, arena, l, tries)));
         }
         t.todo.extend(ops.into_iter().rev());
@@ -1099,6 +1138,97 @@ impl<'a> Build<'a> {
             Err(root) => t.todo.push(inner(arena, root, None, tries)),
         }
         Ok(())
+    }
+
+    /// The subtype indication and the name of the alias `key` of an object.
+    fn alias_target(&mut self, key: &DeclKey) -> R<(Option<Hir>, Hir)> {
+        let (source, d) = self.declaration_of(key)?;
+        match source.data().get(d.0 as usize) {
+            Some(DeclData::Alias {
+                subtype, target, ..
+            }) => Ok((*subtype, *target)),
+            _ => broken(format!("alias {} names nothing", key.name)),
+        }
+    }
+
+    /// What the alias `key` names, past the aliases on the way that have no
+    /// part in how it views that: an index range that a subtype indication
+    /// defines takes the place of the one before, and one it leaves open or
+    /// does not have is that of the object (LRM 6.6.2). Each alias is looked
+    /// at once.
+    fn alias_end(&mut self, key: &DeclKey) -> R<AliasEnd> {
+        let mut way = Vec::new();
+        let mut next = Some(key.clone());
+        let mut end: Option<AliasEnd> = None;
+        while let Some(k) = next.take() {
+            if let Some(e) = self.alias_ends.get(&k) {
+                end = Some(e.clone());
+                break;
+            }
+            self.db.note_steps("design alias", 1);
+            let (subtype, name) = self.alias_target(&k)?;
+            let ev = self.replay()?.ev(k.arena);
+            let (root, links) = ev.parts(name);
+            if links.is_empty() && ev.seen_via(root) == Some(Via::Value) {
+                next = ev.seen_decl(root).filter(|o| {
+                    o.instance.is_none()
+                        && matches!(ty::decl_kind(self.db, o), Some(DeclKind::Alias { .. }))
+                });
+            }
+            way.push((k, subtype, name));
+        }
+        while let Some((k, subtype, name)) = way.pop() {
+            let whole = |view| AliasEnd {
+                view,
+                arena: k.arena,
+                name,
+            };
+            let own = Some(k.clone());
+            let e = match (
+                end.take(),
+                subtype.map(|x| self.defines(&k, x)).transpose()?,
+            ) {
+                (Some(e), None | Some(Some(false))) => e,
+                (None, None | Some(Some(false))) => whole(None),
+                (Some(e), Some(Some(true))) => AliasEnd { view: own, ..e },
+                (_, Some(_)) => whole(own),
+            };
+            self.alias_ends.insert(k, e.clone());
+            end = Some(e);
+        }
+        match end {
+            Some(e) => Ok(e),
+            None => broken(format!("alias {} has no end", key.name)),
+        }
+    }
+
+    /// Whether the subtype indication `x` of the alias `key` defines every
+    /// index range, or none; None for one that defines some.
+    fn defines(&mut self, key: &DeclKey, x: Hir) -> R<Option<bool>> {
+        let DeclTy::Alias(AliasTy::Object(s)) = self.decl_type(key) else {
+            return Ok(None);
+        };
+        let ev = self.replay()?.ev(key.arena);
+        let named = match ev.expr_of(x) {
+            HirExpr::Subtype(_) => None,
+            _ => ev.seen_decl(x),
+        };
+        if let Some(k) = named
+            && let DeclTy::Type(t) = self.decl_type(&k)
+            && let ty::TypeKind::Array {
+                constrained: false, ..
+            } = t.kind
+        {
+            return Ok(Some(false));
+        }
+        let mut of_key = |k: &DeclKey| self.decl_type(k);
+        let all = match ty::fully_constrained(&s, &mut of_key) {
+            // The index range is an attribute.
+            None => ty::element_subtype(&s, &mut of_key)
+                .and_then(|e| ty::fully_constrained(&e, &mut of_key)),
+            known => known,
+        };
+        Ok(all.filter(|all| *all))
     }
 
     /// The part `l` of the name before it.

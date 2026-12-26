@@ -10,11 +10,14 @@ use crate::infer::Via;
 use crate::ty::{Overload, Subst};
 use std::collections::VecDeque;
 
-/// The callees that the bodies of callees can have of one declaration, each
-/// with the subtypes and values of its call: calls beyond them share the one
-/// that takes nothing from the call. A function that calls itself with other
-/// values each time has no end otherwise.
-const SHAPES: u32 = 256;
+/// What calls within callees can spend on callees of their own for a
+/// subprogram and those declared in it, for each of these: see [`Family`].
+const SHAPES: u64 = 256;
+
+/// The elements that the value of an argument can have to be part of a call
+/// shape: one that doubles with each call of a recursion would else fill any
+/// memory before the limit on callees is reached.
+const ELEMENTS: usize = 4096;
 
 const NO_VALUE: &str = "has no value for a call of this shape";
 
@@ -56,6 +59,27 @@ struct Callable {
     formals: Vec<Parameter>,
     /// Whether the value of each parameter shapes the body.
     shaping: Rc<[bool]>,
+    /// The entry of `Callees::families` it belongs to, and what a callee of
+    /// it costs there.
+    family: usize,
+    weight: u64,
+}
+
+/// A subprogram that no subprogram declares, in one place, with all that are
+/// declared in it.
+///
+/// A function that calls itself with another value each time gives callees
+/// without end, and each of them is a place of its own for the subprograms
+/// declared in it, which can do the same. So calls within callees have a
+/// limit: a callee with subtypes or values of its call costs one, and one
+/// more for each subprogram declared in it, however deep, as each of these can
+/// need a callee in it that takes nothing from its call. Those take the place
+/// of the others when the limit is reached. With `n` subprograms in the family
+/// and `m` callees that calls outside of callees gave shapes, there are at
+/// most `n * (SHAPES + m + 1)`, whatever calls itself at whatever depth.
+struct Family {
+    limit: u64,
+    spent: u64,
 }
 
 enum Origin {
@@ -118,8 +142,11 @@ pub(super) struct Callees {
     pub list: Vec<Subprogram>,
     table: FastMap<Rc<Shape>, SubprogramId>,
     shapes: Vec<Rc<Shape>>,
-    /// How many there are of each declaration.
-    count: FastMap<(DeclKey, Option<Scope>), u32>,
+    families: Vec<Family>,
+    /// The family of each callee, and what it cost there.
+    costs: Vec<(usize, u64)>,
+    /// The subprograms that the body of each declares, with itself.
+    weights: FastMap<BodyId, u64>,
     found: FastMap<(DeclKey, Option<Scope>), Rc<Callable>>,
     /// The expressions of each body.
     exprs: Vec<std::ops::Range<usize>>,
@@ -127,13 +154,14 @@ pub(super) struct Callees {
     stmts: Vec<std::ops::Range<usize>>,
     /// The value of each parameter of a composite type that has one.
     values: FastMap<ObjectId, Value>,
-    /// The attributes FOREIGN by the region that specifies them.
+    /// The attributes FOREIGN by the arena that specifies them.
     foreign: FastMap<Arena, Rc<Specs>>,
     pub returns: Returns,
 }
 
-/// The specifications of an attribute FOREIGN in a region.
-type Specs = FastMap<Arc<[RegionSeg]>, Vec<DeclId>>;
+/// The specifications of the attribute FOREIGN in a region by the name they
+/// give, none for `all` and `others`, each with the position of the name.
+type Specs = FastMap<(Arc<[RegionSeg]>, Option<Name>), Vec<(DeclId, u32)>>;
 
 /// Where a subprogram is declared, seen from what is being lowered.
 enum Declared {
@@ -279,8 +307,6 @@ impl<'a> Build<'a> {
             Ok(c) => c,
             Err(why) => return Ok(self.not_lowered(k, why, span)),
         };
-        let of = (callable.key.clone(), callable.within);
-        let count = self.subprograms.count.get(&of).copied().unwrap_or(0);
         let mut shape = Shape {
             key: callable.key.clone(),
             within: callable.within,
@@ -289,7 +315,7 @@ impl<'a> Build<'a> {
         };
         // A call that is never executed gives no subtypes and values that
         // the body could rely on.
-        if !(self.is_inside() && (self.dead > 0 || count >= SHAPES)) {
+        if !(self.is_inside() && self.dead > 0) {
             let mut list = operands.iter();
             let arguments = given.iter().map(|g| g.then(|| list.next()).flatten());
             for ((i, p), n) in (0..).zip(&callable.formals).zip(arguments) {
@@ -309,6 +335,7 @@ impl<'a> Build<'a> {
                 if p.class == ParameterClass::Constant
                     && callable.shaping.get(i as usize) == Some(&true)
                     && let Some(v) = self.argument_value(n.expr)
+                    && is_small(v)
                     && let Some(v) = evaluated(v, &sub)
                 {
                     shape.values.push((i, v));
@@ -317,6 +344,21 @@ impl<'a> Build<'a> {
         }
         if let Some(&id) = self.subprograms.table.get(&shape) {
             return Ok(Callee::Subprogram(id));
+        }
+        // Every endless repetition is of calls within callees.
+        let own = !(shape.subs.is_empty() && shape.values.is_empty());
+        let mut cost = 0;
+        if own && self.is_inside() {
+            let f = &self.subprograms.families[callable.family];
+            if f.spent + callable.weight <= f.limit {
+                cost = callable.weight;
+            } else {
+                shape.subs.clear();
+                shape.values.clear();
+                if let Some(&id) = self.subprograms.table.get(&shape) {
+                    return Ok(Callee::Subprogram(id));
+                }
+            }
         }
         let shape = Rc::new(shape);
         let declaration = self.declaration(&callable.key)?;
@@ -336,7 +378,8 @@ impl<'a> Build<'a> {
         s.shapes.push(shape.clone());
         s.exprs.push(0..0);
         s.stmts.push(0..0);
-        s.count.insert(of, count + 1);
+        s.costs.push((callable.family, cost));
+        s.families[callable.family].spent += cost;
         self.log.push(Logged::Subprogram(callable.level));
         self.contexts[callable.level].queue.push_back(Due {
             id,
@@ -410,9 +453,9 @@ impl<'a> Build<'a> {
         s.stmts.pop();
         if let Some(shape) = s.shapes.pop() {
             s.table.remove(&shape);
-            if let Some(n) = s.count.get_mut(&(shape.key.clone(), shape.within)) {
-                *n -= 1;
-            }
+        }
+        if let Some((family, cost)) = s.costs.pop() {
+            s.families[family].spent -= cost;
         }
     }
 
@@ -508,7 +551,13 @@ impl<'a> Build<'a> {
         if crate::ir::in_protected(self.db, &own) {
             return Ok(Err("is a method of a protected type, which is not lowered"));
         }
-        if eval::in_uninstantiated(self.db, self.project, k) {
+        // What the body of a subprogram of a package instance declares is of
+        // that instance too (LRM 4.9).
+        let uninstantiated = match self.through(k.arena) {
+            Some(_) => eval::in_nested_uninstantiated(self.db, self.project, k),
+            None => eval::in_uninstantiated(self.db, self.project, k),
+        };
+        if uninstantiated {
             return Ok(Err("is of an uninstantiated package, which is not lowered"));
         }
         let source = match self.foreign(k)? {
@@ -576,6 +625,21 @@ impl<'a> Build<'a> {
                 sub: sub.unwrap_or(Err(Stop::NotStatic(Why::Instance))),
             });
         }
+        let weight = match &source {
+            Origin::Body(b) => self.weight(*b),
+            _ => 1,
+        };
+        let s = &mut self.subprograms;
+        let family = match within {
+            Some(Scope::Subprogram(id)) => s.costs[id.index()].0,
+            _ => {
+                s.families.push(Family {
+                    limit: weight * SHAPES,
+                    spent: 0,
+                });
+                s.families.len() - 1
+            }
+        };
         let c = Rc::new(Callable {
             key: k.clone(),
             span: seen(span),
@@ -585,9 +649,37 @@ impl<'a> Build<'a> {
             within,
             formals,
             shaping,
+            family,
+            weight,
         });
         self.subprograms.found.insert(of, c.clone());
         Ok(Ok(c))
+    }
+
+    /// The number of subprograms that the body `b` declares, at any depth, and
+    /// itself.
+    fn weight(&mut self, b: BodyId) -> u64 {
+        let mut todo = vec![(b, None)];
+        while let Some((b, inner)) = todo.pop() {
+            if self.subprograms.weights.contains_key(&b) {
+                continue;
+            }
+            let (file, ast, key) = crate::infer::split(Arena::Body(b));
+            let inner = match inner {
+                Some(list) => list,
+                None => {
+                    let list = crate::ir::subprogram_bodies_query(self.db, file, ast, key);
+                    todo.push((b, Some(list.clone())));
+                    todo.extend(list.values().map(|b| (*b, None)));
+                    continue;
+                }
+            };
+            let weights = &mut self.subprograms.weights;
+            let of = |b| weights.get(b).copied().unwrap_or(0);
+            let all = 1 + inner.values().map(of).sum::<u64>();
+            weights.insert(b, all);
+        }
+        self.subprograms.weights.get(&b).copied().unwrap_or(1)
     }
 
     /// The one key of the subprogram `k`: its first declaration, as the
@@ -634,31 +726,19 @@ impl<'a> Build<'a> {
     fn foreign(&mut self, k: &DeclKey) -> R<Option<Arc<str>>> {
         let own = k.uninstantiated();
         let source = self.source(own.arena);
-        let specs = match self.subprograms.foreign.get(&own.arena) {
-            Some(s) => s.clone(),
-            None => {
-                let mut specs = Specs::default();
-                for (i, d) in source.tree().decls.iter().enumerate() {
-                    let d_id = DeclId(i as u32);
-                    if let (DeclKind::AttributeSpec { .. }, Some(k)) =
-                        (&d.kind, source.table.key(d_id))
-                        && k.name.as_str() == "foreign"
-                    {
-                        specs.entry(k.region.clone()).or_default().push(d_id);
-                    }
-                }
-                let specs = Rc::new(specs);
-                self.subprograms.foreign.insert(own.arena, specs.clone());
-                specs
-            }
+        let specs = self.foreign_specs(own.arena);
+        let of = |name: Option<&Name>| {
+            let key = (own.region.clone(), name.cloned());
+            specs.get(&key).into_iter().flatten().copied()
         };
-        for &d in specs.get(&own.region).into_iter().flatten() {
+        let mut found: Vec<(DeclId, u32)> = of(Some(&own.name)).chain(of(None)).collect();
+        found.sort_unstable();
+        for (d, i) in found {
+            self.db.note_steps("design foreign", 1);
             let decl = source.tree().decl(d);
             let (
                 DeclKind::AttributeSpec {
-                    class: Some(class),
-                    entities,
-                    ..
+                    class: Some(class), ..
                 },
                 Some(DeclData::AttributeSpec { signatures, value }),
             ) = (&decl.kind, source.data().get(d.0 as usize))
@@ -673,24 +753,12 @@ impl<'a> Build<'a> {
                 hir::EntityClass::Procedure => !function,
                 _ => false,
             };
-            if !of_class || !self.is_standard_foreign(own.arena, source.tree().region_of_decl(d)) {
+            if !of_class {
                 continue;
             }
-            let named = match entities {
-                hir::Entities::All | hir::Entities::Others => true,
-                hir::Entities::List(list) => {
-                    let mut named = false;
-                    for (i, (name, _)) in list.iter().enumerate() {
-                        named |= name.as_ref() == Some(&own.name)
-                            && match signatures.get(i) {
-                                Some(Some(s)) => self.has_signature(&own, s)?,
-                                _ => true,
-                            };
-                    }
-                    named
-                }
-            };
-            if !named {
+            if let Some(Some(s)) = signatures.get(i as usize)
+                && !self.has_signature(&own, s)?
+            {
                 continue;
             }
             let value = *value;
@@ -707,6 +775,52 @@ impl<'a> Build<'a> {
             return Ok(Some(text.unwrap_or_else(|| Arc::from(""))));
         }
         Ok(None)
+    }
+
+    /// The specifications of the attribute FOREIGN of package STANDARD in the
+    /// declarative parts of `arena`.
+    fn foreign_specs(&mut self, arena: Arena) -> Rc<Specs> {
+        if let Some(s) = self.subprograms.foreign.get(&arena) {
+            return s.clone();
+        }
+        let source = self.source(arena);
+        let mut specs = Specs::default();
+        let mut standard: FastMap<hir::RegionId, bool> = FastMap::default();
+        for (i, d) in source.tree().decls.iter().enumerate() {
+            let id = DeclId(i as u32);
+            let (DeclKind::AttributeSpec { entities, .. }, Some(k)) =
+                (&d.kind, source.table.key(id))
+            else {
+                continue;
+            };
+            if k.name.as_str() != "foreign" {
+                continue;
+            }
+            let region = source.tree().region_of_decl(id);
+            let known = standard.get(&region).copied();
+            let known = known.unwrap_or_else(|| self.is_standard_foreign(arena, region));
+            standard.insert(region, known);
+            if !known {
+                continue;
+            }
+            let mut add = |name: Option<Name>, i: usize| {
+                let key = (k.region.clone(), name);
+                specs.entry(key).or_default().push((id, i as u32));
+            };
+            match entities {
+                hir::Entities::All | hir::Entities::Others => add(None, usize::MAX),
+                hir::Entities::List(list) => {
+                    for (i, (name, _)) in list.iter().enumerate() {
+                        if let Some(name) = name {
+                            add(Some(name.clone()), i);
+                        }
+                    }
+                }
+            }
+        }
+        let specs = Rc::new(specs);
+        self.subprograms.foreign.insert(arena, specs.clone());
+        specs
     }
 
     /// Whether FOREIGN names the attribute of package STANDARD there.
@@ -782,8 +896,14 @@ impl<'a> Build<'a> {
         self.running = true;
         self.dead = 0;
         self.known_here.clear();
-        // The subtypes of the parameters are elaborated around the body.
+        // The subtypes of the parameters are elaborated around the body, for
+        // each call (LRM 14.6).
+        let first = self.objects.len();
         let parameters = self.parameters(&c, &shape)?;
+        let mut locals: Vec<ObjectId> = (first..self.objects.len())
+            .filter(|i| self.objects[*i].kind == ObjectKind::Bound)
+            .map(|i| ObjectId(i as u32))
+            .collect();
         let mut bound = Vec::with_capacity(2 * parameters.len());
         for (i, p) in (0..).zip(&c.formals) {
             let sub = match shape.subs.iter().find(|s| s.0 == i) {
@@ -837,7 +957,6 @@ impl<'a> Build<'a> {
             (false, _) => SubprogramKind::Procedure,
         };
         let first = self.objects.len() as u32;
-        let mut locals = Vec::new();
         let body = match (&c.source, entered) {
             (Origin::Body(b), Some(replay)) => {
                 self.body = *b;
@@ -855,7 +974,7 @@ impl<'a> Build<'a> {
                     }),
                 });
                 self.declare_all(Arena::Body(*b), hir::ItemTree::ROOT, &[])?;
-                locals = (first..self.objects.len() as u32).map(ObjectId).collect();
+                locals.extend((first..self.objects.len() as u32).map(ObjectId));
                 self.label = self.subprograms.list[id.index()].span;
                 self.subprograms.returns = match &kind {
                     SubprogramKind::Procedure => Returns::Nothing,
@@ -950,6 +1069,9 @@ impl<'a> Build<'a> {
                 },
             );
             self.named.insert(p.key.uninstantiated(), object);
+            if p.class == ParameterClass::Constant {
+                self.steady.insert(object);
+            }
             if let Some(v @ (Value::Array(_) | Value::Record(_))) = &given {
                 self.subprograms.values.insert(object, v.clone());
             }
@@ -1009,9 +1131,9 @@ impl<'a> Build<'a> {
         let (Known::Known(t), Some(c)) = (of, &constraint) else {
             return Ok(Some(of));
         };
-        let ty = self.unbounded(t);
-        self.drop_last(&first, t);
-        match self.constrained(arena, ty, c, what)? {
+        let part = self.apart(t, first.types);
+        self.drop_types(&first);
+        match self.constrained(arena, part, c, key.name.as_str(), span)? {
             Some(t) => Ok(Some(Known::Known(t))),
             None => {
                 self.undo(&first);
@@ -1020,41 +1142,71 @@ impl<'a> Build<'a> {
         }
     }
 
-    /// The type `ty` with the constraint `c` (LRM 6.3), or None where a bound
-    /// has neither a value nor an expression.
+    /// The entry `t` with those after the first `from` that it is made of.
+    fn apart(&self, t: TypeId, from: usize) -> Part {
+        if t.index() < from {
+            return Part::Entry(t);
+        }
+        let ty = self.types[t.index()].clone();
+        let parts = parts_of(&ty.kind).map(|t| self.apart(t, from)).collect();
+        Part::New(ty, parts)
+    }
+
+    /// The entry of `part`, after those it is made of.
+    fn put(&mut self, part: Part) -> TypeId {
+        match part {
+            Part::Entry(t) => t,
+            Part::New(mut ty, parts) => {
+                let parts: Vec<_> = parts.into_iter().map(|p| self.put(p)).collect();
+                put_parts(&mut ty.kind, &parts);
+                self.intern(ty)
+            }
+        }
+    }
+
+    /// The type `part` with the constraint `c` (LRM 6.3), or None where a bound
+    /// has neither a value nor an expression. The bounds that are taken at the
+    /// declaration are named after `name`, the part of it that has the type.
     fn constrained(
         &mut self,
         arena: Arena,
-        mut ty: Type,
+        part: Part,
         c: &hir::Constraint,
-        what: &str,
+        name: &str,
+        span: SpanId,
     ) -> R<Option<TypeId>> {
         let mut moving = false;
+        let (mut ty, mut parts) = match part {
+            Part::New(ty, parts) => (ty, parts),
+            Part::Entry(t) => {
+                let ty = self.types[t.index()].clone();
+                let parts = parts_of(&ty.kind).map(Part::Entry).collect();
+                (ty, parts)
+            }
+        };
+        unbound(&mut ty);
         match (c, &mut ty.kind) {
-            (
-                hir::Constraint::Array { index, element },
-                TypeKind::Array {
-                    indexes,
-                    element: of,
-                },
-            ) => {
+            (hir::Constraint::Array { index, element }, TypeKind::Array { indexes, .. }) => {
                 if let Some(list) = index {
                     if list.len() != indexes.len() {
                         return Ok(None);
                     }
-                    for (i, x) in indexes.iter_mut().zip(list) {
-                        i.range = match self.bounds(arena, *x, what)? {
+                    for (n, (i, x)) in (1..).zip(indexes.iter_mut().zip(list)) {
+                        let dimension = (list.len() > 1).then_some(n);
+                        i.range = match self.bounds(arena, *x, name, dimension, span)? {
                             Some(Bounds::Static(r)) => IndexRange::Static(r),
                             Some(Bounds::Dynamic(r)) => IndexRange::Dynamic(r),
                             None => return Ok(None),
                         };
                     }
                 }
-                if let Some(c) = element {
-                    let part = self.unbounded(*of);
-                    match self.constrained(arena, part, c, what)? {
+                if let Some(c) = element
+                    && let Some(part) = parts.pop()
+                {
+                    let name = format!("{name}'element");
+                    match self.constrained(arena, part, c, &name, span)? {
                         Some(part) => {
-                            *of = part;
+                            parts.push(Part::Entry(part));
                             moving = true;
                         }
                         None => return Ok(None),
@@ -1062,15 +1214,18 @@ impl<'a> Build<'a> {
                 }
             }
             (hir::Constraint::Record(list), TypeKind::Record { fields }) => {
-                for (name, c) in list {
-                    let field = fields.iter_mut().find(|f| Some(&f.name) == name.as_ref());
+                for (element, c) in list {
+                    let field = (fields.iter()).position(|f| Some(&f.name) == element.as_ref());
                     let (Some(field), Some(c)) = (field, c) else {
                         return Ok(None);
                     };
-                    let part = self.unbounded(field.ty);
-                    match self.constrained(arena, part, c, what)? {
+                    let part = parts.swap_remove(field);
+                    let name = format!("{name}.{}", fields[field].name);
+                    match self.constrained(arena, part, c, &name, span)? {
                         Some(part) => {
-                            field.ty = part;
+                            parts.push(Part::Entry(part));
+                            let last = parts.len() - 1;
+                            parts.swap(field, last);
                             moving = true;
                         }
                         None => return Ok(None),
@@ -1082,31 +1237,155 @@ impl<'a> Build<'a> {
                 TypeKind::Integer { range }
                 | TypeKind::Enumeration { range, .. }
                 | TypeKind::Physical { range, .. },
-            ) => match self.bounds(arena, *x, what)? {
+            ) => match self.bounds(arena, *x, name, None, span)? {
                 Some(b) => *range = b,
                 None => return Ok(None),
             },
             (hir::Constraint::Range(x), TypeKind::Floating { range }) => {
-                match self.bounds(arena, *x, what)? {
+                match self.bounds(arena, *x, name, None, span)? {
                     Some(Bounds::Dynamic(r)) => *range = Bounds::Dynamic(r),
                     _ => return Ok(None),
                 }
             }
             _ => return Ok(None),
         }
-        let t = self.intern(ty);
+        let t = self.put(Part::New(ty, parts));
         if moving {
             self.moving.insert(t);
         }
         Ok(Some(t))
     }
 
-    /// The range `x` with values, or with the expressions that give it.
-    fn bounds(&mut self, arena: Arena, x: Hir, what: &str) -> R<Option<Bounds>> {
-        Ok(match self.loop_range(arena, x)? {
-            Ok(r) => Some(self.bounds_of(r, &format!("the range of {what}"))?),
-            Err(_) => None,
-        })
+    /// The range `x` of the subtype `of`, with values or with expressions. It is
+    /// evaluated when the declaration that has it is elaborated (LRM 14.4.2.4),
+    /// so what can change afterwards is taken then.
+    fn bounds(
+        &mut self,
+        arena: Arena,
+        x: Hir,
+        of: &str,
+        dimension: Option<u32>,
+        span: SpanId,
+    ) -> R<Option<Bounds>> {
+        let Ok(r) = self.loop_range(arena, x)? else {
+            return Ok(None);
+        };
+        let r = self.bounds_of(r, &format!("the range of {of}"))?;
+        let name = |word: &str| match dimension {
+            Some(n) => format!("{of}'{word}({n})"),
+            None => format!("{of}'{word}"),
+        };
+        Ok(Some(match r {
+            Bounds::Dynamic(DynamicRange::Bounds {
+                left,
+                direction,
+                right,
+            }) => Bounds::Dynamic(DynamicRange::Bounds {
+                left: self.taken(left, false, &name("left"), span),
+                direction,
+                right: self.taken(right, false, &name("right"), span),
+            }),
+            Bounds::Dynamic(DynamicRange::Attribute {
+                prefix,
+                dimension,
+                reverse,
+            }) => Bounds::Dynamic(DynamicRange::Attribute {
+                prefix: self.taken(prefix, true, &name("range"), span),
+                dimension,
+                reverse,
+            }),
+            r => r,
+        }))
+    }
+
+    /// The expression `x` of a subtype, or the name of a new object that takes
+    /// its value when the declaration is elaborated, if it can have another one
+    /// later. With `range` only the index range of `x` is asked for.
+    fn taken(&mut self, x: ExprId, range: bool, name: &str, span: SpanId) -> ExprId {
+        if self.is_steady(x, range) {
+            return x;
+        }
+        let ty = self.exprs[x.index()].ty;
+        let id = ObjectId(self.objects.len() as u32);
+        self.objects.push(Object {
+            name: Name::new(name),
+            kind: ObjectKind::Bound,
+            ty,
+            init: Some(Init::Expr(x)),
+            region: self.region,
+            package: None,
+            span,
+        });
+        self.log.push(Logged::Bound);
+        self.expr(ty, ExprKind::Object(id), span)
+    }
+
+    /// Whether `x` has the same value, or with `range` the same index range,
+    /// as long as what it names exists: it reads constants, and of other
+    /// objects only the index ranges, which are fixed when they are created.
+    fn is_steady(&self, x: ExprId, range: bool) -> bool {
+        let mut todo = vec![(x, range)];
+        while let Some((x, range)) = todo.pop() {
+            match &self.exprs[x.index()].kind {
+                ExprKind::Value(_) | ExprKind::Unknown(_) => {}
+                ExprKind::Object(o) => {
+                    let constant = match self.objects[o.index()].kind {
+                        ObjectKind::Constant | ObjectKind::Bound => true,
+                        ObjectKind::Parameter => self.steady.contains(o),
+                        _ => false,
+                    };
+                    if !(range || constant) {
+                        return false;
+                    }
+                }
+                ExprKind::Global(g) => {
+                    if !(range || self.globals[g.index()].kind == ObjectKind::Constant) {
+                        return false;
+                    }
+                }
+                ExprKind::Index { prefix, indexes } => {
+                    todo.push((*prefix, range));
+                    todo.extend(indexes.iter().map(|x| (*x, false)));
+                }
+                ExprKind::Slice {
+                    prefix,
+                    range: bounds,
+                } => {
+                    todo.push((*prefix, range));
+                    match bounds {
+                        Bounds::Static(_) => {}
+                        Bounds::Dynamic(DynamicRange::Bounds { left, right, .. }) => {
+                            todo.extend([(*left, false), (*right, false)]);
+                        }
+                        Bounds::Dynamic(DynamicRange::Attribute { prefix, .. }) => {
+                            todo.push((*prefix, true));
+                        }
+                    }
+                }
+                ExprKind::Field { prefix, .. } => todo.push((*prefix, range)),
+                ExprKind::Convert(x) | ExprKind::Qualify(x) => todo.push((*x, range)),
+                ExprKind::Attribute {
+                    prefix,
+                    attribute,
+                    argument,
+                } if super::expr::ARRAY_ATTRIBUTES.contains(&attribute.as_str()) => {
+                    todo.push((*prefix, true));
+                    todo.extend(argument.map(|x| (x, false)));
+                }
+                ExprKind::Call(Call {
+                    callee:
+                        Callee::Operation(
+                            Operation::Unary(_)
+                            | Operation::Binary(_)
+                            | Operation::Attribute { .. },
+                        ),
+                    arguments,
+                    ..
+                }) => todo.extend(arguments.iter().flatten().map(|x| (*x, false))),
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// Take note of the alias `key` of a callee, which views its object with
@@ -1183,14 +1462,7 @@ impl<'a> Build<'a> {
     /// The subtype `t` without the index ranges whose bounds are expressions.
     fn unbounded(&self, t: TypeId) -> Type {
         let mut ty = self.types[t.index()].clone();
-        ty.mark = None;
-        if let TypeKind::Array { indexes, .. } = &mut ty.kind {
-            for i in indexes {
-                if let IndexRange::Dynamic(_) = i.range {
-                    i.range = IndexRange::Open;
-                }
-            }
-        }
+        unbound(&mut ty);
         ty
     }
 
@@ -1384,6 +1656,88 @@ impl<'a> Build<'a> {
     pub(super) fn no_value(&self, stop: Stop) -> Option<&'static str> {
         (self.is_inside() && stop == Stop::Failed).then_some(NO_VALUE)
     }
+}
+
+/// A subtype while a constraint is put on it: the entries that only the
+/// unconstrained one has are out of the table meanwhile, so that none is left
+/// without a use.
+enum Part {
+    Entry(TypeId),
+    /// With the parts that [`parts_of`] lists.
+    New(Type, Vec<Part>),
+}
+
+/// The index subtypes and the element subtypes of an array or record type.
+fn parts_of(kind: &TypeKind) -> impl Iterator<Item = TypeId> {
+    let (indexes, element, fields): (&[_], _, &[_]) = match kind {
+        TypeKind::Array { indexes, element } => (indexes, Some(*element), &[]),
+        TypeKind::Record { fields } => (&[], None, fields),
+        _ => (&[], None, &[]),
+    };
+    (indexes.iter().map(|i| i.ty))
+        .chain(element)
+        .chain(fields.iter().map(|f| f.ty))
+}
+
+/// Give `kind` the `parts` in the order of [`parts_of`].
+fn put_parts(kind: &mut TypeKind, parts: &[TypeId]) {
+    match kind {
+        TypeKind::Array { indexes, element } => {
+            for (i, t) in indexes.iter_mut().zip(parts) {
+                i.ty = *t;
+            }
+            if let Some(t) = parts.last() {
+                *element = *t;
+            }
+        }
+        TypeKind::Record { fields } => {
+            for (f, t) in fields.iter_mut().zip(parts) {
+                f.ty = *t;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Take from `ty` its mark and the index ranges whose bounds are expressions.
+fn unbound(ty: &mut Type) {
+    ty.mark = None;
+    if let TypeKind::Array { indexes, .. } = &mut ty.kind {
+        for i in indexes {
+            if let IndexRange::Dynamic(_) = i.range {
+                i.range = IndexRange::Open;
+            }
+        }
+    }
+}
+
+/// Whether `v` has at most [`ELEMENTS`] elements, those of its elements
+/// counted.
+fn is_small(v: &Value) -> bool {
+    let mut todo = vec![v];
+    let mut count = 0;
+    while let Some(v) = todo.pop() {
+        count += match v {
+            Value::Array(a) => match &a.elements {
+                Elements::Positions(b) => b.len(),
+                Elements::Integers(v) => v.len(),
+                Elements::Reals(v) => v.len(),
+                Elements::Values(v) => {
+                    todo.extend(v.iter().take(ELEMENTS + 1));
+                    v.len()
+                }
+            },
+            Value::Record(v) => {
+                todo.extend(v.iter());
+                v.len()
+            }
+            _ => 0,
+        };
+        if count > ELEMENTS {
+            return false;
+        }
+    }
+    true
 }
 
 fn dims(r: &Range) -> Dims {

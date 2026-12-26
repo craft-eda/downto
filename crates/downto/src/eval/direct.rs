@@ -2217,11 +2217,7 @@ impl<'a> Ev<'a> {
         let Some(d) = table.find(k) else {
             return Why::Object;
         };
-        let tree = match k.arena {
-            Arena::Unit(u) => hir::item_tree(self.db, u),
-            Arena::Body(b) => Arc::new(hir::body(self.db, b).locals.clone()),
-        };
-        match tree.decl(d).kind {
+        match crate::resolve::arena_tree(self.db, k.arena).decl(d).kind {
             // A parameter, read where a default expression is evaluated.
             DeclKind::InterfaceObject {
                 list: hir::ListKind::Parameter,

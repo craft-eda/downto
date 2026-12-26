@@ -405,3 +405,5 @@ DS-10	corpus_tops_have_designs
 DS-10	subprograms_are_lowered_in_linear_work
 DS-14	subprograms_are_lowered_in_linear_work
 DS-14	chains_of_calls_are_lowered_on_a_small_stack
+DS-14	nested_recursive_functions_have_callees_in_linear_number
+DS-14	values_that_double_with_each_call_end

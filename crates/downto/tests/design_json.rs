@@ -412,6 +412,7 @@ fn objects_and_values_have_a_json_form() {
             ),
             object(ObjectKind::LoopParameter, Some(Init::Value(unknown()))),
             object(ObjectKind::Parameter, Some(Init::Expr(e(4)))),
+            object(ObjectKind::Bound, Some(Init::Expr(e(4)))),
             Object {
                 package: Some(DeclarationId(1)),
                 ..object(ObjectKind::File { open: None }, None)
@@ -434,6 +435,7 @@ fn objects_and_values_have_a_json_form() {
         {"name":"o","kind":{"variable":{"shared":false}},"type":0,"init":{"value":{"array":{"ranges":[[3,"downto",0]],"elements":[{"record":[1,{"real":"1.5"}]},"null"]}}},"region":0,"package":null,"span":[0,1,2]}
         {"name":"o","kind":"loop_parameter","type":0,"init":{"value":{"unknown":0}},"region":0,"package":null,"span":[0,1,2]}
         {"name":"o","kind":"parameter","type":0,"init":{"expr":4},"region":0,"package":null,"span":[0,1,2]}
+        {"name":"o","kind":"bound","type":0,"init":{"expr":4},"region":0,"package":null,"span":[0,1,2]}
         {"name":"o","kind":{"file":{"open":null}},"type":0,"init":null,"region":0,"package":1,"span":[0,1,2]}
         {"name":"o","kind":{"file":{"open":{"logical_name":0,"kind":1}}},"type":0,"init":null,"region":0,"package":null,"span":[0,1,2]}
         "#

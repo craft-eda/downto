@@ -29,7 +29,30 @@ Decision: the third. A slice has bounds that a consumer evaluates like an index,
 
 A function that calls itself with half of its argument has a callee for each size, which ends where a condition on the length does. The call behind that condition is still in the text for the last size. Lowering it with its own shape would go on to null arrays, and for a recursion over a number it would not end. Alternatives: an unknown; leaving the branch out, which hides source that a consumer may want to report; or the callee that takes nothing from the call. Decision: the third. That callee is true for every call. Only a call that is known never to run gets it, so nothing that runs loses its width.
 
-What is not known to end needs a limit all the same: a declaration that has 256 callees in one place gets no more from calls within callees, which name the same general callee instead. An unknown was the alternative, and says less. Calls in processes always have their own shape, as the source has written each of them.
+What is not known to end needs a limit all the same. Beyond it a call within a callee names the same general callee. An unknown was the alternative, and says less. Calls in processes always have their own shape, as the source has written each of them.
+
+What the limit counts matters, because a callee is a place for the subprograms declared in it. Alternatives:
+
+- 256 callees for each declaration in one place. Three functions declared in each other that all call themselves have 256³.
+- One number for the whole unit. A function that does not end would then take the shapes away from others that do, and which ones depends on the order of the calls.
+- One number for a subprogram with all that are declared in it, in proportion to how many these are.
+
+Decision: the third. A callee costs one for itself and one for each subprogram declared in it, since each of those can need a general callee there. The total is then linear in the number of subprograms, however deep they stand in each other, and nothing outside the family is affected.
+
+An argument can grow as well: `f(s & s)` doubles its value each time, and 256 callees are far too many for that. A value with more than 4,096 elements, those of its elements counted, is no part of a call shape.
+
+## Bounds of the subtypes of a body
+
+A body can declare a subtype or an alias with a range that reads a variable, a signal or an impure function, and change the variable later. The range is that of the declaration (LRM 6.6.2, 14.4.2.4, 14.4.2.6). Alternatives:
+
+- The expression in the entry of the subtype, to be evaluated when the declaration is. The entry is named from many statements, and nothing in it says when that is.
+- An unknown subtype. That is honest, and gives up a body for one alias.
+- A statement at the start of the body that assigns the bound to a variable. The order against the initial values of the local objects, which can call functions with side effects, would be lost.
+- A local object, in its place among the others, that has the expression as its initial value.
+
+Decision: the fourth, with a kind of its own, `bound`, as no source declares it. An expression that cannot change stays in the entry, so the usual `x'length - 1` needs no object. The same holds for the attribute RANGE of a value that is no object, where the bound is the whole value.
+
+The subtype of a parameter is elaborated at each call (LRM 14.6), so its bounds belong to the callee. A process elaborates its declarations once, before anything runs, and has no such object: a subtype there that reads a variable is unknown.
 
 ## Open index ranges
 

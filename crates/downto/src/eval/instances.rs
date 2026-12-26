@@ -608,12 +608,19 @@ fn library_sites(db: &dyn Db, project: Project) -> Vec<Container> {
 /// Whether the declaration `k` is in an uninstantiated package and seen
 /// through no instance of it.
 pub(crate) fn in_uninstantiated(db: &dyn Db, project: Project, k: &DeclKey) -> bool {
-    let (file, ast, key) = crate::infer::split(k.arena);
     k.instance.is_none()
         && (super::packages::generic_unit(db, project, k.arena.unit())
-            || crate::resolve::table_query(db, file, ast, key)
-                .find(k)
-                .is_some_and(|d| InNested::of(db, project, k.arena).has(d.0 as usize)))
+            || in_nested_uninstantiated(db, project, k))
+}
+
+/// Whether the declaration `k` is in an uninstantiated package that its own
+/// arena declares, and seen through no instance of it.
+pub(crate) fn in_nested_uninstantiated(db: &dyn Db, project: Project, k: &DeclKey) -> bool {
+    let (file, ast, key) = crate::infer::split(k.arena);
+    k.instance.is_none()
+        && crate::resolve::table_query(db, file, ast, key)
+            .find(k)
+            .is_some_and(|d| InNested::of(db, project, k.arena).has(d.0 as usize))
 }
 
 /// The package instances declared in the package or package body `u`, but

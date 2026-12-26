@@ -67,7 +67,7 @@ pub(crate) use instance::{
     Nested, elaborated_instance, generic_depths_query, held_instances_query, instance_info_query,
     instance_issues, instance_values_query, leads_to_query, same_ty,
 };
-pub(crate) use instances::{in_uninstantiated, left_unknown};
+pub(crate) use instances::{in_nested_uninstantiated, in_uninstantiated, left_unknown};
 pub(crate) use instances::{library_instance_query, library_instances_query};
 pub(crate) use packages::{PackageActual, library_key};
 pub(crate) use place::{NameStep, SignalPlace, scalars};

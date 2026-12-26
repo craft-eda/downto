@@ -236,12 +236,7 @@ pub fn body_generics(db: &dyn Db, project: Project, key: &DeclKey) -> Vec<(DeclK
     own.into_iter().zip(spec).collect()
 }
 
-pub(super) fn arena_tree(db: &dyn Db, arena: Arena) -> Arc<ItemTree> {
-    match arena {
-        Arena::Unit(u) => hir::item_tree(db, u),
-        Arena::Body(b) => Arc::new(hir::body(db, b).locals.clone()),
-    }
-}
+pub(super) use crate::resolve::arena_tree;
 
 pub(super) fn split(arena: Arena) -> (SourceFile, FileAstId, Option<BodyKey>) {
     crate::infer::split(arena)

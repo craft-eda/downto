@@ -746,6 +746,7 @@ fn check_unit(d: &DesignUnit) {
         }
     }
     check_calls(u);
+    check_taken(u, &local);
     for (i, s) in u.stmts.iter().enumerate() {
         at(s.span);
         let mut within = |list: &[StmtId]| {
@@ -842,6 +843,77 @@ fn check_unit(d: &DesignUnit) {
     }
     let lost = placed.iter().position(|p| !p).map(|i| d.span(SpanId(i as u32)));
     assert!(lost.is_none(), "a place is of nothing: {lost:?}");
+}
+
+/// What the subtypes read cannot change after their declarations: constants,
+/// index ranges, and the bounds that a callee takes, which are among its
+/// `local` objects.
+fn check_taken(u: &Unit, local: &HashSet<ObjectId>) {
+    let is_bound = |o: &ObjectId| u.objects[o.index()].kind == ObjectKind::Bound;
+    let bounds = (0..u.objects.len()).map(|i| ObjectId(i as u32)).filter(is_bound);
+    bounds.for_each(|o| assert!(local.contains(&o), "a bound that no callee takes"));
+    let parameters = u.subprograms.iter().flat_map(|s| &s.parameters);
+    let constants: HashSet<_> =
+        parameters.filter(|p| p.class == ParameterClass::Constant).map(|p| p.object).collect();
+    // The expressions, each with whether its index range alone is read.
+    let mut todo: Vec<(ExprId, bool)> = Vec::new();
+    let mut add = |r: &DynamicRange| {
+        let range = matches!(r, DynamicRange::Attribute { .. });
+        todo.extend(ends(r).into_iter().map(|x| (x, range)));
+    };
+    for t in &u.types {
+        match &t.kind {
+            TypeKind::Array { indexes, .. } => {
+                for x in indexes {
+                    if let IndexRange::Dynamic(r) = &x.range {
+                        add(r);
+                    }
+                }
+            }
+            TypeKind::Integer { range: Bounds::Dynamic(r) }
+            | TypeKind::Enumeration { range: Bounds::Dynamic(r), .. }
+            | TypeKind::Physical { range: Bounds::Dynamic(r), .. }
+            | TypeKind::Floating { range: Bounds::Dynamic(r) } => add(r),
+            _ => {}
+        }
+    }
+    while let Some((x, range)) = todo.pop() {
+        match &u.exprs[x.index()].kind {
+            ExprKind::Value(_) | ExprKind::Unknown(_) => {}
+            ExprKind::Object(_) | ExprKind::Global(_) if range => {}
+            ExprKind::Object(o) => {
+                let kind = &u.objects[o.index()].kind;
+                let fixed = matches!(kind, ObjectKind::Constant | ObjectKind::Bound);
+                assert!(fixed || constants.contains(o), "a subtype reads {kind:?}");
+            }
+            ExprKind::Global(g) => {
+                assert_eq!(u.globals[g.index()].kind, ObjectKind::Constant);
+            }
+            ExprKind::Index { prefix, indexes } => {
+                todo.push((*prefix, range));
+                todo.extend(indexes.iter().map(|x| (*x, false)));
+            }
+            ExprKind::Slice { prefix, range: bounds } => {
+                todo.push((*prefix, range));
+                if let Bounds::Dynamic(r) = bounds {
+                    let range = matches!(r, DynamicRange::Attribute { .. });
+                    todo.extend(ends(r).into_iter().map(|x| (x, range)));
+                }
+            }
+            ExprKind::Field { prefix: x, .. } | ExprKind::Convert(x) | ExprKind::Qualify(x) => {
+                todo.push((*x, range));
+            }
+            ExprKind::Attribute { prefix, argument, .. } => {
+                todo.push((*prefix, true));
+                todo.extend(argument.map(|x| (x, false)));
+            }
+            ExprKind::Call(c) => {
+                assert!(matches!(c.callee, Callee::Operation(_)), "a subtype calls a subprogram");
+                todo.extend(c.arguments.iter().flatten().map(|x| (*x, false)));
+            }
+            other => panic!("a subtype reads {other:?}"),
+        }
+    }
 }
 
 /// The statements of a callee.

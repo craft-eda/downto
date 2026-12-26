@@ -528,6 +528,8 @@ enum Logged {
     Local(Box<(Container, DeclKey)>),
     /// A callee that waits at this entry of `Build::contexts`.
     Subprogram(usize),
+    /// The object that came last, a bound of a subtype.
+    Bound,
 }
 
 /// The generic types visible, by address, and a type or type mark.
@@ -586,6 +588,10 @@ struct Build<'a> {
     /// What the generic subprograms of the unit and its blocks denote.
     denotes: FastMap<DeclKey, SubActual>,
     outside: subprogram::Outside,
+    /// The parameters of class constant of the callees.
+    steady: FastSet<ObjectId>,
+    /// What the aliases read in callees name.
+    alias_ends: FastMap<DeclKey, expr::AliasEnd>,
     /// The subtypes with an element whose index range or range can have
     /// expressions as its bounds. One that was taken out may remain.
     moving: FastSet<TypeId>,
@@ -691,6 +697,8 @@ impl<'a> Build<'a> {
             dynamics: FastMap::default(),
             denotes: FastMap::default(),
             outside: Default::default(),
+            steady: FastSet::default(),
+            alias_ends: FastMap::default(),
             moving: FastSet::default(),
             known_here: FastMap::default(),
             dead: 0,
@@ -807,6 +815,9 @@ impl<'a> Build<'a> {
         {
             match l {
                 Logged::Subprogram(level) => self.forget_callee(level),
+                Logged::Bound => {
+                    self.objects.pop();
+                }
                 Logged::Local(k) => {
                     self.local.remove(&k);
                 }
