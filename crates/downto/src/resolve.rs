@@ -55,6 +55,7 @@ pub use cycles::{
     cycle_peers_query, depends_on_itself, named_packages_query, naming_cycles_query,
     site_depends_on_itself,
 };
+pub(crate) use data::Held;
 pub use data::{instance_target, unit_id};
 pub(crate) use deferred::choice_issue;
 pub use imports::{
@@ -84,7 +85,7 @@ pub use visible::{
     imported_query, providers_index_query, providers_query, resolve_name_at_query,
     resolve_name_query, subtype_mark_query, text_name_query,
 };
-pub(crate) use visible::{component_of, container_of, name_chain};
+pub(crate) use visible::{canonical_frame, component_of, container_of, name_chain};
 pub(crate) use walk::own_list_issue;
 pub(crate) use walk::predefined_attribute;
 pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};

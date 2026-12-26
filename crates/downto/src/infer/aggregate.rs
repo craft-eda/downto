@@ -1318,8 +1318,49 @@ impl Engine<'_> {
             Form::Signal | Form::Variable => {
                 if self.aggregate_target(target, &values) {
                     self.target_rules(target, form == Form::Signal);
+                } else {
+                    self.scalar_values(&values, form == Form::Signal);
                 }
             }
+        }
+    }
+
+    /// Report each of the values assigned to an aggregate target that can
+    /// only be of a scalar or access type: the type of the target is that of
+    /// the values, and must be composite (LRM 10.5.2.1, 10.6.2.1). A value of
+    /// a type not known, or with an error of its own, is left alone.
+    fn scalar_values(&mut self, values: &[ExprId], signal: bool) {
+        for &v in values {
+            // A null waveform element is no value (LRM 10.5.2.2), and a value
+            // with an error has its report.
+            if matches!(
+                self.out.facts.get(v.0 as usize),
+                None | Some(Fact::None | Fact::Error)
+            ) || self.opaque(v).is_some()
+            {
+                continue;
+            }
+            let s = self.cands(v);
+            if s.any || s.is_empty() || s.string || s.aggregate {
+                continue;
+            }
+            if !s.tys.iter().all(|t| {
+                self.class(t)
+                    .is_some_and(|c| c.is_scalar() || c == Class::Access)
+            }) {
+                continue;
+            }
+            let found = self.set_words(&s);
+            let related = self.type_sites(None, &s);
+            let clause = if signal { "10.5.2.1" } else { "10.6.2.1" };
+            self.issue_with(
+                code::MISMATCH,
+                v,
+                format!(
+                    "expression of type {found} where a composite type is required, as the target is an aggregate (LRM {clause})"
+                ),
+                related,
+            );
         }
     }
 

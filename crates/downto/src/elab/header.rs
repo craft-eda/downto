@@ -550,8 +550,10 @@ pub(super) fn elaborate(
                 && let Some((p, types)) = package_actual(db, project, k, slot, &mut actuals)
             {
                 out_types.extend(types);
-                ev.bind_package(&crate::resolve::Container::Decl(k.clone()), &p);
-                out_generics.push((k.clone(), Generic::Package(p)));
+                if let Some(p) = &p {
+                    ev.bind_package(&crate::resolve::Container::Decl(k.clone()), p);
+                }
+                out_generics.push((k.clone(), p.map_or(Generic::Other, Generic::Package)));
                 continue;
             }
             // A generic subprogram denotes the subprogram of its actual or
@@ -1077,14 +1079,16 @@ fn signal_actual(
 /// The package the actual of a generic package names: that of the map,
 /// where the map is, or that of the local generic package of a component;
 /// and what its generic types and subprograms denote as they are seen through the generic
-/// package `k`.
+/// package `k`. No package where it is not known, or is no instance of the
+/// package that `k` names (LRM 6.5.7.2), which typing reports.
+#[allow(clippy::type_complexity)]
 fn package_actual(
     db: &dyn Db,
     project: Project,
     k: &DeclKey,
     slot: &Slot,
     actuals: &mut Actuals<'_, '_>,
-) -> Option<(PackageActual, Names)> {
+) -> Option<(Option<PackageActual>, Names)> {
     let names = |site: &Container, scope: Option<&Arc<TypeScope>>, subs: &_| {
         super::typed::package_names(db, project, k, site, scope, subs)
     };
@@ -1092,7 +1096,10 @@ fn package_actual(
         (Slot::Whole(x), Actuals::Map { ev, res, scope, .. }) => match res.get(x)? {
             Res::Def(def) => {
                 let c = crate::resolve::container_of(db, project, def)?;
-                Some((ev.package_actual(&c), names(&c, scope.types, scope.subs)))
+                if !super::typed::instance_for(db, project, k, &c) {
+                    return Some((None, Names::default()));
+                }
+                Some((ev.passed_package(&c), names(&c, scope.types, scope.subs)))
             }
             _ => None,
         },
@@ -1101,13 +1108,18 @@ fn package_actual(
             match &local.generic {
                 Some(Generic::Package(p)) => {
                     if let Some(n) = &local.names {
-                        return Some((p.clone(), n.clone()));
+                        return Some((Some(p.clone()), n.clone()));
                     }
                     let site = Container::Decl(local.key.clone());
+                    if !super::typed::instance_for(db, project, k, &site) {
+                        return Some((None, Names::default()));
+                    }
                     // The scope of the component names those of its packages.
                     let none = FastMap::default();
-                    Some((p.clone(), names(&site, locals.types.as_ref(), &none)))
+                    let names = names(&site, locals.types.as_ref(), &none);
+                    Some((Some(p.clone()), names))
                 }
+                Some(Generic::Other) => Some((None, local.names.clone()?)),
                 _ => None,
             }
         }

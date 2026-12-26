@@ -1,11 +1,11 @@
 //! The index subtypes of constrained array type definitions whose discrete
-//! ranges only expression typing can type, such as `0 to g.lines - 1`
-//! with a record element in a bound (LRM 5.3.2.2): the type stage leaves
-//! them open, typing the declaration finds their type, and indexed names
-//! and slices of the array type then use it.
+//! ranges only expression typing can type, such as `0 to f(1).lines - 1`
+//! with an element of a function result in a bound (LRM 5.3.2.2): the type
+//! stage leaves them open, typing the declaration finds their type, and
+//! indexed names and slices of the array type then use it.
 use super::code;
 use super::engine::Engine;
-use crate::hir::{DeclId, ExprId};
+use crate::hir::{DeclId, Expr, ExprId};
 use crate::ty::{Subtype, Ty, TypeDef, TypeKind};
 
 impl Engine<'_> {
@@ -87,6 +87,61 @@ impl Engine<'_> {
                 "the bounds of this range fit more than one type ({}): a discrete range must have one (LRM 5.3.2.2)",
                 names.join(", ")
             ),
+        );
+    }
+}
+
+impl Engine<'_> {
+    /// The type of discrete range `e` of an array type definition or of a
+    /// loop or generate parameter, from the range alone. Bounds that have no
+    /// type in common are reported here (LRM 5.3.2.2, 12.5): no other rule
+    /// asks a type of them. `given` is the subtype the type stage gave the
+    /// range, which it has reported when that is not discrete.
+    pub(super) fn idx_discrete(&mut self, e: ExprId, given: Option<&Subtype>) -> Option<Ty> {
+        let found = self.range(e, None);
+        let reported = given
+            .and_then(|s| self.class(&s.base))
+            .is_some_and(|c| !c.is_discrete());
+        if found.is_none() && !reported {
+            self.idx_mixed(e);
+        }
+        found
+    }
+
+    #[inline(never)]
+    fn idx_mixed(&mut self, e: ExprId) {
+        let Expr::Range { left, right, .. } = self.expr(e) else {
+            return;
+        };
+        // A bound of a type not known, or with an error of its own.
+        if self.opaque(e).is_some() {
+            return;
+        }
+        let (l, r) = (self.cands(left), self.cands(right));
+        if l.any || r.any || l.is_empty() || r.is_empty() {
+            return;
+        }
+        let types: super::engine::Tys = l.tys.iter().chain(r.tys.iter()).cloned().collect();
+        if types
+            .iter()
+            .any(|t| self.accepts(&l, t) && self.accepts(&r, t))
+        {
+            return;
+        }
+        let (a, b) = (self.set_words(&l), self.set_words(&r));
+        let mut related = self.type_sites(None, &l);
+        for site in self.type_sites(None, &r) {
+            if !related.contains(&site) {
+                related.push(site);
+            }
+        }
+        self.issue_with(
+            code::MISMATCH,
+            e,
+            format!(
+                "the bounds of a discrete range must have the same discrete type, and the left bound is of type {a} and the right bound of type {b} (LRM 5.3.2.2)"
+            ),
+            related,
         );
     }
 }
