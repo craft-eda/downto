@@ -29,7 +29,7 @@
 5.3.2	partial	#236 #247	lit/types/diag_index_constraint_on_constrained_array.vhd lit/types/diag_index_range_of_two_types.vhd	a value as an index constraint is unreported; some index ranges taken from a default or alias stay unknown
 5.3.3	covered	-	lit/types/diag_record_field_of_file.vhd lit/bind/scope_diag_duplicate_record_element.vhd lit/types/subtype_record_constraint.vhd	-
 5.4	covered	-	lit/types/diag_access_to_file.vhd lit/types/diag_incomplete_type_as_object.vhd lit/eval/diag_access.vhd	-
-5.5	covered	-	lit/types/diag_file_of_access.vhd lit/eval/files.vhd lit/eval/diag_files.vhd lit/types/diag_file_of_unconstrained_elements.vhd lit/types/file_of_constrained_elements.vhd	-
+5.5	partial	#274	lit/types/diag_file_of_access.vhd lit/eval/files.vhd lit/eval/diag_files.vhd lit/types/diag_file_of_unconstrained_elements.vhd lit/types/file_of_constrained_elements.vhd	a file of a type taken from a formal generic package is accepted
 5.6	covered	-	lit/types/protected/diag_protected_declarations.vhd lit/types/protected/diag_method_not_declared.vhd lit/eval/protected.vhd lit/types/protected/diag_second_protected_body.vhd	-
 5.7	covered	-	lit/eval/to_string.vhd lit/eval/textio.vhd	-
 6.1	partial	#251	lit/bind/scope_entity_declarative_item_visible.vhd lit/tree/psl_declaration_unsupported.vhd	PSL declarations are rejected although legal
