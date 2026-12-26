@@ -466,6 +466,16 @@ fn ranges(u: &Unit, t: &Known<TypeId>) -> String {
     if out.is_empty() { "-".to_owned() } else { out }
 }
 
+/// What holds of every design: its tables, and what its units refer to.
+fn check_report(report: &DesignReport) {
+    check_tables(&report.design);
+    // What is said to be an instance of a package without a generic clause
+    // leaves that package with objects of its own.
+    if report.diagnostics.iter().all(|(_, d)| d.code != "DT0354") {
+        report.design.units.iter().for_each(|u| check_instances(&u.unit));
+    }
+}
+
 /// What holds of the tables of every design: each reference is to an entry
 /// that is there, and before the entry that names it where the model says
 /// so; each place is named; a declaration, subtype and unit is listed once.
@@ -747,7 +757,6 @@ fn check_unit(d: &DesignUnit) {
     }
     check_calls(u);
     check_taken(u, &local);
-    check_instances(u);
     for (i, s) in u.stmts.iter().enumerate() {
         at(s.span);
         let mut within = |list: &[StmtId]| {
@@ -1057,7 +1066,7 @@ fn corpus_tops_have_designs() {
             {
                 problems.push(format!("{name}: {text}"));
             }
-            check_tables(&report.design);
+            check_report(&report);
             let shown: HashSet<String> = facts(&report.design).into_iter().collect();
             let seen: HashSet<String> = dump::elab_facts(&elab)
                 .lines()
@@ -1344,7 +1353,7 @@ fn check_mutations(mutate: Mutate) {
                     Some((_, d)) => d.message.clone(),
                     None if !earlier.eq(&elab.diagnostics) => "other diagnostics than elab".to_owned(),
                     None => {
-                        let check = || check_tables(&report.design);
+                        let check = || check_report(&report);
                         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
                             Ok(()) => continue,
                             Err(e) => format!(
@@ -1628,7 +1637,7 @@ begin
 end architecture;\n";
     let s = session(&[("t.vhd", "work", &text)]);
     let report = s.design(&ElabRequest::new("work", "top")).unwrap();
-    check_tables(&report.design);
+    check_report(&report);
     let codes: Vec<&str> = report.diagnostics.iter().map(|(_, d)| d.code).collect();
     assert_eq!(codes, [code::UNKNOWN, code::UNKNOWN], "{:?}", report.diagnostics);
     let top = &report.design.units[report.design.top.unwrap().index()];
