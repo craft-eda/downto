@@ -855,6 +855,8 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
 
 // Spans.
 
+type NodeList = Arc<Vec<SyntaxNode>>;
+
 /// The expression and statement nodes of units, indexed once per unit so
 /// that locating many uses in deep expressions stays linear, and what
 /// locating many clauses and names of one node needs of it.
@@ -862,20 +864,15 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
 pub(crate) struct Nodes(
     RefCell<FastMap<(FileId, index::FileAstId), UnitNodes>>,
     /// The use clause nodes of each region.
-    RefCell<FastMap<ScopeId, Arc<Vec<SyntaxNode>>>>,
+    RefCell<FastMap<ScopeId, NodeList>>,
     /// The defining names of each declaration node.
-    RefCell<FastMap<(FileId, NodeKey), Arc<Vec<SyntaxNode>>>>,
+    RefCell<FastMap<(FileId, NodeKey), NodeList>>,
 );
 
 impl Nodes {
     /// The [`defining_names`] of a declaration node of `unit`, collected
     /// once: a type may declare many literals.
-    fn defining_names(
-        &self,
-        db: &dyn Db,
-        unit: UnitSource,
-        node: &SyntaxNode,
-    ) -> Arc<Vec<SyntaxNode>> {
+    fn defining_names(&self, db: &dyn Db, unit: UnitSource, node: &SyntaxNode) -> NodeList {
         let range = node.text_range();
         let key = (unit.file.id(db), (range.start, range.end, node.kind()));
         if let Some(names) = self.2.borrow().get(&key) {
