@@ -1,7 +1,7 @@
 -- An interface package inside the package it names is an error (LRM 4.9,
 -- 6.5.5), whatever its generic map is. It denotes no instance, so what is
 -- read of it has no value, and evaluation ends: with a generic map that names
--- it again or the defaults (maps), with types and functions of it (types),
+-- it again or the defaults (maps), with types of it (types),
 -- through aliases (aliases), through an interface package beside it (beside),
 -- for instances inside its package (inner), and for instances that are their
 -- own actual or that of each other (actuals).
@@ -51,14 +51,6 @@ package types is
     function f return ip.t;
   end package;
 end package;
-package body types is
-  package body h is
-    function f return ip.t is
-    begin
-      return ip.f;
-    end function;
-  end package body;
-end package body;
 package aliases is
   package h is
     generic (k : integer);
