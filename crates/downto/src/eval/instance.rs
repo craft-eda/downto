@@ -1015,6 +1015,9 @@ pub(crate) struct Scopes {
     /// The package instances of the subprograms called, by the arena of the
     /// subprogram, as the environment has them.
     pub(super) called: FastMap<Arena, Vec<(Container, Arc<super::packages::ElabPackage>)>>,
+    /// The home each call under an instance runs in, if it needs one, with
+    /// what it calls there.
+    pub(super) homed: FastMap<(u32, DeclKey), super::home::Homed>,
 }
 
 impl Scopes {
@@ -1041,6 +1044,7 @@ impl Scopes {
     /// again. Whether any was known.
     pub(super) fn rebind(&mut self) -> bool {
         self.called.clear();
+        self.homed.clear();
         if self.ids.is_empty() {
             return false;
         }
@@ -1715,7 +1719,7 @@ impl Ev<'_> {
         key: &DeclKey,
         actuals: &[crate::ir::Actual],
     ) -> R<Option<super::Value>> {
-        let Some((ty, i)) = self.implicit_actual(key) else {
+        let Some(operation) = self.implicit_actual(key) else {
             return Ok(None);
         };
         let mut args = Vec::with_capacity(actuals.len());
@@ -1725,6 +1729,18 @@ impl Ev<'_> {
                 _ => return Err(Stop::NotStatic(Why::Generic)),
             }
         }
+        self.implicit_values(e, key, operation, args).map(Some)
+    }
+
+    /// The predefined operation `i` of the type `ty`, the actual of the
+    /// generic subprogram `key`, applied to `args`.
+    pub(super) fn implicit_values(
+        &mut self,
+        e: ExprId,
+        key: &DeclKey,
+        (ty, i): (Ty, u32),
+        args: Vec<super::Value>,
+    ) -> R<super::Value> {
         // The operation is that of the type named where the instantiation
         // is.
         let outer = match self.scoped(key).and_then(|(s, _)| self.inst.get(s)) {
@@ -1737,7 +1753,7 @@ impl Ev<'_> {
         let saved = std::mem::replace(&mut self.inst.cur, outer);
         let r = self.apply_implicit(e, &ty, i, args);
         self.inst.cur = saved;
-        r.map(Some)
+        r
     }
 }
 

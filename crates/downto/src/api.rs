@@ -178,6 +178,7 @@ impl Default for Database {
                 .ingredient::<ty::arena_index_query>()
                 .ingredient::<ty::arena_types_query>()
                 .ingredient::<ty::decl_type_query>()
+                .ingredient::<ty::alias_operation_query>()
                 .ingredient::<ty::operator_signature_query>()
                 .ingredient::<ty::instance_types_query>()
                 .ingredient::<ty::implicit_ops_query>()

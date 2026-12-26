@@ -44,7 +44,7 @@
 6.5.2	partial	#121	lit/types/diag_interface_default_not_allowed.vhd lit/types/statements/diag_update_of_mode_in.vhd	a guarded port without resolution is accepted
 6.5.3	covered	-	lit/types/diag_generic_type_with_constraint.vhd lit/exprs/generic_map_actuals_are_typed.vhd	-
 6.5.4	covered	-	lit/exprs/generic_subprogram_actual_conforms.vhd lit/exprs/diag_generic_subprogram_default_does_not_conform.vhd	-
-6.5.5	partial	#241	lit/exprs/generic_package_actual_is_an_instance.vhd lit/eval/interface_packages.vhd	a package taken from an earlier interface package is wrongly rejected
+6.5.5	partial	#241	lit/exprs/generic_package_actual_is_an_instance.vhd lit/eval/interface_packages.vhd lit/elab/package_instance_function_reads_its_own_block.vhd	a package taken from an earlier interface package is wrongly rejected
 6.5.6.1	covered	-	lit/bind/rule_interface_elements_are_visible_in_order.vhd lit/bind/rule_diag_interface_object_in_own_list.vhd lit/bind/rule_interface_object_in_another_list.vhd	-
 6.5.6.2	partial	#253	lit/elab/diag_root_generic.vhd lit/elab/diag_component_generic_unassociated.vhd	an impure actual of a pure generic function is accepted
 6.5.6.3	partial	#119	lit/types/concurrent/diag_port_mode.vhd lit/types/concurrent/diag_port_actual_form.vhd lit/types/concurrent/diag_missing_port.vhd	an array port connected only in part is accepted
@@ -95,7 +95,7 @@
 10.7	covered	-	lit/types/statements/stmt_procedure_actuals.vhd lit/types/statements/diag_actual_of_wrong_class.vhd	-
 10.8	covered	-	lit/hir/body_if.vhd reject/type-mismatch/integer_condition.vhd	-
 10.9	partial	#259	lit/eval/diag_case_choices.vhd lit/eval/diag_case_array_choices.vhd lit/eval/diag_matching_case_choices.vhd lit/types/statements/diag_case_selector_type.vhd reject/duplicate-choice/fsm_twice.vhd	a range of array values is accepted as a choice
-10.10	covered	-	lit/types/object_loop_parameter_typed_by_range.vhd reject/out-of-scope/loop_parameter.vhd lit/types/object_loop_parameter_typed_by_record_element.vhd	-
+10.10	covered	-	lit/types/object_loop_parameter_typed_by_range.vhd reject/out-of-scope/loop_parameter.vhd lit/types/object_loop_parameter_typed_by_record_element.vhd lit/design/loop_range_calls_method.vhd	-
 10.11	covered	-	lit/bind/rule_exit_and_next_need_an_enclosing_loop.vhd reject/loop-label-misuse/next_if_label.vhd	-
 10.12	covered	-	lit/bind/rule_exit_names_a_loop_that_does_not_enclose_it.vhd reject/loop-label-misuse/exit_outside_loop.vhd	-
 10.13	covered	-	lit/types/statements/diag_return_misplaced.vhd reject/return-misuse/value_in_procedure.vhd	-

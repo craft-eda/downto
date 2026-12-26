@@ -23,6 +23,7 @@ pub mod choices;
 mod direct;
 mod env;
 mod held;
+mod home;
 mod implicit;
 mod instance;
 mod instances;

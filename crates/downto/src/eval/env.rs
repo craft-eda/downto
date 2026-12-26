@@ -53,6 +53,8 @@ pub(crate) struct Env {
     /// The package instances elaborated here, and what each generic package
     /// denotes (LRM 14.3.3.5, 14.4.2.9).
     pub(crate) packages: FastMap<crate::resolve::Container, super::packages::PackageActual>,
+    /// Whether one of them has a home ([`super::home`]).
+    pub(crate) homes: bool,
     /// While the instances of the libraries are elaborated, their table.
     pub(crate) instances: Option<Rc<super::instances::Instances>>,
 }

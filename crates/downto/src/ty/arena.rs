@@ -219,7 +219,7 @@ pub fn operator_signature_query(
     key: DeclKey,
 ) -> Option<Arc<Signature>> {
     db.note_execution("operator_signature");
-    signature_of(&decl_type(db, project, &key))
+    signature_of(&decl_type_query(db, project, key))
 }
 
 fn operator_signature_cycle(
@@ -241,9 +241,43 @@ fn signature_of(t: &DeclTy) -> Option<Arc<Signature>> {
     }
 }
 
-/// The type of a declaration of any arena.
+/// The type of a declaration of any arena. An alias of a predefined
+/// operation, seen through an instance, has that of the type there
+/// ([`alias_operation_query`]). Typing asks [`decl_type_query`] instead.
 pub fn decl_type(db: &dyn Db, project: Project, key: &DeclKey) -> DeclTy {
-    decl_type_query(db, project, key.clone())
+    if key.instance.is_none() {
+        return decl_type_query(db, project, key.clone());
+    }
+    seen_decl_type(db, project, key)
+}
+
+/// [`decl_type`] of a declaration seen through an instance.
+#[inline(never)]
+fn seen_decl_type(db: &dyn Db, project: Project, key: &DeclKey) -> DeclTy {
+    let mut t = decl_type_query(db, project, key.clone());
+    if let DeclTy::Alias(AliasTy::Subprogram { target, .. }) = &mut t
+        && matches!(target, Overload::Implicit(..))
+        && let Some(o) = alias_operation_query(db, project, key.clone())
+    {
+        *target = o;
+    }
+    t
+}
+
+/// The predefined operation that the alias `key`, seen through an instance,
+/// denotes there (LRM 4.9, 6.6.3). Which index it has depends on the
+/// operations of types of other declarations, so it is not known while the
+/// arena that declares the instance is typed: [`decl_type_query`] gives the
+/// index of the operation in the uninstantiated package.
+#[salsa::tracked(returns(clone))]
+pub fn alias_operation_query(db: &dyn Db, project: Project, key: DeclKey) -> Option<Overload> {
+    db.note_execution("alias_operation");
+    let written = decl_type_query(db, project, key.uninstantiated());
+    let DeclTy::Alias(AliasTy::Subprogram { mut target, .. }) = written else {
+        return None;
+    };
+    super::generic::seen_overload(db, project, &key, &mut target);
+    Some(target)
 }
 
 /// The definition of a declared type, if `ty` is one.
@@ -513,12 +547,12 @@ impl<'a> Typer<'a> {
     /// the instance name.
     fn of_key(&mut self, k: &DeclKey) -> DeclTy {
         if k.arena != self.arena {
-            return decl_type(self.db, self.project, k);
+            return decl_type_query(self.db, self.project, k.clone());
         }
         if k.instance.is_none() {
             return match self.table.find(k) {
                 Some(d) => self.get(d),
-                None => decl_type(self.db, self.project, k),
+                None => decl_type_query(self.db, self.project, k.clone()),
             };
         }
         let Some(d) = self.table.find(&k.uninstantiated()) else {
@@ -1045,8 +1079,13 @@ impl<'a> Typer<'a> {
                 let defs: Vec<Def> = match res {
                     Res::Def(d) => vec![d],
                     Res::Overloaded(ds) => ds.to_vec(),
-                    // An element of a record object.
-                    Res::Deferred(_) => return self.object_subtype(e).map(|s| vec![s.base]),
+                    // An element of a record object, or a method.
+                    Res::Deferred(_) => {
+                        return match self.object_subtype(e) {
+                            Some(s) => Some(vec![s.base]),
+                            None => self.method_results(e, &[], depth),
+                        };
+                    }
                     _ => return None,
                 };
                 let mut out = Vec::new();
@@ -1055,7 +1094,11 @@ impl<'a> Typer<'a> {
                     let t = match self.of_key(&k) {
                         DeclTy::Literal(t) | DeclTy::Unit(t) => t,
                         DeclTy::Object(s) | DeclTy::Alias(AliasTy::Object(s)) => s.base,
-                        DeclTy::Subprogram(p) if p.params.is_empty() => p.result?.base,
+                        DeclTy::Subprogram(p)
+                            if p.params.is_empty() || self.rest_has_defaults(&k, &[]) =>
+                        {
+                            p.result?.base
+                        }
                         DeclTy::Subprogram(_) => continue,
                         _ => return None,
                     };
@@ -1106,7 +1149,10 @@ impl<'a> Typer<'a> {
                         self.call_results(prefix, &[d], &args, depth)
                     }
                     Some(Res::Overloaded(ds)) => self.call_results(prefix, &ds, &args, depth),
-                    _ => self.object_subtype(e).map(|s| vec![s.base]),
+                    _ => match self.object_subtype(e) {
+                        Some(s) => Some(vec![s.base]),
+                        None => self.method_results(prefix, &args, depth),
+                    },
                 }
             }
             _ => None,
@@ -1267,13 +1313,22 @@ impl<'a> Typer<'a> {
             });
         }
         let mut signatures: Vec<(Vec<Ty>, Ty)> = Vec::new();
+        let given = args.len();
         for d in defs {
             match d {
                 Def::Decl(k) => {
                     if let DeclTy::Subprogram(p) = self.of_key(k)
                         && let Some(r) = &p.result
                     {
-                        let s = p.signature();
+                        let mut s = p.signature();
+                        if given < s.params.len() && self.rest_has_defaults(k, args) {
+                            s.params.truncate(given);
+                        }
+                        if given > 0
+                            && let Some(element) = self.indexed_result(k, &r.base, given)
+                        {
+                            signatures.push(element);
+                        }
                         signatures.push((s.params, r.base.clone()));
                     }
                 }
@@ -1292,7 +1347,7 @@ impl<'a> Typer<'a> {
         }
         let mut out = Vec::new();
         for (params, result) in signatures {
-            if params.len() != args.len() {
+            if params.len() != given {
                 continue;
             }
             let mut fits = true;
@@ -1308,6 +1363,79 @@ impl<'a> Typer<'a> {
             }
         }
         (!out.is_empty()).then_some(out)
+    }
+
+    /// The index types and the element type of the array type `result` of the
+    /// function `k`, where a call can leave all parameters to their defaults:
+    /// `given` expressions in parentheses can then index the array it returns
+    /// instead of being its actuals (LRM 8.1, 8.4).
+    fn indexed_result(&mut self, k: &DeclKey, result: &Ty, given: usize) -> Option<(Vec<Ty>, Ty)> {
+        if !self.rest_has_defaults(k, &[]) {
+            return None;
+        }
+        let TypeKind::Array {
+            indices, element, ..
+        } = self.def_of(result)?.kind
+        else {
+            return None;
+        };
+        if indices.len() != given {
+            return None;
+        }
+        let of = indices.iter().map(|i| Some(i.subtype.clone()?.base));
+        Some((of.collect::<Option<_>>()?, element.base))
+    }
+
+    /// The result types of the methods that the selected name `e` can denote,
+    /// where its prefix is an object of a protected type (LRM 5.6.2, 8.3),
+    /// and that accept the arguments `args`.
+    fn method_results(&mut self, e: ExprId, args: &[hir::Assoc], depth: u32) -> Option<Vec<Ty>> {
+        let Expr::Selected {
+            prefix,
+            suffix: Some(name),
+            all: false,
+        } = self.expr(e)
+        else {
+            return None;
+        };
+        let object = self.object_subtype(prefix)?;
+        if self.class_of(&object.base) != Some(Class::Protected) {
+            return None;
+        }
+        let Ty::Decl(k) = object.base else {
+            return None;
+        };
+        let of = resolve::Container::Decl(k);
+        let defs = resolve::exported_query(self.db, self.project, of, None, name);
+        self.call_results(e, &defs, args, depth)
+    }
+
+    /// Whether a call of the subprogram `k` with the arguments `args` can
+    /// leave its other parameters to their defaults (LRM 9.3.4).
+    fn rest_has_defaults(&self, k: &DeclKey, args: &[hir::Assoc]) -> bool {
+        let base = k.uninstantiated();
+        let (file, ast, key) = split(base.arena);
+        let Some(d) = resolve::table_query(self.db, file, ast, key).find(&base) else {
+            return false;
+        };
+        let read = |tree: &hir::ItemTree| {
+            let has_default = |p| {
+                matches!(
+                    tree.decl(p).kind,
+                    DeclKind::InterfaceObject { default: true, .. }
+                )
+            };
+            let params = tree.parameters(d);
+            if args.iter().any(|a| a.formal.is_some()) {
+                let defaults = params.iter().filter(|p| has_default(**p)).count();
+                return defaults + args.len() >= params.len();
+            }
+            params.into_iter().skip(args.len()).all(has_default)
+        };
+        match base.arena {
+            Arena::Unit(u) => read(&hir::item_tree(self.db, u)),
+            Arena::Body(b) => read(&hir::body(self.db, b).locals),
+        }
     }
 
     fn is_type_like(&self, k: &DeclKey) -> bool {

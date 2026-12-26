@@ -72,7 +72,7 @@ An error close by is not a reason. Alternatives for something without a reason o
 
 The search follows names from declaration to declaration, and each constant of a chain asks what the one before it asked. Answers are kept for each unit with the kind of stop, so the work is linear in the declarations. The object of an external name is not followed: elaboration has bound it, and the search has the source alone. What reads one that has no value because of an error has a DT0600, which says that it is not known but not why
 
-A call into a package instance whose subprograms need the block that declares it stops with DT0470. That is a limit of the tool with a warning of its own, so an error elsewhere on the way is not its reason. Neither is one behind package instances without end, except that a package is instantiated inside itself (DT0218). A read of a declaration before its elaboration ([0060](0060-packages-in-package-instances.md)) has a report of its own as well: the reason in strict mode, where it is an error (DT0917), and a warning otherwise, so that the unknown has a DT0600.
+A call that reads what depends on it in a package instance of a subprogram stops with DT0470. That is a limit of the tool with a warning of its own, so an error elsewhere on the way is not its reason. Neither is one behind package instances without end, except that a package is instantiated inside itself (DT0218). A read of a declaration before its elaboration ([0060](0060-packages-in-package-instances.md)) has a report of its own as well: the reason in strict mode, where it is an error (DT0917), and a warning otherwise, so that the unknown has a DT0600.
 
 ## Sources with errors
 
