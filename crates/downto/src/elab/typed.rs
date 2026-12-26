@@ -515,6 +515,23 @@ pub(super) fn bind(env: &mut Env, k: &DeclKey, g: &Generic) {
     }
 }
 
+/// Bind the generic package `k` of a design entity to `p`, which the
+/// instance above it passed. With `externals`, the project has external
+/// names, and how far above the home of `p` is matters.
+pub(super) fn bind_passed(
+    env: &mut Env,
+    k: &DeclKey,
+    p: &crate::eval::PackageActual,
+    externals: bool,
+) {
+    let site = Container::Decl(k.clone());
+    if externals {
+        env.bind_passed(site, p);
+    } else {
+        env.bind_package(site, p);
+    }
+}
+
 /// The evaluators of a design entity in the environment of one of its
 /// blocks, made again from what elaboration kept.
 pub(crate) struct Replay<'a> {
@@ -557,7 +574,10 @@ impl<'a> Replay<'a> {
             env.aliases.extend(aliases);
         }
         for (k, g) in h.generics.iter() {
-            bind(&mut env, k, g);
+            match g {
+                Generic::Package(p) => bind_passed(&mut env, k, p, rec.on),
+                g => bind(&mut env, k, g),
+            }
         }
         for (k, s) in h.ports.iter() {
             env.decls.insert(k.clone(), DeclVal::Object(s.clone()));

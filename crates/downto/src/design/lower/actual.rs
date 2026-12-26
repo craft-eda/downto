@@ -269,7 +269,7 @@ impl Build<'_> {
         while let Some((key, p, from)) = todo.pop() {
             let p = match p {
                 eval::PackageActual::Elaborated(p) => p,
-                eval::PackageActual::Named(c) => {
+                eval::PackageActual::Named(c) | eval::PackageActual::Block(c, _) => {
                     for (k, stop, from) in self.library_lacks(&key, &c) {
                         lack(k, stop, from);
                     }
@@ -522,9 +522,10 @@ impl Build<'_> {
             (Actual::Subprogram(s), _) => {
                 BlackBoxGenericKind::Subprogram(Known::Known(self.subprogram_actual(s)?))
             }
-            (Actual::Package(eval::PackageActual::Named(c)), _) => {
-                BlackBoxGenericKind::Package(Known::Known(self.container(c)?))
-            }
+            (
+                Actual::Package(eval::PackageActual::Named(c) | eval::PackageActual::Block(c, _)),
+                _,
+            ) => BlackBoxGenericKind::Package(Known::Known(self.container(c)?)),
             (Actual::Package(eval::PackageActual::Elaborated(p)), _) => match p.site() {
                 Some(c) => BlackBoxGenericKind::Package(Known::Known(self.container(c)?)),
                 None => return broken(format!("generic package {} is no instance", key.name)),

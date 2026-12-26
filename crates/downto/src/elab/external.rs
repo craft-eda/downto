@@ -20,7 +20,7 @@ use super::{ElabIssue, code};
 use crate::base::Name;
 use crate::db::{Db, Project};
 use crate::eval::subtype::Pairs;
-use crate::eval::{Const, ExtBind, ExtMap, ExtWhat, Severity, Stop, Sub};
+use crate::eval::{Const, ExtBind, ExtKey, ExtMap, ExtWhat, HomeName, Severity, Stop, Sub};
 use crate::hir::{self, BodyId, DeclKind, Expr, ExprId, ExternalClass, Owner, PathKind, RegionId};
 use crate::index::UnitSource;
 use crate::ir::FastMap;
@@ -93,10 +93,10 @@ pub type IndexValue = (i64, crate::ty::Ty, String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ExtUse {
     /// The path of the innermost concurrent region of the name, relative
-    /// to the instance.
+    /// to the instance; for a name in an instance above, of the region
+    /// whose elaboration reads it.
     pub rel: Arc<str>,
-    pub arena: Arena,
-    pub expr: ExprId,
+    pub key: ExtKey,
     pub role: Role,
     /// The value and type of the index of each pathname element that has
     /// one, by element.
@@ -164,7 +164,7 @@ pub struct Incoming {
 /// instances have on its signals.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ExtIn {
-    pub binds: Vec<(Arc<str>, Arena, ExprId, ExtBind)>,
+    pub binds: Vec<(Arc<str>, ExtKey, ExtBind)>,
     pub incoming: Vec<Incoming>,
     /// The object aliases of signals that library packages declare.
     pub aliases: Arc<[LibraryAlias]>,
@@ -331,6 +331,98 @@ fn concurrent_region(db: &dyn Db, arena: Arena, region: RegionId) -> Option<Regi
     None
 }
 
+/// The design unit `arena` is in.
+fn unit_of(db: &dyn Db, arena: Arena) -> Option<UnitSource> {
+    let mut arena = arena;
+    for _ in 0..256 {
+        match arena {
+            Arena::Unit(u) | Arena::Body(BodyId::Concurrent(u)) => return Some(u),
+            Arena::Body(_) => arena = crate::resolve::body_parent(db, arena)?.0,
+        }
+    }
+    None
+}
+
+/// The concurrent regions of the instance at `home` around a place in it,
+/// `inner` from it.
+struct Around<'i> {
+    db: &'i dyn Db,
+    home: &'i str,
+    inner: &'i str,
+    /// The entity and architecture of the instance.
+    units: &'i [UnitSource],
+}
+
+impl Around<'_> {
+    /// The path of the concurrent region `r` of `unit`, one of the units of
+    /// the instance, which is around the place or a package declared in one
+    /// that is.
+    fn region(&self, unit: UnitSource, r: RegionId) -> Option<String> {
+        if !self.units.contains(&unit) {
+            return None;
+        }
+        let tree = hir::item_tree(self.db, unit);
+        let mut packages = Vec::new();
+        let mut blocks = 0;
+        let mut at = Some(r);
+        for _ in 0..4096 {
+            let Some(id) = at else { break };
+            let data = tree.regions.get(id.0 as usize)?;
+            match data.owner {
+                Owner::Block { .. } | Owner::ForGenerate { .. } | Owner::Alternative { .. } => {
+                    blocks += 1;
+                }
+                Owner::Decl(d) if blocks == 0 => {
+                    packages.push(super::walk::segment(tree.decl(d).name.as_ref()?));
+                }
+                _ => {}
+            }
+            at = data.parent;
+        }
+        let end = match blocks {
+            0 => 0,
+            n => (self.inner.match_indices(':').map(|(i, _)| i))
+                .chain([self.inner.len()])
+                .nth(n)?,
+        };
+        let mut out = format!("{}{}", self.home, &self.inner[..end]);
+        for p in packages.iter().rev() {
+            out.push(':');
+            out.push_str(p);
+        }
+        Some(out)
+    }
+
+    /// The path of the innermost concurrent region within the package
+    /// instance `c`: the instance, or the region around the declaration it
+    /// is in when it is not immediately within one.
+    fn instance(&self, c: &crate::resolve::Container) -> Option<String> {
+        let crate::resolve::Container::Decl(k) = c else {
+            return None;
+        };
+        let outer = match &k.instance {
+            Some(j) => self.instance(&j.container)?,
+            None => {
+                let base = k.uninstantiated();
+                let (f, a, kk) = crate::infer::split(base.arena);
+                let d = crate::resolve::table_query(self.db, f, a, kk).find(&base)?;
+                let unit = unit_of(self.db, k.arena)?;
+                let at = match k.arena {
+                    Arena::Unit(u) => hir::item_tree(self.db, u).region_of_decl(d),
+                    Arena::Body(_) => hir::ItemTree::ROOT,
+                };
+                let r = concurrent_region(self.db, k.arena, at)?;
+                let region = self.region(unit, r)?;
+                if r != at || !matches!(k.arena, Arena::Unit(_)) {
+                    return Some(region);
+                }
+                region
+            }
+        };
+        Some(format!("{outer}:{}", super::walk::segment(&k.name)))
+    }
+}
+
 /// The external name `e` of `arena`.
 pub(super) fn external_of(
     db: &dyn Db,
@@ -398,7 +490,7 @@ impl LocalState {
         input: Option<&Arc<ExtIn>>,
     ) -> Option<Rc<Self>> {
         let input = input?;
-        if !input.binds.iter().any(|b| b.3.local.is_some()) {
+        if !input.binds.iter().any(|b| b.2.local.is_some()) {
             return None;
         }
         Some(Rc::new(Self {
@@ -521,7 +613,7 @@ pub(super) struct Rec {
     pub(super) objs: Vec<Obj>,
     pub(super) uses: Vec<ExtUse>,
     /// The use of each name, by region.
-    seen: FastMap<(Arc<str>, Arena, ExprId), usize>,
+    seen: FastMap<(Arc<str>, ExtKey), usize>,
     pub(super) remote: Vec<Remote>,
     project: Option<Project>,
     /// The external names of the architecture and of the entity.
@@ -583,10 +675,10 @@ impl Rec {
                 "elab external input",
                 input.binds.len() + input.incoming.len(),
             );
-            for (r, a, e, b) in &input.binds {
+            for (r, k, b) in &input.binds {
                 maps.entry(r.clone())
                     .or_default()
-                    .insert((*a, *e), b.clone());
+                    .insert(k.clone(), b.clone());
             }
             for (i, x) in input.incoming.iter().enumerate() {
                 by_signal
@@ -660,22 +752,26 @@ impl Rec {
     }
 
     /// The object of an external name the walk bound, by region.
-    pub(super) fn bound(&self, rel: &str, arena: Arena, e: ExprId) -> Option<&ExtBind> {
+    pub(super) fn bound(&self, rel: &str, name: &ExtKey) -> Option<&ExtBind> {
         // The innermost region around `rel` that binds the name.
         std::iter::successors(Some(rel), |r| r.rfind(':').map(|i| &r[..i]))
-            .find_map(|r| self.maps.get(r)?.get(&(arena, e)))
+            .find_map(|r| self.maps.get(r)?.get(name))
     }
 
     /// Note the names `ev` met since the last call, in region `rel`, with
     /// role `role`, and with [`Role::Read`] the reads of aliases of them.
     pub(super) fn drain(&mut self, ev: &mut crate::eval::Ev<'_>, rel: &str, role: Role) {
         let met = ev.take_externals();
+        let homes = ev.take_home_names();
         let alias_reads = ev.take_alias_reads();
-        if self.none() && met.is_empty() && alias_reads.is_empty() {
+        if self.none() && met.is_empty() && homes.is_empty() && alias_reads.is_empty() {
             return;
         }
         for (arena, e, place) in met {
             self.note(ev, rel, arena, e, role, place);
+        }
+        for n in homes {
+            self.note_name(ev, rel, n.key.clone(), Some(&n), role, n.place);
         }
         if role != Role::Read {
             return;
@@ -843,7 +939,10 @@ impl Rec {
                 .unwrap_or_default();
             let arena = ev.arena();
             for s in sites.iter().filter(|s| s.region == r && s.arena == arena) {
-                if !self.seen.contains_key(&(prel.clone(), s.arena, s.expr)) {
+                if !self
+                    .seen
+                    .contains_key(&(prel.clone(), ExtKey::here(s.arena, s.expr)))
+                {
                     self.note(ev, &prel, s.arena, s.expr, Role::Runtime, 0);
                 }
             }
@@ -886,19 +985,35 @@ impl Rec {
         role: Role,
         place: u32,
     ) {
+        self.note_name(ev, rel, ExtKey::here(arena, e), None, role, place);
+    }
+
+    /// [`Self::note`] for the name `name`, which `home` gives when it was
+    /// met in the home of a package instance passed to the block.
+    fn note_name(
+        &mut self,
+        ev: &mut crate::eval::Ev<'_>,
+        rel: &str,
+        name: ExtKey,
+        home: Option<&HomeName>,
+        role: Role,
+        place: u32,
+    ) {
+        let (arena, e) = (name.arena, name.expr);
         // The region of the name is where it is written, which may enclose
-        // the one being elaborated: an alias read in an inner block.
+        // the one being elaborated: an alias read in an inner block. That of
+        // one in an instance above is found when it is bound.
         let rel: &str = match self.site_region.get(&(arena, e)) {
-            Some(r) => self
+            Some(r) if name.up == 0 => self
                 .open
                 .iter()
                 .rev()
                 .find(|(u, x, _)| (*u, *x) == *r)
                 .map_or(rel, |(_, _, s)| &**s),
-            None => rel,
+            _ => rel,
         };
         let rel = Arc::<str>::from(rel);
-        let key = (rel.clone(), arena, e);
+        let key = (rel, name);
         let i = match self.seen.get(&key) {
             Some(&i) => i,
             None => {
@@ -911,14 +1026,20 @@ impl Rec {
                 // no fault of the place being elaborated.
                 let issues = ev.issues.len();
                 let project = self.project;
-                let (index, view) = ev.in_arena(arena, |ev| {
-                    let index = path
-                        .segments
-                        .iter()
-                        .map(|s| s.index.map(|x| index_value(ev, project, x)))
-                        .collect::<Vec<_>>();
-                    (index, ev.indication(subtype))
-                });
+                let read = |ev: &mut crate::eval::Ev<'_>| {
+                    ev.in_arena(arena, |ev| {
+                        let index = path
+                            .segments
+                            .iter()
+                            .map(|s| s.index.map(|x| index_value(ev, project, x)))
+                            .collect::<Vec<_>>();
+                        (index, ev.indication(subtype))
+                    })
+                };
+                let (index, view) = match home {
+                    Some(n) => ev.at_home(n, read),
+                    None => read(ev),
+                };
                 if ev.arena() != arena {
                     ev.issues.truncate(issues);
                 }
@@ -926,11 +1047,12 @@ impl Rec {
                 let _ = ev.take_alias_reads();
                 let i = self.uses.len();
                 self.seen.insert(key.clone(), i);
-                self.last.insert((arena, e), i);
+                if key.1.up == 0 {
+                    self.last.insert((arena, e), i);
+                }
                 self.uses.push(ExtUse {
                     rel: key.0,
-                    arena,
-                    expr: e,
+                    key: key.1,
                     role,
                     index,
                     view,
@@ -961,7 +1083,7 @@ impl Rec {
             .iter()
             .filter(|u| &*u.rel == rel || packages.iter().any(|p| **p == *u.rel))
             .filter_map(|u| {
-                let (class, path, _) = external_of(db, u.arena, u.expr)?;
+                let (class, path, _) = external_of(db, u.key.arena, u.key.expr)?;
                 Some(ExtLine {
                     class: class_word(class),
                     path: written(&path, &u.index),
@@ -969,9 +1091,7 @@ impl Rec {
                         .view
                         .as_ref()
                         .map_or_else(|_| "?".to_owned(), |s| show.sub(s)),
-                    target: self
-                        .bound(&u.rel, u.arena, u.expr)
-                        .and_then(|b| b.target.clone()),
+                    target: self.bound(&u.rel, &u.key).and_then(|b| b.target.clone()),
                 })
             })
             .collect()
@@ -1012,7 +1132,7 @@ impl Rec {
             let met =
                 std::iter::successors(Some(rel), |r| r.rfind(':').map(|i| &r[..i])).any(|r| {
                     self.seen
-                        .contains_key(&(Arc::<str>::from(r), s.arena, s.expr))
+                        .contains_key(&(Arc::<str>::from(r), ExtKey::here(s.arena, s.expr)))
                 });
             if met {
                 continue;
@@ -1313,8 +1433,8 @@ impl Index {
                 Vec::with_capacity(inst.block.uses.len());
             for u in &inst.block.uses {
                 let issue = |code: &'static str, message: String| ElabIssue {
-                    arena: u.arena,
-                    at: crate::eval::Loc::Expr(u.expr),
+                    arena: u.key.arena,
+                    at: crate::eval::Loc::Expr(u.key.expr),
                     code: if u.role == Role::Runtime {
                         code::EXTERNAL_AT_RUNTIME
                     } else {
@@ -1465,7 +1585,7 @@ impl Index {
             if !binds.is_empty() {
                 let entry = ins.entry(inst.path.clone()).or_default();
                 for (u, (bind, _)) in inst.block.uses.iter().zip(binds) {
-                    entry.binds.push((u.rel.clone(), u.arena, u.expr, bind));
+                    entry.binds.push((u.rel.clone(), u.key.clone(), bind));
                 }
             }
             for r in &inst.block.remote {
@@ -1521,7 +1641,8 @@ impl Index {
                 continue;
             }
             let mut v = v.unwrap_or_default();
-            v.binds.sort_by(|a, b| (&a.0, a.2.0).cmp(&(&b.0, b.2.0)));
+            v.binds
+                .sort_by(|a, b| (&a.0, a.1.expr.0).cmp(&(&b.0, b.1.expr.0)));
             v.incoming.sort_by(|a, b| {
                 (&a.rel, &a.name, a.lo, &a.who).cmp(&(&b.rel, &b.name, b.lo, &b.who))
             });
@@ -1582,7 +1703,7 @@ impl Index {
     /// names read the values of this walk rather than those of the last.
     pub(super) fn refresh(&self, input: &Arc<ExtIn>) -> Option<Arc<ExtIn>> {
         let mut out: Option<ExtIn> = None;
-        for (j, (_, _, _, b)) in input.binds.iter().enumerate() {
+        for (j, (_, _, b)) in input.binds.iter().enumerate() {
             let Some(t) = &b.target else { continue };
             // A read before its object has no value (LRM 14.2); a library
             // package is indexed after the walk.
@@ -1594,7 +1715,7 @@ impl Index {
             };
             let w = what_of(&self.insts[ti].block.objs[oi]);
             if w != b.what {
-                out.get_or_insert_with(|| (**input).clone()).binds[j].3.what = w;
+                out.get_or_insert_with(|| (**input).clone()).binds[j].2.what = w;
             }
         }
         out.map(Arc::new)
@@ -1624,13 +1745,13 @@ impl Index {
         u: &ExtUse,
     ) -> Result<(ExtBind, Option<(usize, usize)>), Option<(&'static str, String)>> {
         db.note_steps("elab external bind", 1);
-        let (class, path, _) = external_of(db, u.arena, u.expr).ok_or(None)?;
+        let (class, path, _) = external_of(db, u.key.arena, u.key.expr).ok_or(None)?;
         if path.kind == PathKind::Package {
             return self
                 .bind_package(db, project, u, class, &path)
                 .map(|b| (b, None));
         }
-        let t = self.locate(db, ii, u, &path)?;
+        let t = self.locate(db, project, ii, u, &path)?;
         let inst = &self.insts[t.inst];
         let obj = &inst.block.objs[t.obj];
         let name = &obj.name;
@@ -1719,10 +1840,46 @@ impl Index {
         ))
     }
 
+    /// The path of the innermost concurrent region of the name `u` that the
+    /// elaboration of instance `ii` reads (LRM 8.7), if it is known.
+    fn region_of(&self, db: &dyn Db, project: Project, ii: usize, u: &ExtUse) -> Option<String> {
+        let here = format!("{}{}", self.insts[ii].path, u.rel);
+        if u.key.up == 0 && u.key.within.is_none() {
+            return Some(here);
+        }
+        // The instance the name is in, by its path.
+        let mut home = &*self.insts[ii].path;
+        for _ in 0..u.key.up {
+            home = std::iter::successors(home.rfind(':').map(|i| &home[..i]), |p| {
+                p.rfind(':').map(|i| &p[..i])
+            })
+            .find(|p| (self.regions.get(*p)).is_some_and(|r| &*self.insts[r.inst].path == *p))?;
+        }
+        // The regions around the place that reads it, within that instance.
+        let around = Around {
+            db,
+            home,
+            inner: here.strip_prefix(home)?,
+            units: &self.insts[self.regions.get(home)?.inst].units,
+        };
+        let r = match &u.key.within {
+            Some(c) => around.instance(c)?,
+            None => {
+                let sites = external_sites_query(db, project, unit_of(db, u.key.arena)?);
+                let at = sites
+                    .iter()
+                    .find(|s| (s.arena, s.expr) == (u.key.arena, u.key.expr))?;
+                around.region(unit_of(db, u.key.arena)?, at.region)?
+            }
+        };
+        Some(r)
+    }
+
     /// Follow the pathname of `u`, of instance `ii`, to its object.
     fn locate(
         &self,
         db: &dyn Db,
+        project: Project,
         ii: usize,
         u: &ExtUse,
         path: &hir::ExternalPath,
@@ -1776,7 +1933,7 @@ impl Index {
                 )));
             }
             PathKind::Relative(ups) => {
-                let mut r: String = format!("{}{}", self.insts[ii].path, u.rel);
+                let mut r = self.region_of(db, project, ii, u).ok_or(None)?;
                 for _ in 0..ups {
                     match r.rfind(':') {
                         Some(i) if i > 0 => r.truncate(i),
@@ -1939,12 +2096,12 @@ impl Index {
         if n < 3 {
             return Err(None);
         }
-        let resolved = crate::ty::narrowed(db, project, u.arena);
+        let resolved = crate::ty::narrowed(db, project, u.key.arena);
         let at = |i: u32| {
             resolved
                 .uses
                 .iter()
-                .find(|x| x.site == Site::Path(u.arena, u.expr, i))
+                .find(|x| x.site == Site::Path(u.key.arena, u.key.expr, i))
                 .map(|x| x.res.clone())
         };
         // The package must not be an uninstantiated one (LRM 8.7).
@@ -3306,10 +3463,7 @@ impl<'a> LibraryPart<'a> {
                 rec.alias(ev, key, *target);
                 if let (Ok(Some(s)), Some(&i)) = (view, rec.aliases.get(key)) {
                     let x = &rec.uses[i];
-                    if let Some(t) = rec
-                        .bound("", x.arena, x.expr)
-                        .and_then(|b| b.target.clone())
-                    {
+                    if let Some(t) = rec.bound("", &x.key).and_then(|b| b.target.clone()) {
                         st.aliases.push((key.clone(), t, s));
                     }
                 }

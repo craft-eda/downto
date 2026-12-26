@@ -19,7 +19,7 @@
 //!   which one a call means is decided by overload resolution at the call.
 //!
 //! Candidates without a known profile are never hidden and hide nothing.
-use super::arena::decl_type;
+use super::arena::decl_type_query;
 use super::implicit::implicit_ops;
 use super::model::*;
 use crate::base::{FastMap, FastSet, Name};
@@ -91,7 +91,7 @@ pub fn hide_by_profile_query(
     for c in candidates.iter() {
         match &c.def {
             Def::Decl(k) => {
-                let signature = match decl_type(db, project, k) {
+                let signature = match decl_type_query(db, project, k.clone()) {
                     DeclTy::Subprogram(p)
                     | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => Some(p.signature()),
                     DeclTy::Literal(t) => Some(Signature {

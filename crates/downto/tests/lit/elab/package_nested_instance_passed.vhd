@@ -1,9 +1,10 @@
 -- A package instance declared in another instance of the design entity, l.i,
 -- is the actual of a generic package. Its constants have their values, w * 2
--- with w = 3 and in the nested design entity 101. Its subprograms may call
--- those associated with its generics, which belong to l, a name that means
--- another package in the design entity that instantiates itself: they are not
--- called, with the warning DT0470. Those of the actual l itself are called:
+-- with w = 3 and in the nested design entity 101. Its subprograms call
+-- those associated with its generics, which belong to the l of the block that
+-- declares it, though the name l means another package in the design entity
+-- that instantiates itself: g(1) = own(1) + k = 1 * w + 2 * w, 9 with w = 3
+-- and 303 with w = 101. Those of the actual l itself are called as well:
 -- own(1) = 1 * w, i.g(1) = own(1) + 2 * w = 9 and z.v(1) = 1 + w = 4 with w
 -- = 3, whatever l means there (LRM 6.5.5, 14.3.3.5).
 -- RUN: downto elab --top work.top t.vhd 2>&1 | FileCheck %s
@@ -14,7 +15,7 @@
 -- CHECK-NEXT:     generic q : ?
 -- CHECK-NEXT:     generic n : natural = 1
 -- CHECK-NEXT:     constant c : natural = 6
--- CHECK-NEXT:     constant d : ?
+-- CHECK-NEXT:     constant d : natural = 9
 -- CHECK-NEXT:     constant e : natural = 9
 -- CHECK-NEXT:     constant f : natural = 4
 -- CHECK-NEXT:     r: if generate, alternative 1
@@ -23,7 +24,7 @@
 -- CHECK-NEXT:         generic q : ?
 -- CHECK-NEXT:         generic n : natural = 0
 -- CHECK-NEXT:         constant c : natural = 202
--- CHECK-NEXT:         constant d : ?
+-- CHECK-NEXT:         constant d : natural = 303
 -- CHECK-NEXT:         constant e : natural = 303
 -- CHECK-NEXT:         constant f : natural = 102
 -- CHECK-NEXT:         r: if generate, no block
@@ -32,13 +33,10 @@
 -- CHECK-NEXT:         generic q : ?
 -- CHECK-NEXT:         generic n : natural = 0
 -- CHECK-NEXT:         constant c : natural = 6
--- CHECK-NEXT:         constant d : ?
+-- CHECK-NEXT:         constant d : natural = 9
 -- CHECK-NEXT:         constant e : natural = 9
 -- CHECK-NEXT:         constant f : natural = 4
 -- CHECK-NEXT:         r: if generate, no block
--- CHECK-NEXT: t.vhd:1137..1143: warning[DT0470]: g is not called: it belongs to a package instance whose subprograms need the block that declares the instance, so the value is not known (in instance :top:u)
--- CHECK-NEXT: t.vhd:1137..1143: warning[DT0470]: g is not called: it belongs to a package instance whose subprograms need the block that declares the instance, so the value is not known (in instance :top:u:r:u)
--- CHECK-NEXT: t.vhd:1137..1143: warning[DT0470]: g is not called: it belongs to a package instance whose subprograms need the block that declares the instance, so the value is not known (in instance :top:u:r:v)
 -- CHECK-NOT: {{[a-z]}}
 -- FILE: t.vhd
 package h is

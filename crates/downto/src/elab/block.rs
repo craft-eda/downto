@@ -511,7 +511,7 @@ fn block(db: &dyn Db, project: Project, h: &Header, policy: ArchDefault, limit: 
                 (": ?".to_owned(), None)
             }
             Generic::Package(p) => {
-                env.bind_package(resolve::Container::Decl(k.clone()), p);
+                super::typed::bind_passed(&mut env, k, p, rec.on);
                 (": ?".to_owned(), None)
             }
             // A generic subprogram: no generic constant, so no fact.

@@ -783,11 +783,12 @@ pub(super) fn seen_through(db: &dyn Db, project: Project, t: &mut DeclTy, seen: 
     }
 }
 
-/// The subprogram `o`, written in an uninstantiated package, as the
-/// declaration `through` of an instance of the package sees it.
+/// The subprogram or predefined operation `o`, written in an uninstantiated
+/// package, as the declaration `through` of an instance of the package sees
+/// it. It asks for the types of whole arenas, so typing does not use it.
 pub(crate) fn seen_overload(db: &dyn Db, project: Project, through: &DeclKey, o: &mut Overload) {
     if let Some(s) = Subst::through(db, project, through) {
-        s.overload(o);
+        s.operation(o);
     }
 }
 
@@ -1010,10 +1011,37 @@ impl<'a> Subst<'a> {
     fn overload(&self, o: &mut Overload) {
         match o {
             Overload::Decl(k) => self.key(k),
-            // The predefined `=` and `/=` of a generic type are those of
-            // its actual in the instance (LRM 6.5.3).
+            // Which operation of the type it is there, `operation` finds.
             Overload::Implicit(t, _) => self.ty(t),
         }
+    }
+
+    /// `o`, written in the package, as the instance has it. A predefined
+    /// operation is that of the same name and signature of what its type is
+    /// there, such as the `=` of the actual of a generic type (LRM 4.9,
+    /// 6.5.3). Its index can differ: an array of a generic type has fewer
+    /// operations than one of a discrete type (LRM 5.3.2.4, 9.2.3).
+    fn operation(&self, o: &mut Overload) {
+        let written = o.clone();
+        self.overload(o);
+        let (Overload::Implicit(before, _), Overload::Implicit(t, i)) = (&written, o) else {
+            return;
+        };
+        if t == before {
+            return;
+        }
+        let ops = super::implicit_ops(self.db, self.project, before);
+        let Some(op) = ops.get(*i as usize) else {
+            return;
+        };
+        let mut like = op.signature();
+        for t in like.params.iter_mut().chain(&mut like.result) {
+            self.ty(t);
+        }
+        let ops = super::implicit_ops(self.db, self.project, t);
+        let same = |o: &ImplicitOp| o.name == op.name && o.signature() == like;
+        // One in error has no operation, and no index then.
+        *i = ops.iter().position(same).map_or(u32::MAX, |i| i as u32);
     }
 
     fn decl_ty(&self, t: &mut DeclTy) {

@@ -30,6 +30,8 @@ use crate::resolve::{Arena, DeclKey};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod home;
+
 type R<T> = Result<T, Stop>;
 /// The body a called subprogram resolves to, the declaration of the root
 /// arena that encloses it, if any, whether the body is in the body of the
@@ -47,6 +49,9 @@ pub(super) struct Link {
     pub fscope: u32,
     pub formal: Option<Rc<DeclKey>>,
 }
+/// The actuals of a call evaluated by its caller, by parameter, each with
+/// its expression; none for a parameter that takes its default.
+type Given = Vec<Option<(Value, ExprId)>>;
 /// A lowered body, per expression of it the slot of its own frame the
 /// expression names, and the context of its arena.
 type Lowered = (Arc<IrBody>, Rc<[u32]>, Rc<Cx>);
@@ -751,7 +756,10 @@ impl Ev<'_> {
         if self.run.host >= HOST {
             return Some(self.host_limit(e));
         }
-        if self.intrinsic_of(key).is_some() || self.implicit_actual(key).is_some() {
+        if self.intrinsic_of(key).is_some()
+            || self.implicit_actual(key).is_some()
+            || self.homed_call(key).is_some()
+        {
             return None;
         }
         match self.callee_body(e, key) {
@@ -847,6 +855,9 @@ impl Ev<'_> {
                 if let Some(v) = self.intrinsic_call(e, key, &actuals)? {
                     return Ok(v);
                 }
+                if let Some(v) = self.home_call(e, key, &actuals)? {
+                    return v.ok_or(Stop::NotStatic(Why::Typing));
+                }
                 if let Some(v) = self.implicit_generic(e, key, &actuals)? {
                     return Ok(v);
                 }
@@ -906,8 +917,23 @@ impl Ev<'_> {
     pub(crate) fn run_thunk(&mut self, ir: Arc<IrBody>, hint: Option<Sub>) -> R<Value> {
         let base = self.run.frames.len();
         let saved_cx = self.cx.clone();
-        self.run.frames.push(Frame {
-            slots: Vec::new(),
+        let frame = self.outermost(ir, Vec::new(), hint);
+        self.run.frames.push(frame);
+        let saved_scope = self.inst.cur;
+        let r = self.exec(base);
+        self.run.frames.truncate(base);
+        self.cx = saved_cx;
+        self.inst.cur = saved_scope;
+        match r? {
+            Some(v) => Ok(v),
+            None => Err(Stop::NotStatic(Why::Typing)),
+        }
+    }
+
+    /// A frame that no call entered, with the objects `slots`.
+    fn outermost(&self, ir: Arc<IrBody>, slots: Vec<Slot>, result: Option<Sub>) -> Frame {
+        Frame {
+            slots,
             ir,
             names: Rc::from(Vec::new()),
             cx: self.cx.clone(),
@@ -915,7 +941,7 @@ impl Ev<'_> {
             holes: Holes::default(),
             conds: Holes::default(),
             link: None,
-            result: hint,
+            result,
             call: ExprId(u32::MAX),
             dest: Dest::Hole,
             outs: Vec::new(),
@@ -925,15 +951,6 @@ impl Ev<'_> {
             held: 0,
             scope: self.inst.cur,
             lacks: None,
-        });
-        let saved_scope = self.inst.cur;
-        let r = self.exec(base);
-        self.run.frames.truncate(base);
-        self.cx = saved_cx;
-        self.inst.cur = saved_scope;
-        match r? {
-            Some(v) => Ok(v),
-            None => Err(Stop::NotStatic(Why::Typing)),
         }
     }
 
@@ -949,6 +966,22 @@ impl Ev<'_> {
         actuals: &[Actual],
         dest: Dest,
         via: &Link,
+    ) -> R<Frame> {
+        self.enter_with(e, key, body, actuals, dest, via, None)
+    }
+
+    /// [`Self::enter`], with the values `given` of the actuals another
+    /// evaluator evaluated instead of `actuals`.
+    #[allow(clippy::too_many_arguments)]
+    fn enter_with(
+        &mut self,
+        e: ExprId,
+        key: &DeclKey,
+        body: BodyId,
+        actuals: &[Actual],
+        dest: Dest,
+        via: &Link,
+        mut given: Option<Given>,
     ) -> R<Frame> {
         if self.run.frames.len() >= DEPTH {
             return self.limit(e, format!("more than {DEPTH} nested calls"));
@@ -974,7 +1007,9 @@ impl Ev<'_> {
         for (i, p) in ir.params.iter().enumerate() {
             let actual = actuals.get(i).copied().unwrap_or(Actual::Default);
             let fsub = formals.params[i].clone();
+            let known = given.as_mut().and_then(|g| g.get_mut(i)?.take());
             let (value, at) = match actual {
+                _ if let Some(v) = known => v,
                 Actual::Value(x) => {
                     if !matches!(fsub, Sub::Scalar(_))
                         && let Some(place) = self.within(caller, |ev| Ok(ev.named_place(x)))?
@@ -1056,15 +1091,7 @@ impl Ev<'_> {
             reach.push(f);
             l = self.run.frames[f].link;
         }
-        for (k, (_, a, _)) in outs.iter().enumerate() {
-            let composite = !matches!(a.sub, Sub::Scalar(_));
-            if outs[k + 1..].iter().any(|(_, b, _)| overlaps(a, b))
-                || (composite && shared.iter().any(|b| overlaps(a, b)))
-                || (composite && reach.contains(&a.frame))
-            {
-                return Err(Stop::NotStatic(Why::Overlap));
-            }
-        }
+        overlap(&outs, &shared, &reach)?;
         Ok(Frame {
             ir,
             names,
@@ -1368,6 +1395,17 @@ impl Ev<'_> {
                         Dest::Hole => f.holes.insert(c.e, v),
                         Dest::Cond => f.conds.insert(c.e, v),
                         Dest::Discard => {}
+                    }
+                    return Ok(None);
+                }
+                if let Some(v) = self.home_call(c.e, &c.callee, actuals)? {
+                    if let Some(v) = v {
+                        let f = &mut self.run.frames[fi];
+                        match c.dest {
+                            Dest::Hole => f.holes.insert(c.e, v),
+                            Dest::Cond => f.conds.insert(c.e, v),
+                            Dest::Discard => {}
+                        }
                     }
                     return Ok(None);
                 }
@@ -2486,6 +2524,21 @@ impl Ev<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether the writable actuals `outs` of a call overlap each other, the
+/// composite actuals `shared` of mode in, or a frame in `reach`.
+fn overlap(outs: &[(u32, Place, ExprId)], shared: &[Place], reach: &[usize]) -> R<()> {
+    for (k, (_, a, _)) in outs.iter().enumerate() {
+        let composite = !matches!(a.sub, Sub::Scalar(_));
+        if outs[k + 1..].iter().any(|(_, b, _)| overlaps(a, b))
+            || (composite && shared.iter().any(|b| overlaps(a, b)))
+            || (composite && reach.contains(&a.frame))
+        {
+            return Err(Stop::NotStatic(Why::Overlap));
+        }
+    }
+    Ok(())
 }
 
 /// Whether two places share an element: the same object, and paths that

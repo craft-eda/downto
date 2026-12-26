@@ -53,6 +53,13 @@ pub(crate) struct Env {
     /// The package instances elaborated here, and what each generic package
     /// denotes (LRM 14.3.3.5, 14.4.2.9).
     pub(crate) packages: FastMap<crate::resolve::Container, super::packages::PackageActual>,
+    /// Whether one of them has a home ([`super::home`]).
+    pub(crate) homes: bool,
+    /// For code that runs in the home of a package, the blocks there,
+    /// consulted after every enclosing one.
+    pub(crate) around: Option<std::sync::Arc<super::home::Layer>>,
+    /// What a home made of this block shares.
+    pub(crate) layer: super::home::Layered,
     /// While the instances of the libraries are elaborated, their table.
     pub(crate) instances: Option<Rc<super::instances::Instances>>,
 }
@@ -283,10 +290,10 @@ pub(crate) struct Local {
 impl Env {
     /// What the external name `e` of `arena` is bound to, here or in an
     /// enclosing block.
-    pub(crate) fn external(&self, arena: Arena, e: ExprId) -> Option<&ExtBind> {
+    pub(crate) fn external(&self, name: &ExtKey) -> Option<&ExtBind> {
         let mut env = self;
         for _ in 0..4096 {
-            if let Some(b) = env.ext.as_ref().and_then(|m| m.get(&(arena, e))) {
+            if let Some(b) = env.ext.as_ref().and_then(|m| m.get(name)) {
                 return Some(b);
             }
             env = env.parent.as_deref()?;
@@ -295,8 +302,51 @@ impl Env {
     }
 }
 
-/// The bindings of external names, by arena and expression.
-pub(crate) type ExtMap = FastMap<(Arena, ExprId), ExtBind>;
+/// The bindings of external names.
+pub(crate) type ExtMap = FastMap<ExtKey, ExtBind>;
+
+/// One external name as code evaluated in an instance reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExtKey {
+    pub arena: Arena,
+    pub expr: ExprId,
+    /// How many instances above that one the code belongs to: 0 but for
+    /// what runs in the home of a passed package instance.
+    pub up: u32,
+    /// The package instance the code belongs to, for what runs in a home:
+    /// the concurrent region of a relative pathname (LRM 8.7).
+    pub within: Option<crate::resolve::Container>,
+}
+
+impl ExtKey {
+    /// The name `expr` of `arena`, in code of the instance itself.
+    pub(crate) fn here(arena: Arena, expr: ExprId) -> Self {
+        Self {
+            arena,
+            expr,
+            up: 0,
+            within: None,
+        }
+    }
+}
+
+/// An external name met in the home of a package instance passed to the
+/// block being elaborated.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct HomeName {
+    pub home: std::sync::Arc<super::home::Home>,
+    pub key: ExtKey,
+    pub place: u32,
+}
+
+/// The elaboration under way that a call in a home is part of.
+pub(super) struct Lent {
+    /// The environment of the block being elaborated.
+    pub env: Option<Rc<Env>>,
+    pub home: std::sync::Arc<super::home::Home>,
+    /// How many instances above that block the home is in.
+    pub up: u32,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ExtBind {
@@ -355,7 +405,10 @@ impl Env {
             if let Some(v) = env.lib.as_ref().and_then(|l| l.get(key)) {
                 return Some(v);
             }
-            env = env.parent.as_deref()?;
+            match env.parent.as_deref() {
+                Some(p) => env = p,
+                None => return env.around.as_ref()?.decl(key),
+            }
         }
     }
 
@@ -402,7 +455,10 @@ impl Env {
             if let Some(s) = env.aliases.get(key) {
                 return Some(s);
             }
-            env = env.parent.as_deref()?;
+            match env.parent.as_deref() {
+                Some(p) => env = p,
+                None => return env.around.as_ref()?.alias(key),
+            }
         }
     }
 }
@@ -660,12 +716,33 @@ impl<'a> Ev<'a> {
     /// elaboration can bind it (LRM 8.7).
     pub(super) fn external_bind(&mut self, e: ExprId) -> Option<ExtBind> {
         let arena = self.cx.arena;
-        let met = (arena, e, self.place);
-        if self.externals.last() != Some(&met) {
-            self.externals.push(met);
-        }
-        let env = self.env.as_ref()?;
-        let mut b = env.external(arena, e).cloned()?;
+        let (env, key) = match &self.lent {
+            None => {
+                let met = (arena, e, self.place);
+                if self.externals.last() != Some(&met) {
+                    self.externals.push(met);
+                }
+                (self.env.as_ref()?, ExtKey::here(arena, e))
+            }
+            Some(l) => {
+                let key = ExtKey {
+                    arena,
+                    expr: e,
+                    up: l.up,
+                    within: self.inst.get(self.inst.cur).map(|s| s.site.clone()),
+                };
+                let met = HomeName {
+                    home: l.home.clone(),
+                    key: key.clone(),
+                    place: self.place,
+                };
+                if self.home_names.last() != Some(&met) {
+                    self.home_names.push(met);
+                }
+                (l.env.as_ref()?, key)
+            }
+        };
+        let mut b = env.external(&key).cloned()?;
         // An object elaborated already in this instance or below it is
         // read as elaboration left it; a read before it has no value.
         if !b.late
@@ -717,6 +794,15 @@ impl<'a> Ev<'a> {
         let mut v = std::mem::take(&mut self.externals);
         let mut seen = crate::base::FastSet::default();
         v.retain(|x| seen.insert(*x));
+        v
+    }
+
+    /// The external names met since the last call in the homes that calls
+    /// ran in, as [`Self::take_externals`] gives the others.
+    pub(crate) fn take_home_names(&mut self) -> Vec<HomeName> {
+        let mut v = std::mem::take(&mut self.home_names);
+        let mut seen = crate::base::FastSet::default();
+        v.retain(|x| seen.insert(x.clone()));
         v
     }
 
