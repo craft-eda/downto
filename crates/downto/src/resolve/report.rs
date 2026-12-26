@@ -9,11 +9,13 @@ use crate::Kind;
 use crate::base::{Diagnostic, FastMap, FileId, Name, Span};
 use crate::db::{Db, Origin, Project, SourceFile, parse};
 use crate::hir::{
-    self, BodyId, DeclKind, ItemTree, ListKind, NodeKey, Owner, RegionId, SourceMap, Src,
+    self, BodyId, DeclId, DeclKind, EntryKind, ItemTree, ListKind, NodeKey, Owner, RegionId,
+    SourceMap, Src,
 };
 use crate::index::{self, AstPtr, UnitId, UnitKind, UnitSource, ast_id_map, file_units};
 use crate::syntax::{SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -867,7 +869,14 @@ pub(crate) struct Nodes(
     RefCell<FastMap<ScopeId, NodeList>>,
     /// The defining names of each declaration node.
     RefCell<FastMap<(FileId, NodeKey), NodeList>>,
+    /// The range of each statement label a region declares.
+    RefCell<FastMap<ScopeId, Labels>>,
+    /// The first token of each item of the list of a declaration node.
+    RefCell<FastMap<(FileId, NodeKey), Items>>,
 );
+
+type Labels = Arc<FastMap<DeclId, Range<usize>>>;
+type Items = Arc<Vec<Option<Range<usize>>>>;
 
 impl Nodes {
     /// The [`defining_names`] of a declaration node of `unit`, collected
@@ -882,6 +891,38 @@ impl Nodes {
         db.note_steps("defining name", names.len());
         self.2.borrow_mut().insert(key, names.clone());
         names
+    }
+
+    /// The labels of the statements directly in the region `scope`, collected
+    /// once: a configuration specification can name each of many.
+    fn labels(&self, db: &dyn Db, scope: ScopeId) -> Labels {
+        if let Some(labels) = self.3.borrow().get(&scope) {
+            return labels.clone();
+        }
+        let labels = Arc::new(region_labels(db, scope));
+        self.3.borrow_mut().insert(scope, labels.clone());
+        labels
+    }
+
+    /// The range of entity designator or instantiation list label `index`
+    /// below `node`, a node of `unit`, whose list is read once.
+    fn item(
+        &self,
+        db: &dyn Db,
+        unit: UnitSource,
+        node: &SyntaxNode,
+        index: u32,
+    ) -> Option<Range<usize>> {
+        let range = node.text_range();
+        let key = (unit.file.id(db), (range.start, range.end, node.kind()));
+        let known = self.4.borrow().get(&key).cloned();
+        let items = known.unwrap_or_else(|| {
+            let items = Arc::new(item_ranges(node));
+            db.note_steps("listed item", items.len());
+            self.4.borrow_mut().insert(key, items.clone());
+            items
+        });
+        items.get(index as usize)?.clone()
     }
 }
 
@@ -1144,12 +1185,16 @@ pub(crate) fn locate(db: &dyn Db, nodes: &Nodes, site: &Site) -> Option<Span> {
                 return None;
             };
             let node = ast_node(db, unit, ast)?;
-            item_token(&node, *index).map(|t| span(db, unit, t.text_range()))
+            nodes
+                .item(db, unit, &node, *index)
+                .map(|r| span(db, unit, r))
         }
         Site::RegionItem(scope, index) => {
             let unit = scope.arena.unit();
             let node = region_node(db, *scope)?;
-            item_token(&node, *index).map(|t| span(db, unit, t.text_range()))
+            nodes
+                .item(db, unit, &node, *index)
+                .map(|r| span(db, unit, r))
         }
         Site::Alternative(scope) => {
             let unit = scope.arena.unit();
@@ -1188,16 +1233,19 @@ pub(crate) fn locate(db: &dyn Db, nodes: &Nodes, site: &Site) -> Option<Span> {
     }
 }
 
-/// Entity designator or instantiation-list label `index` below `node`.
-fn item_token(node: &SyntaxNode, index: u32) -> Option<SyntaxToken> {
+/// The first token of each entity designator or instantiation-list label
+/// below `node`.
+fn item_ranges(node: &SyntaxNode) -> Vec<Option<Range<usize>>> {
     let list = node
         .descendants()
-        .find(|n| matches!(n.kind(), K::EntityNameList | K::InstantiationList))?;
-    let item = list
-        .children()
+        .find(|n| matches!(n.kind(), K::EntityNameList | K::InstantiationList));
+    let Some(list) = list else {
+        return Vec::new();
+    };
+    list.children()
         .filter(|n| n.kind() != K::Signature)
-        .nth(index as usize)?;
-    significant(&item).into_iter().next()
+        .map(|n| Some(significant(&n).first()?.text_range()))
+        .collect()
 }
 
 /// The syntax node that owns a region.
@@ -1292,25 +1340,12 @@ pub(crate) fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<
             head.unwrap_or(node)
         }
         Src::Label => {
-            let region = it.tree().region_of_decl(d);
             let scope = ScopeId {
                 arena: key.arena,
-                region,
+                region: it.tree().region_of_decl(d),
             };
-            let root = region_node(db, scope)?;
-            // Duplicated labels are told apart by their order.
-            let name = decl.name.as_ref()?;
-            let nth = (0..d.0)
-                .map(crate::hir::DeclId)
-                .filter(|&o| {
-                    let other = it.tree().decl(o);
-                    other.src == Src::Label
-                        && other.name.as_ref() == Some(name)
-                        && it.tree().region_of_decl(o) == region
-                })
-                .count();
-            let t = labelled_statement(&root, name, nth)?;
-            return Some(span(db, unit, t.text_range()));
+            let range = nodes.labels(db, scope).get(&d)?.clone();
+            return Some(span(db, unit, range));
         }
         Src::Implicit => return None,
     };
@@ -1346,24 +1381,39 @@ pub(crate) fn label_span(
     Some(label.map_or_else(|| node.text_range(), |t| t.text_range()))
 }
 
-/// The label token of the statement labelled `name` directly within the
-/// statement part of `root`, not inside nested blocks, generates, processes
-/// or subprograms.
-fn labelled_statement(root: &SyntaxNode, name: &Name, nth: usize) -> Option<SyntaxToken> {
-    let mut seen = 0;
+/// The range of each label the region `scope` declares for a statement of its
+/// statement part, not inside nested blocks, generates, processes or
+/// subprograms. Labels of one name are told apart by their order.
+fn region_labels(db: &dyn Db, scope: ScopeId) -> FastMap<DeclId, Range<usize>> {
+    let mut out = FastMap::default();
+    let Some(root) = region_node(db, scope) else {
+        return out;
+    };
+    let it = items(db, scope.arena);
+    let tree = it.tree();
+    let mut declared: FastMap<&Name, VecDeque<DeclId>> = FastMap::default();
+    for e in &tree.region(scope.region).entries {
+        if let EntryKind::Decl(d) = e.kind
+            && tree.decl(d).src == Src::Label
+            && let Some(name) = &tree.decl(d).name
+        {
+            declared.entry(name).or_default().push_back(d);
+        }
+    }
+    let mut visited = 0;
     let mut stack: Vec<SyntaxNode> = root.children().collect();
     stack.reverse();
     while let Some(n) = stack.pop() {
+        visited += 1;
         if let Some(label) = n.children().find(|c| c.kind() == K::Label)
             && let Some(t) = significant(&label)
                 .into_iter()
                 .find(|t| is_designator(t.kind()))
-            && Name::new(t.text()) == *name
+            && let Some(d) = declared
+                .get_mut(&Name::new(t.text()))
+                .and_then(VecDeque::pop_front)
         {
-            if seen == nth {
-                return Some(t);
-            }
-            seen += 1;
+            out.insert(d, t.text_range());
         }
         if matches!(
             n.kind(),
@@ -1380,7 +1430,8 @@ fn labelled_statement(root: &SyntaxNode, name: &Name, nth: usize) -> Option<Synt
         children.reverse();
         stack.extend(children);
     }
-    None
+    db.note_steps("label search", visited);
+    out
 }
 
 /// Defining names below a declaration node in preorder, without entering

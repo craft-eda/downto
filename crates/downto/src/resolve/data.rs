@@ -1,7 +1,7 @@
 //! Access to the HIR of arenas and units, and the facts resolution needs
 //! that the item tree does not record yet.
 use super::Arena;
-use crate::base::Name;
+use crate::base::{FastMap, Name};
 use crate::db::Db;
 use crate::hir::{
     self, Body, BodyId, DeclData, DeclExprs, DeclId, Expr, ExprId, ItemTree, RegionData, RegionId,
@@ -280,6 +280,21 @@ pub fn instantiated_query(
     label: Name,
 ) -> Instantiated {
     db.note_execution("instantiated");
+    instantiations_query(db, file, unit_ast)
+        .get(&(region, label))
+        .cloned()
+        .unwrap_or(Instantiated::Other)
+}
+
+/// What each labelled concurrent statement of a unit instantiates, by its
+/// region and label: read once for all configuration specifications.
+#[salsa::tracked(returns(clone))]
+pub fn instantiations_query(
+    db: &dyn Db,
+    file: crate::db::SourceFile,
+    unit_ast: crate::index::FileAstId,
+) -> Arc<FastMap<(RegionId, Name), Instantiated>> {
+    db.note_execution("instantiations");
     let unit = UnitSource {
         file,
         ast: unit_ast,
@@ -309,19 +324,26 @@ pub fn instantiated_query(
         }
         i += 1;
     }
-    let stmt = lists
-        .iter()
-        .filter(|(r, _)| *r == region)
-        .flat_map(|(_, list)| list.iter())
-        .filter_map(|s| body.stmts.get(s.0 as usize))
-        .find(|s| s.label.as_ref() == Some(&label));
-    match stmt.map(|s| &s.kind) {
-        Some(hir::StmtKind::Instance {
+    let mut out = FastMap::default();
+    for (region, list) in lists {
+        for s in list.iter().filter_map(|s| body.stmts.get(s.0 as usize)) {
+            let Some(label) = &s.label else { continue };
+            // Of statements with one label the first counts.
+            out.entry((region, label.clone()))
+                .or_insert_with(|| instantiated_by(&exprs, &s.kind));
+        }
+    }
+    Arc::new(out)
+}
+
+fn instantiated_by(exprs: &Exprs, stmt: &hir::StmtKind) -> Instantiated {
+    match stmt {
+        hir::StmtKind::Instance {
             unit: hir::InstantiatedUnit::Component { name, .. },
             ..
-        }) => Instantiated::Component(name_path(&exprs, *name)),
-        Some(hir::StmtKind::InstanceOrCall(e)) => Instantiated::Component(name_path(&exprs, *e)),
-        Some(hir::StmtKind::Instance { .. }) => Instantiated::Unit,
+        } => Instantiated::Component(name_path(exprs, *name)),
+        hir::StmtKind::InstanceOrCall(e) => Instantiated::Component(name_path(exprs, *e)),
+        hir::StmtKind::Instance { .. } => Instantiated::Unit,
         _ => Instantiated::Other,
     }
 }

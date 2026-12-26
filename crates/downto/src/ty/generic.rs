@@ -61,7 +61,7 @@ pub struct Formal {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct InstanceTypes {
     /// The uninstantiated package or subprogram, when its name resolves to
-    /// one.
+    /// one. None for an interface package that leads back to itself.
     pub of: Option<Uninstantiated>,
     /// Its generics in order, by their keys in the uninstantiated unit.
     pub formals: Vec<Formal>,
@@ -70,6 +70,9 @@ pub struct InstanceTypes {
     /// none: through the instance it stays an interface type of unknown
     /// class.
     pub actuals: Vec<(DeclKey, Actual)>,
+    /// Whether a package instance or interface package is held by the
+    /// instances of its own package again, which is an error.
+    pub(crate) leads_back: bool,
 }
 
 impl InstanceTypes {
@@ -229,7 +232,16 @@ pub(super) fn actuals_of(t: &mut Typer<'_>, site: &Container) -> Option<Instance
             Uninstantiated::Package(crate::resolve::container_of(t.db(), t.project(), &def)?)
         }
     };
-    let formals = generics(t.db(), &of);
+    let back = leads_back(t.db(), t.project(), site, &of);
+    let interface = matches!(site, Container::Decl(k)
+        if matches!(super::shape::decl_kind(t.db(), k), Some(DeclKind::InterfacePackage { .. })));
+    let followed = !(back && interface);
+    // Without a generic map, one that is not followed has no use for them.
+    let formals = if followed || !map.is_empty() {
+        generics(t.db(), &of)
+    } else {
+        Vec::new()
+    };
     let mut actuals: Vec<(DeclKey, Actual)> = Vec::new();
     for (i, a) in map.iter().enumerate() {
         let generic = match a.formal {
@@ -267,10 +279,53 @@ pub(super) fn actuals_of(t: &mut Typer<'_>, site: &Container) -> Option<Instance
         }
     }
     Some(InstanceTypes {
-        of: Some(of),
+        of: followed.then_some(of),
         formals,
         actuals,
+        leads_back: back,
     })
+}
+
+/// Whether the package instance or interface package `site`, whose name for
+/// its uninstantiated package denotes `of`, is held by the instances of `of`
+/// again: what it denotes would have no end. That is so when it is declared
+/// in `of` (LRM 4.9, 6.5.5; DT0218, DT0211), when `of` or an instance it is
+/// named through lies in another unit of a cycle of units (LRM 13.5;
+/// DT0211), and when an instance it is named through is one of these. In
+/// every other text a package ends before a name of it, also one through an
+/// instance, as that instance follows its package. So following the names
+/// goes back in the text, and ends.
+fn leads_back(db: &dyn Db, project: Project, site: &Container, of: &Uninstantiated) -> bool {
+    let (Container::Decl(k), Uninstantiated::Package(p)) = (site, of) else {
+        return false;
+    };
+    if !matches!(
+        super::shape::decl_kind(db, k),
+        Some(DeclKind::InterfacePackage { .. } | DeclKind::PackageInstance)
+    ) {
+        return false;
+    }
+    let mut at = p;
+    loop {
+        let unit = match at {
+            Container::Unit(u) => *u,
+            Container::Decl(c) => c.arena.unit(),
+        };
+        if crate::resolve::mutual(db, project, k.arena.unit(), unit) {
+            return true;
+        }
+        let Container::Decl(c) = at else { break };
+        let Some(j) = &c.instance else { break };
+        at = &j.container;
+        if let Container::Decl(c) = at
+            && instance_types(db, project, Container::Decl(c.uninstantiated())).leads_back
+        {
+            return true;
+        }
+    }
+    // The package of another instance is not the one around the site.
+    !matches!(p, Container::Decl(c) if c.instance.is_some())
+        && super::shape::shape(db, project, site, of).is_some_and(|s| s.inside(k))
 }
 
 /// The uninstantiated subprogram a subprogram instantiation names: the one

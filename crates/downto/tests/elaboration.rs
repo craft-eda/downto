@@ -3914,6 +3914,52 @@ fn static_instance_chains_take_linear_work_on_a_small_stack() {
     }
 }
 
+/// Interface packages inside the package they name (LRM 4.9, 6.5.5) are not
+/// followed: a chain of generic packages, each with one that names itself
+/// and one that names the package before, takes work linear in the packages
+/// on a stack of 2 MiB, where the last is the generic of a design entity.
+/// The errors of the text are the only ones.
+#[test]
+fn interface_packages_inside_the_package_they_name_take_linear_work() {
+    let run = |n: usize| {
+        let mut src = String::from(
+            "package n is\n  package h0 is\n    generic (k : integer);\n    constant c : integer := k;\n  end package;\n",
+        );
+        for i in 1..=n {
+            src.push_str(&format!(
+                "  package h{i} is\n    generic (package a is new h{i} generic map (<>); package b is new h{} generic map (<>));\n    constant c : integer := a.c + b.c;\n  end package;\n",
+                i - 1
+            ));
+        }
+        src.push_str(&format!(
+            "end package;\nentity sub is\n  generic (package r is new work.n.h{n} generic map (<>));\nend entity;\narchitecture a of sub is\n  constant c : integer := r.c;\nbegin end architecture;\nentity top is end entity;\narchitecture a of top is\n  package l is new work.n.h{n} generic map (a => l, b => l);\nbegin\n  s : entity work.sub generic map (r => l);\nend architecture;\n"
+        ));
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let s = counting(&[("t.vhd", "work", &src)]);
+                let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+                let found = diagnostics(&report);
+                let around = found.iter().filter(|d| d.contains("DT0218")).count();
+                // Those of `l`: named in its own generic map, twice.
+                assert_eq!((around, found.len()), (n, n + 2), "{found:?}");
+                let steps: usize = s.take_steps().values().sum();
+                steps + s.take_executions().values().sum::<usize>()
+            })
+            .expect("thread")
+            .join()
+            .expect("an end on a small stack")
+    };
+    let work = if cfg!(debug_assertions) {
+        [25, 50, 100]
+    } else {
+        [200, 400, 800]
+    }
+    .map(run);
+    let [a, b, c] = work;
+    assert!(c - b <= 2 * (b - a) + (b - a) / 4, "{work:?}");
+}
+
 /// The failure of an instance at the end of a chain of instances declared in
 /// each other is one error at the declaration that starts the elaboration of
 /// the chain (LRM 14.4.2.9), found in linear work on a stack of 2 MiB.

@@ -1296,6 +1296,36 @@ fn context_chain(db: &dyn Db, project: Project, scope: ScopeId, pos: Pos) -> Vec
     frames
 }
 
+/// Why the simple name `name`, for which a lookup gave `v`, denotes nothing
+/// at its place: the code and message to report. `None` when it denotes
+/// something, or when only a use clause that failed, already reported, might
+/// declare it.
+pub(crate) fn undenoted(
+    db: &dyn Db,
+    name: &Name,
+    v: &super::Visible,
+) -> Option<(&'static str, String)> {
+    if v.conflict {
+        return Some((code::CONFLICT, conflict_message(db, name, &v.conflicting)));
+    }
+    if !v.candidates().is_empty() {
+        return None;
+    }
+    if v.cycle {
+        return Some((
+            crate::index::code::DEPENDENCY_CYCLE,
+            format!("{name} cannot be resolved: what it denotes depends on itself"),
+        ));
+    }
+    if v.later {
+        return Some((
+            code::BEFORE_DECLARATION,
+            format!("{name} is used before its declaration"),
+        ));
+    }
+    (!v.unknown).then(|| (code::UNDECLARED, format!("{name} is not declared")))
+}
+
 /// The message of a conflict between declarations that use clauses make
 /// potentially visible: the first few, by their full names.
 pub(crate) fn conflict_message(db: &dyn Db, name: &Name, defs: &[Def]) -> String {

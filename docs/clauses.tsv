@@ -15,7 +15,7 @@
 4.6	partial	#155 #253	lit/types/diag_resolution_function_wrong_result.vhd reject/resolution-function-misuse/two_dimensional.vhd	impure or uninstantiated resolution functions and too many sources are unchecked
 4.7	partial	#253	lit/bind/scope_package_name_visible_inside.vhd lit/bind/use_generic_mapped_package.vhd	signals in a package local to a process or subprogram are accepted
 4.8	covered	-	lit/bind/scope_package_body_extends_package.vhd lit/bind/rule_diag_deferred_constant_in_nested_package_body.vhd reject/missing-completion/deferred_constant.vhd	-
-4.9	partial	#241 #247 #256	lit/eval/instances.vhd lit/exprs/generic_instances_have_distinct_types.vhd lit/eval/diag_instances.vhd	a missing uninstantiated package goes unreported below library level; some legal maps are rejected
+4.9	partial	#241 #247	lit/eval/instances.vhd lit/exprs/generic_instances_have_distinct_types.vhd lit/eval/diag_instances.vhd lit/bind/rule_diag_missing_uninstantiated_package.vhd	some legal maps are rejected
 4.10	covered	-	lit/bind/rule_completions_conform_lexically.vhd lit/bind/rule_bodies_of_the_same_base_types_do_not_conform.vhd	-
 5.1	covered	-	lit/types/diag_circular_record_of_itself.vhd lit/types/subtype_of_subtype_reports_base.vhd	-
 5.2	covered	-	lit/types/diag_integer_type_with_real_bounds.vhd lit/types/diag_physical_unit_of_another_type.vhd lit/eval/physical.vhd	-
@@ -74,9 +74,9 @@
 8.7	covered	-	lit/elab/external_absolute_paths.vhd lit/elab/diag_external_object.vhd lit/elab/diag_external_region.vhd	-
 9.1	covered	-	lit/tree/expr_shift_not_associative.vhd lit/bind/rule_value_positions_need_values.vhd	-
 9.2	covered	-	lit/eval/diag_division.vhd lit/eval/diag_exponent.vhd lit/eval/matching.vhd lit/exprs/condition_operator.vhd	-
-9.3	partial	#125 #256	lit/eval/aggregates.vhd lit/eval/conversions.vhd lit/eval/access.vhd	see 9.3.3
+9.3	partial	#125	lit/eval/aggregates.vhd lit/eval/conversions.vhd lit/eval/access.vhd	see 9.3.3
 9.3.2	covered	-	lit/exprs/string_literal_as_enum_array.vhd reject/literal-not-in-type/command_string.vhd	-
-9.3.3	partial	#125 #256	lit/eval/diag_aggregate.vhd lit/eval/diag_choices.vhd lit/eval/diag_null_choice.vhd	choice errors in bodies never evaluated and an undeclared name as a choice are unreported
+9.3.3	partial	#125	lit/eval/diag_aggregate.vhd lit/eval/diag_choices.vhd lit/eval/diag_null_choice.vhd lit/types/diag_undeclared_aggregate_choice.vhd	choice errors in bodies never evaluated are unreported
 9.3.4	covered	-	lit/eval/calls.vhd lit/types/concurrent/diag_call_association.vhd	-
 9.3.5	covered	-	lit/exprs/conversion_and_qualified.vhd reject/illegal-conversion/qualified_mismatch.vhd	-
 9.3.6	covered	-	lit/eval/conversions.vhd reject/illegal-conversion/record_to_record.vhd lit/exprs/diag_conversion_operands.vhd lit/exprs/conversion_operands_with_a_type.vhd	-

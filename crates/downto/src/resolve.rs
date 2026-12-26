@@ -31,7 +31,7 @@
 //! typing. Overloadable declarations accumulate as candidate sets: profiles
 //! decide between them in the types stage. Positions become byte ranges only
 //! in [`report`].
-pub use data::instantiated_query;
+pub use data::{instantiated_query, instantiations_query};
 mod bodies;
 mod bound;
 mod cycles;
@@ -50,7 +50,7 @@ mod walk;
 pub(crate) use bodies::spec_region;
 pub use bodies::{PackageBodies, package_bodies_in_query};
 pub(crate) use bound::{default_entity, generate_parameter};
-pub(crate) use cycles::components;
+pub(crate) use cycles::{components, mutual};
 pub use cycles::{
     cycle_peers_query, depends_on_itself, named_packages_query, naming_cycles_query,
     site_depends_on_itself,
@@ -61,7 +61,7 @@ pub use imports::{
     Container, ExportSource, Exports, Import, ImportKind, RegionImports, export_source_query,
     exported_query, exports_query, generic_unit_query, region_imports_query,
 };
-pub(crate) use imports::{imports_before, uninstantiated_unit};
+pub(crate) use imports::{imports_before, undenoted, uninstantiated_unit};
 pub use instances::{holding_cycles_query, instance_cycles_query, instantiated_packages_query};
 pub use report::{
     BindReport, BindUnit, Category, ResolvedUse, UnitReport, cycle_ids, decl_span, dependencies,

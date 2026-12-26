@@ -163,6 +163,7 @@ impl Default for Database {
                 .ingredient::<resolve::decl_kind_query>()
                 .ingredient::<hir::spec_tokens_query>()
                 .ingredient::<resolve::instantiated_query>()
+                .ingredient::<resolve::instantiations_query>()
                 .ingredient::<resolve::subtype_mark_query>()
                 .ingredient::<resolve::named_packages_query>()
                 .ingredient::<resolve::naming_cycles_query>()
