@@ -47,7 +47,7 @@ Decision: the last.
 | The first run of a process whose wait statement comes last | Treated as if the process waited first (RTL 6.1.3.2) | The statements run once at the start, without an edge (LRM 14.7.5.2) | Refused if that run has an effect no item has | 8 |
 | Timeout of a wait statement | Ignored (RTL 8.8.1) | Resumes the process (LRM 10.2) | Refused | 8 |
 | `'Z'` assigned under a clock edge or in a latch | Models three-state logic; a note allows sequential elements on its inputs (RTL 6.3.1) | One item with both, or a cycle too late | Refused in the first version | 9 |
-| Two edges in one cycle, for one target | Excluded: the edges shall be mutually exclusive (RTL 6.1.3.3) | The text decides (LRM 10.5.2.2, 10.8) | Clock branches in the order that gives the same, and refused if none does | 15 |
+| Two edges in one cycle | Excluded: the edges shall be mutually exclusive (RTL 6.1.3.3) | The text decides (LRM 10.5.2.2, 10.8) | Clock branches in an order that gives the same, and refused if a target or variable of the process still differs | 15 |
 | An assignment of a signal to itself | As though absent (RTL 6.2.1.1) | Stores what the signal has, which other drivers can decide (LRM 14.7.3.3) | Kept as a store only where the value is that of the own driver | none |
 | Text between the comments that switch synthesis off and on | Ignored (RTL 7.2) | Part of the source: comments have no influence on execution (LRM 15.9) | Part of the source | 11 |
 | Resolution functions other than `resolved` | Ignored (RTL 8.2.4) | Give the value of the signal (LRM 14.7.3.2) | The signal is refused | none |
@@ -57,8 +57,9 @@ Further shapes of RTL 6 that are refused, each because no item is equal:
 
 - An asynchronous condition on a variable that the same process changes at the edge, so that it acts at whichever event on the clock comes next. The rules of RTL 6.1.3.1 do not exclude it. Reason `unsettled`.
 - A value assigned outside the edge branch from a stored variable together with a signal. RTL 6.1.3.1, example 7, allows statements there. Reason `state_mix`.
-- Separate if statements for two clocks where the later one does not always assign, so that both edges at once give what no order of branches does. RTL 6.1.3.3 supports them on the ground that this does not happen. Reason `clock`. Its example 1 is refused too while the text between the comments counts, as that text gives a third value for both edges.
+- Several clocks where both edges at once give what the items do not: separate if statements for one target of which the later one does not always assign, or a variable that one clock stores and the other reads after it. RTL 6.1.3.3 supports them on the ground that this does not happen. Reason `clock`. Its example 1 is refused too while the text between the comments counts, as that text gives a third value for both edges.
 - A guard with an edge for a signal of kind `register` with several sources (RTL 6.1.3.6 does not limit them), or of kind `bus`, for which RTL 6.3.2 names no form of the guard. The driver is on for one cycle only. Reason `clock`.
+- A guarded assignment with a delay to a signal of kind `register` with one source. Ending the guard removes a value still pending, which the stored form would keep. RTL ignores the delay, and 6.1.3.6 and 6.2.1.4 support the rest. Reason `delay`.
 - A wait statement in a procedure that is called concurrently, which then waits twice (RTL 6.1.3.7, note 1). Reason `wait`.
 
 RTL contradicts itself in four places. The stage follows equality in each:
@@ -107,7 +108,7 @@ These are readings, not rulings of a text. Each is applied as stated until the o
    - (a) Keep the delay on the item, which is exact, and let the consumer drop it knowingly, as RTL would.
    - (b) Drop it with a warning, as RTL 1.3 says of ignored constructs.
    - (c) Refuse.
-   - Recommendation: (a), for one waveform element with a static delay. Anything more is refused, and RTL does not support it either.
+   - Recommendation: (a), for one waveform element with a static delay, and not where a driver that is switched off becomes a stored value. Anything more is refused, and RTL does not support it either.
 4. **Initial values.** A register has one whether or not the source writes it: without one it is the leftmost value of the type, `'U'` for a logic type but `'0'` for BIT.
    - (a) Give the value, and say whether the source wrote it.
    - (b) Give only written ones.
@@ -152,12 +153,12 @@ These are readings, not rulings of a text. Each is applied as stated until the o
     - (a) Leave it to the consumer.
     - (b) Mark each register whose clock an item of the same design drives.
     - Recommendation: (b), as a mark and not as a diagnostic, since the source is right.
-14. **A design that reads whether a signal is active**, by `'TRANSACTION`, `'ACTIVE`, `'QUIET`, `'LAST_ACTIVE` or a guard that depends on it. An item runs less often than its source, so such a reader can see the difference.
+14. **A design that reads whether a signal is active**, in a process or by way of a port map, by `'TRANSACTION`, `'ACTIVE`, `'QUIET`, `'LAST_ACTIVE` or a guard that depends on it. An item does not run in the same cycles as its source, so such a reader can see the difference.
     - (a) Refuse the processes that drive such a signal, wherever in the hierarchy it is read, with a reason of its own.
     - (b) Give the items, and warn at the reader that its results can differ.
     - (c) Let every item run as often as its source, by listing all signals the source waits for.
     - (b) gives up equality for the whole design. (c) puts signals on every item that have no effect on its value. Recommendation: (a). Such attributes are rare outside testbenches, and RTL 8.6.6 does not support them.
-15. **Two clock edges in one cycle** for one target, where no order of the clock branches gives what the source does.
+15. **Two clock edges in one cycle** of one process, where a target or stored variable gets another value in the source than from the items.
     - (a) Refuse.
     - (b) Lower, and note on the item that it assumes the edges to exclude each other, as RTL 6.1.3.3 requires of the source.
-    - Recommendation: (a), so that no item is equal only under an assumption. The source is easily written with `elsif`.
+    - Recommendation: (a), so that no item is equal only under an assumption. One target is easily written with `elsif`, and a variable handed from one clock to another can be a signal.
