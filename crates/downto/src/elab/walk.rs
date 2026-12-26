@@ -284,7 +284,7 @@ impl<'a> Walk<'a> {
                 .binds
                 .iter()
                 .filter(|(r, ..)| r.is_empty())
-                .map(|(_, a, e, b)| ((*a, *e), b.clone()))
+                .map(|(_, k, b)| (k.clone(), b.clone()))
                 .collect();
             env.ext = Some(Rc::new(map));
         }

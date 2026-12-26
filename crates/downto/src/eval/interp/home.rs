@@ -4,7 +4,8 @@
 //! at the instantiation (LRM 1076-2008 4.9, 6.5.6.2).
 use super::*;
 use crate::eval::ArenaValues;
-use crate::eval::home::Home;
+use crate::eval::env::{HomeName, Lent};
+use crate::eval::home::{Home, HomeCall};
 
 impl<'a> Ev<'a> {
     /// The call of `key` at `e` when it runs in the home of a package
@@ -16,7 +17,12 @@ impl<'a> Ev<'a> {
         key: &DeclKey,
         actuals: &[Actual],
     ) -> R<Option<Option<Value>>> {
-        let Some((mut home, mut k)) = self.homed_call(key) else {
+        let Some(HomeCall {
+            mut home,
+            mut up,
+            key: mut k,
+        }) = self.homed_call(key)
+        else {
             return Ok(None);
         };
         if self.run.host >= HOST {
@@ -36,8 +42,10 @@ impl<'a> Ev<'a> {
                 break ev;
             };
             self.homes.push((home, ev));
-            (home, k) = next;
+            up += next.up;
+            (home, k) = (next.home, next.key);
         };
+        self.lend_names(&mut ev, &home, up);
         let top = self.run.site.is_none();
         if top {
             self.run.site = Some(Site {
@@ -69,33 +77,69 @@ impl<'a> Ev<'a> {
         let values: Arc<ArenaValues> = crate::eval::arena_values(self.db, self.project, home.arena);
         let mut ev = Box::new(Ev::reading(self.db, self.project, home.arena, values));
         let lib = self.env.as_ref().and_then(|env| env.lib_values());
-        ev.replace_env(Some(Rc::new(home.env(lib))));
+        let env = home.env(lib);
+        let copied = env.decls.len() + env.aliases.len() + env.packages.len();
+        self.db
+            .note_steps("elab home evaluator", 1 + copied + ev.conditional.len());
+        ev.replace_env(Some(Rc::new(env)));
         ev
     }
 
+    /// Have the external names met in `ev`, the evaluator of `home`, `up`
+    /// instances above the one being elaborated, read what elaboration bound
+    /// them to for the call under way here.
+    fn lend_names(&self, ev: &mut Ev<'a>, home: &Arc<Home>, up: u32) {
+        let (env, above) = match &self.lent {
+            Some(l) => (l.env.clone(), l.up),
+            None => (self.env.clone(), 0),
+        };
+        ev.place = self.place;
+        ev.lent = Some(Lent {
+            env,
+            home: home.clone(),
+            up: above + up,
+        });
+    }
+
+    /// Evaluate `f` where the external name `n`, met in a home, is written.
+    pub(crate) fn at_home<T>(&mut self, n: &HomeName, f: impl FnOnce(&mut Self) -> T) -> T {
+        let mut ev = self.home_evaluator(&n.home);
+        self.lend_names(&mut ev, &n.home, n.key.up);
+        ev.inst.cur = (n.key.within.as_ref())
+            .and_then(|c| ev.scope_id(c))
+            .unwrap_or(0);
+        let r = f(&mut ev);
+        ev.inst.cur = 0;
+        ev.issues.clear();
+        ev.home_names.clear();
+        self.homes.push((n.home.clone(), ev));
+        r
+    }
+
     /// Run `f` in the evaluator `ev` of a home as part of the call under way
-    /// here: with its limits, its files and the objects its allocators
-    /// created, and with its failures reported here. Protected objects stay:
-    /// their methods run where they were created.
+    /// here: with its limits, its files, the objects its allocators created
+    /// and its protected objects, and with its failures reported here. No
+    /// name there denotes an object whose type is declared in a subprogram
+    /// called here, so its state, which reads the frame of that call, is not
+    /// used.
     fn lend<T>(&mut self, ev: &mut Ev<'a>, f: impl FnOnce(&mut Ev<'a>) -> R<T>) -> R<T> {
         fn exchange(a: &mut Run, b: &mut Run) {
             std::mem::swap(&mut a.site, &mut b.site);
             std::mem::swap(&mut a.steps, &mut b.steps);
             std::mem::swap(&mut a.elements, &mut b.elements);
             std::mem::swap(&mut a.store, &mut b.store);
+            std::mem::swap(&mut a.objects, &mut b.objects);
+            std::mem::swap(&mut a.free_objects, &mut b.free_objects);
             std::mem::swap(&mut a.host, &mut b.host);
         }
         exchange(&mut self.run, &mut ev.run);
         ev.run.host += 1;
-        ev.run.objects.clear();
-        ev.run.objects.resize_with(self.run.objects.len(), || None);
-        ev.run.free_objects.clear();
         ev.inst.cur = 0;
         let r = f(ev);
         ev.run.host -= 1;
         ev.run.frames.clear();
         exchange(&mut self.run, &mut ev.run);
-        ev.externals.clear();
+        self.home_names.append(&mut ev.home_names);
         ev.early = None;
         for i in std::mem::take(&mut ev.issues) {
             // One without a place in the call is at an expression of the
@@ -148,11 +192,6 @@ impl<'a> Ev<'a> {
             ev.inst.cur = 0;
             Ok((body, link, ir, formals?))
         })?;
-        // A protected object is of the evaluator that created it.
-        let known = |v: Value| match v {
-            Value::Protected(_) => Err(Stop::NotStatic(Why::Protected)),
-            v => Ok(v),
-        };
         let mut given: Given = Vec::with_capacity(ir.params.len());
         let mut outs: Vec<(u32, Place, ExprId)> = Vec::new();
         let mut shared: Vec<Place> = Vec::new();
@@ -165,7 +204,7 @@ impl<'a> Ev<'a> {
                     {
                         shared.push(place);
                     }
-                    Some((known(self.expr_in(x, Some(sub))?)?, x))
+                    Some((self.expr_in(x, Some(sub))?, x))
                 }
                 Actual::Place(x) => {
                     let place = self.place(x)?;
@@ -175,7 +214,7 @@ impl<'a> Ev<'a> {
                         self.read_known(&place)?
                     };
                     outs.push((i as u32, place, x));
-                    Some((known(v)?, x))
+                    Some((v, x))
                 }
                 Actual::Default => None,
             });

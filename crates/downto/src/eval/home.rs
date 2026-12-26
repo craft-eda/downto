@@ -17,45 +17,67 @@ use super::subtype::Sub;
 use crate::base::FastMap;
 use crate::db::Db;
 use crate::hir::DeclKind;
-use crate::index::UnitKind;
-use crate::resolve::{Arena, Container, DeclKey, Instance, RegionSeg};
+use crate::resolve::{Arena, Container, DeclKey, Instance};
 use crate::ty::{Overload, Ty, decl_kind};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-/// What elaboration gave the declarations visible at a place of a block.
-#[derive(Debug)]
+/// The place of a block a package instance is declared at.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Home {
-    hash: u64,
     /// The arena of the place.
     pub(super) arena: Arena,
+    /// What elaboration gave the declarations of the block and of those
+    /// around it; none when it gave them nothing.
+    pub(super) around: Option<Arc<Layer>>,
+}
+
+/// What elaboration gave the declarations of one block, inside those of the
+/// blocks around it, which every block in them shares.
+#[derive(Debug)]
+pub(crate) struct Layer {
+    hash: u64,
     decls: FastMap<DeclKey, DeclVal>,
     aliases: FastMap<DeclKey, Sub>,
     packages: FastMap<Container, PackageActual>,
+    parent: Option<Arc<Layer>>,
+    /// Whether a package bound here or around has a home.
+    homes: bool,
 }
 
-/// The home of the packages declared at one place, as last captured: the
-/// environment and the number of declarations evaluated then, and the
-/// region of the place.
-pub(super) type Captured = (Weak<Env>, usize, Arc<[RegionSeg]>, Arc<Home>);
-
 /// The home of a package instance, and its name there.
-pub(super) type AtHome = (Arc<Home>, Container);
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct AtHome {
+    pub home: Arc<Home>,
+    pub name: Container,
+    /// How many instances of design entities above the one being evaluated
+    /// the home is in: how a name of the design hierarchy written there
+    /// finds the block (LRM 8.7). Counted when the project has such names.
+    pub up: u32,
+}
 
-impl PartialEq for Home {
+/// What a call runs in a home, and that home.
+#[derive(Debug, Clone)]
+pub(super) struct HomeCall {
+    pub home: Arc<Home>,
+    pub up: u32,
+    pub key: DeclKey,
+}
+
+impl PartialEq for Layer {
     fn eq(&self, o: &Self) -> bool {
         std::ptr::eq(self, o)
             || self.hash == o.hash
-                && self.arena == o.arena
                 && self.decls == o.decls
                 && self.aliases == o.aliases
                 && self.packages == o.packages
+                && self.parent == o.parent
     }
 }
 
-impl Eq for Home {}
+impl Eq for Layer {}
 
-impl std::hash::Hash for Home {
+impl std::hash::Hash for Layer {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         state.write_u64(self.hash);
     }
@@ -71,70 +93,119 @@ fn hash_map<K: std::hash::Hash, V: std::hash::Hash>(m: &FastMap<K, V>) -> u64 {
     })
 }
 
-/// What a call runs in a home, and that home, if it needs one.
-pub(super) type Homed = Option<(Arc<Home>, DeclKey)>;
-
-impl Home {
-    /// The declarations of `env`, and `own` of the block evaluated since,
-    /// visible where `at` is declared.
-    fn new(db: &dyn Db, env: Option<&Env>, own: Vec<(DeclKey, DeclVal)>, at: &DeclKey) -> Self {
-        let entity = unit_kind(db, at.arena) == Some(UnitKind::Entity);
-        let visible = |k: &DeclKey| {
-            if k.arena == at.arena {
-                at.region.starts_with(&k.region)
-            } else {
-                // An entity declaration sees nothing of its architecture.
-                !entity || unit_kind(db, k.arena) != Some(UnitKind::Architecture)
-            }
-        };
-        let mut out = Self {
-            hash: 0,
-            arena: at.arena,
-            decls: FastMap::default(),
-            aliases: FastMap::default(),
-            packages: FastMap::default(),
-        };
-        out.decls
-            .extend(own.into_iter().filter(|(k, _)| visible(k)));
-        let mut next = env;
-        while let Some(env) = next {
-            // The innermost block comes first.
-            for (k, v) in env.decls.iter().filter(|(k, _)| visible(k)) {
-                out.decls.entry(k.clone()).or_insert_with(|| v.clone());
-            }
-            for (k, v) in env.aliases.iter().filter(|(k, _)| visible(k)) {
-                out.aliases.entry(k.clone()).or_insert_with(|| v.clone());
-            }
-            for (c, p) in &env.packages {
-                if declared(c).is_none_or(visible) {
-                    out.packages.entry(c.clone()).or_insert_with(|| p.clone());
-                }
-            }
-            next = env.parent.as_deref();
+impl Layer {
+    fn new(env: &Env, parent: Option<Arc<Layer>>) -> Self {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        hash_map(&env.decls).hash(&mut h);
+        hash_map(&env.aliases).hash(&mut h);
+        hash_map(&env.packages).hash(&mut h);
+        parent.hash(&mut h);
+        Self {
+            hash: h.finish(),
+            decls: env.decls.clone(),
+            aliases: env.aliases.clone(),
+            packages: env.packages.clone(),
+            homes: env.homes || parent.as_ref().is_some_and(|p| p.homes),
+            parent,
         }
-        out.hash = hash_map(&out.decls)
-            .wrapping_add(hash_map(&out.aliases).rotate_left(1))
-            .wrapping_add(hash_map(&out.packages).rotate_left(2));
+    }
+
+    /// The layer of the block of `env`, made once for each environment.
+    fn of(db: &dyn Db, env: &Rc<Env>) -> Option<Arc<Layer>> {
+        let mut todo = Vec::new();
+        let mut next = Some(env);
+        let mut out = None;
+        while let Some(e) = next {
+            if let Some(known) = e.layer.get(e) {
+                out = known;
+                break;
+            }
+            todo.push(e);
+            if e.parent.is_none() {
+                out = e.around.clone();
+            }
+            next = e.parent.as_ref();
+        }
+        for e in todo.into_iter().rev() {
+            let n = e.decls.len() + e.aliases.len() + e.packages.len();
+            if n > 0 {
+                db.note_steps("elab package home", n);
+                out = Some(Arc::new(Layer::new(e, out)));
+            }
+            e.layer.set(e, out.clone());
+        }
         out
     }
 
-    /// The environment of code that runs there.
-    pub(super) fn env(&self, lib: Option<super::env::LibMap>) -> Env {
-        let mut env = Env {
-            decls: self.decls.clone(),
-            aliases: self.aliases.clone(),
-            lib,
-            ..Env::default()
-        };
-        for (c, p) in &self.packages {
-            env.bind_placed(c.clone(), p.clone());
-        }
-        env
+    fn find<'l, T>(&'l self, read: impl Fn(&'l Layer) -> Option<T>) -> Option<T> {
+        std::iter::successors(Some(self), |l| l.parent.as_deref()).find_map(read)
+    }
+
+    pub(super) fn decl(&self, k: &DeclKey) -> Option<&DeclVal> {
+        self.find(|l| l.decls.get(k))
+    }
+
+    pub(super) fn alias(&self, k: &DeclKey) -> Option<&Sub> {
+        self.find(|l| l.aliases.get(k))
+    }
+
+    pub(super) fn package(&self, c: &Container) -> Option<&PackageActual> {
+        self.find(|l| l.packages.get(c))
+    }
+
+    pub(super) fn has_packages(&self) -> bool {
+        self.find(|l| (!l.packages.is_empty()).then_some(()))
+            .is_some()
+    }
+
+    pub(super) fn has_homes(&self) -> bool {
+        self.homes
     }
 }
 
-fn unit_kind(db: &dyn Db, arena: Arena) -> Option<UnitKind> {
-    crate::resolve::unit_id(db, arena.unit()).map(|i| i.kind)
+/// The layer made of an environment, with that environment: another one the
+/// layer came to by a copy or a move has none. An environment does not
+/// change in place while this refers to it.
+#[derive(Default)]
+pub(crate) struct Layered(std::cell::RefCell<Option<Made>>);
+
+type Made = (Weak<Env>, Option<Arc<Layer>>);
+
+impl Layered {
+    fn get(&self, env: &Rc<Env>) -> Option<Option<Arc<Layer>>> {
+        match &*self.0.borrow() {
+            Some((e, l)) if std::ptr::eq(e.as_ptr(), Rc::as_ptr(env)) => Some(l.clone()),
+            _ => None,
+        }
+    }
+
+    fn set(&self, env: &Rc<Env>, l: Option<Arc<Layer>>) {
+        *self.0.borrow_mut() = Some((Rc::downgrade(env), l));
+    }
+}
+
+impl Clone for Layered {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for Layered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Layered")
+    }
+}
+
+impl Home {
+    /// The environment of code that runs there.
+    pub(super) fn env(&self, lib: Option<super::env::LibMap>) -> Env {
+        Env {
+            around: self.around.clone(),
+            lib,
+            ..Env::default()
+        }
+    }
 }
 
 /// The declaration of `c`, or of the outermost instance it is seen through.
@@ -163,6 +234,17 @@ pub(super) fn block_operation(db: &dyn Db, o: &Overload) -> bool {
     }
 }
 
+impl AtHome {
+    /// The call there of `k` of the uninstantiated package.
+    fn call(self, k: &DeclKey, depth: u32) -> HomeCall {
+        HomeCall {
+            key: inside(k, &self.name, depth),
+            home: self.home,
+            up: self.up,
+        }
+    }
+}
+
 impl Ev<'_> {
     /// The home of the package instance `c`, as the block being evaluated
     /// names it: this block. None for one that belongs to a library.
@@ -171,32 +253,21 @@ impl Ev<'_> {
         if library_arena(self.db, at.arena) {
             return None;
         }
-        let env = self.env.clone();
-        let own = self.evaluated();
-        // The packages one place passes are passed with one home.
-        let known = self.journal.len();
-        if let Some((e, n, region, h)) = &self.captured
-            && *n == known
-            && h.arena == at.arena
-            && *region == at.region
-            && env
-                .as_ref()
-                .is_some_and(|x| std::ptr::eq(Rc::as_ptr(x), e.as_ptr()))
-        {
-            return Some((h.clone(), c.clone()));
-        }
-        let home = Arc::new(Home::new(self.db, env.as_deref(), own, at));
-        self.db
-            .note_steps("elab package home", home.decls.len() + home.packages.len());
-        // Not kept alive here: a block extends its environment in place.
-        self.captured = env.map(|e| (Rc::downgrade(&e), known, at.region.clone(), home.clone()));
-        Some((home, c.clone()))
+        let around = self.env.as_ref().and_then(|e| Layer::of(self.db, e));
+        Some(AtHome {
+            home: Arc::new(Home {
+                arena: at.arena,
+                around,
+            }),
+            name: c.clone(),
+            up: 0,
+        })
     }
 
     /// The home a call of `key` runs in, and what it calls there, when the
     /// subprogram belongs to a package instance passed to this block and
     /// needs the block that declares the instance.
-    pub(super) fn homed_call(&mut self, key: &DeclKey) -> Option<(Arc<Home>, DeclKey)> {
+    pub(super) fn homed_call(&mut self, key: &DeclKey) -> Option<HomeCall> {
         if !self.homes_bound {
             return None;
         }
@@ -209,12 +280,12 @@ impl Ev<'_> {
         found
     }
 
-    fn find_homed(&mut self, key: &DeclKey) -> Option<(Arc<Home>, DeclKey)> {
+    fn find_homed(&mut self, key: &DeclKey) -> Option<HomeCall> {
         let (s, k) = self.scoped(key)?;
         let sc = self.inst.get(s)?;
         let depth = sc.shape()?.inst.depth;
-        if let Some((h, name)) = self.closed_home(s) {
-            return Some((h, inside(&k, &name, depth)));
+        if let Some(h) = self.closed_home(s) {
+            return Some(h.call(&k, depth));
         }
         if !matches!(
             decl_kind(self.db, &k),
@@ -224,9 +295,9 @@ impl Ev<'_> {
         }
         let (_, o) = sc.info.subprograms.iter().find(|(f, _)| *f == k)?;
         if block_operation(self.db, o)
-            && let Some((h, name)) = sc.elab.as_ref().and_then(|p| p.home.clone())
+            && let Some(h) = sc.elab.as_ref().and_then(|p| p.home.clone())
         {
-            return Some((h, inside(&k, &name, depth)));
+            return Some(h.call(&k, depth));
         }
         // One named where this instance is declared, which may belong to
         // such a package in turn.
@@ -259,7 +330,10 @@ impl Ev<'_> {
         };
         let j = k.instance.as_ref()?;
         let outer = self.scope_id(&j.container)?;
-        let (h, name) = self.closed_home(outer)?;
-        Some((h, Container::Decl(inside(k, &name, j.depth))))
+        let h = self.closed_home(outer)?;
+        Some(AtHome {
+            name: Container::Decl(inside(k, &h.name, j.depth)),
+            ..h
+        })
     }
 }

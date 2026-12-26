@@ -1017,7 +1017,7 @@ pub(crate) struct Scopes {
     pub(super) called: FastMap<Arena, Vec<(Container, Arc<super::packages::ElabPackage>)>>,
     /// The home each call under an instance runs in, if it needs one, with
     /// what it calls there.
-    pub(super) homed: FastMap<(u32, DeclKey), super::home::Homed>,
+    pub(super) homed: FastMap<(u32, DeclKey), Option<super::home::HomeCall>>,
 }
 
 impl Scopes {

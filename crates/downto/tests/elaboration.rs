@@ -3636,6 +3636,77 @@ fn package_instance_work_is_linear() {
     assert!(c - b <= 2 * (b - a) + 100, "{a} {b} {c}");
 }
 
+/// `n` instances of a design entity that calls `lf` of the block around it
+/// through a package instance, among `n` declarations of the architecture:
+/// each in a block with a package instance of its own, or all with one.
+fn passed_among_declarations(n: usize, own: bool) -> String {
+    let mut src = String::from(
+        "package h is
+  generic (function fn (x : natural) return natural);
+  function g (x : natural) return natural;
+end package;
+package body h is
+  function g (x : natural) return natural is begin return fn(x); end function;
+end package body;
+entity leaf is
+  generic (package p is new work.h generic map (<>); n : natural);
+end entity;
+architecture a of leaf is
+  constant c : natural := p.g(n);
+begin
+end architecture;
+entity top is
+  generic (q : natural := 3);
+end entity;
+architecture a of top is
+",
+    );
+    for i in 0..n {
+        src.push_str(&format!("  constant z{i} : natural := q + {i};\n"));
+    }
+    let package = |reads: &str| {
+        format!(
+            "  function lf (x : natural) return natural is begin return x + {reads}; end function;\n  package l is new work.h generic map (fn => lf);\n"
+        )
+    };
+    let (outer, inner) = match own {
+        true => (String::new(), package("z1 + i")),
+        false => (package("z1"), String::new()),
+    };
+    src.push_str(&format!(
+        "{outer}begin\n  r : for i in 0 to {} generate\n{inner}  begin\n    u : entity work.leaf generic map (p => l, n => i);\n  end generate;\nend architecture;\n",
+        n - 1
+    ));
+    src
+}
+
+/// A package instance passed to a design entity shares the declarations of
+/// the blocks around it: the work of passing one, and of calling through
+/// it, does not grow with their number.
+#[test]
+fn passed_package_instances_share_the_declarations_around_them() {
+    for own in [true, false] {
+        let run = |n: usize| {
+            let src = passed_among_declarations(n, own);
+            let s = counting(&[("t.vhd", "work", &src)]);
+            let report = s.elab(&ElabRequest::new("work", "top")).expect("root");
+            let found = diagnostics(&report);
+            assert!(found.is_empty(), "{found:?}");
+            // q + 1 + i, and i again for the block that declares it.
+            let last = 4 + (n - 1) * if own { 2 } else { 1 };
+            let last = format!("constant c : natural = {last}\n");
+            assert!(downto::dump::elab(&report).contains(&last), "{last}");
+            let steps = s.take_steps();
+            ["elab package home", "elab home evaluator"]
+                .map(|k| steps.get(k).copied().unwrap_or(0))
+                .iter()
+                .sum::<usize>()
+        };
+        let (a, b, c) = (run(50), run(100), run(200));
+        assert!(c - b <= 2 * (b - a) + 50, "{own}: {a} {b} {c}");
+    }
+}
+
 /// `n` library instances of a generic package, each reading what `reads`
 /// gives of those before it, by its number, and a design entity that reads
 /// the last.

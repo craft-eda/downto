@@ -26,7 +26,7 @@ use super::instance::{
 use super::{ArenaValues, Const, DeclVal, Loc, Stop, Why};
 use crate::base::FastMap;
 use crate::db::{Db, Project};
-use crate::hir::{Actual as HirActual, DeclData, DeclId, DeclKind, ExprId};
+use crate::hir::{self, Actual as HirActual, DeclData, DeclId, DeclKind, ExprId};
 use crate::index::UnitKind;
 use crate::resolve::{Arena, Container, DeclKey, Instance};
 use crate::ty::{self, Shape, association, generic_map};
@@ -151,7 +151,7 @@ impl ElabPackage {
     }
 
     fn set_home(&mut self, home: Option<AtHome>) {
-        if let Some((h, _)) = &home {
+        if let Some(h) = &home {
             use std::hash::{Hash, Hasher};
             let mut s = std::hash::DefaultHasher::new();
             (self.hash, h).hash(&mut s);
@@ -292,6 +292,34 @@ fn place(p: &Arc<ElabPackage>, site: &Container, out: &mut Vec<(Container, Arc<E
     out.insert(at, (site.clone(), Arc::new(placed)));
 }
 
+/// `p` as an instance of a design entity has it that the block of `p`
+/// passed it to: each home is one instance further up.
+fn below(p: &Arc<ElabPackage>) -> Arc<ElabPackage> {
+    let parts: Vec<_> = (p.parts.iter())
+        .map(|(k, part)| (k.clone(), below(part)))
+        .collect();
+    if p.home.is_none()
+        && parts
+            .iter()
+            .zip(&p.parts)
+            .all(|(a, b)| Arc::ptr_eq(&a.1, &b.1))
+    {
+        return p.clone();
+    }
+    let mut out = ElabPackage::of(
+        p.info.clone(),
+        p.spec.clone(),
+        p.body.clone(),
+        parts,
+        p.opaque,
+    );
+    out.carried = p.carried;
+    out.named = p.named;
+    out.origin = p.origin.clone();
+    out.set_home(p.home.clone().map(|h| AtHome { up: h.up + 1, ..h }));
+    Arc::new(out)
+}
+
 /// The declaration `k` of an uninstantiated package seen through `inst`.
 fn through(k: &DeclKey, inst: &Arc<Instance>) -> Container {
     Container::Decl(DeclKey {
@@ -353,8 +381,14 @@ pub(super) fn generic_unit(db: &dyn Db, project: Project, u: crate::index::UnitS
 /// around it: the instance that declares it, unless that is `outer`, passed
 /// with it, and the one its uninstantiated package is seen through. That of
 /// a library package reads only its generics (LRM 12.3), so the first
-/// matters to the subprograms among their actuals alone.
-fn closed_code(db: &dyn Db, info: &InstanceInfo, outer: Option<&Container>) -> bool {
+/// matters to the subprograms among their actuals alone, but for a relative
+/// pathname, which starts at the instance (LRM 8.7).
+fn closed_code(
+    db: &dyn Db,
+    project: Project,
+    info: &InstanceInfo,
+    outer: Option<&Container>,
+) -> bool {
     let local = |c: &Option<Container>| {
         c.as_ref()
             .is_some_and(|c| Some(c) != outer && !library_level(db, c))
@@ -364,14 +398,51 @@ fn closed_code(db: &dyn Db, info: &InstanceInfo, outer: Option<&Container>) -> b
         || info
             .shape
             .as_ref()
-            .is_some_and(|s| !library_arena(db, s.spec))
+            .is_some_and(|s| !library_arena(db, s.spec) || relative_names(db, project, s))
+}
+
+/// Whether the package or package body of `s`, a library package, has an
+/// external name with a relative pathname.
+fn relative_names(db: &dyn Db, project: Project, s: &Shape) -> bool {
+    use crate::hir::{BodyId, Expr, ExternalPath, PathKind};
+    *super::project_externals_query(db, project)
+        && [Some(s.spec), s.body].into_iter().flatten().any(|a| {
+            let (Arena::Unit(u) | Arena::Body(BodyId::Concurrent(u))) = a else {
+                return false;
+            };
+            let relative = |e: &Expr| {
+                matches!(
+                    e,
+                    Expr::External {
+                        path: ExternalPath {
+                            kind: PathKind::Relative(_),
+                            ..
+                        },
+                        ..
+                    }
+                )
+            };
+            super::unit_arenas(db, u).into_iter().any(|a| {
+                super::arena_externals(db, a)
+                    && match a {
+                        Arena::Unit(u) => hir::decl_exprs(db, u).exprs.iter().any(relative),
+                        Arena::Body(b) => hir::body(db, b).exprs.iter().any(relative),
+                    }
+            })
+        })
 }
 
 /// Whether a call of a subprogram of that instance needs the block that
 /// declares it, for its own code or for a subprogram associated with one of
 /// its generics.
-fn reads_block(db: &dyn Db, info: &InstanceInfo, outer: Option<&Container>) -> bool {
-    closed_code(db, info, outer) || info.subprograms.iter().any(|(_, o)| block_operation(db, o))
+fn reads_block(
+    db: &dyn Db,
+    project: Project,
+    info: &InstanceInfo,
+    outer: Option<&Container>,
+) -> bool {
+    closed_code(db, project, info, outer)
+        || info.subprograms.iter().any(|(_, o)| block_operation(db, o))
 }
 
 /// Whether elaboration may give a value static evaluation left out.
@@ -401,7 +472,7 @@ impl Env {
             }
             match env.parent.as_deref() {
                 Some(p) => env = p,
-                None => return false,
+                None => return env.around.as_ref().is_some_and(|l| l.has_packages()),
             }
         }
     }
@@ -413,7 +484,10 @@ impl Env {
             if let Some(p) = env.packages.get(c) {
                 return Some(p);
             }
-            env = env.parent.as_deref()?;
+            match env.parent.as_deref() {
+                Some(p) => env = p,
+                None => return env.around.as_ref()?.package(c),
+            }
         }
     }
 
@@ -427,21 +501,29 @@ impl Env {
                 let mut out = Vec::new();
                 place(p, &site, &mut out);
                 for (c, p) in out {
-                    self.bind_placed(c, PackageActual::Elaborated(p));
+                    self.homes |= p.home.is_some();
+                    self.packages.insert(c, PackageActual::Elaborated(p));
                 }
             }
         }
     }
 
-    /// Bind the package `site` to `p`, named so already, alone.
-    pub(super) fn bind_placed(&mut self, site: Container, p: PackageActual) {
-        self.homes |= matches!(&p, PackageActual::Elaborated(p) if p.home.is_some());
-        self.packages.insert(site, p);
+    /// [`Self::bind_package`] in the outermost block of an instance of a
+    /// design entity, passed by the instance above it.
+    pub(crate) fn bind_passed(&mut self, site: Container, actual: &PackageActual) {
+        match actual {
+            PackageActual::Elaborated(p) | PackageActual::Block(_, p) => {
+                self.bind_package(site, &PackageActual::Elaborated(below(p)));
+            }
+            PackageActual::Named(_) => self.bind_package(site, actual),
+        }
     }
 
     /// Whether a package with a home is bound here or in an enclosing block.
     pub(super) fn has_homes(&self) -> bool {
-        self.homes || self.parent.as_ref().is_some_and(|p| p.has_homes())
+        self.homes
+            || self.parent.as_ref().is_some_and(|p| p.has_homes())
+            || self.around.as_ref().is_some_and(|l| l.has_homes())
     }
 }
 
@@ -709,20 +791,21 @@ impl Ev<'_> {
         // Declared in one passed by name, it is known by its name there too.
         if let Some(h) = self.named_home(c) {
             out.named = true;
-            out.set_home(Some((h, origin.clone())));
+            out.set_home(Some(AtHome {
+                name: origin.clone(),
+                ..h
+            }));
         }
         out.origin = Some(origin);
         Some(Arc::new(out))
     }
 
     /// The home of the [`PackageActual::Block`] that `c` is declared in.
-    fn named_home(&self, c: &Container) -> Option<Arc<super::home::Home>> {
+    fn named_home(&self, c: &Container) -> Option<AtHome> {
         let Container::Decl(k) = c else { return None };
         let outer = &k.instance.as_ref()?.container;
         match self.env.as_ref()?.package(outer) {
-            Some(PackageActual::Elaborated(p)) if p.named => {
-                p.home.as_ref().map(|(h, _)| h.clone())
-            }
+            Some(PackageActual::Elaborated(p)) if p.named => p.home.clone(),
             Some(_) => None,
             None => self.named_home(outer),
         }
@@ -756,7 +839,7 @@ impl Ev<'_> {
         }
         let info = instance_info(db, project, c.clone());
         let shape = info.shape.clone()?;
-        let needs = reads_block(db, &info, None)
+        let needs = reads_block(db, project, &info, None)
             || info.packages.iter().any(|(_, a)| {
                 !matches!(self.passed_package(a), None | Some(PackageActual::Named(_)))
             });
@@ -855,7 +938,7 @@ impl Ev<'_> {
     /// `p` as it is passed out of this block, with the packages it uses;
     /// `outer` is the instance it is passed with, if any.
     fn carry(&mut self, p: &Arc<ElabPackage>, outer: Option<&Container>) -> Arc<ElabPackage> {
-        let db = self.db;
+        let (db, project) = (self.db, self.project);
         let mut info = (*p.info).clone();
         let site = info.shape.as_ref().map(|s| s.inst.container.clone());
         let mut parts: Vec<_> = p
@@ -877,11 +960,11 @@ impl Ev<'_> {
             }
         }
         info.packages.retain(|(f, _)| !unknown.contains(f));
-        let opaque = closed_code(db, &info, outer);
+        let opaque = closed_code(db, project, &info, outer);
         // One passed on has the home it was passed to this block with.
         let home = match (&p.home, &site) {
             (Some(h), _) => Some(h.clone()),
-            (None, Some(site)) if reads_block(db, &info, outer) => self.home_of(site),
+            (None, Some(site)) if reads_block(db, project, &info, outer) => self.home_of(site),
             _ => None,
         };
         let mut out = ElabPackage::of(
@@ -1288,7 +1371,7 @@ impl Ev<'_> {
 
     /// The declarations of the block evaluated since they were last bound
     /// in the environment, with their values.
-    pub(super) fn evaluated(&self) -> Vec<(DeclKey, DeclVal)> {
+    fn evaluated(&self) -> Vec<(DeclKey, DeclVal)> {
         let Own::Lazy(slots) = &self.own else {
             return Vec::new();
         };

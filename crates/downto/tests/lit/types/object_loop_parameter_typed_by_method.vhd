@@ -1,7 +1,7 @@
--- A loop parameter has the base type of the discrete range of the loop (LRM
--- 5.3.2.2, 10.10), also where a bound calls a method, selected from an object
--- of the protected type (LRM 5.6.2, 8.3), or a function, and where the call
--- leaves a parameter to its default (LRM 9.3.4).
+-- The parameter of a loop is typed by its range (LRM 5.3.2.2, 10.10), also
+-- where a bound calls a method, selected from an object of the protected type
+-- (LRM 5.6.2, 8.3), or a function, and where the call leaves a parameter to
+-- its default (LRM 9.3.4).
 -- RUN: downto types t.vhd | FileCheck %s
 -- CHECK: loop-parameter work.top(a).process#1.loop.i : std.standard.integer
 -- CHECK: loop-parameter work.top(a).process#1.loop.j : std.standard.integer
