@@ -1192,7 +1192,7 @@ const FAULTS: &[Fault] = &[
     fault("constant w : bit_vector(3 downto 0) := \"0011\"; alias l is w(@); constant z : bit_vector := l;", "2 downto 1", "7 downto 1"),
     fault("alias l : @ is v; constant z : integer := l'length;", "bit_vector", "integer"),
     fault("alias l : @ is x; constant z : integer := l;", "integer", "bit"),
-    fault("alias l : integer range @ is x; constant z : integer := l;", "0 to 3", "0 3"),
+    fault("signal w : integer range 0 to 3; alias l : integer range @ is w; constant z : integer := l;", "0 to 3", "0 3"),
     fault("alias t is @; signal z : t;", "integer", "nosuch"),
     fault("constant z : integer := << constant .top.@ : integer >>;", "k6", "k7"),
     fault("constant z : bit_vector := << constant .top.@ : bit_vector >>;", "k8", "k6"),

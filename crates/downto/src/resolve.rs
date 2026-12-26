@@ -85,6 +85,7 @@ pub use visible::{
     resolve_name_query, subtype_mark_query, text_name_query,
 };
 pub(crate) use visible::{component_of, container_of, name_chain};
+pub(crate) use walk::own_list_issue;
 pub(crate) use walk::predefined_attribute;
 pub use walk::{alias_attribute_specs_query, resolve_body_query, resolve_unit_query};
 
@@ -102,7 +103,8 @@ pub mod code {
     /// other, so the name denotes neither.
     pub const CONFLICT: &str = "DT0207";
     /// A second declaration of a name in one declarative region that is
-    /// not an overload, a completion or a label.
+    /// not an overload, a completion or a label, a literal listed twice in
+    /// one type, or a second body of a protected type.
     pub const DUPLICATE: &str = "DT0208";
     /// A package's use clause names the package itself.
     pub const SELF_IMPORT: &str = "DT0209";
@@ -136,6 +138,9 @@ pub mod code {
     /// An actual of the generic map of a package header reads a generic of
     /// that header that has no value yet, or makes one denote itself.
     pub const GENERIC_BEFORE_VALUE: &str = "DT0224";
+    /// A port or parameter named in a declaration of its own interface
+    /// list.
+    pub const OWN_LIST: &str = "DT0225";
 }
 
 /// The holder of declarations: the item tree of a design unit, or the local
@@ -255,6 +260,15 @@ impl Pos {
     /// Just after the entry with `ordinal`, including it.
     pub fn through(ordinal: u32) -> Pos {
         Pos::at(ordinal, u32::MAX)
+    }
+    /// What the positions of one entry of a region, or of the entries of
+    /// one interface list, share.
+    fn entry(self) -> u64 {
+        self.0 >> 32
+    }
+    /// Whether this is the position of an entry of an interface list.
+    fn in_list(self) -> bool {
+        !matches!(self.0 as u32, 0 | u32::MAX)
     }
 }
 

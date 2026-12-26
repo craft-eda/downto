@@ -550,6 +550,16 @@ impl Engine<'_> {
                     message,
                 });
             }
+            if let Some((code, message)) =
+                crate::resolve::own_list_issue(self.db, k, self.place, &n)
+            {
+                self.out.issues.push(Issue {
+                    related: Vec::new(),
+                    code,
+                    expr: x,
+                    message,
+                });
+            }
         }
         self.res.insert(x, res);
     }

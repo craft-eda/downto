@@ -3069,6 +3069,31 @@ impl<'a> Engine<'a> {
     /// The operand of a type conversion to `t`: typed on its own, then its
     /// type must be closely related to `t` (LRM 9.3.6).
     pub(super) fn conversion(&mut self, x: ExprId, t: &Ty) {
+        // An expression in parentheses is an operand only if it is one
+        // alone. The type of a bit string literal comes from its context
+        // alone (LRM 9.3.2), and an operand has none.
+        let operand = self.unparen(x);
+        let what = match self.expr(operand) {
+            Expr::Literal(Literal::Null) => Some("null"),
+            Expr::Literal(Literal::String(_)) => Some("a string literal"),
+            Expr::Literal(Literal::BitString(_)) => Some("a bit string literal"),
+            Expr::Aggregate(_) => Some("an aggregate"),
+            Expr::Allocator(_) => Some("an allocator"),
+            _ => None,
+        };
+        if let Some(what) = what {
+            self.check(x, &Want::Unknown);
+            self.set_fact(x, Fact::Error);
+            let to = self.ty_name(t);
+            self.issue(
+                code::OPERAND,
+                operand,
+                format!(
+                    "{what} cannot be the operand of a type conversion, here to {to}, as it has no type of its own (LRM 9.3.6); a qualified expression gives it one"
+                ),
+            );
+            return;
+        }
         let s = self.cands(x);
         if s.any {
             self.check(x, &Want::Unknown);

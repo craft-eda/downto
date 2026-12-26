@@ -619,6 +619,9 @@ impl<'a> Ev<'a> {
             return Ok(Some(object));
         };
         let view = self.indication(s)?;
+        if self.env.is_some() {
+            self.elaborated_alias(s, &view, target);
+        }
         Ok(Some(match view {
             Sub::Scalar(_) => view,
             _ => fill(&view, &object),

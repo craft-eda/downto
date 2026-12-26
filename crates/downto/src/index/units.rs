@@ -63,6 +63,9 @@ pub struct UnitStub {
     pub target: Option<Target>,
     /// Context clause items, or the items of a context declaration.
     pub context: Vec<ContextItem>,
+    /// Whether context items precede a context declaration, which has none
+    /// but its own (LRM 13.1).
+    pub preceded: bool,
     pub refs: Vec<Option<UnitRef>>,
     /// The architecture of a configuration's block configuration.
     pub config_arch: Option<Name>,
@@ -139,14 +142,24 @@ pub(crate) fn item_names(item: &SyntaxNode) -> Vec<SyntaxNode> {
         .collect()
 }
 
+fn is_item(n: &SyntaxNode) -> bool {
+    matches!(
+        n.kind(),
+        SyntaxKind::LibraryClause | SyntaxKind::UseClause | SyntaxKind::ContextReference
+    )
+}
+
+/// The byte range of the context items before a library unit, if any.
+pub(crate) fn preceding_items(unit: &LibraryUnit) -> Option<Range<usize>> {
+    let design = unit.syntax().parent()?;
+    let mut items = design.children().filter(is_item);
+    let first = items.next()?.text_range();
+    let end = items.last().map_or(first.end, |n| n.text_range().end);
+    Some(first.start..end)
+}
+
 /// Context items of a design unit, or the items of a context declaration.
 pub(crate) fn context_nodes(unit: &LibraryUnit) -> Vec<SyntaxNode> {
-    let is_item = |n: &SyntaxNode| {
-        matches!(
-            n.kind(),
-            SyntaxKind::LibraryClause | SyntaxKind::UseClause | SyntaxKind::ContextReference
-        )
-    };
     if let LibraryUnit::Context(c) = unit {
         return c.syntax().children().filter(is_item).collect();
     }
@@ -321,6 +334,7 @@ fn stub(map: &AstIdMap, ordinal: u32, unit: &LibraryUnit) -> Option<UnitStub> {
         ordinal,
         target,
         context,
+        preceded: kind == UnitKind::Context && preceding_items(unit).is_some(),
         refs,
         config_arch: config_arch_node(unit).as_ref().and_then(simple_token_name),
         deferred,

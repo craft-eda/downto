@@ -189,6 +189,9 @@ struct Walker<'a> {
     quiet: bool,
     /// The place the name being resolved is looked up from.
     here: Option<Frame>,
+    /// The port or parameter interface list whose declaration is being
+    /// resolved: its kind and the region that holds its entries.
+    interface: Option<(ListKind, RegionId)>,
     out: Resolved,
 }
 
@@ -211,6 +214,7 @@ impl<'a> Walker<'a> {
             duplicated: Default::default(),
             quiet: false,
             here: None,
+            interface: None,
             out: Resolved::default(),
         }
     }
@@ -263,12 +267,28 @@ impl<'a> Walker<'a> {
                 format!("design unit {unit} depends on itself"),
             );
         }
+        if let (Some(list), Res::Def(def)) = (self.interface, &res)
+            && self.in_interface(list, def)
+        {
+            self.issue(code::OWN_LIST, site.clone(), own_list_message(name, list.0));
+        }
         self.out.uses.push(NameUse {
             site,
             name: name.clone(),
             res,
             at: self.here,
         });
+    }
+
+    /// Whether `def` is an interface object of the list `list`.
+    fn in_interface(&self, (list, region): (ListKind, RegionId), def: &Def) -> bool {
+        let Def::Decl(k) = def else { return false };
+        k.arena == self.arena
+            && k.instance.is_none()
+            && self.table.find(k).is_some_and(|d| {
+                own_names_barred(&self.items.tree().decl(d).kind) == Some(list)
+                    && self.table.at[d.0 as usize].0 == region
+            })
     }
 
     fn issue(&mut self, code: &'static str, site: Site, message: String) {
@@ -336,6 +356,9 @@ impl<'a> Walker<'a> {
                 // Homographs among subprograms by resolved profile; other
                 // clashes by kind.
                 let mut profiles: FastMap<Profile, DeclId> = FastMap::default();
+                // The literals of one type definition are distinct (LRM
+                // 5.2.2.1); those of two types overload.
+                let mut literals: FastMap<crate::hir::Src, DeclId> = FastMap::default();
                 let mut plains: Vec<DeclId> = Vec::new();
                 let mut first_overloadable: Option<DeclId> = None;
                 // A sole overloadable declaration of the name has no
@@ -352,6 +375,15 @@ impl<'a> Walker<'a> {
                         .copied()
                         .find(|&e| clashes(&tree.decl(e).kind, kind));
                     let earlier = if overloadable(kind) {
+                        let same_type = (homographs && *kind == DeclKind::EnumLiteral)
+                            .then(|| match literals.entry(tree.decl(later).src) {
+                                std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
+                                std::collections::hash_map::Entry::Vacant(v) => {
+                                    v.insert(later);
+                                    None
+                                }
+                            })
+                            .flatten();
                         let by_profile = homographs
                             .then(|| self.profile(later))
                             .flatten()
@@ -363,7 +395,7 @@ impl<'a> Walker<'a> {
                                 }
                             });
                         first_overloadable.get_or_insert(later);
-                        by_kind.or(by_profile)
+                        by_kind.or(same_type).or(by_profile)
                     } else {
                         plains.push(later);
                         by_kind.or(first_overloadable)
@@ -667,16 +699,32 @@ impl<'a> Walker<'a> {
                     }
                 }
                 DeclKind::Type(TypeKind::Protected) => {
-                    let has_body = bodies.iter().copied().filter(named).any(|b| {
+                    let mut found = bodies.iter().copied().filter(named).filter(|&b| {
                         matches!(tree.decl(b).kind, DeclKind::Type(TypeKind::ProtectedBody))
                     });
-                    if !has_body {
+                    let Some(first) = found.next() else {
                         self.missing(spec_key, format!("protected type {name} has no body"));
+                        continue;
+                    };
+                    // One body for each declaration (LRM 5.6.1).
+                    for later in found {
+                        self.second_body(name, later, first);
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// Report `later`, a body of the protected type `name` whose body is
+    /// `first`.
+    fn second_body(&mut self, name: &Name, later: DeclId, first: DeclId) {
+        self.out.issues.push(Issue {
+            code: code::DUPLICATE,
+            site: Site::Decl(self.key(later)),
+            message: format!("protected type {name} already has a body (LRM 5.6.1)"),
+            related: vec![(Site::Decl(self.key(first)), "first body here".to_owned())],
+        });
     }
 
     /// The key of declaration `d` of `arena`.
@@ -988,7 +1036,9 @@ impl<'a> Walker<'a> {
             let f = self.frame_of(d);
             let data = self.exprs.decl(d).clone();
             let first = self.out.uses.len();
+            self.interface = own_names_barred(&decl.kind).map(|list| (list, f.scope.region));
             self.declaration(d, &decl.kind, decl.region, &data, f);
+            self.interface = None;
             if matches!(decl.kind, DeclKind::Constant { deferred: true })
                 && matches!(data, DeclData::Object { init: None, .. })
             {
@@ -3609,6 +3659,53 @@ pub(super) fn interface_of(
         }
     }
     out
+}
+
+/// The kind of the interface list of an interface object that no declaration
+/// of the list may name: a port or parameter list, and not a generic list
+/// (LRM 6.5.6.1).
+fn own_names_barred(kind: &DeclKind) -> Option<ListKind> {
+    match kind {
+        DeclKind::InterfaceObject {
+            list: list @ (ListKind::Port | ListKind::Parameter),
+            ..
+        } => Some(*list),
+        _ => None,
+    }
+}
+
+/// The code and message for a simple name at `place`, a choice of an array
+/// aggregate that typing resolved to the declaration `k`, if `place` is in a
+/// declaration of the port or parameter list that declares `k`.
+pub(crate) fn own_list_issue(
+    db: &dyn Db,
+    k: &super::DeclKey,
+    place: (ScopeId, Pos),
+    name: &Name,
+) -> Option<(&'static str, String)> {
+    let (scope, pos) = place;
+    if k.instance.is_some() || k.arena != scope.arena {
+        return None;
+    }
+    let t = table(db, k.arena);
+    let d = t.find(k)?;
+    let list = own_names_barred(&items(db, k.arena).tree().decl(d).kind)?;
+    // The entries of one list share the position of the list.
+    let (region, at) = t.at[d.0 as usize];
+    let inside = region == scope.region && at.entry() == pos.entry() && pos.in_list();
+    inside.then(|| (code::OWN_LIST, own_list_message(name, list)))
+}
+
+fn own_list_message(name: &Name, list: ListKind) -> String {
+    let what = if list == ListKind::Port {
+        "port"
+    } else {
+        "parameter"
+    };
+    format!(
+        "{what} {name} is named in a declaration of its own {what} list, which only a generic list \
+         allows (LRM 6.5.6.1)"
+    )
 }
 
 /// Whether two declarations of one name in one declarative region are

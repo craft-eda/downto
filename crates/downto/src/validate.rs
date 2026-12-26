@@ -203,6 +203,7 @@ pub fn report(db: &dyn Db, project: Project, bundled: bool) -> EvalReport {
                 let mut issues = values.issues.clone();
                 issues.extend(eval::instance_issues(db, project, arena));
                 issues.extend(eval::statement_issues(db, project, arena).iter().cloned());
+                issues.extend(eval::alias_issues(db, project, arena).iter().cloned());
                 issues.extend(obligations(db, project, arena, &values, &mut metrics));
                 let map = source_map(db, arena);
                 for issue in issues {

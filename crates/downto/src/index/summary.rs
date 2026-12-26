@@ -102,6 +102,7 @@ fn locate(db: &dyn Db, site: Site) -> Span {
         let fallback = unit.name().map(|t| t.text_range());
         match site.loc {
             Loc::UnitName => fallback.clone(),
+            Loc::Preceding => super::units::preceding_items(&unit),
             Loc::Target { seg } => unit.target().and_then(|t| seg_range(t, seg)),
             Loc::Context { item, name, seg } => {
                 let node = item_names(context_nodes(&unit).get(item as usize)?)

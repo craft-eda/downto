@@ -443,3 +443,30 @@ reject ghdl analyse
 note ghdl: rejects at analysis: prefix of range attribute must be an array type or object.
 note nvc: analyses and elaborates the design without a diagnostic.
 expect ghdl prefix of range attribute must be an array type or object
+
+case access-file-misuse-file-of-open-record
+stage types
+class access-file-misuse
+file work access-file-misuse/file_of_open_record.vhd
+defect access-file-misuse/file_of_open_record.vhd 4
+seeded     payload : bit_vector;
+fix 4     payload : bit_vector(0 to 31);
+site access-file-misuse/file_of_open_record.vhd 6
+accept nvc
+reject ghdl analyse
+note ghdl: rejects at analysis: record type "frame" must be fully constrained.
+note nvc: analyses the package without a diagnostic.
+expect ghdl record type "frame" must be fully constrained
+
+case context-misuse-clause-before-context
+stage bind
+class context-misuse
+file work context-misuse/clause_before_context.vhd
+defect context-misuse/clause_before_context.vhd 1
+seeded library ieee;
+fix 1 
+reject nvc analyse
+accept ghdl
+note nvc: rejects at analysis: context clause preceeding context declaration must be empty.
+note ghdl: analyses the context without a diagnostic.
+expect nvc context clause preceeding context declaration must be empty

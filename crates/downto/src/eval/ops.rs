@@ -76,6 +76,9 @@ pub mod code {
     /// Warning: an expression typing deferred at its nesting limit or the
     /// candidate budget of its arena, which is therefore not evaluated.
     pub const TYPING_LIMIT: &str = "DT0418";
+    /// The scalar subtype indication of an object alias with other bounds
+    /// or another direction than the subtype of its object (LRM 6.6.2).
+    pub const ALIAS_VIEW: &str = "DT0419";
     /// A null access value as the prefix of a name (LRM 8.1).
     pub const NULL_ACCESS: &str = "DT0450";
     /// A file operation the text makes an error: one on a file that is
