@@ -1115,7 +1115,9 @@ struct Reg {
     /// The instance it belongs to.
     inst: usize,
     children: FastMap<Name, Kid>,
-    objs: FastMap<Name, usize>,
+    /// Each object with its instance, which is another than `inst` when two
+    /// statements have one label.
+    objs: FastMap<Name, (usize, usize)>,
     /// Whether its statements were not elaborated, after a fault reported
     /// for the instance.
     gone: bool,
@@ -1181,7 +1183,7 @@ impl Index {
             let rpath: Arc<str> = Arc::from(format!("{path}{}", obj.rel));
             let r = self.regions.entry(rpath).or_default();
             r.inst = i;
-            r.objs.entry(obj.name.clone()).or_insert(o);
+            r.objs.entry(obj.name.clone()).or_insert((i, o));
         }
         for (parent, label) in &block.packages {
             let p: Arc<str> = Arc::from(format!("{path}{parent}:{}", super::walk::segment(label)));
@@ -1601,13 +1603,12 @@ impl Index {
     fn target_of(&self, target: &str) -> Option<(usize, usize)> {
         let (region, name) = target.rsplit_once(':')?;
         let r = self.regions.get(region)?;
-        let o = r.objs.get(&Name::new(name)).copied().or_else(|| {
+        r.objs.get(&Name::new(name)).copied().or_else(|| {
             r.objs
                 .iter()
                 .find(|(n, _)| super::walk::segment(n) == name)
                 .map(|(_, o)| *o)
-        })?;
-        Some((r.inst, o))
+        })
     }
 
     /// Bind external name `u` of instance `ii`: the object, with its
@@ -1908,7 +1909,7 @@ impl Index {
                 ),
             )));
         };
-        let Some(&obj) = reg.objs.get(name) else {
+        let Some(&(inst, obj)) = reg.objs.get(name) else {
             return Err(Some((
                 code::NO_OBJECT,
                 format!(
@@ -1918,7 +1919,7 @@ impl Index {
             )));
         };
         Ok(Target {
-            inst: reg.inst,
+            inst,
             obj,
             path: Arc::from(format!("{region}:{}", super::walk::segment(name))),
         })

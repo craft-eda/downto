@@ -37,7 +37,7 @@ enum Step<'r> {
     /// place of its label once there is one.
     Blocks(&'r Child, usize, RegionId, Option<SpanId>),
     /// Leave a block.
-    Leave(elab::Outer, Option<Arc<TypeScope>>),
+    Leave(elab::Outer, Option<Arc<TypeScope>>, Marks),
 }
 
 /// What describes an object, wherever it is declared.
@@ -301,6 +301,10 @@ impl<'a> Build<'a> {
                     DeclKind::GenerateParameter => format!("generate parameter {name}"),
                     _ => format!("constant {name}"),
                 };
+                let v = match self.is_completed_wrongly(key, kind) {
+                    true => Err(Stop::Failed),
+                    false => v,
+                };
                 let (ty, value) = self.value_of(key, &what, &v, span)?;
                 return Ok(Described {
                     kind: ObjectKind::Constant,
@@ -369,6 +373,22 @@ impl<'a> Build<'a> {
             ty,
             init: given,
         })
+    }
+
+    /// Whether the full declaration of the deferred constant `key` is of
+    /// another type, or the only one with a type (LRM 4.8), so that its value is none of `key`.
+    fn is_completed_wrongly(&self, key: &DeclKey, kind: &DeclKind) -> bool {
+        let DeclKind::Constant { deferred: true } = kind else {
+            return false;
+        };
+        let full = eval::deferred_full_query(self.db, self.project, key.uninstantiated());
+        let full = full.and_then(|(arena, d)| table(self.db, arena).key(d).cloned());
+        let Some(DeclTy::Object(full)) = full.map(|k| ty::decl_type(self.db, self.project, &k))
+        else {
+            return false;
+        };
+        self.indication(&key.uninstantiated())
+            .is_none_or(|own| own.base != full.base)
     }
 
     /// The subtype of an object that is not resolved.
@@ -560,9 +580,10 @@ impl<'a> Build<'a> {
                     self.region = around;
                     self.generated(c, next, span, &mut steps)?;
                 }
-                Step::Leave(outer, scope) => {
+                Step::Leave(outer, scope, marks) => {
                     self.replay()?.leave(outer);
                     self.scope = scope;
+                    self.own_marks = marks;
                 }
             }
         }
@@ -784,7 +805,8 @@ impl<'a> Build<'a> {
         let connections = self.connections(&of, port_map.as_deref())?;
         let id = self.enter(c, RegionKind::DesignEntity, span);
         let outer = self.replay()?.enter(&r.typed, &c.label, None);
-        steps.push(Step::Leave(outer, self.scope.clone()));
+        let marks = std::mem::take(&mut self.own_marks);
+        steps.push(Step::Leave(outer, self.scope.clone(), marks));
         self.region = id;
         if t.types.is_some() {
             self.scope = t.types.clone();
@@ -912,7 +934,8 @@ impl<'a> Build<'a> {
         let id = self.enter(c, RegionKind::DesignEntity, span);
         let index = g.index.as_deref();
         let outer = self.replay()?.enter(&g.region.typed, &c.label, index);
-        steps.push(Step::Leave(outer, self.scope.clone()));
+        let marks = std::mem::take(&mut self.own_marks);
+        steps.push(Step::Leave(outer, self.scope.clone(), marks));
         self.region = id;
         self.named_statement = None;
         if let Some(i) = index {

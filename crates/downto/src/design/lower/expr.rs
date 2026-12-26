@@ -97,6 +97,9 @@ enum Task {
 /// A call whose arguments are being lowered.
 struct Called {
     callee: SubActual,
+    /// Whether it is a method, called with the protected object before the
+    /// arguments (LRM 5.6.2).
+    method: bool,
     /// The parameters that have an actual or a default.
     given: Vec<bool>,
     result: Subtype,
@@ -247,7 +250,7 @@ impl<'a> Build<'a> {
             formal: None,
             actual: HirActual::Expr(x),
         }];
-        self.call(&mut t, frame, arena, &o, &args, 0)?;
+        self.call(&mut t, frame, arena, (&o, None), &args, 0)?;
         self.run(t).map(Some)
     }
 
@@ -446,7 +449,7 @@ impl<'a> Build<'a> {
     }
 
     /// The static class of `x` (LRM 9.4).
-    fn class(&mut self, arena: Arena, x: Hir) -> StaticClass {
+    pub(super) fn class(&mut self, arena: Arena, x: Hir) -> StaticClass {
         let (db, project) = (self.db, self.project);
         let new = || Classes::new(db, project, arena);
         self.classes.entry(arena).or_insert_with(new).expr(x)
@@ -532,17 +535,17 @@ impl<'a> Build<'a> {
                 return self.names(t, f, arena, x, tries, stop);
             }
             (HirExpr::Name(_) | HirExpr::Selected { .. }, Via::Overload(o)) => {
-                return self.call(t, f, arena, &o, &[], tries);
+                return self.call(t, f, arena, (&o, Some(x)), &[], tries);
             }
             (HirExpr::Unary { operand, .. }, Via::Overload(o)) => {
-                return self.call(t, f, arena, &o, &[positional(operand)], tries);
+                return self.call(t, f, arena, (&o, None), &[positional(operand)], tries);
             }
             (HirExpr::Binary { lhs, rhs, .. }, Via::Overload(o)) => {
                 let args = [positional(lhs), positional(rhs)];
-                return self.call(t, f, arena, &o, &args, tries);
+                return self.call(t, f, arena, (&o, None), &args, tries);
             }
-            (HirExpr::Apply { args, .. }, Via::Overload(o)) => {
-                return self.call(t, f, arena, &o, &args, tries);
+            (HirExpr::Apply { prefix, args }, Via::Overload(o)) => {
+                return self.call(t, f, arena, (&o, Some(prefix)), &args, tries);
             }
             (HirExpr::Apply { prefix, args }, Via::Conversion) => {
                 let operand = match args.as_slice() {
@@ -592,7 +595,7 @@ impl<'a> Build<'a> {
                 return self.attribute(t, f, arena, (prefix, argument), (name, ty), (tries, stop));
             }
             (HirExpr::Aggregate(list), _) => {
-                return self.aggregate(t, f, arena, &list, ty, hint, tries);
+                return self.aggregate(t, f, (arena, x), &list, ty, hint, tries);
             }
             (HirExpr::Allocator(_), _) | (_, Via::Dereference) => {
                 let gap = Gap::Unsupported("reads or makes an access value, which is not lowered");
@@ -686,7 +689,15 @@ impl<'a> Build<'a> {
     fn marked(&mut self, d: &Subtype, what: &str, span: SpanId) -> R<Known<TypeId>> {
         let scope = self.scope.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize);
         let key = (scope, d.clone());
-        if let Some((_, t)) = self.marks.get(&key) {
+        let library = match (&d.mark, &d.base) {
+            (Some(k), _) | (None, Ty::Decl(k)) => eval::library_key(self.db, k),
+            _ => true,
+        };
+        let marks = match library {
+            true => &self.marks,
+            false => &self.own_marks,
+        };
+        if let Some((_, t)) = marks.get(&key) {
             return Ok(Known::Known(*t));
         }
         let known = self.unknowns.len();
@@ -704,7 +715,11 @@ impl<'a> Build<'a> {
         if let Known::Known(t) = ty
             && self.unknowns.len() == known
         {
-            self.marks.insert(key.clone(), (self.scope.clone(), t));
+            let marks = match library {
+                true => &mut self.marks,
+                false => &mut self.own_marks,
+            };
+            marks.insert(key.clone(), (self.scope.clone(), t));
             self.log.push(Logged::Mark(Box::new(key)));
         }
         Ok(ty)
@@ -782,14 +797,16 @@ impl<'a> Build<'a> {
             _ => return t,
         }
         if t.index() >= before.types && t.index() + 1 == self.types.len() {
+            self.differ.clear();
             if let Some(old) = self.types.pop() {
                 self.interned.remove(&old);
             }
             while self.log.len() > before.log
                 && let Some(Logged::Mark(k)) = self.log.last()
-                && self.marks.get(k).is_some_and(|m| m.1 == t)
+                && (self.marks.get(k).or_else(|| self.own_marks.get(k))).is_some_and(|m| m.1 == t)
             {
                 self.marks.remove(k);
+                self.own_marks.remove(k);
                 self.log.pop();
             }
             while self.kept.len() > before.subtypes
@@ -944,11 +961,22 @@ impl<'a> Build<'a> {
                 _ => None,
             })
             .collect();
-        match ev.fact_via(l) {
+        let via = ev.fact_via(l);
+        // Evaluation of one that has no value could copy a large constant.
+        let fixed: Vec<bool> = args
+            .iter()
+            .map(|x| self.has_class(arena, *x))
+            .collect::<R<_>>()?;
+        let ev = self.replay()?.ev(arena);
+        match via {
             Some(Via::Index) => {
                 let values: Vec<Result<i64, Stop>> = args
                     .iter()
-                    .map(|x| {
+                    .zip(&fixed)
+                    .map(|(x, fixed)| {
+                        if !fixed {
+                            return Err(Stop::NotStatic(Why::Object));
+                        }
                         let v = ev.expr_in(*x, None)?;
                         v.int().ok_or(Stop::NotStatic(Why::Typing))
                     })
@@ -986,7 +1014,10 @@ impl<'a> Build<'a> {
                         t.what
                     ));
                 };
-                let bounds = ev.discrete_range(*x);
+                let bounds = match fixed.as_slice() {
+                    [true] => ev.discrete_range(*x).map(|_| ()),
+                    _ => Err(Stop::NotStatic(Why::Object)),
+                };
                 let written = ev.expr_of(*x);
                 ev.take_issues();
                 match (bounds, written) {
@@ -1016,6 +1047,55 @@ impl<'a> Build<'a> {
         }
     }
 
+    /// The subtype of the object that the name `x` denotes, also of an
+    /// element whose index has no value; none for what names no object.
+    pub(super) fn object_sub(&mut self, arena: Arena, x: Hir) -> R<Result<Option<Sub>, Stop>> {
+        let ev = self.replay()?.ev(arena);
+        let (root, links) = ev.parts(x);
+        let mut sub = ev.actual_sub(root);
+        for l in links {
+            let whole = match sub {
+                Ok(Some(s)) => s,
+                _ => break,
+            };
+            let ev = self.replay()?.ev(arena);
+            let via = ev.fact_via(l);
+            let args = match ev.expr_of(l) {
+                HirExpr::Apply { args, .. } => args,
+                _ => Vec::new(),
+            };
+            let mut fixed = true;
+            for a in &args {
+                if let HirActual::Expr(x) = a.actual {
+                    fixed &= self.has_class(arena, x)?;
+                }
+            }
+            sub = match (via, &whole) {
+                (Some(Via::Index), Sub::Array(a)) if !fixed && args.len() == a.index.len() => {
+                    Ok(Some(a.element.clone()))
+                }
+                (Some(Via::Slice), _) if !fixed => Err(Stop::NotStatic(Why::Object)),
+                _ => (self.replay()?.ev(arena)).part_sub_of(l, false, Some(whole)),
+            };
+        }
+        self.replay()?.ev(arena).take_issues();
+        Ok(sub)
+    }
+
+    /// Whether the index value or range `x` can have a value, which one
+    /// without a static class has not.
+    fn has_class(&mut self, arena: Arena, x: Hir) -> R<bool> {
+        let ev = self.replay()?.ev(arena);
+        Ok(match (ev.is_typed(x), ev.expr_of(x)) {
+            (_, HirExpr::Range { left, right, .. }) => {
+                self.class(arena, left) != StaticClass::None
+                    && self.class(arena, right) != StaticClass::None
+            }
+            (true, _) => self.class(arena, x) != StaticClass::None,
+            (false, _) => true,
+        })
+    }
+
     /// Whether the value of `x`, at which evaluation stopped, is known only
     /// when the design runs.
     pub(super) fn runs(&mut self, arena: Arena, x: Hir, stop: Stop) -> R<bool> {
@@ -1041,14 +1121,31 @@ impl<'a> Build<'a> {
         Ok(())
     }
 
-    /// A call of `o`, or an operation of it, with the arguments `args` (LRM
-    /// 9.3.4).
+    /// The protected object that the name `x` of a method has as its prefix
+    /// (LRM 5.6.2, 8.3).
+    fn method_object(&mut self, arena: Arena, x: Option<Hir>) -> R<Option<Hir>> {
+        let Some(x) = x else {
+            return Ok(None);
+        };
+        let ev = self.replay()?.ev(arena);
+        let HirExpr::Selected { prefix, .. } = ev.expr_of(x) else {
+            return Ok(None);
+        };
+        let ty = ev.type_of(prefix);
+        Ok(ty
+            .and_then(|t| self.definition(&t))
+            .filter(|d| matches!(d, ty::TypeKind::Protected { .. }))
+            .map(|_| prefix))
+    }
+
+    /// A call of `o`, or an operation of it, by `name` if it has one, with
+    /// the arguments `args` (LRM 9.3.4).
     fn call(
         &mut self,
         t: &mut Tree<'_>,
         f: Frame,
         arena: Arena,
-        o: &Overload,
+        (o, name): (&Overload, Option<Hir>),
         args: &[Assoc],
         tries: u8,
     ) -> R<()> {
@@ -1076,7 +1173,9 @@ impl<'a> Build<'a> {
             );
             return Ok(());
         };
-        let mut tasks = Vec::with_capacity(arguments.len());
+        let object = self.method_object(arena, name)?;
+        let mut tasks = Vec::with_capacity(arguments.len() + 1);
+        tasks.extend(object.map(|x| inner(arena, x, None, tries)));
         let mut given = Vec::with_capacity(arguments.len());
         for (a, p) in arguments.into_iter().zip(&formals) {
             given.push(!matches!(a, Argument::Missing));
@@ -1102,6 +1201,7 @@ impl<'a> Build<'a> {
             f,
             Box::new(Called {
                 callee,
+                method: object.is_some(),
                 given,
                 result,
                 params,
@@ -1267,6 +1367,10 @@ impl<'a> Build<'a> {
     fn called(&mut self, t: &mut Tree<'_>, f: Frame, c: Called) -> R<()> {
         let count = c.given.iter().filter(|g| **g).count();
         let operands = t.done.split_off(t.done.len().saturating_sub(count));
+        let object = match c.method {
+            true => Some(self.operand(t)?.expr),
+            false => None,
+        };
         let mut list = operands.iter();
         let arguments = c
             .given
@@ -1277,7 +1381,7 @@ impl<'a> Build<'a> {
         let callee = self.callee(&c.callee, f.span)?;
         let call = Call {
             callee,
-            object: None,
+            object,
             arguments,
         };
         self.done(t, ty, ExprKind::Call(call), f.span);
@@ -1536,7 +1640,7 @@ impl<'a> Build<'a> {
         &mut self,
         t: &mut Tree<'_>,
         f: Frame,
-        arena: Arena,
+        (arena, whole): (Arena, Hir),
         list: &[hir::ElementAssoc],
         ty: Ty,
         hint: Option<Sub>,
@@ -1568,6 +1672,12 @@ impl<'a> Build<'a> {
             return Ok(());
         }
         let mut given = 0u32;
+        let mut covered = match &sub {
+            Sub::Record(r) => vec![false; r.fields.len()],
+            _ => Vec::new(),
+        };
+        // Whether the elements of a record are not each given once.
+        let mut wrong = false;
         for a in list {
             let mut choices = Vec::new();
             // The element of a record the value is for.
@@ -1577,13 +1687,18 @@ impl<'a> Build<'a> {
                     (HirChoice::Others, _) => Pick::Known(Choice::Others),
                     (HirChoice::Expr(x), Sub::Record(r)) => {
                         let ev = self.replay()?.ev(arena);
-                        let HirExpr::Name(n) = ev.expr_of(*x) else {
-                            return broken(format!("{} names no record element", t.what));
+                        let i = match ev.expr_of(*x) {
+                            HirExpr::Name(n) => r.field(&n),
+                            _ => None,
                         };
-                        let Some(i) = r.field(&n) else {
-                            return broken(format!("{} has no element {n}", t.what));
+                        // An error, reported at the choice.
+                        let Some(i) = i else {
+                            let gap = self.read(arena, *x, Stop::NotStatic(Why::Typing), None);
+                            self.stop(t, f, gap);
+                            return Ok(());
                         };
                         field = i as u32;
+                        wrong |= std::mem::replace(&mut covered[i], true);
                         Pick::Known(Choice::Field(field))
                     }
                     (HirChoice::Expr(x), _) => match self.choice(arena, *x, tries, &mut tasks)? {
@@ -1596,7 +1711,13 @@ impl<'a> Build<'a> {
                     },
                 });
             }
-            given += u32::from(a.choices.is_none());
+            if a.choices.is_none() {
+                given += 1;
+                if matches!(sub, Sub::Record(_)) {
+                    let slot = covered.get_mut(field as usize);
+                    wrong |= slot.is_none_or(|c| std::mem::replace(c, true));
+                }
+            }
             let ev = self.replay()?.ev(arena);
             let several = matches!(sub, Sub::Array(_)) && ev.type_of(a.value).as_ref() == Some(&ty);
             let hint = match &sub {
@@ -1606,6 +1727,12 @@ impl<'a> Build<'a> {
             };
             tasks.push(inner(arena, a.value, hint, tries));
             parts.push(Listing { choices, several });
+        }
+        let others = |p: &Listing| matches!(p.choices.as_slice(), [Pick::Known(Choice::Others)]);
+        if wrong || (covered.contains(&false) && !parts.iter().any(others)) {
+            let gap = self.read(arena, whole, Stop::NotStatic(Why::Typing), None);
+            self.stop(t, f, gap);
+            return Ok(());
         }
         t.todo
             .push(Task::Aggregate(f, Box::new(Listed { ty, sub, parts })));

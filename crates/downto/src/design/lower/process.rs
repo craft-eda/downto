@@ -47,6 +47,18 @@ pub(super) enum Key {
     View(TypeId),
 }
 
+/// The type or subtype the type mark `k` denotes: what an alias names is the
+/// same mark (LRM 6.6.2).
+fn type_mark(db: &dyn Db, project: Project, k: DeclKey) -> DeclKey {
+    match ty::decl_type(db, project, &k) {
+        DeclTy::Alias(AliasTy::Type { subtype, .. }) => match (subtype.mark, subtype.base) {
+            (Some(m), _) | (None, Ty::Decl(m)) => m,
+            _ => k,
+        },
+        _ => k,
+    }
+}
+
 impl Build<'_> {
     fn shapes(&mut self) -> Arc<Shapes> {
         let (db, project, arch) = (self.db, self.project, self.arch);
@@ -386,15 +398,28 @@ impl Build<'_> {
             _ => (vec![x], false),
         };
         let mut keys = Vec::with_capacity(names.len());
+        let mut unguarded = false;
         for name in names {
             let (root, _) = ev.parts(name);
-            let Some(key) = ev.denotes(root) else {
-                return Ok(Ok(Disconnect::Never));
-            };
-            match decl_denotes(db, project, &key) {
-                Denotes::Object(o) if o.guarded => keys.push(key),
-                _ => return Ok(Ok(Disconnect::Never)),
+            match ev.denotes(root) {
+                Some(k) if matches!(decl_denotes(db, project, &k), Denotes::Object(o) if o.guarded) =>
+                {
+                    keys.push(k);
+                }
+                _ => unguarded = true,
             }
+        }
+        if unguarded {
+            // One of both kinds is neither (LRM 11.6).
+            return Ok(match keys.is_empty() {
+                true => Ok(Disconnect::Never),
+                false => Err(Gap::Read {
+                    at: vec![(arena, Loc::Expr(x))],
+                    around: None,
+                    stop: Stop::Failed,
+                    limit: None,
+                }),
+            });
         }
         let mut time = None;
         for key in keys {
@@ -415,7 +440,8 @@ impl Build<'_> {
     /// The time a disconnection specification gives for the guarded signal
     /// `key`, if there is one for it.
     fn disconnection(&mut self, key: &DeclKey) -> R<Result<Option<(Arena, Hir)>, Gap>> {
-        let kind = ty::decl_kind(self.db, key);
+        let (db, project) = (self.db, self.project);
+        let kind = ty::decl_kind(db, key);
         if matches!(kind, Some(DeclKind::Alias { .. })) {
             return Ok(Err(Gap::Unsupported(
                 "is not lowered where the target is an alias of a guarded signal",
@@ -459,8 +485,11 @@ impl Build<'_> {
             HirExpr::Subtype(s) => ev.denotes(s.mark),
             _ => ev.denotes(s),
         });
+        let mark = mark.map(|m| type_mark(db, project, m));
         let time = match (listed.named.get(key), mark) {
-            (Some(Some((m, time))), Some(mark)) if ev.denotes(*m) == Some(mark.clone()) => {
+            (Some(Some((m, time))), Some(mark))
+                if ev.denotes(*m).map(|m| type_mark(db, project, m)) == Some(mark.clone()) =>
+            {
                 Some(*time)
             }
             (None, Some(mark)) => listed.rest.get(&mark).copied(),
@@ -475,6 +504,7 @@ impl Build<'_> {
         if let Some(d) = self.disconnections.get(&(unit, region)) {
             return Ok(d.clone());
         }
+        let (db, project) = (self.db, self.project);
         let source = self.source(unit);
         let ev = self.replay()?.ev(Arena::Unit(unit));
         let mut out = Disconnections::default();
@@ -493,19 +523,32 @@ impl Build<'_> {
             match (signals, ev.denotes(*mark)) {
                 (hir::Signals::List(list), _) => {
                     for &s in list {
-                        let (root, links) = ev.parts(s);
+                        // Typing does not take the names of a signal list.
+                        let mut root = s;
+                        loop {
+                            root = match ev.expr_of(root) {
+                                HirExpr::Apply { prefix, .. } => prefix,
+                                HirExpr::Selected { prefix, .. } if ev.denotes(root).is_none() => {
+                                    prefix
+                                }
+                                _ => break,
+                            };
+                        }
                         let Some(key) = ev.denotes(root) else {
                             out.unclear = true;
                             continue;
                         };
-                        let time = links.is_empty().then_some((*mark, *after));
+                        let time = (root == s).then_some((*mark, *after));
                         let known = out.named.entry(key).or_insert(time);
                         if *known != time {
                             *known = None;
                         }
                     }
                 }
-                (_, Some(mark)) => out.unclear |= out.rest.insert(mark, *after).is_some(),
+                (_, Some(mark)) => {
+                    let mark = type_mark(db, project, mark);
+                    out.unclear |= out.rest.insert(mark, *after).is_some();
+                }
                 (_, None) => out.unclear = true,
             }
         }
@@ -519,8 +562,8 @@ impl Build<'_> {
     /// a bound that is not static.
     fn target_sub(&mut self, x: Hir) -> R<Option<Sub>> {
         let arena = self.statement_arena();
+        let mut sub = self.object_sub(arena, x)?;
         let ev = self.replay()?.ev(arena);
-        let mut sub = ev.actual_sub(x);
         if sub.is_err() {
             let (root, links) = ev.parts(x);
             sub = ev.actual_sub(root);
@@ -533,7 +576,8 @@ impl Build<'_> {
                     (Some(Via::Element(n)), Sub::Record(r)) => {
                         Ok(r.field(&n).map(|i| r.fields[i].1.clone()))
                     }
-                    _ => ev.part_sub_of(l, false, sub.clone().ok().flatten()),
+                    // A slice whose bounds have no value.
+                    _ => Ok(None),
                 };
             }
         }
@@ -652,9 +696,7 @@ impl Build<'_> {
         let written = self.replay()?.ev(arena).expr_of(x);
         let what = "the value assigned";
         let ty = self.exprs[to.target.index()].ty;
-        let ranges = self.ranges(ty);
-        let fixed = |r: &IndexRange| matches!(r, IndexRange::Static(_));
-        let open = ranges.as_ref().is_some_and(|r| !r.iter().all(fixed));
+        let open = self.is_open(ty);
         let e = match written {
             HirExpr::Literal(hir::Literal::Null) => return Ok(None),
             // The index range is that of the target, which only the design
@@ -666,19 +708,71 @@ impl Build<'_> {
             _ => self.actual(x, None, to.sub.as_ref(), what)?,
         };
         // The subtype conversion of an array (LRM 9.3.6).
-        match (ranges, self.ranges(self.exprs[e.index()].ty)) {
-            (Some(a), Some(b)) if a != b && !open => {}
+        match (ty, self.exprs[e.index()].ty) {
+            (Known::Known(a), Known::Known(b)) if self.differ(a, b) => {}
             _ => return Ok(Some(e)),
         }
         let span = self.exprs[e.index()].span;
         Ok(Some(self.expr(ty, ExprKind::Convert(e), span)))
     }
 
-    /// The index ranges of an array subtype.
-    fn ranges(&self, t: Known<TypeId>) -> Option<Vec<IndexRange>> {
-        match &self.types[t.known()?.index()].kind {
-            TypeKind::Array { indexes, .. } => Some(indexes.iter().map(|i| i.range).collect()),
-            _ => None,
+    /// Whether an array subtype has an index range that is not static.
+    fn is_open(&self, t: Known<TypeId>) -> bool {
+        let Known::Known(t) = t else {
+            return false;
+        };
+        let fixed = |i: &Index| matches!(i.range, IndexRange::Static(_));
+        match &self.types[t.index()].kind {
+            TypeKind::Array { indexes, .. } => !indexes.iter().all(fixed),
+            _ => false,
         }
+    }
+
+    /// Whether the array or record subtype `a` has a static index range,
+    /// also in one of its elements, that the subtype `b` of the same type has
+    /// not (LRM 9.3.6). The answer is kept, for a type can have many
+    /// elements and many assignments.
+    fn differ(&mut self, a: TypeId, b: TypeId) -> bool {
+        if a == b {
+            return false;
+        }
+        if let Some(&d) = self.differ.get(&(a, b)) {
+            return d;
+        }
+        let mut seen = FastSet::default();
+        let mut todo = vec![(a, b)];
+        let mut found = false;
+        while let Some((a, b)) = todo.pop() {
+            if a == b || !seen.insert((a, b)) {
+                continue;
+            }
+            match (&self.types[a.index()].kind, &self.types[b.index()].kind) {
+                (
+                    TypeKind::Array {
+                        indexes: i,
+                        element: x,
+                    },
+                    TypeKind::Array {
+                        indexes: j,
+                        element: y,
+                    },
+                ) => {
+                    let other = |(i, j): (&Index, &Index)| {
+                        matches!(i.range, IndexRange::Static(_)) && i.range != j.range
+                    };
+                    if i.iter().zip(j).any(other) {
+                        found = true;
+                        break;
+                    }
+                    todo.push((*x, *y));
+                }
+                (TypeKind::Record { fields: x }, TypeKind::Record { fields: y }) => {
+                    todo.extend(x.iter().zip(y).map(|(x, y)| (x.ty, y.ty)));
+                }
+                _ => {}
+            }
+        }
+        self.differ.insert((a, b), found);
+        found
     }
 }

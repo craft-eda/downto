@@ -432,6 +432,8 @@ enum Logged {
 /// The generic types visible, by address, and a type or type mark.
 type MarkKey = (usize, Subtype);
 
+type Marks = FastMap<MarkKey, (Option<Arc<TypeScope>>, TypeId)>;
+
 /// The tables of a unit while it is lowered.
 struct Build<'a> {
     db: &'a dyn Db,
@@ -455,7 +457,12 @@ struct Build<'a> {
     named: FastMap<DeclKey, ObjectId>,
     /// The entry of each type and type mark an expression has, with the
     /// generic types that keep the address in its key alive.
-    marks: FastMap<MarkKey, (Option<Arc<TypeScope>>, TypeId)>,
+    marks: Marks,
+    /// The same for those a block declares, which can depend on the block:
+    /// those of the block being lowered.
+    own_marks: Marks,
+    /// Whether two subtypes differ in an index range, as asked before.
+    differ: FastMap<(TypeId, TypeId), bool>,
     /// Why each subprogram is no callee.
     callees: FastMap<DeclKey, UnknownId>,
     /// The keys of `marks` and `callees`, in the order they came.
@@ -539,6 +546,8 @@ impl<'a> Build<'a> {
             objects: Vec::new(),
             named: FastMap::default(),
             marks: FastMap::default(),
+            own_marks: FastMap::default(),
+            differ: FastMap::default(),
             callees: FastMap::default(),
             log: Vec::new(),
             classes: FastMap::default(),
@@ -649,6 +658,7 @@ impl<'a> Build<'a> {
             match l {
                 Logged::Mark(k) => {
                     self.marks.remove(&k);
+                    self.own_marks.remove(&k);
                 }
                 Logged::Callee(k) => {
                     self.callees.remove(&k);
@@ -657,6 +667,9 @@ impl<'a> Build<'a> {
         }
         for k in self.kept.drain(m.subtypes..) {
             self.subtypes.remove(&k);
+        }
+        if self.types.len() > m.types {
+            self.differ.clear();
         }
         for t in self.types.drain(m.types..) {
             self.interned.remove(&t);
@@ -1521,11 +1534,6 @@ impl<'a> Build<'a> {
         path: &mut Vec<Segment>,
     ) -> R<()> {
         let source = self.source(arena.unit());
-        let label = |name: &Name| Segment::Name {
-            name: name.clone(),
-            signature: None,
-            homograph: 0,
-        };
         let alternative = source
             .tree
             .region_of_ast(ast)
@@ -1535,8 +1543,8 @@ impl<'a> Build<'a> {
                 hir::Owner::Alternative { label, .. } => label.clone(),
                 _ => None,
             };
-            path.push(match &a.label {
-                Some(name) => label(name),
+            path.push(match self.labelled(arena, a.statement)? {
+                Some(label) => label,
                 None => unlabelled(&source.tree, r),
             });
             path.push(Segment::Alternative {
@@ -1545,13 +1553,8 @@ impl<'a> Build<'a> {
             });
             return Ok(());
         }
-        let found = source
-            .tree
-            .decls_of_ast(ast)
-            .map(|d| source.tree.decl(d))
-            .find(|d| matches!(d.kind, DeclKind::Label(_)));
-        match found.and_then(|d| d.name.as_ref()) {
-            Some(name) => path.push(label(name)),
+        match self.labelled(arena, ast)? {
+            Some(label) => path.push(label),
             None => match source.tree.region_of_ast(ast) {
                 Some(r) => path.push(unlabelled(&source.tree, r)),
                 None => return broken("a declaration is local to no statement"),
@@ -1560,22 +1563,56 @@ impl<'a> Build<'a> {
         Ok(())
     }
 
+    /// The step to the statement at `ast` by its label, if it has one: each
+    /// of several with one label, an error (LRM 12.3), has its own.
+    fn labelled(&mut self, arena: Arena, ast: crate::index::FileAstId) -> R<Option<Segment>> {
+        let source = self.source(arena.unit());
+        let found = source
+            .tree
+            .decls_of_ast(ast)
+            .find(|d| matches!(source.tree.decl(*d).kind, DeclKind::Label(_)));
+        let key = found.and_then(|d| table(self.db, arena).key(d).cloned());
+        key.map(|k| self.segment(&k)).transpose()
+    }
+
     /// The step to the declaration `k`, of no instance, from the region that
     /// declares it: to the body of a package, that to the package and then
     /// to its body.
     fn step(&mut self, k: &DeclKey, path: &mut Vec<Segment>) -> R<()> {
         if is_body(ty::decl_kind(self.db, k)) {
-            path.push(Segment::Name {
-                name: k.name.clone(),
-                signature: None,
-                homograph: 0,
-            });
+            let completed = match self.completed(k) {
+                Some(of) => self.segment(&of)?,
+                None => Segment::Name {
+                    name: k.name.clone(),
+                    signature: None,
+                    homograph: 0,
+                },
+            };
+            path.push(completed);
             path.push(Segment::Body);
         } else {
             let segment = self.segment(k)?;
             path.push(segment);
         }
         Ok(())
+    }
+
+    /// The declaration that the body `k` completes, where several
+    /// declarations have its name, which is an error (LRM 12.3).
+    fn completed(&self, k: &DeclKey) -> Option<DeclKey> {
+        let table = table(self.db, k.arena);
+        if table.homograph_count(&k.region, &k.name) < 2 {
+            return None;
+        }
+        let of = table.keys.iter().flatten();
+        of.filter(|o| o.name == k.name && o.region == k.region)
+            .find(|o| {
+                matches!(
+                    ty::decl_kind(self.db, o),
+                    Some(DeclKind::Package { .. } | DeclKind::Type(hir::TypeKind::Protected))
+                )
+            })
+            .cloned()
     }
 
     /// The step to the declaration `k`, of no instance, from the region

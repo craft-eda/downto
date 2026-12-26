@@ -2,15 +2,16 @@
 //! with the diagnostics of elaboration, the JSON is canonical, the dumps do
 //! not depend on the order of the files, and a unit is shared across edits
 //! that only move text.
-use downto::{SourceId, base::Severity};
 use downto::api::{ArchDefault, DesignReport, ElabRequest, Session};
 use downto::design::{
-    BaseType, Binding, BlackBoxGenericKind, Bounds, Design, DesignUnit, ExprId, ExprKind, Generic,
-    GenericKind, IndexRange, Init, Known, Object, ObjectKind, PackageActual, Part, Reason,
-    RegionKind, Resolution, SpanId, SubprogramActual, TypeId, TypeKind, Unit, UnitId, UnknownId, Value, code, Choice, DynamicRange, Delay,
-    GlobalOrigin, ProcessOrigin, Sensitivity, StmtId, StmtKind,
+    BaseType, Binding, BlackBoxGenericKind, Bounds, Choice, Delay, Design, DesignUnit,
+    DynamicRange, ExprId, ExprKind, Generic, GenericKind, GlobalOrigin, IndexRange, Init, Known,
+    Object, ObjectKind, PackageActual, Part, ProcessOrigin, Reason, RegionKind, Resolution,
+    Sensitivity, SpanId, StmtId, StmtKind, SubprogramActual, TypeId, TypeKind, Unit, UnitId,
+    UnknownId, Value, code,
 };
 use downto::dump;
+use downto::{SourceId, base::Severity};
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -627,7 +628,7 @@ fn check_unit(d: &DesignUnit) {
                 argument.iter().for_each(&mut operand);
             }
             ExprKind::Call(c) => {
-                assert!(c.object.is_none(), "no method is lowered yet");
+                c.object.iter().for_each(&mut operand);
                 c.arguments.iter().flatten().for_each(&mut operand);
             }
             ExprKind::Aggregate(list) => {
@@ -956,6 +957,19 @@ fn errors_explain_the_unknowns_of_rejected_designs() {
 /// `DESIGN_MUTATIONS`, a number for each fixture, run others.
 #[test]
 fn mutated_fixtures_have_designs() {
+    check_mutations(common::mutate::mutations);
+}
+
+/// The same for names and literals in the places of others, which most often
+/// give a source that parses and is wrong in its meaning.
+#[test]
+fn renamed_fixtures_have_designs() {
+    check_mutations(common::mutate::renamings);
+}
+
+type Mutate = fn(&str, &mut common::mutate::Rng, usize) -> Vec<String>;
+
+fn check_mutations(mutate: Mutate) {
     let number = |name: &str, default: u64| {
         std::env::var(name).map_or(default, |v| v.parse().unwrap())
     };
@@ -973,7 +987,8 @@ fn mutated_fixtures_have_designs() {
         .collect();
     let per_input = number("DESIGN_MUTATIONS", if cfg!(debug_assertions) { 3 } else { 12 });
     let failures = std::sync::Mutex::new(Vec::new());
-    let (total, _) = common::mutate::each_mutation(
+    let (total, _) = common::mutate::each_mutation_by(
+        mutate,
         &inputs,
         number("DESIGN_SEED", 0x0246_D2D2_0000_0001),
         per_input as usize,

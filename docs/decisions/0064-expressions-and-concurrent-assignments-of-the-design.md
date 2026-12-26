@@ -15,7 +15,7 @@ The functions among the predefined attributes, `pos` and `succ` for example, are
 
 ## The subtype conversion of an assignment
 
-DS-9 has it written out. Alternatives: at every array assignment, which adds an expression that says nothing to most of them; never, as a consumer can compare the subtypes; or where the index ranges differ. Decision: the third. A consumer that sees no conversion can connect element by element. Where the index range of the target or the value is known only when the design runs, no conversion is written, and the open or dynamic range in the subtype says so.
+DS-9 has it written out. Alternatives: at every array assignment, which adds an expression that says nothing to most of them; never, as a consumer can compare the subtypes; or where the index ranges differ. Decision: the third. The ranges compared are those of the array and of its elements at every depth, those in the elements of a record among them, as the conversion covers them too (LRM 9.3.6). A static range of the target that the value does not have, because its own is another or is known only when the design runs, gives a conversion. A consumer that sees none can connect element by element, unless the subtype of the target itself has a range that is known only when the design runs, which that subtype says.
 
 ## Processes of assignments
 
@@ -24,6 +24,10 @@ A concurrent assignment is its equivalent process (LRM 11.6). Its sensitivity is
 A conditional or selected assignment repeats its target in every branch. Alternatives: copy the target for each branch, which makes a target of many signals under many conditions a product of both sizes; or share the expression. Decision: share it, and the pulse rejection limit with it. This is an exception to the rule that an expression has one user, and stays linear in the source.
 
 For a guarded target LRM 11.6 has one disconnection for each scalar subelement. Alternatives: write them all, which makes a wide bus as many statements as it has elements; or assign `null` to the whole target. Decision: the second, which means the same. The time is that of the disconnection specification in the declarative part of the signal (LRM 7.4). The whole target has one time only where one specification covers it. For an aggregate with a specification for any of its signals, and for a signal with a specification for a part of it, the statement is unknown. So is a guarded assignment to an alias, as whether the alias names all of the signal is not followed.
+
+## Names of a guard condition
+
+The guard condition of a block statement stands between its label and its header. A declaration is visible from its end on (LRM 12.3), and the block's own come after the condition, as does the implicit declaration of GUARD, which the condition gives its value (LRM 11.2). Alternatives: look the names up in the block, which finds a port of the block, or the GUARD that the condition defines, in its own definition; or in the region around the block. Decision: the second. It is the binding of the names that changes, so every stage agrees on them.
 
 ## Reasons
 

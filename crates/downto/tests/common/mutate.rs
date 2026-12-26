@@ -2,7 +2,7 @@
 //! syntax and HIR robustness tests.
 #![allow(dead_code)]
 use super::pool;
-use downto::{Source, SourceId, lex};
+use downto::{Kind, Source, SourceId, lex};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
@@ -165,6 +165,38 @@ pub fn mutations(text: &str, rng: &mut Rng, count: usize) -> Vec<String> {
     out
 }
 
+/// Mutations of `text` that put one name or literal of it in the place of
+/// another, once or twice: most still parse, and are wrong in their meaning.
+pub fn renamings(text: &str, rng: &mut Rng, count: usize) -> Vec<String> {
+    let lexed = lex(Source {
+        id: SourceId(0),
+        text,
+    });
+    let places: Vec<_> = lexed
+        .tokens
+        .iter()
+        .filter(|t| (Kind::Identifier..=Kind::BitStringLiteral).contains(&t.kind))
+        .map(|t| t.span.range.clone())
+        .collect();
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut m = text.to_owned();
+        let mut at: Vec<usize> = (0..=rng.below(2))
+            .map(|_| rng.below(places.len()))
+            .collect();
+        at.sort_unstable();
+        at.dedup();
+        for i in at.into_iter().rev() {
+            let from = places.get(rng.below(places.len())).cloned();
+            if let (Some(to), Some(from)) = (places.get(i), from) {
+                m.replace_range(to.clone(), &text[from]);
+            }
+        }
+        out.push(m);
+    }
+    out
+}
+
 /// Run `check` on `per_input` mutations of every input, drawn from one
 /// generator seeded with `seed` in input order, as a sequential loop over
 /// one state would, on the workers of the pool. The inputs are split into
@@ -180,17 +212,29 @@ pub fn each_mutation<S>(
     init: impl Fn() -> S + Sync,
     check: impl Fn(&mut S, &str) + Sync,
 ) -> (usize, Duration) {
+    each_mutation_by(mutations, inputs, seed, per_input, init, check)
+}
+
+/// [`each_mutation`] with the mutations that `make` gives.
+pub fn each_mutation_by<S>(
+    make: impl Fn(&str, &mut Rng, usize) -> Vec<String> + Sync,
+    inputs: &[String],
+    seed: u64,
+    per_input: usize,
+    init: impl Fn() -> S + Sync,
+    check: impl Fn(&mut S, &str) + Sync,
+) -> (usize, Duration) {
     // The generator's state at the start of each input.
     let mut rng = Rng(seed);
     let starts: Vec<u64> = inputs
         .iter()
         .map(|text| {
             let start = rng.0;
-            mutations(text, &mut rng, per_input);
+            make(text, &mut rng, per_input);
             start
         })
         .collect();
-    let of = |k: usize| mutations(&inputs[k], &mut Rng(starts[k]), per_input);
+    let of = |k: usize| make(&inputs[k], &mut Rng(starts[k]), per_input);
     let runs = pool::chunks(inputs.len(), 4 * pool::workers());
     let done = pool::map(
         &runs,

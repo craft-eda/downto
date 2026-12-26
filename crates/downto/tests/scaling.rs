@@ -2206,8 +2206,36 @@ fn design_unknown_assignments() -> Vec<Growing> {
     ]
 }
 
-const RESOLVED: &str = "  function wired(x : bit_vector) return bit is\n  begin\n    \
-     return '0';\n  end function;\n  subtype resolved_bit is wired bit;\n";
+/// Statements that each hand a constant of `n` elements to a function whose
+/// other argument has no value, in each part of an assignment and in a guard
+/// condition.
+fn design_reads(n: usize) -> String {
+    let last = n - 1;
+    let declared = format!(
+        "  type table is array (0 to {last}) of integer;\n  \
+         constant rom : table := (others => 5);\n  \
+         signal wide, more : table;\n  \
+         function pick(t : table; at : integer) return integer is\n  begin\n    \
+         return t(at);\n  end function;\n",
+    );
+    let one = |k: usize| match k % 6 {
+        0 => format!("  wide({k}) <= pick(rom, i);\n"),
+        1 => format!("  wide({k}) <= i when pick(rom, i) = 2 else m;\n"),
+        2 => format!("  wide({k}) <= more(pick(rom, i));\n"),
+        3 => format!("  g{k} : block (pick(rom, i) = {k}) is\n  begin\n  end block;\n"),
+        4 => format!("  wide({k}) <= i after pick(rom, i) * 1 ns;\n"),
+        _ => "  resolved(pick(rom, i)) <= i;\n".to_owned(),
+    };
+    let resolved = "  function first(x : integer_vector) return integer is\n  begin\n    \
+                    return x(0);\n  end function;\n  \
+                    signal resolved : (first) integer_vector(0 to 9);\n";
+    let declared = SIGNALS.to_owned() + &declared + resolved;
+    top(&declared, &joined(n, "", one))
+}
+
+const RESOLVED: &str = "\
+  function wired(x : bit_vector) return bit is\n  begin\n    \
+  return '0';\n  end function;\n  subtype resolved_bit is wired bit;\n";
 
 /// Assignments and their expressions are lowered in work linear in their
 /// size in each direction they grow in, known or not (DS-14).
@@ -2224,6 +2252,12 @@ fn assignments_are_lowered_in_linear_work() {
             work
         });
     }
+    // The function has no body in the design.
+    assert_linear("reads of a large constant", n, |n| {
+        let (work, unknowns, _) = design_work_and_unknowns(&design_reads(n));
+        assert_eq!(unknowns, 1);
+        work
+    });
 }
 
 /// Long and deep expressions are lowered and printed on a small stack

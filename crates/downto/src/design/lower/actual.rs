@@ -4,7 +4,7 @@ use super::block::{Formals, MAX_PACKAGES, default_value};
 use super::*;
 use crate::elab::{BoundPort, Child, ChildKind, Component, Slot};
 use crate::hir::{Actual as HirActual, Assoc, Expr as HirExpr, StmtKind};
-use crate::infer::Via;
+use crate::infer::{StaticClass, Via};
 
 /// A name of an object being lowered, from the inside out.
 pub(super) struct Named {
@@ -754,12 +754,12 @@ impl Build<'_> {
         let arena = self.statement_arena();
         let span = self.at_expr(arena, x, self.label);
         let around = (self.statement).map(|s| Around::Statement(s, formal.cloned()));
-        let ev = self.replay()?.ev(arena);
-        let object = match ev.is_typed(x) {
-            true => ev.actual_sub(x),
+        let typed = self.replay()?.ev(arena).is_typed(x);
+        let object = match typed {
+            true => self.object_sub(arena, x)?,
             false => Err(Stop::NotStatic(Why::Typing)),
         };
-        ev.take_issues();
+        let ev = self.replay()?.ev(arena);
         // A whole composite constant is named, so that its value is there
         // once.
         let (root, links) = ev.parts(x);
@@ -797,6 +797,11 @@ impl Build<'_> {
             && ev.denotes(root).is_some_and(constant);
         match object {
             Ok(Some(_)) => self.tree(arena, x, sub, what, span),
+            // It has no value before the design runs, and evaluation could
+            // copy a large constant before it finds out.
+            Ok(None) if typed && !aliased && self.class(arena, x) == StaticClass::None => {
+                self.tree(arena, x, sub, what, span)
+            }
             Ok(None) if whole => self.tree(arena, x, sub, what, span),
             Ok(None) if aliased => {
                 let value = self.replay()?.ev(arena).expr_in(x, sub);
