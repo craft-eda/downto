@@ -1134,7 +1134,7 @@ impl<'a> Build<'a> {
         let ty = ev.type_of(prefix);
         Ok(ty
             .and_then(|t| self.definition(&t))
-            .filter(|d| matches!(d, ty::TypeKind::Protected { .. }))
+            .filter(|d| matches!(d, ty::TypeKind::Protected))
             .map(|_| prefix))
     }
 
