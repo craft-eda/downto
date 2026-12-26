@@ -1112,7 +1112,8 @@ impl<'a> Typer<'a> {
     /// The possible types of an operation: the result `predefined` of the
     /// predefined one, if any, and that of each declared operator `symbol`
     /// visible at the declaration being typed that takes operands of these
-    /// types, any where they are not known (LRM 4.5.2, 12.5). None when a visible operator is not typed.
+    /// types, any where they are not known (LRM 4.5.2, 12.5). None when a
+    /// visible operator is not typed.
     fn operation(
         &mut self,
         symbol: &str,
@@ -1120,7 +1121,7 @@ impl<'a> Typer<'a> {
         predefined: Option<Vec<Ty>>,
     ) -> Option<Vec<Ty>> {
         let mut out = predefined.unwrap_or_default();
-        for k in self.declared_operators(symbol)?.iter() {
+        for k in &self.declared_operators(symbol)? {
             let (params, result) = match self.of_key(k) {
                 DeclTy::Subprogram(p) | DeclTy::Alias(AliasTy::Subprogram { profile: p, .. }) => {
                     let Some(r) = &p.result else { continue };
@@ -1143,20 +1144,18 @@ impl<'a> Typer<'a> {
 
     /// The operators `symbol` declared or named by an alias that are visible
     /// at the declaration being typed. None when it has no place.
-    fn declared_operators(&mut self, symbol: &str) -> Option<Arc<[DeclKey]>> {
-        let d = self.current?;
-        let (region, pos) = *self.table.at.get(d.0 as usize)?;
+    fn declared_operators(&self, symbol: &str) -> Option<Vec<DeclKey>> {
+        let (region, pos) = *self.table.at.get(self.current?.0 as usize)?;
         let scope = resolve::ScopeId {
             arena: self.arena,
             region,
         };
         let name = Name::new(&format!("\"{symbol}\""));
-        let found = resolve::candidates_at(self.db, self.project, scope, pos, &name);
+        let found = resolve::resolve_name_query(self.db, self.project, scope, pos, name);
         Some(
-            found
-                .into_iter()
-                .filter_map(|c| match c.def {
-                    Def::Decl(k) => Some(k),
+            (found.direct.iter().chain(&found.via_use))
+                .filter_map(|d| match d {
+                    Def::Decl(k) => Some(k.clone()),
                     _ => None,
                 })
                 .collect(),
@@ -1331,13 +1330,21 @@ impl<'a> Typer<'a> {
             Expr::Range { left, right, .. } => {
                 let l = self.value_types(left, 0)?;
                 let r = self.value_types(right, 0)?;
-                let common: Vec<Ty> = if l.iter().all(|t| *t == Ty::UniversalInteger) {
+                let mut common: Vec<Ty> = if l.iter().all(|t| *t == Ty::UniversalInteger) {
                     self.with_universal(r)
                 } else if r.iter().all(|t| *t == Ty::UniversalInteger) {
                     self.with_universal(l)
                 } else {
                     l.iter().filter(|t| r.contains(t)).cloned().collect()
                 };
+                // A universal bound that an operator could give INTEGER too is
+                // of type INTEGER either way.
+                if common.len() > 1
+                    && let Some(i) = common.iter().position(|t| *t == Ty::UniversalInteger)
+                    && common.contains(&self.lang_ty(Lang::Integer))
+                {
+                    common.remove(i);
+                }
                 match common.as_slice() {
                     // Universal bounds give INTEGER (LRM 5.3.2.2).
                     [Ty::UniversalInteger] => Some(Subtype::of(self.lang_ty(Lang::Integer))),
