@@ -131,13 +131,20 @@ impl Engine<'_> {
             for c in a.choices.iter().flatten() {
                 let Choice::Expr(x) = c else { continue };
                 let x = *x;
+                let before = self.out.issues.len();
                 self.resolve_choice(x);
+                // A parameter of the list the choice is in is reported as
+                // that alone.
+                let own = self.out.issues[before..]
+                    .iter()
+                    .any(|i| i.code == crate::resolve::code::OWN_LIST);
                 if self.is_range(x) {
                     self.range(x, index.clone());
                 } else {
                     self.check(x, &index_want);
                 }
                 if !single
+                    && !own
                     && !reported
                     && !matches!(self.out.facts.get(x.0 as usize), Some(Fact::Error))
                     && let Some(what) = self.not_locally_static(x)

@@ -856,13 +856,37 @@ fn key_text(db: &dyn Db, k: &DeclKey) -> String {
 // Spans.
 
 /// The expression and statement nodes of units, indexed once per unit so
-/// that locating many uses in deep expressions stays linear.
+/// that locating many uses in deep expressions stays linear, and what
+/// locating many clauses and names of one node needs of it.
 #[derive(Default)]
 pub(crate) struct Nodes(
     RefCell<FastMap<(FileId, index::FileAstId), UnitNodes>>,
     /// The use clause nodes of each region.
     RefCell<FastMap<ScopeId, Arc<Vec<SyntaxNode>>>>,
+    /// The defining names of each declaration node.
+    RefCell<FastMap<(FileId, NodeKey), Arc<Vec<SyntaxNode>>>>,
 );
+
+impl Nodes {
+    /// The [`defining_names`] of a declaration node of `unit`, collected
+    /// once: a type may declare many literals.
+    fn defining_names(
+        &self,
+        db: &dyn Db,
+        unit: UnitSource,
+        node: &SyntaxNode,
+    ) -> Arc<Vec<SyntaxNode>> {
+        let range = node.text_range();
+        let key = (unit.file.id(db), (range.start, range.end, node.kind()));
+        if let Some(names) = self.2.borrow().get(&key) {
+            return names.clone();
+        }
+        let names = Arc::new(defining_names(node));
+        db.note_steps("defining name", names.len());
+        self.2.borrow_mut().insert(key, names.clone());
+        names
+    }
+}
 
 /// The nodes of one unit's syntax tree by range and kind. The index walks
 /// the green tree once; a node becomes a positioned [`SyntaxNode`] only
@@ -1251,7 +1275,7 @@ pub fn decl_span(db: &dyn Db, key: &DeclKey) -> Option<Span> {
     decl_span_in(db, &Nodes::default(), key)
 }
 
-fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
+pub(crate) fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
     let (it, d) = decl_of(db, key)?;
     let decl = it.tree().decl(d).clone();
     let unit = key.arena.unit();
@@ -1287,7 +1311,7 @@ fn decl_span_in(db: &dyn Db, nodes: &Nodes, key: &DeclKey) -> Option<Span> {
         }
         Src::Implicit => return None,
     };
-    let names = defining_names(&node);
+    let names = nodes.defining_names(db, unit, &node);
     let pick = match decl.kind {
         DeclKind::EnumLiteral | DeclKind::PhysicalUnit { .. } => names.get(decl.sub as usize + 1),
         DeclKind::GenerateParameter | DeclKind::LoopParameter => names.iter().find(|n| {
@@ -1377,13 +1401,9 @@ fn defining_names(node: &SyntaxNode) -> Vec<SyntaxNode> {
     out
 }
 
-/// The defining name of a declaration or design unit.
-pub(crate) fn def_span(db: &dyn Db, def: &Def) -> Option<Span> {
-    def_span_in(db, &Nodes::default(), def)
-}
-
-/// The defining name a definition navigates to.
-fn def_span_in(db: &dyn Db, nodes: &Nodes, def: &Def) -> Option<Span> {
+/// The defining name a definition navigates to, of a declaration or a
+/// design unit.
+pub(crate) fn def_span_in(db: &dyn Db, nodes: &Nodes, def: &Def) -> Option<Span> {
     match def {
         Def::Decl(k) => decl_span_in(db, nodes, k),
         Def::Unit(u) => {

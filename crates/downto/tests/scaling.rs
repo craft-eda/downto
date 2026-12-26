@@ -1633,6 +1633,55 @@ fn typing_is_linear_in_the_types_and_literals_of_a_package() {
     }
 }
 
+/// The names of a declaration are collected once for a report, however many
+/// of them it places: literals and units listed twice, names repeated in one
+/// declaration, and bodies of one protected type (LRM 5.2.2.1, 5.6.1).
+#[test]
+fn repeated_names_are_reported_in_linear_work() {
+    let (small, large) = if cfg!(debug_assertions) {
+        (50, 200)
+    } else {
+        (1_000, 4_000)
+    };
+    let names = |n: usize, step: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("l{}", i / step)).collect();
+        list.join(", ")
+    };
+    let once = |n: usize| format!("package p is\n  type t is ({});\nend;\n", names(n, n));
+    let pairs = |n: usize| format!("package p is\n  type t is ({});\nend;\n", names(n, 2));
+    let constants =
+        |n: usize| format!("package p is\n  constant {} : bit := '0';\nend;\n", names(n, n));
+    let units = |n: usize| {
+        let list = "      v = 2 u;\n".repeat(n);
+        format!("package p is\n  type t is range 0 to 9\n    units\n      u;\n{list}    end units;\nend;\n")
+    };
+    let bodies = |n: usize| {
+        let list = "  type t is protected body\n  end protected body;\n".repeat(n);
+        format!(
+            "package p is\n  type t is protected\n  end protected;\nend;\npackage body p is\n{list}end;\n"
+        )
+    };
+    for (what, source, pairs) in [
+        ("one literal", &once as &dyn Fn(usize) -> String, false),
+        ("literals in pairs", &pairs, true),
+        ("names of constants", &constants, false),
+        ("units", &units, false),
+        ("protected bodies", &bodies, false),
+    ] {
+        let work = |n: usize| {
+            let s = session(&[("p.vhd", "work", &source(n))]);
+            let report = s.types(false, &[]);
+            let found = report.diagnostics.iter().filter(|(_, d)| d.code == "DT0208");
+            let repeats = if pairs { n / 2 } else { n - 1 };
+            assert_eq!(found.count(), repeats, "{what}");
+            s.take_steps()["defining name"]
+        };
+        let (a, b) = (work(small), work(large));
+        assert!(a >= small, "{what}: only {a} names collected for {small}");
+        assert!(b <= a * 5, "{what}: {a} names for {small}, {b} for {large}");
+    }
+}
+
 /// A type mismatch with `n` candidate types names three of them, has a
 /// related site for each of those and the required type, and costs work
 /// linear in `n` (issue 194).
